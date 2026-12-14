@@ -460,9 +460,13 @@
 
 /* iOS overlays its software keyboard without resizing the layout viewport.
    Keep both the centered welcome composer and the bottom-anchored session
-   composer inside the visible viewport reported by visualViewport. */
+   composer inside the visible viewport reported by visualViewport, using the
+   content-box inset so `.app`'s bottom safe-area padding is not counted twice. */
 .app[data-compact-sidebar] .chatPane {
-  padding-bottom: var(--web-shell-visual-viewport-inset-bottom, 0px);
+  padding-bottom: var(
+    --web-shell-chat-viewport-inset-bottom,
+    var(--web-shell-visual-viewport-inset-bottom, 0px)
+  );
 }
 
 /* The reservation above shrinks the box that vertically centres the welcome
@@ -484,7 +488,18 @@
    displace the whole shrink-to-content group above the overflow-hidden pane
    on top of the pane padding that already reserves the inset. */
 .app:not(.appChatEmpty)[data-compact-sidebar] .chatViewWrap {
-  bottom: var(--web-shell-visual-viewport-inset-bottom, 0px);
+  bottom: var(
+    --web-shell-chat-viewport-inset-bottom,
+    var(--web-shell-visual-viewport-inset-bottom, 0px)
+  );
+}
+
+/* Hide the under-composer session usage bar while an open software keyboard
+   occludes a compact mobile viewport so the transcript keeps that vertical
+   room; hiding via CSS preserves state and avoids re-fetching on dismiss. */
+.app[data-compact-sidebar][data-visual-viewport-occluded]
+  [data-web-shell-composer-usage] {
+  display: none;
 }
 
 .themeDark {

@@ -383,111 +383,120 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await textarea.evaluate((el) => el.blur());
   const heightByWidth = new Map<number, number>();
 
+  const isIosProject = testInfo.project.name === 'mobile-webkit';
   const checkTail = async (keyboardVisible: boolean) => {
+    const expectsKeyboardButton = keyboardVisible && !isIosProject;
+    const expectsPlaceholder = !keyboardVisible && !isIosProject;
     for (const width of [240, 310, 320, 345, 390]) {
       await page.setViewportSize({ width, height: 844 });
       await expect
         .poll(async () =>
-          keys.evaluate((group, hasKeyboard) => {
-            const buttons = Array.from(
-              group.querySelectorAll<HTMLButtonElement>(
-                'button:not([aria-hidden="true"])',
-              ),
-            );
-            const placeholder = group.querySelector<HTMLButtonElement>(
-              'button[aria-hidden="true"]',
-            );
-            if (hasKeyboard) {
-              if (placeholder) return false;
-            }
-            // Same floors as the composer spec: 24px at 240px, 26px through
-            // the compact tier, 34px from 320px up.
-            const buttonMinWidth =
-              window.innerWidth <= 240
-                ? 24
-                : window.innerWidth >= 320
-                  ? 34
-                  : 26;
-            if (
-              !hasKeyboard &&
-              (!placeholder ||
-                !placeholder.disabled ||
-                getComputedStyle(placeholder).visibility !== 'hidden' ||
-                placeholder.getBoundingClientRect().width < buttonMinWidth ||
-                placeholder.getBoundingClientRect().height < 36)
-            ) {
-              return false;
-            }
-            // The compact row's visual height is 36px with a transparent
-            // ::before extending the vertical tap target back to 44px.
-            const keyboardTarget = placeholder?.getBoundingClientRect();
-            if (
-              !hasKeyboard &&
-              (keyboardTarget?.height !== 36 ||
-                getComputedStyle(placeholder!, '::before').top !== '-4px' ||
-                getComputedStyle(placeholder!, '::before').bottom !== '-4px')
-            ) {
-              return false;
-            }
-            const labels = buttons.map((button) =>
-              button.getAttribute('aria-label'),
-            );
-            const expectedLabels = [
-              'Move cursor up',
-              'Move cursor down',
-              'Move cursor right',
-              'Insert slash',
-              'Insert @',
-              'Input history',
-              ...(hasKeyboard ? ['Hide keyboard'] : []),
-              'Expand editor',
-            ];
-            if (labels.join('\n') !== expectedLabels.join('\n')) return false;
-            const rects = buttons.map((button) =>
-              button.getBoundingClientRect(),
-            );
-            const expand = rects.at(-1)!;
-            const expandRight = expand.x + expand.width;
-            // All editing keys stay in the same compact row.
-            const groupBounds = group.getBoundingClientRect();
-            if (
-              !rects.every(
-                (rect) =>
-                  expandRight >= rect.x + rect.width - 1 &&
-                  rect.width >= buttonMinWidth &&
-                  rect.height === 36 &&
-                  Math.abs(rect.y - expand.y) <= 1 &&
-                  rect.left >= groupBounds.left - 1 &&
-                  rect.x + rect.width <= groupBounds.right + 1,
-              )
-            ) {
-              return false;
-            }
-            // Geometry declarations alone do not prove hit-testability.
-            // The 4px band must resolve to the actual key above and below.
-            if (
-              !buttons.every((button) => {
-                const rect = button.getBoundingClientRect();
-                const x = rect.x + rect.width / 2;
-                return [rect.y - 3.5, rect.y + rect.height + 3.5].every((y) => {
-                  const hit = document.elementFromPoint(x, y);
-                  return hit === button || button.contains(hit);
-                });
-              })
-            ) {
-              return false;
-            }
-            if (hasKeyboard) {
-              const keyboard = rects.at(-2)!;
+          keys.evaluate(
+            (group, { hasKeyboard, hasPlaceholder }) => {
+              const buttons = Array.from(
+                group.querySelectorAll<HTMLButtonElement>(
+                  'button:not([aria-hidden="true"])',
+                ),
+              );
+              const placeholder = group.querySelector<HTMLButtonElement>(
+                'button[aria-hidden="true"]',
+              );
+              if (!hasPlaceholder && placeholder) return false;
+              // Same floors as the composer spec: 24px at 240px, 26px through
+              // the compact tier, 34px from 320px up.
+              const buttonMinWidth =
+                window.innerWidth <= 240
+                  ? 24
+                  : window.innerWidth >= 320
+                    ? 34
+                    : 26;
               if (
-                Math.abs(keyboard.y - expand.y) > 1 ||
-                expand.x < keyboard.x + keyboard.width
+                hasPlaceholder &&
+                (!placeholder ||
+                  !placeholder.disabled ||
+                  getComputedStyle(placeholder).visibility !== 'hidden' ||
+                  placeholder.getBoundingClientRect().width < buttonMinWidth ||
+                  placeholder.getBoundingClientRect().height < 36)
               ) {
                 return false;
               }
-            }
-            return true;
-          }, keyboardVisible),
+              // The compact row's visual height is 36px with a transparent
+              // ::before extending the vertical tap target back to 44px.
+              const keyboardTarget = placeholder?.getBoundingClientRect();
+              if (
+                hasPlaceholder &&
+                (keyboardTarget?.height !== 36 ||
+                  getComputedStyle(placeholder!, '::before').top !== '-4px' ||
+                  getComputedStyle(placeholder!, '::before').bottom !== '-4px')
+              ) {
+                return false;
+              }
+              const labels = buttons.map((button) =>
+                button.getAttribute('aria-label'),
+              );
+              const expectedLabels = [
+                'Move cursor up',
+                'Move cursor down',
+                'Move cursor right',
+                'Insert slash',
+                'Insert @',
+                'Input history',
+                ...(hasKeyboard ? ['Hide keyboard'] : []),
+                'Expand editor',
+              ];
+              if (labels.join('\n') !== expectedLabels.join('\n')) return false;
+              const rects = buttons.map((button) =>
+                button.getBoundingClientRect(),
+              );
+              const expand = rects.at(-1)!;
+              const expandRight = expand.x + expand.width;
+              // All editing keys stay in the same compact row.
+              const groupBounds = group.getBoundingClientRect();
+              if (
+                !rects.every(
+                  (rect) =>
+                    expandRight >= rect.x + rect.width - 1 &&
+                    rect.width >= buttonMinWidth &&
+                    rect.height === 36 &&
+                    Math.abs(rect.y - expand.y) <= 1 &&
+                    rect.left >= groupBounds.left - 1 &&
+                    rect.x + rect.width <= groupBounds.right + 1,
+                )
+              ) {
+                return false;
+              }
+              // Geometry declarations alone do not prove hit-testability.
+              // The 4px band must resolve to the actual key above and below.
+              if (
+                !buttons.every((button) => {
+                  const rect = button.getBoundingClientRect();
+                  const x = rect.x + rect.width / 2;
+                  return [rect.y - 3.5, rect.y + rect.height + 3.5].every(
+                    (y) => {
+                      const hit = document.elementFromPoint(x, y);
+                      return hit === button || button.contains(hit);
+                    },
+                  );
+                })
+              ) {
+                return false;
+              }
+              if (hasKeyboard) {
+                const keyboard = rects.at(-2)!;
+                if (
+                  Math.abs(keyboard.y - expand.y) > 1 ||
+                  expand.x < keyboard.x + keyboard.width
+                ) {
+                  return false;
+                }
+              }
+              return true;
+            },
+            {
+              hasKeyboard: expectsKeyboardButton,
+              hasPlaceholder: expectsPlaceholder,
+            },
+          ),
         )
         .toBe(true);
       const height = (await keys.boundingBox())!.height;
@@ -509,7 +518,13 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await checkTail(false);
   await textarea.focus();
   await checkTail(true);
-  await page.getByRole('button', { name: 'Hide keyboard', exact: true }).tap();
+  if (isIosProject) {
+    await textarea.evaluate((el) => el.blur());
+  } else {
+    await page
+      .getByRole('button', { name: 'Hide keyboard', exact: true })
+      .tap();
+  }
   await expect(textarea).not.toBeFocused();
   await checkTail(false);
   await expect(keys.getByRole('button')).toHaveCount(7);

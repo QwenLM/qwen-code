@@ -23,3 +23,18 @@ export function visualViewportBottomInset(
     Math.max(0, root.bottom - viewport.offsetTop - viewport.height),
   );
 }
+
+/**
+ * Remaining bottom occlusion inside a shell whose root already reserves
+ * `paddingBottom` (for example `env(safe-area-inset-bottom)` on notched
+ * phones). Avoids double-counting the home-indicator safe area when the
+ * software keyboard already covers it.
+ */
+export function visualViewportContentBottomInset(
+  inset: number,
+  paddingBottom: number,
+): number {
+  const reserved =
+    Number.isFinite(paddingBottom) && paddingBottom > 0 ? paddingBottom : 0;
+  return Math.max(0, inset - reserved);
+}

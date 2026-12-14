@@ -3924,6 +3924,11 @@
       margin-inline-start: 0;
     }
 
+    .editorShell[data-web-shell-mobile-composer]
+      .mobileEditingTail:has(> :only-child) {
+      flex: 1 1 0;
+    }
+
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActionBtn {
       width: auto;
       min-width: 24px;

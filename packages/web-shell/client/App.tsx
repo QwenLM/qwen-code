@@ -73,7 +73,10 @@ import {
   parseWebPreviewUrl,
   type WebPreviewState,
 } from './components/preview/web-preview';
-import { visualViewportBottomInset } from './utils/visualViewportInset';
+import {
+  visualViewportBottomInset,
+  visualViewportContentBottomInset,
+} from './utils/visualViewportInset';
 import {
   countUserTurns,
   getLatestUserBlock,
@@ -12066,6 +12069,7 @@ export function App({
     if (!root) return;
     if (!compactShell || !viewport) {
       root.style.removeProperty('--web-shell-visual-viewport-inset-bottom');
+      root.style.removeProperty('--web-shell-chat-viewport-inset-bottom');
       root.removeAttribute('data-visual-viewport-occluded');
       return;
     }
@@ -12075,14 +12079,25 @@ export function App({
         root.getBoundingClientRect(),
         viewport,
       );
+      const paddingBottom = Number.parseFloat(
+        getComputedStyle(root).paddingBottom,
+      );
+      const contentInset = visualViewportContentBottomInset(
+        inset,
+        paddingBottom,
+      );
       root.style.setProperty(
         '--web-shell-visual-viewport-inset-bottom',
         `${inset}px`,
       );
+      root.style.setProperty(
+        '--web-shell-chat-viewport-inset-bottom',
+        `${contentInset}px`,
+      );
       // The compact welcome layout only anchors its group to the bottom of the
-      // reserved box while the keyboard actually occludes the viewport, so the
-      // unoccluded welcome state keeps its vertical centring.
-      root.toggleAttribute('data-visual-viewport-occluded', inset > 0);
+      // reserved box while the keyboard actually occludes the content box, so
+      // the unoccluded welcome state keeps its vertical centring.
+      root.toggleAttribute('data-visual-viewport-occluded', contentInset > 0);
     };
     updateInset();
     viewport.addEventListener('resize', updateInset);
@@ -12094,6 +12109,7 @@ export function App({
       viewport.removeEventListener('scroll', updateInset);
       window.removeEventListener('resize', updateInset);
       root.style.removeProperty('--web-shell-visual-viewport-inset-bottom');
+      root.style.removeProperty('--web-shell-chat-viewport-inset-bottom');
       root.removeAttribute('data-visual-viewport-occluded');
     };
   }, [compactShell]);

@@ -95,6 +95,7 @@ import { getShadowAwareActiveElement } from '../utils/dom';
 import { POPOVER_MIN_HEIGHT, popoverTopEdge } from '../utils/popoverRoom';
 import {
   isCoarsePointerDevice,
+  isIosBrowser,
   MODEL_SHEET_QUERY,
 } from '../hooks/useIsTouchComposer';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
@@ -5591,7 +5592,7 @@ export const ChatEditor = memo(
                       >
                         <PanelBottomCloseIcon />
                       </button>
-                    ) : (
+                    ) : isIosBrowser() ? null : (
                       <button
                         key="mobile-hide-keyboard"
                         type="button"
@@ -5946,17 +5947,19 @@ export const ChatEditor = memo(
             >
               <div className={styles.mobileExpandedHeader}>
                 <DialogTitle>{t('composerMobile.expand')}</DialogTitle>
-                <Button
-                  variant="ghost"
-                  className="size-11"
-                  aria-label={t('composerMobile.hideKeyboard')}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() =>
-                    core.mobileComposer?.expandedTextareaRef.current?.blur()
-                  }
-                >
-                  <KeyboardIcon />
-                </Button>
+                {!isIosBrowser() && (
+                  <Button
+                    variant="ghost"
+                    className="size-11"
+                    aria-label={t('composerMobile.hideKeyboard')}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() =>
+                      core.mobileComposer?.expandedTextareaRef.current?.blur()
+                    }
+                  >
+                    <KeyboardIcon />
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   className="min-h-11"

@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import {
   TOUCH_COMPOSER_QUERY,
   isCoarsePointerDevice,
+  isIosBrowser,
   useIsTouchComposer,
 } from './useIsTouchComposer';
 
@@ -168,5 +169,103 @@ describe('isCoarsePointerDevice', () => {
     installMatchMedia({ [TOUCH_COMPOSER_QUERY]: false });
     setMaxTouchPoints(0);
     expect(isCoarsePointerDevice()).toBe(false);
+  });
+});
+
+describe('isIosBrowser', () => {
+  it('matches iPhone, iPad, iPod, and Playwright iPhone WebKit user agents', () => {
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+        platform: 'iPhone',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.0.0 Mobile/15E148 Safari/604.1',
+        platform: 'iPhone',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1',
+        platform: 'Linux x86_64',
+        maxTouchPoints: 0,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        platform: 'iPad',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPod touch; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+        platform: 'iPod',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+  });
+
+  it('matches desktop-UA iPadOS via Macintosh/MacIntel with multi-touch points', () => {
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+        platform: 'MacIntel',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent: 'Mozilla/5.0 Custom',
+        platform: 'MacIntel',
+        maxTouchPoints: 2,
+      }),
+    ).toBe(true);
+  });
+
+  it('returns false for Android, desktop macOS, desktop Linux, and missing navigator', () => {
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(false);
+    expect(
+      isIosBrowser({
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; like iPhone) Chrome/130.0',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(false);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+      }),
+    ).toBe(false);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+        platform: 'MacIntel',
+        maxTouchPoints: 1,
+      }),
+    ).toBe(false);
+    expect(isIosBrowser(undefined)).toBe(false);
   });
 });

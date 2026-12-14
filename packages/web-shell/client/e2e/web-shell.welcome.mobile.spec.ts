@@ -94,7 +94,14 @@ test('shares the medium welcome row without clipping the workspace or moving Sen
   await expect(label).toBeHidden();
   expect((await composer.boundingBox())!.height).toBe(idleHeight);
   expect((await send.boundingBox())!.y).toBeCloseTo(sendY, 0);
-  await row.getByRole('button', { name: 'Hide keyboard' }).tap();
+  if (testInfo.project.name === 'mobile-webkit') {
+    await expect(
+      row.getByRole('button', { name: 'Hide keyboard' }),
+    ).toHaveCount(0);
+    await input.evaluate((element) => element.blur());
+  } else {
+    await row.getByRole('button', { name: 'Hide keyboard' }).tap();
+  }
   await expect(label).toBeVisible();
   await expect(caret).toBeHidden();
 });

@@ -42,6 +42,28 @@ export function isCoarsePointerDevice(): boolean {
   return window.matchMedia(TOUCH_COMPOSER_QUERY).matches;
 }
 
+/**
+ * True on iOS / iPadOS WebKit browsers, where the system always attaches a
+ * native keyboard-dismissal control (the iOS Form Input Accessory Bar or
+ * iPadOS dismiss key) whenever a `<textarea>` is focused.
+ */
+export function isIosBrowser(
+  nav:
+    | Pick<Navigator, 'userAgent' | 'platform' | 'maxTouchPoints'>
+    | undefined = typeof navigator !== 'undefined' ? navigator : undefined,
+): boolean {
+  if (!nav) return false;
+  const ua = nav.userAgent ?? '';
+  if (/\b(?:iPhone|iPad|iPod)\b/i.test(ua) && !/\bAndroid\b/i.test(ua)) {
+    return true;
+  }
+  const platform = nav.platform ?? '';
+  const touchPoints = nav.maxTouchPoints ?? 0;
+  return (
+    touchPoints > 1 && (/\bMacintosh\b/i.test(ua) || platform === 'MacIntel')
+  );
+}
+
 function resolveTouchComposer(): boolean {
   if (typeof window !== 'undefined') {
     // Escape hatch for debugging and rollback: ?composer=textarea forces the

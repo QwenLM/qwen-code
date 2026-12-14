@@ -282,3 +282,51 @@ describe('Collapsed composer FAB contract', () => {
     );
   });
 });
+
+describe('Compact visual-viewport keyboard inset and usage bar contracts', () => {
+  it('uses the content-box viewport inset for .chatPane and .chatViewWrap with fallback to the full viewport inset', () => {
+    const paneRules = findRules(appCss, '.app[data-compact-sidebar] .chatPane');
+    expect(paneRules).toHaveLength(1);
+    expect(tidy(paneRules[0]!.get('padding-bottom') ?? '')).toBe(
+      'var( --web-shell-chat-viewport-inset-bottom, var(--web-shell-visual-viewport-inset-bottom, 0px) )',
+    );
+
+    const wrapRules = findRules(
+      appCss,
+      '.app:not(.appChatEmpty)[data-compact-sidebar] .chatViewWrap',
+    );
+    expect(wrapRules).toHaveLength(1);
+    expect(tidy(wrapRules[0]!.get('bottom') ?? '')).toBe(
+      'var( --web-shell-chat-viewport-inset-bottom, var(--web-shell-visual-viewport-inset-bottom, 0px) )',
+    );
+  });
+
+  it('hides the under-composer usage bar while a compact viewport is keyboard-occluded', () => {
+    const usageRules = findRules(
+      appCss,
+      '.app[data-compact-sidebar][data-visual-viewport-occluded] [data-web-shell-composer-usage]',
+    );
+    expect(usageRules).toHaveLength(1);
+    expect(usageRules[0]!.get('display')).toBe('none');
+  });
+
+  it('keeps a single-child mobile editing tail equal-width in the narrowest container tier', () => {
+    let singleTailRule: Map<string, string> | undefined;
+    chatEditorCss.walkAtRules('container', (atRule) => {
+      if (!atRule.params.includes('max-width: 313px')) return;
+      atRule.walkRules((rule) => {
+        if (
+          rule.selectors
+            .map(tidy)
+            .includes(
+              '.editorShell[data-web-shell-mobile-composer] .mobileEditingTail:has(> :only-child)',
+            )
+        ) {
+          singleTailRule = declarations(rule);
+        }
+      });
+    });
+    expect(singleTailRule).toBeDefined();
+    expect(singleTailRule!.get('flex')).toBe('1 1 0');
+  });
+});
