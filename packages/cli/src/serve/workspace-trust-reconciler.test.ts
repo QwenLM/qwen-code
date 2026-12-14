@@ -645,6 +645,67 @@ describe('workspace trust reconciler', () => {
     }
   });
 
+  it('retries a trust increase after transient initial history failure', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-trust-history-retry-'),
+    );
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const initial = {
+        ...target.runtime,
+        trusted: false,
+        trustMaterialization: 'false',
+      };
+      const registry = createWorkspaceRegistry([initial]);
+      const nextPolicy = policy('increase', {
+        [target.repo]: TrustLevel.TRUST_FOLDER,
+      });
+      const record = vi
+        .spyOn(
+          WorkspaceRegistrationStore.prototype,
+          'recordSnapshotConsumerDirectories',
+        )
+        .mockRejectedValueOnce(new Error('transient history write failure'));
+      const buildRuntime: WorkspaceTrustReconcilerOptions['buildRuntime'] =
+        async ({ entry, trusted, generationGuard }) => ({
+          ...initial,
+          trusted,
+          trustMaterialization: String(trusted),
+          generationGuard,
+          workspaceId: entry.workspaceId,
+          workspaceCwd: entry.workspaceCwd,
+        });
+      let latestPolicy = nextPolicy;
+      const errors: unknown[] = [];
+      const reconciler = createWorkspaceTrustReconciler({
+        registry,
+        readLatestSnapshot: async () => latestPolicy,
+        buildRuntime,
+        drainRuntime: async () => undefined,
+        disposeRuntime: async () => undefined,
+        onError: (_entry, error) => {
+          errors.push(error);
+        },
+      });
+
+      await reconciler.reconcile(nextPolicy);
+      expect(registry.primaryEntry.current?.runtime).toBe(initial);
+
+      latestPolicy = { ...nextPolicy, revision: 'retry' };
+      await reconciler.reconcile(latestPolicy);
+
+      expect(errors).toHaveLength(1);
+      // Registration is retried before activation records both runtimes.
+      expect(record).toHaveBeenCalledTimes(4);
+      expect(registry.primaryEntry.state).toBe('active');
+      expect(registry.primary.trusted).toBe(true);
+      expect(registry.primary.trustMaterialization).toBe('true');
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not allow a trust increase after initial history registration fails', async () => {
     const root = fs.mkdtempSync(
       path.join(os.tmpdir(), 'qwen-trust-history-increase-'),

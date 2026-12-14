@@ -165,6 +165,12 @@ export function createWorkspaceTrustReconciler(
             );
             return true;
           },
+          // Trust-granting activation needs durable consumer history. A safe
+          // decrease or untrusted fallback still finishes with unknown history.
+          {
+            throwAfterMutation:
+              planned.decrease || desiredDecision.targetTrusted,
+          },
         );
       for (;;) {
         const generationGuard = createWorkspaceGenerationGuard();
@@ -387,11 +393,16 @@ export function createWorkspaceTrustReconciler(
   const ensureRunning = (): Promise<void> => {
     if (!running) {
       initializedConsumers ??= recordInitialConsumers();
-      running = initializedConsumers.then(drain).finally(() => {
-        running = undefined;
-        if (pendingSnapshot) return ensureRunning();
-        return undefined;
-      });
+      running = initializedConsumers
+        .then(async (recorded) => {
+          if (!recorded) initializedConsumers = undefined;
+          await drain(recorded);
+        })
+        .finally(() => {
+          running = undefined;
+          if (pendingSnapshot) return ensureRunning();
+          return undefined;
+        });
     }
     return running;
   };

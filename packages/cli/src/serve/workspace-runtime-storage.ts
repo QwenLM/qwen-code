@@ -476,6 +476,7 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
           return result;
         }
       }
+      snapshotHistoryUnavailable.delete(registry);
       return mutation();
     },
     true,

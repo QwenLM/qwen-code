@@ -625,6 +625,28 @@ describe('WorkspaceRegistrationStore', () => {
     });
   });
 
+  it('allows a first consumer registration after an unrecorded write failure', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+
+    await store.recordSnapshotConsumerHistoryUnavailable();
+    await store.recordSnapshotConsumerDirectories('/work/repo/.git', [
+      '/work/runtime/chats',
+      '/work/runtime/chats/archive',
+    ]);
+
+    expect(await store.readSnapshotConsumerHistory()).toEqual({
+      complete: true,
+      directories: [
+        {
+          repoCommonDir: '/work/repo/.git',
+          activeDir: '/work/runtime/chats',
+          archivedDir: '/work/runtime/chats/archive',
+        },
+      ],
+    });
+  });
+
   it.each(['after add', 'before add'])(
     'makes an unavailable-history declaration terminal %s',
     async (order) => {

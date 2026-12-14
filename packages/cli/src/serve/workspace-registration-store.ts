@@ -703,7 +703,10 @@ export class WorkspaceRegistrationStore {
   }
 
   async recordSnapshotConsumerHistoryUnavailable(): Promise<void> {
-    await this.update((snapshot) => {
+    await this.update((snapshot, { freshStore }) => {
+      // A failed first registration has not created legacy consumer history.
+      // Leave the first-success initialization marker available for a retry.
+      if (freshStore) return false;
       if (snapshot.snapshotConsumerHistory?.complete === false) return false;
       snapshot.snapshotConsumerHistory = {
         complete: false,
@@ -806,12 +809,13 @@ export class WorkspaceRegistrationStore {
           };
         }
         const initializeConsumerHistory =
-          await this.reserveFirstSnapshotConsumerHistory(
+          !(freshStore && retireConsumerHistoryPending) &&
+          (await this.reserveFirstSnapshotConsumerHistory(
             atomicWriteFile,
             freshStore,
             retireConsumerHistoryPending ||
               (!freshStore && snapshot.snapshotConsumerHistory === undefined),
-          );
+          ));
         lock.assertOwned();
         changed = mutate(snapshot, { freshStore, initializeConsumerHistory });
         if (changed) {
