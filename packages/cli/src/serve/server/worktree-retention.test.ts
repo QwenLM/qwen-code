@@ -10,20 +10,22 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
-  GitWorktreeService,
-  SessionService,
   readWorktreeSessionStrict,
-  WORKTREE_SESSION_FILE,
   writeWorktreeSession,
-  writeWorktreeSessionMarker,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
   getCronFilePath,
   type DurableCronTask,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
-import { worktreeHasPopulatedGitlink } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  worktreeHasPopulatedGitlink,
+  GitWorktreeService,
+  WORKTREE_SESSION_FILE,
+  writeWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
   selectWorktreeSnapshot,
   verifyRestoredWorktreeSnapshot,
