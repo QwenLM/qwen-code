@@ -29,6 +29,7 @@ import {
   type SkippedAutoMemoryDocument,
 } from './scan.js';
 import {
+  AUTO_MEMORY_TREE_CATEGORIES,
   AUTO_MEMORY_TYPES,
   type AutoMemoryMetadata,
   type AutoMemoryScope,
@@ -118,6 +119,9 @@ function sanitizeIndexField(value: string): string {
     // fenced "system" block or a clickable link inside the shared doc.
     .replace(/`/g, "'")
     .replace(/\]\(/g, '] (')
+    // Notices and the dropped-entry list wrap a field in double quotes, so a
+    // quote would close it early and forge entries out of one file's name.
+    .replace(/"/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
   return truncateIndexField(cleaned, MAX_INDEX_FIELD_CHARS);
@@ -238,8 +242,13 @@ function docIndexLine(
   });
 }
 
-const MAX_SKIPPED_PATH_CHARS = 48;
-const MAX_SKIPPED_TYPE_CHARS = 24;
+// The path is the notice's only locator, so it gets the same window an index
+// entry's title does; fitSkippedNotice still bounds the notice as a whole.
+const MAX_SKIPPED_PATH_CHARS = MAX_INDEX_FIELD_CHARS;
+// Must not clip the longest category name the notice tells callers to reuse.
+const MAX_SKIPPED_TYPE_CHARS = Math.max(
+  ...AUTO_MEMORY_TREE_CATEGORIES.map((category) => category.length),
+);
 const MAX_WRITER_NOTICE_CHARS = 1024;
 
 function describeSkippedIssue(issue: AutoMemoryTopicFrontmatterIssue): string {

@@ -636,6 +636,17 @@ describe('auto-memory topic scanning', () => {
     ).toEqual({ kind: 'frontmatter-malformed' });
   });
 
+  it('does not blame the closing delimiter when the block merely starts too late', () => {
+    const lateOpener = '\n---\nname: Note\ntype: user\n---\nBody';
+    const issue = diagnoseAutoMemoryTopicFrontmatter(lateOpener);
+    expect(issue).toEqual({ kind: 'frontmatter-malformed' });
+    const message = formatAutoMemoryTopicFrontmatterError(issue!);
+    expect(message).not.toContain('missing its closing');
+    expect(message).toContain('must open on its first line');
+    // Only the reported reason changes: the file stays unindexable.
+    expect(parseAutoMemoryTopicDocument('/tmp/late.md', lateOpener)).toBeNull();
+  });
+
   it('bounds and single-lines the raw type echoed into the write error', () => {
     for (const content of [
       `---\nname: Long\ntype: ${'x'.repeat(5000)}\n---\nBody`,

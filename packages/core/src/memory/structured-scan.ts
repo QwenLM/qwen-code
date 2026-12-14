@@ -443,7 +443,10 @@ export function formatAutoMemoryTopicFrontmatterError(
     return `Memory topic files must start with YAML frontmatter delimited by \`---\` containing a valid \`type\` (${VALID_AUTO_MEMORY_TYPES_LIST}), or they will not be indexed in MEMORY.md.`;
   }
   if (issue.kind === 'frontmatter-malformed') {
-    return `Memory topic frontmatter is malformed or missing its closing \`---\` delimiter, so it will not be indexed in MEMORY.md. Include valid YAML frontmatter with \`type\` set to one of: ${VALID_AUTO_MEMORY_TYPES_LIST}.`;
+    // Names no single culprit: this kind covers an opener that is not on the
+    // first line (a leading blank line, a BOM) as well as a missing closing
+    // delimiter, and pointing at only one of them sends the repair astray.
+    return `Memory topic frontmatter is malformed, so it will not be indexed in MEMORY.md. The file must open on its first line with \`---\`, close the block with \`---\`, and set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST}.`;
   }
   if (issue.kind === 'type-missing') {
     return `Memory topic frontmatter is missing required \`type\`, so it will not be indexed in MEMORY.md. Set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST}.`;

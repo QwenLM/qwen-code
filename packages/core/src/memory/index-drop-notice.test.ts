@@ -730,4 +730,67 @@ describe('real-file scan-cap omission diagnostics', () => {
     expect(index).not.toContain('\u202e');
     expect(index).toContain('Skipped 1 topic file with invalid frontmatter:');
   });
+
+  it('defangs a quote in a skipped path so one file cannot forge a second entry', () => {
+    const index = buildTeamAutoMemoryIndex(
+      [],
+      [],
+      [
+        {
+          relativePath: 'q" (missing type), "notes.md',
+          issue: { kind: 'frontmatter-missing' },
+        },
+      ],
+    );
+    expect(index).not.toContain('\n');
+    expect(index.match(/"/g)).toHaveLength(2);
+    expect(index).toContain(
+      `"q' (missing type), 'notes.md" (missing frontmatter)`,
+    );
+  });
+
+  it('prints the whole category name the notice tells callers to reuse', () => {
+    const index = buildManagedAutoMemoryIndex([], undefined, [], false, [
+      {
+        relativePath: 'tool_experience/x.md',
+        issue: {
+          kind: 'type-invalid',
+          rawType: 'environment_configuration',
+          isCategory: true,
+        },
+      },
+    ]);
+    expect(index).toContain(
+      '"tool_experience/x.md" (invalid type "environment_configuration" (category, not type))',
+    );
+  });
+
+  it('keeps an ordinary-length skipped path whole so the locator still finds the file', () => {
+    const relativePath =
+      'feedback/use-pnpm-instead-of-npm-for-workspace-installs.md';
+    const index = buildManagedAutoMemoryIndex([], undefined, [], false, [
+      { relativePath, issue: { kind: 'frontmatter-missing' } },
+    ]);
+    expect(index).toContain(`"${relativePath}" (missing frontmatter)`);
+  });
+
+  it('names validation-skipped topic files on the arbitrary-root rebuild entry point', async () => {
+    const root = getUserAutoMemoryRoot();
+    await fs.mkdir(path.join(root, 'tool_experience'), { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'tool_experience', 'dropped.md'),
+      '---\nname: Dropped\ndescription: Category used as type\ntype: tool_experience\ncategory: tool_experience\n---\nBody',
+    );
+    await fs.writeFile(
+      path.join(root, 'kept.md'),
+      '---\nname: Kept\ndescription: Indexed entry\ntype: reference\n---\nBody',
+    );
+
+    const index = await rebuildAutoMemoryIndexAtRoot(root, 'user');
+
+    expect(entries(index)).toEqual(['- [Kept](kept.md) — Indexed entry']);
+    expect(index).toContain(
+      'Skipped 1 topic file with invalid frontmatter: "tool_experience/dropped.md" (invalid type "tool_experience" (category, not type)). Valid types: user, feedback, project, reference.',
+    );
+  });
 });
