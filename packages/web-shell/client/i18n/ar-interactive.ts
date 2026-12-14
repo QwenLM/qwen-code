@@ -3682,6 +3682,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'trajectory.turnPartial': (v) => `الدور ${v?.['index'] ?? 0} (متابعة)`,
   'trajectory.turnSummary': (v) =>
     `${arPlural(v?.['requests'], '0 طلبات', 'طلب واحد', 'طلبان', `${v?.['requests']} طلبات`, `${v?.['requests']} طلبًا`, `${v?.['requests']} طلب`)} · ${arPlural(v?.['tools'], '0 أدوات', 'أداة واحدة', 'أداتان', `${v?.['tools']} أدوات`, `${v?.['tools']} أداة`, `${v?.['tools']} أداة`)} · إجمالي النموذج الرئيسي ${v?.['duration'] ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${arPlural(v?.['tools'], '0 أدوات', 'أداة واحدة', 'أداتان', `${v?.['tools']} أدوات`, `${v?.['tools']} أداة`, `${v?.['tools']} أداة`)} · إجمالي النموذج الرئيسي ${v?.['duration'] ?? ''}`,
   'trajectory.request': 'طلب النموذج',
   'trajectory.requestFailed': 'فشل الطلب',
   'trajectory.toolFailed': 'فشلت الأداة',
