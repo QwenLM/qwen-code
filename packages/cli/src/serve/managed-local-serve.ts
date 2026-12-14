@@ -29,6 +29,7 @@ import {
   loadManagedLocalModels,
   type ManagedLocalModel,
 } from './managed-local-models.js';
+import { ensureManagedLocalAssetManifestPaths } from './managed-local-assets-bridge.js';
 
 export interface ManagedLocalServeOptions {
   port: number;
@@ -40,6 +41,7 @@ export function managedLocalJavaEnvironment(
   directory: string,
   runtime: ManagedLocalRuntime,
   models: readonly ManagedLocalModel[] = [],
+  assetManifestPaths?: { mcpManifestPath: string; hookManifestPath: string },
 ): NodeJS.ProcessEnv {
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(
@@ -103,6 +105,12 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_NODE_EXECUTABLE: process.execPath,
     QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: runtime.cliEntry,
     QWEN_HOME: path.join(directory, 'worker-home'),
+    ...(assetManifestPaths
+      ? {
+          QWEN_MANAGED_MCP_CONFIG: assetManifestPaths.mcpManifestPath,
+          QWEN_MANAGED_HOOK_CONFIG: assetManifestPaths.hookManifestPath,
+        }
+      : {}),
   };
 }
 
@@ -253,6 +261,8 @@ export async function runManagedLocalServe(
 
   try {
     const { models, defaultModelId } = loadManagedLocalModels();
+    const assetManifestPaths =
+      await ensureManagedLocalAssetManifestPaths(directory);
     if (state.javaPort === options.port) {
       throw new Error(
         'Public --port conflicts with a persisted private service port. Choose another public port.',
@@ -295,7 +305,13 @@ export async function runManagedLocalServe(
       'server',
       runtime.java,
       ['-jar', runtime.serverJar],
-      managedLocalJavaEnvironment(state, directory, runtime, models),
+      managedLocalJavaEnvironment(
+        state,
+        directory,
+        runtime,
+        models,
+        assetManifestPaths,
+      ),
       false,
     );
     await waitFor('Java control plane', async () => {
@@ -393,6 +409,7 @@ export async function runManagedLocalServe(
           actorId,
           productScope: `local:${state.installationId}`,
           agentId: 'qwen-code',
+          dataDirectory: directory,
           modelPresets,
         },
       },

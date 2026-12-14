@@ -6,6 +6,7 @@ import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -54,8 +55,17 @@ export function ManagedWorkspaceNavigation({
   const [supported, setSupported] = useState(false);
   const [artifactLibrary, setArtifactLibrary] = useState(false);
   const [error, setError] = useState<string>();
+  const [externalRevision, setExternalRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const busy = useRef(false);
+
+  useEffect(
+    () =>
+      subscribeManagedWorkspaceRefresh(provider.storageKey, () =>
+        setExternalRevision((current) => current + 1),
+      ),
+    [provider.storageKey],
+  );
 
   useEffect(() => {
     const abort = new AbortController();
@@ -89,7 +99,7 @@ export function ManagedWorkspaceNavigation({
       },
     );
     return () => abort.abort();
-  }, [binding, clientId, revision]);
+  }, [binding, clientId, revision, externalRevision]);
 
   useEffect(() => {
     onWorkspacesChange?.(supported ? workspaces : []);

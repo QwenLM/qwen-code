@@ -16,8 +16,10 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   BlocksIcon,
+  CloudUploadIcon,
   CopyIcon,
   EllipsisVerticalIcon,
+  ExternalLinkIcon,
   FolderClosedIcon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -64,6 +66,8 @@ export interface WorkspaceMenuActions {
   openTerminal?: () => void;
   newSession?: () => void;
   newWorktreeSession?: () => void;
+  openInManaged?: () => void;
+  openInManagedState?: 'open' | 'import' | 'importing';
   createGroup?: () => void;
   moveUp?: () => void;
   moveDown?: () => void;
@@ -131,6 +135,7 @@ export function hasWorkspaceMenuActions(
       actions.openTerminal ||
       actions.newSession ||
       actions.newWorktreeSession ||
+      actions.openInManaged ||
       actions.createGroup ||
       actions.moveUp ||
       actions.moveDown ||
@@ -255,6 +260,26 @@ export function WorkspaceMenu({
       >
         <GitForkIcon />
         {t('sidebar.newWorktreeTask')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.openInManaged) {
+    const managedState = actions.openInManagedState ?? 'import';
+    primary.push(
+      <DropdownMenuItem
+        key="open-in-managed"
+        className={itemClass}
+        disabled={managedState === 'importing'}
+        data-testid="workspace-menu-managed-import"
+        data-managed-import-state={managedState}
+        onSelect={actions.openInManaged}
+      >
+        {managedState === 'open' ? <ExternalLinkIcon /> : <CloudUploadIcon />}
+        {managedState === 'open'
+          ? t('managedImport.menu.open')
+          : managedState === 'importing'
+            ? t('managedImport.menu.importing')
+            : t('managedImport.menu.import')}
       </DropdownMenuItem>,
     );
   }

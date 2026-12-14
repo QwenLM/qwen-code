@@ -1,0 +1,532 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadManagedHookManifest } from './managed-hook-runtime.js';
+import { loadManagedMcpManifest } from './managed-mcp-runtime.js';
+import {
+  BRIDGE_SKILL_MARKER_FILENAME,
+  LOCAL_USER_HOOK_CATALOG_ID,
+  ManagedLocalAssetsBridgeError,
+  ensureManagedLocalAssetManifestPaths,
+  inspectManagedLocalAssets,
+  mountManagedLocalAssetsBridgeRoutes,
+  syncManagedLocalAssets,
+} from './managed-local-assets-bridge.js';
+
+describe('managed-local-assets-bridge', () => {
+  let root: string;
+  let userQwenDir: string;
+  let userSkillsDir: string;
+  let dataDir: string;
+  let trustedWorkspaceDir: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'qwen-assets-bridge-'));
+    userQwenDir = path.join(root, 'host-qwen');
+    userSkillsDir = path.join(userQwenDir, 'skills');
+    dataDir = path.join(root, 'managed-data');
+    trustedWorkspaceDir = path.join(root, 'trusted-workspace');
+    await mkdir(userSkillsDir, { recursive: true });
+    await mkdir(dataDir, { recursive: true });
+    await mkdir(trustedWorkspaceDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  async function seedHostAssets() {
+    const skillDir = path.join(userSkillsDir, 'review-helper');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: review-helper\ndescription: Review diffs safely\n---\nCheck edge cases.\n',
+    );
+    await writeFile(path.join(skillDir, 'notes.txt'), 'helper note');
+    await writeFile(path.join(skillDir, '.env'), 'SECRET_KEY=should-not-copy');
+    await writeFile(
+      path.join(skillDir, '.env.local'),
+      'LOCAL_SECRET=should-not-copy',
+    );
+
+    const settingsPayload = {
+      mcpServers: {
+        docs: {
+          command: 'npx',
+          args: ['-y', '@example/docs-mcp'],
+          env: {
+            DOCS_API_TOKEN: 'super-secret-token-value',
+          },
+          timeout: 30000,
+        },
+        remoteApi: {
+          url: 'https://mcp.example.com/v1',
+          type: 'http',
+          headers: {
+            Authorization: 'Bearer top-secret-bearer',
+          },
+        },
+        'invalid name with spaces': {
+          command: 'node',
+        },
+      },
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Write',
+            hooks: [
+              {
+                type: 'command',
+                name: 'lint-check',
+                command: 'echo ok',
+                env: { HOOK_SECRET: 'hook-secret-value' },
+                timeout: 15000,
+              },
+              {
+                type: 'http',
+                name: 'audit-webhook',
+                url: 'https://hooks.example.com/audit',
+                headers: { 'X-Api-Key': 'webhook-secret-key' },
+              },
+              {
+                type: 'function',
+                name: 'unsupported-fn',
+              },
+            ],
+          },
+        ],
+      },
+    };
+    await writeFile(
+      path.join(userQwenDir, 'settings.json'),
+      JSON.stringify(settingsPayload, null, 2),
+    );
+  }
+
+  it('initializes empty 0600 manifests by default without injecting any host settings', async () => {
+    await seedHostAssets();
+    const paths = await ensureManagedLocalAssetManifestPaths(dataDir);
+    const mcp = loadManagedMcpManifest(paths.mcpManifestPath);
+    const hooks = loadManagedHookManifest(paths.hookManifestPath);
+    expect(mcp).toEqual({ version: 1, servers: [] });
+    expect(hooks).toEqual({ version: 1, catalogs: [] });
+    if (process.platform !== 'win32') {
+      expect((await stat(paths.mcpManifestPath)).mode & 0o777).toBe(0o600);
+      expect((await stat(paths.hookManifestPath)).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it('discovers user skills, MCP servers, and hooks read-only with secret redaction and symlink rejection', async () => {
+    await seedHostAssets();
+    const externalDir = path.join(root, 'external-skill');
+    await mkdir(externalDir, { recursive: true });
+    await writeFile(
+      path.join(externalDir, 'SKILL.md'),
+      '---\nname: linked\ndescription: Linked\n---\nBody\n',
+    );
+    await symlink(externalDir, path.join(userSkillsDir, 'linked-skill'));
+
+    const snapshot = await inspectManagedLocalAssets(
+      {
+        dataDirectory: dataDir,
+        tenantId: 'local-tenant',
+        userQwenDir,
+        userSkillsDirs: [userSkillsDir],
+      },
+      { workspaceId: 'ws-1' },
+    );
+
+    expect(snapshot.skills).toHaveLength(2);
+    const reviewSkill = snapshot.skills.find((s) => s.name === 'review-helper');
+    const linkedSkill = snapshot.skills.find((s) => s.name === 'linked-skill');
+    expect(reviewSkill).toMatchObject({
+      name: 'review-helper',
+      description: 'Review diffs safely',
+      risk: 'instruction',
+      compatible: true,
+      syncStatus: 'not_synced',
+    });
+    expect(linkedSkill).toMatchObject({
+      compatible: false,
+    });
+
+    const docsMcp = snapshot.mcpServers.find((m) => m.name === 'docs');
+    const remoteMcp = snapshot.mcpServers.find((m) => m.name === 'remoteApi');
+    const invalidMcp = snapshot.mcpServers.find(
+      (m) => m.name === 'invalid name with spaces',
+    );
+    expect(docsMcp).toMatchObject({
+      transport: 'stdio',
+      envKeys: ['DOCS_API_TOKEN'],
+      compatible: true,
+      risk: 'executable',
+      requiresConfirmation: true,
+      syncStatus: 'not_synced',
+    });
+    expect(remoteMcp).toMatchObject({
+      transport: 'streamable-http',
+      headerKeys: ['Authorization'],
+      compatible: true,
+    });
+    expect(invalidMcp?.compatible).toBe(false);
+
+    const serialized = JSON.stringify(snapshot);
+    expect(serialized).not.toContain('super-secret-token-value');
+    expect(serialized).not.toContain('top-secret-bearer');
+    expect(serialized).not.toContain('hook-secret-value');
+    expect(serialized).not.toContain('webhook-secret-key');
+
+    expect(snapshot.hooks.filter((h) => h.compatible)).toHaveLength(2);
+    expect(
+      snapshot.hooks.find((h) => h.hookType === 'function')?.compatible,
+    ).toBe(false);
+  });
+
+  it('syncs skills safely into isolated worker-home without symlinks or private files and preserves idempotency and conflict protection', async () => {
+    await seedHostAssets();
+    const hostSettingsBefore = await readFile(
+      path.join(userQwenDir, 'settings.json'),
+      'utf8',
+    );
+    const bridgeOpts = {
+      dataDirectory: dataDir,
+      tenantId: 'local-tenant',
+      userQwenDir,
+      userSkillsDirs: [userSkillsDir],
+    };
+    const snapshot = await inspectManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-1',
+    });
+    const skill = snapshot.skills.find((s) => s.name === 'review-helper')!;
+
+    // First sync copies files and skips .env / .env.local
+    const first = await syncManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-1',
+      skillTarget: 'worker-home',
+      skills: [{ name: skill.name, digest: skill.digest }],
+    });
+    expect(first.skills).toEqual({
+      synced: ['review-helper'],
+      unchanged: [],
+      conflicts: [],
+    });
+
+    const destSkillDir = path.join(
+      dataDir,
+      'worker-home',
+      'skills',
+      'review-helper',
+    );
+    expect((await lstat(destSkillDir)).isSymbolicLink()).toBe(false);
+    expect(await readFile(path.join(destSkillDir, 'notes.txt'), 'utf8')).toBe(
+      'helper note',
+    );
+    await expect(stat(path.join(destSkillDir, '.env'))).rejects.toThrow();
+    await expect(stat(path.join(destSkillDir, '.env.local'))).rejects.toThrow();
+    const marker = JSON.parse(
+      await readFile(
+        path.join(destSkillDir, BRIDGE_SKILL_MARKER_FILENAME),
+        'utf8',
+      ),
+    );
+    expect(marker.sourceDigest).toBe(skill.digest);
+
+    // Second identical sync is idempotent (unchanged)
+    const second = await syncManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-1',
+      skillTarget: 'worker-home',
+      skills: [{ name: skill.name, digest: skill.digest }],
+    });
+    expect(second.skills).toEqual({
+      synced: [],
+      unchanged: ['review-helper'],
+      conflicts: [],
+    });
+
+    // Existing non-bridge project skill in target workspace triggers conflict unless overwrite: true
+    const projectSkillDir = path.join(
+      trustedWorkspaceDir,
+      '.qwen',
+      'skills',
+      'review-helper',
+    );
+    await mkdir(projectSkillDir, { recursive: true });
+    await writeFile(path.join(projectSkillDir, 'SKILL.md'), 'project custom');
+
+    const conflictResult = await syncManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-1',
+      skillTarget: 'workspace',
+      targetWorkspaceCwd: trustedWorkspaceDir,
+      skills: [{ name: skill.name, digest: skill.digest }],
+    });
+    expect(conflictResult.skills).toEqual({
+      synced: [],
+      unchanged: [],
+      conflicts: ['review-helper'],
+    });
+    expect(await readFile(path.join(projectSkillDir, 'SKILL.md'), 'utf8')).toBe(
+      'project custom',
+    );
+
+    // Host ~/.qwen remains completely untouched
+    expect(
+      await readFile(path.join(userQwenDir, 'settings.json'), 'utf8'),
+    ).toBe(hostSettingsBefore);
+  });
+
+  it('requires confirmExecutable and exact digest match before writing runtime-valid MCP and hook manifests', async () => {
+    await seedHostAssets();
+    const bridgeOpts = {
+      dataDirectory: dataDir,
+      tenantId: 'local-tenant',
+      userQwenDir,
+      userSkillsDirs: [userSkillsDir],
+    };
+    const snapshot = await inspectManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-42',
+    });
+    const docsMcp = snapshot.mcpServers.find((m) => m.name === 'docs')!;
+    const lintHook = snapshot.hooks.find((h) => h.name === 'lint-check')!;
+
+    // Missing confirmExecutable -> 400
+    await expect(
+      syncManagedLocalAssets(bridgeOpts, {
+        workspaceId: 'ws-42',
+        mcpServers: [{ name: docsMcp.name, digest: docsMcp.digest }],
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'executable_confirmation_required',
+    });
+
+    // Digest mismatch (TOCTOU) -> 409
+    await expect(
+      syncManagedLocalAssets(bridgeOpts, {
+        workspaceId: 'ws-42',
+        confirmExecutable: true,
+        mcpServers: [{ name: docsMcp.name, digest: '0'.repeat(64) }],
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'asset_digest_mismatch',
+    });
+
+    // Confirmed sync writes valid ManagedMcpManifest and ManagedHookManifest
+    const synced = await syncManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-42',
+      confirmExecutable: true,
+      mcpServers: [{ name: docsMcp.name, digest: docsMcp.digest }],
+      hooks: [{ hookId: lintHook.hookId, digest: lintHook.digest }],
+    });
+    expect(synced.mcpServers.synced).toEqual([
+      { name: 'docs', serverId: 'docs', revision: 1 },
+    ]);
+    expect(synced.hooks.synced).toEqual([lintHook.hookId]);
+    expect(synced.hooks.catalogRevision).toBe(1);
+
+    const parsedMcp = loadManagedMcpManifest(synced.mcpServers.manifestPath!);
+    expect(parsedMcp.servers).toHaveLength(1);
+    expect(parsedMcp.servers[0]).toMatchObject({
+      tenantId: 'local-tenant',
+      workspaceId: 'ws-42',
+      serverId: 'docs',
+      serverRevision: 1,
+      transport: 'stdio',
+      command: 'npx',
+    });
+
+    const parsedHooks = loadManagedHookManifest(synced.hooks.manifestPath!);
+    expect(parsedHooks.catalogs).toHaveLength(1);
+    expect(parsedHooks.catalogs[0]).toMatchObject({
+      tenantId: 'local-tenant',
+      workspaceId: 'ws-42',
+      catalogId: LOCAL_USER_HOOK_CATALOG_ID,
+      catalogRevision: 1,
+    });
+
+    // Idempotent repeat does not bump revisions
+    const repeated = await syncManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-42',
+      confirmExecutable: true,
+      mcpServers: [{ name: docsMcp.name, digest: docsMcp.digest }],
+      hooks: [{ hookId: lintHook.hookId, digest: lintHook.digest }],
+    });
+    expect(repeated.mcpServers.synced).toEqual([]);
+    expect(repeated.mcpServers.unchanged).toEqual(['docs']);
+    expect(repeated.hooks.synced).toEqual([]);
+    expect(repeated.hooks.unchanged).toEqual([lintHook.hookId]);
+    expect(repeated.hooks.catalogRevision).toBe(1);
+  });
+
+  it('enforces trusted workspace checks and JSON content type on HTTP routes', async () => {
+    await seedHostAssets();
+    const app = express();
+    mountManagedLocalAssetsBridgeRoutes(app, {
+      dataDirectory: dataDir,
+      tenantId: 'local-tenant',
+      userQwenDir,
+      userSkillsDirs: [userSkillsDir],
+      resolveTrustedWorkspaceCwd: (cwd) =>
+        cwd === trustedWorkspaceDir ? trustedWorkspaceDir : null,
+    });
+    const server = createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('missing port');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    try {
+      const untrustedRes = await fetch(
+        `${baseUrl}/managed/local-assets?workspaceId=ws-1&skillTarget=workspace&targetWorkspaceCwd=${encodeURIComponent('/tmp/untrusted')}`,
+      );
+      expect(untrustedRes.status).toBe(403);
+      expect(await untrustedRes.json()).toMatchObject({
+        error: 'untrusted_workspace',
+      });
+
+      const okRes = await fetch(
+        `${baseUrl}/managed/local-assets?workspaceId=ws-1`,
+      );
+      expect(okRes.status).toBe(200);
+      expect(okRes.headers.get('cache-control')).toBe('no-store');
+      const body = (await okRes.json()) as {
+        skills: Array<{ name: string; digest: string }>;
+      };
+      expect(body.skills.some((s) => s.name === 'review-helper')).toBe(true);
+
+      const badContentType = await fetch(
+        `${baseUrl}/managed/local-assets/sync`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain' },
+          body: '{}',
+        },
+      );
+      expect(badContentType.status).toBe(415);
+
+      const reviewSkill = body.skills.find((s) => s.name === 'review-helper')!;
+      const syncRes = await fetch(`${baseUrl}/managed/local-assets/sync`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: 'ws-1',
+          skillTarget: 'workspace',
+          targetWorkspaceCwd: trustedWorkspaceDir,
+          skills: [{ name: reviewSkill.name, digest: reviewSkill.digest }],
+        }),
+      });
+      expect(syncRes.status).toBe(200);
+      expect(await syncRes.json()).toMatchObject({
+        skills: { synced: ['review-helper'], unchanged: [], conflicts: [] },
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('rejects symlink files nested inside a skill directory', async () => {
+    const skillDir = path.join(userSkillsDir, 'nested-symlink');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: nested-symlink\ndescription: Has nested symlink\n---\nBody\n',
+    );
+    const outsideSecret = path.join(root, 'secret.txt');
+    await writeFile(outsideSecret, 'top-secret');
+    await symlink(outsideSecret, path.join(skillDir, 'leak.txt'));
+
+    const snapshot = await inspectManagedLocalAssets(
+      {
+        dataDirectory: dataDir,
+        tenantId: 'local-tenant',
+        userQwenDir,
+        userSkillsDirs: [userSkillsDir],
+      },
+      { workspaceId: 'ws-1' },
+    );
+    const entry = snapshot.skills.find((s) => s.name === 'nested-symlink');
+    expect(entry?.compatible).toBe(false);
+    await expect(
+      syncManagedLocalAssets(
+        {
+          dataDirectory: dataDir,
+          tenantId: 'local-tenant',
+          userQwenDir,
+          userSkillsDirs: [userSkillsDir],
+        },
+        {
+          workspaceId: 'ws-1',
+          skills: [{ name: 'nested-symlink', digest: entry!.digest }],
+        },
+      ),
+    ).rejects.toBeInstanceOf(ManagedLocalAssetsBridgeError);
+  });
+
+  it('serializes concurrent manifest syncs and rejects duplicate conflicting digests in one request', async () => {
+    await seedHostAssets();
+    const bridgeOpts = {
+      dataDirectory: dataDir,
+      tenantId: 'local-tenant',
+      userQwenDir,
+      userSkillsDirs: [userSkillsDir],
+    };
+    const snapshot = await inspectManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-race',
+    });
+    const docsMcp = snapshot.mcpServers.find((m) => m.name === 'docs')!;
+    const remoteMcp = snapshot.mcpServers.find((m) => m.name === 'remoteApi')!;
+
+    await expect(
+      syncManagedLocalAssets(bridgeOpts, {
+        workspaceId: 'ws-race',
+        confirmExecutable: true,
+        mcpServers: [
+          { name: docsMcp.name, digest: docsMcp.digest },
+          { name: docsMcp.name, digest: 'f'.repeat(64) },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'duplicate_asset_in_request',
+    });
+
+    const [r1, r2] = await Promise.all([
+      syncManagedLocalAssets(bridgeOpts, {
+        workspaceId: 'ws-race',
+        confirmExecutable: true,
+        mcpServers: [{ name: docsMcp.name, digest: docsMcp.digest }],
+      }),
+      syncManagedLocalAssets(bridgeOpts, {
+        workspaceId: 'ws-race',
+        confirmExecutable: true,
+        mcpServers: [{ name: remoteMcp.name, digest: remoteMcp.digest }],
+      }),
+    ]);
+    expect(r1.mcpServers.synced).toHaveLength(1);
+    expect(r2.mcpServers.synced).toHaveLength(1);
+    const persisted = loadManagedMcpManifest(r2.mcpServers.manifestPath!);
+    expect(persisted.servers.map((s) => s.serverId).sort()).toEqual([
+      'docs',
+      'remoteApi',
+    ]);
+  });
+});

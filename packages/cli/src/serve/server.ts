@@ -2767,7 +2767,13 @@ export function createServeApp(
 
   if (deps.managedLocalWeb) {
     app.use(
-      ['/managed/boot', '/managed/acp', '/api/agent', '/v1/agents'],
+      [
+        '/managed/boot',
+        '/managed/acp',
+        '/managed/local-assets',
+        '/api/agent',
+        '/v1/agents',
+      ],
       (req, res, next) => {
         if (listenerIdentityOf(req).kind !== 'primary') {
           res.status(403).json({ error: 'primary_listener_required' });
@@ -2776,7 +2782,17 @@ export function createServeApp(
         next();
       },
     );
-    mountManagedLocalWeb(app, deps.managedLocalWeb);
+    mountManagedLocalWeb(app, {
+      ...deps.managedLocalWeb,
+      resolveTrustedWorkspaceCwd: (cwd) => {
+        const entry = workspaceRegistry.getManagedEntryByWorkspaceCwd(
+          path.resolve(cwd),
+        );
+        return entry?.state === 'active' && entry.current?.runtime.trusted
+          ? entry.current.runtime.workspaceCwd
+          : null;
+      },
+    });
   }
 
   installJsonBodyParser(app);

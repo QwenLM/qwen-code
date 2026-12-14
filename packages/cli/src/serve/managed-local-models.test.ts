@@ -1,23 +1,44 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { loadSettings } from '../config/settings.js';
-import { loadManagedLocalModels } from './managed-local-models.js';
+import {
+  MANAGED_LOCAL_MODEL_ROUTE_PREFIX,
+  encodeManagedLocalModelId,
+  hasCachedQwenOAuthCredentials,
+  loadManagedLocalModels,
+  matchesHostedConfiguredModel,
+} from './managed-local-models.js';
 
 vi.mock('../config/settings.js', () => ({ loadSettings: vi.fn() }));
+
+let isolatedQwenHome: string;
+
+beforeEach(() => {
+  isolatedQwenHome = mkdtempSync(path.join(os.tmpdir(), 'qwen-local-models-'));
+  vi.stubEnv('QWEN_HOME', isolatedQwenHome);
+  vi.mocked(loadSettings).mockReturnValue({ merged: {} } as ReturnType<
+    typeof loadSettings
+  >);
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  rmSync(isolatedQwenHome, { recursive: true, force: true });
 });
 
 describe('local Managed model catalog', () => {
-  beforeEach(() => {
-    vi.mocked(loadSettings).mockReturnValue({ merged: {} } as ReturnType<
-      typeof loadSettings
-    >);
-  });
-
-  it('uses deployment settings and returns only unique conversation model IDs and labels', () => {
+  it('preserves unique conversation IDs and disambiguates multi-provider duplicates without dropping them', () => {
     const merged = {
       model: { name: 'selected' },
       security: { auth: { selectedType: 'openai' } },
@@ -41,13 +62,54 @@ describe('local Managed model catalog', () => {
     vi.mocked(loadSettings).mockReturnValue({ merged } as unknown as ReturnType<
       typeof loadSettings
     >);
-    expect(loadManagedLocalModels()).toEqual({
-      defaultModelId: 'selected',
-      models: [
-        { modelId: 'selected', label: 'Selected model' },
-        { modelId: 'other', label: 'other' },
-      ],
+    const result = loadManagedLocalModels();
+    expect(result.defaultModelId).toBe('selected');
+    expect(result.models[0]).toEqual({
+      modelId: 'selected',
+      label: 'Selected model',
     });
+    expect(result.models).toContainEqual({
+      modelId: 'other',
+      label: 'other',
+    });
+
+    const sharedOneId = encodeManagedLocalModelId({
+      id: 'shared',
+      authType: AuthType.USE_OPENAI,
+      registryBaseUrl: 'https://one/v1',
+    });
+    const sharedTwoId = encodeManagedLocalModelId({
+      id: 'shared',
+      authType: AuthType.USE_OPENAI,
+      registryBaseUrl: 'https://two/v1',
+    });
+    const crossOpenAiId = encodeManagedLocalModelId({
+      id: 'cross-wire',
+      authType: AuthType.USE_OPENAI,
+    });
+    const crossAnthropicId = encodeManagedLocalModelId({
+      id: 'cross-wire',
+      authType: AuthType.USE_ANTHROPIC,
+    });
+    expect(result.models).toContainEqual({
+      modelId: sharedOneId,
+      label: 'shared (openai · one)',
+    });
+    expect(result.models).toContainEqual({
+      modelId: sharedTwoId,
+      label: 'shared (openai · two)',
+    });
+    expect(result.models).toContainEqual({
+      modelId: crossOpenAiId,
+      label: 'cross-wire (openai)',
+    });
+    expect(result.models).toContainEqual({
+      modelId: crossAnthropicId,
+      label: 'cross-wire (anthropic)',
+    });
+    expect(result.models).toHaveLength(6);
+    expect(JSON.stringify(result.models)).not.toContain('secret-key');
+
     expect(loadSettings).toHaveBeenCalledWith(process.cwd(), {
       skipLoadEnvironment: true,
       skipWorkspaceSettings: true,
@@ -57,18 +119,126 @@ describe('local Managed model catalog', () => {
       modelProvidersConfig: merged.modelProviders,
       providerProtocolConfig: merged.providerProtocol,
     }).getAllConfiguredModels();
-    for (const model of loadManagedLocalModels().models) {
+    for (const model of result.models) {
+      expect(model.modelId.length).toBeLessThanOrEqual(128);
       expect(
-        harnessModels.filter((entry) => entry.id === model.modelId),
+        harnessModels.filter((entry) =>
+          matchesHostedConfiguredModel(entry, model.modelId),
+        ),
       ).toHaveLength(1);
     }
   });
 
-  it('keeps the existing default fallback when no provider models are configured', () => {
+  it('keeps the existing default fallback when no provider models or cached OAuth credentials exist', () => {
     expect(loadManagedLocalModels()).toEqual({
       models: [],
       defaultModelId: undefined,
     });
+  });
+
+  it('exposes QWEN_OAUTH models when valid cached OAuth credentials exist and selects default', () => {
+    writeFileSync(
+      path.join(isolatedQwenHome, 'oauth_creds.json'),
+      JSON.stringify({
+        access_token: 'tok-live',
+        refresh_token: 'ref-live',
+        expiry_date: Date.now() + 60_000,
+      }),
+      { mode: 0o600 },
+    );
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: {
+        security: { auth: { selectedType: AuthType.QWEN_OAUTH } },
+        model: { name: 'coder-model' },
+      },
+    } as unknown as ReturnType<typeof loadSettings>);
+
+    expect(hasCachedQwenOAuthCredentials()).toBe(true);
+    const result = loadManagedLocalModels();
+    expect(result).toEqual({
+      defaultModelId: 'coder-model',
+      models: [{ modelId: 'coder-model', label: 'coder-model' }],
+    });
+  });
+
+  it('rejects expired non-refreshable OAuth credentials and symlinked credential files', () => {
+    const expiredPath = path.join(isolatedQwenHome, 'oauth_creds.json');
+    writeFileSync(
+      expiredPath,
+      JSON.stringify({
+        access_token: 'tok-expired',
+        expiry_date: Date.now() - 5_000,
+      }),
+    );
+    expect(hasCachedQwenOAuthCredentials()).toBe(false);
+    expect(loadManagedLocalModels().models).toEqual([]);
+
+    const outside = path.join(isolatedQwenHome, 'outside');
+    mkdirSync(outside);
+    const realFile = path.join(outside, 'creds.json');
+    writeFileSync(realFile, JSON.stringify({ refresh_token: 'ref-token' }));
+    rmSync(expiredPath);
+    symlinkSync(realFile, expiredPath);
+    expect(hasCachedQwenOAuthCredentials()).toBe(false);
+  });
+
+  it('disambiguates a custom coder-model against the built-in qwen-oauth entry even when OAuth is signed out', () => {
+    const merged = {
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'coder-model' },
+      modelProviders: {
+        openai: [{ id: 'coder-model', name: 'Custom Coder' }],
+      },
+    };
+    vi.mocked(loadSettings).mockReturnValue({ merged } as unknown as ReturnType<
+      typeof loadSettings
+    >);
+    const result = loadManagedLocalModels();
+    expect(result.models).toHaveLength(1);
+    expect(
+      result.models[0]!.modelId.startsWith(MANAGED_LOCAL_MODEL_ROUTE_PREFIX),
+    ).toBe(true);
+    expect(result.defaultModelId).toBe(result.models[0]!.modelId);
+    const harnessModels = new ModelsConfig({
+      modelProvidersConfig: merged.modelProviders,
+    }).getAllConfiguredModels();
+    expect(
+      harnessModels.filter((entry) =>
+        matchesHostedConfiguredModel(entry, result.models[0]!.modelId),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('encodes model IDs longer than 128 chars, strips control characters from labels, and drops control-char IDs', () => {
+    const longId = `gateway/${'segment-'.repeat(20)}end`;
+    expect(longId.length).toBeGreaterThan(128);
+    const merged = {
+      modelProviders: {
+        openai: [
+          { id: longId, name: 'Long\nLabel\u0007' },
+          { id: 'bad\nid', name: 'Bad ID' },
+        ],
+      },
+    };
+    vi.mocked(loadSettings).mockReturnValue({ merged } as unknown as ReturnType<
+      typeof loadSettings
+    >);
+    const result = loadManagedLocalModels();
+    expect(result.models).toHaveLength(1);
+    const [entry] = result.models;
+    expect(entry!.modelId.startsWith(MANAGED_LOCAL_MODEL_ROUTE_PREFIX)).toBe(
+      true,
+    );
+    expect(entry!.modelId.length).toBeLessThanOrEqual(128);
+    expect(entry!.label).toBe('Long Label');
+    const harnessModels = new ModelsConfig({
+      modelProvidersConfig: merged.modelProviders,
+    }).getAllConfiguredModels();
+    expect(
+      harnessModels.filter((candidate) =>
+        matchesHostedConfiguredModel(candidate, entry!.modelId),
+      ),
+    ).toHaveLength(1);
   });
 
   it.each(['qwen-oauth', 'openai'])(
@@ -103,5 +273,29 @@ describe('local Managed model catalog', () => {
       ],
       defaultModelId: 'model-b',
     });
+  });
+
+  it('disambiguates defaultModelId by settings.model.baseUrl when the same provider defines duplicate model IDs', () => {
+    const merged = {
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'shared', baseUrl: 'https://two/v1' },
+      modelProviders: {
+        openai: [
+          { id: 'shared', baseUrl: 'https://one/v1' },
+          { id: 'shared', baseUrl: 'https://two/v1' },
+        ],
+      },
+    };
+    vi.mocked(loadSettings).mockReturnValue({ merged } as unknown as ReturnType<
+      typeof loadSettings
+    >);
+    const expectedDefault = encodeManagedLocalModelId({
+      id: 'shared',
+      authType: AuthType.USE_OPENAI,
+      registryBaseUrl: 'https://two/v1',
+    });
+    const result = loadManagedLocalModels();
+    expect(result.defaultModelId).toBe(expectedDefault);
+    expect(result.models[0]?.modelId).toBe(expectedDefault);
   });
 });
