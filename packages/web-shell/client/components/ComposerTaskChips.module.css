@@ -39,6 +39,16 @@
   cursor: pointer;
 }
 
+@supports (container-type: inline-size) {
+  @container (max-width: 480px) {
+    .chip {
+      gap: 4px;
+      padding-inline: 7px 8px;
+      font-size: 12px;
+    }
+  }
+}
+
 .chip:hover,
 .chip:focus-visible,
 .chip[aria-expanded='true'] {

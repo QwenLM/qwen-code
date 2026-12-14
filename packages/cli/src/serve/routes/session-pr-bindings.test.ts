@@ -11,11 +11,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PR_BINDING_ROLES } from '@qwen-code/channel-base';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   PR_BINDING_ROLES as CORE_PR_BINDING_ROLES,
-  Storage,
   upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   WorkspaceEntry,
