@@ -332,7 +332,8 @@ describe('ComposerTaskChips', () => {
     expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
       'workflow',
     ]);
-    expect(chips()[0]!.textContent).toBe('run wf-11m 5s');
+    expect(chips()[0]!.textContent).toContain('run wf-1');
+    expect(chips()[0]!.textContent).toContain('1m 5s');
   });
 
   it('opens the task directly when its chip stands for one task', () => {

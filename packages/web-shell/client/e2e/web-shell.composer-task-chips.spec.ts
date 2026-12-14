@@ -277,7 +277,7 @@ test('a workflow chip above the composer locates and opens the run', async ({
 
   const chip = page
     .getByTestId('composer-task-chips')
-    .getByRole('button', { name: '1 workflow' });
+    .locator('[data-kind="workflow"]');
   await expect(chip).toBeVisible();
   const node = page.locator('[data-workflow-dispatch="correctness"]');
   await expect(node).not.toBeInViewport();
@@ -317,7 +317,7 @@ test('a located workflow stays open as the same turn adds tools @smoke', async (
   );
   const chip = page
     .getByTestId('composer-task-chips')
-    .getByRole('button', { name: '1 workflow' });
+    .locator('[data-kind="workflow"]');
   const node = page.locator('[data-workflow-dispatch="correctness"]');
   await chip.click();
   await expect(node).toBeVisible();
@@ -532,7 +532,7 @@ test('clicking an expanded single-task shell chip again collapses its detail pan
 
   const chip = page
     .getByTestId('composer-task-chips')
-    .getByRole('button', { name: '1 shell' });
+    .locator('[data-kind="shell"]');
   const panelExplain = page.getByTestId('artifact-panel-explain');
 
   await expect(chip).toHaveAttribute('aria-expanded', 'false');
@@ -589,7 +589,7 @@ test('clicking an unlinked workflow chip again cancels its pending dialog', asyn
   await tasksPolled;
   const chip = page
     .getByTestId('composer-task-chips')
-    .getByRole('button', { name: '1 workflow' });
+    .locator('[data-kind="workflow"]');
   await expect(chip).toBeVisible();
   let requests = 0;
   let releaseResponse!: () => void;
@@ -807,7 +807,7 @@ test('the shell detail panel offers "?" and mirrors the explanation in place', a
   // The single-task shell chip opens its detail panel.
   await page
     .getByTestId('composer-task-chips')
-    .getByRole('button', { name: '1 shell' })
+    .locator('[data-kind="shell"]')
     .click();
   const panelExplain = page.getByTestId('artifact-panel-explain');
   await expect(panelExplain).toBeVisible();
@@ -850,7 +850,7 @@ test('an expired reveal does not reopen a collapsed workflow on sibling approval
   );
   await page
     .getByTestId('composer-task-chips')
-    .getByRole('button', { name: '1 workflow' })
+    .locator('[data-kind="workflow"]')
     .click();
   const graph = page.locator('[data-workflow-dispatch="correctness"]');
   await expect(graph).toBeVisible();
@@ -897,16 +897,21 @@ test('keyboard focus leaving task choices closes the list', async ({
     .getByTestId('composer-task-open')
     .filter({ hasText: 'Update the docs' });
   const explains = list.getByTestId('composer-task-explain');
+  const stops = list.getByTestId('composer-task-stop');
   await chip.focus();
   await page.keyboard.press('Enter');
   await expect(firstOpen).toBeFocused();
-  // Each row offers two actions: open the task, then ask "?" about it.
+  // Each row offers three actions: open the task, ask "?" about it, or stop it.
   await page.keyboard.press('Tab');
   await expect(explains.first()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(stops.first()).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(secondOpen).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(explains.last()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(stops.last()).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(chip).toBeFocused();
   await expect(list).toBeVisible();
@@ -948,7 +953,7 @@ test('selection and task completion keep focus near the composer', async ({
   await page.keyboard.press('Enter');
   await expect(firstOpen).toBeFocused();
   scenario.workflowTasks = [first, { ...second, status: 'completed' }];
-  await expect(chip).toHaveText('1 workflow');
+  await expect(chip).toContainText('Review and fix');
   await expect(list).toHaveCount(0);
   await expect(chip).toBeFocused();
 
@@ -1246,7 +1251,7 @@ test('streaming status and background shell chips share a single row on wide vie
 
   const streaming = page.locator('[data-web-shell-streaming-status]');
   const chips = page.getByTestId('composer-task-chips');
-  const shellChip = chips.getByRole('button', { name: '1 shell' });
+  const shellChip = chips.locator('[data-kind="shell"]');
   await expect(shellChip).toBeVisible();
   await expect(streaming).toHaveCount(0);
   const idleBeforeStream = await settledRowGeometry(page);
@@ -1278,7 +1283,7 @@ test('streaming status and background shell chips share a single row on wide vie
   // On narrow viewports where both cannot fit on one line, chips wrap onto a
   // second row and every child and control stays inside both composer edges.
   scenario.workflowTasks = [firstShell, secondShell, workflowTask()];
-  await expect(chips.getByRole('button', { name: '1 workflow' })).toBeVisible();
+  await expect(chips.locator('[data-kind="workflow"]')).toBeVisible();
   await resizeAndSettle(page, { width: 390, height: 844 });
   const narrow = await armer.armAndSnapshot(
     ' Still running on narrow viewport...',
@@ -1474,7 +1479,7 @@ async function openRtlSession(
   await expect(chips.getByRole('button', { name: '2 shells' })).toBeVisible({
     timeout: 40_000,
   });
-  await expect(chips.getByRole('button', { name: '1 workflow' })).toBeVisible();
+  await expect(chips.locator('[data-kind="workflow"]')).toBeVisible();
   await page.evaluate(() => {
     document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'rtl');
   });
@@ -1569,7 +1574,7 @@ test('the shared status row collapses when empty and only tightens the streaming
   // vertical padding to align with the 26px chip height and the row gains its
   // 6px bottom margin above the composer.
   scenario.workflowTasks = [shell];
-  await expect(chips.getByRole('button', { name: '1 shell' })).toBeVisible();
+  await expect(chips.locator('[data-kind="shell"]')).toBeVisible();
   const shared = await armer.armAndSnapshot(
     'Streaming beside a background shell.',
   );

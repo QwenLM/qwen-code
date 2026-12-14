@@ -15,7 +15,7 @@ import {
   formatComposerTaskDuration,
   formatShellTaskSummary,
   getComposerTaskTitle,
-  isBlockingAgentTask,
+  isBackgroundChipTask,
   requiresStopConfirmation,
 } from './composerTaskHelpers';
 
@@ -106,13 +106,13 @@ describe('composerTaskHelpers', () => {
     expect(canStopComposerTask(makeAgent({ status: 'paused' }))).toBe(true);
     expect(canStopComposerTask(makeAgent({ status: 'failed' }))).toBe(false);
 
-    expect(isBlockingAgentTask(makeAgent({ isBackgrounded: false }))).toBe(
+    expect(isBackgroundChipTask(makeShell())).toBe(true);
+    expect(isBackgroundChipTask(makeAgent({ isBackgrounded: true }))).toBe(
       true,
     );
-    expect(isBlockingAgentTask(makeAgent({ isBackgrounded: true }))).toBe(
+    expect(isBackgroundChipTask(makeAgent({ isBackgrounded: false }))).toBe(
       false,
     );
-    expect(isBlockingAgentTask(makeShell())).toBe(false);
     expect(requiresStopConfirmation(makeAgent({ isBackgrounded: false }))).toBe(
       true,
     );

@@ -150,7 +150,7 @@ for (const width of [1280, 390]) {
     ]);
     const chip = page
       .getByTestId('composer-task-chips')
-      .getByRole('button', { name: '1 shell' });
+      .locator('[data-kind="shell"]');
     await expect(chip).toBeVisible();
     // A single-task chip opens its detail directly (no list row).
     await chip.click();
@@ -172,7 +172,7 @@ for (const width of [1280, 390]) {
     ]);
     const chip = page
       .getByTestId('composer-task-chips')
-      .getByRole('button', { name: '1 monitor' });
+      .locator('[data-kind="monitor"]');
     await expect(chip).toBeVisible();
     await chip.click();
     const stop = page.getByRole('button', { name: 'Stop', exact: true });

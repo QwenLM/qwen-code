@@ -46,7 +46,7 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 - **New pure helper** `packages/web-shell/client/utils/session-background-status.ts`:
   - `classifySessionBackgroundState(session)` classifies a session into `'none' | 'background-only' | 'concurrent-background'` and exposes `backgroundOnly`, `concurrentBackground`, and `hasBackgroundTasks`.
   - `shouldShowSidebarBackgroundTag(opts)` decides when to render a non-hover compact dual-channel badge (icon + short text + semantic tint) in the sidebar row.
-  - `resolveLastChatTimestamp(session)` picks `session.lastUserPromptAt ?? session.recencyAt ?? session.modified` as the main-conversation time basis when explicit formatted `time` needs context.
+  - `resolveLastChatTimestamp(session)` picks `session.lastUserPromptAt ?? session.recencyAt` as the main-conversation time basis without falling back to maintenance timestamps.
 - **`WebShellSidebar.tsx` (net `<= 40` lines) & `WebShellSidebar.module.css`**:
   - Preserve existing left status dots (`data-web-shell-session-background-running`, `data-web-shell-session-running`, unread precedence, and CSS hover rules).
   - Add a compact, non-hover dual-channel tag (`data-web-shell-session-background-tag="background-only" | "concurrent"`) rendered next to the title/meta slot:
@@ -63,18 +63,19 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 - **New helper module** `packages/web-shell/client/components/composer/composerTaskHelpers.ts`:
   - `formatShellTaskSummary(command, description)`: prefers trimmed `description` when distinct from raw command; otherwise strips leading blank/comment lines and shell boilerplate (`export ...`, `set -...`, `shopt ...`, leading `cd ... &&`, leading `KEY=val` assignments) to surface the actual command.
   - `getComposerTaskTitle(task)`: resolves human-readable summary across shell, monitor, agent, workflow, sub-session, and remote-run tasks.
-  - `canStopComposerTask(task)` & `isBlockingAgentTask(task)`: identifies stoppable tasks (`running` shell/monitor, `running`/`paused`/`pending` agent) and flags blocking foreground agents (`kind === 'agent' && isBackgrounded === false`).
+  - `canStopComposerTask(task)` & `requiresStopConfirmation(task)`: identifies stoppable tasks (`running` shell/monitor, `running`/`paused` agent, `running`/`pausing`/`paused` workflow) and flags blocking foreground agents/workflows (`(kind === 'agent' || kind === 'workflow') && isBackgrounded === false`).
+  - `isBackgroundChipTask(task)`: identifies genuinely backgrounded single-task chips (`shell`, `monitor`, or `isBackgrounded === true` agent/workflow) so their compact `BG` badge stays fixed-width across idle/streaming transitions while shifting to amber highlight when `mainPromptIdle` is true.
   - `formatComposerTaskDuration(task, now)`: computes live elapsed time for running tasks (`Math.max(runtimeMs ?? 0, now - startTime)`) and fixed duration for paused/settled snapshots.
   - `cancelComposerTask(actions, task, onMutated)`: invokes `actions.cancelTask(task.id, task.kind)` and triggers a background task refresh.
 - **`ComposerTaskChips.tsx` & `ComposerTaskChips.module.css`**:
   - Accept optional `onCancelTask?: (task: ComposerChipTask) => Promise<void> | void` and `mainPromptIdle?: boolean`.
   - Enable `useSharedNow` whenever a single-task chip is running OR an expanded multi-task list has a running task.
-  - Single-task chip layout (for non-waiting single tasks): category icon + single-line truncated summary (`overflow: hidden; text-overflow: ellipsis; white-space: nowrap`, full text exposed via `aria-describedby` + `sr-only` and `title`) + live ticking elapsed time. When `mainPromptIdle` is true, expose a clear background-resident visual/semantic cue (`data-background-idle="true"` and compact background badge/aria context).
+  - Single-task chip layout (for non-waiting single tasks): category icon + single-line truncated summary (`overflow: hidden; text-overflow: ellipsis; white-space: nowrap`, full text exposed via `aria-describedby` + `sr-only` and `title`) + live ticking elapsed time. Background tasks display a compact `BG` tag that shifts to amber highlight with `data-background-idle="true"` when `mainPromptIdle` is true, avoiding horizontal chip jumps when turns start or end.
   - Multi-task chips (`count > 1`) retain compact grouped count labels (`2 shells`, `2 workflows`) and show improved titles, live ticking durations, and inline stop buttons in each row of the expanded popover list.
   - Inline quick-stop button:
     - Rendered as a sibling button beside a single stoppable chip (inside the chip group, avoiding nested `<button>`) and at the trailing edge of each stoppable row in the expanded list.
     - Uses negative-margin hitbox expansion with `background-clip: content-box` on coarse pointers so touch hit targets meet mobile usability standards with zero layout shift.
-    - Clicking Stop on a blocking agent (`isBlockingAgentTask(task)`) enters a two-step confirmation state (`Confirm stop` + cancel/Escape rollback) before invoking `onCancelTask`.
+    - Clicking Stop on a blocking task (`requiresStopConfirmation(task)`) enters a two-step confirmation state (`Confirm stop` + cancel/Escape/outside-click rollback) before invoking `onCancelTask`; cancellation failures surface an inline alert message (`role="alert"`) and re-enable the control.
     - Preserves ArrowLeft/ArrowRight/ArrowUp/ArrowDown/Escape/Enter keyboard navigation and focus restoration.
 
 ### 3. Transcript Background Shell Card & Direct Entry to `ShellTaskDetail`

@@ -46,7 +46,7 @@
 - **新建纯工具模块** `packages/web-shell/client/utils/session-background-status.ts`：
   - `classifySessionBackgroundState(session)` 将会话归类为 `'none' | 'background-only' | 'concurrent-background'`，并提供 `backgroundOnly`、`concurrentBackground`、`hasBackgroundTasks`。
   - `shouldShowSidebarBackgroundTag(opts)` 统一判定侧栏行何时显示非 hover 的紧凑双通道状态标记（图标 + 短标签 + 语义色）。
-  - `resolveLastChatTimestamp(session)` 按 `session.lastUserPromptAt ?? session.recencyAt ?? session.modified` 解析主对话时间基准。
+  - `resolveLastChatTimestamp(session)` 按 `session.lastUserPromptAt ?? session.recencyAt` 解析主对话时间基准，绝不回退到维护型时间戳。
 - **`WebShellSidebar.tsx`（净增 `<= 40` 行）与 `WebShellSidebar.module.css`**：
   - 保留原有左侧状态圆点（`data-web-shell-session-background-running`、`data-web-shell-session-running`、未读优先级与 hover CSS 规则）。
   - 在标题/元信息邻近位置增加紧凑的非 hover 双通道状态标记（`data-web-shell-session-background-tag="background-only" | "concurrent"`）：
@@ -63,18 +63,19 @@
 - **新建辅助模块** `packages/web-shell/client/components/composer/composerTaskHelpers.ts`：
   - `formatShellTaskSummary(command, description)`：优先使用与原始命令不同的 `description.trim()`；否则剥离前导空行、注释行与 `export ...`、`set -...`、`shopt ...`、`cd ... &&`、前导环境变量赋值等样板片段，提炼核心业务命令。
   - `getComposerTaskTitle(task)`：统一计算 shell、monitor、agent、workflow、跨会话与远端运行任务的可读摘要。
-  - `canStopComposerTask(task)` 与 `isBlockingAgentTask(task)`：判定可停止任务（运行中的 shell/monitor，以及 running/paused/pending 的 agent）与阻塞主回合的前台子代理（`kind === 'agent' && isBackgrounded === false`）。
+  - `canStopComposerTask(task)` 与 `requiresStopConfirmation(task)`：判定可停止任务（运行中的 shell/monitor、running/paused 的 agent、running/pausing/paused 的 workflow）与阻塞主回合的前台子代理/工作流（`(kind === 'agent' || kind === 'workflow') && isBackgrounded === false`）。
+  - `isBackgroundChipTask(task)`：识别后台任务单胶囊（shell、monitor 或 `isBackgrounded === true` 的 agent/workflow），使其紧凑 `后台 / BG` 徽标在空闲与流式回合切换时保持等宽零水平位移，并在 `mainPromptIdle` 为真时切换为醒目琥珀高亮。
   - `formatComposerTaskDuration(task, now)`：对运行中任务结合 `useSharedNow` 实时计算耗时，对暂停/静态快照保留记录耗时。
   - `cancelComposerTask(actions, task, onMutated)`：统一调用 `actions.cancelTask(task.id, task.kind)` 并触发刷新。
 - **`ComposerTaskChips.tsx` 与 `ComposerTaskChips.module.css`**：
   - 新增可选 props：`onCancelTask?: (task: ComposerChipTask) => Promise<void> | void` 与 `mainPromptIdle?: boolean`。
   - 只要存在运行中的单任务胶囊，或展开列表内有运行中任务，即订阅 `useSharedNow` 平滑走秒。
-  - 单任务胶囊（非 waiting 态）直接展示：类别图标 + 单行省略摘要（`overflow: hidden; text-overflow: ellipsis; white-space: nowrap`，全文通过 `aria-describedby` + `sr-only` 与 `title` 暴露）+ 实时计时；当 `mainPromptIdle` 为真时附加清晰的「后台运行中」视觉与无障碍提示（`data-background-idle="true"`）。
+  - 单任务胶囊（非 waiting 态）直接展示：类别图标 + 单行省略摘要（`overflow: hidden; text-overflow: ellipsis; white-space: nowrap`，全文通过 `aria-describedby` + `sr-only` 与 `title` 暴露）+ 实时计时；后台任务单胶囊展示紧凑 `后台 / BG` 标识，当 `mainPromptIdle` 为真时以琥珀色高亮并附带 `data-background-idle="true"`，回合启停时不引发胶囊水平跳动。
   - 多任务合并胶囊（`count > 1`）保持 `2 shells` / `2 workflows` 计数格式，展开列表每行展示优化摘要、实时计时与行内停止按钮。
   - 行内快捷停止按钮：
     - 单任务胶囊旁作为同组兄弟按钮渲染（避免非法嵌套 `<button>`），展开列表每行尾部同步提供。
     - 在触屏设备上采用 `padding + 等额负 margin + background-clip: content-box` 扩大可点击热区，零布局位移代价。
-    - 对 `blocking` agent 触发停止时进入二次确认态（显示确认停止与取消，按 `Escape` 撤销），防止误杀阻塞回合的子代理。
+    - 对阻塞型任务（`requiresStopConfirmation(task)`）触发停止时进入二次确认态（显示确认停止与取消，按 `Escape` 或点击外部撤销），防止误杀阻塞回合的任务；取消失败时通过 `role="alert"` 明确展示错误并恢复按钮状态。
     - 完整保留现有方向键 / `Escape` / `Enter` 键盘导航与焦点恢复契约。
 
 ### 3. 聊天转录区后台 Shell 卡片与 `ShellTaskDetail` 直达入口

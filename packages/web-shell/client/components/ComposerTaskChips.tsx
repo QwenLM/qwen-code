@@ -41,6 +41,7 @@ import {
   canStopComposerTask,
   formatComposerTaskDuration,
   getComposerTaskTitle,
+  isBackgroundChipTask,
   requiresStopConfirmation,
 } from './composer/composerTaskHelpers';
 import { formatRuntime } from '../utils/formatRuntime';
@@ -192,6 +193,14 @@ export const ComposerTaskChips = forwardRef<
   const [stoppingKeys, setStoppingKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [stopError, setStopError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const openGroup: ComposerTaskChipGroup | undefined = groups.find(
     (group) => group.kind === openKind && group.tasks.length > 1,
   );
@@ -372,6 +381,7 @@ export const ComposerTaskChips = forwardRef<
     const key = `${task.kind}:${task.id}`;
     if (stoppingKeys.has(key)) return;
     setConfirmingStopKey(null);
+    setStopError(null);
     setStoppingKeys((prev) => {
       const next = new Set(prev);
       next.add(key);
@@ -379,8 +389,16 @@ export const ComposerTaskChips = forwardRef<
     });
     void Promise.resolve()
       .then(() => onCancelTask(task))
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        if (!mountedRef.current) return;
+        setStopError(
+          error instanceof Error && error.message
+            ? error.message
+            : t('bgStatus.composer.stopFailed'),
+        );
+      })
       .finally(() => {
+        if (!mountedRef.current) return;
         setStoppingKeys((prev) => {
           if (!prev.has(key)) return prev;
           const next = new Set(prev);
@@ -689,12 +707,17 @@ export const ComposerTaskChips = forwardRef<
           const isSingleLocal = Boolean(
             single && isChildTask(single) && !waiting,
           );
+          const isSingleBackground = Boolean(
+            isSingleLocal && single && isBackgroundChipTask(single),
+          );
           const singleSummary = single ? taskLabel(single) : undefined;
           const singleDuration =
             single && isSingleLocal
               ? formatComposerTaskDuration(single, now)
               : undefined;
-          const backgroundIdleSingle = Boolean(isSingleLocal && mainPromptIdle);
+          const backgroundIdleSingle = Boolean(
+            isSingleBackground && mainPromptIdle,
+          );
           const descId = isSingleLocal
             ? `${descIdPrefix}-${group.kind}`
             : undefined;
@@ -760,10 +783,15 @@ export const ComposerTaskChips = forwardRef<
               </span>
               {isSingleLocal && singleSummary ? (
                 <>
-                  {backgroundIdleSingle && (
+                  {isSingleBackground && (
                     <span
-                      className={styles.bgIdleTag}
+                      className={
+                        backgroundIdleSingle
+                          ? `${styles.bgIdleTag} ${styles.bgIdleTagHighlighted}`
+                          : styles.bgIdleTag
+                      }
                       data-testid="composer-task-bg-idle-tag"
+                      data-idle={backgroundIdleSingle ? 'true' : 'false'}
                     >
                       {t('bgStatus.composer.backgroundIdleTag')}
                     </span>
@@ -840,6 +868,15 @@ export const ComposerTaskChips = forwardRef<
           </span>
         )}
       </div>
+      {stopError && (
+        <div
+          className={styles.stopError}
+          role="alert"
+          data-testid="composer-task-stop-error"
+        >
+          {stopError}
+        </div>
+      )}
     </div>
   );
 });

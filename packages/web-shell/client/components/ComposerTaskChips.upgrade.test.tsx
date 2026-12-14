@@ -321,5 +321,9 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
         '[data-testid="composer-task-stop"][data-stop-kind="workflow"]',
       )?.disabled,
     ).toBe(false);
+    expect(
+      container!.querySelector('[data-testid="composer-task-stop-error"]')
+        ?.textContent,
+    ).toBe('cancel failed');
   });
 });

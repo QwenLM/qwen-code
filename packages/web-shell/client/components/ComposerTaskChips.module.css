@@ -265,12 +265,23 @@
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1.2;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+}
+
+.bgIdleTagHighlighted {
   color: var(--warning-color, #b45309);
   background: color-mix(
     in srgb,
     var(--warning-color, #d29922) 16%,
     transparent
   );
+}
+
+.stopError {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--error-color, var(--destructive, #b91c1c));
 }
 
 .stopButton {

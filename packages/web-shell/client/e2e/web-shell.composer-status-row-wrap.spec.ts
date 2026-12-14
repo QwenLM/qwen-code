@@ -422,10 +422,8 @@ test('keeps streaming status and 3 shells on one row at 390px mobile and wraps c
   // Adding a second chip group on 390px wraps chips cleanly to row 2.
   scenario.workflowTasks = [...shellTasks(3), workflowTask()];
   await expect(
-    page.getByTestId('composer-task-chips').getByRole('button', {
-      name: '1 workflow',
-    }),
-  ).toBeVisible();
+    page.getByTestId('composer-task-chips').locator('[data-kind="workflow"]'),
+  ).toContainText('Review and fix');
   const mobileMulti = await emitAndSettle(' two-chips');
   expect(mobileMulti.chips!.y).toBeGreaterThanOrEqual(
     mobileMulti.stream!.y + mobileMulti.stream!.height,
