@@ -2750,10 +2750,17 @@ export function WebShellSidebar({
     () => [selectedWorkspaceCwd, connection.workspaceCwd],
     [connection.workspaceCwd, selectedWorkspaceCwd],
   );
-  const handleLiveStateCatalogChange = useCallback(
-    () => setCatalogChangeToken((count) => count + 1),
-    [],
-  );
+  const dirtyCatalogWorkspacesRef = useRef<Set<string>>(new Set());
+  const consumeLiveStateDirtyWorkspaces = useCallback(() => {
+    if (dirtyCatalogWorkspacesRef.current.size === 0) return undefined;
+    const dirty = new Set(dirtyCatalogWorkspacesRef.current);
+    dirtyCatalogWorkspacesRef.current.clear();
+    return dirty;
+  }, []);
+  const handleLiveStateCatalogChange = useCallback((workspaceCwd?: string) => {
+    if (workspaceCwd) dirtyCatalogWorkspacesRef.current.add(workspaceCwd);
+    setCatalogChangeToken((count) => count + 1);
+  }, []);
   const {
     liveStateGroupCatalogs,
     primaryLiveStateGroupCatalog,
@@ -8131,6 +8138,7 @@ export function WebShellSidebar({
           workspaceSessionsReloadToken
         }
         liveStateChangeToken={catalogChangeToken}
+        consumeLiveStateDirtyWorkspaces={consumeLiveStateDirtyWorkspaces}
         renderSession={(entry, ambiguousId) => {
           if (entry.workspaceCwd === undefined) {
             return adapter

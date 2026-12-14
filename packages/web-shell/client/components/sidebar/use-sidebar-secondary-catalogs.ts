@@ -47,7 +47,7 @@ export interface UseSidebarSecondaryCatalogsOptions {
   sessionCatalogRequestsEnabled: boolean;
   statusSurfaceHidden: boolean;
   secondaryWorkspaceSessionLiveStateEnabled: boolean;
-  onCatalogVersionChange: () => void;
+  onCatalogVersionChange: (workspaceCwd: string) => void;
 }
 
 export function useSidebarSecondaryCatalogs({
