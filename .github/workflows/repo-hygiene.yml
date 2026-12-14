@@ -822,8 +822,8 @@ jobs:
         run: |-
           BRANCH="${{ steps.branch.outputs.name }}"
           BASE_SHA="$(git rev-parse origin/main)"
-          HEAD_SHA="$(git rev-parse "${BRANCH}")"
-          git bundle create "${WORKDIR}/hygiene.bundle" "${BASE_SHA}..${BRANCH}"
+          HEAD_SHA="$(git rev-parse "refs/heads/${BRANCH}")"
+          git bundle create "${WORKDIR}/hygiene.bundle" "${BASE_SHA}..refs/heads/${BRANCH}"
           git bundle verify "${WORKDIR}/hygiene.bundle"
           echo "base_sha=${BASE_SHA}" >> "${GITHUB_OUTPUT}"
           echo "head_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT}"

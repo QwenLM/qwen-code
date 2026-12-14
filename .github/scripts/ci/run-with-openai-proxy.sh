@@ -26,7 +26,9 @@ proxy_mode="${OPENAI_PROXY_MODE:-loopback}"
 case "${proxy_mode}" in
   loopback)
     bind_host="${OPENAI_PROXY_BIND_HOST:-127.0.0.1}"
-    client_host="${OPENAI_PROXY_CLIENT_HOST:-127.0.0.1}"
+    # Defaults to the bound address: the health check probes bind_host, so a
+    # child handed a different host passes startup and then cannot connect.
+    client_host="${OPENAI_PROXY_CLIENT_HOST:-${bind_host}}"
     ;;
   docker-bridge)
     bind_host="${OPENAI_PROXY_BIND_HOST:-}"

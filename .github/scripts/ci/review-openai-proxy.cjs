@@ -4,8 +4,10 @@ const { timingSafeEqual } = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 
+// IPv4 only: run-with-openai-proxy.sh interpolates the bind host unbracketed
+// into http:// URLs, where an IPv6 literal is not a valid host.
 function isAllowedBindHost(host) {
-  if (host === '127.0.0.1' || host === '::1') return true;
+  if (host === '127.0.0.1') return true;
   if (net.isIPv4(host)) {
     const octets = host.split('.').map(Number);
     if (octets[0] === 10) return true;
@@ -18,7 +20,7 @@ function isAllowedBindHost(host) {
 const bindHost = (process.env.OPENAI_PROXY_BIND_HOST || '127.0.0.1').trim();
 if (!isAllowedBindHost(bindHost)) {
   console.error(
-    `review-openai-proxy: refused unsafe bind host "${bindHost}" (loopback or RFC 1918 IPv4 required)`,
+    `review-openai-proxy: refused unsafe bind host "${bindHost}" (127.0.0.1 or RFC 1918 IPv4 required)`,
   );
   process.exit(1);
 }

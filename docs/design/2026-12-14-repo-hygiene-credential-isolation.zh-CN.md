@@ -33,7 +33,7 @@
 
 `repo-hygiene.yml` 使用 `"tools": { "sandbox": "docker" }` 启动 Qwen Code，CLI 会带 `--add-host host.docker.internal:host-gateway` 启动容器，并仅将 `OPENAI_API_KEY` 与 `OPENAI_BASE_URL` 透传进容器。
 
-- `.github/scripts/ci/review-openai-proxy.cjs` 支持 `OPENAI_PROXY_BIND_HOST`（默认 `127.0.0.1`），并采用 fail-closed 校验：仅放行回环地址（`127.0.0.1`、`::1`）或 RFC 1918 私有 IPv4（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）。
+- `.github/scripts/ci/review-openai-proxy.cjs` 支持 `OPENAI_PROXY_BIND_HOST`（默认 `127.0.0.1`），并采用 fail-closed 校验：仅放行 `127.0.0.1` 或 RFC 1918 私有 IPv4（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）。IPv6 字面量一律拒绝：封装脚本会把绑定地址不加方括号地拼进 `http://` URL。
 - `.github/scripts/ci/run-with-openai-proxy.sh` 将 `UPSTREAM_OPENAI_API_KEY` 写入 `0600` 临时文件并立即 `unset UPSTREAM_OPENAI_API_KEY` 和 `UPSTREAM_OPENAI_BASE_URL`，按模式在 Docker `bridge` 网关 IP（`docker-bridge` 模式）或 `127.0.0.1`（`loopback` 模式）启动代理，确认 `/__health` 健康后在拉起子命令前删除密钥文件，仅导出随机临时 `PROXY_TOKEN` 作为 `OPENAI_API_KEY` 及 `http://host.docker.internal:<port>` 作为 `OPENAI_BASE_URL`，并在退出时清理代理进程与临时目录。
 - 由于代理运行在宿主机而 agent 运行在 Docker 容器中，agent 无法通过环境变量、文件系统或 `/proc` 读取上游密钥。
 

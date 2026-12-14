@@ -33,7 +33,7 @@ Date: 2026-12-14
 
 `repo-hygiene.yml` runs Qwen Code with `"tools": { "sandbox": "docker" }`, which launches a Docker container with `--add-host host.docker.internal:host-gateway` and forwards only `OPENAI_API_KEY` and `OPENAI_BASE_URL` into the container.
 
-- `.github/scripts/ci/review-openai-proxy.cjs` accepts `OPENAI_PROXY_BIND_HOST` (default `127.0.0.1`) and fails closed unless the address is loopback (`127.0.0.1`, `::1`) or RFC 1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
+- `.github/scripts/ci/review-openai-proxy.cjs` accepts `OPENAI_PROXY_BIND_HOST` (default `127.0.0.1`) and fails closed unless the address is `127.0.0.1` or RFC 1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). IPv6 literals are refused: the wrapper interpolates the bind host unbracketed into `http://` URLs.
 - `.github/scripts/ci/run-with-openai-proxy.sh` writes `UPSTREAM_OPENAI_API_KEY` to a `0600` temp file, unsets `UPSTREAM_OPENAI_API_KEY` and `UPSTREAM_OPENAI_BASE_URL`, starts `review-openai-proxy.cjs` bound to the Docker `bridge` gateway IP (in `docker-bridge` mode) or `127.0.0.1` (in `loopback` mode), verifies `/__health`, unlinks the key file before spawning the child command, exports only the random ephemeral `PROXY_TOKEN` as `OPENAI_API_KEY` and `http://host.docker.internal:<port>` as `OPENAI_BASE_URL`, and tears down the proxy on exit.
 - Because the proxy lives on the host while the agent executes in Docker, the agent cannot read the upstream key from its environment, filesystem, or `/proc`.
 
