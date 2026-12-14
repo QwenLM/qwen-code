@@ -215,6 +215,57 @@ it('bounds tenant_guard_contended retries to one request budget and preserves th
   expect(statusReads).toBe(0);
 });
 
+it('bounds tenant_guard_contended retries to one request budget and preserves the refusal in execute', async () => {
+  vi.useFakeTimers({ now: 1_790_000_000_000 });
+  let starts = 0;
+  let statusReads = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (input) => {
+      if (String(input).endsWith(':start')) {
+        starts++;
+        return Response.json(
+          {
+            error: 'Tenant guard is contended; retry.',
+            code: 'tenant_guard_contended',
+            retryable: true,
+          },
+          { status: 503 },
+        );
+      }
+      statusReads++;
+      return Response.json(
+        { error: 'Execution not found.', code: 'runtime_execution_not_found' },
+        { status: 404 },
+      );
+    }),
+  );
+
+  const broker = new HostedWorkspaceBroker(
+    { baseUrl: 'http://127.0.0.1:8080', token: 'broker-token' },
+    key,
+    'turn',
+  );
+  const settled = broker
+    .execute(
+      'execution',
+      '{"toolName":"run_shell_command","input":{}}',
+      new AbortController().signal,
+    )
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(31_000);
+  const error = await settled;
+
+  expect(error).toBeInstanceOf(HostedWorkspaceBrokerRejection);
+  expect(error).toMatchObject({
+    status: 503,
+    code: 'tenant_guard_contended',
+  });
+  expect(starts).toBeGreaterThan(3);
+  expect(starts).toBeLessThanOrEqual(120);
+  expect(statusReads).toBe(0);
+});
+
 it('throws the refusal when a late retry wake-up lands past the request budget', async () => {
   const start = 1_790_000_000_000;
   vi.useFakeTimers({ now: start });
