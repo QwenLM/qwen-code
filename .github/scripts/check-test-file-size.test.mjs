@@ -613,6 +613,79 @@ test('main fails closed when measurement throws', async () => {
   }
 });
 
+test('main supports offline --base/--head mode using git merge-base without GITHUB_TOKEN', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-offline-'));
+  const gitSync = (cwd, ...args) =>
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    }).trim();
+
+  try {
+    const work = join(dir, 'work');
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    gitSync(work, 'init', '--initial-branch=main');
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(2600),
+    );
+    gitSync(work, 'add', '.');
+    gitSync(work, 'commit', '-m', 'base');
+    const baseSha = gitSync(work, 'rev-parse', 'HEAD');
+
+    gitSync(work, 'checkout', '-b', 'feat/offline');
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(2640),
+    );
+    gitSync(work, 'commit', '-am', 'grow oversized test');
+    const badHead = gitSync(work, 'rev-parse', 'HEAD');
+
+    // Shrink in working tree to verify --head measures the committed blob, not disk.
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(10),
+    );
+
+    const scriptPath = join(
+      repoRoot,
+      '.github/scripts/check-test-file-size.mjs',
+    );
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.GITHUB_TOKEN;
+    delete cleanEnv.GITHUB_REPOSITORY;
+    delete cleanEnv.BASE_SHA;
+    delete cleanEnv.HEAD_SHA;
+
+    let failed = null;
+    try {
+      execFileSync(
+        process.execPath,
+        [scriptPath, '--base', baseSha, '--head', badHead, '--json'],
+        { cwd: work, encoding: 'utf8', env: cleanEnv },
+      );
+    } catch (error) {
+      failed = error;
+    }
+    assert.ok(failed, 'expected oversized test growth to exit non-zero');
+    assert.equal(failed.status, 1);
+    const parsed = JSON.parse(failed.stdout);
+    assert.equal(parsed.red.length, 1);
+    assert.equal(parsed.red[0].path, 'packages/core/src/big.test.ts');
+    assert.equal(parsed.red[0].headLines, 2640);
+    assert.equal(parsed.red[0].netDelta, 40);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('ci.yml wires check-test-file-size in lint_and_static before incremental lint fetch', () => {
   const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
   const jobStart = ci.indexOf('\n  lint_and_static:');

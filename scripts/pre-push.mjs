@@ -1,0 +1,262 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Lightweight, zero-dependency pre-push helper.
+ *
+ * Runs the repository's diff-scoped production and test file-size guards
+ * locally offline against `origin/main` (falling back to `main`) so hard-limit
+ * violations fail in milliseconds before pushing instead of waiting for CI.
+ *
+ * Bypass:
+ *   - `git push --no-verify`
+ *   - `SKIP_PRE_PUSH_FILE_SIZE_CHECK=1 git push`
+ */
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const ZERO_SHA_RE = /^0+$/;
+const BASE_REF_CANDIDATES = [
+  { ref: 'origin/main', rev: 'refs/remotes/origin/main^{commit}' },
+  { ref: 'main', rev: 'refs/heads/main^{commit}' },
+];
+const GUARD_SCRIPTS = [
+  'scripts/ts-file-size-ratchet.mjs',
+  '.github/scripts/check-test-file-size.mjs',
+];
+const STRIPPED_CI_ENV_VARS = [
+  'GITHUB_TOKEN',
+  'GITHUB_REPOSITORY',
+  'GITHUB_ACTIONS',
+  'GITHUB_EVENT_NAME',
+  'GITHUB_STEP_SUMMARY',
+  'PR_NUMBER',
+  'BASE_SHA',
+  'HEAD_SHA',
+];
+
+export function parsePrePushRefs(stdinText) {
+  const refs = [];
+  for (const rawLine of String(stdinText ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length < 4) continue;
+    refs.push({
+      localRef: parts[0],
+      localSha: parts[1],
+      remoteRef: parts[2],
+      remoteSha: parts[3],
+    });
+  }
+  return refs;
+}
+
+export function selectTargetHeads(refs, currentBranch = '') {
+  if (refs.length === 0) {
+    return currentBranch === 'main' ? [] : ['HEAD'];
+  }
+
+  const heads = [];
+  const seen = new Set();
+  for (const ref of refs) {
+    if (ZERO_SHA_RE.test(ref.localSha)) continue;
+    if (
+      ref.localRef === 'refs/heads/main' ||
+      ref.remoteRef === 'refs/heads/main'
+    ) {
+      continue;
+    }
+    if (
+      ref.localRef.startsWith('refs/tags/') ||
+      ref.remoteRef.startsWith('refs/tags/')
+    ) {
+      continue;
+    }
+    if (!seen.has(ref.localSha)) {
+      seen.add(ref.localSha);
+      heads.push(ref.localSha);
+    }
+  }
+  return heads;
+}
+
+export function buildOfflineEnv(env = process.env) {
+  const childEnv = { ...env };
+  for (const key of STRIPPED_CI_ENV_VARS) {
+    delete childEnv[key];
+  }
+  return childEnv;
+}
+
+function makeGitRunner(cwd) {
+  return (...args) =>
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+}
+
+export function resolveBaseRef(runGit) {
+  for (const candidate of BASE_REF_CANDIDATES) {
+    try {
+      runGit('rev-parse', '--verify', '--quiet', candidate.rev);
+      return candidate.ref;
+    } catch {
+      // Try next fallback candidate
+    }
+  }
+  return null;
+}
+
+function readStdinText() {
+  if (process.stdin.isTTY) return Promise.resolve('');
+  return new Promise((resolvePromise) => {
+    const chunks = [];
+    process.stdin.on('data', (chunk) =>
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk),
+    );
+    process.stdin.on('end', () =>
+      resolvePromise(Buffer.concat(chunks).toString('utf8')),
+    );
+    process.stdin.on('error', () => resolvePromise(''));
+  });
+}
+
+function runGuardScript({ scriptPath, cwd, baseRef, headSha, env }) {
+  return spawnSync(
+    process.execPath,
+    [scriptPath, '--base', baseRef, '--head', headSha],
+    {
+      cwd,
+      encoding: 'utf8',
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+}
+
+function hasAdvisoryOutput(output) {
+  return output.includes('::warning') || output.includes('| Advisory |');
+}
+
+export async function main({
+  env = process.env,
+  cwd = process.cwd(),
+  stdinText,
+  runGit,
+  runGuard = runGuardScript,
+  writeOut = (text) => process.stdout.write(text),
+  writeErr = (text) => process.stderr.write(text),
+} = {}) {
+  if (env.SKIP_PRE_PUSH_FILE_SIZE_CHECK === '1') {
+    return 0;
+  }
+
+  let repoRoot = cwd;
+  const initialGit = runGit ?? makeGitRunner(cwd);
+  try {
+    const topLevel = initialGit('rev-parse', '--show-toplevel');
+    if (topLevel) repoRoot = topLevel;
+  } catch {
+    return 0;
+  }
+
+  const git = runGit ?? makeGitRunner(repoRoot);
+  const rawStdin = stdinText !== undefined ? stdinText : await readStdinText();
+  const refs = parsePrePushRefs(rawStdin);
+
+  let currentBranch = '';
+  if (refs.length === 0) {
+    try {
+      currentBranch = git('symbolic-ref', '--quiet', '--short', 'HEAD');
+    } catch {
+      currentBranch = '';
+    }
+  }
+
+  const targetHeads = selectTargetHeads(refs, currentBranch);
+  if (targetHeads.length === 0) {
+    return 0;
+  }
+
+  const baseRef = resolveBaseRef(git);
+  if (!baseRef) {
+    return 0;
+  }
+
+  const availableGuards = GUARD_SCRIPTS.map((relPath) =>
+    join(repoRoot, relPath),
+  ).filter((fullPath) => existsSync(fullPath));
+  if (availableGuards.length === 0) {
+    return 0;
+  }
+
+  const childEnv = buildOfflineEnv(env);
+  let failed = false;
+
+  for (const headSha of targetHeads) {
+    let mergeBase;
+    let resolvedHead;
+    try {
+      mergeBase = git('merge-base', baseRef, headSha);
+      resolvedHead = git('rev-parse', `${headSha}^{commit}`);
+    } catch {
+      continue;
+    }
+    if (!mergeBase || mergeBase === resolvedHead) {
+      continue;
+    }
+
+    for (const scriptPath of availableGuards) {
+      const result = runGuard({
+        scriptPath,
+        cwd: repoRoot,
+        baseRef,
+        headSha,
+        env: childEnv,
+      });
+      const stdout = result.stdout ?? '';
+      const stderr = result.stderr ?? '';
+      if (result.status !== 0) {
+        failed = true;
+        if (stdout) writeOut(stdout);
+        if (stderr) writeErr(stderr);
+        if (result.error && !stderr) {
+          writeErr(`${result.error.message}\n`);
+        }
+      } else if (hasAdvisoryOutput(stdout)) {
+        writeOut(stdout);
+        if (stderr) writeErr(stderr);
+      }
+    }
+  }
+
+  if (failed) {
+    process.exitCode = 1;
+    return 1;
+  }
+  return 0;
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  let invokedPath;
+  try {
+    invokedPath = realpathSync(process.argv[1]);
+  } catch {
+    invokedPath = resolve(process.argv[1]);
+  }
+  return pathToFileURL(invokedPath).href === import.meta.url;
+}
+
+if (isMainModule()) {
+  await main();
+}
