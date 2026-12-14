@@ -26,6 +26,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
+import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 
 /**
@@ -66,6 +67,7 @@ import java.util.concurrent.ScheduledFuture;
 public class EventTransportConfiguration {
     // The lite topic only the startup capability probe uses.
     static final String CAPABILITY_PROBE_LITE = "capability-probe";
+    private static final Duration RETRY_FLUSH_INTERVAL = Duration.ofSeconds(1);
 
     // Replaceable, so the wiring can be exercised without a broker.
     @Bean
@@ -147,13 +149,15 @@ public class EventTransportConfiguration {
     }
 
     /**
-     * Owner reconciliation runs on its own thread: it calls the broker, and
-     * must never delay the one-thread default scheduler's recovery ticks.
+     * EventTransport background tasks run on their own two-thread scheduler:
+     * owner reconciliation and reconnect probes call the broker synchronously,
+     * so isolating them from both the default scheduler and the 1 s retry-buffer
+     * flush task prevents slow broker RPCs from head-of-line blocking retries.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler eventTransportScheduler(
             ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("event-transport-")
+        return builder.poolSize(2).threadNamePrefix("event-transport-")
                 .build();
     }
 
@@ -171,9 +175,26 @@ public class EventTransportConfiguration {
             ManagedAgentProperties properties) {
         return eventTransportScheduler.scheduleWithFixedDelay(() -> {
             if (provider.reconnectIfNeeded() || provider.isConnected()) {
+                provider.flushRetryBuffer();
                 owners.reconcile();
             }
         }, properties.getEventTransport().getOwnerReconcileInterval());
+    }
+
+    /**
+     * Decouples the 1 s..15 s retry-buffer probe cadence from
+     * {@code owner-reconcile-interval} when the broker stays connected while
+     * sends fail transiently; healthy ticks return after a single volatile read.
+     */
+    @Bean(destroyMethod = "cancel")
+    public ScheduledFuture<?> eventTransportRetryFlushTask(
+            @Qualifier("eventTransportScheduler")
+                    ThreadPoolTaskScheduler eventTransportScheduler,
+            RocketMqEventClients provider,
+            // Ensures the producer retry buffer is registered before the first tick.
+            RocketMqEventClients.Publisher producer) {
+        return eventTransportScheduler.scheduleWithFixedDelay(
+                provider::flushRetryBuffer, RETRY_FLUSH_INTERVAL);
     }
 
     /**
@@ -198,7 +219,9 @@ public class EventTransportConfiguration {
                 builder.withDetail("state", status.state().name())
                         .withDetail("endpoints", status.endpoints())
                         .withDetail("topic", status.topic())
-                        .withDetail("reconnectAttempts", status.reconnectAttempts());
+                        .withDetail("reconnectAttempts", status.reconnectAttempts())
+                        .withDetail("bufferedEnvelopes", status.bufferedEnvelopes())
+                        .withDetail("droppedEnvelopes", status.droppedEnvelopes());
                 if (status.lastError() != null) {
                     builder.withDetail("lastError", status.lastError());
                 }
