@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 
@@ -1018,6 +1019,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.outline': '會話目錄',
   'turn.failedCalls': (v) => `失敗 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 輪`,
+  'timeline.chapter': '會話章節',
+  'timeline.chapterTurns': (v) => `${v?.count ?? 0} 輪`,
   'timeline.currentTurn': '當前輪次',
   'timeline.kind.thought': '思考',
   'timeline.kind.commentary': '助手更新',
@@ -7133,6 +7136,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...OVERVIEW_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
 };
