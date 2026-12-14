@@ -26,6 +26,7 @@ import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
 import {
   hydrateSessionPrsForStatus,
   registerSessionPrBindingsRoutes,
+  resetWatchDetectionUnavailableWarningsForTesting,
 } from './session-pr-bindings.js';
 
 const watchMocks = vi.hoisted(() => ({
@@ -55,6 +56,7 @@ beforeEach(async () => {
   );
   process.env['QWEN_RUNTIME_DIR'] = runtimeDir;
   liveSessions = new Map();
+  resetWatchDetectionUnavailableWarningsForTesting();
   watchMocks.collectActivePrWatches.mockReset();
   watchMocks.collectActivePrWatches.mockResolvedValue(new Map());
 });
@@ -1250,6 +1252,52 @@ describe('GET /sessions/pr-bindings', () => {
     expect(lines).toContainEqual(
       expect.stringContaining('watch detection unavailable'),
     );
+  });
+
+  it('deduplicates repeated watch detection unavailable warnings per workspace and re-arms on recovery', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    await seedBinding(cwd, SESSION_A, [101], { role: 'verify' });
+    const lines = captureStderr();
+    const unavailableCount = () =>
+      lines.filter((line) => line.includes('watch detection unavailable'))
+        .length;
+
+    watchMocks.collectActivePrWatches.mockResolvedValue(undefined);
+    const first = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+    expect(first.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+    expect(unavailableCount()).toBe(1);
+
+    // Sustained failure in the same workspace stays fail-open without spamming stderr.
+    const second = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+    expect(second.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+    expect(unavailableCount()).toBe(1);
+
+    // Recovery stamps watching and re-arms the warning latch.
+    watchMocks.collectActivePrWatches.mockResolvedValue(new Map());
+    const recovered = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+    expect(recovered.bindings[0]?.prs[0]).toEqual(
+      expect.objectContaining({ number: 101, watching: false }),
+    );
+    expect(unavailableCount()).toBe(1);
+
+    // A later failure emits a fresh warning.
+    watchMocks.collectActivePrWatches.mockResolvedValue(undefined);
+    await fetchBindings([makeEntry(makeRuntime(cwd))]);
+    expect(unavailableCount()).toBe(2);
+  });
+
+  it('skips watch detection when a workspace has no PR bindings', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    watchMocks.collectActivePrWatches.mockResolvedValue(undefined);
+    const lines = captureStderr();
+
+    const body = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+
+    expect(body).toEqual({ partial: false, bindings: [] });
+    expect(watchMocks.collectActivePrWatches).not.toHaveBeenCalled();
+    expect(lines).toEqual([]);
   });
 
   it('leaves watching absent for an unparseable binding URL, even with an active watch', async () => {

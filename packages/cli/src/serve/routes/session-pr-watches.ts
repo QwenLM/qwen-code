@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isAbsolute } from 'node:path';
+import { lstat, realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   fetchRemoteWebUrl,
@@ -29,7 +30,8 @@ import { listAutofixPrWatches } from './autofix-pr-watches.js';
  * (unknown), never a partial map — the caller leaves `watching` absent so
  * the channel keeps delivering as it did before the gate existed. That
  * includes the listing's NON-throwing failure shapes: `available: false`
- * (the clone's worktrees could not be enumerated) and a non-empty
+ * (the clone's worktrees could not be enumerated, except when the workspace
+ * is confirmed not to lie inside any Git repository) and a non-empty
  * `unreadable` (individual state files failed to read), any gate whose
  * shell words cannot be determined (see `parseVerifyPrWatchGate`), and a
  * workspace remote that cannot be resolved when a verify-pr watch needs
@@ -292,6 +294,51 @@ export function parseVerifyPrWatchGate(
   return { kind: 'watch', repo, pr };
 }
 
+async function probePath(
+  targetPath: string,
+): Promise<'missing' | 'present' | 'error'> {
+  try {
+    await lstat(targetPath);
+    return 'present';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? 'missing'
+      : 'error';
+  }
+}
+
+/**
+ * Returns true only when `cwd` resolves to an existing directory and every
+ * ancestor through the filesystem root is confirmed to contain neither `.git`
+ * nor a Git metadata directory (`HEAD` alongside `objects` or `commondir`).
+ * Any missing path, symlink error, permission error, or candidate Git
+ * directory returns false so the caller stays fail-open.
+ */
+async function isConfirmedNonGitDirectory(cwd: string): Promise<boolean> {
+  let dir: string;
+  try {
+    dir = await realpath(cwd);
+    if (!(await stat(dir)).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  while (true) {
+    if ((await probePath(join(dir, '.git'))) !== 'missing') return false;
+    const head = await probePath(join(dir, 'HEAD'));
+    if (head === 'error') return false;
+    if (
+      head === 'present' &&
+      ((await probePath(join(dir, 'objects'))) !== 'missing' ||
+        (await probePath(join(dir, 'commondir'))) !== 'missing')
+    ) {
+      return false;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return true;
+    dir = parent;
+  }
+}
+
 export async function collectActivePrWatches(
   workspaceCwd: string,
 ): Promise<ActivePrWatches | undefined> {
@@ -306,16 +353,19 @@ export async function collectActivePrWatches(
   };
   try {
     const listing = await listAutofixPrWatches(workspaceCwd);
-    if (
-      !listing.available ||
-      (listing.unreadable !== undefined && listing.unreadable.length > 0)
-    ) {
+    if (listing.unreadable !== undefined && listing.unreadable.length > 0) {
       return undefined;
     }
-    for (const watch of listing.watches) {
-      if (watch.session && watch.stopped === null && watch.ended === null) {
-        const key = prWatchKey(watch.url, watch.pr);
-        if (key !== undefined) add(watch.session, key);
+    if (!listing.available) {
+      if (!(await isConfirmedNonGitDirectory(workspaceCwd))) {
+        return undefined;
+      }
+    } else {
+      for (const watch of listing.watches) {
+        if (watch.session && watch.stopped === null && watch.ended === null) {
+          const key = prWatchKey(watch.url, watch.pr);
+          if (key !== undefined) add(watch.session, key);
+        }
       }
     }
   } catch {

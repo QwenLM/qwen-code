@@ -426,6 +426,22 @@ async function recordListedPrStates(
               `PR watch: pending overflow for ${identity.repo}#${identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
             );
           }
+          // Already-terminal files whose state did not change do not need
+          // per-tick rewrites: `merged` skips ordinary observation, `closed`
+          // stays covered by `listedKeys`, and the initial terminal write
+          // already advanced `observedAt` past any earlier slow view.
+          if (
+            existing.kind === 'state' &&
+            existing.state.state === state &&
+            state !== 'open' &&
+            existing.state.observedAt !== undefined &&
+            (detection?.transitions.length ?? 0) === 0 &&
+            (base.pending?.length ?? 0) <= PR_WATCH_PENDING_CAP &&
+            (base.headSha !== undefined ||
+              !prWatch.suppressTransitionFiles?.has(stem))
+          ) {
+            return;
+          }
           await writePrWatchState(prWatch.watchDir, identity, {
             ...base,
             state,

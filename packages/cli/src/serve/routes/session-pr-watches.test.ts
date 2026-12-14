@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fsp from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -674,5 +677,132 @@ describe('collectActivePrWatches', () => {
   it('returns undefined when the cron file is unreadable (fail-open)', async () => {
     mocks.readCronTasks.mockRejectedValue(new Error('Malformed JSON'));
     expect(await collectActivePrWatches('/ws')).toBeUndefined();
+  });
+
+  describe('non-Git workspace handling', () => {
+    async function withTempDir(
+      run: (dir: string) => Promise<void>,
+    ): Promise<void> {
+      const dir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-pr-watches-nongit-'),
+      );
+      try {
+        await run(dir);
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    }
+
+    it('returns an empty map for a confirmed non-Git directory when autofix listing is unavailable', async () => {
+      await withTempDir(async (dir) => {
+        mocks.listAutofixPrWatches.mockResolvedValue({
+          v: 1,
+          available: false,
+          watches: [],
+        });
+        const watches = await collectActivePrWatches(dir);
+        expect(watches).toEqual(new Map());
+      });
+    });
+
+    it('still inspects verify-pr cron tasks and fails open on cron/unreadable errors in a non-Git directory', async () => {
+      await withTempDir(async (dir) => {
+        mocks.listAutofixPrWatches.mockResolvedValue({
+          v: 1,
+          available: false,
+          watches: [],
+        });
+        mocks.readCronTasks.mockResolvedValue([cronTask()]);
+        const watches = await collectActivePrWatches(dir);
+        expect(watches?.get(SESSION)).toEqual(
+          new Set(['github.com/acme/widgets#42']),
+        );
+
+        mocks.readCronTasks.mockRejectedValueOnce(new Error('Malformed JSON'));
+        expect(await collectActivePrWatches(dir)).toBeUndefined();
+
+        mocks.readCronTasks.mockResolvedValueOnce([]);
+        mocks.listAutofixPrWatches.mockResolvedValueOnce({
+          v: 1,
+          available: false,
+          watches: [],
+          unreadable: [{ pr: 7, error: 'corrupt' }],
+        });
+        expect(await collectActivePrWatches(dir)).toBeUndefined();
+      });
+    });
+
+    it('detects a newly initialized .git directory immediately without negative caching', async () => {
+      await withTempDir(async (dir) => {
+        mocks.listAutofixPrWatches.mockResolvedValue({
+          v: 1,
+          available: false,
+          watches: [],
+        });
+        expect(await collectActivePrWatches(dir)).toEqual(new Map());
+
+        await fsp.mkdir(path.join(dir, '.git'));
+        expect(await collectActivePrWatches(dir)).toBeUndefined();
+
+        const nested = path.join(dir, 'sub', 'leaf');
+        await fsp.mkdir(nested, { recursive: true });
+        expect(await collectActivePrWatches(nested)).toBeUndefined();
+      });
+    });
+
+    it('stays fail-open for bare Git repositories, broken .git symlinks, and non-directory paths', async () => {
+      await withTempDir(async (dir) => {
+        mocks.listAutofixPrWatches.mockResolvedValue({
+          v: 1,
+          available: false,
+          watches: [],
+        });
+
+        // Ordinary HEAD file without objects is still confirmed non-Git.
+        const headOnly = path.join(dir, 'head-only');
+        await fsp.mkdir(headOnly);
+        await fsp.writeFile(path.join(headOnly, 'HEAD'), 'plain text', 'utf8');
+        expect(await collectActivePrWatches(headOnly)).toEqual(new Map());
+
+        // Bare Git shape (HEAD + objects) must stay fail-open.
+        const bareRepo = path.join(dir, 'bare.git');
+        await fsp.mkdir(path.join(bareRepo, 'objects'), { recursive: true });
+        await fsp.writeFile(
+          path.join(bareRepo, 'HEAD'),
+          'ref: refs/heads/main\n',
+          'utf8',
+        );
+        expect(await collectActivePrWatches(bareRepo)).toBeUndefined();
+
+        // Linked worktree gitdir shape (HEAD + commondir, no objects) must stay fail-open.
+        const linkedGitDir = path.join(dir, 'linked-wt-gitdir');
+        await fsp.mkdir(linkedGitDir);
+        await fsp.writeFile(
+          path.join(linkedGitDir, 'HEAD'),
+          'ref: refs/heads/feat\n',
+          'utf8',
+        );
+        await fsp.writeFile(
+          path.join(linkedGitDir, 'commondir'),
+          '../..\n',
+          'utf8',
+        );
+        expect(await collectActivePrWatches(linkedGitDir)).toBeUndefined();
+
+        // Broken .git symlink must stay fail-open.
+        const brokenLinkDir = path.join(dir, 'broken-link');
+        await fsp.mkdir(brokenLinkDir);
+        await fsp.symlink(
+          path.join(dir, 'does-not-exist'),
+          path.join(brokenLinkDir, '.git'),
+        );
+        expect(await collectActivePrWatches(brokenLinkDir)).toBeUndefined();
+
+        // Regular file path must stay fail-open.
+        const regularFile = path.join(dir, 'not-a-dir');
+        await fsp.writeFile(regularFile, 'hi', 'utf8');
+        expect(await collectActivePrWatches(regularFile)).toBeUndefined();
+      });
+    });
   });
 });
