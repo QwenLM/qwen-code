@@ -135,9 +135,10 @@ qwen serve --managed \
   deployment default; select Full Access (`yolo`) per session in WebShell when
   needed.
 - **Rejected conflicting modes**: `--profile`, `--no-web`, `--no-require-auth`,
-  `--no-http-bridge`, `--managed-web-config`, `--experimental-paired-engines`,
-  `--managed-runtime-broker-*`, `--local-control`, `--join`, `--agent-host-*`,
-  `--channel`, and `--enable-session-shell` cannot be combined with `--managed`.
+  `--no-http-bridge`, `--managed-web-config`, `--oauth-config`,
+  `--experimental-paired-engines`, `--managed-runtime-broker-*`, `--local-control`,
+  `--join`, `--agent-host-*`, `--channel`, and `--enable-session-shell` cannot be
+  combined with `--managed`.
 
 This one command starts both the ordinary daemon and Managed Agent. The same
 WebShell lists ordinary and Managed workspaces and sessions together under Workspaces, with a Managed label on Managed workspaces and no execution-mode tabs. New session follows the selected workspace or conversation. Local sessions use

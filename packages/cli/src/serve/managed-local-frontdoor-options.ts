@@ -74,6 +74,7 @@ export interface ManagedLocalCliArgv {
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
   'managed-web-config'?: string;
+  'oauth-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
   'openai-logging-dir'?: string | string[];
@@ -218,6 +219,8 @@ const CONFLICTING_FLAG_HINTS: Readonly<Record<string, string>> = {
     'the fused front door always requires bearer authentication.',
   '--no-http-bridge': '--managed requires the http-bridge front-door daemon.',
   '--managed-web-config': 'use either --managed or --managed-web-config.',
+  '--oauth-config':
+    'remote OAuth login is not integrated with --managed; authenticate the fused front door with --token or QWEN_SERVER_TOKEN.',
   '--managed-runtime-broker-url':
     '--managed uses its own loopback Runtime Broker.',
   '--managed-runtime-broker-token':
@@ -450,6 +453,9 @@ export function buildManagedLocalServeOptionsFromArgv(
   }
   if (argv['managed-web-config'] !== undefined) {
     throw new Error(unsupportedFlagMessage('--managed-web-config'));
+  }
+  if (argv['oauth-config'] !== undefined) {
+    throw new Error(unsupportedFlagMessage('--oauth-config'));
   }
   if (argv['hosted-harness-capability-digest'] !== undefined) {
     throw new Error(

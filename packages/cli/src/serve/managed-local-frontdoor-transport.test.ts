@@ -188,6 +188,21 @@ describe('Managed local front-door HTTPS, non-loopback, multi-workspace, and WSS
           requireAuth: true,
         },
         () => 0,
+        { managedLocalWeb, remoteOAuth: {} as never },
+      ),
+    ).toThrow(/does not support remote OAuth/u);
+
+    expect(() =>
+      createServeApp(
+        {
+          hostname: '0.0.0.0',
+          mode: 'http-bridge',
+          port: 0,
+          workspace: process.cwd(),
+          token: 'browser-token',
+          requireAuth: true,
+        },
+        () => 0,
         {
           managedLocalWeb: {
             ...managedLocalWeb,
@@ -201,6 +216,10 @@ describe('Managed local front-door HTTPS, non-loopback, multi-workspace, and WSS
   it('serves HTTPS non-loopback Managed boot/REST/SSE/WSS and multi-workspace Local Daemon with strict auth and Origin checks', async () => {
     vi.stubEnv('QWEN_SERVER_TOKEN', '');
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'managed-https-fd-'));
+    vi.stubEnv(
+      'QWEN_SERVE_OAUTH_CONFIG',
+      path.join(tmpDir, 'absent-oauth-config.json'),
+    );
     const wsPrimary = path.join(tmpDir, 'ws-primary');
     const wsSecondary = path.join(tmpDir, 'ws-secondary');
     const certPath = path.join(tmpDir, 'cert.pem');

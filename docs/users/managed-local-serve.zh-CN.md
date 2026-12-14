@@ -116,9 +116,9 @@ qwen serve --managed \
   Hosted Workspace Shell，部署级默认值不支持 `yolo`；需要时可在 WebShell 中按会话选择
   Full Access（`yolo`）。
 - **冲突模式拒绝**：`--profile`、`--no-web`、`--no-require-auth`、`--no-http-bridge`、
-  `--managed-web-config`、`--experimental-paired-engines`、`--managed-runtime-broker-*`、
-  `--local-control`、`--join`、`--agent-host-*`、`--channel` 与 `--enable-session-shell`
-  无法与 `--managed` 组合使用。
+  `--managed-web-config`、`--oauth-config`、`--experimental-paired-engines`、
+  `--managed-runtime-broker-*`、`--local-control`、`--join`、`--agent-host-*`、`--channel`
+  与 `--enable-session-shell` 无法与 `--managed` 组合使用。
 
 这一条命令同时启动普通 daemon 与 Managed Agent。同一个 WebShell 使用已有的
 统一的工作区导航同时显示普通与托管工作区及其会话，托管工作区带有标识，不再提供执行方式 tab。“新建会话”跟随所选工作区或当前会话。Local 会话使用配置的 `--workspace` 目录（未传时使用命令启动目录），Managed 会话使用应用创建的

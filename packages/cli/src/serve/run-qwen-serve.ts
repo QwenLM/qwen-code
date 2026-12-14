@@ -3913,11 +3913,14 @@ async function runQwenServeImpl(
   });
   loggerLifecycle.initialized(daemonLog);
   let remoteOAuthRuntime: RemoteOAuthRuntime | undefined;
+  // Managed local front doors stay bearer-token-only and reject
+  // --oauth-config; never bootstrap remote OAuth from ambient settings/env.
   if (
-    opts.oauthConfig ||
-    daemonRuntimeBaseEnv['QWEN_SERVE_OAUTH_CONFIG'] ||
-    bootSettings?.serve?.oauth !== undefined ||
-    (opts.requireAuth && !token)
+    !deps.managedLocalWeb &&
+    (opts.oauthConfig ||
+      daemonRuntimeBaseEnv['QWEN_SERVE_OAUTH_CONFIG'] ||
+      bootSettings?.serve?.oauth !== undefined ||
+      (opts.requireAuth && !token))
   ) {
     const { bootstrapRemoteOAuthRuntime } = await import(
       './remote-oauth/bootstrap.js'

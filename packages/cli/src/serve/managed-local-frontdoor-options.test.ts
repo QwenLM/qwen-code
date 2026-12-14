@@ -116,6 +116,7 @@ describe('managed-local front-door flag validation', () => {
       '--no-http-bridge',
       '--http-bridge=false',
       '--managed-web-config=/tmp/web.json',
+      '--oauth-config=/tmp/oauth.json',
       '--experimental-paired-engines',
       '--experimental-managed-agents',
       '--experimental-managed-runtime-worker',

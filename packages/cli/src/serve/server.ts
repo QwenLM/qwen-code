@@ -1468,6 +1468,9 @@ export function createServeApp(
     );
   }
   if (deps.managedLocalWeb) {
+    if (deps.remoteOAuth !== undefined) {
+      throw new Error('Managed local WebShell does not support remote OAuth.');
+    }
     if (!opts.requireAuth || !opts.token || opts.profile === 'hosted-harness') {
       throw new Error(
         'Managed local WebShell requires an authenticated daemon.',
