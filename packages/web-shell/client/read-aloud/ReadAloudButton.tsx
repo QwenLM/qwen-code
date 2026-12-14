@@ -19,6 +19,7 @@ import {
 } from '../components/ui/tooltip';
 import {
   clearReadAloudError,
+  readAloudPlaybackId,
   toggleReadAloud,
   useReadAloud,
   type ReadAloudErrorCode,
@@ -42,6 +43,11 @@ export interface ReadAloudButtonProps {
    * still in flight. Falls back to a per-mount id when omitted.
    */
   messageId?: string;
+  /**
+   * Stable key of the owning transcript/session. Message ids are per-session
+   * ordinals, so the playback id is qualified by this key when present.
+   */
+  sessionKey?: string;
   className?: string;
   activeClassName?: string;
   errorClassName?: string;
@@ -50,12 +56,16 @@ export interface ReadAloudButtonProps {
 export function ReadAloudButton({
   content,
   messageId,
+  sessionKey,
   className,
   activeClassName,
   errorClassName,
 }: ReadAloudButtonProps) {
   const fallbackId = useId();
-  const playbackId = messageId ?? fallbackId;
+  const playbackId =
+    messageId !== undefined
+      ? readAloudPlaybackId(sessionKey, messageId)
+      : fallbackId;
   const { t, language } = useI18n();
   const { supported, activeId, error } = useReadAloud();
 

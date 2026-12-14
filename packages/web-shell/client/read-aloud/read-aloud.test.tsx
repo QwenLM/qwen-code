@@ -24,6 +24,7 @@ import * as messagesStub from './messages.transcript-stub';
 import {
   READ_ALOUD_STORAGE_KEY,
   getReadAloudSnapshot,
+  readAloudPlaybackId,
   resetReadAloudControllerForTest,
   setReadAloudLocalOnly,
   setReadAloudRate,
@@ -489,12 +490,13 @@ describe('AssistantMessage ReadAloudButton', () => {
       return null;
     }
     render(<Session />);
+    const firstSessionId = readAloudPlaybackId('session-1', 'msg-first');
 
     await act(async () => {
-      await toggleReadAloud('msg-first', 'First answer.');
+      await toggleReadAloud(firstSessionId, 'First answer.');
     });
     expect(harness.speak).toHaveBeenCalledTimes(1);
-    expect(getReadAloudSnapshot().activeId).toBe('msg-first');
+    expect(getReadAloudSnapshot().activeId).toBe(firstSessionId);
 
     // The message being read is removed from the transcript.
     act(() => {
@@ -509,9 +511,9 @@ describe('AssistantMessage ReadAloudButton', () => {
       update({ sessionKey: 'session-1', ids: ['msg-first'] });
     });
     await act(async () => {
-      await toggleReadAloud('msg-first', 'First answer.');
+      await toggleReadAloud(firstSessionId, 'First answer.');
     });
-    expect(getReadAloudSnapshot().activeId).toBe('msg-first');
+    expect(getReadAloudSnapshot().activeId).toBe(firstSessionId);
     act(() => {
       update({ sessionKey: 'session-2', ids: ['msg-first'] });
     });
@@ -520,15 +522,87 @@ describe('AssistantMessage ReadAloudButton', () => {
 
     // Restart with the message present, then unmount the transcript (session
     // closed): teardown stops it.
+    const secondSessionId = readAloudPlaybackId('session-2', 'msg-first');
     await act(async () => {
-      await toggleReadAloud('msg-first', 'First answer.');
+      await toggleReadAloud(secondSessionId, 'First answer.');
     });
-    expect(getReadAloudSnapshot().activeId).toBe('msg-first');
+    expect(getReadAloudSnapshot().activeId).toBe(secondSessionId);
     const entry = mounted.pop()!;
     act(() => entry.root.unmount());
     entry.container.remove();
     expect(harness.cancel).toHaveBeenCalledTimes(3);
     expect(getReadAloudSnapshot().activeId).toBeNull();
+  });
+
+  it('keys playback by transcript so a sibling pane cannot claim or stop the same message id', () => {
+    const harness = installMockSpeechSynthesis([
+      makeVoice('local-en', 'Samantha', 'en-US', true, true),
+    ]);
+    let updateSibling!: (next: {
+      sessionKey: string;
+      mounted: boolean;
+    }) => void;
+    function SiblingPane() {
+      const [state, setState] = useState({
+        sessionKey: 'session-2',
+        mounted: true,
+      });
+      updateSibling = setState;
+      useReadAloudTranscriptTeardown(
+        state.sessionKey,
+        state.mounted ? [{ id: 'assistant-4' }] : [],
+      );
+      return state.mounted ? (
+        <AssistantMessage
+          sessionKey={state.sessionKey}
+          messageId="assistant-4"
+          content="Sibling answer."
+          showFooterActions
+        />
+      ) : null;
+    }
+    const container = render(
+      <>
+        <AssistantMessage
+          sessionKey="session-1"
+          messageId="assistant-4"
+          content="Primary answer."
+          showFooterActions
+        />
+        <SiblingPane />
+      </>,
+    );
+    const readButtons = () => [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Read aloud"]',
+      ),
+    ];
+    const stopButtons = () => [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Stop reading"]',
+      ),
+    ];
+
+    act(() => {
+      readButtons()[0]!.click();
+    });
+    expect(harness.speak).toHaveBeenCalledTimes(1);
+    const ownedId = readAloudPlaybackId('session-1', 'assistant-4');
+    expect(getReadAloudSnapshot().activeId).toBe(ownedId);
+    // Only the pane whose transcript owns the message shows Stop reading.
+    expect(stopButtons()).toHaveLength(1);
+    expect(readButtons()).toHaveLength(1);
+
+    // The sibling pane holds the same per-session message id under a different
+    // transcript key: switching or closing it must not stop the first pane.
+    act(() => {
+      updateSibling({ sessionKey: 'session-3', mounted: true });
+    });
+    act(() => {
+      updateSibling({ sessionKey: 'session-3', mounted: false });
+    });
+    expect(harness.cancel).not.toHaveBeenCalled();
+    expect(getReadAloudSnapshot().activeId).toBe(ownedId);
   });
 
   it('resets the button when the engine interrupts the current utterance itself', () => {

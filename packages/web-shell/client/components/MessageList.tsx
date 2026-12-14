@@ -67,6 +67,7 @@ import {
   shouldOfferAssistantFeedback,
 } from '../utils/assistantFeedback';
 import { MessageItem } from './MessageItem';
+import { useReadAloudTranscriptTeardown } from '../read-aloud/read-aloud-controller';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 import {
   restoreTurnFolds,
@@ -3695,6 +3696,8 @@ export const MessageList = memo(
   ) {
     const frozenViewportRef = useRef(frozenViewport);
     frozenViewportRef.current = frozenViewport;
+    const readAloudSessionKey = sessionKey ?? sourceSessionId;
+    useReadAloudTranscriptTeardown(readAloudSessionKey, messages);
     const { t } = useI18n();
     const transcriptRenderMode = useTranscriptRenderMode();
     const compactMode = useContext(CompactModeContext);
@@ -6768,6 +6771,7 @@ export const MessageList = memo(
           return (
             <MessageItem
               message={displayItem.message}
+              sessionKey={readAloudSessionKey}
               hookTurn={hookTurns.get(displayItem.message.id)}
               onLocateBackgroundSource={
                 displayItem.message.role === 'system' &&
@@ -6921,6 +6925,7 @@ export const MessageList = memo(
         onOpenMemoryFile,
         displayItems,
         scrollToMessage,
+        readAloudSessionKey,
         onImagePreview,
         onAttachmentPreview,
         onInsightReportOpen,

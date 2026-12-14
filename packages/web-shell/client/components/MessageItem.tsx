@@ -55,6 +55,8 @@ import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 interface MessageItemProps {
   hookTurn?: HookStatisticsTurn;
   message: Message;
+  /** Owning transcript key that qualifies read-aloud playback identity. */
+  sessionKey?: string;
   pendingApproval?: PermissionRequest | null;
   /** Run /context detail, exactly like typing it (context-usage panels). */
   onShowContextDetail?: () => void;
@@ -115,6 +117,7 @@ interface MessageItemProps {
 
 export const MessageItem = memo(function MessageItem({
   message,
+  sessionKey,
   pendingApproval,
   onShowContextDetail,
   onOpenMemoryFile,
@@ -248,6 +251,7 @@ export const MessageItem = memo(function MessageItem({
         return (
           <AssistantMessageRow
             messageId={message.id}
+            sessionKey={sessionKey}
             hookTurn={hookTurn}
             content={message.content}
             author={message.author}

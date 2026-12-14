@@ -308,6 +308,18 @@ export function subscribeReadAloud(listener: () => void): () => void {
  * a sibling pane's reading. The controller's `pagehide`/`beforeunload`
  * listeners cover browser teardown.
  */
+/**
+ * Playback identity for a message row: message ids are per-session ordinals,
+ * while the controller is a process-wide singleton. Qualifying with the
+ * owning transcript key keeps two mounted sessions/panes from colliding.
+ */
+export function readAloudPlaybackId(
+  sessionKey: string | undefined,
+  messageId: string,
+): string {
+  return sessionKey ? `${sessionKey}\0${messageId}` : messageId;
+}
+
 export function useReadAloudTranscriptTeardown(
   sessionKey: string | undefined,
   messages: readonly { id: string }[],
@@ -333,7 +345,11 @@ export function useReadAloudTranscriptTeardown(
       ownedActiveIdRef.current = null;
       return;
     }
-    if (messages.some((message) => message.id === activeId)) {
+    if (
+      messages.some(
+        (message) => readAloudPlaybackId(sessionKey, message.id) === activeId,
+      )
+    ) {
       ownedActiveIdRef.current = activeId;
       return;
     }
@@ -344,7 +360,7 @@ export function useReadAloudTranscriptTeardown(
       ownedActiveIdRef.current = null;
       stopReadAloud();
     }
-  }, [activeId, messages]);
+  }, [activeId, messages, sessionKey]);
 }
 
 export function useReadAloud(): ReadAloudSnapshot {
