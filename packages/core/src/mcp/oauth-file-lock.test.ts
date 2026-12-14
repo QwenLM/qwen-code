@@ -508,6 +508,15 @@ import { withMcpOAuthRefreshLock } from ${JSON.stringify(lockModuleUrl)};
 
 const workerId = process.argv[2];
 const tracePath = process.argv[3];
+const readyPath = process.argv[4];
+const goPath = process.argv[5];
+
+// Rendezvous: without it, startup skew alone can serialise the workers and the
+// trace would look identical for a lock that does nothing.
+await fs.appendFile(readyPath, workerId + '\\n', 'utf-8');
+for (let i = 0; i < 800; i++) {
+  try { await fs.access(goPath); break; } catch { await new Promise((r) => setTimeout(r, 25)); }
+}
 
 await withMcpOAuthRefreshLock('cross-proc-server', async () => {
   await fs.appendFile(tracePath, \`ENTER \${workerId}\\n\`, 'utf-8');
@@ -517,12 +526,22 @@ await withMcpOAuthRefreshLock('cross-proc-server', async () => {
 `,
       'utf-8',
     );
+    const readyFile = path.join(tempQwenHome, 'ready.log');
+    const goFile = path.join(tempQwenHome, 'go.flag');
 
     const runWorker = (id: string) =>
       new Promise<void>((resolve, reject) => {
         const child = spawn(
           process.execPath,
-          ['--import', tsxLoaderUrl, workerScript, id, traceFile],
+          [
+            '--import',
+            tsxLoaderUrl,
+            workerScript,
+            id,
+            traceFile,
+            readyFile,
+            goFile,
+          ],
           {
             env: { ...process.env, QWEN_HOME: tempQwenHome },
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -542,7 +561,15 @@ await withMcpOAuthRefreshLock('cross-proc-server', async () => {
         });
       });
 
-    await Promise.all([runWorker('A'), runWorker('B')]);
+    const workers = Promise.all([runWorker('A'), runWorker('B')]);
+    // Release both only once both are parked at the barrier.
+    for (let i = 0; i < 800; i++) {
+      const ready = await fs.readFile(readyFile, 'utf-8').catch(() => '');
+      if (ready.trim().split('\n').filter(Boolean).length >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await fs.writeFile(goFile, 'go', 'utf-8');
+    await workers;
 
     const lines = (await fs.readFile(traceFile, 'utf-8'))
       .trim()
@@ -558,5 +585,113 @@ await withMcpOAuthRefreshLock('cross-proc-server', async () => {
       `ENTER ${secondWorker}`,
       `EXIT ${secondWorker}`,
     ]);
+  });
+
+  it('makes an undeletable lock immediately reclaimable after release gives up', async () => {
+    const lock = await acquireMcpOAuthRefreshLock('stuck-unlink-server', {
+      waitMs: 1_000,
+      staleMs: 30_000,
+    });
+
+    const realUnlink = fs.unlink;
+    const unlinkSpy = vi.spyOn(fs, 'unlink').mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      if (args[0] === lock.lockPath) {
+        throw Object.assign(new Error('resource busy or locked'), {
+          code: 'EBUSY',
+        });
+      }
+      return (realUnlink as (...a: unknown[]) => Promise<unknown>)(...args);
+    }) as unknown as typeof fs.unlink);
+
+    try {
+      await expect(lock.release()).rejects.toThrow(/busy/i);
+    } finally {
+      unlinkSpy.mockRestore();
+    }
+
+    // Backdating only mtime would be discarded by isLockStale's max(mtime,
+    // createdAt), leaving a live-pid lock unreclaimable for the whole TTL.
+    const next = await acquireMcpOAuthRefreshLock('stuck-unlink-server', {
+      waitMs: 500,
+      staleMs: 30_000,
+    });
+    await next.release();
+  });
+
+  it('ages out a lock whose ownership could not be confirmed at release', async () => {
+    const lock = await acquireMcpOAuthRefreshLock('unreadable-server', {
+      waitMs: 1_000,
+      staleMs: 30_000,
+    });
+
+    const realReadFile = fs.readFile;
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      if (args[0] === lock.lockPath) {
+        throw Object.assign(new Error('I/O error'), { code: 'EIO' });
+      }
+      return (realReadFile as (...a: unknown[]) => Promise<unknown>)(...args);
+    }) as unknown as typeof fs.readFile);
+
+    try {
+      await lock.release();
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    const next = await acquireMcpOAuthRefreshLock('unreadable-server', {
+      waitMs: 500,
+      staleMs: 30_000,
+    });
+    await next.release();
+  });
+
+  it('removes the lock file when the handle close reports a delayed write error', async () => {
+    const realOpen = fs.open;
+    let injected = false;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      const handle = await (
+        realOpen as (...a: unknown[]) => ReturnType<typeof realOpen>
+      )(...args);
+      if (!injected && String(args[0]).endsWith('.lock')) {
+        injected = true;
+        const realClose = handle.close.bind(handle);
+        handle.close = async () => {
+          await realClose().catch(() => {});
+          throw Object.assign(new Error('delayed write failure'), {
+            code: 'EIO',
+          });
+        };
+      }
+      return handle;
+    }) as unknown as typeof fs.open);
+
+    try {
+      await expect(
+        acquireMcpOAuthRefreshLock('close-fails-server', {
+          waitMs: 300,
+          staleMs: 30_000,
+        }),
+      ).rejects.toThrow(/delayed write failure/i);
+      expect(injected).toBe(true);
+      const lockPath = getMcpOAuthLockFilePath('close-fails-server');
+      await expect(fs.stat(lockPath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    // No orphan: the next contender acquires immediately.
+    const next = await acquireMcpOAuthRefreshLock('close-fails-server', {
+      waitMs: 300,
+      staleMs: 30_000,
+    });
+    await next.release();
   });
 });

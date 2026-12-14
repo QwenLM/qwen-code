@@ -14,6 +14,7 @@ vi.mock('../utils/secure-browser-launcher.js', () => ({
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Storage } from '../config/storage.js';
 import {
   readBody,
   startHttpServer,
@@ -240,10 +241,13 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
       'https://mcp.example/mcp',
     );
 
-    const held = await acquireMcpOAuthRefreshLock('contended-server', {
-      waitMs: 1_000,
-      staleMs: 60_000,
-    });
+    const held = await acquireMcpOAuthRefreshLock(
+      Storage.getMcpOAuthTokensPath(),
+      {
+        waitMs: 1_000,
+        staleMs: 60_000,
+      },
+    );
     cleanups.push(() => held.release());
 
     // A peer completes its refresh while this caller waits for the lock.
@@ -350,10 +354,13 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
       'https://mcp.example/mcp',
     );
 
-    const held = await acquireMcpOAuthRefreshLock('contended-null-server', {
-      waitMs: 1_000,
-      staleMs: 60_000,
-    });
+    const held = await acquireMcpOAuthRefreshLock(
+      Storage.getMcpOAuthTokensPath(),
+      {
+        waitMs: 1_000,
+        staleMs: 60_000,
+      },
+    );
     cleanups.push(() => held.release());
 
     const provider = new MCPOAuthProvider(storage);
@@ -368,5 +375,154 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
       (await storage.getCredentials('contended-null-server'))?.token
         .refreshToken,
     ).toBe('rt-1');
+  });
+
+  it('reports transient (not revoked) when the lock infrastructure fails', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'kind-server',
+      {
+        accessToken: 'tok-expired',
+        refreshToken: 'rt-keep',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'kd-client',
+      'https://auth.example/token',
+      'https://mcp.example/mcp',
+    );
+    await fs.writeFile(
+      path.join(tempQwenHome, 'mcp-oauth-locks'),
+      'not a directory',
+      'utf-8',
+    );
+
+    const kinds: string[] = [];
+    const provider = new MCPOAuthProvider(storage);
+    await expect(
+      provider.getValidToken(
+        'kind-server',
+        { clientId: 'kd-client' },
+        { onRefreshFailure: (kind) => kinds.push(kind) },
+      ),
+    ).resolves.toBeNull();
+    // Classifying an infrastructure hiccup as 'revoked' would tell the user to
+    // re-authorize in a browser for a problem that has nothing to do with grants.
+    expect(kinds).toEqual(['transient']);
+  });
+
+  it('degrades to null when the recovery credential read itself throws', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'recovery-server',
+      {
+        accessToken: 'tok-expired',
+        refreshToken: 'rt-keep',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'rc-client',
+      'https://auth.example/token',
+      'https://mcp.example/mcp',
+    );
+    await fs.writeFile(
+      path.join(tempQwenHome, 'mcp-oauth-locks'),
+      'not a directory',
+      'utf-8',
+    );
+
+    // Encrypted backends throw on a corrupt file / unavailable keychain. The
+    // recovery read must not reject the promise every coalesced caller awaits.
+    vi.spyOn(storage, 'getCredentials').mockImplementation(async (name) => {
+      if (name === 'recovery-server') {
+        throw new Error('Keychain is not available');
+      }
+      return null;
+    });
+
+    const kinds: string[] = [];
+    const provider = new MCPOAuthProvider(storage);
+    await expect(
+      provider.getValidToken(
+        'recovery-server',
+        { clientId: 'rc-client' },
+        {
+          credentials: {
+            serverName: 'recovery-server',
+            token: {
+              accessToken: 'tok-expired',
+              refreshToken: 'rt-keep',
+              tokenType: 'Bearer',
+              expiresAt: Date.now() - 60_000,
+            },
+            clientId: 'rc-client',
+            tokenUrl: 'https://auth.example/token',
+            mcpServerUrl: 'https://mcp.example/mcp',
+            updatedAt: Date.now(),
+          },
+          onRefreshFailure: (kind) => kinds.push(kind),
+        },
+      ),
+    ).resolves.toBeNull();
+    expect(kinds).toEqual(['transient']);
+  });
+
+  it('keeps a newer generation written while the token endpoint was answering', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    let tokenUrl = '';
+    const tokenServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        await readBody(req);
+        // An interactive re-authentication completes while this refresh is in
+        // flight; it does not take the refresh lock.
+        await storage.saveToken(
+          'reauth-server',
+          {
+            accessToken: 'tok-from-interactive',
+            refreshToken: 'rt-from-interactive',
+            tokenType: 'Bearer',
+            expiresAt: Date.now() + 3_600_000,
+          },
+          'ra-client',
+          tokenUrl,
+          'https://mcp.example/mcp',
+        );
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'tok-stale-refresh',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: 'rt-stale-refresh',
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(tokenServer.close);
+    tokenUrl = `${tokenServer.baseUrl}/token`;
+
+    await storage.saveToken(
+      'reauth-server',
+      {
+        accessToken: 'tok-expired',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'ra-client',
+      tokenUrl,
+      'https://mcp.example/mcp',
+    );
+
+    const provider = new MCPOAuthProvider(storage);
+    await expect(
+      provider.getValidToken('reauth-server', { clientId: 'ra-client' }),
+    ).resolves.toBe('tok-from-interactive');
+    const after = await storage.getCredentials('reauth-server');
+    expect(after?.token.accessToken).toBe('tok-from-interactive');
+    expect(after?.token.refreshToken).toBe('rt-from-interactive');
   });
 });

@@ -16,11 +16,15 @@ import {
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
 import { promises as fs } from 'node:fs';
-import * as http from 'node:http';
-import type * as net from 'node:net';
+import type * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { MCPServerConfig } from '../config/config.js';
+import {
+  handleJsonRpc,
+  readBody,
+  startHttpServer,
+} from '../test-utils/mcp-oauth-runtime-fixtures.js';
 import {
   createTransport,
   mcpServerRequiresOAuth,
@@ -31,96 +35,6 @@ import {
   McpOAuthReauthRequiredError,
   SilentMcpOAuthClientProvider,
 } from './silent-oauth-client-provider.js';
-
-interface LocalServerHandle {
-  server: http.Server;
-  port: number;
-  baseUrl: string;
-  close: () => Promise<void>;
-}
-
-async function startHttpServer(
-  handler: http.RequestListener,
-): Promise<LocalServerHandle> {
-  const server = http.createServer(handler);
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen({ port: 0, host: '127.0.0.1' }, () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  });
-  const addr = server.address() as net.AddressInfo;
-  return {
-    server,
-    port: addr.port,
-    baseUrl: `http://127.0.0.1:${addr.port}`,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections?.();
-        server.close(() => resolve());
-      }),
-  };
-}
-
-async function readBody(req: http.IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString('utf-8');
-}
-
-function handleJsonRpc(
-  body: Record<string, unknown>,
-): Record<string, unknown> | null {
-  const method = body['method'];
-  const id = body['id'];
-
-  if (method === 'initialize') {
-    return {
-      jsonrpc: '2.0',
-      id,
-      result: {
-        protocolVersion: '2025-03-26',
-        capabilities: { tools: {} },
-        serverInfo: { name: 'test-mcp-server', version: '1.0.0' },
-      },
-    };
-  }
-  if (method === 'notifications/initialized') {
-    return null;
-  }
-  if (method === 'tools/list') {
-    return {
-      jsonrpc: '2.0',
-      id,
-      result: {
-        tools: [
-          {
-            name: 'ping',
-            description: 'Returns pong',
-            inputSchema: { type: 'object', properties: {} },
-          },
-        ],
-      },
-    };
-  }
-  if (method === 'tools/call') {
-    return {
-      jsonrpc: '2.0',
-      id,
-      result: {
-        content: [{ type: 'text', text: 'pong' }],
-      },
-    };
-  }
-  return {
-    jsonrpc: '2.0',
-    id,
-    error: { code: -32601, message: `Unknown method: ${String(method)}` },
-  };
-}
 
 describe('SilentMcpOAuthClientProvider', () => {
   let tempQwenHome: string;
@@ -903,5 +817,121 @@ describe('SilentMcpOAuthClientProvider', () => {
     expect(second.content).toEqual([{ type: 'text', text: 'pong' }]);
     expect(refreshCount).toBe(1);
     expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+  });
+
+  it('escalates to re-auth when a refresh hands back the very token that was rejected', async () => {
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        await readBody(req);
+        // A misconfigured endpoint that echoes the same access token back.
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'tok-1',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: 'rt-1',
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const endpoint = 'https://mcp.example/mcp';
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'echo-srv',
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'echo-client',
+      `${oauthServer.baseUrl}/token`,
+      endpoint,
+    );
+
+    const onAuthRequired = vi.fn();
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 'echo-srv',
+      mcpServerConfig: { httpUrl: endpoint },
+      oauthConfig: { enabled: true, clientId: 'echo-client' },
+      tokenStorage: storage,
+      onAuthRequired,
+    });
+    expect(await provider.token()).toBe('tok-1');
+
+    const ctx = {
+      response: new Response(null, { status: 401 }),
+      serverUrl: new URL(endpoint),
+      fetchFn: fetch,
+    };
+    // Without the escalation branch the absorb loop would self-sustain and the
+    // server would never be marked as needing re-authentication.
+    await expect(provider.onUnauthorized(ctx)).rejects.toBeInstanceOf(
+      McpOAuthReauthRequiredError,
+    );
+    expect(onAuthRequired).toHaveBeenCalledTimes(1);
+    expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+  });
+
+  it('does not spend a second token POST when tokens() already saw the outage', async () => {
+    let posts = 0;
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        posts += 1;
+        await readBody(req);
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('down');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const endpoint = 'https://mcp.example/mcp';
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'shortcircuit-srv',
+      {
+        accessToken: 'tok-expired',
+        refreshToken: 'rt-keep',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'sc-client',
+      `${oauthServer.baseUrl}/token`,
+      endpoint,
+    );
+
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 'shortcircuit-srv',
+      mcpServerConfig: { httpUrl: endpoint },
+      oauthConfig: { enabled: true, clientId: 'sc-client' },
+      tokenStorage: storage,
+    });
+
+    // tokens() attempts the refresh and observes the outage.
+    expect(await provider.token()).toBeUndefined();
+    expect(posts).toBe(1);
+
+    // The resulting unauthenticated request 401s; the short-circuit must answer
+    // from the recorded outage instead of POSTing again.
+    await expect(
+      provider.onUnauthorized({
+        response: new Response(null, { status: 401 }),
+        serverUrl: new URL(endpoint),
+        fetchFn: fetch,
+      }),
+    ).rejects.toThrow(/temporarily unavailable/i);
+    expect(posts).toBe(1);
+    expect(
+      (await storage.getCredentials('shortcircuit-srv'))?.token.refreshToken,
+    ).toBe('rt-keep');
   });
 });

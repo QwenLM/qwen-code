@@ -17,12 +17,11 @@ export interface LocalServerHandle {
 /** Starts a real loopback HTTP server on an ephemeral port (or `port`). */
 export async function startHttpServer(
   handler: http.RequestListener,
-  port = 0,
 ): Promise<LocalServerHandle> {
   const server = http.createServer(handler);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen({ port, host: '127.0.0.1' }, () => {
+    server.listen({ port: 0, host: '127.0.0.1' }, () => {
       server.removeListener('error', reject);
       resolve();
     });

@@ -45,9 +45,9 @@ type OwnershipState = 'owned' | 'missing' | 'changed' | 'unknown';
 export class McpOAuthLockTimeoutError extends Error {
   readonly code = 'ELOCKED' as const;
 
-  constructor(serverName: string, waitMs: number) {
+  constructor(lockKey: string, waitMs: number) {
     super(
-      `Timed out after ${waitMs}ms waiting for MCP OAuth refresh lock for server "${serverName}"`,
+      `Timed out after ${waitMs}ms waiting for MCP OAuth refresh lock "${lockKey}"`,
     );
     this.name = 'McpOAuthLockTimeoutError';
   }
@@ -72,14 +72,14 @@ export function getMcpOAuthLockDir(): string {
 }
 
 export function getMcpOAuthLockFilePath(
-  serverName: string,
+  lockKey: string,
   lockDir: string = getMcpOAuthLockDir(),
 ): string {
   let digest = '';
   try {
     digest = crypto
       .createHash('sha256')
-      .update(serverName)
+      .update(lockKey)
       .digest('hex')
       .slice(0, 16);
   } catch {
@@ -88,7 +88,7 @@ export function getMcpOAuthLockFilePath(
   const safeKey =
     digest && /^[a-f0-9]+$/i.test(digest)
       ? digest
-      : Buffer.from(serverName, 'utf8').toString('hex').slice(0, 32) || 'empty';
+      : Buffer.from(lockKey, 'utf8').toString('hex').slice(0, 32) || 'empty';
   return path.join(lockDir, `refresh-${safeKey}.lock`);
 }
 
@@ -219,6 +219,37 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
+/**
+ * Makes a lock we can no longer delete immediately reclaimable. Backdating only
+ * `mtime` is not enough: `isLockStale` folds `createdAt` into the same max(), so
+ * a lock held for less than `staleMs` would stay fresh. Rewrite both clocks.
+ */
+async function abandonLock(
+  lockPath: string,
+  staleMs: number,
+  ownerId: string,
+): Promise<void> {
+  const agedMs = Date.now() - staleMs;
+  // The ownership check may have failed precisely because the file is
+  // unreadable, so fall back to the owner we know we are rather than skipping
+  // the rewrite and leaving createdAt fresh.
+  const metadata = (await tryReadLockMetadata(lockPath)) ?? {
+    ownerId,
+    pid: process.pid,
+    hostname: os.hostname(),
+    createdAt: agedMs,
+  };
+  await fs
+    .writeFile(
+      lockPath,
+      JSON.stringify({ ...metadata, createdAt: agedMs }),
+      'utf-8',
+    )
+    .catch(() => {});
+  const aged = new Date(agedMs);
+  await fs.utimes(lockPath, aged, aged).catch(() => {});
+}
+
 async function createOwnedLock(
   lockPath: string,
   ownerId: string,
@@ -241,7 +272,15 @@ async function createOwnedLock(
     await fs.unlink(lockPath).catch(() => {});
     throw writeError;
   }
-  await handle.close();
+  try {
+    await handle.close();
+  } catch (closeError) {
+    // A delayed write error (NFS EIO/ENOSPC) surfaces here, after the metadata
+    // landed. Without cleanup the file keeps a live pid and a fresh createdAt
+    // with no heartbeat, so no contender can reclaim it for a full staleMs.
+    await fs.unlink(lockPath).catch(() => {});
+    throw closeError;
+  }
 
   let released = false;
   const heartbeatIntervalMs = Math.max(1_000, Math.floor(staleMs / 3));
@@ -282,6 +321,11 @@ async function createOwnedLock(
       debugLogger.warn(
         `Skipped releasing MCP OAuth lock ${lockPath} because ownership is ${ownership}`,
       );
+      // An unreadable lock may still be ours. The critical section is over, so
+      // age it out rather than leaving contenders to wait out the full TTL.
+      if (ownership === 'unknown') {
+        await abandonLock(lockPath, staleMs, ownerId);
+      }
       return;
     }
 
@@ -306,8 +350,7 @@ async function createOwnedLock(
 
     // The critical section is already over, so age the file out now instead of
     // leaving a live-pid lock unreclaimable for a full staleMs.
-    const aged = new Date(Date.now() - staleMs);
-    await fs.utimes(lockPath, aged, aged).catch(() => {});
+    await abandonLock(lockPath, staleMs, ownerId);
     throw lastError;
   };
 
@@ -440,13 +483,13 @@ async function tryReclaimStaleLock(
 }
 
 export async function acquireMcpOAuthRefreshLock(
-  serverName: string,
+  lockKey: string,
   options?: McpOAuthLockOptions,
 ): Promise<McpOAuthFileLock> {
   const waitMs = options?.waitMs ?? DEFAULT_LOCK_WAIT_MS;
   const staleMs = options?.staleMs ?? DEFAULT_STALE_LOCK_MS;
   const lockDir = options?.lockDir ?? getMcpOAuthLockDir();
-  const lockPath = getMcpOAuthLockFilePath(serverName, lockDir);
+  const lockPath = getMcpOAuthLockFilePath(lockKey, lockDir);
 
   await fs.mkdir(lockDir, { recursive: true, mode: 0o700 });
 
@@ -463,7 +506,7 @@ export async function acquireMcpOAuthRefreshLock(
       if (code === 'ENOENT') {
         await fs.mkdir(lockDir, { recursive: true, mode: 0o700 });
         if (Date.now() >= deadline) {
-          throw new McpOAuthLockTimeoutError(serverName, waitMs);
+          throw new McpOAuthLockTimeoutError(lockKey, waitMs);
         }
         continue;
       }
@@ -473,7 +516,7 @@ export async function acquireMcpOAuthRefreshLock(
       }
 
       if (finalAttemptAfterReclaim) {
-        throw new McpOAuthLockTimeoutError(serverName, waitMs);
+        throw new McpOAuthLockTimeoutError(lockKey, waitMs);
       }
 
       const reclaimed = await tryReclaimStaleLock(lockPath, staleMs, ownerId);
@@ -486,7 +529,7 @@ export async function acquireMcpOAuthRefreshLock(
 
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
-        throw new McpOAuthLockTimeoutError(serverName, waitMs);
+        throw new McpOAuthLockTimeoutError(lockKey, waitMs);
       }
 
       const jitter = Math.floor(Math.random() * 15);
@@ -500,17 +543,17 @@ export async function acquireMcpOAuthRefreshLock(
 }
 
 export async function withMcpOAuthRefreshLock<T>(
-  serverName: string,
+  lockKey: string,
   action: () => Promise<T>,
   options?: McpOAuthLockOptions,
 ): Promise<T> {
-  const lock = await acquireMcpOAuthRefreshLock(serverName, options);
+  const lock = await acquireMcpOAuthRefreshLock(lockKey, options);
   try {
     return await action();
   } finally {
     await lock.release().catch((error) => {
       debugLogger.warn(
-        `Failed to release MCP OAuth refresh lock for "${serverName}": ${getErrorMessage(error)}`,
+        `Failed to release MCP OAuth refresh lock for "${lockKey}": ${getErrorMessage(error)}`,
       );
     });
   }

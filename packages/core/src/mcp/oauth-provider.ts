@@ -64,10 +64,16 @@ interface InFlightRefresh {
 
 const inFlightRefreshes = new Map<string, InFlightRefresh>();
 
+// Permanent request-shape rejections belong here too: a scope the server will
+// never grant is not an outage, and reporting it as transient retries it forever
+// without ever asking the user to re-authorize.
 const NON_RECOVERABLE_REFRESH_ERRORS = new Set([
   'invalid_grant',
   'invalid_client',
   'unauthorized_client',
+  'invalid_scope',
+  'invalid_request',
+  'unsupported_grant_type',
 ]);
 
 export class OAuthTokenRefreshError extends Error {
@@ -87,8 +93,13 @@ export class OAuthTokenRefreshError extends Error {
     this.name = 'OAuthTokenRefreshError';
     this.status = options?.status;
     this.oauthError = options?.oauthError;
+    // A server error is an outage even when its body names a permanent code
+    // (`503 {"error":"invalid_grant"}` must stay retryable and keep credentials).
+    // Anything below 500 that names a permanent code is a real rejection,
+    // including a 200 whose body carries `error`.
     this.nonRecoverable =
-      (options?.status === 400 || options?.status === 401) &&
+      options?.status !== undefined &&
+      options.status < 500 &&
       options?.oauthError !== undefined &&
       NON_RECOVERABLE_REFRESH_ERRORS.has(options.oauthError.toLowerCase());
   }
@@ -116,8 +127,11 @@ export interface GetValidTokenOptions {
   onRefreshFailure?: (kind: OAuthRefreshFailureKind) => void;
 }
 
+const OAUTH_REDIRECT_HOST = '127.0.0.1';
+
 interface CallbackBinding {
   port: number;
+  bindHost: string;
   callbackPath: string;
   allowDynamicPortFallback: boolean;
   explicitRedirectUri?: string;
@@ -127,6 +141,12 @@ interface CallbackServerHandle {
   port: number;
   redirectUri: string;
   waitForCallback: Promise<OAuthAuthorizationResponse>;
+  /**
+   * Starts the user-facing callback deadline. Armed when the authorization URL
+   * is emitted, so discovery and dynamic registration are not paid out of the
+   * window the user is told they have.
+   */
+  armCallbackTimeout: () => void;
   /** False once superseded, timed out, or settled by a socket error. */
   isActive: () => boolean;
   close: () => void;
@@ -277,22 +297,51 @@ function isLoopbackHost(hostname: string): boolean {
   );
 }
 
+/**
+ * A literal loopback address is bound as given so `[::1]` and `127.0.0.2` work.
+ * A name-based loopback host stays on the documented IPv4 target: handing
+ * `localhost` to listen() resolves it, and an IPv6-only bind would refuse the
+ * IPv4 callback the browser and the reverse proxy both use.
+ */
+function loopbackBindHost(hostname: string): string {
+  if (hostname === '[::1]' || hostname === '::1') {
+    return '::1';
+  }
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
+    ? hostname
+    : OAUTH_REDIRECT_HOST;
+}
+
 function resolveCallbackBinding(
   config: MCPOAuthConfig,
   hasPreRegisteredClientId: boolean,
 ): CallbackBinding {
   if (config.redirectUri) {
     const parsed = new URL(config.redirectUri);
-    // A public redirectUri is reverse-proxied to the local listener (see
-    // docs/users/features/mcp.md), so only a loopback URI may pick its own port;
-    // otherwise the public URI flows into the OAuth URLs and we keep listening
-    // on the historical local port.
-    const port =
-      isLoopbackHost(parsed.hostname) && parsed.port
-        ? Number(parsed.port)
-        : OAUTH_REDIRECT_PORT;
+    if (!isLoopbackHost(parsed.hostname)) {
+      // A public redirectUri is reverse-proxied to the local listener (see
+      // docs/users/features/mcp.md), which rewrites the path to the documented
+      // local one. Requiring the public path here would 404 that rewrite.
+      return {
+        port: OAUTH_REDIRECT_PORT,
+        bindHost: OAUTH_REDIRECT_HOST,
+        callbackPath: OAUTH_REDIRECT_PATH,
+        allowDynamicPortFallback: false,
+        explicitRedirectUri: config.redirectUri,
+      };
+    }
+    if (!parsed.port) {
+      // Binding 7777 while advertising :80/:443 sends the browser somewhere
+      // nothing listens, and the flow dies on the callback timeout.
+      throw new Error(
+        `OAuth redirectUri "${config.redirectUri}" must include an explicit port ` +
+          `(for example http://localhost:${OAUTH_REDIRECT_PORT}${OAUTH_REDIRECT_PATH}); ` +
+          `without one the browser would be sent to the protocol default port while the local listener uses ${OAUTH_REDIRECT_PORT}.`,
+      );
+    }
     return {
-      port,
+      port: Number(parsed.port),
+      bindHost: loopbackBindHost(parsed.hostname),
       callbackPath: parsed.pathname || OAUTH_REDIRECT_PATH,
       allowDynamicPortFallback: false,
       explicitRedirectUri: config.redirectUri,
@@ -300,6 +349,7 @@ function resolveCallbackBinding(
   }
   return {
     port: OAUTH_REDIRECT_PORT,
+    bindHost: OAUTH_REDIRECT_HOST,
     callbackPath: OAUTH_REDIRECT_PATH,
     allowDynamicPortFallback: !hasPreRegisteredClientId,
   };
@@ -642,7 +692,7 @@ export class MCPOAuthProvider {
           settleReject(error);
         });
 
-        server.listen({ port: portToTry, host: '127.0.0.1' }, () => {
+        server.listen({ port: portToTry, host: binding.bindHost }, () => {
           bound = true;
           if (generation !== activeCallbackGeneration) {
             closeServerQuietly(server);
@@ -673,20 +723,41 @@ export class MCPOAuthProvider {
           activeCallbackServer = server;
           activeCallbackReject = settleReject;
 
-          // Timeout after 5 minutes
-          const timeoutHandle = setTimeout(
-            () => {
-              clearActiveCallback(server);
-              closeServerQuietly(server);
-              settleReject(new Error('OAuth callback timeout'));
-            },
-            5 * 60 * 1000,
-          );
-          if (activeCallbackServer === server) {
-            activeCallbackTimeout = timeoutHandle;
-          } else {
-            clearTimeout(timeoutHandle);
-          }
+          const armDeadline = (
+            message: string,
+          ): ReturnType<typeof setTimeout> => {
+            const handle = setTimeout(
+              () => {
+                clearActiveCallback(server);
+                closeServerQuietly(server);
+                settleReject(new Error(message));
+              },
+              5 * 60 * 1000,
+            );
+            if (activeCallbackServer === server) {
+              activeCallbackTimeout = handle;
+            } else {
+              clearTimeout(handle);
+            }
+            return handle;
+          };
+
+          // Safety net for the setup leg: without it a hung discovery/DCR would
+          // leave the listener bound forever. Replaced by the user-facing window
+          // once the authorization URL is issued.
+          let setupDeadline: ReturnType<typeof setTimeout> | undefined =
+            armDeadline('OAuth callback timeout');
+
+          const armCallbackTimeout = (): void => {
+            if (settled) {
+              return;
+            }
+            if (setupDeadline !== undefined) {
+              clearTimeout(setupDeadline);
+              setupDeadline = undefined;
+            }
+            armDeadline('OAuth callback timeout');
+          };
 
           const redirectUri =
             binding.explicitRedirectUri ??
@@ -705,6 +776,7 @@ export class MCPOAuthProvider {
             port: boundPort,
             redirectUri,
             waitForCallback,
+            armCallbackTimeout,
             isActive: () => !settled,
             close,
           });
@@ -992,6 +1064,16 @@ export class MCPOAuthProvider {
       );
     }
 
+    // Some endpoints report an OAuth error with a 200 status. Classify it here,
+    // or a permanently dead refresh token would be retried forever as an outage.
+    const successStatusError = parseOAuthErrorBody(responseText);
+    if (successStatusError.error) {
+      throw new OAuthTokenRefreshError(
+        `Token refresh failed: ${successStatusError.error} - ${successStatusError.errorDescription || 'No description'}`,
+        { status: response.status, oauthError: successStatusError.error },
+      );
+    }
+
     // Try to parse as JSON first, fall back to form-urlencoded
     try {
       return normalizeTokenResponse(
@@ -1013,11 +1095,11 @@ export class MCPOAuthProvider {
       const scope = tokenParams.get('scope');
 
       if (!accessToken) {
-        // Check for error in response
-        const error = tokenParams.get('error');
-        const errorDescription = tokenParams.get('error_description');
-        throw new Error(
-          `Token refresh failed: ${error || 'unknown_error'} - ${errorDescription || responseText}`,
+        const { error: oauthError, errorDescription } =
+          parseOAuthErrorBody(responseText);
+        throw new OAuthTokenRefreshError(
+          `Token refresh failed: ${oauthError || 'unknown_error'} - ${errorDescription || responseText}`,
+          { status: response.status, oauthError },
         );
       }
 
@@ -1223,6 +1305,10 @@ export class MCPOAuthProvider {
       }
 
       if (callbackServer.isActive()) {
+        // The user's 5-minute window starts now, not at bind: discovery and
+        // dynamic registration above must not consume it.
+        callbackServer.armCallbackTimeout();
+
         // Build authorization URL
         const authUrl = this.buildAuthorizationUrl(
           effectiveConfig,
@@ -1337,7 +1423,10 @@ export class MCPOAuthProvider {
     };
     try {
       return await withMcpOAuthRefreshLock(
-        serverName,
+        // The store is one file rewritten in full, so two servers refreshing
+        // concurrently must share one lock or the later writer drops the
+        // earlier writer's rotated credentials.
+        Storage.getMcpOAuthTokensPath(),
         async () => {
           // Double-check after acquiring the cross-process lock: a peer process
           // may already have refreshed and persisted a new token.
@@ -1396,6 +1485,29 @@ export class MCPOAuthProvider {
               newToken.expiresAt = Date.now() + expiresIn * 1000;
             }
 
+            // An interactive re-authentication does not take this lock, so a
+            // newer generation may have landed while the endpoint was answering.
+            // Writing our response would discard it and, on a rotating IdP,
+            // consume a refresh token the re-auth already invalidated.
+            const beforeWrite =
+              await this.tokenStorage.getCredentials(serverName);
+            const stillOurGeneration =
+              beforeWrite !== null &&
+              beforeWrite.token.refreshToken === attemptedRefreshToken &&
+              beforeWrite.token.accessToken === latestToken.accessToken &&
+              (beforeWrite.token.expiresAt ?? 0) ===
+                (latestToken.expiresAt ?? 0);
+            if (!stillOurGeneration) {
+              if (beforeWrite && !needsRefresh(beforeWrite.token)) {
+                debugLogger.info(
+                  `Keeping credentials written during refresh for MCP server: ${serverName}`,
+                );
+                return beforeWrite.token.accessToken;
+              }
+              reportFailure('revoked');
+              return null;
+            }
+
             await this.tokenStorage.saveToken(
               serverName,
               newToken,
@@ -1446,10 +1558,19 @@ export class MCPOAuthProvider {
       debugLogger.warn(
         `MCP OAuth refresh for '${serverName}' failed before reaching the token endpoint: ${getErrorMessage(error)}`,
       );
-      const currentCredentials =
-        await this.tokenStorage.getCredentials(serverName);
-      if (currentCredentials && !needsRefresh(currentCredentials.token)) {
-        return currentCredentials.token.accessToken;
+      // This recovery read can itself throw (corrupt token file, unavailable
+      // keychain). Letting it escape would reject the very promise every
+      // coalesced caller awaits, which is what this catch exists to prevent.
+      try {
+        const currentCredentials =
+          await this.tokenStorage.getCredentials(serverName);
+        if (currentCredentials && !needsRefresh(currentCredentials.token)) {
+          return currentCredentials.token.accessToken;
+        }
+      } catch (recoveryError) {
+        debugLogger.warn(
+          `Could not re-read OAuth credentials for '${serverName}' after a refresh lock failure: ${getErrorMessage(recoveryError)}`,
+        );
       }
       reportFailure('transient');
       return null;

@@ -60,9 +60,12 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
   });
 
   /** Records listen arguments without binding, so no real port is consumed. */
-  function stubListenWithoutBinding(): Array<Record<string, unknown>> {
-    const calls: Array<Record<string, unknown>> = [];
-    const servers: http.Server[] = [];
+  function stubListenWithoutBinding(): Array<Record<string, unknown>> & {
+    servers: http.Server[];
+  } {
+    const calls: Array<Record<string, unknown>> & { servers: http.Server[] } =
+      Object.assign([], { servers: [] as http.Server[] });
+    const servers = calls.servers;
     vi.spyOn(http.Server.prototype, 'listen').mockImplementation(function (
       this: http.Server,
       ...args: unknown[]
@@ -144,13 +147,13 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
   });
 
   it.each([
-    ['localhost', 'localhost'],
-    ['a loopback alias address', '127.0.0.2'],
-    ['an IPv6 loopback', '[::1]'],
-    ['a .localhost subdomain', 'app.localhost'],
+    ['localhost', 'localhost', '127.0.0.1'],
+    ['a loopback alias address', '127.0.0.2', '127.0.0.2'],
+    ['an IPv6 loopback', '[::1]', '::1'],
+    ['a .localhost subdomain', 'app.localhost', '127.0.0.1'],
   ] as const)(
     'honours an explicit port on a loopback redirectUri: %s',
-    async (_label, host) => {
+    async (_label, host, expectedBindHost) => {
       const probe = await startHttpServer((_, res) => res.end());
       const loopbackPort = probe.port;
       await probe.close();
@@ -178,7 +181,7 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
       await vi.waitFor(() => expect(authUrls).toHaveLength(1));
       expect(listenCalls[0]).toMatchObject({
         port: loopbackPort,
-        host: '127.0.0.1',
+        host: expectedBindHost,
       });
     },
   );
@@ -369,5 +372,274 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     await expect(third).resolves.toMatchObject({
       accessToken: 'successor-token',
     });
+  });
+
+  /** Drives the real request handler of a captured server. */
+  function requestStatus(server: http.Server, url: string): number {
+    let status = 0;
+    server.emit(
+      'request',
+      { url, headers: {} },
+      {
+        writeHead: (code: number) => {
+          status = code;
+        },
+        end: () => {},
+      },
+    );
+    return status;
+  }
+
+  it('accepts the documented proxy rewrite path for a public redirectUri', async () => {
+    const tokenServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token') {
+        await readBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'proxy-path-token',
+            token_type: 'Bearer',
+            expires_in: 3600,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(tokenServer.close);
+
+    const listenCalls = stubListenWithoutBinding();
+    const events = new EventEmitter();
+    let authUrl: string | undefined;
+    events.on(OAUTH_AUTH_URL_EVENT, (url: string) => {
+      authUrl = url;
+    });
+
+    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+    const flow = provider.authenticate(
+      'public-path-server',
+      {
+        enabled: true,
+        clientId: 'pp-client',
+        authorizationUrl: `${tokenServer.baseUrl}/authorize`,
+        tokenUrl: `${tokenServer.baseUrl}/token`,
+        redirectUri: 'https://gw.example.com/qwen/oauth/callback',
+      },
+      undefined,
+      events,
+    );
+    await vi.waitFor(() => expect(authUrl).toBeDefined());
+    const state = new URL(authUrl!).searchParams.get('state')!;
+    const server = listenCalls.servers[listenCalls.servers.length - 1];
+
+    // The operator reverse-proxies the public path to the documented local one.
+    expect(
+      requestStatus(server, `/qwen/oauth/callback?code=x&state=${state}`),
+    ).toBe(404);
+    expect(requestStatus(server, `/oauth/callback?code=x&state=${state}`)).toBe(
+      200,
+    );
+    await expect(flow).resolves.toMatchObject({
+      accessToken: 'proxy-path-token',
+    });
+  });
+
+  it('keeps the historical port even when a public redirectUri carries its own port', async () => {
+    const listenCalls = stubListenWithoutBinding();
+    const events = new EventEmitter();
+    let authUrl: string | undefined;
+    events.on(OAUTH_AUTH_URL_EVENT, (url: string) => {
+      authUrl = url;
+    });
+    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+    const pending = provider.authenticate(
+      'public-port-server',
+      {
+        enabled: true,
+        clientId: 'pub-client',
+        authorizationUrl: 'https://auth.example.com/authorize',
+        tokenUrl: 'https://auth.example.com/token',
+        redirectUri: 'https://gw.example.com:8443/oauth/callback',
+      },
+      undefined,
+      events,
+    );
+    pending.catch(() => {});
+    await vi.waitFor(() => expect(authUrl).toBeDefined());
+    expect(listenCalls[0]).toMatchObject({ port: OAUTH_REDIRECT_PORT });
+    expect(new URL(authUrl!).searchParams.get('redirect_uri')).toBe(
+      'https://gw.example.com:8443/oauth/callback',
+    );
+  });
+
+  it('rejects a portless loopback redirectUri instead of advertising a port nothing binds', async () => {
+    const listenCalls = stubListenWithoutBinding();
+    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+    await expect(
+      provider.authenticate('portless-server', {
+        enabled: true,
+        clientId: 'pl-client',
+        authorizationUrl: 'https://auth.example.com/authorize',
+        tokenUrl: 'https://auth.example.com/token',
+        redirectUri: 'http://localhost/oauth/callback',
+      }),
+    ).rejects.toThrow(/must include an explicit port/i);
+    expect(listenCalls).toHaveLength(0);
+  });
+
+  it.each([
+    [
+      'neither clientId nor registrationUrl',
+      {},
+      'Cannot perform dynamic registration without authorization URL',
+    ],
+    [
+      'a registrationUrl but no authorizationUrl',
+      { registrationUrl: 'https://auth.example.com/register' },
+      'Missing required OAuth configuration after discovery and registration',
+    ],
+  ] as const)(
+    'rejects before binding when the authorization URL is missing: %s',
+    async (_label, extra, message) => {
+      const listenCalls = stubListenWithoutBinding();
+      const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+      await expect(
+        provider.authenticate('no-auth-url-server', {
+          enabled: true,
+          tokenUrl: 'https://auth.example.com/token',
+          ...extra,
+        }),
+      ).rejects.toThrow(message);
+      expect(listenCalls).toHaveLength(0);
+    },
+  );
+
+  it('really binds an IPv6 loopback redirectUri and receives its callback', async () => {
+    const tokenServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token') {
+        await readBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'ipv6-token',
+            token_type: 'Bearer',
+            expires_in: 3600,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(tokenServer.close);
+
+    // Reserve an ephemeral port on ::1 itself.
+    const probe = http.createServer((_, res) => res.end());
+    const probePort = await new Promise<number>((resolve, reject) => {
+      probe.once('error', reject);
+      probe.listen({ port: 0, host: '::1' }, () => {
+        const addr = probe.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    });
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    const events = new EventEmitter();
+    let authUrl: string | undefined;
+    events.on(OAUTH_AUTH_URL_EVENT, (url: string) => {
+      authUrl = url;
+    });
+    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+    const flow = provider.authenticate(
+      'ipv6-server',
+      {
+        enabled: true,
+        clientId: 'v6-client',
+        authorizationUrl: `${tokenServer.baseUrl}/authorize`,
+        tokenUrl: `${tokenServer.baseUrl}/token`,
+        redirectUri: `http://[::1]:${probePort}/oauth/callback`,
+      },
+      undefined,
+      events,
+    );
+    await vi.waitFor(() => expect(authUrl).toBeDefined());
+    const state = new URL(authUrl!).searchParams.get('state')!;
+    const res = await fetch(
+      `http://[::1]:${probePort}/oauth/callback?code=v6&state=${encodeURIComponent(state)}`,
+    );
+    expect(res.status).toBe(200);
+    await expect(flow).resolves.toMatchObject({ accessToken: 'ipv6-token' });
+  });
+
+  it('starts the user callback window after dynamic registration, not at bind', async () => {
+    let releaseRegistration!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseRegistration = resolve;
+    });
+    let arrived!: () => void;
+    const arrivedPromise = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/register') {
+        await readBody(req);
+        arrived();
+        await gate;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ client_id: 'late-client' }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const probe = await startHttpServer((_, res) => res.end());
+    const port = probe.port;
+    await probe.close();
+
+    const realSetTimeout = globalThis.setTimeout;
+    const arms: number[] = [];
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      cb: (...args: unknown[]) => void,
+      ms?: number,
+      ...rest: unknown[]
+    ) => {
+      if (ms === 5 * 60 * 1000) arms.push(Date.now());
+      return realSetTimeout(cb, ms, ...rest);
+    }) as unknown as typeof setTimeout);
+
+    const events = new EventEmitter();
+    let authUrl: string | undefined;
+    events.on(OAUTH_AUTH_URL_EVENT, (url: string) => {
+      authUrl = url;
+    });
+    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+    const flow = provider.authenticate(
+      'late-dcr-window',
+      {
+        enabled: true,
+        authorizationUrl: `${oauthServer.baseUrl}/authorize`,
+        tokenUrl: `${oauthServer.baseUrl}/token`,
+        registrationUrl: `${oauthServer.baseUrl}/register`,
+        redirectUri: `http://localhost:${port}/oauth/callback`,
+      },
+      undefined,
+      events,
+    );
+    flow.catch(() => {});
+
+    await arrivedPromise;
+    await new Promise((resolve) => realSetTimeout(resolve, 60));
+    const armsDuringRegistration = arms.length;
+    releaseRegistration();
+    await vi.waitFor(() => expect(authUrl).toBeDefined());
+    spy.mockRestore();
+
+    // Only the setup safety net exists while DCR is in flight; the user's
+    // 5-minute window is armed once the authorization URL is issued.
+    expect(armsDuringRegistration).toBe(1);
+    expect(arms.length).toBe(2);
   });
 });

@@ -37,20 +37,23 @@
 
 ### 1. 纯 Node `fs` 跨进程文件锁（`oauth-file-lock.ts`）
 
-- 使用 `fs.open(lockPath, 'wx', 0o600)`（`O_CREAT | O_EXCL`）创建独占锁文件并写入 JSON 元数据 `{ ownerId, pid, hostname, createdAt }`，路径为 `path.join(Storage.getGlobalQwenDir(), 'mcp-oauth-locks', 'refresh-<sha256(serverName).slice(0,16)>.lock')`，不引入任何新 npm 依赖。
+- **锁键是凭据文件而非服务器名**：凭据存储是整文件读改写，两个服务器并发刷新必须共用同一把锁，否则后写者会丢掉先写者刚旋转的凭据。锁键取 `Storage.getMcpOAuthTokensPath()`，与进程内单飞键的 store-path 维度一致。
+- 使用 `fs.open(lockPath, 'wx', 0o600)`（`O_CREAT | O_EXCL`）创建独占锁文件并写入 JSON 元数据 `{ ownerId, pid, hostname, createdAt }`，路径为 `path.join(Storage.getGlobalQwenDir(), 'mcp-oauth-locks', 'refresh-<sha256(tokenStorePath).slice(0,16)>.lock')`，不引入任何新 npm 依赖。
 - **心跳与所有权守卫**：持锁期间通过 `.unref()` 定时器定期 `utimes` 刷新 mtime（周期 `staleMs / 3`，默认 `staleMs = 30_000`）；心跳和 `release()` 均先核对 inode 与 `ownerId`，确保失去所有权的旧持有者绝不会误删新持有者的锁文件。所有权判定有四种结果——`owned`、`missing`、`changed`、`unknown`——只有**确定的**不一致才会停掉心跳：某一次 tick 上的瞬时 `EMFILE`/`EIO`/`EACCES` 绝不能冻结存活持有者的 mtime 而让竞争者把锁抢走。
 - **无竞态僵死锁回收**：仅当锁超过 `staleMs` 或同主机已死进程（超过 200 ms 宽限期且 `process.kill(pid, 0)` 报 `ESRCH`）时，通过短生命期独占 `.reclaim` 闸门二次校验 inode、`mtimeMs` 与 `ownerId` 一致后才删除，避免 ABA 竞态；刚创建的半写锁文件绝不被提前抢占。主机名与宽限期两个合取项都承重：某 pid 在**本机**已死并不能说明写锁的那台主机的情况，刚写入的锁也要先给宽限期再探测其 pid。
 - **闸门具备崩溃感知**：闸门写入 `{ ownerId, pid, hostname, createdAt }`，当其所有者在本机确定已死、或其 mtime 超过 `min(staleMs, 1_000)` 时即被丢弃。它刻意**不**继承锁的 30 秒 TTL（那是等待者全部预算的两倍）；否则被杀死的竞争者留下的闸门会把恢复阻塞整整一个 TTL。闸门删除失败会记日志而非静默吞掉。
-- **release 可重试而非一次性latch**：`release()` 先停心跳，再对 `EBUSY`/`EPERM`/`EACCES`（Windows 索引器/杀毒软件占用）重试 `unlink`，仅在成功后才置位自身。最终失败时把文件时间改旧，使僵死时钟立即开始计时，而不是把带存活 pid 的锁搁置整整一个 `staleMs`。并发 `release()` 共享同一个 promise。
+- **release 可重试而非一次性latch**：`release()` 先停心跳，再对 `EBUSY`/`EPERM`/`EACCES`（Windows 索引器/杀毒软件占用）重试 `unlink`，仅在成功后才置位自身。无法删除时（包括无法确认所有权的情形）把锁老化，使其立即可被回收。老化会重写**两个时钟**（元数据里的 `createdAt` 与 `mtime`）：只回退 `mtime` 是无效的，因为僵死判定把 `createdAt` 折进同一个 `max()`。并发 `release()` 共享同一个 promise。
+- **延迟写失败不留孤儿**：若元数据写入后 `handle.close()` 报错（NFS `EIO`/`ENOSPC` 形态），先删除锁文件再抛出，避免留下带存活 pid、`createdAt` 极新且无心跳的锁。
 - **有界等待退避**：使用上限退避（`20ms`–`150ms` + 抖动）等待至多 `waitMs`（默认 `15_000`），超时抛出带 `code: 'ELOCKED'` 的 `McpOAuthLockTimeoutError`。
 
 ### 2. 两阶段回调绑定、取代清理与动态端口回退（`oauth-provider.ts`）
 
 - **取代与清理**：维护 `activeCallbackServer`、`activeCallbackTimeout`、`activeCallbackReject` 及串行化关闭链 `pendingCallbackClose`。新流程启动时先清空全部模块级引用并同步 reject 旧流程，随后等待真实监听中的 `http.Server` 完成关闭再绑定端口，避免 libuv 异步关闭 fd 引发同端口 `EADDRINUSE`。`waitForCallback` 在创建处立即挂 `.catch(() => {})` 消除 DCR / `openBrowserSecurely()` 窗口的 `unhandledRejection`。`server.on('error')` 通过带所有权判断的 `clearActiveCallback(server)` 同步清理全部活跃引用。
-- **单一存活谓词**：句柄暴露 `isActive()`（`!settled`），由**每一条**结束路径翻转——被取代、5 分钟回调超时、绑定后的 socket 错误。授权 URL / 打开浏览器的代码块以它为门，因此在 DCR 或元数据发现期间就已结束的流程绝不会再宣告 URL 或对着已关闭的监听端口打开浏览器。
+- **两个期限、一个用户窗口**：bind 时先armed一个 setup 兜底期限，使挂起的发现/DCR 不会让监听永久占用；发出授权 URL 时将其替换为面向用户的 5 分钟窗口，因此注册耗时不会从告知用户的时间里扣除。
+- **单一存活谓词**：句柄暴露 `isActive()`（`!settled`），由**每一条**结束路径翻转——被取代、任一期限、绑定后的 socket 错误。授权 URL / 打开浏览器的代码块以它为门，因此在 DCR 或元数据发现期间就已结束的流程绝不会再宣告 URL 或对着已关闭的监听端口打开浏览器。
 - **动态端口回退**：在 DCR 之前确定绑定策略：
-  - 显式 `config.redirectUri` 且主机为**回环**（`localhost`、`*.localhost`、整个 `127.0.0.0/8` 段、`::1`）：严格按其端口和路径监听，遇 `EADDRINUSE` 不回退。
-  - 显式 `config.redirectUri` 且主机为**公网**：文档化的远程/云端部署是把该公网路径反向代理到 `http://127.0.0.1:7777/oauth/callback`，因此本地监听仍保持 `OAUTH_REDIRECT_PORT`，公网 URI 只进入 DCR、授权 URL 与换码请求。若按公网 URI 自身端口监听，会去 bind 回环 `:443`/`:80`（非特权下 `EACCES`，root 下流程卡死），破坏该部署形态。
+  - 显式 `config.redirectUri` 且主机为**回环**（`localhost`、`*.localhost`、整个 `127.0.0.0/8` 段、`::1`）：**必须带显式端口**——无端口 URI 会向 IdP 宣告 `:80`/`:443` 而本地监听在别处，故直接报错并点明缺少端口。字面回环地址按其原样绑定（`[::1]`、`127.0.0.2`）；名字型主机仍绑 `127.0.0.1`，因为把 `localhost` 交给 `listen()` 会做解析，只绑 IPv6 会拒掉 IPv4 回调。遇 `EADDRINUSE` 不回退。
+  - 显式 `config.redirectUri` 且主机为**公网**：文档化的远程/云端部署是把该公网路径反向代理到 `http://127.0.0.1:7777/oauth/callback`，因此本地监听仍保持 `OAUTH_REDIRECT_PORT`，公网 URI 只进入 DCR、授权 URL 与换码请求；本地监听仍接受文档约定的本地回调路径，使代理的路径改写仍能匹配。若按公网 URI 自身端口监听，会去 bind 回环 `:443`/`:80`（非特权下 `EACCES`，root 下流程卡死），破坏该部署形态。
   - 未配 `redirectUri` 但有预注册 `config.clientId`：监听 `7777`，端口被占时给出清晰的 `EADDRINUSE` 报错。
   - 未配 `redirectUri` 且无预注册 `config.clientId`（走 DCR）：先尝试 `7777`，遇 `EADDRINUSE` 自动回退 `port: 0`（RFC 8252 §7.3）；以实际端口构造 `http://localhost:<port>/oauth/callback` 贯穿 DCR、`buildAuthorizationUrl()` 与 `exchangeCodeForToken()`。
 - **无泄漏清理**：将 DCR、构造 URL、打开浏览器与 `await waitForCallback` 纳入 `try / finally { callbackServer.close(); }`，确保任何中间步骤失败都能立即关闭监听句柄并清理 5 分钟定时器。
@@ -58,9 +61,10 @@
 ### 3. 单飞刷新、拿锁复查与 Compare-Before-Delete（`oauth-provider.ts`）
 
 - **进程内去重**：模块级 `inFlightRefreshes` Map 以 `${Storage.getMcpOAuthTokensPath()}\0${serverName}` 为键，将跨多个 `MCPOAuthProvider` 实例的并发刷新合并为 1 次 token 端点请求。该条目同时携带失败分类，使合并调用者拿到与发起者相同的 `'transient'` / `'revoked'` 结论，而不会把一次故障升级为交互式重新认证。
-- **跨进程加锁与 double-check**：进入 `withMcpOAuthRefreshLock(serverName, ...)` 后重新读取存储凭据；若另一进程已刷新并持久化有效 token（未过期且不等于 `forceRefreshIfTokenMatches`），直接返回新 token，不再发起重复刷新。
-- **错误分类与 compare-before-delete**：同时解析 JSON（RFC 6749 §5.2）与 `application/x-www-form-urlencoded` 错误响应并抛出 `OAuthTokenRefreshError`。仅 HTTP `400`/`401` 且 `error` 属于 `{invalid_grant, invalid_client, unauthorized_client}` 时视为不可恢复错误。瞬时错误（`5xx`、网络异常、超时、非吊销类错误）绝不删除凭据。不可恢复错误时重读存储，并与本次尝试出发时的**整代凭据**比较——`refreshToken` **且** `accessToken` **且** `expiresAt`。只比 refreshToken 不够：非旋转型 IdP 会保持它不变，同伴刚刷新的凭据会被误判为「未被改动」而被删除。若整代已变化且存储 token 可用，则保留并返回。
-- **降级而非抛出**：`getValidToken()` 承诺返回 token 或 `null`。锁竞争**与**锁基础设施故障（锁目录 `EACCES`/`EROFS`/`ENOTDIR`、`EMFILE`）都记日志并降级为一次实时重读，然后返回 `null`——绝不向上抛出，因为被 reject 的 promise 正是 `inFlightRefreshes` 保存的那个，所有合并调用者都会继承它，并在 SDK 每请求的 `token()` 里暴露原始文件系统错误。
+- **跨进程加锁与 double-check**：进入 `withMcpOAuthRefreshLock(Storage.getMcpOAuthTokensPath(), ...)` 后重新读取存储凭据；若另一进程已刷新并持久化有效 token（未过期且不等于 `forceRefreshIfTokenMatches`），直接返回新 token，不再发起重复刷新。
+- **错误分类与 compare-before-delete**：同时解析 JSON（RFC 6749 §5.2）与 `application/x-www-form-urlencoded` 错误响应并抛出 `OAuthTokenRefreshError`。永久错误码集合为 `{invalid_grant, invalid_client, unauthorized_client, invalid_scope, invalid_request, unsupported_grant_type}`，且状态码**低于 500** 时视为不可恢复——这既覆盖 `4xx`，也覆盖「200 但响应体带 error」。`5xx` 即使带永久错误码仍归为瞬时，故故障绝不会删除有效凭据。永久性请求形态拒绝（例如服务端永远不会授予的 scope）会升级处理，而不是被无限重试。不可恢复错误时重读存储，并与本次尝试出发时的**整代凭据**比较——`refreshToken` **且** `accessToken` **且** `expiresAt`。只比 refreshToken 不够：非旋转型 IdP 会保持它不变，同伴刚刷新的凭据会被误判为「未被改动」而被删除。若整代已变化且存储 token 可用，则保留并返回。
+- **写回前在响应之后重核代际**：交互式重新认证不持刷新锁，因此令牌端点应答期间可能落入更新的代际。保存前重读存储，代际已变则跳过写入并返回仍可用的当前 token，而不是把它覆盖掉。
+- **降级而非抛出**：`getValidToken()` 承诺返回 token 或 `null`。锁失败后的恢复读取本身也有保护——加密后端在文件损坏或 keychain 不可用时会抛错，该 rejection 会传给所有合并调用者。锁竞争**与**锁基础设施故障（锁目录 `EACCES`/`EROFS`/`ENOTDIR`、`EMFILE`）都记日志并降级为一次实时重读，然后返回 `null`——绝不向上抛出，因为被 reject 的 promise 正是 `inFlightRefreshes` 保存的那个，所有合并调用者都会继承它，并在 SDK 每请求的 `token()` 里暴露原始文件系统错误。
 - **面向调用方的失败分类**：`GetValidTokenOptions.onRefreshFailure` 上报 `'transient'` 与 `'revoked'`，使运行期调用方能区分「稍后重试」与「需重新认证」。`GetValidTokenOptions.credentials` 接受已加载的快照，使每请求调用方只读一次存储（macOS 上即 keychain）而非两次；拿锁后的重读仍是实时读取。`GetValidTokenOptions.lock` 暴露锁参数，使竞争处理可被测试。
 
 ### 4. 运行期静默续期提供方（`silent-oauth-client-provider.ts` 与 `mcp-client.ts`）

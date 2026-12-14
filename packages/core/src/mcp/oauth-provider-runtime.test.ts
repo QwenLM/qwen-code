@@ -242,10 +242,13 @@ describe('MCPOAuthProvider real-server runtime behavior', () => {
     );
     spyListen.mockRestore();
 
-    // Verify server.on('error') cleared the 5-minute active callback timeout
-    // immediately (before any subsequent authenticate() starts).
-    expect(callbackTimeouts).toHaveLength(1);
-    expect(clearTimeoutSpy).toHaveBeenCalledWith(callbackTimeouts[0]);
+    // Verify server.on('error') cleared the active 5-minute deadline immediately
+    // (before any subsequent authenticate() starts). Two are armed by design: a
+    // setup safety net at bind, replaced by the user window at URL emission.
+    expect(callbackTimeouts.length).toBeGreaterThanOrEqual(1);
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(
+      callbackTimeouts[callbackTimeouts.length - 1],
+    );
     setTimeoutSpy.mockRestore();
     clearTimeoutSpy.mockRestore();
 
@@ -775,19 +778,47 @@ process.stdout.write(JSON.stringify({ tok }));
       );
     };
 
-    // Non-revocation 400 error (invalid_request) preserves credentials.
-    await seed('keep-invalid-request');
-    statusToSend = 400;
-    oauthErrorToSend = 'invalid_request';
+    // A permanent request-shape rejection is not an outage: it must escalate
+    // rather than be retried forever with credentials kept.
+    for (const code of [
+      'invalid_request',
+      'invalid_scope',
+      'unsupported_grant_type',
+    ]) {
+      await seed(`del-${code}`);
+      statusToSend = 400;
+      oauthErrorToSend = code;
+      await expect(
+        provider.getValidToken(`del-${code}`, { clientId: 'cls-client' }),
+      ).resolves.toBeNull();
+      expect(await storage.getCredentials(`del-${code}`)).toBeNull();
+    }
+
+    // A server error stays transient even when its body names a permanent
+    // code, so an outage never deletes still-valid credentials.
+    await seed('keep-503-invalid-grant');
+    statusToSend = 503;
+    oauthErrorToSend = 'invalid_grant';
     await expect(
-      provider.getValidToken('keep-invalid-request', {
+      provider.getValidToken('keep-503-invalid-grant', {
         clientId: 'cls-client',
       }),
     ).resolves.toBeNull();
     expect(
-      (await storage.getCredentials('keep-invalid-request'))?.token
+      (await storage.getCredentials('keep-503-invalid-grant'))?.token
         .refreshToken,
-    ).toBe('rt-keep-invalid-request');
+    ).toBe('rt-keep-503-invalid-grant');
+
+    // A 200 whose body carries a permanent error is a real rejection too.
+    await seed('del-200-invalid-grant');
+    statusToSend = 200;
+    oauthErrorToSend = 'invalid_grant';
+    await expect(
+      provider.getValidToken('del-200-invalid-grant', {
+        clientId: 'cls-client',
+      }),
+    ).resolves.toBeNull();
+    expect(await storage.getCredentials('del-200-invalid-grant')).toBeNull();
 
     // 401 invalid_client deletes credentials.
     await seed('del-invalid-client');
@@ -808,5 +839,107 @@ process.stdout.write(JSON.stringify({ tok }));
       }),
     ).resolves.toBeNull();
     expect(await storage.getCredentials('del-unauthorized-client')).toBeNull();
+  });
+
+  it('keeps both servers credentials when two processes refresh different servers', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    let tokenUrl = '';
+    const tokenServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        const params = new URLSearchParams(await readBody(req));
+        const rt = params.get('refresh_token') ?? 'unknown';
+        // Hold the answer so the two processes overlap inside the store write.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: `tok-${rt}`,
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: `next-${rt}`,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(tokenServer.close);
+    tokenUrl = `${tokenServer.baseUrl}/token`;
+
+    for (const name of ['srv-alpha', 'srv-beta']) {
+      await storage.saveToken(
+        name,
+        {
+          accessToken: 'tok-expired',
+          refreshToken: `rt-${name}`,
+          tokenType: 'Bearer',
+          expiresAt: Date.now() - 60_000,
+        },
+        'shared-client',
+        tokenUrl,
+        'https://mcp.example/mcp',
+      );
+    }
+
+    const workerScript = path.join(tempQwenHome, 'two-server-worker.mjs');
+    const goFile = path.join(tempQwenHome, 'two-server-go.flag');
+    const readyFile = path.join(tempQwenHome, 'two-server-ready.log');
+    await fs.writeFile(
+      workerScript,
+      `
+import { promises as fs } from 'node:fs';
+import { MCPOAuthProvider } from ${JSON.stringify(oauthProviderModuleUrl)};
+const name = process.argv[2];
+await fs.appendFile(${JSON.stringify(readyFile)}, name + '\\n', 'utf-8');
+for (let i = 0; i < 800; i++) {
+  try { await fs.access(${JSON.stringify(goFile)}); break; } catch { await new Promise((r) => setTimeout(r, 25)); }
+}
+const provider = new MCPOAuthProvider();
+const token = await provider.getValidToken(name, { clientId: 'shared-client' });
+process.stdout.write(JSON.stringify({ name, token }));
+`,
+      'utf-8',
+    );
+
+    const runWorker = (name: string) =>
+      new Promise<{ name: string; token: string | null }>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          ['--import', tsxLoaderUrl, workerScript, name],
+          {
+            env: { ...process.env, QWEN_HOME: tempQwenHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        );
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (d) => (out += String(d)));
+        child.stderr.on('data', (d) => (err += String(d)));
+        child.on('error', reject);
+        child.on('exit', (code) =>
+          code === 0
+            ? resolve(JSON.parse(out.trim().split('\n').pop()!))
+            : reject(new Error(`worker ${name} exited ${code}: ${err}`)),
+        );
+      });
+
+    const both = Promise.all([runWorker('srv-alpha'), runWorker('srv-beta')]);
+    for (let i = 0; i < 800; i++) {
+      const ready = await fs.readFile(readyFile, 'utf-8').catch(() => '');
+      if (ready.trim().split('\n').filter(Boolean).length >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await fs.writeFile(goFile, 'go', 'utf-8');
+    const [alpha, beta] = await both;
+
+    expect(alpha.token).toBe('tok-rt-srv-alpha');
+    expect(beta.token).toBe('tok-rt-srv-beta');
+    // The store is one file rewritten in full: a per-server lock would let the
+    // later writer drop the earlier writer's entry.
+    const afterAlpha = await storage.getCredentials('srv-alpha');
+    const afterBeta = await storage.getCredentials('srv-beta');
+    expect(afterAlpha?.token.accessToken).toBe('tok-rt-srv-alpha');
+    expect(afterBeta?.token.accessToken).toBe('tok-rt-srv-beta');
   });
 });
