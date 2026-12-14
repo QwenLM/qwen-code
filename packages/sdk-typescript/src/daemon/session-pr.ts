@@ -25,6 +25,21 @@ import {
 // client-facing fetchers stay here.
 export * from '@qwen-code/sdk-protocol/session-pr';
 
+export type DaemonSessionPrArgs = {
+  updateBranch: [
+    sessionId: string,
+    prNumber: number,
+    options?: DaemonSessionPrUpdateBranchOptions,
+  ];
+  blockingReviews: [sessionId: string, prNumber: number];
+  dismissReview: [
+    sessionId: string,
+    prNumber: number,
+    reviewId: string,
+    options: DaemonSessionPrDismissReviewOptions,
+  ];
+};
+
 /** Bind or rename the same session in its owning workspace. */
 export function updateWorkspaceSessionMetadata(
   client: Pick<DaemonClient, 'workspaceJsonRequest'>,
