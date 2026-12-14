@@ -236,8 +236,7 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   starts across failed reads would leak one entry per call.
 - The feed links the caller's `request.signal`: aborting it aborts the SSE
   subscription and ends the feed; an already-aborted signal refuses the
-  subscription. `onAlive` is forwarded to `subscribeEvents` verbatim.
-  Concurrent `next()` calls are legal (a FIFO waiter queue keeps every caller
+  subscription. Concurrent `next()` calls are legal (a FIFO waiter queue keeps every caller
   reachable).
 - `stream_gap` → `state_resync_required` (the live store invalidates; S3
   reloads the transcript and resumes after `coveredSequence`). The provider
@@ -250,68 +249,3 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   the same client (`lastEventId = coveredSequence`) and `ingest`s feed frames
   with its own epoch; sequence dedupe is the store's existing `event.id` gate.
 - No request lifecycle frames (boundary above).
-
-### Session-level coverage read
-
-```ts
-readManagedTrajectoryToolCoverage(provider, sessionId, request): Promise<ManagedTrajectoryToolCoverage | undefined>
-```
-
-- Tool coverage returns the activity envelope's coverage fields
-  (`availability`, `coverageReasons`, `coverageStartSequence`,
-  `coveredThroughSequence`, `startedAt`) from a bounded `limit: 1` read, so S3
-  can name what the timing column does not cover. `undefined` when the
-  provider has no activity list, the read fails, or the answer is not a tools
-  page — the same degradation the sibling reads apply; a failed coverage read
-  never fails the panel.
-- Session-level model statistics are deliberately not carried here. They are
-  a session aggregate with no turn identity, so they cannot be attributed to
-  trajectory rows; the usage panel reads `diagnostics.getStatistics` itself.
-
-## Security and isolation
-
-- Every read goes through `ManagedAgentProvider`'s authenticated transport;
-  tenant/actor authorization stays server-side (`requireReadableSession` on
-  each route). The adapter adds no routes and no credential handling.
-- Tool events are server-side allowlisted: scalars plus the bounded
-  `todoSnapshot` exception (committed `todo_write`, ≤16 KiB of model-authored
-  text). The adapter's frames copy only `toolCallId`, `toolName`, `title`, and
-  status — no raw tool arguments, results, or todo snapshots. Anything it does
-  carry passes the SDK normalizer's existing redaction boundary.
-- Statistics and activity reads are bounded server-side projections (≤20
-  samples, ≤100 items/page, byte budgets); the adapter adds its own page
-  budgets on top.
-
-## Files affected
-
-- `packages/web-shell/client/components/managed/managed-trajectory.ts` (new)
-- `packages/web-shell/client/components/managed/managed-trajectory.test.ts` (new)
-- `packages/web-shell/client/components/managed/managed-trajectory.real-link.test.ts` (new)
-- `docs/design/2026-12-12-managed-trajectory-data-layer{.md,.zh-CN.md}` (new)
-
-The E2E test plan/results (`.qwen/e2e-tests/`) are a git-ignored working
-artifact, reported in the PR's verification comment.
-
-No Java changes: the existing routes already serve every field the contract
-carries. No UI changes.
-
-## Verification
-
-- Focused vitest suites for the adapter (paging, mapping, timing join, live
-  settlement, error mapping, capability gate, degradation).
-- Committed real-link test (`managed-trajectory.real-link.test.ts`): real
-  `JavaManagedAgentClient` + provider over real loopback HTTP against a
-  contract-faithful server, driving the real SDK reducer and trajectory
-  projections and the real live store (no mocks in the chain).
-- `npm run build && npm run typecheck` at the repository root.
-- Full hosted-harness E2E and the Java suites remain CI-owned (SDK Java
-  fast/full tiers); no Java source changed in this slice.
-
-## Open questions
-
-- Whether the coordinator wants a follow-up slice for per-request history
-  (ingest retention or journal read API). S2 reports the boundary; it does not
-  speculatively build it.
-- S3 may multiplex the live feed with the chat subscription owned by
-  `use-managed-session.ts`; the contract keeps the feed self-contained so
-  either wiring works.
