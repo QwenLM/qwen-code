@@ -345,8 +345,16 @@ function parseUnresolvedReviewThreadsPage(raw: string): {
   const pageInfo = reviewThreads['pageInfo'] as
     | Record<string, unknown>
     | undefined;
-  const hasNextPage = pageInfo?.['hasNextPage'] === true;
-  const rawCursor = pageInfo?.['endCursor'];
+  if (!pageInfo || typeof pageInfo !== 'object') {
+    throw new Error('gh api graphql omitted reviewThreads.pageInfo');
+  }
+  if (typeof pageInfo['hasNextPage'] !== 'boolean') {
+    throw new Error(
+      'gh api graphql returned non-boolean reviewThreads.pageInfo.hasNextPage',
+    );
+  }
+  const hasNextPage = pageInfo['hasNextPage'] === true;
+  const rawCursor = pageInfo['endCursor'];
   const endCursor =
     typeof rawCursor === 'string' && rawCursor.length > 0
       ? rawCursor
@@ -435,8 +443,11 @@ export async function fetchUnresolvedReviewThreads(input: {
     }
 
     collected.push(...decoded.threads);
-    if (!decoded.hasNextPage || !decoded.endCursor) {
+    if (!decoded.hasNextPage) {
       return { status: 'ok', threads: collected, truncated: false };
+    }
+    if (!decoded.endCursor) {
+      return { status: 'ok', threads: collected, truncated: true };
     }
     cursor = decoded.endCursor;
     if (page === GH_THREADS_MAX_PAGES - 1) {
@@ -462,6 +473,37 @@ async function runGit(
     env: remote ? gitRemoteEnv(env) : gitEnv(env),
   });
   return stdout;
+}
+
+async function resolvePersistedSessionWorktreePath(
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+): Promise<string | undefined> {
+  try {
+    const service = createWorkspaceRuntimeSessionService(runtime);
+    const location = await service.getSessionLocation(sessionId);
+    if (location === 'conflict' || location === undefined) return undefined;
+    const sidecarPath = service.getWorktreeSessionPathForArchiveState(
+      sessionId,
+      location,
+    );
+    if (!existsSync(sidecarPath)) return undefined;
+    const { readWorktreeSession } = await import(
+      '@qwen-code/qwen-code-core/services/worktreeSessionService.js'
+    );
+    const session = await readWorktreeSession(sidecarPath);
+    if (!session?.worktreePath) return undefined;
+    if (
+      session.workspaceCwd !== undefined &&
+      canonicalFsPath(session.workspaceCwd) !==
+        canonicalFsPath(runtime.workspaceCwd)
+    ) {
+      return undefined;
+    }
+    return session.worktreePath;
+  } catch {
+    return undefined;
+  }
 }
 
 async function syncMergedBinding(
@@ -1135,8 +1177,23 @@ export async function runAutofixPostMergeCloseout(
     deps.archiveCoordinator,
   );
 
+  let resolvedWorktreePath = input.worktreePath;
+  if (
+    !resolvedWorktreePath &&
+    input.mode === 'safe_closeout' &&
+    deps.runtime.trusted
+  ) {
+    resolvedWorktreePath = await resolvePersistedSessionWorktreePath(
+      deps.runtime,
+      input.sessionId,
+    );
+  }
+  const closeoutInput = resolvedWorktreePath
+    ? { ...input, worktreePath: resolvedWorktreePath }
+    : input;
+
   const { worktreeCloseout, branchCleanup } = await performSafeWorktreeCloseout(
-    input,
+    closeoutInput,
     deps.runtime,
   );
 

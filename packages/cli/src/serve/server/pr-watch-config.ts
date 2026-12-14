@@ -24,11 +24,6 @@ import {
   AUTOFIX_PR_MAX_CONCURRENT_ROUNDS,
   AUTOFIX_PR_MIN_CONCURRENT_ROUNDS,
 } from './autofix-concurrency-gate.js';
-export {
-  AUTOFIX_PR_DEFAULT_MAX_CONCURRENT_ROUNDS,
-  AUTOFIX_PR_MAX_CONCURRENT_ROUNDS,
-  AUTOFIX_PR_MIN_CONCURRENT_ROUNDS,
-};
 
 export type PrTransitionType =
   | 'ci_failure'

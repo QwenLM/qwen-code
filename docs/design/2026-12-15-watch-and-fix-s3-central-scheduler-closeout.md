@@ -47,12 +47,12 @@ Production observations on high-concurrency local daemons (20–30 concurrent op
 
 `serve.autofixPr` is an **operator-only** setting (added to `WORKSPACE_RESTRICTED_SETTINGS` and ignored in workspace settings by `fast-path-settings.ts`). An untrusted or project-level `.qwen/settings.json` must never raise host concurrency, enable autonomous central dispatch, or opt into worktree detach/branch deletion.
 
-| Key                                   | Type    | Default         | Valid Range / Values               | Notes                                                                                                               |
-| ------------------------------------- | ------- | --------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `serve.autofixPr.maxConcurrentRounds` | integer | `2`             | `1..16`                            | Invalid / out-of-range values warn and fall back to `2`.                                                            |
-| `serve.autofixPr.centralDriver`       | boolean | `false`         | `true \| false`                    | Conservative opt-in; when `true`, daemon central driver consumes PR watch events and runs bounded rounds.           |
-| `serve.autofixPr.onMerged`            | string  | `'notify_only'` | `'notify_only' \| 'safe_closeout'` | Conservative default; `'safe_closeout'` enables clean linked-worktree detach.                                       |
-| `serve.autofixPr.deleteMergedBranch`  | boolean | `false`         | `true \| false`                    | Only honored when `onMerged === 'safe_closeout'`; deletes local branch using pinned OID only after verified detach. |
+| Key                                   | Type    | Default         | Valid Range / Values               | Notes                                                                                                                                                                                                     |
+| ------------------------------------- | ------- | --------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serve.autofixPr.maxConcurrentRounds` | integer | `2`             | `1..16`                            | Invalid / out-of-range values warn and fall back to `2`.                                                                                                                                                  |
+| `serve.autofixPr.centralDriver`       | boolean | `false`         | `true \| false`                    | Conservative opt-in; when `true`, daemon central driver consumes PR watch events and runs bounded rounds.                                                                                                 |
+| `serve.autofixPr.onMerged`            | string  | `'notify_only'` | `'notify_only' \| 'safe_closeout'` | Conservative default; `'safe_closeout'` enables clean linked-worktree detach.                                                                                                                             |
+| `serve.autofixPr.deleteMergedBranch`  | boolean | `false`         | `true \| false`                    | Only honored when `onMerged === 'safe_closeout'`; after verified detach deletes the local branch via pinned OID, and the `origin` branch only if it still points at that same OID (`--force-with-lease`). |
 
 Schema metadata lives in `packages/cli/src/config/serve-autofix-pr-schema.ts` and is referenced by `settingsSchema.ts` to keep `settingsSchema.ts` within the file-size ratchet.
 
@@ -67,7 +67,7 @@ Schema metadata lives in `packages/cli/src/config/serve-autofix-pr-schema.ts` an
 - **Pause/Resume:**
   - `pause()` sets `paused = true` idempotently. Running rounds continue to completion; no queued rounds are dispatched while paused.
   - `resume()` sets `paused = false` idempotently and immediately drains queued entries in FIFO order up to `maxConcurrentRounds - running.size`.
-- **Safe release:** Every running entry carries a unique `leaseToken` and an unref'd safety timeout (`leaseTimeoutMs`, default 30 minutes). `release()` is strictly idempotent and token-checked so a late/duplicate release can never drop a successor lease for the same `prKey`. Both synchronous throws and rejected promises release the lease inside `finally` and pump the queue.
+- **Safe release:** Every running entry carries a unique `leaseToken` and an unref'd safety timeout (`leaseTimeoutMs`, default 30 minutes). `release()` is strictly idempotent and token-checked so a late/duplicate release can never drop a successor lease for the same `prKey`. Both synchronous throws and rejected promises release the lease inside `finally` and pump the queue. **Lease-timeout trade-off:** if a safety lease expires while a pathological turn is still running, the slot is released and the queue advances, so peak concurrency can transiently exceed `maxConcurrentRounds` and the fleet snapshot under-reports that orphaned turn; the expiry is reported through `onLeaseExpired` (daemon stderr logging). This is intentional — a permanently wedged slot is worse than a bounded overrun.
 - **Snapshot (`getSnapshot()`):** Returns a cloned, immutable-to-caller view matching the `GET /autofix-pr/fleet` response schema (`v: 1`, `paused`, `maxConcurrentRounds`, `centralDriverEnabled`, `running[]`, `queued[]`).
 
 ### 4.2 Daemon Central PR Watch Driver (`packages/cli/src/serve/server/autofix-central-driver.ts`)
@@ -85,6 +85,7 @@ Schema metadata lives in `packages/cli/src/config/serve-autofix-pr-schema.ts` an
 - **Activation wiring in `pr-watch-deps.ts` & `pr-watch-drain.ts`:**
   - When `centralDriver` is enabled, `pr-watch-deps.ts` enables `drainEnabled`, subscribes to all four core transition types (`ci_failure`, `merge_conflict`, `state_change`, `head_change`) even if `serve.sessionPrWatch.events` is empty, and routes handled pending entries through the central driver so they are never double-delivered by the unbounded legacy drain path.
   - When `onMerged === 'safe_closeout'` is enabled without `centralDriver`, `state_change` observation and drain remain active so merged PRs still trigger closeout.
+  - **Default-path scope:** with default settings (`centralDriver: false`, `onMerged: 'notify_only'`), autonomous repair rounds and worktree detach/branch deletion stay off. If the daemon's PR watch drain is already active (for example through operator-configured `serve.sessionPrWatch` events), observing a `merged` transition still performs the conservative notify-only closeout — GraphQL unresolved-thread re-enumeration and `.pr.json` binding sync to `merged` — so "no behavior change" applies to autonomous scheduling and destructive git actions, not to those conservative closeout side effects.
 
 ### 4.3 Post-Merge Safe Closeout Engine (`packages/cli/src/serve/server/autofix-post-merge-closeout.ts`)
 
@@ -94,6 +95,7 @@ Triggered when either the central driver or `pr-watch-drain`'s `state_change` ha
 2. **Session PR binding synchronization:** Under the workspace's `assertGenerationOpen()` and optional `archiveCoordinator.runSharedMany([sessionId], ...)`, updates the session's `.pr.json` binding entry to `state: 'merged'` via `updateSessionPrStates` (refusing to resurrect a vanished sidecar), then invalidates the workspace session list cache and calls `runtime.bridge.markSessionCatalogChanged()`.
 3. **Linked worktree safe detach (`safe_closeout` mode only):**
    - Verifies workspace runtime is active, trusted, and generation-open.
+   - Resolves the target worktree from the caller's explicit path or, for a dormant/archived session, from its persisted `<sessionId>.worktree.json` sidecar (ignoring a sidecar whose recorded workspace does not match the runtime workspace).
    - Proves the target directory is a **dedicated linked worktree** and **never the main checkout**:
      - `git rev-parse --git-dir --git-common-dir --show-toplevel` confirms `toplevel === realpath(target)` and `realpath(gitDir) !== realpath(gitCommonDir)`.
      - `git worktree list --porcelain` confirms `target` is listed and is not entry `[0]` (the main worktree).
@@ -114,7 +116,7 @@ Triggered when either the central driver or `pr-watch-drain`'s `state_change` ha
 | `POST /autofix-pr/fleet/pause`  | `process-global` | `mutation`      | `200` `{ ok: true, paused: true }`                                                                               |
 | `POST /autofix-pr/fleet/resume` | `process-global` | `mutation`      | `200` `{ ok: true, paused: false }`                                                                              |
 
-- Mounted inside `createServeApp` after `bearerAuth` so all three routes inherit daemon authentication and CORS protections.
+- Mounted inside `createServeApp` after `bearerAuth` so all three routes inherit daemon authentication and CORS protections; they are registered **only** when the caller injects a shared fleet controller (`deps.autofixFleet`). A `createServeApp` caller without one (e.g. a joined-runtime host) exposes no disconnected dummy fleet surface (requests return `404`).
 - Normalized route labels are added to `packages/cli/src/serve/server/telemetry.ts` so slow-route monitoring attributes them accurately.
 - Documented in `docs/developers/qwen-serve-protocol.md` (prose section, keeping OpenAPI SDK-bound table invariants intact).
 
@@ -125,7 +127,7 @@ Triggered when either the central driver or `pr-watch-drain`'s `state_change` ha
 - **Operator-only configuration:** `serve.autofixPr` is blocked in workspace settings (`WORKSPACE_RESTRICTED_SETTINGS` + `fast-path-settings.ts`).
 - **No ambient `process.env` reads in serve modules:** All new modules accept `env` via dependency injection, honoring `process-env-guard.test.ts`.
 - **No primary runtime fallback:** Unknown, untrusted, draining, transitioning, blocked, or removed workspaces fail closed with explicit codes and never fall back to `registry.primary`.
-- **Safe git execution:** Every `git` invocation uses `execFile` (no shell interpolation), `NO_EXEC_CONFIG`, explicit timeouts, `--` / full ref prefixes (`refs/heads/...`, `refs/remotes/origin/...`), and `gitEnv` / `gitRemoteEnv`.
+- **Safe git execution:** Every `git` invocation uses `execFile` (no shell interpolation), `NO_EXEC_CONFIG`, explicit timeouts, full ref prefixes (`refs/heads/...`, `refs/remotes/origin/...`), and `gitEnv` / `gitRemoteEnv`.
 
 ---
 

@@ -11,7 +11,6 @@ import type {
 } from '../workspace-registry.js';
 import {
   AutofixConcurrencyGate,
-  type AutofixFleetSnapshot,
   type AutofixGateEnqueueResult,
   type AutofixGateLease,
 } from './autofix-concurrency-gate.js';
@@ -136,7 +135,6 @@ export interface AutofixWatchObservationOutcome {
   /** Pending entry keys permanently refused by the central driver (drop without legacy fallback). */
   suppressedPendingKeys: Set<string>;
   reviewTriggered: boolean;
-  closeoutReport?: AutofixPostMergeCloseoutReport;
 }
 
 interface ReviewCursorSnapshot {
@@ -357,14 +355,6 @@ export class AutofixCentralDriver {
     return this.config.centralDriver;
   }
 
-  getConfig(): AutofixPrConfig {
-    return { ...this.config };
-  }
-
-  getFleetSnapshot(): AutofixFleetSnapshot {
-    return this.gate.getSnapshot();
-  }
-
   /**
    * Submits an actionable PR event into the bounded concurrency gate.
    * Merged transitions are routed to post-merge closeout instead of repair.
@@ -526,7 +516,6 @@ export class AutofixCentralDriver {
     const deferredPendingKeys = new Set<string>();
     const suppressedPendingKeys = new Set<string>();
     let reviewTriggered = false;
-    let closeoutReport: AutofixPostMergeCloseoutReport | undefined;
 
     const hasMergedTransition = pending.some(
       (entry) =>
@@ -539,7 +528,7 @@ export class AutofixCentralDriver {
       (state.state === 'merged' &&
         (this.config.centralDriver || this.config.onMerged === 'safe_closeout'))
     ) {
-      closeoutReport = await this.handleMergedPr({
+      await this.handleMergedPr({
         prKey,
         prNumber: state.pr.number,
         prUrl: recipient.url,
@@ -564,7 +553,6 @@ export class AutofixCentralDriver {
         deferredPendingKeys,
         suppressedPendingKeys,
         reviewTriggered,
-        closeoutReport,
       };
     }
 
@@ -579,7 +567,6 @@ export class AutofixCentralDriver {
         deferredPendingKeys,
         suppressedPendingKeys,
         reviewTriggered,
-        closeoutReport,
       };
     }
 
@@ -629,7 +616,7 @@ export class AutofixCentralDriver {
     // silently so daemon cold starts do not wake quiet PRs.
     const nextCursor = computeReviewCursor(state);
     const prevCursor = this.reviewCursors.get(prKey);
-    rememberBounded(this.reviewCursors, prKey, nextCursor, MAX_REVIEW_CURSORS);
+    let rememberReviewCursor = true;
     if (prevCursor && hasActionableReviewDelta(prevCursor, nextCursor)) {
       const reviewSummaryParts: string[] = [];
       if (nextCursor.reviewDecision === 'changes_requested') {
@@ -675,6 +662,21 @@ export class AutofixCentralDriver {
       });
       reviewTriggered =
         reviewResult.status === 'started' || reviewResult.status === 'queued';
+      if (
+        reviewResult.status === 'refused' &&
+        (reviewResult.code === 'workspace_draining' ||
+          reviewResult.code === 'workspace_runtime_unavailable')
+      ) {
+        rememberReviewCursor = false;
+      }
+    }
+    if (rememberReviewCursor) {
+      rememberBounded(
+        this.reviewCursors,
+        prKey,
+        nextCursor,
+        MAX_REVIEW_CURSORS,
+      );
     }
 
     return {
@@ -682,7 +684,6 @@ export class AutofixCentralDriver {
       deferredPendingKeys,
       suppressedPendingKeys,
       reviewTriggered,
-      closeoutReport,
     };
   }
 

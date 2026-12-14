@@ -1189,13 +1189,13 @@ function computeDaemonTelemetryRoute(
   if (method === 'POST' && /^\/autofix-pr\/watches$/i.test(path)) {
     return { route: 'POST /autofix-pr/watches' };
   }
-  if (method === 'GET' && path === '/autofix-pr/fleet') {
+  if (method === 'GET' && /^\/autofix-pr\/fleet$/i.test(path)) {
     return { route: 'GET /autofix-pr/fleet' };
   }
-  if (method === 'POST' && path === '/autofix-pr/fleet/pause') {
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/pause$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/pause' };
   }
-  if (method === 'POST' && path === '/autofix-pr/fleet/resume') {
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/resume$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/resume' };
   }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;

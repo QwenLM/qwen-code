@@ -61,7 +61,7 @@ export const SERVE_AUTOFIX_PR_SETTING = {
       requiresRestart: true,
       default: false,
       description:
-        'In safe_closeout mode, delete the local PR branch using its pinned OID after detaching a clean dedicated linked worktree.',
+        'In safe_closeout mode, delete the merged local branch via its pinned OID and any origin branch still at that same OID (--force-with-lease) after detaching a clean dedicated linked worktree.',
       showInDialog: false,
     },
   },

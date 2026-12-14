@@ -99,7 +99,7 @@
               "default": "notify_only"
             },
             "deleteMergedBranch": {
-              "description": "In safe_closeout mode, delete the local PR branch using its pinned OID after detaching a clean dedicated linked worktree.",
+              "description": "In safe_closeout mode, delete the merged local branch via its pinned OID and any origin branch still at that same OID (--force-with-lease) after detaching a clean dedicated linked worktree.",
               "type": "boolean",
               "default": false
             }

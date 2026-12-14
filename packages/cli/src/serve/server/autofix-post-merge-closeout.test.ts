@@ -453,6 +453,74 @@ describe('runAutofixPostMergeCloseout', () => {
     ).toContain(fixture3.mainTipOid);
   });
 
+  it('resolves a dormant session dedicated worktree from its persisted worktree sidecar so safe closeout detaches the worktree, not the main workspace root', async () => {
+    const fixture = await createTempGitFixture('feat/pr-45');
+    tempRoots.push(fixture.root);
+    const prUrl = 'https://github.com/org/repo/pull/45';
+    const sessionId = '55555555-5555-4555-8555-555555555545';
+    const prPath = await seedSessionBinding(
+      fixture.runtimeBaseDir,
+      fixture.mainCheckout,
+      sessionId,
+      45,
+      prUrl,
+    );
+    const chatsDir = path.dirname(prPath);
+    writeFileSync(
+      path.join(chatsDir, `${sessionId}.worktree.json`),
+      JSON.stringify({
+        slug: 'wt-pr-45',
+        worktreePath: fixture.linkedWorktree,
+        worktreeBranch: fixture.branchName,
+        originalCwd: fixture.mainCheckout,
+        workspaceCwd: fixture.mainCheckout,
+        originalBranch: 'main',
+        originalHeadCommit: fixture.mainTipOid,
+      }),
+      'utf8',
+    );
+    const { runtime } = makeFakeRuntime(
+      fixture.mainCheckout,
+      fixture.runtimeBaseDir,
+    );
+
+    const report = await runAutofixPostMergeCloseout(
+      {
+        prKey: 'github.com/org/repo#45',
+        prNumber: 45,
+        prUrl,
+        sessionId,
+        workspaceCwd: fixture.mainCheckout,
+        headRefName: fixture.branchName,
+        baseRefName: 'main',
+        mode: 'safe_closeout',
+      },
+      {
+        runtime,
+        listUnresolvedReviewThreads: async () => ({
+          status: 'ok',
+          truncated: false,
+          threads: [],
+        }),
+      },
+    );
+
+    expect(report.bindingSync.status).toBe('updated');
+    expect(report.worktreeCloseout.status).toBe('detached');
+    expect(report.worktreeCloseout.worktreePath).toBe(fixture.linkedWorktree);
+    expect(report.worktreeCloseout.detachedOid).toBe(fixture.mainTipOid);
+    await expect(
+      git(fixture.linkedWorktree, ['symbolic-ref', '--quiet', 'HEAD']),
+    ).rejects.toThrow();
+    expect(await git(fixture.linkedWorktree, ['rev-parse', 'HEAD'])).toBe(
+      fixture.mainTipOid,
+    );
+    // Main checkout must remain untouched on main.
+    expect(
+      await git(fixture.mainCheckout, ['symbolic-ref', '--short', 'HEAD']),
+    ).toBe('main');
+  });
+
   it('refuses dirty worktrees (tracked modifications or untracked files) without touching HEAD', async () => {
     const fixture = await createTempGitFixture();
     tempRoots.push(fixture.root);

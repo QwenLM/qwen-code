@@ -274,8 +274,8 @@ describe('AutofixCentralDriver', () => {
     });
     expect(wakeSession).not.toHaveBeenCalled();
     expect(deliverPrompt).not.toHaveBeenCalled();
-    expect(activeDriver.getFleetSnapshot().running).toEqual([]);
-    expect(activeDriver.getFleetSnapshot().queued).toEqual([]);
+    expect(activeDriver.gate.getSnapshot().running).toEqual([]);
+    expect(activeDriver.gate.getSnapshot().queued).toEqual([]);
 
     // Now an actionable review delta arrives (unresolvedReviewThreads 0 -> 2).
     const reviewOutcome = await activeDriver.handlePrWatchState({
@@ -354,7 +354,7 @@ describe('AutofixCentralDriver', () => {
     }
 
     await new Promise((r) => setTimeout(r, 10));
-    const snap = activeDriver.getFleetSnapshot();
+    const snap = activeDriver.gate.getSnapshot();
     expect(snap.running).toHaveLength(2);
     expect(snap.queued).toHaveLength(4);
     expect(deliveredSessions).toEqual(['sess-1', 'sess-2']);
@@ -841,5 +841,102 @@ describe('AutofixCentralDriver', () => {
     expect(legacyAdmit).not.toHaveBeenCalled();
     expect(res.dropped).toBe(1);
     expect(res.delivered).toBe(0);
+  });
+
+  it('defers a review-change delta across a transient draining refusal and delivers it once the workspace recovers', async () => {
+    const trustedRt = makeRuntime('/ws/secondary', { trusted: true });
+    let workspaceState: WorkspaceEntryState = 'active';
+    const secondaryEntry = (): WorkspaceEntry => ({
+      workspaceId: 'ws-secondary',
+      workspaceCwd: '/ws/secondary',
+      primary: false,
+      removable: true,
+      internal: false,
+      registrationIds: [],
+      lastGenerationId: 1,
+      state: workspaceState,
+      current: {
+        generationId: 1,
+        policyRevision: 'rev-1',
+        runtime: trustedRt,
+        guard: trustedRt.generationGuard!,
+      },
+      configuredRevision: 'rev-1',
+      appliedRevision: 'rev-1',
+    });
+    const registry = {
+      primary: trustedRt,
+      getEntryByWorkspaceCwd: (cwd: string) =>
+        cwd === '/ws/secondary' ? secondaryEntry() : undefined,
+    } as unknown as WorkspaceRegistry;
+
+    const deliverPrompt = vi.fn(
+      async (_input: {
+        runtime: WorkspaceRuntime;
+        sessionId: string;
+        promptText: string;
+        idempotencyKey: string;
+      }) => ({ deduplicated: false }),
+    );
+
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 1,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt,
+    });
+
+    const recipient = {
+      sessionId: 'sess-review',
+      workspaceCwd: '/ws/secondary',
+      url: 'https://github.com/org/repo/pull/88',
+    };
+    const baseState = makeWatchState(88, {
+      unresolvedReviewThreads: 0,
+      commentsObservedAt: '2026-12-15T00:00:00.000Z',
+    });
+    // Seed every cursor field, including reviewDecision "approved" -> "changes_requested".
+    baseState.reviewDecision = 'approved';
+    await activeDriver.handlePrWatchState({
+      state: baseState,
+      recipient,
+      pending: [],
+    });
+
+    workspaceState = 'draining';
+    const deltaState: PrWatchState = {
+      ...baseState,
+      unresolvedReviewThreads: 1,
+      reviewDecision: 'changes_requested',
+      commentsObservedAt: '2026-12-15T00:01:00.000Z',
+    };
+    const whileDraining = await activeDriver.handlePrWatchState({
+      state: deltaState,
+      recipient,
+      pending: [],
+    });
+    expect(whileDraining.reviewTriggered).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(deliverPrompt).not.toHaveBeenCalled();
+
+    workspaceState = 'active';
+    const afterRecovery = await activeDriver.handlePrWatchState({
+      state: deltaState,
+      recipient,
+      pending: [],
+    });
+    expect(afterRecovery.reviewTriggered).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+    expect(deliverPrompt.mock.calls[0]?.[0].promptText).toContain(
+      'Reason: review_change',
+    );
   });
 });

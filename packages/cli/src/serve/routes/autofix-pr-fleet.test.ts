@@ -266,4 +266,29 @@ describe('registerAutofixPrFleetRoutes', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('does not mount fleet routes when createServeApp has no injected fleet controller', async () => {
+    const app = createServeApp(
+      {
+        hostname: '127.0.0.1',
+        port: 4182,
+        mode: 'http-bridge',
+        requireAuth: true,
+        token: 'secret-fleet-token',
+      },
+      undefined,
+      {},
+    );
+
+    await request(app)
+      .get('/autofix-pr/fleet')
+      .set('Host', '127.0.0.1:4182')
+      .set('Authorization', 'Bearer secret-fleet-token')
+      .expect(404);
+    await request(app)
+      .post('/autofix-pr/fleet/pause')
+      .set('Host', '127.0.0.1:4182')
+      .set('Authorization', 'Bearer secret-fleet-token')
+      .expect(404);
+  });
 });
