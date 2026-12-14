@@ -339,6 +339,14 @@ describe('buildShareableSplitUrl', () => {
         '//daemon.example/callback?token=protocol-secret&view=grid',
         '//daemon.example/callback?view=grid',
       ],
+      [
+        '//daemon.example/#/session/a&token=bare-protocol-secret&x=1?view=grid',
+        '//daemon.example/',
+      ],
+      [
+        'https://daemon.example/#/session/a&token=bare-absolute-secret&x=1?view=grid',
+        'https://daemon.example/',
+      ],
     ] as const;
     for (const [nested, expected] of cases) {
       const url = new URL(
@@ -573,6 +581,31 @@ describe('fragment credential boundaries', () => {
       '#https://daemon.example/callback?token=query-secret#route?token=hash-secret',
       '#https://daemon.example/callback#route',
     ],
+    [
+      '#https://daemon.example/callback%3Ftoken%3DSECRET_1_9f27%26lang%3Dzh_CN#token=DECOY_1_71bc',
+      '',
+    ],
+    [
+      '#session/callback%3Ftoken%3DRELATIVE_SECRET_28%26lang%3Dzh_CN#token=RELATIVE_DECOY_28',
+      '',
+    ],
+    [
+      '#//daemon.example/callback%3Ftoken%3DPROTOCOL_SECRET_28%26lang%3Dzh_CN#token=PROTOCOL_DECOY_28',
+      '',
+    ],
+    ['#/callback%3Ftoken%3DNEW_SLASH_SECRET_83ad%26view%3Dgrid', ''],
+    ['#%2Fcallback%3Ftoken%3DENCODED_SLASH_SECRET_28%26view%3Dgrid', ''],
+    ['#/session/a&token=ROUTE_SECRET&view=grid', ''],
+    ['#//daemon.example/callback&token=ROUTE_SECRET&view=grid', ''],
+    ['#https://daemon.example/callback&token=ROUTE_SECRET&view=grid', ''],
+    ['#/session/a&%2574oken=ROUTE_SECRET&view=grid', ''],
+    ['#/session/a&token=ROUTE_SECRET&x=1?view=grid', ''],
+    ['#/session/a&%74oken=ENCODED_KEY_SECRET&x=1?view=grid', ''],
+    [
+      '#/session/a&view=grid&x=1?view=grid',
+      '#/session/a&view=grid&x=1?view=grid',
+    ],
+    ['#/session/a&view=grid', '#/session/a&view=grid'],
   ])('does not forward credentials in %s', (fragment, expectedHash) => {
     const shared = buildShareableSplitUrl(
       ['s1'],
@@ -589,6 +622,23 @@ describe('fragment credential boundaries', () => {
       'controlled-token',
     );
     expect(controlled).toBe('https://host/?split=s1#token=controlled-token');
+  });
+
+  it('preserves benign encoded fragments through bounded follow-up', () => {
+    const fragments = [
+      '#section%20one',
+      '#/session/a%20b?view=grid',
+      '#https://daemon.example/a%20b?view=grid',
+      '#session/a%20b?view=grid',
+      '#//daemon.example/a%20b?view=grid',
+      '#anchor%ZZ',
+    ];
+    for (const fragment of fragments) {
+      const href = `https://host/session/s1${fragment}`;
+      const expected = `https://host/?split=s1${fragment}`;
+      expect(buildShareableSplitUrl(['s1'], href)).toBe(expected);
+      expect(buildSplitUrl(['s1'], href)).toBe(expected);
+    }
   });
 
   it('keeps daemon targets and benign params while removing query and nested fragment tokens', () => {

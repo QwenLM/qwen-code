@@ -225,6 +225,38 @@ describe('disambiguateWorkspaceLabels', () => {
     ]);
   });
 
+  it('keeps labels unique after another collision without duplicating the known cwd', () => {
+    const labels = disambiguateWorkspaceLabels([
+      { label: 'app', cwd: '/home/team/app' },
+      { label: 'app', cwd: '/srv/team/app' },
+      { label: 'app (team) (/home/team/app)', cwd: '/native' },
+    ]).map((entry) => entry.label);
+    expect(labels).toEqual([
+      'app (team) (/home/team/app)',
+      'app (team) (/srv/team/app)',
+      'app (team) (/home/team/app) (/native)',
+    ]);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  it('resolves suffix-created label collisions even when an ordinal is occupied', () => {
+    const labels = disambiguateWorkspaceLabels([
+      { label: 'x (/c)', cwd: '/a' },
+      { label: 'x (/c) (/a)', cwd: '/b' },
+      { label: 'x (/c) (/a) (2)', cwd: '/native' },
+      { label: 'x', cwd: '/c' },
+      { label: 'x', cwd: '/d' },
+    ]).map((entry) => entry.label);
+    expect(labels).toEqual([
+      'x (/c) (/a) (3)',
+      'x (/c) (/a)',
+      'x (/c) (/a) (2)',
+      'x (/c)',
+      'x (/d)',
+    ]);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
   it('keeps bare labels when every label is unique or has no parent segment', () => {
     const entries = [
       { label: 'a', cwd: '/x/a' },

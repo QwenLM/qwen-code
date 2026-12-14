@@ -233,6 +233,50 @@ describe('SplitViewDivider', () => {
     expect(onNudge).toHaveBeenNthCalledWith(2, -1);
   });
 
+  it.each(['altKey', 'ctrlKey', 'metaKey'] as const)(
+    'passes %s shortcuts through to the platform without resizing',
+    (modifier) => {
+      const onNudge = vi.fn();
+      const onJumpExtreme = vi.fn();
+      const onReset = vi.fn();
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SplitViewDivider
+              leftLabel="Alpha"
+              rightLabel="Beta"
+              leftPercent={50}
+              onResizeStart={vi.fn()}
+              onResize={vi.fn()}
+              onResizeEnd={vi.fn()}
+              onNudge={onNudge}
+              onJumpExtreme={onJumpExtreme}
+              onReset={onReset}
+            />
+          </I18nProvider>,
+        );
+      });
+      const divider = container.querySelector<HTMLDivElement>(
+        '[data-testid="split-view-divider"]',
+      )!;
+      act(() => {
+        for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+          divider.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              bubbles: true,
+              cancelable: true,
+              key,
+              [modifier]: true,
+            }),
+          );
+        }
+      });
+      expect(onNudge).not.toHaveBeenCalled();
+      expect(onJumpExtreme).not.toHaveBeenCalled();
+      expect(onReset).not.toHaveBeenCalled();
+    },
+  );
+
   it('mirrors cumulative pointer deltas in RTL layouts as well as LTR', () => {
     const onResizeStart = vi.fn();
     const onResize = vi.fn();

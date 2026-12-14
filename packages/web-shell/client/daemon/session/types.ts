@@ -181,6 +181,8 @@ export interface DaemonConnectionState {
   supportedCommands?: DaemonSessionSupportedCommandsStatus;
   context?: DaemonSessionContextStatus;
   capabilities?: DaemonCapabilities;
+  /** Native creation must not replace a host-provided adapter on this path. */
+  hasSessionAdapter?: true;
   /** True while the current session transcript is being loaded. */
   loadingTranscript?: boolean;
   /** True while replaying buffered events after a reconnect. */

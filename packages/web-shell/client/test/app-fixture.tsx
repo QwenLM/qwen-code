@@ -1311,6 +1311,7 @@ const {
         includeOtherWorkspaces?: boolean;
         sessionIds?: string[];
         onPanesChange?: (sessionIds: string[]) => void;
+        pendingIntentIdsRef?: { current?: string[] };
         workspaceCwd?: string;
         overloadPaused?: boolean;
         sessionWorkflowEnabled?: boolean;

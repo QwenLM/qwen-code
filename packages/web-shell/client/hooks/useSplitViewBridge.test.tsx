@@ -386,6 +386,49 @@ describe('useSplitViewBridge', () => {
     expect(latest().paneProps.overloadPaused).toBe(true);
   });
 
+  it('keeps an abandoned id blocked through stale classification and writer removal, but allows explicit re-selection', () => {
+    const actual = { current: ['a', 'b'] };
+    const writerRef: {
+      current: ((sessionIds: string[]) => void) | undefined;
+    } = { current: onSplitSessionIdsChange };
+    const split = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b'],
+      splitSessionIdsRef: actual,
+      onSplitSessionIdsChangeRef: writerRef,
+    });
+    act(() => split.latest().onPanesChange(['a', 'b', 'x']));
+    act(() => split.latest().paneProps.onPaneCreationAbandoned?.('x'));
+    writerRef.current = undefined;
+    split.rerender({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b'],
+      splitSessionIdsRef: actual,
+      onSplitSessionIdsChangeRef: writerRef,
+    });
+
+    let reconciled: string[] | undefined;
+    act(() => {
+      reconciled = params.reconcileExternalSplitIntentRef.current?.(
+        ['a', 'b', 'x'],
+        ['a', 'b', 'x'],
+      );
+    });
+    expect(reconciled).toEqual(['a', 'b']);
+    expect(split.latest().paneProps.externallyAcceptedPaneIds).toEqual([
+      'a',
+      'b',
+    ]);
+
+    writerRef.current = onSplitSessionIdsChange;
+    act(() => split.latest().onPanesChange(['a', 'b', 'x']));
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith(['a', 'b', 'x']);
+    expect(split.latest().paneProps.externallyAcceptedPaneIds).toEqual([
+      'a',
+      'b',
+    ]);
+  });
+
   it('reports outer-session pending membership', () => {
     const { latest } = mount();
     act(() => latest().onPendingPanesChange(['outer', 'a']));

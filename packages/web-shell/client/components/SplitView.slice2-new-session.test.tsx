@@ -28,17 +28,46 @@ let reloadOtherMock: ReturnType<typeof vi.fn>;
 const PaneSessionContext = React.createContext<string | undefined>(undefined);
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  DaemonSessionProvider: (props: any) => (
-    <PaneSessionContext.Provider value={props.sessionId}>
-      <div
-        data-provider-session={props.sessionId}
-        data-clientid={props.clientId}
-        data-workspace={props.workspaceCwd}
-      >
-        {props.children}
-      </div>
-    </PaneSessionContext.Provider>
-  ),
+  DaemonSessionProvider: (props: any) => {
+    const lifecycle = React.useMemo(() => {
+      const session = {
+        sessionId: props.sessionId,
+        clientId: props.clientId,
+        detach: (opts?: { keepalive?: boolean }) =>
+          workspaceClient.detachSession(props.sessionId, props.clientId, opts),
+      };
+      const adapterOwnedSessions = new WeakSet<object>();
+      adapterOwnedSessions.add(session);
+      return {
+        sessionRef: { current: session },
+        teardownRef: {
+          current: createSessionPageHideState(
+            'http://pagehide-fixture.invalid',
+            'fixture-token',
+          ),
+        },
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        pendingSessionLoadRef: { current: undefined },
+        adapterOwnedSessions,
+      };
+    }, [props.clientId, props.sessionId]);
+    React.useEffect(
+      () => registerSessionPageHideRelease(lifecycle),
+      [lifecycle],
+    );
+    return (
+      <PaneSessionContext.Provider value={props.sessionId}>
+        <div
+          data-provider-session={props.sessionId}
+          data-clientid={props.clientId}
+          data-workspace={props.workspaceCwd}
+        >
+          {props.children}
+        </div>
+      </PaneSessionContext.Provider>
+    );
+  },
   useConnection: () => connectionState,
   useWorkspace: () => ({
     client: workspaceClient,
@@ -127,6 +156,10 @@ import {
   useSplitViewBridge,
   type SplitViewBridgeParams,
 } from '../hooks/useSplitViewBridge';
+import {
+  createSessionPageHideState,
+  registerSessionPageHideRelease,
+} from '../daemon/session/session-event-stream';
 
 function ControlledSplitHarness({
   requestedPaneIds,
@@ -140,7 +173,7 @@ function ControlledSplitHarness({
   requestedPaneIds: readonly string[];
   actualPaneIdsRef?: { current: string[] };
   reconcileExternalSplitIntentRef?: SplitViewBridgeParams['reconcileExternalSplitIntentRef'];
-  onSplitSessionIdsChange: (sessionIds: string[]) => void;
+  onSplitSessionIdsChange?: (sessionIds: string[]) => void;
   onSessionCreated?: SplitViewProps['onSessionCreated'];
   onError?: SplitViewProps['onError'];
   onExit?: SplitViewProps['onExit'];
@@ -283,6 +316,19 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
 
   function paneOrder(): string[] {
     return paneSlots().map((el) => el.getAttribute('data-pane-session-id')!);
+  }
+
+  function targetDetachCalls(sessionId: string): unknown[][] {
+    return workspaceClient.detachSession.mock.calls.filter(
+      (call: unknown[]) => call[0] === sessionId,
+    );
+  }
+
+  async function dispatchPageHide(persisted: boolean) {
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted }));
+      await Promise.resolve();
+    });
   }
 
   it('creates a new session pane, focuses and scrolls it into view in controlled mode, reuses its create-time clientId, and exempts it from immediate catalog pruning', async () => {
@@ -1729,6 +1775,10 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       's-withdrawn',
       'withdrawn-client',
     );
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      new Error('The host did not accept the new pane.'),
+      'Failed to create session',
+    );
   });
 
   it('keeps an empty classified split mounted while another pane intent is pending', () => {
@@ -2025,5 +2075,335 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       '[data-provider-session="s-delayed"]',
     )!;
     expect(provider.getAttribute('data-clientid')).toBe(createClientId);
+  });
+
+  it('passes the creation workspace to the provider when the merged catalog is newer than the connection snapshot', async () => {
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-secondary',
+      clientId: 'secondary-client',
+      workspaceCwd: '/repo/secondary',
+    });
+    const onPanesChange = vi.fn();
+    function Harness() {
+      const [ids, setIds] = React.useState(['s1']);
+      return (
+        <I18nProvider language="en">
+          <SplitView
+            sessionIds={ids}
+            onPanesChange={(next) => {
+              onPanesChange(next);
+              setIds(next);
+            }}
+            onExit={vi.fn()}
+            workspaces={[
+              {
+                id: 'primary',
+                cwd: '/repo/primary',
+                primary: true,
+                trusted: true,
+              },
+              {
+                id: 'secondary',
+                cwd: '/repo/secondary',
+                primary: false,
+                trusted: true,
+              },
+            ]}
+          />
+        </I18nProvider>
+      );
+    }
+    act(() => root.render(<Harness />));
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key: 'Enter',
+          }),
+        );
+    });
+    const menuItems = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="split-new-session-menu"] [role="menuitem"]',
+      ),
+    );
+    expect(menuItems.map((item) => item.title)).toEqual([
+      '/repo/primary',
+      '/repo/secondary',
+    ]);
+    await act(async () => {
+      menuItems[1]!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledWith(
+      { sessionScope: 'thread', workspaceCwd: '/repo/secondary' },
+      expect.any(String),
+    );
+    await vi.waitFor(() => {
+      expect(
+        container
+          .querySelector('[data-provider-session="s-secondary"]')
+          ?.getAttribute('data-workspace'),
+      ).toBe('/repo/secondary');
+    });
+    expect(
+      container
+        .querySelector('[data-provider-session="s-secondary"]')
+        ?.getAttribute('data-clientid'),
+    ).toBe('secondary-client');
+  });
+
+  it('silently cancels a pending controlled adoption when the writer is removed', async () => {
+    const onPanesChange = vi.fn();
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-adoption-readonly',
+      clientId: 'adoption-readonly-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const props = {
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      onError,
+      canAcceptNewPanes: true,
+    };
+    renderSplit(props);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).toHaveBeenLastCalledWith([
+      's1',
+      's2',
+      's-adoption-readonly',
+    ]);
+
+    renderSplit({ ...props, canAcceptNewPanes: false });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(targetDetachCalls('s-adoption-readonly')).toEqual([
+      ['s-adoption-readonly', 'adoption-readonly-client'],
+    ]);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onPanesChange).toHaveBeenCalledOnce();
+  });
+
+  it('does not mount a generically attached provider when an old classification revives an abandoned id, but allows a fresh host apply', async () => {
+    vi.useFakeTimers();
+    const actualPaneIdsRef = { current: ['s1', 's2'] };
+    const reconcileExternalSplitIntentRef: SplitViewBridgeParams['reconcileExternalSplitIntentRef'] =
+      { current: undefined };
+    const onSplitSessionIdsChange = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-abandoned-classified',
+      clientId: 'abandoned-classified-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const renderHarness = (requestedPaneIds: readonly string[]) => {
+      act(() =>
+        root.render(
+          <ControlledSplitHarness
+            requestedPaneIds={requestedPaneIds}
+            actualPaneIdsRef={actualPaneIdsRef}
+            reconcileExternalSplitIntentRef={reconcileExternalSplitIntentRef}
+            onSplitSessionIdsChange={onSplitSessionIdsChange}
+            onError={vi.fn()}
+          />,
+        ),
+      );
+    };
+    renderHarness(actualPaneIdsRef.current);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+      's1',
+      's2',
+      's-abandoned-classified',
+    ]);
+    await act(async () => {
+      vi.advanceTimersByTime(30_001);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(targetDetachCalls('s-abandoned-classified')).toEqual([
+      ['s-abandoned-classified', 'abandoned-classified-client'],
+    ]);
+
+    let reconciled: string[] | undefined;
+    await act(async () => {
+      reconciled = reconcileExternalSplitIntentRef.current?.(
+        ['s1', 's2', 's-abandoned-classified'],
+        ['s1', 's2', 's-abandoned-classified'],
+      );
+      actualPaneIdsRef.current = reconciled ?? [
+        's1',
+        's2',
+        's-abandoned-classified',
+      ];
+    });
+    expect(reconciled).toEqual(['s1', 's2']);
+    renderHarness(actualPaneIdsRef.current);
+    expect(
+      container.querySelector(
+        '[data-provider-session="s-abandoned-classified"]',
+      ),
+    ).toBeNull();
+    expect(targetDetachCalls('s-abandoned-classified')).toHaveLength(1);
+
+    actualPaneIdsRef.current = ['s1', 's2', 's-abandoned-classified'];
+    renderHarness(actualPaneIdsRef.current);
+    expect(
+      container.querySelector(
+        '[data-provider-session="s-abandoned-classified"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('releases a pending preparation on terminal pagehide, ignores its late callback, and never cleans up for bfcache', async () => {
+    const host = createDeferred<void>();
+    const onPanesChange = vi.fn();
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-pagehide-preparation',
+      clientId: 'pagehide-preparation-client',
+      workspaceCwd: '/repo/primary',
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      onSessionCreated: () => host.promise,
+      onError,
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector(
+        '[data-provider-session="s-pagehide-preparation"]',
+      ),
+    ).toBeNull();
+
+    await dispatchPageHide(true);
+    expect(targetDetachCalls('s-pagehide-preparation')).toEqual([]);
+    await dispatchPageHide(false);
+    expect(targetDetachCalls('s-pagehide-preparation')).toEqual([
+      [
+        's-pagehide-preparation',
+        'pagehide-preparation-client',
+        { keepalive: true },
+      ],
+    ]);
+    await act(async () => {
+      host.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await dispatchPageHide(false);
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-pagehide-preparation')).toHaveLength(1);
+  });
+
+  it('releases a pending adoption once on terminal pagehide and hands mounted providers a single cleanup owner', async () => {
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-pagehide-adoption',
+      clientId: 'pagehide-adoption-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const onPanesChange = vi.fn();
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).toHaveBeenCalledOnce();
+    await dispatchPageHide(true);
+    expect(targetDetachCalls('s-pagehide-adoption')).toEqual([]);
+    await dispatchPageHide(false);
+    await dispatchPageHide(false);
+    expect(targetDetachCalls('s-pagehide-adoption')).toEqual([
+      ['s-pagehide-adoption', 'pagehide-adoption-client', { keepalive: true }],
+    ]);
+
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-pagehide-mounted',
+      clientId: 'pagehide-mounted-client',
+      workspaceCwd: '/repo/primary',
+    });
+    function Harness() {
+      const [ids, setIds] = React.useState(['s1', 's2']);
+      return (
+        <I18nProvider language="en">
+          <SplitView sessionIds={ids} onPanesChange={setIds} onExit={vi.fn()} />
+        </I18nProvider>
+      );
+    }
+    act(() => root.render(<Harness />));
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(
+        container
+          .querySelector('[data-provider-session="s-pagehide-mounted"]')
+          ?.getAttribute('data-clientid'),
+      ).toBe('pagehide-mounted-client');
+    });
+    await dispatchPageHide(false);
+    await dispatchPageHide(false);
+    expect(targetDetachCalls('s-pagehide-mounted')).toEqual([
+      ['s-pagehide-mounted', 'pagehide-mounted-client', { keepalive: true }],
+    ]);
+  });
+
+  it('rejects raw creation when only the outer session provider marks a custom adapter', async () => {
+    connectionState.hasSessionAdapter = true;
+    workspaceClient.createOrAttachSession.mockResolvedValue({
+      sessionId: 's-adapter-bypass',
+      clientId: 'adapter-bypass-client',
+      workspaceCwd: '/repo/primary',
+    });
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe(
+      'New panes are not supported for this session host.',
+    );
+
+    await act(async () => {
+      trigger.disabled = false;
+      trigger.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
   });
 });

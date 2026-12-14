@@ -6727,7 +6727,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 <DaemonTurnNavigationContext.Provider
                   value={turnNavigationStore}
                 >
-                  <DaemonConnectionContext.Provider value={connection}>
+                  <DaemonConnectionContext.Provider
+                    value={
+                      hasSessionAdapter || workspace?.hasSessionAdapter
+                        ? { ...connection, hasSessionAdapter: true as const }
+                        : connection
+                    }
+                  >
                     <DaemonPromptStatusContext.Provider value={promptStatus}>
                       <DaemonSessionNoticesContext.Provider
                         value={noticesValue}

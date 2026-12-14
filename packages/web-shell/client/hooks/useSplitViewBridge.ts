@@ -98,6 +98,7 @@ export function useSplitViewBridge({
     [externalIntentIdsRef, notifyExternalIntentListeners],
   );
   const externalIntentChangesRef = useRef(new Map<string, boolean>());
+  const abandonedIntentIdsRef = useRef(new Set<string>());
   const externalIntentSignatureRef = useRef(
     externalSplitRequestedIds?.join('\0'),
   );
@@ -108,6 +109,7 @@ export function useSplitViewBridge({
     for (const [id, present] of externalIntentChangesRef.current) {
       if (accepted.has(id)) {
         externalIntentChangesRef.current.delete(id);
+        abandonedIntentIdsRef.current.delete(id);
       } else if (present) {
         externalIntentChangesRef.current.set(id, false);
       }
@@ -127,6 +129,7 @@ export function useSplitViewBridge({
   for (const [id, present] of externalIntentChangesRef.current) {
     if (
       !present &&
+      !abandonedIntentIdsRef.current.has(id) &&
       !splitSessionIdsRef.current.includes(id) &&
       !externalIntentIdsRef.current?.includes(id)
     ) {
@@ -178,8 +181,13 @@ export function useSplitViewBridge({
       }
       const actual = splitSessionIdsRef.current;
       const intent = externalIntentIdsRef.current ?? actual;
+      const reselected = sessionIds.filter(
+        (id) => abandonedIntentIdsRef.current.has(id) && !intent.includes(id),
+      );
       const proposed = sessionIds.filter(
-        (id) => externalIntentChangesRef.current.get(id) !== false,
+        (id) =>
+          externalIntentChangesRef.current.get(id) !== false ||
+          reselected.includes(id),
       );
       const removed = actual.filter(
         (id) => !intent.includes(id) || !proposed.includes(id),
@@ -213,6 +221,13 @@ export function useSplitViewBridge({
       // Reject append-only overflow without silently dropping the newly acted
       // pane or an older pending pane. Admission guards must reject the create.
       if (next.length > MAX_SPLIT_PANES) return;
+      for (const id of reselected) {
+        externalIntentChangesRef.current.delete(id);
+        abandonedIntentIdsRef.current.delete(id);
+      }
+      if (reselected.length > 0) {
+        setAcceptedPaneRevision((previous) => previous + 1);
+      }
       for (const id of removed) externalIntentChangesRef.current.set(id, false);
       for (const id of added) externalIntentChangesRef.current.set(id, true);
       updateExternalIntentIds(next);
@@ -233,8 +248,9 @@ export function useSplitViewBridge({
       const intent = externalIntentIdsRef.current;
       if (!externalSplitControlled || !intent?.includes(sessionId)) return;
       const next = intent.filter((id) => id !== sessionId);
+      externalIntentChangesRef.current.set(sessionId, false);
+      abandonedIntentIdsRef.current.add(sessionId);
       updateExternalIntentIds(next);
-      externalIntentChangesRef.current.delete(sessionId);
       setAcceptedPaneRevision((previous) => previous + 1);
       onSplitSessionIdsChangeRef.current?.(next);
     },

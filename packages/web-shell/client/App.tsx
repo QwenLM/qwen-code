@@ -12682,14 +12682,21 @@ export function App({
         pushToast('info', t('session.splitAddFailed'));
       }
       const kept = result.kept;
-      const reconciled = splitIntentRef.current?.(requested, kept) ?? kept;
+      const reconciledIntents =
+        splitIntentRef.current?.(requested, kept) ?? kept;
+      // Reconciliation also retains unclassified proposals for admission and
+      // host correction. Classification must not mount them before acceptance.
+      const accepted = new Set(requested);
+      const paneSessionIds = reconciledIntents.filter((id) => accepted.has(id));
       setSplitSessionIds((previous) =>
-        areSessionIdsEqual(previous, kept) ? previous : kept,
+        areSessionIdsEqual(previous, paneSessionIds)
+          ? previous
+          : paneSessionIds,
       );
       if (!areSessionIdsEqual(requested, kept)) {
-        onSplitSessionIdsChangeRef.current?.(reconciled);
+        onSplitSessionIdsChangeRef.current?.(reconciledIntents);
       }
-      if (reconciled.length > 0) {
+      if (reconciledIntents.length > 0) {
         setActivePanel(null);
         setMainView('split');
       } else {

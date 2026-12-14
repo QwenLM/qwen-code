@@ -155,6 +155,75 @@ describe('externally controlled split intent', () => {
     expect(onSessionCreated).toHaveBeenCalledOnce();
   });
 
+  it('does not let an older classification revive an abandoned intent after the writer is removed', async () => {
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: mockConnection.workspaceCwd,
+    };
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      workspaceCwd: mockConnection.workspaceCwd,
+      features: ['standalone_sessions_v1'],
+    };
+    const classification = deferred<never>();
+    mockWorkspace.client.getStandaloneSession.mockImplementation(
+      (sessionId: string) =>
+        sessionId === 's-retired'
+          ? classification.promise
+          : Promise.reject(
+              new DaemonHttpError(
+                404,
+                { code: 'standalone_session_not_found' },
+                'not found',
+              ),
+            ),
+    );
+    const onSplitSessionIdsChange = vi.fn();
+    const { rerender } = renderApp({
+      sidebar: false,
+      splitSessionIds: ['session-1', 's1'],
+      onSplitSessionIdsChange,
+    });
+    await flush();
+    act(() => {
+      testState.latestSplitViewProps?.onPanesChange?.([
+        'session-1',
+        's1',
+        's-retired',
+      ]);
+    });
+    await flush();
+    rerender({
+      splitSessionIds: ['session-1', 's1', 's-retired'],
+      onSplitSessionIdsChange: undefined,
+    });
+    await flush();
+
+    act(() => {
+      testState.latestSplitViewProps?.onPaneCreationAbandoned?.('s-retired');
+    });
+    await act(async () => {
+      classification.reject(
+        new DaemonHttpError(
+          404,
+          { code: 'standalone_session_not_found' },
+          'not found',
+        ),
+      );
+    });
+    await flush();
+
+    expect(testState.latestSplitViewProps?.sessionIds).toEqual([
+      'session-1',
+      's1',
+    ]);
+
+    expect(testState.latestSplitViewProps?.sessionIds).not.toContain(
+      's-retired',
+    );
+  });
+
   it('keeps the mounted split while an empty classification result has newer pane intent', async () => {
     const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
     const classification = deferred<never>();

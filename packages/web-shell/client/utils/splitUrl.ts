@@ -64,17 +64,47 @@ function sanitizeParams(params: URLSearchParams, depth: number): boolean {
 
 function sanitizeFragment(raw: string, depth: number): string {
   if (depth >= MAX_NESTED_PARSE_DEPTH) return '';
+  const direct = sanitizeFragmentDirect(raw, depth);
+  if (!/%[\da-f]{2}/i.test(direct)) return direct;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(direct);
+  } catch {
+    return '';
+  }
+  const cleaned = sanitizeFragment(decoded, depth + 1);
+  // Extra structure after decoding makes a cleaned fragment ambiguous.
+  return cleaned === decoded ? direct : '';
+}
+
+function sanitizeFragmentDirect(raw: string, depth: number): string {
   if (raw.startsWith('//') || (raw.startsWith('/') && raw.includes('#'))) {
-    return sanitizeUrlReference(raw, depth) ?? '';
+    const cleaned = sanitizeUrlReference(raw, depth);
+    if (cleaned === null) return '';
+    // The daemon reads the entire hash as bare URLSearchParams too. Do not
+    // reserialize that ambiguous URI shape with ordinary query encoding.
+    const bare = new URLSearchParams(cleaned);
+    if (sanitizeParams(bare, depth + 1)) return '';
+    return cleaned;
   }
   // A hash router has a path before its query, unlike a bare `#token=x` hash.
   if (raw.startsWith('/')) {
     const queryIndex = raw.indexOf('?');
-    if (queryIndex === -1) return raw;
     const params = new URLSearchParams(raw.slice(queryIndex + 1));
-    if (!sanitizeParams(params, depth + 1)) return raw;
+    const paramsChanged = sanitizeParams(params, depth + 1);
+    // A later route query can hide an earlier bare `&token=` from the daemon's
+    // other fragment grammar. Never preserve only because the query looks safe.
+    const bareParams = new URLSearchParams(raw);
+    const bareChanged = sanitizeParams(bareParams, depth + 1);
+    if (bareChanged && !paramsChanged) return '';
+    if (!paramsChanged) return raw;
+    if (queryIndex === -1) return '';
     const rest = params.toString();
-    return `${raw.slice(0, queryIndex)}${rest ? `?${rest}` : ''}`;
+    const routed = `${raw.slice(0, queryIndex)}${rest ? `?${rest}` : ''}`;
+    if (bareChanged && sanitizeParams(new URLSearchParams(routed), depth + 1)) {
+      return '';
+    }
+    return routed;
   }
   const queryPrefix = raw.startsWith('?') ? '?' : '';
   const params = new URLSearchParams(raw.slice(queryPrefix.length));
@@ -89,6 +119,14 @@ function sanitizeFragment(raw: string, depth: number): string {
   }
   const reference = sanitizeUrlReference(raw, depth);
   if (reference === null) return '';
+  if (
+    reference === raw &&
+    paramsChanged &&
+    (URL_SCHEME.test(raw) || /^[^=]*\//.test(raw))
+  ) {
+    // A path-like fragment is not a safe opaque parameter string to rewrite.
+    return '';
+  }
   if (!paramsChanged || reference === raw) {
     return paramsChanged ? paramsResult : reference;
   }

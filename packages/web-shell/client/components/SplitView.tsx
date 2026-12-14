@@ -58,7 +58,12 @@ import {
   resolveGridColumns,
   useSplitLayout,
 } from '../hooks/useSplitLayout';
-import { useSuspendDaemonSessionEventStream } from '../daemon/session/session-event-stream.js';
+import {
+  createInFlightSessionGuard,
+  createSessionPageHideState,
+  registerSessionPageHideRelease,
+  useSuspendDaemonSessionEventStream,
+} from '../daemon/session/session-event-stream.js';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
 import { runSessionCreatedCallback } from '../utils/sessionPreparation';
 import type {
@@ -89,6 +94,7 @@ import styles from './SplitView.module.css';
 const MAX_PANES = MAX_SPLIT_PANES;
 const SPLIT_PANE_DRAG_MIME = 'application/x-qwen-split-pane';
 const CONTROLLED_PANE_ADOPTION_TIMEOUT_MS = 30_000;
+type ControlledPaneAdoptionOutcome = 'accepted' | 'rejected' | 'cancelled';
 
 interface PendingControlledPaneAdoption {
   sessionId: string;
@@ -96,7 +102,7 @@ interface PendingControlledPaneAdoption {
   hostAccepted: boolean;
   abandon: () => void;
   onAbandon: () => void;
-  resolve: (accepted: boolean) => void;
+  resolve: (outcome: ControlledPaneAdoptionOutcome) => void;
 }
 
 interface PendingPanePreparation {
@@ -325,6 +331,8 @@ export function SplitView({
 }: SplitViewProps) {
   const { t } = useI18n();
   const connection = useConnection();
+  const hasSessionAdapter =
+    sessionAdapter !== undefined || connection.hasSessionAdapter === true;
   const currentSessionId = connection.sessionId;
   // The provider clears `connection.sessionId` when the current session parks
   // on a terminal answer (archived, deleted). The seed pane must keep its
@@ -638,6 +646,25 @@ export function SplitView({
       mountedRef.current = false;
     };
   }, []);
+  const cancelUnmountedNativeCreationRef = useRef<() => void>(() => undefined);
+  const [nativeCreationPageHide] = useState(() => ({
+    sessionRef: { current: undefined },
+    teardownRef: {
+      current: createSessionPageHideState(workspace.baseUrl, workspace.token),
+    },
+    eventStreamRef: { current: undefined },
+    reconnectAbortRef: { current: undefined },
+    pendingSessionLoadRef: { current: undefined },
+    adapterOwnedSessions: new WeakSet<object>(),
+    onTerminalPageHide: () => cancelUnmountedNativeCreationRef.current(),
+  }));
+  const nativeCreationHandoffsRef = useRef(
+    new Map<string, { sessionId: string; handoff: () => boolean }>(),
+  );
+  useEffect(
+    () => registerSessionPageHideRelease(nativeCreationPageHide),
+    [nativeCreationPageHide],
+  );
   const getContainerWidth = useCallback(() => {
     const row = panesRef.current;
     if (!row) return 0;
@@ -674,26 +701,33 @@ export function SplitView({
   const [pendingControlledPaneId, setPendingControlledPaneId] = useState<
     string | null
   >(null);
-  const settleControlledPane = useCallback((accepted: boolean) => {
-    const pending = pendingControlledPaneAdoptionRef.current;
-    if (!pending) return;
-    window.clearTimeout(pending.timeoutId);
-    pendingControlledPaneAdoptionRef.current = null;
-    setPendingControlledPaneId(null);
-    if (accepted) {
-      pending.resolve(true);
-      return;
-    }
-    pending.abandon();
-    try {
-      pending.onAbandon();
-    } catch {
-      // A failed rollback notification cannot escape a timeout, effect, or
-      // unmount cleanup and replace the original creation error handling.
-    } finally {
-      pending.resolve(false);
-    }
-  }, []);
+  const settleControlledPane = useCallback(
+    (accepted: boolean, silentCancel = false) => {
+      const pending = pendingControlledPaneAdoptionRef.current;
+      if (!pending) return;
+      window.clearTimeout(pending.timeoutId);
+      pendingControlledPaneAdoptionRef.current = null;
+      setPendingControlledPaneId(null);
+      if (accepted) {
+        pending.resolve('accepted');
+        return;
+      }
+      pending.abandon();
+      try {
+        pending.onAbandon();
+      } catch {
+        // A failed rollback notification cannot escape a timeout, effect, or
+        // unmount cleanup and replace the original creation error handling.
+      } finally {
+        pending.resolve(silentCancel ? 'cancelled' : 'rejected');
+      }
+    },
+    [],
+  );
+  cancelUnmountedNativeCreationRef.current = () => {
+    cancelPendingPanePreparation();
+    settleControlledPane(false, true);
+  };
   const acknowledgeControlledPane = useCallback(() => {
     const pending = pendingControlledPaneAdoptionRef.current;
     if (!pending || pending.hostAccepted) return;
@@ -746,6 +780,11 @@ export function SplitView({
     acknowledgeControlledPane,
     settleControlledPane,
   ]);
+  useEffect(() => {
+    for (const pending of nativeCreationHandoffsRef.current.values()) {
+      if (paneIds.includes(pending.sessionId)) pending.handoff();
+    }
+  }, [paneIds]);
 
   const prevCleanupPaneIdsRef = useRef<Set<string>>(new Set(paneIds));
   useEffect(() => {
@@ -1021,7 +1060,7 @@ export function SplitView({
     );
   }, [workspaceCwd, includeOtherWorkspaces, advertisedWorkspaces]);
   const canCreateInTrustedWorkspace = useMemo(() => {
-    if (sessionAdapter) return false;
+    if (hasSessionAdapter) return false;
     if (!advertisedWorkspaces) return true;
     if (workspaceCwd) {
       const entry = advertisedWorkspaces.find((ws) => ws.cwd === workspaceCwd);
@@ -1041,7 +1080,7 @@ export function SplitView({
     includeOtherWorkspaces,
     trustedWorkspaces.length,
     workspaceCwd,
-    sessionAdapter,
+    hasSessionAdapter,
   ]);
 
   const readOnlyPaneList =
@@ -1051,13 +1090,13 @@ export function SplitView({
   useEffect(() => {
     if (!readOnlyPaneList) return;
     cancelPendingPanePreparation();
-    settleControlledPane(false);
+    settleControlledPane(false, true);
   }, [readOnlyPaneList, cancelPendingPanePreparation, settleControlledPane]);
 
   const createNewPaneSession = useCallback(
     (requestedWorkspaceCwd?: string) => {
       if (
-        sessionAdapter ||
+        hasSessionAdapter ||
         readOnlyPaneList ||
         creatingPaneRef.current ||
         overloadPaused ||
@@ -1089,14 +1128,52 @@ export function SplitView({
         .then(
           async (created) => {
             const attachedClientId = created.clientId ?? paneClientId;
+            const pageHideSession = {
+              sessionId: created.sessionId,
+              clientId: attachedClientId,
+              detach: (opts?: { keepalive?: boolean }) =>
+                workspace.client.detachSession(
+                  created.sessionId,
+                  attachedClientId,
+                  opts,
+                ),
+            };
+            nativeCreationPageHide.adapterOwnedSessions.add(pageHideSession);
+            const pageHideGuard = createInFlightSessionGuard(
+              nativeCreationPageHide.teardownRef.current,
+              nativeCreationPageHide.adapterOwnedSessions,
+            );
+            pageHideGuard.set(pageHideSession);
+            const handoff = () => {
+              const pending =
+                nativeCreationHandoffsRef.current.get(paneClientId);
+              if (pending?.handoff !== handoff) return false;
+              nativeCreationHandoffsRef.current.delete(paneClientId);
+              return pageHideGuard.take(pageHideSession);
+            };
+            nativeCreationHandoffsRef.current.set(paneClientId, {
+              sessionId: created.sessionId,
+              handoff,
+            });
             let detached = false;
             let ownsMetadata = false;
             const detachCreated = () => {
               if (detached) return;
               detached = true;
-              void workspace.client
-                .detachSession(created.sessionId, attachedClientId)
-                .catch(() => undefined);
+              if (handoff()) {
+                const detach = nativeCreationPageHide.teardownRef.current
+                  .pageHidden
+                  ? workspace.client.detachSession(
+                      created.sessionId,
+                      attachedClientId,
+                      { keepalive: true },
+                    )
+                  : workspace.client.detachSession(
+                      created.sessionId,
+                      attachedClientId,
+                    );
+                void detach.catch(() => undefined);
+              }
               if (!ownsMetadata) return;
               createdPaneClientIdsRef.current.delete(created.sessionId);
               createdPaneWorkspacesRef.current.delete(created.sessionId);
@@ -1110,6 +1187,7 @@ export function SplitView({
               ).filter((id) => id !== created.sessionId).length;
               return (
                 mountedRef.current &&
+                !nativeCreationPageHide.teardownRef.current.pageHidden &&
                 !readOnlyPaneListRef.current &&
                 otherPendingCount < MAX_PANES &&
                 !currentPaneIds.includes(created.sessionId) &&
@@ -1178,21 +1256,24 @@ export function SplitView({
             ownsMetadata = true;
             const next = [...currentPaneIds, created.sessionId];
             if (sessionIdsControlled) {
-              const adoption = new Promise<boolean>((resolve) => {
-                const timeoutId = window.setTimeout(
-                  () => settleControlledPane(false),
-                  CONTROLLED_PANE_ADOPTION_TIMEOUT_MS,
-                );
-                pendingControlledPaneAdoptionRef.current = {
-                  sessionId: created.sessionId,
-                  timeoutId,
-                  hostAccepted: false,
-                  abandon: detachCreated,
-                  onAbandon: () => onPaneCreationAbandoned?.(created.sessionId),
-                  resolve,
-                };
-                setPendingControlledPaneId(created.sessionId);
-              });
+              const adoption = new Promise<ControlledPaneAdoptionOutcome>(
+                (resolve) => {
+                  const timeoutId = window.setTimeout(
+                    () => settleControlledPane(false),
+                    CONTROLLED_PANE_ADOPTION_TIMEOUT_MS,
+                  );
+                  pendingControlledPaneAdoptionRef.current = {
+                    sessionId: created.sessionId,
+                    timeoutId,
+                    hostAccepted: false,
+                    abandon: detachCreated,
+                    onAbandon: () =>
+                      onPaneCreationAbandoned?.(created.sessionId),
+                    resolve,
+                  };
+                  setPendingControlledPaneId(created.sessionId);
+                },
+              );
               try {
                 onPanesChange?.(next);
               } catch (error) {
@@ -1203,9 +1284,10 @@ export function SplitView({
                 }
                 return false;
               }
-              if (!(await adoption)) {
+              const outcome = await adoption;
+              if (outcome !== 'accepted') {
                 detachCreated();
-                if (mountedRef.current) {
+                if (mountedRef.current && outcome === 'rejected') {
                   onError?.(
                     new Error(t('splitView.newSessionNotAdopted')),
                     t('splitView.newSessionFailed'),
@@ -1245,10 +1327,11 @@ export function SplitView({
     },
     [
       canCreateInTrustedWorkspace,
-      sessionAdapter,
+      hasSessionAdapter,
       readOnlyPaneList,
       settleControlledPane,
       instanceId,
+      nativeCreationPageHide,
       onError,
       onPanesChange,
       onPaneCreationAbandoned,
@@ -1834,7 +1917,7 @@ export function SplitView({
             }
             creating={creatingPane}
             disabledTitle={
-              sessionAdapter
+              hasSessionAdapter
                 ? t('splitView.newSessionUnsupportedHost')
                 : readOnlyPaneList || !canAdd
                   ? t('splitView.newSessionControlledReadonly')
@@ -1967,14 +2050,12 @@ export function SplitView({
                   >
                     <DaemonSessionProvider
                       sessionId={sessionId}
-                      // Attach the pane under its session's own workspace. Only on
-                      // a multi-workspace daemon — passing it on a single-workspace
-                      // daemon would flip a deep-linked pane's prop from undefined
-                      // to the primary cwd once the list resolves, needlessly
-                      // re-attaching it. Undefined falls back to the provider's
-                      // primary cwd, i.e. today's behavior.
+                      // Attach under the pane's resolved owner, including a newly
+                      // registered workspace missing from the connection snapshot.
+                      // Same-workspace panes keep the legacy undefined fallback.
                       workspaceCwd={
-                        scopePanesByWorkspace
+                        scopePanesByWorkspace ||
+                        paneWorkspaceCwd !== workspace.workspaceCwd
                           ? (paneWorkspaceCwd ?? workspaceCwd)
                           : undefined
                       }

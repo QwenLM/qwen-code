@@ -191,6 +191,8 @@ export interface DaemonWorkspaceContextValue {
   status: DaemonWorkspaceStatus;
   error?: Error;
   capabilities?: DaemonCapabilities;
+  /** Present only when a host-provided adapter owns the custom client factory. */
+  hasSessionAdapter?: true;
   /**
    * Web Shell branding resolved by the daemon from the operator settings scopes
    * (system defaults, user, system). Fetched once per client instance beside
