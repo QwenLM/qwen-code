@@ -769,7 +769,7 @@ test('switching to simple mode exits Shell before sending the retained draft @sm
   );
   await composer.getByTestId('composer-add-menu-trigger').tap();
   const drawer = page.locator('[data-web-shell-mobile-add-menu]');
-  await drawer.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+  await drawer.getByRole('button', { name: 'Run command', exact: true }).tap();
   await expect(drawer).toBeHidden();
   await expect(textarea).toHaveAttribute(
     'placeholder',
@@ -2662,13 +2662,13 @@ test('mobile Shell entry closes the drawer and returns editor focus @smoke', asy
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('keep draft');
   await page.getByRole('button', { name: 'Add to message', exact: true }).tap();
-  await page.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+  await page.getByRole('button', { name: 'Run command', exact: true }).tap();
   await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue('keep draft');
   await expect(
     page
       .locator('[data-web-shell-mobile-editing-actions]')
-      .getByRole('button', { name: 'Exit Shell', exact: true }),
+      .getByRole('button', { name: 'Exit shell mode', exact: true }),
   ).toHaveCount(0);
   await page.getByRole('button', { name: 'Add to message', exact: true }).tap();
   const drawer = page.locator('[data-web-shell-mobile-add-menu]');
@@ -2678,7 +2678,9 @@ test('mobile Shell entry closes the drawer and returns editor focus @smoke', asy
   await expect(
     drawer.getByRole('button', { name: 'Skills', exact: true }),
   ).toHaveCount(0);
-  await drawer.getByRole('button', { name: 'Exit Shell', exact: true }).tap();
+  await drawer
+    .getByRole('button', { name: 'Exit shell mode', exact: true })
+    .tap();
   await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue('keep draft');
   expect(daemon.promptRequests()).toHaveLength(0);
@@ -2693,17 +2695,17 @@ for (const width of [240, 360]) {
     const daemon = await installScenario(page, scenario, testInfo);
     await gotoSession(page, scenario, daemon);
     const textarea = page.locator(COMPOSER_TEXTAREA);
-    await textarea.fill('!pwd');
+    await textarea.fill('pwd');
     await page
       .getByRole('button', { name: 'Add to message', exact: true })
       .tap();
-    await page.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+    await page.getByRole('button', { name: 'Run command', exact: true }).tap();
     const actions = page.locator('[data-web-shell-mobile-editing-actions]');
     await expect(page.locator('[data-web-shell-mobile-add-menu]')).toHaveCount(
       0,
     );
     await expect(
-      actions.getByRole('button', { name: 'Exit Shell', exact: true }),
+      actions.getByRole('button', { name: 'Exit shell mode', exact: true }),
     ).toHaveCount(0);
 
     const buttons = actions.getByRole('button');
@@ -2740,9 +2742,11 @@ for (const width of [240, 360]) {
       .getByRole('button', { name: 'Add to message', exact: true })
       .tap();
     const drawer = page.getByRole('dialog', { name: 'Add to message' });
-    await drawer.getByRole('button', { name: 'Exit Shell', exact: true }).tap();
+    await drawer
+      .getByRole('button', { name: 'Exit shell mode', exact: true })
+      .tap();
     await expect(textarea).toBeFocused();
-    await expect(textarea).toHaveValue('!pwd');
+    await expect(textarea).toHaveValue('pwd');
 
     // The trailing Expand editor action is directly tappable without scrolling
     // the editing row horizontally on a 240px viewport.

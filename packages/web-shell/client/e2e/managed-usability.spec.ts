@@ -199,7 +199,7 @@ for (const width of [1280, 390]) {
       .click();
     await expect(editor.locator('.cm-line')).toHaveText(['!inspect', 'x']);
     await expect(page.locator('#managed-workspace-cwd')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Shell mode' })).toHaveCount(
+    await expect(page.getByRole('button', { name: 'Run command' })).toHaveCount(
       0,
     );
     await editor.press('Enter');

@@ -1,0 +1,329 @@
+import { describe, expect, it } from 'vitest';
+import {
+  isShellBang,
+  resolveEditorShellInsert,
+  resolveMobileShellChange,
+  resolveShellComposition,
+  resolveShellPaste,
+  startsWithShellBang,
+  stripLeadingShellBang,
+} from './shell-mode-input';
+
+describe('shell-mode-input', () => {
+  it('recognizes half-width and full-width bangs', () => {
+    expect(isShellBang('!')).toBe(true);
+    expect(isShellBang('！')).toBe(true);
+    expect(isShellBang('!!')).toBe(false);
+    expect(startsWithShellBang('!ls')).toBe(true);
+    expect(startsWithShellBang('！ls')).toBe(true);
+    expect(startsWithShellBang('ls!')).toBe(false);
+    expect(stripLeadingShellBang('!git status')).toBe('git status');
+    expect(stripLeadingShellBang('!!git status')).toBe('git status');
+    expect(stripLeadingShellBang('！git status')).toBe('git status');
+  });
+
+  it('resolves mobile change transitions', () => {
+    const base = {
+      shellModeEnabled: true,
+      composing: false,
+      shellMode: false,
+    };
+    expect(
+      resolveMobileShellChange({ ...base, previousValue: '', nextValue: '!' }),
+    ).toEqual({
+      text: '',
+      enter: true,
+    });
+    expect(
+      resolveMobileShellChange({ ...base, previousValue: '', nextValue: '！' }),
+    ).toEqual({
+      text: '',
+      enter: true,
+    });
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        previousValue: '',
+        nextValue: '!git status',
+      }),
+    ).toEqual({ text: 'git status', enter: true });
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        previousValue: 'draft',
+        nextValue: '!draft',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        previousValue: 'draft',
+        nextValue: 'draft!',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        shellMode: true,
+        previousValue: 'draft',
+        nextValue: '!draft',
+      }),
+    ).toEqual({ text: 'draft', enter: false });
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        shellMode: true,
+        previousValue: '',
+        nextValue: '!git',
+      }),
+    ).toEqual({ text: 'git', enter: false });
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        shellMode: true,
+        previousValue: 'cmd',
+        nextValue: 'cmd!',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        previousValue: '',
+        nextValue: 'hello',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        previousValue: '',
+        nextValue: '!line\nnext',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        shellModeEnabled: false,
+        previousValue: '',
+        nextValue: '!',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        composing: true,
+        previousValue: '',
+        nextValue: '！',
+      }),
+    ).toBeNull();
+  });
+
+  it('resolves CodeMirror insert transitions', () => {
+    const base = {
+      shellModeEnabled: true,
+      composing: false,
+      completionActive: false,
+    };
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        insert: '!',
+        doc: '',
+        from: 0,
+        to: 0,
+        shellMode: false,
+      }),
+    ).toEqual({ handled: true, enter: true });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        insert: '！',
+        doc: '',
+        from: 0,
+        to: 0,
+        shellMode: false,
+      }),
+    ).toEqual({ handled: true, enter: true });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        insert: '!',
+        doc: '',
+        from: 0,
+        to: 0,
+        shellMode: true,
+      }),
+    ).toEqual({ handled: true, enter: false });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        insert: '!',
+        doc: 'cmd',
+        from: 0,
+        to: 0,
+        shellMode: true,
+      }),
+    ).toEqual({ handled: true, enter: false });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        insert: '!',
+        doc: 'cmd',
+        from: 3,
+        to: 3,
+        shellMode: true,
+      }),
+    ).toEqual({ handled: false, enter: false });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        insert: '!',
+        doc: 'draft',
+        from: 0,
+        to: 0,
+        shellMode: false,
+      }),
+    ).toEqual({ handled: false, enter: false });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        insert: 'a',
+        doc: '',
+        from: 0,
+        to: 0,
+        shellMode: false,
+      }),
+    ).toEqual({ handled: false, enter: false });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        composing: true,
+        insert: '！',
+        doc: '',
+        from: 0,
+        to: 0,
+        shellMode: false,
+      }),
+    ).toEqual({ handled: false, enter: false });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        completionActive: true,
+        insert: '!',
+        doc: '',
+        from: 0,
+        to: 0,
+        shellMode: false,
+      }),
+    ).toEqual({ handled: false, enter: false });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        shellModeEnabled: false,
+        insert: '!',
+        doc: '',
+        from: 0,
+        to: 0,
+        shellMode: false,
+      }),
+    ).toEqual({ handled: false, enter: false });
+  });
+
+  it('resolves shell paste transitions', () => {
+    const base = {
+      shellModeEnabled: true,
+      draft: '',
+      selectionStart: 0,
+      selectionEnd: 0,
+    };
+    expect(
+      resolveShellPaste({ ...base, shellMode: false, text: '!git status' }),
+    ).toEqual({
+      text: 'git status',
+      enter: true,
+    });
+    expect(
+      resolveShellPaste({ ...base, shellMode: false, text: '!git status\n' }),
+    ).toEqual({ text: 'git status', enter: true });
+    expect(
+      resolveShellPaste({ ...base, shellMode: false, text: '!git\nstatus' }),
+    ).toBeNull();
+    expect(
+      resolveShellPaste({ ...base, shellMode: false, text: 'git status' }),
+    ).toBeNull();
+    expect(
+      resolveShellPaste({
+        ...base,
+        shellMode: false,
+        text: '!git',
+        draft: 'draft',
+        selectionStart: 5,
+        selectionEnd: 5,
+      }),
+    ).toBeNull();
+    expect(
+      resolveShellPaste({ ...base, shellMode: true, text: '!git status' }),
+    ).toEqual({ text: 'git status', enter: false });
+    expect(
+      resolveShellPaste({ ...base, shellMode: true, text: '！git status' }),
+    ).toEqual({ text: 'git status', enter: false });
+    expect(
+      resolveShellPaste({
+        ...base,
+        shellMode: true,
+        text: '!git',
+        selectionStart: 2,
+      }),
+    ).toBeNull();
+    expect(
+      resolveShellPaste({
+        ...base,
+        shellMode: true,
+        shellModeEnabled: false,
+        text: '!git',
+      }),
+    ).toBeNull();
+  });
+
+  it('resolves IME composition commits of a single full-width bang', () => {
+    expect(
+      resolveShellComposition({
+        before: '',
+        after: '！',
+        shellMode: false,
+        shellModeEnabled: true,
+      }),
+    ).toEqual({ consume: true, enter: true });
+    expect(
+      resolveShellComposition({
+        before: '',
+        after: '!',
+        shellMode: true,
+        shellModeEnabled: true,
+      }),
+    ).toEqual({ consume: true, enter: false });
+    expect(
+      resolveShellComposition({
+        before: '',
+        after: 'hello',
+        shellMode: false,
+        shellModeEnabled: true,
+      }),
+    ).toEqual({ consume: false, enter: false });
+    expect(
+      resolveShellComposition({
+        before: 'draft',
+        after: '！',
+        shellMode: false,
+        shellModeEnabled: true,
+      }),
+    ).toEqual({ consume: false, enter: false });
+    expect(
+      resolveShellComposition({
+        before: '',
+        after: '！',
+        shellMode: false,
+        shellModeEnabled: false,
+      }),
+    ).toEqual({ consume: false, enter: false });
+  });
+});

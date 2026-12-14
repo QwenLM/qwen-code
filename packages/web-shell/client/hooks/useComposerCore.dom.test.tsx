@@ -1839,7 +1839,6 @@ describe('useComposerCore paste', () => {
 
   it.each([
     { draft: 'old draft', from: 0, to: 9, paste: 'x'.repeat(8000) },
-    { draft: '', from: 0, to: 0, paste: '!echo ' + 'x'.repeat(8000) },
     { draft: '', from: 0, to: 0, paste: '/fork ' + 'x'.repeat(8000) },
     { draft: '/fork ', from: 6, to: 6, paste: 'x'.repeat(8000) },
     { draft: '/clear', from: 0, to: 0, paste: 'x'.repeat(8000) },

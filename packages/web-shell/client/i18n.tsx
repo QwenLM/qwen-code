@@ -1390,6 +1390,12 @@ const EN: Messages = {
   'composerAdd.btw.label': 'Ask a side question',
   'composerAdd.btw.description': 'Keep the main task running',
   'composerAdd.btw.textOnly': 'Remove attachments first',
+  'composerAdd.shell.label': 'Run command',
+  'composerAdd.shell.exitLabel': 'Exit shell mode',
+  'composerAdd.shell.description': 'Run a shell command directly',
+  'composerAdd.shell.chipLabel': 'Shell',
+  'composerAdd.shell.exitHint': 'Esc / Backspace to exit',
+  'composerAdd.shell.cwd': (v) => `Working directory: ${v?.cwd ?? ''}`,
   'local.send': 'Send a message to another session',
   'send.noAttachments': '/send takes text only; remove the attachments first',
   'send.workspaceLocked':

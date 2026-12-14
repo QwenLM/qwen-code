@@ -2896,6 +2896,11 @@ export function ChatPane({
                     onComposerSubmit={handleSubmit}
                     composerProps={{
                       sessionId: connection.sessionId,
+                      shellModeEnabled:
+                        connection.capabilities?.features.includes(
+                          'session_shell_command',
+                        ) === true,
+                      oneShotShellMode: true,
                       isRunning: isResponding || sessionHasActivePrompt,
                       skills,
                       queuedMessages: queuedTexts,

@@ -72,6 +72,7 @@ export type ComposerHarnessProps = {
   atWorkspaceCwd?: string;
   expanded?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   persistFileReferences?: boolean;
   attachmentsEnabled?: boolean;
   followupState?: UseComposerCoreOptions['followupState'];
@@ -104,6 +105,7 @@ export function ComposerHarness({
   atWorkspaceCwd,
   expanded = false,
   shellModeEnabled,
+  oneShotShellMode,
   persistFileReferences,
   attachmentsEnabled,
   followupState,
@@ -124,6 +126,7 @@ export function ComposerHarness({
     sessionId,
     atWorkspaceCwd,
     shellModeEnabled,
+    oneShotShellMode,
     persistFileReferences,
     attachmentsEnabled,
     followupState,
@@ -138,6 +141,8 @@ export function ComposerHarness({
           ref={composer.mobileComposer.textareaRef}
           value={composer.mobileComposer.value}
           onChange={composer.mobileComposer.onChange}
+          onCompositionStart={() => composer.setComposing(true)}
+          onCompositionEnd={() => composer.setComposing(false)}
           onFocus={() => composer.mobileComposer?.onFocus?.()}
           onBlur={(event) => {
             onBlurObserved?.(event.currentTarget.value);
@@ -166,6 +171,8 @@ export function ComposerHarness({
           ref={composer.mobileComposer.expandedTextareaRef}
           value={composer.mobileComposer.value}
           onChange={composer.mobileComposer.onChange}
+          onCompositionStart={() => composer.setComposing(true)}
+          onCompositionEnd={() => composer.setComposing(false)}
           onFocus={() => composer.mobileComposer?.onFocus?.()}
           onBlur={(event) => {
             onBlurObserved?.(event.currentTarget.value);

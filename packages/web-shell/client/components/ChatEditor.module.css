@@ -210,6 +210,21 @@
   border-color: var(--chat-editor-accent-color);
 }
 
+.editorShell[data-web-shell-shell-mode] .container .content,
+.editorShell[data-web-shell-shell-mode] .container:focus-within .content {
+  border-color: color-mix(in srgb, var(--warning-color) 72%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--warning-color) 7%,
+    var(--chat-editor-bg-primary)
+  );
+}
+
+.editorShell[data-web-shell-shell-mode] .editorArea .cm-content,
+.editorShell[data-web-shell-shell-mode] .mobileTextarea {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
 @supports (selector(:has(*))) {
   .container:has([aria-expanded='true']) .content {
     border-color: var(--chat-editor-accent-color);
@@ -1386,19 +1401,6 @@
 .editorArea :global(.cm-scroller) {
   height: 100%;
   min-height: 0;
-}
-
-.shellPrefix {
-  flex: 0 0 auto;
-  align-self: flex-start;
-  padding-top: 1px;
-  color: var(--chat-editor-accent-color);
-  font-family: var(--font-mono);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.6;
-  user-select: none;
-  pointer-events: none;
 }
 
 .editorArea .cm-content {
