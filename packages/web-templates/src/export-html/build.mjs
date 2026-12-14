@@ -315,7 +315,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Main 759f8020 and CI's Build unit-test tree both measure 2,147,502 injected
+// JS bytes after #20478 added the built-in OAuth login/session i18n keys to the
+// inline catalogs (2,279 bytes above the 2,145,223 baseline); the build failed
+// with "expected <= 2146936". Re-track the lane/CI measurement with the same
+// 713 / 1,713 margins; FORBIDDEN_DOCUMENT_INPUTS passes and the third-party
+// input mix is unchanged.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_502;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

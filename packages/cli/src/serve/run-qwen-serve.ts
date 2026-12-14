@@ -259,6 +259,7 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeOptions';
 import { getCliVersion } from '../utils/version.js';
 import { getRateLimiter } from './rate-limit.js';
+import { installRateLimiter } from './server/rate-limiter-setup.js';
 import { enableSocketKeepalive } from './socket-keepalive.js';
 import type { AcpHttpHandle } from './acp-http/index.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
@@ -2409,7 +2410,15 @@ export function createBootstrapServeApp(input: {
   const loopback = isLoopbackBind(opts.hostname);
   const exposeHealthPreAuth = loopback && !opts.requireAuth && !remoteOAuth;
   if (exposeHealthPreAuth) app.get(BOOTSTRAP_HEALTH_PATH, healthHandler);
-  if (remoteOAuth) remoteOAuth.registerPreAuthRoutes(app, { daemonLog });
+  if (remoteOAuth) {
+    const preAuthRateLimiter = opts.rateLimit
+      ? installRateLimiter(app, opts, daemonLog, { mount: false })
+      : undefined;
+    remoteOAuth.registerPreAuthRoutes(app, {
+      daemonLog,
+      ...(preAuthRateLimiter ? { rateLimiter: preAuthRateLimiter } : {}),
+    });
+  }
   app.use(bearerAuth(authSource));
 
   if (!exposeHealthPreAuth) {

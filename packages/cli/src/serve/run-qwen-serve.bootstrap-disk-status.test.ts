@@ -7,6 +7,8 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createBootstrapServeApp } from './run-qwen-serve.js';
+import { createRemoteOAuthRuntime } from './remote-oauth/routes.js';
+import { resolveRemoteOAuthConfig } from './remote-oauth/config.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { ChannelWorkerSupervisor } from './channel-worker-supervisor.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
@@ -25,6 +27,7 @@ function makeInput(diskSpaceSnapshot?: DiskSpaceSnapshot): BootstrapInput {
     }),
     getDaemonId: () => undefined,
     getLogPath: () => undefined,
+    warn: () => {},
   } as unknown as DaemonLogger;
 
   return {
@@ -148,5 +151,42 @@ describe('bootstrap /daemon/status disk-space rollup', () => {
         issue.code.startsWith('daemon_disk_'),
       ),
     ).toBe(false);
+  });
+
+  it('throttles pre-auth OAuth login during bootstrap when rate limiting is enabled', async () => {
+    const input = makeInput();
+    const config = resolveRemoteOAuthConfig({
+      enabled: true,
+      publicOrigin: 'http://127.0.0.1:4170',
+      persistSessions: false,
+      providers: [
+        {
+          id: 'github',
+          type: 'github',
+          clientId: 'cid',
+          clientSecret: 'secret',
+          webBaseUrl: 'http://127.0.0.1:9',
+          apiBaseUrl: 'http://127.0.0.1:9',
+          allowedSubjects: ['42'],
+        },
+      ],
+    })!;
+    input.opts = {
+      ...input.opts,
+      rateLimit: true,
+      rateLimitRead: 1,
+      rateLimitWindowMs: 60_000,
+    };
+    input.remoteOAuth = createRemoteOAuthRuntime({ config });
+    const app = createBootstrapServeApp(input);
+
+    const first = await request(app)
+      .get('/auth/oauth/login/github')
+      .set('Host', '127.0.0.1:0');
+    expect(first.status).toBe(302);
+    const second = await request(app)
+      .get('/auth/oauth/login/github')
+      .set('Host', '127.0.0.1:0');
+    expect(second.status).toBe(429);
   });
 });

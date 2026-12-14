@@ -95,6 +95,7 @@ OAuth 配置位于操作员级 settings 作用域（`user`、`system`、`system-
    - `primary` 监听上未带 `Authorization` 头的请求通过 `credentials.verifyBrowserSession(req.headers.cookie, listener)` 校验 OAuth Cookie。
    - **Cookie CSRF 守卫**：凡通过 Cookie 鉴权的非安全方法（`POST`、`PUT`、`PATCH`、`DELETE`），必须满足 `Origin` 与直连同源或 `publicOrigin` 精确一致（缺少 `Origin` 时要求 `Sec-Fetch-Site: same-origin`）。任何跨站请求（即便其 Origin 在 `--allow-origin` 中）一律返回 `403`。
    - 合法 OAuth Cookie 请求标记 `AUTHENTICATED_REQUEST = true`，无缝兼容现有 `requestHasOperatorAuthority` 与 `mutationGate({ strict: true })`。
+   - 当 `allowBearer` 为 `false` 时不挂载 Web Shell 配对路由，避免签发主监听必然拒绝的设备凭据。
 2. **同源中间件（`packages/cli/src/serve/server/self-origin.ts`）**：
    - `installRemoteSelfOriginMiddleware` 扩展支持 `credentials` 与 `trustedBrowserOrigin`（`publicOrigin`），保证浏览器在 TLS 终止反代或直连 HTTPS 下发起同源写操作能通过 CORS 墙，同时将已校验的原始 `Origin` 透传给 Cookie CSRF 守卫。
 3. **WebSocket 升级（`packages/cli/src/serve/acp-http/index.ts`）**：
@@ -102,6 +103,7 @@ OAuth 配置位于操作员级 settings 作用域（`user`、`system`、`system-
    - `primary` 监听上未携带 bearer 子协议/请求头的升级请求，仅在**存在且已通过同源检查的 `Origin` 请求头**时校验 OAuth Session Cookie（严防 CSWSH）。
 4. **冷启动 Bootstrap（`packages/cli/src/serve/run-qwen-serve.ts`）**：
    - `createDelegatingServeApp` 将 `/auth/oauth/config`、`/auth/oauth/login/*`、`/auth/oauth/callback/*` 纳入 pre-auth 放行，并在 `bootstrapApp` 与 `runtimeApp` 间共享同一套 OAuth 会话验证器。
+   - Bootstrap 阶段的 OAuth 登录/回调路由在启用限流时同样挂载配置的限流器，避免 runtime app 就绪前登录发起请求冲击。
 
 ### 5. Web Shell 端到端集成
 
@@ -110,8 +112,10 @@ OAuth 配置位于操作员级 settings 作用域（`user`、`system`、`system-
   - 启用 OAuth 时，将第三方登录按钮（“使用 <Label> 登录”）作为主操作展示，点击后执行顶层导航至 `/auth/oauth/login/<id>?returnTo=...`。
   - 当 `allowBearer: true` 时，通过可展开开关保留“使用 Bearer Token 连接”次级入口；当 `allowBearer: false` 时在同源 OAuth 界面隐藏 Bearer 输入框。
   - 完整覆盖 Web Shell 全部 5 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
+  - `/auth/oauth/config` 瞬态失败（`429`/`5xx`/网络错误）会清除请求闩锁，使下一次门禁探测可重试；确定性结果（未启用/无 Provider）保持闩锁。
 - **`OAuthSessionCard.tsx`（挂载于 `DaemonStatusDialog.tsx`）**：
   - 请求 `GET /auth/oauth/session`；未启用 OAuth 时完全不渲染，对既有部署零视觉干扰。
+  - 快照加载按请求代际排序，较慢的旧响应不会覆盖较新的操作后刷新结果。
   - 展示已登录身份、活跃浏览器会话列表，提供单条吊销、“退出其他设备”和“退出登录”（调用 `POST /auth/oauth/logout` 并重载返回登录门禁）。
   - 全部新增文案补齐 5 套语言翻译目录（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
 

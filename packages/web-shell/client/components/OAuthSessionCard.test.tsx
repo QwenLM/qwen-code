@@ -225,4 +225,122 @@ describe('OAuthSessionCard', () => {
     });
     expect(onSignedOut).toHaveBeenCalledTimes(1);
   });
+
+  it('drops a stale session refresh that resolves after a newer request', async () => {
+    const now = Date.now();
+    const currentSession = {
+      id: 'sess-current',
+      providerId: 'github',
+      providerType: 'github',
+      subject: '424242',
+      displayName: 'Alice Current',
+      createdAt: now - 60_000,
+      lastSeenAt: now,
+      expiresAt: now + 3_600_000,
+      idleExpiresAt: now + 1_800_000,
+      current: true,
+    };
+    const otherSession = {
+      id: 'sess-other',
+      providerId: 'github',
+      providerType: 'github',
+      subject: '434343',
+      displayName: 'Bob Other',
+      createdAt: now - 120_000,
+      lastSeenAt: now - 30_000,
+      expiresAt: now + 3_600_000,
+      idleExpiresAt: now + 1_800_000,
+    };
+    let getCount = 0;
+    let resolveStaleRefresh: (() => void) | undefined;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/auth/oauth/session') && method === 'GET') {
+          getCount += 1;
+          if (getCount === 1) {
+            return jsonResponse({
+              enabled: true,
+              allowBearer: true,
+              authenticatedVia: 'oauth',
+              currentSession,
+              sessions: [currentSession, otherSession],
+            });
+          }
+          if (getCount === 2) {
+            return await new Promise<Response>((resolve) => {
+              resolveStaleRefresh = () =>
+                resolve(
+                  jsonResponse({
+                    enabled: true,
+                    allowBearer: true,
+                    authenticatedVia: 'oauth',
+                    currentSession,
+                    sessions: [currentSession, otherSession],
+                  }),
+                );
+            });
+          }
+          return jsonResponse({
+            enabled: true,
+            allowBearer: true,
+            authenticatedVia: 'oauth',
+            currentSession,
+            sessions: [currentSession],
+          });
+        }
+        if (
+          url.endsWith('/auth/oauth/sessions/revoke-all') &&
+          method === 'POST'
+        ) {
+          return jsonResponse({ revoked: 1 });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.textContent).toContain('Bob Other');
+
+    const revokeOthersBtn = Array.from(
+      container.querySelectorAll('button'),
+    ).find((b) => b.textContent === '退出其他会话');
+    expect(revokeOthersBtn).toBeTruthy();
+    await act(async () => {
+      revokeOthersBtn!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(resolveStaleRefresh).toBeTruthy();
+
+    // A second load starts while the refresh is still in flight and resolves
+    // first; the late stale refresh must not resurrect the revoked session.
+    workspaceState.token = 'new-token';
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await act(async () => {
+      resolveStaleRefresh!();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.textContent).not.toContain('Bob Other');
+    workspaceState.token = undefined;
+  });
 });

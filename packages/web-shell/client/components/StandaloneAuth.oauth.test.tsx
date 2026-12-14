@@ -175,6 +175,57 @@ describe('StandaloneAuth OAuth login integration', () => {
     expect(container.querySelector('#daemon-bearer-token')).toBeNull();
   });
 
+  it('retries /auth/oauth/config after a transient 503 on the next gate probe', async () => {
+    let configCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/capabilities')) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+        if (url.endsWith('/auth/oauth/config')) {
+          configCalls += 1;
+          if (configCalls === 1) {
+            return jsonResponse({ error: 'starting' }, 503);
+          }
+          return jsonResponse({
+            enabled: true,
+            allowBearer: false,
+            providers: [{ id: 'github', type: 'github', label: 'GitHub' }],
+          });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <StandaloneAuth baseUrl={window.location.origin}>
+          {() => <div>connected</div>}
+        </StandaloneAuth>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(configCalls).toBe(1);
+    expect(container.textContent).not.toContain('Sign in with GitHub');
+
+    const form = container.querySelector('form');
+    expect(form).toBeTruthy();
+    await act(async () => {
+      form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(configCalls).toBe(2);
+    expect(container.textContent).toContain('Sign in with GitHub');
+  });
+
   it('scrubs ?oauth_error= from URL and shows localized Chinese error copy and provider button', async () => {
     window.history.replaceState(null, '', '/?oauth_error=not_authorized');
     vi.stubGlobal(
