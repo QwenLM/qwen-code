@@ -3598,11 +3598,13 @@ export function registerHostedSessionOpenRoutes({
         error(res, 409, cause.code);
       } else if (
         cause instanceof ManagedSessionStoreHttpError &&
-        cause.remoteCode === 'managed_session_writer_conflict'
+        (cause.remoteCode === 'managed_session_writer_conflict' ||
+          cause.remoteCode === 'managed_session_writer_boot_lapsed')
       ) {
-        // A fenced-but-alive predecessor's writer lease is the one 409 whose
-        // wait self-heals when the lease lapses; it must not collapse into
-        // the generic open failure, or the wait dies at the budget instead.
+        // A fenced-but-alive predecessor's writer lease, or this boot's own
+        // lapsed boot lease, is a 409 whose wait self-heals when the lease
+        // lapses or the boot polls again; it must not collapse into the
+        // generic open failure, or the wait dies at the budget instead.
         error(res, 409, cause.remoteCode);
       } else if (cause instanceof ManagedSessionAlreadyExistsError) {
         error(res, 409, 'managed_session_already_exists');
