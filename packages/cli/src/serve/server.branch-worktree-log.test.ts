@@ -174,7 +174,6 @@ function fakeDaemonLog(): DaemonLogger {
 describe('POST /session/:id/branch failure-log payload', () => {
   let repo: string;
   let runtimeDir: string;
-  let chatsDir: string;
   let baseCommit: string;
   let daemonLog: DaemonLogger;
   let journalAtFailure: boolean;
@@ -184,10 +183,6 @@ describe('POST /session/:id/branch failure-log payload', () => {
     repo = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-branch-log-repo-'));
     runtimeDir = await fsp.mkdtemp(
       path.join(os.tmpdir(), 'qwen-branch-log-rt-'),
-    );
-    chatsDir = path.join(
-      new Storage(repo, runtimeDir).getProjectDir(),
-      'chats',
     );
     await execFileAsync('git', ['init', '-q', '-b', 'main', repo]);
     await execFileAsync('git', ['-C', repo, 'config', 'user.email', 'p@p']);
@@ -216,6 +211,18 @@ describe('POST /session/:id/branch failure-log payload', () => {
     await fsp.rm(runtimeDir, { recursive: true, force: true });
   });
 
+  // The preparation journal lives under the runtime dir, not necessarily in a
+  // chats/ directory that exists yet on a failure path; scan recursively so a
+  // missing directory reads as "no journal" instead of throwing.
+  async function journalEntries(): Promise<string[]> {
+    try {
+      const entries = await fsp.readdir(runtimeDir, { recursive: true });
+      return entries.map(String).filter((e) => e.includes('.branch-worktree-'));
+    } catch {
+      return [];
+    }
+  }
+
   function arm(slug: string) {
     const worktreePath = path.join(repo, '.qwen', 'worktrees', slug);
     mockWt.impl = () => ({
@@ -232,9 +239,7 @@ describe('POST /session/:id/branch failure-log payload', () => {
         return { success: true, branchPreserved: false };
       },
       createUserWorktree: async () => {
-        journalAtFailure = (await fsp.readdir(chatsDir)).some((e) =>
-          e.startsWith('.branch-worktree-'),
-        );
+        journalAtFailure = (await journalEntries()).length > 0;
         if (createMode === 'return-failure') {
           return { success: false, error: 'boom' };
         }
@@ -303,11 +308,7 @@ describe('POST /session/:id/branch failure-log payload', () => {
       error: 'boom',
     });
     expect(journalAtFailure).toBe(true);
-    expect(
-      (await fsp.readdir(chatsDir)).filter((e) =>
-        e.startsWith('.branch-worktree-'),
-      ),
-    ).toEqual([]);
+    expect(await journalEntries()).toEqual([]);
   });
 
   const errnoShapes: Array<Record<string, string>> = [
@@ -321,9 +322,7 @@ describe('POST /session/:id/branch failure-log payload', () => {
       mockJournal.failPhase = 'worktree-created';
       mockJournal.errShape = shape;
       mockJournal.onFail = async () => {
-        journalAtFailure = (await fsp.readdir(chatsDir)).some((e) =>
-          e.startsWith('.branch-worktree-'),
-        );
+        journalAtFailure = (await journalEntries()).length > 0;
       };
       const { app, worktreePath } = arm('errno-fail');
       const res = await request(app)
@@ -340,11 +339,7 @@ describe('POST /session/:id/branch failure-log payload', () => {
         cause: 'boom',
       });
       expect(journalAtFailure).toBe(true);
-      expect(
-        (await fsp.readdir(chatsDir)).filter((e) =>
-          e.startsWith('.branch-worktree-'),
-        ),
-      ).toEqual([]);
+      expect(await journalEntries()).toEqual([]);
       await expect(fsp.lstat(worktreePath)).rejects.toMatchObject({
         code: 'ENOENT',
       });
