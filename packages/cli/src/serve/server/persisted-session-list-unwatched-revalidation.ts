@@ -760,15 +760,23 @@ export async function syncUnwatchedIncrementalStamps(params: {
     params.fp.clockTickSettled = false;
     return;
   }
-  const synced = await applyPostRefreshFileStamps(
-    params.watchDir,
-    params.fp,
-    params.state,
-    params.preStamps,
-    params.coarseClockTickMs,
-    params.retryFilenames,
-    params.signal,
-  );
+  let synced: { dirIntact: boolean; retryChanged: string[] };
+  try {
+    synced = await applyPostRefreshFileStamps(
+      params.watchDir,
+      params.fp,
+      params.state,
+      params.preStamps,
+      params.coarseClockTickMs,
+      params.retryFilenames,
+      params.signal,
+    );
+  } catch (error) {
+    if (params.isStillCurrent()) {
+      params.fp.clockTickSettled = false;
+    }
+    throw error;
+  }
   if (!params.isStillCurrent()) return;
   if (!synced.dirIntact) {
     params.fp.clockTickSettled = false;

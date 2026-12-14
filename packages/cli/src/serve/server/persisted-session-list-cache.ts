@@ -3064,6 +3064,12 @@ export class PersistedSessionListCache {
     slot.dirtyFiles ??= new Set<string>();
     for (const name of diffs) {
       slot.dirtyFiles.add(name);
+      if (slot.scope && isCatalogTranscriptFilename(name)) {
+        const changedId = extractCatalogFilenameSessionId(name);
+        if (changedId) {
+          this.onPromptTimeDirty?.(slot.scope, changedId, 'transcript');
+        }
+      }
     }
     if (slot.dirtyFiles.size > MAX_INCREMENTAL_DIRTY_FILES) {
       return undefined;
@@ -3090,8 +3096,10 @@ export class PersistedSessionListCache {
         prevFp.dirCtimeMs !== nextState.fingerprint.dirCtimeMs;
       value.dirFingerprint = nextState.fingerprint;
       value.lastVerifiedAt = captureStartedAt;
-      if (dirClockChanged && refreshed === prevSnapshot) {
-        slot.sidecarVersion = this.nextVersion();
+      if (dirClockChanged) {
+        if (refreshed === prevSnapshot) {
+          slot.sidecarVersion = this.nextVersion();
+        }
         if (slot.scope) {
           this.onPromptTimeDirty?.(slot.scope, null, 'sidecar');
         }
