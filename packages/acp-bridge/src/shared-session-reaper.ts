@@ -45,16 +45,12 @@ export function createSharedSessionReaper(
   const participants = new Set<SessionReaperParticipant>();
   const active = new Map<SessionReaperParticipant, { lastTickAt: number }>();
   let timer: ReturnType<typeof setInterval> | undefined;
-  let currentIntervalMs: number | undefined;
-  let currentDelayMs: number | undefined;
   let disposed = false;
 
   const stopTimer = (): void => {
     if (timer !== undefined) {
       clearInterval(timer);
       timer = undefined;
-      currentIntervalMs = undefined;
-      currentDelayMs = undefined;
     }
   };
 
@@ -116,18 +112,10 @@ export function createSharedSessionReaper(
       stopTimer();
       return;
     }
-    if (
-      timer !== undefined &&
-      currentIntervalMs === next.intervalMs &&
-      currentDelayMs === next.intervalMs
-    ) {
-      return;
-    }
     const startingFromIdle = timer === undefined;
     if (timer !== undefined) {
       clearInterval(timer);
     }
-    currentIntervalMs = next.intervalMs;
     const now = Date.now();
     let delay = next.intervalMs;
     for (const [participant, state] of active) {
@@ -137,7 +125,6 @@ export function createSharedSessionReaper(
         Math.max(0, participant.intervalMs - (now - state.lastTickAt)),
       );
     }
-    currentDelayMs = delay;
     timer = setInterval(tick, delay);
     timer.unref?.();
     if (startingFromIdle) {

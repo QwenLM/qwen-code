@@ -165,7 +165,9 @@ describe('createSharedSessionReaper', () => {
       expect(initialReap).toHaveBeenCalledTimes(1);
       expect(lateReap).not.toHaveBeenCalled();
 
-      await vi.advanceTimersByTimeAsync(lateIntervalMs);
+      await vi.advanceTimersByTimeAsync(lateIntervalMs - 51);
+      expect(lateReap).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       expect(lateReap).toHaveBeenCalledTimes(1);
       reaper.dispose();
     },
