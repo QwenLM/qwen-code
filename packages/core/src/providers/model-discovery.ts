@@ -285,6 +285,11 @@ function findUnambiguous(
   return found.length === 1 ? found[0] : undefined;
 }
 
+/**
+ * A sole served model is adopted only when no id was requested. Otherwise an
+ * unrelated single-model gateway would lend its window to a model it does not
+ * serve; the caller then falls through to `/props` and the static limit.
+ */
 function matchDiscoveredModel(
   models: readonly DiscoveredModel[],
   modelId: string,
@@ -298,11 +303,7 @@ function matchDiscoveredModel(
   return (
     findUnambiguous(models, (entry) => entry.id === trimmed) ??
     findUnambiguous(models, (entry) => entry.id.toLowerCase() === lower) ??
-    findUnambiguous(
-      models,
-      (entry) => normalize(entry.id) === normalizedTarget,
-    ) ??
-    (models.length === 1 ? models[0] : undefined)
+    findUnambiguous(models, (entry) => normalize(entry.id) === normalizedTarget)
   );
 }
 

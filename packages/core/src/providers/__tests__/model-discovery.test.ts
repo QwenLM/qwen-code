@@ -507,6 +507,46 @@ describe('probeServerContextWindow', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('inherits no window from an unrelated sole served model', async () => {
+    fetchWithPolicyMock
+      .mockResolvedValueOnce(
+        response({
+          data: [{ id: 'gateway-proxy-model', max_model_len: 1_000_000 }],
+        }),
+      )
+      .mockResolvedValueOnce(response({}, 404));
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'Qwen/Qwen3.6-35B-A3B',
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(fetchWithPolicyMock).toHaveBeenNthCalledWith(
+      2,
+      'http://127.0.0.1:8080/props',
+      expect.anything(),
+    );
+  });
+
+  it('uses the sole served window when the request carries no model id', async () => {
+    fetchWithPolicyMock.mockResolvedValueOnce(
+      response({
+        data: [{ id: 'gateway-proxy-model', max_model_len: 131_072 }],
+      }),
+    );
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        modelId: '',
+      }),
+    ).resolves.toBe(131_072);
+
+    expect(fetchWithPolicyMock).toHaveBeenCalledTimes(1);
+  });
+
   it('matches a served id whose provider prefix the request omits when unambiguous', async () => {
     fetchWithPolicyMock.mockResolvedValueOnce(
       response({
