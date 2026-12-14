@@ -28,6 +28,7 @@ import {
 } from './state.js';
 import { appendActivity } from './activity.js';
 import { assertNoFixInFlight } from './fix.js';
+import { loadWatchProfile } from './watch-profile.js';
 
 /** The interval a watch uses when the user gives none (Section 10). */
 export const DEFAULT_EVERY = 2;
@@ -155,9 +156,10 @@ export function runSchedule(
     );
   }
   // Read before the lock is taken.
+  const profile = args.again ? null : loadWatchProfile();
   const instructions = args.instructions
     ? readInstructions(paths.instructionsPath)
-    : '';
+    : (profile?.defaultInstructions ?? '');
   return withWatchLock(paths, args.pr, () => {
     const state = requireState(paths.statePath, args.pr);
     // A watch `cleanup` ended is started again by a start, not here.
@@ -219,6 +221,12 @@ export function runSchedule(
     const { lastWatch: _replaced, ...restState } = state;
     writeState(paths.statePath, {
       ...restState,
+      ...(profile?.configured.auditOnStart
+        ? { auditOnStart: profile.auditOnStart }
+        : {}),
+      ...(profile?.configured.maxPushes
+        ? { maxPushes: profile.maxPushes }
+        : {}),
       watch,
       activity: appendActivity(
         state.activity,

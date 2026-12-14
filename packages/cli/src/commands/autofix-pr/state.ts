@@ -149,6 +149,14 @@ export interface AutofixPrState {
   /** Checks a round saw failing and has not seen pass since, written by
    * `snapshot`: the budget of fix pushes per failing check (Section 10). */
   failingChecks?: FailingCheck[];
+  /** Revision watermarks (`commentId -> updatedAt:bodyHash`) for trusted bot
+   * reports edited in place, so new edits wake once without looping. */
+  commentRevisions?: Record<string, string>;
+  /** Whether a fresh first round with no external red checks or comments
+   * should run a proactive self-audit. */
+  auditOnStart?: boolean;
+  /** Optional per-watch push cap overriding the static `MAX_PUSHES` default. */
+  maxPushes?: number;
 }
 
 export interface FailingCheck {
@@ -377,6 +385,9 @@ export interface AutofixPrGateCursor {
   /** Set when the host rejected newer GraphQL probe fields (older GHES), so
    * subsequent gate ticks skip Stage 1 and query the legacy schema directly. */
   legacySchema?: boolean;
+  /** Revision watermarks (`commentId -> updatedAt:bodyHash`) for trusted bot
+   * report comments already reported by the gate. */
+  commentRevisions?: Record<string, string>;
 }
 
 export interface AutofixPrPaths {
@@ -1260,6 +1271,29 @@ export function stateDefect(state: AutofixPrState): string | null {
   }
   if (state.inPlaceWatch !== undefined && state.inPlaceWatch !== true) {
     return 'inPlaceWatch';
+  }
+  if (
+    state.commentRevisions !== undefined &&
+    !(
+      typeof state.commentRevisions === 'object' &&
+      state.commentRevisions !== null &&
+      !Array.isArray(state.commentRevisions) &&
+      Object.values(state.commentRevisions).every((v) => typeof v === 'string')
+    )
+  ) {
+    return 'commentRevisions';
+  }
+  if (
+    state.auditOnStart !== undefined &&
+    typeof state.auditOnStart !== 'boolean'
+  ) {
+    return 'auditOnStart';
+  }
+  if (
+    state.maxPushes !== undefined &&
+    !(Number.isInteger(state.maxPushes) && state.maxPushes >= 1)
+  ) {
+    return 'maxPushes';
   }
   return null;
 }

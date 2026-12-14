@@ -92,7 +92,7 @@ export interface GateProbeData {
   };
   comments: {
     totalCount?: number;
-    nodes: Array<{ id: string }>;
+    nodes: Array<{ id: string; updatedAt?: string }>;
   };
 }
 
@@ -144,7 +144,7 @@ export const GATE_PROBE_QUERY = `query($owner: String!, $name: String!, $number:
       }
       comments(last: 1) {
         totalCount
-        nodes { id }
+        nodes { id updatedAt }
       }
     }
   }
@@ -193,6 +193,12 @@ export function gateDeferredSig(
  * and immediately resets idle backoff.
  */
 export function gateStateSig(state: AutofixPrState): string {
+  const revisionsSig = state.commentRevisions
+    ? Object.entries(state.commentRevisions)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([id, rev]) => `${id}=${rev}`)
+        .join(',')
+    : '';
   return [
     state.watch?.task ?? '',
     state.watch?.every ?? DEFAULT_EVERY,
@@ -203,6 +209,7 @@ export function gateStateSig(state: AutofixPrState): string {
     state.needsHuman?.length ?? 0,
     state.handledConflictSha ?? '',
     gateDeferredSig(state),
+    revisionsSig,
   ].join('\0');
 }
 
@@ -346,7 +353,11 @@ export function buildProbeFingerprint(
       lastReview?.id ?? null,
       lastReview?.state ?? null,
     ],
-    comments: [data.comments.totalCount, lastComment?.id ?? null],
+    comments: [
+      data.comments.totalCount,
+      lastComment?.id ?? null,
+      lastComment?.updatedAt ?? null,
+    ],
     deferredKey,
   });
   const digest = createHash('sha256').update(canonical).digest('hex');

@@ -32,7 +32,6 @@ import {
   currentSessionId,
   isRegularFile,
   isRegularFileAsync,
-  MAX_PUSHES,
   readGateCursor,
   readGateCursorAsync,
   readState,
@@ -48,6 +47,10 @@ import {
   type AutofixPrWatchOptions,
   type NeedsHumanItem,
 } from './state.js';
+import {
+  loadWatchProfile,
+  resolveEffectiveMaxPushes,
+} from './watch-profile.js';
 import {
   fixInFlight,
   fixSnapshotPath,
@@ -378,7 +381,7 @@ export function runStatus(args: {
         pushTarget: state.pushTarget,
         headSha: state.lastKnownHeadSha,
         pushes: state.pushCount ?? 0,
-        maxPushes: MAX_PUSHES,
+        maxPushes: resolveEffectiveMaxPushes(state, loadWatchProfile()),
         session: state.sessionId,
         preparedAt: state.preparedAt ?? null,
         thisSession: state.sessionId === session,
@@ -623,7 +626,7 @@ export async function runStatusAsync(args: {
         pushTarget: state.pushTarget,
         headSha: state.lastKnownHeadSha,
         pushes: state.pushCount ?? 0,
-        maxPushes: MAX_PUSHES,
+        maxPushes: resolveEffectiveMaxPushes(state, loadWatchProfile()),
         session: state.sessionId,
         preparedAt: state.preparedAt ?? null,
         thisSession: state.sessionId === session,
