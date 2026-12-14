@@ -275,4 +275,92 @@ describe('ChatEditor slash hover scroll', () => {
     act(() => list.dispatchEvent(new Event('scroll', { bubbles: true })));
     expect(document.querySelector('[data-web-shell-slash-detail]')).toBeNull();
   });
+
+  it('keeps the hover detail across a catalog rebuild that leaves the command on its row', () => {
+    const hovered = 'suite:rust:chat';
+    const other = 'suite:other';
+    const item = (id: string, detail: string) => ({
+      id,
+      label: `/${id}`,
+      apply: `/${id} `,
+      detail,
+      category: 'skill' as const,
+    });
+    const menu = (items: ReturnType<typeof item>[]): SlashMenuState => ({
+      kind: 'command',
+      from: 0,
+      to: 1,
+      query: '',
+      selectedIndex: 0,
+      items,
+    });
+    const editorProps = {
+      commands: [
+        { name: other, description: 'Other', source: 'plugin-command' },
+        { name: hovered, description: 'Chat', source: 'plugin-command' },
+      ],
+      skills: [
+        { name: other, description: 'Other', extensionName: 'suite' },
+        { name: hovered, description: 'Chat', extensionName: 'suite' },
+      ],
+    };
+    const container = document.createElement('div');
+    container.dataset.webShellRoot = '';
+    const portalRoot = document.createElement('div');
+    portalRoot.dataset.webShellPortalRoot = '';
+    document.body.append(container, portalRoot);
+    const root = createRoot(container);
+    mounted.push({ root, container, portalRoot });
+    composerCoreState.slashMenu = menu([
+      item(other, 'Other'),
+      item(hovered, 'Chat'),
+    ]);
+    renderEditor(root, portalRoot, editorProps);
+    const options = () =>
+      Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-slash-menu] [role="option"]',
+        ),
+      );
+    const hover = (index: number) =>
+      act(() =>
+        options()[index]!.dispatchEvent(
+          new MouseEvent('mouseover', { bubbles: true }),
+        ),
+      );
+    const detail = () =>
+      document.querySelector('[data-web-shell-slash-detail]');
+    hover(1);
+    expect(detail()).not.toBeNull();
+
+    // The workspace snapshot replaces the session catalog mid-hover: a fresh
+    // array carrying the same commands is not the pointer leaving the row.
+    composerCoreState.slashMenu = menu([
+      item(other, 'Other'),
+      item(hovered, 'Chat'),
+    ]);
+    renderEditor(root, portalRoot, editorProps);
+    expect(detail()).not.toBeNull();
+
+    composerCoreState.slashMenu = menu([item(other, 'Other')]);
+    renderEditor(root, portalRoot, editorProps);
+    expect(detail()).toBeNull();
+
+    composerCoreState.slashMenu = menu([
+      item(other, 'Other'),
+      item(hovered, 'Chat'),
+    ]);
+    renderEditor(root, portalRoot, editorProps);
+    hover(1);
+    expect(detail()).not.toBeNull();
+    // A command inserted above pushes the hovered one to another row, so the
+    // pointer is over something else now and the old anchor node is gone.
+    composerCoreState.slashMenu = menu([
+      item('suite:aaa', 'New'),
+      item(other, 'Other'),
+      item(hovered, 'Chat'),
+    ]);
+    renderEditor(root, portalRoot, editorProps);
+    expect(detail()).toBeNull();
+  });
 });

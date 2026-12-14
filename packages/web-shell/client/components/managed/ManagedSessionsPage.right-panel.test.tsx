@@ -9,11 +9,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import type {
-  ManagedAgentProvider,
-  ManagedAgentSessionSummary,
-  ManagedAgentSessionTranscript,
-} from './managed-agent-provider';
+import type { ManagedAgentProvider } from './managed-agent-provider';
 import { artifact, result } from './managed-tool-result.test-fixtures';
 import { task } from './managed-task.test-fixtures';
 
@@ -63,37 +59,12 @@ vi.mock('../ChatEditor', async () => {
 
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { ManagedGatewayContext } from './ManagedStandaloneSidebar';
-
-function makeSummary(
-  sessionId = 's1',
-  extra: Partial<ManagedAgentSessionSummary> = {},
-): ManagedAgentSessionSummary {
-  return {
-    sessionId,
-    activeTurnId: 'p1',
-    title: `Task ${sessionId}`,
-    createdAt: 10,
-    updatedAt: 20,
-    admittedAt: 10,
-    phase: 'completed',
-    runtimeReady: true,
-    runtimeState: 'ready',
-    capabilities: {
-      canSend: true,
-      canCancel: false,
-      artifacts: true,
-      tasks: true,
-    },
-    ...extra,
-  };
-}
-
-function makeTranscript(): ManagedAgentSessionTranscript {
-  return {
-    events: [],
-    lastEventId: 0,
-  };
-}
+import {
+  emptyManagedEventStream,
+  makeManagedSessionSummary as makeSummary,
+  makeManagedSessionTranscript as makeTranscript,
+} from './managed-sessions-page.test-helpers';
+import { stubMatchMedia } from './managed-right-panel.test-helpers';
 
 function makeProvider(): ManagedAgentProvider {
   const session = makeSummary('s1');
@@ -127,7 +98,7 @@ function makeProvider(): ManagedAgentProvider {
     }),
     getSession: vi.fn().mockResolvedValue(session),
     getTranscript: vi.fn().mockResolvedValue(makeTranscript()),
-    subscribeEvents: vi.fn().mockReturnValue(() => {}),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
     createSession: vi.fn(),
     submitPrompt: vi.fn(),
     cancel: vi.fn(),
@@ -145,19 +116,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
 
   beforeEach(() => {
     mocks.onToolResultOpen = undefined;
-    vi.stubGlobal(
-      'matchMedia',
-      vi.fn().mockImplementation((query: string) => ({
-        matches: query.includes('1001'),
-        media: query,
-        onchange: null,
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
-    );
+    stubMatchMedia(true);
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
