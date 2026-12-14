@@ -179,10 +179,12 @@ describe('ts-file-size-ratchet helpers', () => {
     ]);
 
     const numstat = parseNumstatZ(
-      '12\t3\tpackages/core/src/config/config.ts\0-\t-\tassets/logo.png\0',
+      '12\t3\tpackages/core/src/config/config.ts\0-\t-\tassets/logo.png\0' +
+        '6001\t0\tpackages/core/src/line\nbreak.ts\0',
     );
     expect(numstat).toEqual([
       { added: 12, deleted: 3, path: 'packages/core/src/config/config.ts' },
+      { added: 6001, deleted: 0, path: 'packages/core/src/line\nbreak.ts' },
     ]);
 
     expect(suggestedSplitName('packages/core/src/config/config.ts')).toBe(
@@ -520,20 +522,47 @@ describe('ts-file-size-ratchet helpers', () => {
       expect(failMissingBase.status).toBe(1);
       expect(failMissingBase.stdout).toContain('BASE_SHA missing');
 
-      // Case 5: Direct measureDiff helper returns exact counts
+      // Case 5: Direct measureDiff helper returns exact counts, reading sizes
+      // from headSha by default (no injected reader).
       const measured = await measureDiff({
         runGit: async (...args) => git(...args),
-        readLines: (filePath) =>
-          countLogicalLines(
-            execFileSync('git', ['show', `${bigEditSha}:${filePath}`], {
-              cwd: tmp,
-            }),
-          ),
         baseSha,
         headSha: bigEditSha,
       });
       expect(measured.result.red).toHaveLength(1);
       expect(measured.result.red[0].netDelta).toBe(35);
+      expect(measured.result.red[0].headLines).toBe(5235);
+
+      // Case 6: `--head` naming a commit other than the checkout measures that
+      // commit. The working tree holds a 10-line god-file.ts, so reading sizes
+      // from disk instead of bigEditSha would report it green.
+      writeFileSync(
+        join(tmp, 'packages/cli/src/god-file.ts'),
+        makeLines(10, 'export const tiny'),
+      );
+      git('add', '.');
+      git('commit', '-m', 'shrink');
+
+      const detachedHead = spawnSync(
+        process.execPath,
+        [
+          join(tmp, 'scripts/ts-file-size-ratchet.mjs'),
+          '--base',
+          baseSha,
+          '--head',
+          bigEditSha,
+          '--json',
+        ],
+        { cwd: tmp, encoding: 'utf8' },
+      );
+      expect(detachedHead.status, detachedHead.stderr).toBe(1);
+      expect(JSON.parse(detachedHead.stdout).red).toEqual([
+        expect.objectContaining({
+          path: 'packages/cli/src/god-file.ts',
+          headLines: 5235,
+          netDelta: 35,
+        }),
+      ]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

@@ -152,7 +152,7 @@ export function parseNameStatus(text) {
 export function parseNumstatZ(text) {
   const entries = [];
   for (const chunk of text.split('\0')) {
-    const match = /^(\d+)\t(\d+)\t(.+)$/.exec(chunk);
+    const match = /^(\d+)\t(\d+)\t([\s\S]+)$/.exec(chunk);
     if (match) {
       entries.push({
         added: +match[1],
@@ -377,13 +377,24 @@ function makeLineReader(repoRoot) {
   };
 }
 
+/** Sizes come from `revision` because the checkout may be a different commit. */
+function makeRevisionLineReader(runGit, revision) {
+  return async (filePath) => {
+    try {
+      return countLogicalLines(await runGit('show', `${revision}:${filePath}`));
+    } catch {
+      return 0;
+    }
+  };
+}
+
 export async function measureDiff({
   runGit,
-  readLines,
   fetchJson,
   repo,
   baseSha,
   headSha = 'HEAD',
+  readLines = makeRevisionLineReader(runGit, headSha),
 }) {
   let mergeBase;
   let partial = false;
@@ -473,7 +484,7 @@ export async function measureDiff({
         status,
         added: entry.added,
         deleted: entry.deleted,
-        headLines: readLines(entry.path),
+        headLines: await readLines(entry.path),
       });
     }
 
@@ -650,7 +661,6 @@ export async function main({
     measured = baseSha
       ? await measureDiffFn({
           runGit,
-          readLines,
           fetchJson,
           repo: env.GITHUB_REPOSITORY,
           baseSha,
