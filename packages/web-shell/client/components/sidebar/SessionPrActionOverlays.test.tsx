@@ -592,4 +592,81 @@ describe('SessionPrActionControls overflow menu, live conflict, and SessionDetai
       portalRoot.querySelector('[data-web-shell-session-details-content]'),
     ).toBeNull();
   });
+
+  it('does not auto-close hover SessionDetailsTooltip when a non-PR-action aria-expanded watch trigger collapses', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    const portalRoot = document.createElement('div');
+    document.body.append(container, portalRoot);
+    const root = createRoot(container);
+    roots.push(root);
+
+    const pr = makePr();
+    const session: DaemonSessionSummary = {
+      sessionId: 'sess-watch-contract',
+      displayName: 'Watch Contract Session',
+      workspaceCwd: '/work/primary',
+      prs: [pr],
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <SessionDetailsTooltip
+              session={session}
+              label="Watch Contract Session"
+              time="now"
+              prActions={makeActions()}
+            >
+              <button type="button" data-test-anchor="">
+                Row
+              </button>
+            </SessionDetailsTooltip>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const anchor = container.querySelector<HTMLElement>(
+      '[data-slot="popover-anchor"]',
+    )!;
+    act(() => {
+      anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+      vi.advanceTimersByTime(350);
+    });
+    const detailsContent = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-details-content]',
+    )!;
+    expect(detailsContent).not.toBeNull();
+
+    const fakeWatchBtn = document.createElement('button');
+    fakeWatchBtn.setAttribute('data-autofix-pr-state', 'active');
+    fakeWatchBtn.setAttribute('aria-expanded', 'true');
+    detailsContent.appendChild(fakeWatchBtn);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      detailsContent.dispatchEvent(
+        new PointerEvent('pointerout', { bubbles: true }),
+      );
+      vi.advanceTimersByTime(250);
+    });
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-details-content]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      fakeWatchBtn.setAttribute('aria-expanded', 'false');
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-details-content]'),
+    ).not.toBeNull();
+  });
 });

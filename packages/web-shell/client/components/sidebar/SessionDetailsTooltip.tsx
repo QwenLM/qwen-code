@@ -1101,12 +1101,15 @@ export function SessionDetailsTooltip({
     close();
   }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
 
-  const hasOpenPrActionOverlay = () =>
-    Boolean(
-      contentRef.current?.querySelector(
-        '[data-web-shell-session-pr-action-open="true"]',
+  const hasOpenPrActionOverlay = useCallback(
+    () =>
+      Boolean(
+        contentRef.current?.querySelector(
+          '[data-web-shell-session-pr-action-open="true"]',
+        ),
       ),
-    );
+    [],
+  );
   const hasActiveSubOverlay = useCallback(
     () =>
       Boolean(
@@ -1132,7 +1135,7 @@ export function SessionDetailsTooltip({
     if (openOnClick || !open || !contentNode) return undefined;
     if (typeof MutationObserver === 'undefined') return undefined;
 
-    let overlayActive = hasActiveSubOverlay();
+    let overlayActive = hasOpenPrActionOverlay();
     let lastPointer: { x: number; y: number } | null = null;
     let trackingWindowPointer = false;
 
@@ -1166,12 +1169,13 @@ export function SessionDetailsTooltip({
 
     if (overlayActive) startPointerTracking();
 
-    // Modal menus/dialogs set `body { pointer-events: none }`, which suppresses
-    // `pointerleave` on the hover card while the pointer moves into the dialog.
-    // Track overlay open -> close transitions and re-arm hover close whenever
-    // the pointer is already outside both the anchor and the card.
+    // Modal PR action menus/dialogs set `body { pointer-events: none }`, which
+    // suppresses `pointerleave` on the hover card while the pointer moves into
+    // the dialog. Track PR action overlay open -> close transitions only (never
+    // altering the non-modal watch-details Escape-to-trigger contract) and
+    // re-arm hover close when the pointer is already outside both anchor and card.
     const observer = new MutationObserver(() => {
-      const nextActive = hasActiveSubOverlay();
+      const nextActive = hasOpenPrActionOverlay();
       if (nextActive && !overlayActive) {
         overlayActive = true;
         startPointerTracking();
@@ -1195,16 +1199,13 @@ export function SessionDetailsTooltip({
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: [
-        'data-web-shell-session-pr-action-open',
-        'aria-expanded',
-      ],
+      attributeFilter: ['data-web-shell-session-pr-action-open'],
     });
     return () => {
       observer.disconnect();
       stopPointerTracking();
     };
-  }, [closeAfterDelay, contentNode, hasActiveSubOverlay, open, openOnClick]);
+  }, [closeAfterDelay, contentNode, hasOpenPrActionOverlay, open, openOnClick]);
   const isInsidePrBadgeOrTooltip = (target: EventTarget | null) =>
     target instanceof Element &&
     Boolean(
