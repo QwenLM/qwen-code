@@ -2,8 +2,10 @@
 
 [English](slim-persisted-ui-telemetry.md) | [简体中文](slim-persisted-ui-telemetry.zh-CN.md)
 
-- Status: implemented (write-side slimming); re-anchor convergence audited and
-  deliberately kept (see [Re-anchor boundary](#re-anchor-boundary)).
+- Status: implemented (write-side slimming of `api_response.response_text`);
+  `tool_call.function_args` retained (a read-side consumer was found, see
+  [Scope adjustment after CI](#scope-adjustment-after-ci)); re-anchor convergence
+  audited and deliberately kept (see [Re-anchor boundary](#re-anchor-boundary)).
 - Date: 2026-12-14.
 - Scope: PR 3 of the "large transcript 413 / size governance" series. Write-side
   only. No Rust source or vendored binary changes.
@@ -11,28 +13,30 @@
 ## Problem
 
 After the historical `attribution_snapshot` payloads are stripped (PR 1), real
-long sessions still grow from two durable sources:
+long sessions still grow from `system:ui_telemetry` records. In the measured
+session `e001ca26-5f7f-4603-a71d-33652bfed8f9` they are **52,131 records /
+54,994,466 bytes (52.45 MiB)**, roughly a third of the remaining transcript.
+Two fields duplicate content already persisted elsewhere:
 
-1. `system:ui_telemetry` records. In the measured session
-   `e001ca26-5f7f-4603-a71d-33652bfed8f9` they are **52,131 records /
-   54,994,466 bytes (52.45 MiB)**, roughly a third of the remaining transcript.
-   Two fields duplicate content that is already persisted elsewhere:
-   - `qwen-code.tool_call.function_args` — the full tool arguments, already
-     stored on the preceding `assistant` `functionCall` part. Single records
-     reach tens of KiB.
-   - `qwen-code.api_response.response_text` — the full reply text, already
-     stored on the `assistant` message.
-2. `custom_title` / `session_source` re-anchors written every
-   `METADATA_REANCHOR_BYTES = 32 * 1024` of growth.
+- `qwen-code.api_response.response_text` — the full reply text, already stored
+  on the `assistant` message. **No read-side consumer reads it back** from the
+  transcript, so this PR removes it from the persisted mirror.
+- `qwen-code.tool_call.function_args` — the full tool arguments, already stored
+  on the preceding `assistant` `functionCall` part. This is the larger payload
+  (single records reach tens of KiB), but the checkpoint-restore acceptance
+  test still asserts it on the persisted record, so it is **kept** for now
+  (see [Scope adjustment after CI](#scope-adjustment-after-ci)).
 
-This PR removes the duplicated telemetry payloads from the **persisted mirror
-only** and audits whether the re-anchor cadence can be reduced without breaking
+The PR also audits whether the `custom_title` / `session_source` re-anchor
+cadence (`METADATA_REANCHOR_BYTES = 32 * 1024`) can be reduced without breaking
 the catalog's tail-window contract.
 
-## Consumer audit (done before any change)
+## Consumer audit
 
-Every read-side consumer of persisted `system:ui_telemetry` was inspected. The
-table lists the fields each consumer actually reads back from the transcript.
+Every read-side consumer of persisted `system:ui_telemetry` was inspected,
+including `integration-tests/` (the first pass scoped to `packages/` missed the
+checkpoint-restore test; CI surfaced it). The table lists the fields each
+consumer actually reads back from the transcript.
 
 | Consumer                                                                                      | Fields read from persisted `uiEvent`                                                                                                                                                                                                                                                                                                                                           | Reads `function_args` / `response_text`? |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
@@ -48,6 +52,8 @@ table lists the fields each consumer actually reads back from the transcript.
 | `cli/src/acp-integration/session/history-replayer.ts`                                         | delegates to `transcript-replay.ts`                                                                                                                                                                                                                                                                                                                                            | No                                       |
 | `utils/message-group-deletion.ts` (`telemetryRecordIdentity`)                                 | `permission_classifier`, `tool_api_overlap_adjustment`, `subagent_id`, `prompt_id`/`promptId`, `call_id`/`callId`                                                                                                                                                                                                                                                              | No                                       |
 | `vscode-ide-companion/src/services/qwenAgentManager.ts`                                       | `event.name`, `function_name`, `status`, `duration_ms`, `status_code`                                                                                                                                                                                                                                                                                                          | No                                       |
+| `integration-tests/interactive/tui-checkpoint-restore.test.ts`                                | asserts the persisted edit `tool_call` `call_id`, `execution_status`, `status`, `success` **and `function_args`** (initial and replayed edit)                                                                                                                                                                                                                                  | **Yes — `function_args`**                |
+| `integration-tests/test-helper.ts` (`_parseToolLogsFromStdout`)                               | parses `function_args` from the **live OTel console stdout**, not the persisted mirror                                                                                                                                                                                                                                                                                         | live only, unaffected                    |
 | `agents/agent-transcript.ts`                                                                  | producer of `tool_lifecycle` (write side)                                                                                                                                                                                                                                                                                                                                      | n/a                                      |
 | `services/tokenUsageService.ts`                                                               | consumes the **live** `ApiResponseEvent`, writes its own monthly ledger; does not read persisted `ui_telemetry`                                                                                                                                                                                                                                                                | n/a                                      |
 
@@ -60,11 +66,13 @@ unaffected because this PR never mutates the live event.
 
 | Event                    | Field removed   | Why it is safe                                                                          |
 | ------------------------ | --------------- | --------------------------------------------------------------------------------------- |
-| `qwen-code.tool_call`    | `function_args` | Duplicates the `assistant` `functionCall.args`; no consumer in the table reads it back. |
-| `qwen-code.api_response` | `response_text` | Duplicates the `assistant` message text; no consumer reads it back.                     |
+| `qwen-code.api_response` | `response_text` | Duplicates the `assistant` message text; no consumer reads it back from the transcript. |
 
 ### Kept fields (byte-for-byte)
 
+- `tool_call.function_args` — still asserted by the checkpoint-restore
+  acceptance test; retained until that consumer is migrated to the canonical
+  `assistant` `functionCall` source (follow-up).
 - All token counts, `duration_ms`, `duration_attributed_ms`,
   `duration_overlap_ms`, `started_at_ms`, `ttft_ms`, `generation_ms`,
   `first_visible_offset_ms`.
@@ -88,8 +96,8 @@ New pure helper
 slimUiTelemetryEventForPersistence(uiEvent): PersistableUiTelemetryEvent
 ```
 
-- Returns a **new object** for `tool_call` / `api_response` with the duplicated
-  field deleted; returns the input unchanged for every other event.
+- Returns a **new object** for `api_response` with `response_text` deleted;
+  returns the input unchanged for every other event (including `tool_call`).
 - **Never mutates the input**, so the live event still feeds OTel / RUM / the UI
   telemetry stream with its full payload. Only the persisted mirror is slimmed.
 
@@ -97,6 +105,22 @@ slimUiTelemetryEventForPersistence(uiEvent): PersistableUiTelemetryEvent
 of the stored `systemPayload.uiEvent`; all gating/identity logic continues to
 read the original event. The file stays within its
 `scripts/ts-file-size-ratchet.json` ceiling (5912 lines).
+
+## Scope adjustment after CI
+
+The first revision stripped both `function_args` and `response_text`
+(−6,903,041 bytes on the frozen corpus). CI's `tui-parity` lane then failed
+`integration-tests/interactive/tui-checkpoint-restore.test.ts` (H11a, all three
+runtimes) with `expected undefined to deeply equal {…}` at the assertions that
+read the persisted edit `tool_call.function_args` (lines 354 and 425). That
+test is a genuine read-side consumer of `function_args` that the
+`packages/`-scoped audit had missed.
+
+To honor the zero-regression mandate, this revision **keeps `function_args`**
+and strips only `response_text`. Removing `function_args` (the larger win) is a
+follow-up that migrates the checkpoint-restore assertions to the canonical
+`assistant` `functionCall` args; it is intentionally not done here because that
+real-model interactive E2E cannot be re-validated in this environment.
 
 ## Re-anchor boundary
 
@@ -136,9 +160,9 @@ contract.
 ## Validation
 
 - `npm run build --workspace=@qwen-code/qwen-code-core` and `npm run typecheck`.
-- New unit test `ui-telemetry-persistence-slim.test.ts` (10 cases): stripped
-  fields, kept fields, immutability, lifecycle pass-through, `api_error`
-  pass-through, `structured_output` redacted args.
+- New unit test `ui-telemetry-persistence-slim.test.ts`: `response_text`
+  stripped, `function_args` kept, kept fields, immutability, lifecycle
+  pass-through, `api_error` pass-through, `structured_output` args kept.
 - Consumer regression: `chatRecordingService.test.ts`,
   `chatRecordingService.customTitle.test.ts`,
   `chatRecordingService.autoTitle.test.ts`, `usageHistoryService.test.ts`,
@@ -154,15 +178,15 @@ contract.
 
 | Metric                                           | Before                  | After       | Delta                      |
 | ------------------------------------------------ | ----------------------- | ----------- | -------------------------- |
-| Total `.jsonl` bytes                             | 168,256,249             | 161,353,208 | −6,903,041 (−4.103%)       |
-| `ui_telemetry` bytes                             | 54,994,466              | 48,091,425  | −6,903,041 (−12.552%)      |
+| Total `.jsonl` bytes                             | 168,256,249             | 167,161,080 | −1,095,169 (−0.651%)       |
+| `ui_telemetry` bytes                             | 54,994,466              | 53,899,297  | −1,095,169 (−1.991%)       |
 | `ui_telemetry` records                           | 52,131                  | 52,131      | 0 (record count unchanged) |
 | `tool_call` / `api_response` / lifecycle records | 11,296 / 5,472 / 34,551 | same        | —                          |
 
 Equivalence (before vs after, field-for-field):
 
 - Round-trip fidelity: 52,131 / 52,131 `ui_telemetry` lines re-serialize
-  byte-identically apart from the removed fields (0 anomalies).
+  byte-identically apart from the removed `response_text` (0 anomalies).
 - Rust `summarize-usage`: identical (file-identity snapshot tokens excluded).
   Sample: 7 models, 11,296 tool calls (10,698 success / 598 fail), 34,062 lines
   added / 4,700 removed, 6,284 request execution ids.
@@ -179,4 +203,4 @@ Equivalence (before vs after, field-for-field):
 - No change to `recordToolResult` (PR 4), the compactor / `sessions` commands /
   `session-compact.ts` (PR 1), or `packages/web-shell/**` (PR 2).
 - Existing transcripts are untouched; only newly persisted records are slimmed.
-  Readers tolerate the absent fields, so old and new records coexist.
+  Readers tolerate the absent `response_text`, so old and new records coexist.

@@ -113,31 +113,22 @@ const requestLifecycle = {
 } as unknown as RequestLifecycleRecord;
 
 describe('slimUiTelemetryEventForPersistence', () => {
-  it('drops function_args from tool_call but keeps every consumed field', () => {
-    const slim = slimUiTelemetryEventForPersistence(
-      toolCall,
-    ) as unknown as Record<string, unknown>;
-    expect(slim).not.toHaveProperty('function_args');
+  it('keeps tool_call function_args (checkpoint-restore consumer) and all fields', () => {
+    const slim = slimUiTelemetryEventForPersistence(toolCall);
+    expect(slim).toBe(toolCall);
+    expect(slim).toHaveProperty('function_args');
+    expect(
+      (slim as unknown as Record<string, unknown>)['function_args'],
+    ).toEqual({ file_path: '/a.ts', old_string: 'x'.repeat(40_000) });
     expect(slim).toMatchObject({
       'event.name': 'qwen-code.tool_call',
       call_id: 'call-1',
       function_name: 'edit',
       duration_ms: 12,
-      duration_attributed_ms: 8,
-      duration_overlap_ms: 4,
-      started_at_ms: 1_700_000_000_000,
-      status: 'success',
-      success: true,
+      execution_status: 'success',
       decision: 'auto_accept',
       prompt_id: 'sess########1',
-      response_id: 'resp-1',
-      tool_type: 'native',
-      content_length: 10,
       subagent_id: 'agent-1',
-    });
-    expect(slim['metadata']).toEqual({
-      model_added_lines: 3,
-      model_removed_lines: 1,
     });
   });
 
@@ -167,18 +158,13 @@ describe('slimUiTelemetryEventForPersistence', () => {
   });
 
   it('never mutates the input event (live OTel/UI payload stays intact)', () => {
-    const toolBefore = JSON.stringify(toolCall);
     const responseBefore = JSON.stringify(apiResponse);
-    slimUiTelemetryEventForPersistence(toolCall);
     slimUiTelemetryEventForPersistence(apiResponse);
-    expect(JSON.stringify(toolCall)).toBe(toolBefore);
     expect(JSON.stringify(apiResponse)).toBe(responseBefore);
-    expect(toolCall).toHaveProperty('function_args');
     expect(apiResponse).toHaveProperty('response_text');
   });
 
-  it('returns a new object for slimmed events, not the input reference', () => {
-    expect(slimUiTelemetryEventForPersistence(toolCall)).not.toBe(toolCall);
+  it('returns a new object for the slimmed api_response, not the input reference', () => {
     expect(slimUiTelemetryEventForPersistence(apiResponse)).not.toBe(
       apiResponse,
     );
@@ -212,16 +198,14 @@ describe('slimUiTelemetryEventForPersistence', () => {
     expect(slimUiTelemetryEventForPersistence(feedback)).toBe(feedback);
   });
 
-  it('still drops function_args for structured_output redacted args', () => {
+  it('keeps structured_output tool_call args (still a tool_call consumer field)', () => {
     const structured = {
       ...(toolCall as unknown as Record<string, unknown>),
       function_name: 'structured_output',
       function_args: { redacted: true },
     } as unknown as UiEvent;
-    const slim = slimUiTelemetryEventForPersistence(
-      structured,
-    ) as unknown as Record<string, unknown>;
-    expect(slim).not.toHaveProperty('function_args');
-    expect(slim['function_name']).toBe('structured_output');
+    const slim = slimUiTelemetryEventForPersistence(structured);
+    expect(slim).toBe(structured);
+    expect(slim).toHaveProperty('function_args');
   });
 });
