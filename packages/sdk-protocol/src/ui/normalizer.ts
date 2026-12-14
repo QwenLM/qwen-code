@@ -342,19 +342,48 @@ export function normalizeDaemonEvent(
               command,
               ...(cwd ? { cwd } : {}),
             },
-            { ...base, type: 'user.text.delta', text: `$ ${command}` },
           ]
         : [];
     }
     case 'user_shell_result': {
-      const exitCode = numberField(event.data, 'exitCode');
-      const aborted =
-        isRecord(event.data) &&
-        (event.data as Record<string, unknown>)['aborted'] === true;
-      const text = aborted
-        ? 'Shell command was aborted'
-        : `Shell command exited with code ${exitCode ?? 'unknown'}`;
-      return [{ ...base, type: 'status', text }];
+      const rawExitCode = isRecord(event.data)
+        ? event.data['exitCode']
+        : undefined;
+      const exitCode =
+        typeof rawExitCode === 'number' && Number.isFinite(rawExitCode)
+          ? rawExitCode
+          : rawExitCode === null
+            ? null
+            : undefined;
+      const rawSignal = isRecord(event.data) ? event.data['signal'] : undefined;
+      const signal =
+        typeof rawSignal === 'number' && Number.isFinite(rawSignal)
+          ? rawSignal
+          : typeof rawSignal === 'string'
+            ? rawSignal
+            : rawSignal === null
+              ? null
+              : undefined;
+      const rawAborted = isRecord(event.data)
+        ? event.data['aborted']
+        : undefined;
+      const rawTimedOut = isRecord(event.data)
+        ? event.data['timedOut']
+        : undefined;
+      const error = stringField(event.data, 'error');
+      return [
+        {
+          ...base,
+          type: 'user.shell.result',
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(signal !== undefined ? { signal } : {}),
+          ...(typeof rawAborted === 'boolean' ? { aborted: rawAborted } : {}),
+          ...(typeof rawTimedOut === 'boolean'
+            ? { timedOut: rawTimedOut }
+            : {}),
+          ...(error ? { error } : {}),
+        },
+      ];
     }
 
     case 'mod_log': {

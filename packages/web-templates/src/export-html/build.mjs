@@ -315,7 +315,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// The Web Shell `!` command card overhaul adds structured shell status/cwd/
+// folding/action UI plus its EN and ZH-CN strings (both inlined into the
+// document entry): measured 2,152,171 injected JS bytes on Node 22.23.4 x64
+// (+6,948 over the 2,145,223 row above, component CSS 1,942,767). Third-party
+// inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the
+// same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_152_171;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

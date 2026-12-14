@@ -16867,6 +16867,7 @@ export function createSessionControlPlane(
 
       const outputChunks: string[] = [];
       const abort = new AbortController();
+      let shellTimedOut = false;
       const onSignalAbort = () => abort.abort();
       signal?.addEventListener('abort', onSignalAbort, { once: true });
 
@@ -16905,10 +16906,10 @@ export function createSessionControlPlane(
           abort.signal,
         );
 
-        const timeoutId = setTimeout(
-          () => abort.abort(),
-          SHELL_COMMAND_TIMEOUT_MS,
-        );
+        const timeoutId = setTimeout(() => {
+          shellTimedOut = true;
+          abort.abort();
+        }, SHELL_COMMAND_TIMEOUT_MS);
         timeoutId.unref();
 
         const result = await handle.result;
@@ -16925,6 +16926,7 @@ export function createSessionControlPlane(
             exitCode,
             signal: result.signal,
             aborted,
+            timedOut: shellTimedOut,
             _meta: { serverTimestamp: Date.now() },
           },
           ...(originatorClientId ? { originatorClientId } : {}),
@@ -16963,6 +16965,7 @@ export function createSessionControlPlane(
             exitCode: null,
             signal: null,
             aborted: false,
+            timedOut: shellTimedOut,
             error: err instanceof Error ? err.message : String(err),
             _meta: { serverTimestamp: Date.now() },
           },

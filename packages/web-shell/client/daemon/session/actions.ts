@@ -4162,6 +4162,9 @@ export function createDaemonSessionActions({
       try {
         return await session.shellCommand(command, ctrl.signal);
       } catch (error) {
+        if (ctrl.signal.aborted) {
+          return { exitCode: null, output: '', aborted: true };
+        }
         publishStandaloneWorkingDirectoryError(session.sessionId, error);
         throw dispatchActionError(
           addNotice,
@@ -4180,6 +4183,14 @@ export function createDaemonSessionActions({
           setPromptStatus('idle');
         }
       }
+    },
+
+    cancelShellCommand() {
+      const session = sessionRef.current;
+      if (!session) return;
+      activePromptsRef.current
+        .get(getShellPromptKey(session.sessionId))
+        ?.controller.abort();
     },
 
     async getTasks(opts) {

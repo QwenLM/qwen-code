@@ -914,6 +914,7 @@ export interface DaemonSessionActions {
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonRemovePendingPromptResult>;
   sendShellCommand(command: string): Promise<DaemonShellCommandResult>;
+  cancelShellCommand?(): void;
   getTasks(opts?: GetTasksActionOptions): Promise<DaemonSessionTasksStatus>;
   getTaskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus>;
   getWorkflowTasks(

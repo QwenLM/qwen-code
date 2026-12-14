@@ -1024,17 +1024,24 @@ function ManagedSessionsContent({
     [provider, sessionId],
   );
   const truncatedLabel = t('managed.truncated');
-  const userShellLabels = useMemo(
-    () => ({
-      timedOut: t('managed.userShell.timedOut'),
-      exitCode: (code: number) => t('managed.userShell.exitCode', { code }),
-    }),
-    [t],
-  );
   const transcriptMessages = useMemo(
-    () => messageProjector(detail.events, truncatedLabel, userShellLabels),
-    [messageProjector, detail.events, truncatedLabel, userShellLabels],
+    () => messageProjector(detail.events, truncatedLabel),
+    [messageProjector, detail.events, truncatedLabel],
   );
+  const userShellActions = useMemo(() => {
+    const withCommand = (command: string) =>
+      composerRef.current?.isShellMode() ? command : `!${command}`;
+    return {
+      onRerunCommand: (command: string) => {
+        composerRef.current?.submit({ text: withCommand(command) });
+      },
+      onEditCommand: (command: string) => {
+        const editor = composerRef.current;
+        editor?.setText(withCommand(command));
+        editor?.focus();
+      },
+    };
+  }, []);
   const failureMessage = summary?.failure
     ? ((language === 'ar'
         ? FAILURE_AR_MESSAGES[
@@ -3084,6 +3091,7 @@ function ManagedSessionsContent({
                 className="flex-1 min-h-0"
                 transcriptClassName={shellStyles.content}
                 transcriptProps={{
+                  userShellActions,
                   showRetryHint:
                     Boolean(pendingHere) && !busy && !compression.blocked,
                   onRetryClick: retryMessage,
