@@ -305,16 +305,31 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // every line the merge touched in the two transcript-loaded zh catalogs equals
 // main's addition line for line. Third-party inputs are identical and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
-// Merging main 575070c67b (#20572, #20580, #20493, #20317, #20578, #20478,
-// #20554, #20548, #20558, #20567, #20552, #20569, #20133, #20404 enhanced
-// table controls, #20271, #20551, #20508, #20432, #20494) measures 2,147,502
-// injected JS bytes on Node 22.23.4 x64 with main-only transcript sources
-// (component CSS 1,948,805, unchanged); main's 2,145,223 pin put the ceiling
-// at 2,146,936, so main alone already exceeds it by 566 bytes. This branch's
-// Care Mode stable hooks add 264 JS bytes (the transcript bundle carries no
-// Care Mode CSS, copy, attribute or prop), bringing the merged tree to
-// 2,147,766 injected JS bytes. Re-track with the same 713 / 1,713 margins.
+// Merging main d6c3fd66f0 (#20429 chat-record loading, #20309 Managed usage
+// panels, #20521/#20515/#20517 CI and test hygiene, #20487/#20472/#20503
+// web-shell fixes, #20479 hosted harness leases, #20474/#19824 cli barrel and
+// session-reference work) on top of 77b7fea67e measures 2,145,223 injected JS
+// bytes on Node 22 (component CSS 1,938,943, unchanged): +2,793 JS over the
+// 2,144,922 row above. Main alone was not re-measured. This re-track is
+// required, not fidelity: main's own 2,142,430 pin put the hard ceiling at
+// 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
+// re-tracking to the measurement clears it. Both sides' ledger rows are kept.
+// FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above, all main's own. This branch touches no
+// web-templates/transcript file and none of its changed web-shell identifiers
+// reach the unminified transcript entry, so it contributes 0 bytes. Main alone
+// was not re-measured. This re-track is required, not fidelity: main's own
+// 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
+// with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
+// it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// This Care Mode branch adds 264 JS bytes of stable attribute hooks while
+// keeping all Care Mode CSS, copy, attribute and prop out of the transcript
+// entry, bringing the merged tree to 2,147,766 injected JS bytes. Re-track
+// with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_766;
+
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
