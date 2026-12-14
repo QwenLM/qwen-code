@@ -66,52 +66,6 @@ main_workspaces=('@qwen-code/qwen-code' '@qwen-code/serve' '@qwen-code/qwen-code
 # The heap cap `npm run test:ci:workspaces` gives each workspace suite.
 workspace_node_options='--max-old-space-size=3072'
 
-# Every other workspace that defines test:ci, in npm's workspace order: the
-# set `npm run test:ci:workspaces` runs, minus the main lane's.
-if ! workspace_scripts="$(npm pkg get scripts.test:ci --workspaces --json)" ||
-  ! side_args="$(
-    printf '%s' "$workspace_scripts" |
-      MAIN_WORKSPACES="${main_workspaces[*]}" node -e "
-        const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-        const main = process.env.MAIN_WORKSPACES.split(' ');
-        for (const [name, script] of Object.entries(scripts)) {
-          if (typeof script !== 'string' || main.includes(name)) {
-            continue;
-          }
-          // mapfile reads one argument per line below.
-          if (/[\s\p{Cc}]/u.test(name)) {
-            console.error('A workspace name holds whitespace: ' + JSON.stringify(name));
-            process.exit(1);
-          }
-          console.log('--workspace=' + name);
-        }
-      "
-  )"; then
-  echo '::error::Could not list the workspaces that define test:ci; the error is above.'
-  exit 1
-fi
-if [ -z "$side_args" ]; then
-  # An empty list would run the root's own test:ci, every suite again.
-  echo '::error::Found no workspaces to test beside the CLI, serve, and core suites.'
-  exit 1
-fi
-mapfile -t side_workspaces <<<"$side_args"
-
-if [ -n "${SIDE_LANE_LOG:-}" ]; then
-  side_log="$SIDE_LANE_LOG"
-  if ! : > "$side_log"; then
-    echo "::error::Could not create the side lane's log file ${side_log}; running no suites."
-    exit 1
-  fi
-elif ! side_log="$(mktemp "${TMPDIR:-/tmp}/side-lane-tests.XXXXXX")"; then
-  echo "::error::Could not create the side lane's log file under ${TMPDIR:-/tmp}; running no suites."
-  exit 1
-fi
-# scripts/tests runs `npm run test:scripts:unit`, this script again: a nested
-# run that inherited the caller's log would truncate the outer side lane's,
-# replay it and remove it.
-unset SIDE_LANE_LOG
-
 # Half a Vitest worker cap, at least 1; 2 where the cap is unset or not a count.
 half_cap() {
   case "$1" in
@@ -134,15 +88,33 @@ side_threads="$(half_cap "${VITEST_MAX_THREADS:-}")"
 # clock. Making that guard correct would mean threading the step's real start in
 # from ci.yml, more new surface than the one truncation it would avoid.
 #
-# Run one suite command and re-run it once when its own log proves the run was
-# all-green and the only failure was the RPC budget. Used for
-# `npm run test:scripts:unit`, a single suite whose whole log is its own report;
-# the workspace lanes use run_lane_suites below, which has to tell one
-# workspace's report from another's.
-#
-# The first attempt is teed because the decision needs the text. The retry is
-# not: nothing reads its status but the lane's, so it streams straight through
-# exactly as this suite did before there was a retry.
+# An isolated retry uses half the lane's normal worker cap to relieve pressure
+# on the Vitest coordinator. A second retry needs fresh evidence: a passing
+# workspace is done, and a different failure must stand even with budget left.
+retry_rpc_suite() {
+  local log="$1" forks threads attempt started
+  local -a result
+  shift
+  forks="$(half_cap "${VITEST_MAX_FORKS:-}")"
+  threads="$(half_cap "${VITEST_MAX_THREADS:-}")"
+  for ((attempt = 1; attempt <= RPC_RETRY; attempt++)); do
+    echo "::warning::Every test passed but Vitest reported the worker RPC timeout as an unhandled error; re-running this suite (attempt ${attempt} of ${RPC_RETRY}, forks=${forks}, threads=${threads})."
+    started=$SECONDS
+    VITEST_MAX_FORKS="$forks" VITEST_MAX_THREADS="$threads" "$@" 2>&1 | tee "$log"
+    result=("${PIPESTATUS[@]}")
+    if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+      echo "::notice title=CI RPC retry seconds::$((SECONDS - started))"
+    fi
+    [ "${result[1]}" -eq 0 ] || return 1
+    if [ "${result[0]}" -eq 0 ] || [ "$attempt" -eq "$RPC_RETRY" ] ||
+      ! rpc_only_failure_text "${result[0]}" < "$log"; then
+      return "${result[0]}"
+    fi
+  done
+}
+
+# The scripts suite has one report. Workspace batches need run_lane_suites
+# below to separate each workspace's evidence before starting a retry.
 run_suite() {
   local log rc
   log="$(mktemp "${TMPDIR:-/tmp}/unit-lane-suite.XXXXXX")" || {
@@ -153,15 +125,8 @@ run_suite() {
   rc="${PIPESTATUS[0]}"
   if [ "$rc" -ne 0 ] && [ "$RPC_RETRY" -gt 0 ] &&
     rpc_only_failure_text "$rc" < "$log"; then
-    local attempt
-    for ((attempt = 1; attempt <= RPC_RETRY; attempt++)); do
-      echo "::warning::Every test passed but Vitest reported the worker RPC timeout as an unhandled error; re-running this suite (attempt ${attempt} of ${RPC_RETRY})."
-      rm -f "$log"
-      "$@"
-      rc=$?
-      [ "$rc" -eq 0 ] && return 0
-    done
-    return "$rc"
+    retry_rpc_suite "$log" "$@"
+    rc=$?
   fi
   rm -f "$log"
   return "$rc"
@@ -273,20 +238,15 @@ run_lane_suites() {
     rm -f "$log"
     return "$rc"
   fi
-  rm -f "$log"
-  echo "::warning::Every test passed but Vitest reported the worker RPC timeout as an unhandled error; re-running the affected workspace suites once."
-  local status=0 attempt round
-  for ((round = 1; round <= RPC_RETRY; round++)); do
-    status=0
-    for name in "${retryable[@]}"; do
-      npm run test:ci "--workspace=${name}" -- "${suite_args[@]}"
-      attempt=$?
-      if [ "$attempt" -ne 0 ] && [ "$status" -eq 0 ]; then
-        status="$attempt"
-      fi
-    done
-    [ "$status" -eq 0 ] && break
+  local status=0 attempt
+  for name in "${retryable[@]}"; do
+    retry_rpc_suite "$log" npm run test:ci "--workspace=${name}" -- "${suite_args[@]}"
+    attempt=$?
+    if [ "$attempt" -ne 0 ] && [ "$status" -eq 0 ]; then
+      status="$attempt"
+    fi
   done
+  rm -f "$log"
   # A workspace whose failure was not the transport was not re-run; its
   # failure is the lane's verdict even when every retry passed.
   if [ "$unproven" -eq 1 ] && [ "$status" -eq 0 ]; then
@@ -351,6 +311,59 @@ rpc_only_failure_text() {
 
 suite_args=("$@")
 
+# The trusted base selected one standalone package. Both shards still run,
+# including the existing workspace-specific failure and RPC retry handling.
+if [ -n "${QWEN_CI_WORKSPACE:-}" ]; then
+  NODE_OPTIONS="$workspace_node_options" run_lane_suites "--workspace=$QWEN_CI_WORKSPACE"
+  exit $?
+fi
+
+# Every other workspace that defines test:ci, in npm's workspace order: the
+# set `npm run test:ci:workspaces` runs, minus the main lane's.
+if ! workspace_scripts="$(npm pkg get scripts.test:ci --workspaces --json)" ||
+  ! side_args="$(
+    printf '%s' "$workspace_scripts" |
+      MAIN_WORKSPACES="${main_workspaces[*]}" node -e "
+        const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+        const main = process.env.MAIN_WORKSPACES.split(' ');
+        for (const [name, script] of Object.entries(scripts)) {
+          if (typeof script !== 'string' || main.includes(name)) {
+            continue;
+          }
+          // mapfile reads one argument per line below.
+          if (/[\s\p{Cc}]/u.test(name)) {
+            console.error('A workspace name holds whitespace: ' + JSON.stringify(name));
+            process.exit(1);
+          }
+          console.log('--workspace=' + name);
+        }
+      "
+  )"; then
+  echo '::error::Could not list the workspaces that define test:ci; the error is above.'
+  exit 1
+fi
+if [ -z "$side_args" ]; then
+  # An empty list would run the root's own test:ci, every suite again.
+  echo '::error::Found no workspaces to test beside the CLI, serve, and core suites.'
+  exit 1
+fi
+mapfile -t side_workspaces <<<"$side_args"
+
+if [ -n "${SIDE_LANE_LOG:-}" ]; then
+  side_log="$SIDE_LANE_LOG"
+  if ! : > "$side_log"; then
+    echo "::error::Could not create the side lane's log file ${side_log}; running no suites."
+    exit 1
+  fi
+elif ! side_log="$(mktemp "${TMPDIR:-/tmp}/side-lane-tests.XXXXXX")"; then
+  echo "::error::Could not create the side lane's log file under ${TMPDIR:-/tmp}; running no suites."
+  exit 1
+fi
+# scripts/tests runs `npm run test:scripts:unit`, this script again: a nested
+# run that inherited the caller's log would truncate the outer side lane's,
+# replay it and remove it.
+unset SIDE_LANE_LOG
+
 (
   NODE_OPTIONS="$workspace_node_options" VITEST_MAX_FORKS="$side_forks" \
     VITEST_MAX_THREADS="$side_threads" \
@@ -361,6 +374,9 @@ suite_args=("$@")
   if [ -z "${QWEN_CI_SKIP_STANDALONE_RUNTIMES:-}" ]; then
     npm run test:standalone:runtimes:ci
     standalone_rc=$?
+  fi
+  if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+    suite_args+=(--reporter=default --reporter=junit --outputFile.junit=scripts/tests/junit.xml)
   fi
   VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
     run_suite npm run test:scripts:unit -- "${suite_args[@]}"
@@ -385,5 +401,10 @@ echo "Side lane exited with ${side_rc}."
 rm -f "$side_log"
 if [ "$rc" -eq 0 ]; then
   rc=$side_rc
+fi
+# Unit tests also invoke this script with a stub npm, inside Vitest.
+if [ "$rc" -eq 0 ] && [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+  timeout 10s python3 -I scripts/ci/weekly-report.py --slow-tests ||
+    echo '::warning::Could not collect slow test timings.'
 fi
 exit "$rc"

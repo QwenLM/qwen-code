@@ -643,7 +643,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
         (await fs.stat(fixture.expiredMeta)).size;
       scanControl.unreadableDirectory =
         failureKind === 'readdir'
-          ? { dir: legacyDir, calls: 0, failOnCall: 2 }
+          ? { dir: legacyDir, calls: 0, failOnCall: 3 }
           : undefined;
       scanControl.unreadableFile =
         failureKind === 'lstat' ? fixture.legacyTar : undefined;
@@ -667,6 +667,9 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
             freedBytes: expectedFreed,
           },
         });
+        if (failureKind === 'readdir') {
+          expect(scanControl.unreadableDirectory?.calls).toBe(3);
+        }
         await expect(fs.access(fixture.expiredTar)).rejects.toMatchObject({
           code: 'ENOENT',
         });

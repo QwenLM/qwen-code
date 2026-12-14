@@ -57,6 +57,8 @@ export const AGENT_TOOL_CLASSIFICATION = {
   [ToolNames.AUTOFIX_PR]: 'deny',
   [ToolNames.LOOP_WAKEUP]: 'deny',
   [ToolNames.CREATE_SUB_SESSION]: 'deny',
+  [ToolNames.LIST_SUB_SESSIONS]: 'deny',
+  [ToolNames.WAIT_SUB_SESSIONS]: 'deny',
   [ToolNames.LIST_AGENTS]: 'deny',
   [ToolNames.TASK_STOP]: 'deny',
   [ToolNames.TASK_CREATE]: 'deny',

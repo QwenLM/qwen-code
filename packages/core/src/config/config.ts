@@ -8,11 +8,13 @@ import { captureHookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { SessionSourceService } from '../services/session-sources.js';
 import type { GeneratedUiStateService } from '../services/generated-ui-state.js';
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
+import { inheritUsageHistory } from '../telemetry/usage-history.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
 import type {
   SubSessionSpawner,
   SubSessionWorkspaceResolver,
 } from './sub-session-spawner.js';
+import type { SubSessionQuery } from '../tools/sub-session-constants.js';
 
 import { resolveProviderProtocol } from '../models/modelRegistry.js';
 import {
@@ -158,7 +160,10 @@ import { recordStartupEvent } from '../utils/startupEventSink.js';
 import { ToolRegistry, type ToolFactory } from '../tools/tool-registry.js';
 import type { McpBudgetEvent } from '../tools/mcp-client-manager.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { forgetAutofixPrSession } from '../tools/autofix-pr-grants.js';
+import {
+  autofixPrWatchGateSession,
+  forgetAutofixPrSession,
+} from '../tools/autofix-pr-grants.js';
 import {
   ToolMode,
   type ToolMode as ToolModeValue,
@@ -185,6 +190,7 @@ import {
 import {
   ApprovalMode,
   getTrustedDerivedApprovalMode,
+  TrustGateError,
   type AutoModeSettings,
 } from './approval-mode.js';
 
@@ -324,6 +330,10 @@ import {
 } from '../utils/file-filtering-options.js';
 import { DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES } from '../utils/qwenIgnoreParser.js';
 import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from './clearContextDefaults.js';
+import type {
+  ChatCompressionSettings,
+  ClearContextOnIdleSettings,
+} from './context-settings.js';
 import { DEFAULT_QWEN_EMBEDDING_MODEL } from './models.js';
 import type {
   MCPServerConfig,
@@ -479,6 +489,26 @@ export {
   normalizeGoalMaxTurns,
   normalizeGoalTokenBudget,
 } from './goal-limits.js';
+import { normalizeMaxSubagentDepth } from './subagent-limits.js';
+export {
+  DEFAULT_MAX_SUBAGENT_DEPTH,
+  MAX_SUBAGENT_DEPTH_LIMIT,
+  normalizeMaxSubagentDepth,
+} from './subagent-limits.js';
+import {
+  DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+  isValidAdvisorMaxUses,
+  parseVisionModelSetting,
+} from './config-constants.js';
+export {
+  DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+  isValidAdvisorMaxUses,
+  parseVisionModelSetting,
+} from './config-constants.js';
 
 const gitCoAuthorLogger = createDebugLogger('GIT_CO_AUTHOR');
 const memoryPressureConfigLogger = createDebugLogger('MEMORY_PRESSURE');
@@ -585,29 +615,8 @@ import { resolveModelId } from '../utils/modelId.js';
 import type { WebSearchSettings } from '../tools/web-search.js';
 import type { ClaudeMarketplaceConfig } from '../extension/claude-converter.js';
 
-export function parseVisionModelSetting(setting: string | undefined):
-  | {
-      selector: string;
-      baseUrl?: string;
-    }
-  | undefined {
-  if (!setting) return undefined;
-  const nullIdx = setting.indexOf('\0');
-  if (nullIdx < 0) return { selector: setting };
-  const selector = setting.slice(0, nullIdx);
-  if (!selector) return undefined;
-  return {
-    selector,
-    baseUrl: setting.slice(nullIdx + 1) || undefined,
-  };
-}
-
 function formatVisionModelSettingForLog(setting: string): string {
   return setting.replace(/\0/g, '\\0');
-}
-
-export function isValidAdvisorMaxUses(value: unknown): value is number {
-  return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
 function normalizeAdvisorModel(model: string | undefined): string | undefined {
@@ -629,27 +638,11 @@ export {
   ApprovalMode,
   APPROVAL_MODES,
   APPROVAL_MODE_INFO,
+  TrustGateError,
   type ApprovalModeInfo,
   type ApprovalModeValue,
   type AutoModeSettings,
 } from './approval-mode.js';
-
-/**
- * Thrown by `Config.setApprovalMode` when the requested mode would grant
- * privileged tool autonomy in a folder the user has not marked as trusted.
- *
- * Why: the daemon mutation route at `POST /session/:id/approval-mode` needs
- * to recognize this specific class of rejection and translate it into a
- * structured `errorKind: 'auth_env_error'` rather than a generic 500.
- * Using a named subclass lets the bridge match by `err.name` without
- * depending on the message text (which would drift across i18n).
- */
-export class TrustGateError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'TrustGateError';
-  }
-}
 
 /**
  * Why `Config.setApprovalMode` refuses a privileged mode in a session-agents
@@ -684,69 +677,8 @@ export interface BugCommandSettings {
   urlTemplate: string;
 }
 
-export interface ChatCompressionSettings {
-  /**
-   * Estimated tokens for a single inline image / document part when
-   * apportioning chars across history during compression size estimation.
-   * Also used as the placeholder budget when stripping inline media
-   * out of the side-query compaction prompt. Default 1600.
-   * Env override: `QWEN_IMAGE_TOKEN_ESTIMATE`.
-   */
-  imageTokenEstimate?: number;
-  /**
-   * Number of most-recently-touched files whose current content is
-   * restored (embedded or referenced) after auto-compaction. Default 5.
-   * Env override: `QWEN_COMPACT_MAX_RECENT_FILES`.
-   */
-  maxRecentFilesToRetain?: number;
-  /**
-   * Number of most-recent images (tool screenshots / user pastes)
-   * restored after auto-compaction. Default 3.
-   * Env override: `QWEN_COMPACT_MAX_RECENT_IMAGES`.
-   */
-  maxRecentImagesToRetain?: number;
-  /**
-   * When true, auto-compaction also fires once the number of
-   * tool-returned images accumulated in history reaches
-   * `screenshotTriggerThreshold`, independent of token usage. Aimed at
-   * computer-use sessions where frequent screenshots dilute model
-   * attention without necessarily exceeding the token budget. Default true.
-   * Env override: `QWEN_COMPACT_SCREENSHOT_TRIGGER` (`1`/`true`/`0`/`false`).
-   */
-  enableScreenshotTrigger?: boolean;
-  /**
-   * Tool-returned image count at or above which the screenshot trigger
-   * fires (only when `enableScreenshotTrigger`). Default 20.
-   * Env override: `QWEN_COMPACT_SCREENSHOT_THRESHOLD`.
-   */
-  screenshotTriggerThreshold?: number;
-  /**
-   * Inline image count at or above which historical image payloads are
-   * replaced with text references and only recent images are reattached.
-   * Below this threshold images stay in-place untouched. Default 20.
-   * Env override: `QWEN_IMAGE_PAYLOAD_THRESHOLD`.
-   */
-  imagePayloadThreshold?: number;
-}
-
+export type { ChatCompressionSettings, ClearContextOnIdleSettings };
 export { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from './clearContextDefaults.js';
-
-/**
- * Settings for clearing stale or oversized tool-result context.
- * Threshold values of -1 mean "never clear" (disabled).
- */
-
-export interface ClearContextOnIdleSettings {
-  /** Minutes idle before clearing old tool results. Default 60. Use -1 to disable. */
-  toolResultsThresholdMinutes?: number;
-  /** Number of most-recent tool results to preserve. Default 5. */
-  toolResultsNumToKeep?: number;
-  /**
-   * Total compactable tool result output chars before clearing old results.
-   * Default 500000. Use -1 to disable.
-   */
-  toolResultsTotalCharsThreshold?: number;
-}
 
 export interface TelemetrySettings {
   enabled?: boolean;
@@ -960,15 +892,6 @@ export interface ExtensionInstallMetadata {
   pluginName?: string;
   networkPolicy?: ExtensionNetworkPolicy;
 }
-
-export const DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD = 25_000;
-export const DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES = 1000;
-/**
- * Per-message budget (chars) for the combined model-facing output of one
- * batch of tool calls. When a batch's total output exceeds this, the largest
- * results are offloaded to disk (with a recoverable pointer). `<= 0` disables.
- */
-export const DEFAULT_TOOL_OUTPUT_BATCH_BUDGET = 200_000;
 
 export type {
   McpServerScope,
@@ -1197,6 +1120,14 @@ export interface ConfigParameters {
    * (unexpanded); `SkillManager.getSkillsBaseDirs` handles `~` expansion.
    */
   customSkillDirs?: readonly string[];
+  /**
+   * Skill listing tier for the session-start `<available_skills>` snapshot.
+   * `'full'` renders name + description (default for direct Config construction,
+   * preserving existing behavior); `'names'` renders names only, with
+   * descriptions discovered on demand via the Skill tool's `query` parameter.
+   * Sourced from `settings.skills.listing` (product default `'names'`).
+   */
+  skillListingMode?: 'full' | 'names';
   /**
    * Tool names hidden from the registry at construction time. Tools listed
    * here are not registered at all and never appear in `/tools`,
@@ -1895,31 +1826,6 @@ function loadMemoryPressureConfig(): MemoryPressureConfig {
   return config;
 }
 
-/** Default sub-agent nesting cap (1-based levels). */
-export const DEFAULT_MAX_SUBAGENT_DEPTH = 5;
-/** Ceiling for the nesting cap — catches typos the way maxToolCalls' does. */
-export const MAX_SUBAGENT_DEPTH_LIMIT = 100;
-
-/**
- * Normalizes a maxSubagentDepth value: absent or non-finite values fall back
- * to the default (NaN would silently block all nesting, Infinity — e.g.
- * JSON `1e309` — would unbound the recursion cap), and finite values floor
- * and clamp to the 1–{@link MAX_SUBAGENT_DEPTH_LIMIT} range. Values below 1
- * clamp up so the knob never disables sub-agents outright — it only bounds
- * nesting.
- *
- * Shared by the Config constructor and the resume path that restores
- * persisted launch flags, so a malformed or tampered agent sidecar cannot
- * bypass the nesting cap.
- */
-export function normalizeMaxSubagentDepth(
-  value: number | null | undefined,
-): number {
-  return value == null || !Number.isFinite(value)
-    ? DEFAULT_MAX_SUBAGENT_DEPTH
-    : Math.min(MAX_SUBAGENT_DEPTH_LIMIT, Math.max(1, Math.floor(value)));
-}
-
 /**
  * Validates the session-turn limit at config and persisted-agent boundaries.
  */
@@ -2342,6 +2248,11 @@ export type {
   SubSessionSpawner,
 } from './sub-session-spawner.js';
 
+export type SubSessionQuerier = (
+  query: SubSessionQuery,
+  signal: AbortSignal,
+) => Promise<Record<string, unknown>>;
+
 export interface CurrentSessionScheduledTaskCreateRequest {
   cron: string;
   prompt: string;
@@ -2710,8 +2621,8 @@ export function deriveConfig(
       });
     }
   }
-  Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
-  return derived;
+  inheritUsageHistory(base, derived);
+  return Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
 }
 
 export class Config {
@@ -2734,9 +2645,7 @@ export class Config {
   >();
   private pendingSessionRestoreProjection?: SessionRestoreProjection;
   private sessionRestoreRuntime?: SessionRuntimeResumeState;
-  private readonly sessionRestoreProjectionSource?: () => Promise<
-    SessionRestoreProjection | undefined
-  >;
+  private sessionRestoreProjectionSource?: ConfigParameters['sessionRestoreProjectionSource'];
   private readonly sessionExecutionEngine?: SessionExecutionEngine;
   private readonly managedRuntimeEnvironmentFactory?: (
     config: Config,
@@ -2901,6 +2810,7 @@ export class Config {
     | null;
   private readonly disabledSkillLevels: ReadonlySet<SkillLevel>;
   private readonly customSkillDirs: readonly string[];
+  private readonly skillListingMode: 'full' | 'names';
   //   `disabledTools` is set at construction
   // time but can be re-synced by the daemon mutation surface
   // (`setWorkspaceToolEnabled` propagates through ACP) so a subsequent
@@ -3434,6 +3344,8 @@ export class Config {
       params.terminalImageRenderSupportProvider ?? null;
     this.disabledSkillLevels = new Set(params.disabledSkillLevels ?? []);
     this.customSkillDirs = Object.freeze([...(params.customSkillDirs ?? [])]);
+    this.skillListingMode =
+      params.skillListingMode === 'names' ? 'names' : 'full';
     this.disabledTools = new Set(params.disabledTools ?? []);
     this.visibleTools = new Set(
       (params.visibleTools ?? []).filter(
@@ -6165,6 +6077,7 @@ export class Config {
   }
 
   finalizeSessionRestore(): void {
+    this.sessionRestoreProjectionSource = undefined;
     const runtime = this.sessionRestoreRuntime;
     if (!runtime) return;
     this.sessionRestoreRuntime = undefined;
@@ -6347,6 +6260,29 @@ export class Config {
   }
 
   /**
+   * Drops a session's session-only `/autofix-pr` watch tasks, for a
+   * conversation abandoned for good (`/clear`). The successor is refused the
+   * skill, so the round that would delete a task whose watch is no longer
+   * this session's never runs; left armed, the probe would keep firing into a
+   * session that cannot act on it until the task expired.
+   *
+   * `/resume` and `/branch` call it too, but only **past their commit
+   * point**: a failed switch rolls back to the session that owns the watch,
+   * and dropping at the core swap would silently stop it. It is not part of
+   * `startNewSession`, which cannot tell a forward switch from that rollback.
+   * Durable tasks stay in every case: `cancelSessionCron` refuses them, and
+   * they are project-level.
+   */
+  dropSessionWatchTasks(sessionId: string): void {
+    if (!this.cronScheduler) return;
+    for (const job of this.cronScheduler.list()) {
+      if (autofixPrWatchGateSession(job.gate) === sessionId) {
+        this.cronScheduler.cancelSessionCron(job.id);
+      }
+    }
+  }
+
+  /**
    * Starts a new session and resets session-scoped services.
    */
   startNewSession(
@@ -6438,6 +6374,9 @@ export class Config {
       forgetAutofixPrSession(previousSessionId);
       forgetAutofixPrSession(nextSessionId);
       this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
+      // Its scheduled watch tasks stay here: this rotation may be the
+      // rollback of a failed switch. The caller drops them through
+      // `dropSessionWatchTasks` once the switch commits, or on `/clear`.
       // The web search budget belongs to the session, like the grants above.
       this.webSearchSessionUsage.calls = 0;
       // So does the Advisor budget, reset in place for the same reason the
@@ -8054,8 +7993,6 @@ export class Config {
     oldStorage: Storage,
     newStorage: Storage,
   ): Array<{ from: string; to: string }> {
-    const oldChatsDir = path.join(oldStorage.getProjectDir(), 'chats');
-    const newChatsDir = path.join(newStorage.getProjectDir(), 'chats');
     return [
       `${this.sessionId}.jsonl`,
       `${this.sessionId}.prompt-time.json`,
@@ -8067,9 +8004,10 @@ export class Config {
       `${this.sessionId}.branch.json`,
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
+      `${this.sessionId}.attribution.json`,
     ].map((fileName) => ({
-      from: path.join(oldChatsDir, fileName),
-      to: path.join(newChatsDir, fileName),
+      from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
+      to: path.join(newStorage.getProjectDir(), 'chats', fileName),
     }));
   }
 
@@ -8824,6 +8762,16 @@ export class Config {
    */
   getCustomSkillDirs(): readonly string[] {
     return this.customSkillDirs;
+  }
+
+  /**
+   * The skill listing tier (`settings.skills.listing`). `'names'` renders a
+   * names-only startup snapshot with on-demand description discovery; `'full'`
+   * renders name + description. Derived (subagent) Configs inherit this through
+   * the prototype chain, so the tier is consistent across the session.
+   */
+  getSkillListingMode(): 'full' | 'names' {
+    return this.skillListingMode;
   }
 
   /**
@@ -13222,6 +13170,7 @@ export class Config {
 
   private clearSessionRestoreProjection(): void {
     this.pendingSessionRestoreProjection = undefined;
+    this.sessionRestoreProjectionSource = undefined;
     this.sessionRestoreRuntime = undefined;
     this.restoredFileHistory = false;
     this.rejectGoalRestoreActivation?.(
@@ -14417,6 +14366,21 @@ export class Config {
       });
     }
 
+    if (this.getSubSessionQuerier()) {
+      await registerLazy(ToolNames.LIST_SUB_SESSIONS, async () => {
+        const { ListSubSessionsTool } = await import(
+          '../tools/sub-session-query.js'
+        );
+        return new ListSubSessionsTool(this);
+      });
+      await registerLazy(ToolNames.WAIT_SUB_SESSIONS, async () => {
+        const { WaitSubSessionsTool } = await import(
+          '../tools/sub-session-query.js'
+        );
+        return new WaitSubSessionsTool(this);
+      });
+    }
+
     // Register team collaboration tools (experimental). The team-specific
     // tools (team_create/team_delete/task_create/task_update/task_list)
     // are gated on this flag.
@@ -14683,6 +14647,16 @@ export class Config {
     }
     // Pre-init path: stash for `createToolRegistry` to consume.
     this.pendingMcpBudgetCallback = cb;
+  }
+
+  private subSessionQuerier?: SubSessionQuerier;
+
+  setSubSessionQuerier(querier: SubSessionQuerier | undefined): void {
+    this.subSessionQuerier = querier;
+  }
+
+  getSubSessionQuerier(): SubSessionQuerier | undefined {
+    return this.subSessionQuerier;
   }
 
   private subSessionSpawner?: SubSessionSpawner;

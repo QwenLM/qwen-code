@@ -99,19 +99,22 @@ vi.mock(
   },
 );
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  coreMocks.real.transferWorktreeSessionMarkerOwner =
-    actual.transferWorktreeSessionMarkerOwner;
-  return {
-    ...actual,
-    writeWorktreeSession: coreMocks.writeWorktreeSession,
-    readWorktreeSessionStrict: coreMocks.readWorktreeSessionStrict,
-    transferWorktreeSessionMarkerOwner:
-      coreMocks.transferWorktreeSessionMarkerOwner,
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/services/gitWorktreeService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/gitWorktreeService.js')
+      >();
+    coreMocks.real.transferWorktreeSessionMarkerOwner =
+      actual.transferWorktreeSessionMarkerOwner;
+    return {
+      ...actual,
+      transferWorktreeSessionMarkerOwner:
+        coreMocks.transferWorktreeSessionMarkerOwner,
+    };
+  },
+);
 
 import { registerSessionRoutes } from './session.js';
 

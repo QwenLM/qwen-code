@@ -1,0 +1,96 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act, cleanup, render, renderHook } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { useSidebarCreations, useWorkspaceCreations } from './PendingSessions';
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const initialProps = {
+  client: {} as DaemonClient,
+  cwd: '/project',
+  source: 'default',
+  catalog: [] as DaemonSessionSummary[],
+};
+
+function useRows({ client, cwd, source, catalog }: typeof initialProps) {
+  const { begin, creations } = useSidebarCreations(client);
+  return { begin, ...useWorkspaceCreations(creations, cwd, source, catalog) };
+}
+
+it('replaces a disabled placeholder before the catalog catches up', () => {
+  const { result, rerender } = renderHook(useRows, { initialProps });
+  let request!: ReturnType<typeof result.current.begin>;
+  act(() => {
+    request = result.current.begin('/project', 'default', 'Draft');
+  });
+  const view = render(<>{result.current.pending}</>);
+  expect(view.getByRole('status').getAttribute('aria-disabled')).toBe('true');
+  expect(view.getByRole('status').textContent).toBe('Draft');
+  expect(result.current.sessions).toHaveLength(0);
+  act(() => request.allocated('new'));
+  rerender({ ...initialProps, catalog: [] });
+  expect(result.current.pending).toBeNull();
+  expect(result.current.sessions.map((row) => row.sessionId)).toEqual(['new']);
+  const server = {
+    sessionId: 'new',
+    workspaceCwd: '/project',
+    displayName: 'Renamed',
+  };
+  rerender({ ...initialProps, catalog: [server] });
+  expect(result.current.sessions).toEqual([server]);
+  rerender(initialProps);
+  expect(result.current.sessions).toHaveLength(0);
+});
+
+it('isolates concurrent attempts by client, workspace, source and key', () => {
+  const { result, rerender } = renderHook(useRows, { initialProps });
+  let first!: ReturnType<typeof result.current.begin>;
+  let second!: typeof first;
+  act(() => {
+    first = result.current.begin('/project', 'default', 'Same');
+    second = result.current.begin('/project', 'default', 'Same');
+  });
+  expect(result.current.pending).toHaveLength(2);
+  act(() => first.cancel());
+  expect(result.current.pending).toHaveLength(1);
+  rerender({ ...initialProps, cwd: '/other' });
+  expect(result.current.pending).toBeNull();
+  act(() => second.allocated('real'));
+  expect(result.current.sessions).toHaveLength(0);
+  rerender({ ...initialProps, source: 'channel' });
+  expect(result.current.sessions).toHaveLength(0);
+  rerender({ ...initialProps, client: {} as DaemonClient });
+  expect(result.current.sessions).toHaveLength(0);
+  rerender(initialProps);
+  expect(result.current.sessions.map((row) => row.sessionId)).toEqual(['real']);
+  act(() => second.cancel());
+  expect(result.current.sessions).toHaveLength(0);
+});
+
+it('expires unconfirmed rows from allocation, not submission', () => {
+  vi.useFakeTimers();
+  const { result } = renderHook(useRows, { initialProps });
+  let request!: ReturnType<typeof result.current.begin>;
+  act(() => {
+    request = result.current.begin('/project', 'default', 'Slow');
+  });
+  act(() => {
+    vi.advanceTimersByTime(31_000);
+    request.allocated('slow');
+  });
+  expect(result.current.sessions).toHaveLength(1);
+  act(() => {
+    vi.advanceTimersByTime(30_000);
+  });
+  expect(result.current.sessions).toHaveLength(0);
+});

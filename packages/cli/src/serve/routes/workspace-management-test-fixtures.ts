@@ -46,6 +46,15 @@ export function createMockRegistry(
       return runtime && !draining.has(runtime) ? runtime : undefined;
     },
     getManagedByWorkspaceCwd: (cwd: string) => byCwd.get(cwd),
+    getManagedEntryByWorkspaceCwd: (cwd: string) => {
+      const runtime = byCwd.get(cwd);
+      return runtime
+        ? {
+            state: draining.has(runtime) ? 'draining' : 'active',
+            current: { runtime },
+          }
+        : undefined;
+    },
     getByWorkspaceId: (id: string) => {
       const runtime = byId.get(id);
       return runtime && !draining.has(runtime) ? runtime : undefined;

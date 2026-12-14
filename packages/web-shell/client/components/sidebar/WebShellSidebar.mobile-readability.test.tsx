@@ -195,6 +195,137 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar mobile readability and narrow layout', () => {
+  it('moves enabled controls into the phone header and settings row only once', async () => {
+    const onThemeChange = vi.fn();
+    const onOpenSessions = vi.fn();
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      footer: { items: ['version', 'settings', 'theme', 'sessionsOverview'] },
+      canOpenSessionsOverview: true,
+      canOpenSettings: true,
+      onThemeChange,
+      onOpenSessions,
+    });
+    await flushSidebar();
+    const open = () =>
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-navigation-trigger]',
+          )!
+          .click(),
+      );
+    open();
+    const sheet = portalRoot.querySelector('[data-web-shell-sidebar-more]')!;
+    expect(
+      sheet.querySelector('button[aria-label="Settings"]')?.textContent,
+    ).toContain('v1.2.3');
+    expect(sheet.textContent?.match(/v1\.2\.3/g)).toHaveLength(1);
+    const theme = sheet.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Switch to dark theme"]',
+    );
+    expect(theme).toHaveLength(1);
+    expect(theme[0]!.closest('nav')).toBeNull();
+    act(() => theme[0]!.click());
+    expect(onThemeChange).toHaveBeenCalledExactlyOnceWith('dark');
+    open();
+    const overview = portalRoot.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Session Overview"]',
+    );
+    expect(overview).toHaveLength(1);
+    act(() => overview[0]!.click());
+    expect(onOpenSessions).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the standalone version when the host hides Settings and theme', async () => {
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      footer: { items: ['version'] },
+    });
+    await flushSidebar();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-navigation-trigger]',
+        )!
+        .click(),
+    );
+    const sheet = portalRoot.querySelector('[data-web-shell-sidebar-more]')!;
+    expect(sheet.textContent).toContain('v1.2.3');
+    expect(
+      sheet.querySelector(
+        '[aria-label="Settings"], [aria-label="Switch to dark theme"]',
+      ),
+    ).toBeNull();
+  });
+
+  it('switches navigation at the host boundary without losing status or custom actions', async () => {
+    active.sessions[0]!.isWaitingForPermission = true;
+    const onClick = vi.fn();
+    const render = (containerWidth: number) =>
+      renderSidebar({
+        layout: 'rail',
+        mobileOpen: true,
+        containerWidth,
+        primaryNav: {
+          customItems: [
+            { id: 'custom', label: 'Custom', icon: <i />, onClick },
+            {
+              id: 'disabled',
+              label: 'Disabled',
+              icon: <i />,
+              disabled: true,
+              onClick,
+            },
+          ],
+        },
+      });
+    const trigger = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-navigation-trigger]',
+      );
+    const menu = () =>
+      portalRoot.querySelector('[data-web-shell-sidebar-more]');
+    render(480);
+    await flushSidebar();
+    expect(
+      trigger()?.querySelector(
+        '[data-web-shell-collapsed-session-status="approval"]',
+      ),
+    ).not.toBeNull();
+    act(() => trigger()!.click());
+    expect(menu()!.querySelector('nav')?.getAttribute('aria-label')).toBe(
+      'Main navigation',
+    );
+    const custom = (id: string) =>
+      menu()!.querySelector<HTMLButtonElement>(
+        `[data-web-shell-sidebar-custom-item="${id}"]`,
+      )!;
+    expect(
+      menu()!.querySelectorAll('[data-web-shell-sidebar-custom-item]'),
+    ).toHaveLength(2);
+    expect(custom('disabled').disabled).toBe(true);
+    act(() => custom('custom').click());
+    expect(onClick).toHaveBeenCalledOnce();
+    expect(trigger()?.getAttribute('aria-expanded')).toBe('false');
+    act(() => trigger()!.click());
+    expect(menu()).not.toBeNull();
+    render(481);
+    await flushSidebar();
+    expect(trigger()).toBeNull();
+    expect(menu()).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-navigation-rail]'),
+    ).not.toBeNull();
+    render(480);
+    await flushSidebar();
+    expect(trigger()!.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('reclassifies the open drawer on window resize when no container width is measured', async () => {
     setTouchMedia(true);
     const innerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')!;
@@ -215,6 +346,15 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       expect(aside.hasAttribute('data-narrow')).toBe(false);
 
       setInnerWidth(390);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(aside.hasAttribute('data-narrow')).toBe(false);
+      expect(
+        aside.querySelector('[data-web-shell-navigation-trigger]'),
+      ).not.toBeNull();
+
+      setInnerWidth(320);
       act(() => {
         window.dispatchEvent(new Event('resize'));
       });
@@ -440,7 +580,7 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
     ).not.toBeNull();
   });
 
-  it('activates data-narrow on 390px/320px rail drawers with 36px actions, merges running indicators, and puts PR/worktree in a second line', async () => {
+  it('activates data-narrow on 320px drawers with 36px actions, merges running indicators, and puts PR/worktree in a second line', async () => {
     setTouchMedia(true);
     active.sessions = [
       makeSession('pr-running', {
@@ -470,7 +610,7 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
     renderSidebar({
       mobileOpen: true,
       layout: 'rail',
-      containerWidth: 390,
+      containerWidth: 320,
     });
     await flushSidebar();
 
@@ -485,7 +625,7 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
     expect(wtRow).toBeDefined();
     expect(plainRow).toBeDefined();
 
-    // 390px drawer keeps 36px touch action slot (not ultra-narrow 26px).
+    // 320px drawer keeps 36px touch action slot (not ultra-narrow 26px).
     const metaSlot = prRow.querySelector<HTMLElement>(
       '[class*="sessionMetaSlot"]',
     )!;
