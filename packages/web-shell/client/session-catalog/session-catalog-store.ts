@@ -269,6 +269,12 @@ export class SessionCatalogStore {
     Set<() => void>
   >();
   private readonly workspacePageListeners = new Map<string, Set<() => void>>();
+  private readonly anyPageListeners = new Set<() => void>();
+  private pagesVersion = 0;
+  private cachedLoadedActiveSessions: {
+    version: number;
+    sessions: readonly DaemonSessionSummary[];
+  } = { version: -1, sessions: [] };
   private commitSeq = 0;
   private activeRequests = 0;
   private activeBackgroundRequests = 0;
@@ -481,6 +487,78 @@ export class SessionCatalogStore {
         this.workspacePageListeners.delete(workspaceCwd);
       }
     };
+  }
+
+  subscribeAnyWorkspacePages(listener: () => void): () => void {
+    this.anyPageListeners.add(listener);
+    return () => {
+      this.anyPageListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Passively aggregates active (non-archived) session summaries across all
+   * already-cached workspace pages without triggering any network fetch.
+   * Deduplicates by `(workspaceCwd, sessionId)` using the same commit-sequence
+   * precedence as `peekSessionSummary`.
+   */
+  peekAllLoadedActiveSessions(): readonly DaemonSessionSummary[] {
+    if (this.cachedLoadedActiveSessions.version === this.pagesVersion) {
+      return this.cachedLoadedActiveSessions.sessions;
+    }
+    interface Ranked {
+      summary: DaemonSessionSummary;
+      directOwner: boolean;
+      healthy: boolean;
+      commitSeq: number;
+      updatedAt: number;
+    }
+    const byKey = new Map<string, Ranked>();
+    const outranks = (candidate: Ranked, best: Ranked | undefined): boolean =>
+      !best ||
+      (candidate.directOwner !== best.directOwner
+        ? candidate.directOwner
+        : candidate.commitSeq > best.commitSeq ||
+          (candidate.commitSeq === best.commitSeq &&
+            (candidate.healthy !== best.healthy
+              ? candidate.healthy
+              : candidate.updatedAt >= best.updatedAt)));
+    for (const entry of this.entries.values()) {
+      if (entry.query.options.archiveState === 'archived') continue;
+      const page = entry.snapshot.page;
+      if (!page || page.sessions.length === 0) continue;
+      const entryCwd = entry.query.workspaceCwd;
+      const healthy = entry.snapshot.error === undefined;
+      const commitSeq = entry.lastCommittedSeq ?? 0;
+      const updatedAt = entry.snapshot.updatedAt ?? 0;
+      for (const session of page.sessions) {
+        if (session.isArchived === true) continue;
+        const directOwner =
+          !session.workspaceCwd || session.workspaceCwd === entryCwd;
+        const effectiveCwd = session.workspaceCwd || entryCwd;
+        const summary =
+          session.workspaceCwd === effectiveCwd
+            ? session
+            : { ...session, workspaceCwd: effectiveCwd };
+        const key = `${effectiveCwd}\0${session.sessionId}`;
+        const ranked: Ranked = {
+          summary,
+          directOwner,
+          healthy,
+          commitSeq,
+          updatedAt,
+        };
+        if (outranks(ranked, byKey.get(key))) {
+          byKey.set(key, ranked);
+        }
+      }
+    }
+    const sessions = Array.from(byKey.values(), (ranked) => ranked.summary);
+    this.cachedLoadedActiveSessions = {
+      version: this.pagesVersion,
+      sessions,
+    };
+    return sessions;
   }
 
   getEmptySnapshot(): SessionCatalogSnapshot {
@@ -1446,6 +1524,8 @@ export class SessionCatalogStore {
     this.entries.clear();
     this.queue.length = 0;
     this.removeVisibilityListener();
+    this.notifyAnyPageListeners();
+    this.anyPageListeners.clear();
     if (hadLiveStateUsers) this.notifyWorkspaceLiveStateListeners();
     this.liveStateWorkspaceListeners.clear();
   }
@@ -1833,9 +1913,18 @@ export class SessionCatalogStore {
       );
     }
     for (const subscriber of entry.subscribers) subscriber.listener();
+    if (pageChanged) {
+      this.notifyAnyPageListeners();
+    }
     if (options.notifyWorkspacePages === true && pageChanged) {
       this.notifyWorkspacePageListeners(entry.query.workspaceCwd);
     }
+  }
+
+  private notifyAnyPageListeners(): void {
+    this.pagesVersion += 1;
+    if (this.anyPageListeners.size === 0) return;
+    for (const listener of [...this.anyPageListeners]) listener();
   }
 
   private notifyWorkspacePageListeners(workspaceCwd: string): void {
@@ -1963,7 +2052,9 @@ export class SessionCatalogStore {
         this.scheduleCleanup(entry);
         return;
       }
+      const hadPage = entry.snapshot.page !== undefined;
       this.entries.delete(entry.key);
+      if (hadPage) this.notifyAnyPageListeners();
     }, SESSION_CATALOG_RETENTION_MS);
   }
 
