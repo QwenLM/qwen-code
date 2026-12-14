@@ -1,0 +1,522 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  extractLocalSessionForkSummary,
+  jsonSerializedByteLength,
+  ManagedLocalForkError,
+  matchManagedTargetWorkspace,
+  redactHandoffText,
+  truncateToSerializedBudget,
+  type ManagedForkWorkspaceOption,
+} from './managed-local-fork.js';
+
+function jsonl(records: Array<Record<string, unknown>>): string {
+  return `${records.map((r) => JSON.stringify(r)).join('\n')}\n`;
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+describe('managed-local-fork extractor', () => {
+  let root: string;
+  let chatsDir: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'qwen-fork-extract-'));
+    chatsDir = path.join(root, 'chats');
+    await mkdir(chatsDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('extracts turns read-only, strips tool outputs/thoughts/binary parts, and leaves source untouched', async () => {
+    const sessionId = 'session-basic-001';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const content = jsonl([
+      {
+        uuid: 'u1',
+        type: 'system',
+        subtype: 'custom_title',
+        systemPayload: { title: 'Refactor Auth Middleware' },
+        gitBranch: 'feat/auth-cleanup',
+        cwd: '/work/demo-app',
+      },
+      {
+        uuid: 'u2',
+        type: 'user',
+        message: {
+          parts: [
+            { text: 'Please inspect the OAuth callback handler.' },
+            { inlineData: { mimeType: 'image/png', data: 'iVBORw0KGgoAAA==' } },
+          ],
+        },
+      },
+      {
+        uuid: 'u3',
+        type: 'user',
+        subtype: 'notification',
+        message: { parts: [{ text: 'Internal cron notification noise' }] },
+      },
+      {
+        uuid: 'u4',
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              thought: true,
+              text: 'Secret chain of thought should be dropped',
+            },
+            { text: 'I found the callback handler in auth.ts.' },
+            {
+              functionCall: {
+                name: 'read_file',
+                args: { path: '/huge/arg/payload'.repeat(50) },
+              },
+            },
+          ],
+        },
+      },
+      {
+        uuid: 'u5',
+        type: 'tool_result',
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                name: 'read_file',
+                response: { output: 'HUGE_RAW_TOOL_STDOUT_CONTENT_99999' },
+              },
+            },
+          ],
+        },
+      },
+      {
+        uuid: 'u6',
+        type: 'user',
+        message: {
+          parts: [{ text: 'Great, now move this work into Managed.' }],
+        },
+      },
+    ]);
+    await writeFile(filePath, content, 'utf8');
+    const beforeStat = await stat(filePath);
+    const beforeHash = createHash('sha256')
+      .update(await readFile(filePath))
+      .digest('hex');
+
+    const first = await extractLocalSessionForkSummary({ chatsDir, sessionId });
+    const second = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+    });
+
+    expect(first).toEqual(second);
+    expect(first.suggestedTitle).toBe('Refactor Auth Middleware');
+    expect(first.gitBranch).toBe('feat/auth-cleanup');
+    expect(first.handoffPrompt).toContain(
+      'Please inspect the OAuth callback handler.',
+    );
+    expect(first.handoffPrompt).toContain(
+      'I found the callback handler in auth.ts.',
+    );
+    expect(first.handoffPrompt).toContain('[Used tools: read_file]');
+    expect(first.handoffPrompt).toContain(
+      'Great, now move this work into Managed.',
+    );
+    expect(first.handoffPrompt).not.toContain('Secret chain of thought');
+    expect(first.handoffPrompt).not.toContain('HUGE_RAW_TOOL_STDOUT_CONTENT');
+    expect(first.handoffPrompt).not.toContain(
+      'Internal cron notification noise',
+    );
+    expect(first.handoffPrompt).not.toContain('iVBORw0KGgoAAA==');
+    expect(first.stats.omittedToolResults).toBe(1);
+    expect(first.stats.omittedBinaryParts).toBe(1);
+    expect(first.stats.includedMessages).toBe(3);
+
+    const afterStat = await stat(filePath);
+    const afterHash = createHash('sha256')
+      .update(await readFile(filePath))
+      .digest('hex');
+    expect(afterHash).toBe(beforeHash);
+    expect(afterStat.size).toBe(beforeStat.size);
+    expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
+  });
+
+  it('redacts credentials with positive [REDACTED] markers and strips ANSI/bidi controls', () => {
+    const raw = [
+      'Header Authorization: Bearer super-secret-jwt-token-123456',
+      'OpenAI key sk-proj-abcdefghijklmnopqrstuvwxyz123456',
+      'GitHub ghp_0123456789abcdefghijklmnopqrstuvwxyz',
+      'AWS AKIAIOSFODNN7EXAMPLE',
+      'URL https://alice:hunter2secret@git.example.com/org/repo.git',
+      'ENV API_KEY="my-super-secret-value-999"',
+      'JWT eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U',
+      '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----',
+      '\u001b[31mred text\u001b[0m safe \u202ebidi\u2069 text',
+    ].join('\n');
+
+    const { text, redactedCount } = redactHandoffText(raw);
+
+    expect(redactedCount).toBeGreaterThanOrEqual(8);
+    expect(text).toContain('[REDACTED]');
+    expect(text).toContain('https://[REDACTED]@git.example.com/org/repo.git');
+    expect(text).toContain('API_KEY=[REDACTED]');
+    expect(text).toContain('red text safe bidi text');
+    expect(text).not.toContain('super-secret-jwt-token-123456');
+    expect(text).not.toContain('sk-proj-abcdefghijklmnopqrstuvwxyz');
+    expect(text).not.toContain('ghp_0123456789');
+    expect(text).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(text).not.toContain('hunter2secret');
+    expect(text).not.toContain('my-super-secret-value-999');
+    expect(text).not.toContain('MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw');
+    expect(text).not.toContain('\u001b');
+    expect(text).not.toContain('\u202e');
+  });
+
+  it('handles oversized multi-MiB JSONL with oversized lines within strict serialized byte budgets', async () => {
+    const sessionId = 'session-huge-002';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const fd = fs.openSync(filePath, 'w');
+    try {
+      fs.writeSync(
+        fd,
+        `${JSON.stringify({
+          type: 'system',
+          subtype: 'custom_title',
+          systemPayload: { title: 'Massive Multi-MiB Investigation' },
+          gitBranch: 'main',
+        })}\n`,
+      );
+      fs.writeSync(
+        fd,
+        `${JSON.stringify({
+          type: 'user',
+          message: {
+            parts: [{ text: 'Initial objective: migrate payment parser.' }],
+          },
+        })}\n`,
+      );
+      // Write ~5.5 MiB of filler tool_result lines to exceed the 2 MiB window.
+      const filler = JSON.stringify({
+        type: 'tool_result',
+        message: { parts: [{ text: 'x'.repeat(30_000) }] },
+      });
+      for (let i = 0; i < 190; i += 1) {
+        fs.writeSync(fd, `${filler}\n`);
+      }
+      // Write an oversized single line (> 300 KiB) inside the tail window.
+      const hugeLine = JSON.stringify({
+        type: 'user',
+        message: { parts: [{ text: `OVERSIZED_BLOB_${'B'.repeat(320_000)}` }] },
+      });
+      fs.writeSync(fd, `${hugeLine}\n`);
+      // Write recent tail turns including multibyte CJK and emoji.
+      for (let i = 1; i <= 6; i += 1) {
+        fs.writeSync(
+          fd,
+          `${JSON.stringify({
+            type: i % 2 === 1 ? 'user' : 'assistant',
+            message: {
+              parts: [
+                {
+                  text: `近期对话轮次 #${i} 🚀：验证多字节与预算截断，token=ghp_0123456789abcdefghijklmnopqr ${'中文测试内容'.repeat(25)}`,
+                },
+              ],
+            },
+          })}\n`,
+        );
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const fileStat = await stat(filePath);
+    expect(fileStat.size).toBeGreaterThan(5 * 1024 * 1024);
+
+    const maxBytes = 2048;
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      maxBytes,
+    });
+
+    expect(result.stats.sourceWindowed).toBe(true);
+    expect(result.stats.truncated).toBe(true);
+    expect(result.stats.skippedOversizedLines).toBeGreaterThanOrEqual(1);
+    expect(result.stats.scannedBytes).toBeLessThan(fileStat.size);
+    expect(result.stats.handoffBytes).toBeLessThanOrEqual(maxBytes);
+    expect(result.stats.handoffSerializedBytes).toBeLessThanOrEqual(maxBytes);
+    expect(jsonSerializedByteLength(result.handoffPrompt)).toBeLessThanOrEqual(
+      maxBytes,
+    );
+    expect(result.suggestedTitle).toBe('Massive Multi-MiB Investigation');
+    expect(result.handoffPrompt).toContain('近期对话轮次 #6');
+    expect(result.handoffPrompt).toContain('[REDACTED]');
+    expect(result.handoffPrompt).not.toContain('ghp_0123456789');
+    expect(result.handoffPrompt).not.toContain('OVERSIZED_BLOB_');
+    // No broken UTF-16 surrogate pairs left behind.
+    expect(hasLoneSurrogate(result.handoffPrompt)).toBe(false);
+  });
+
+  it('preserves UTF-16 surrogate boundaries when truncating emoji-heavy text', () => {
+    const emojis = '🚀🔥✅'.repeat(80);
+    const { text, truncated } = truncateToSerializedBudget(emojis, 96);
+    expect(truncated).toBe(true);
+    expect(jsonSerializedByteLength(text)).toBeLessThanOrEqual(96);
+    expect(hasLoneSurrogate(text)).toBe(false);
+  });
+
+  it('refuses symlinked transcript files, symlinked chats dirs, and directories via O_NOFOLLOW', async () => {
+    const secretFile = path.join(root, 'outside-secret.jsonl');
+    await writeFile(
+      secretFile,
+      jsonl([{ type: 'user', message: { parts: [{ text: 'outside' }] } }]),
+      'utf8',
+    );
+    const symlinkPath = path.join(chatsDir, 'symlink-session.jsonl');
+    await symlink(secretFile, symlinkPath);
+
+    await expect(
+      extractLocalSessionForkSummary({
+        chatsDir,
+        sessionId: 'symlink-session',
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_source_session',
+      status: 400,
+    });
+
+    const dirSession = path.join(chatsDir, 'dir-session.jsonl');
+    await mkdir(dirSession);
+    await expect(
+      extractLocalSessionForkSummary({
+        chatsDir,
+        sessionId: 'dir-session',
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_source_session',
+      status: 400,
+    });
+
+    const symlinkChatsDir = path.join(root, 'chats-link');
+    await symlink(chatsDir, symlinkChatsDir);
+    const realFile = path.join(chatsDir, 'real-session.jsonl');
+    await writeFile(
+      realFile,
+      jsonl([{ type: 'user', message: { parts: [{ text: 'ok' }] } }]),
+      'utf8',
+    );
+    await expect(
+      extractLocalSessionForkSummary({
+        chatsDir: symlinkChatsDir,
+        sessionId: 'real-session',
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_source_session',
+      status: 400,
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses both writerless and writer-fed FIFOs without hanging',
+    async () => {
+      const fifoPath = path.join(chatsDir, 'fifo-session.jsonl');
+      execFileSync('mkfifo', [fifoPath]);
+
+      // Writerless FIFO exercises non-blocking open.
+      await expect(
+        extractLocalSessionForkSummary({
+          chatsDir,
+          sessionId: 'fifo-session',
+        }),
+      ).rejects.toMatchObject({
+        code: 'invalid_source_session',
+        status: 400,
+      });
+
+      // Writer-fed FIFO opens cleanly with O_NONBLOCK and must be rejected by
+      // the fstat().isFile() regular-file check.
+      const writer = await open(
+        fifoPath,
+        fs.constants.O_RDWR | fs.constants.O_NONBLOCK,
+      );
+      try {
+        await expect(
+          extractLocalSessionForkSummary({
+            chatsDir,
+            sessionId: 'fifo-session',
+          }),
+        ).rejects.toMatchObject({
+          code: 'invalid_source_session',
+          status: 400,
+        });
+      } finally {
+        await writer.close().catch(() => {});
+      }
+    },
+  );
+
+  it('rejects traversal session IDs before touching the filesystem', async () => {
+    for (const badId of ['../escape', 'a/b', 'a\\b', '', 'bad\u0000id']) {
+      await expect(
+        extractLocalSessionForkSummary({ chatsDir, sessionId: badId }),
+      ).rejects.toBeInstanceOf(ManagedLocalForkError);
+    }
+  });
+
+  it('tolerates best-effort handle.close() rejection after a successful read', async () => {
+    const sessionId = 'close-reject-session';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    await writeFile(
+      filePath,
+      jsonl([{ type: 'user', message: { parts: [{ text: 'Keep working' }] } }]),
+      'utf8',
+    );
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      openFile: async (targetPath) => {
+        const realHandle = await open(targetPath, fs.constants.O_RDONLY);
+        return {
+          stat: (...args: Parameters<typeof realHandle.stat>) =>
+            realHandle.stat(...args),
+          read: (...args: Parameters<typeof realHandle.read>) =>
+            realHandle.read(...args),
+          close: async () => {
+            await realHandle.close();
+            throw new Error('simulated close EIO');
+          },
+        } as unknown as Awaited<ReturnType<typeof open>>;
+      },
+    });
+
+    expect(result.handoffPrompt).toContain('Keep working');
+    expect(result.stats.includedMessages).toBe(1);
+  });
+
+  describe('matchManagedTargetWorkspace', () => {
+    const ws = (
+      overrides: Partial<ManagedForkWorkspaceOption> & {
+        workspaceId: string;
+        displayName: string;
+      },
+    ): ManagedForkWorkspaceOption => ({
+      state: 'active',
+      canCreateSession: true,
+      defaultCwdRelative: '.',
+      canSelectDirectory: true,
+      ...overrides,
+    });
+
+    it('prefers exact normalized path match over display name and default', () => {
+      const result = matchManagedTargetWorkspace(
+        '/work/apps/my-repo',
+        [
+          ws({ workspaceId: 'ws-default', displayName: 'my-repo' }),
+          ws({
+            workspaceId: 'ws-path',
+            displayName: 'different-name',
+            localPath: '/work/apps/my-repo/',
+          }),
+        ],
+        'ws-default',
+      );
+      expect(result).toEqual({
+        matchedWorkspaceId: 'ws-path',
+        recommendedWorkspaceId: 'ws-path',
+        matchReason: 'exact_path',
+      });
+    });
+
+    it('matches unique display name when host paths are omitted', () => {
+      const result = matchManagedTargetWorkspace(
+        '/work/apps/qwen-code',
+        [
+          ws({ workspaceId: 'ws-a', displayName: 'other' }),
+          ws({ workspaceId: 'ws-b', displayName: 'Qwen-Code' }),
+        ],
+        'ws-a',
+      );
+      expect(result).toEqual({
+        matchedWorkspaceId: 'ws-b',
+        recommendedWorkspaceId: 'ws-b',
+        matchReason: 'display_name',
+      });
+    });
+
+    it('falls back to defaultWorkspace without claiming a match when names are ambiguous', () => {
+      const result = matchManagedTargetWorkspace(
+        '/work/apps/shared',
+        [
+          ws({ workspaceId: 'ws-1', displayName: 'shared' }),
+          ws({ workspaceId: 'ws-2', displayName: 'shared' }),
+          ws({ workspaceId: 'ws-def', displayName: 'primary' }),
+        ],
+        'ws-def',
+      );
+      expect(result).toEqual({
+        matchedWorkspaceId: null,
+        recommendedWorkspaceId: 'ws-def',
+        matchReason: 'default',
+      });
+    });
+
+    it('returns null recommendation when no creatable active workspace exists', () => {
+      const result = matchManagedTargetWorkspace(
+        '/work/apps/demo',
+        [
+          ws({
+            workspaceId: 'ws-ro',
+            displayName: 'demo',
+            canCreateSession: false,
+          }),
+          ws({
+            workspaceId: 'ws-arch',
+            displayName: 'demo',
+            state: 'archived',
+          }),
+        ],
+        'ws-ro',
+      );
+      expect(result).toEqual({
+        matchedWorkspaceId: null,
+        recommendedWorkspaceId: null,
+        matchReason: 'none',
+      });
+    });
+  });
+});

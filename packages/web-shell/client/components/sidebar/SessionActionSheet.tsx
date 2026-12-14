@@ -32,6 +32,7 @@ export type SessionActionSheetItemId =
   | 'pin'
   | 'rename'
   | 'branch'
+  | 'forkToManaged'
   | 'pullRequests'
   | 'bindPr'
   | 'autofixOpen'

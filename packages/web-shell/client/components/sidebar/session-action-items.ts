@@ -3,6 +3,7 @@ export type WebShellSidebarSessionActionItem =
   | 'details'
   | 'rename'
   | 'branch'
+  | 'forkToManaged'
   | 'bindPr'
   | 'group'
   | 'export'
@@ -44,6 +45,7 @@ export const DEFAULT_SESSION_ACTION_ITEMS: readonly WebShellSidebarSessionAction
     'copyLink',
     'rename',
     'branch',
+    'forkToManaged',
     'bindPr',
     'group',
     'export',
@@ -56,3 +58,49 @@ export const DEFAULT_SESSION_ACTION_ITEMS: readonly WebShellSidebarSessionAction
 
 export const DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =
   [];
+
+export interface ForkToManagedSessionTarget {
+  sessionId: string;
+  workspaceCwd: string;
+  displayName?: string;
+  archiveState?: 'active' | 'archived';
+}
+
+export function buildForkToManagedAction(
+  session: { sessionId: string; displayName?: string },
+  scope: { cwd?: string },
+  flags: {
+    standalone: boolean;
+    isLiveSession: boolean;
+    trusted: boolean;
+    busy: boolean;
+    allowed: boolean;
+    label: string;
+  },
+  onFork?: (target: ForkToManagedSessionTarget) => void,
+) {
+  if (
+    flags.standalone ||
+    flags.isLiveSession ||
+    !flags.trusted ||
+    !scope.cwd ||
+    !onFork ||
+    !flags.allowed
+  ) {
+    return undefined;
+  }
+  const workspaceCwd = scope.cwd;
+  return {
+    id: 'forkToManaged' as const,
+    label: flags.label,
+    disabled: flags.busy,
+    opensDialog: true,
+    onSelect: () =>
+      onFork({
+        sessionId: session.sessionId,
+        workspaceCwd,
+        displayName: session.displayName,
+        archiveState: 'active',
+      }),
+  };
+}
