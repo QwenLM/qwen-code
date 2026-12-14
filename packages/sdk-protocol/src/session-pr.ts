@@ -7,6 +7,8 @@
 import type {
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
+  DaemonSessionPrBlockingReview,
+  DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon/types';
@@ -217,5 +219,61 @@ export function isDaemonSessionPrInfo(
       (Array.isArray(v['issues']) &&
         v['issues'].length <= MAX_SESSION_PR_ISSUES &&
         v['issues'].every(isDaemonSessionIssueInfo)))
+  );
+}
+
+const HEAD_SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
+const REVIEW_ID_PATTERN = /^[1-9]\d{0,24}$/;
+
+/** True for positive numeric GitHub review database ids (BigInt strings). */
+export function isDaemonSessionPrReviewId(value: string): boolean {
+  return REVIEW_ID_PATTERN.test(value);
+}
+
+/** Runtime guard for one live blocking review returned by the daemon. */
+function isDaemonSessionPrBlockingReview(
+  value: unknown,
+): value is DaemonSessionPrBlockingReview {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v['id'] === 'string' &&
+    REVIEW_ID_PATTERN.test(v['id']) &&
+    typeof v['author'] === 'string' &&
+    v['author'].length > 0 &&
+    v['author'].length <= 100 &&
+    !hasControlCharacter(v['author']) &&
+    isTimestamp(v['submittedAt']) &&
+    (v['commitSha'] === undefined ||
+      (typeof v['commitSha'] === 'string' &&
+        HEAD_SHA_PATTERN.test(v['commitSha']))) &&
+    (v['bodyExcerpt'] === undefined ||
+      (typeof v['bodyExcerpt'] === 'string' &&
+        v['bodyExcerpt'].length <= 512 &&
+        !hasControlCharacter(v['bodyExcerpt'])))
+  );
+}
+
+/** Runtime guard for the blocking-reviews response body from the daemon. */
+export function isDaemonSessionPrBlockingReviewsResult(
+  value: unknown,
+): value is DaemonSessionPrBlockingReviewsResult {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  const state = v['state'];
+  const reviews = v['reviews'];
+  return (
+    (state === 'open' || state === 'merged' || state === 'closed') &&
+    Array.isArray(reviews) &&
+    reviews.every(isDaemonSessionPrBlockingReview) &&
+    (v['headSha'] === undefined ||
+      (typeof v['headSha'] === 'string' &&
+        HEAD_SHA_PATTERN.test(v['headSha']))) &&
+    (v['viewerLogin'] === undefined ||
+      (typeof v['viewerLogin'] === 'string' &&
+        v['viewerLogin'].length > 0 &&
+        v['viewerLogin'].length <= 100 &&
+        !hasControlCharacter(v['viewerLogin']))) &&
+    (v['truncated'] === undefined || typeof v['truncated'] === 'boolean')
   );
 }

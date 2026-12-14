@@ -46,7 +46,7 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
 1. `updateGitHubPullRequestBranch(url, cwd, options)`：
    - 调用 `gh api --method PUT -H Accept:application/vnd.github+json -H X-GitHub-Api-Version:2022-11-28 repos/{owner}/{repo}/pulls/{number}/update-branch`，传入合法十六进制 SHA（`/^[0-9a-f]{7,64}$/i`）时附带 `-f expected_head_sha=<sha>`。
    - 超时时间：`30_000 ms`。
-   - 将失败分类为机器可读原因：`invalid_url`、`invalid_sha`、`cli_unavailable`、`merge_conflict`、`head_mismatch`、`forbidden`、`not_found`、`unprocessable`、`rate_limited`、`timed_out`、`failed`。
+   - 将失败分类为机器可读原因：`invalid_url`、`invalid_input`（非法 `expected_head_sha`、`reviewId` 或解除理由）、`cli_unavailable`、`merge_conflict`、`head_mismatch`、`forbidden`、`not_found`、`unprocessable`、`rate_limited`、`timed_out`、`failed`。
 2. `fetchGitHubPullRequestBlockingReviews(url, cwd, options)`：
    - 执行只读 `gh api graphql` 查询，拉取 `viewer { login }`、`state`、`headRefOid` 与 `latestOpinionatedReviews(last: 50)`（`pageInfo { hasPreviousPage }`、`nodes { fullDatabaseId state submittedAt body author { login } commit { oid } }`）。
    - 仅保留 `state === 'CHANGES_REQUESTED'` 且 `fullDatabaseId` 为合法正整数字符串（`/^[1-9]\d{0,24}$/`）的条目，按 `submittedAt` 倒序排列，并用 `sanitizeBoundedText(body, 280)` 清洗并截断 `bodyExcerpt`。
@@ -72,7 +72,7 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
    - 校验 `:reviewId`（`/^[1-9]\d{0,24}$/`）与请求体 `{ message: string }`（trim 后 `1..1000` 字符；拒绝未知字段）。
    - 解析绑定 PR、执行 `dismissGitHubPullRequestReview`，随后尽力而为调用 `sessionPrRefreshBound`，返回 `200 { dismissed: true, reviewId, pr?: refreshedPr }`。
 
-所有错误响应在返回 JSON 前均对工作区路径与可执行文件路径做脱敏处理。
+分类后的 GitHub 动作失败响应在返回 JSON 前经共享脱敏函数对工作区路径与可执行文件路径做脱敏处理；未分类的意外异常沿用 Daemon 标准错误信封。
 
 ### SDK 接口层
 
@@ -96,14 +96,14 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
    - **Update branch 确认策略**：当前未获批准时点击直接执行；若 `reviewDecision === 'approved'` 或 `approvedByCount > 0`，先弹出轻量确认 `Dialog` 提示会重跑 CI 并可能使现有批准失效。
    - **结果反馈**：按 PR 独立展示加载、成功与失败状态，成功拿到 `result.pr` 后立即写入 `SessionDetailsContent` 覆盖快照并异步刷新目录。
 3. **解除评审确认弹窗**（`DismissPrReviewDialog.tsx`）：
-   - 复用共享 `Dialog`（移动端响应式贴底布局 + `useWebShellPortalRoot()`）。
+   - 复用共享居中 `Dialog`（`useWebShellPortalRoot()`、移动端键盘安全 `max-h`、`44 px` 触控按钮，并使用 Popover 层级 z-index 确保绘制在详情卡片之上）。
    - 打开时实时请求阻断评审列表，完整覆盖加载态、失败重试态与空列表态。
    - 逐条展示当前 active 的 `CHANGES_REQUESTED` 评审（勾选框、`@author`、时间、当 `commitSha !== headSha` 时的旧提交标记、截断后的 `bodyExcerpt`）。仅当恰好 1 条时自动勾选；多条时要求用户显式勾选。
    - 若服务端返回 `viewerLogin`，明示当前操作的 GitHub 账号身份。
    - 必填解除理由输入框，并附快捷填充短语芯片（`已在最新提交中修复`、`评审意见已过时`、`不再阻断合并`）。
    - 按顺序逐条提交，任意成功即刷新 `SessionDetailsContent`；若部分失败则保持弹窗打开，仅保留失败条目与逐条错误原因。
 4. **悬停浮层保活**：
-   - 当 PR 溢出菜单、Update Branch 确认弹窗或 Dismiss Review 弹窗任一打开时（`data-web-shell-session-pr-action-open="true"`），`SessionDetailsTooltip` 抑制 `pointerLeave` 自动关闭，防止指针移入 portaled 弹层时把当前弹窗一起卸载。
+   - 当 PR 溢出菜单、Update Branch 确认弹窗、Dismiss Review 弹窗任一打开或 `Update branch` 请求进行中时（`data-web-shell-session-pr-action-open="true"`），`SessionDetailsTooltip` 抑制 `pointerLeave` 自动关闭，防止指针移出时卸载当前弹窗或丢失操作反馈。
 5. **国际化**：
    - 新增文案全部放在 `packages/web-shell/client/components/sidebar/pr-attention-messages.ts`（EN / ZH / RU）、`packages/web-shell/client/i18n-zh-tw.ts` 与 `packages/web-shell/client/i18n/ar-interactive.ts`，借助既有 `pr-attention-messages.transcript-stub.ts` 保持文档导出运行包体积增量严格为 `0 B`。
 
@@ -116,10 +116,10 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
 
 ## 验证计划与验收标准
 
-1. **Core 单元测试**（`github-pr-actions.test.ts`）：验证 URL 校验、无端口 `--hostname` 与带端口 `GH_HOST` 分发、`expected_head_sha` 传递与拒绝、错误分类（`merge_conflict`、`head_mismatch`、`forbidden`、`rate_limited`、`timed_out`、`cli_unavailable`）、GraphQL `latestOpinionatedReviews` 过滤/排序/截断/`BigInt` `fullDatabaseId` 校验，以及 REST `dismissals` 载荷与校验。
-2. **Daemon 路由与能力测试**（`session-pr-actions-route.test.ts`、`server.test.ts`）：验证受信任工作区隔离、untrusted/unknown/draining fail-closed 拒绝、strict mutation 强制、未知字段拒绝、host 白名单校验、未绑定/终态 PR 拒绝、写后尽力而为单 PR 刷新、路径脱敏，以及 `session_pr_actions` 条件广播（排除 `hostedHarness`）。
-3. **SDK 测试**（`DaemonClient.test.ts`、`daemon-public-surface.test.ts`）：验证请求形状、运行时响应守卫以及 `SESSION_PR_ACTIONS_CAPABILITY` 导出。
-4. **Web Shell 单元与组件测试**（`session-pr-actions.test.ts`、`SessionPrActionControls.test.tsx`、`SessionDetailsTooltip.test.tsx`、`SessionPrHeaderStatus.test.tsx`、`i18n.test.ts`）：验证能力与作用域门控、上下文显示条件、冲突禁用、已批准二次确认、多评审勾选与部分失败处理、悬停 Popover 保活，以及顶栏 `onRefreshPr` + `prActions` 接线。
+1. **Core 单元测试**（`github-pr-actions.test.ts`）：验证 URL 校验、无端口 `--hostname`（`www.github.com` 折叠为 `github.com`）与带端口 `GH_HOST` 分发、`expected_head_sha` 传递与拒绝、错误分类（`invalid_url`、`invalid_input`、`merge_conflict`、`head_mismatch`、`forbidden`、`not_found`、`unprocessable`、`rate_limited`、`timed_out`、`cli_unavailable`）、GraphQL `latestOpinionatedReviews` 过滤/排序/截断/`BigInt` `fullDatabaseId` 校验（含非零退出 GraphQL `errors`），以及 REST `dismissals` 载荷与校验。
+2. **Daemon 路由与能力测试**（`session-pr-actions-route.test.ts`、`server.test.ts`）：验证受信任工作区隔离、untrusted/unknown/draining fail-closed 拒绝、strict mutation 强制、未知字段拒绝、host 白名单校验、未绑定/重复/损坏/非 GitHub/终态 PR 拒绝、读与写超时的可重试语义区分、写后尽力而为单 PR 刷新、路径脱敏，以及 `session_pr_actions` 条件广播（排除 `hostedHarness`）。
+3. **SDK 测试**（`DaemonClient.session-pr-actions.test.ts`、`daemon-public-surface.test.ts`）：验证请求形状、运行时响应守卫以及 `SESSION_PR_ACTIONS_CAPABILITY` 导出。
+4. **Web Shell 单元与组件测试**（`session-pr-actions.test.ts`、`SessionPrActionControls.test.tsx`、`DismissPrReviewDialog.test.tsx`、`SessionActionSheet.test.tsx`、`i18n.test.ts`）：验证能力与作用域门控、上下文显示条件、冲突禁用、已批准二次确认、多评审勾选与部分失败及非 happy 态、Popover 层级 z-index 叠放、悬停 Popover 保活（弹层与在途更新）、移动端抽屉转发，以及顶栏 `onRefreshPr` + `prActions` 接线。
 5. **真实环境 E2E 与视觉验证**：Playwright 桌面与移动端 Chromium 测试，以及真实 `dist/cli.js serve` + fake `gh` + Chromium 端到端探针和前后对比截图。
 6. **仓库门禁**：`npm run build`、`npm run typecheck`、`npm run bundle`、Prettier、ESLint/oxlint、TS 文件行数棘轮、diff 级测试体积门与双语设计文档检查全部通过。
 

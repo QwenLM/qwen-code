@@ -197,7 +197,7 @@ describe('session-pr-actions', () => {
     ).toBeDefined();
   });
 
-  it('useSessionPrActionsFactory memoizes until one of its dependencies changes', () => {
+  it('useSessionPrActionsFactory rebuilds when each dependency changes individually', () => {
     const clientA = makeClient().client;
     const clientB = makeClient().client;
     const resolveA = () =>
@@ -206,34 +206,46 @@ describe('session-pr-actions', () => {
       ({ kind: 'primary', cwd: '/work/b' }) as SessionPrWorkspaceScope;
     const refreshA = vi.fn();
     const refreshB = vi.fn();
-    const featuresA = [SESSION_PR_ACTIONS_FEATURE];
-    const featuresB: string[] = [];
+    const featuresA: readonly string[] = [SESSION_PR_ACTIONS_FEATURE];
+    const featuresB: readonly string[] = [];
 
-    const initial = {
+    let current = {
       resolveScope: resolveA,
-      features: featuresA as readonly string[],
+      features: featuresA,
       client: clientA,
       refreshWorkspace: refreshA,
     };
     const { result, rerender } = renderHook(
-      (props: typeof initial) => useSessionPrActionsFactory(props),
-      { initialProps: initial },
+      (props: typeof current) => useSessionPrActionsFactory(props),
+      { initialProps: current },
     );
-    const first = result.current;
-    rerender({ ...initial });
-    expect(result.current).toBe(first);
+    const baseline = result.current;
+    // Identical dependency references must preserve memoized factory identity.
+    rerender({ ...current });
+    expect(result.current).toBe(baseline);
 
-    rerender({ ...initial, features: featuresB });
-    expect(result.current).not.toBe(first);
-    expect(result.current({ sessionId: 's-1' })).toBeUndefined();
+    // Mutate only `features` while holding all other references fixed.
+    current = { ...current, features: featuresB };
+    rerender(current);
+    const afterFeatures = result.current;
+    expect(afterFeatures).not.toBe(baseline);
+    expect(afterFeatures({ sessionId: 's-1' })).toBeUndefined();
 
-    rerender({ ...initial, resolveScope: resolveB });
-    expect(result.current).not.toBe(first);
+    // Mutate only `resolveScope` relative to `afterFeatures`.
+    current = { ...current, resolveScope: resolveB };
+    rerender(current);
+    const afterResolveScope = result.current;
+    expect(afterResolveScope).not.toBe(afterFeatures);
 
-    rerender({ ...initial, client: clientB });
-    expect(result.current).not.toBe(first);
+    // Mutate only `client` relative to `afterResolveScope`.
+    current = { ...current, client: clientB };
+    rerender(current);
+    const afterClient = result.current;
+    expect(afterClient).not.toBe(afterResolveScope);
 
-    rerender({ ...initial, refreshWorkspace: refreshB });
-    expect(result.current).not.toBe(first);
+    // Mutate only `refreshWorkspace` relative to `afterClient`.
+    current = { ...current, refreshWorkspace: refreshB };
+    rerender(current);
+    expect(result.current).not.toBe(afterClient);
   });
 });

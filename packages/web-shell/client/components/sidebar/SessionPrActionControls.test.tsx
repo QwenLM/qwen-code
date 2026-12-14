@@ -728,4 +728,143 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
       resolveDismiss();
     });
   });
+
+  it('paints the PR action menu and both dialogs above the hosting popover z-index layer', async () => {
+    const pr = makePr({
+      activity: {
+        observedAt: nowIso,
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        mergeStateStatus: 'behind',
+        reviewDecision: 'approved',
+        approvedBy: ['alice'],
+      },
+    });
+    const prActions = makePrActions();
+    const { container, portalRoot } = mountTooltip({ pr, prActions });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+
+    // Open overflow menu via pointerdown (Radix DropdownMenu trigger) and verify popover-layer z-index.
+    act(() => {
+      const trigger = portalRoot.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
+      )!;
+      trigger.dispatchEvent(
+        new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+        }),
+      );
+      trigger.click();
+    });
+    const menu = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-pr-actions-menu="42"]',
+    );
+    expect(menu).not.toBeNull();
+    expect(menu!.className).toContain(
+      'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
+    );
+
+    // Open Update branch confirm dialog and assert popover-layer z-index.
+    act(() => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+        )!
+        .click();
+    });
+    const confirmDialog = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-update-branch-confirm-dialog="42"]',
+    );
+    expect(confirmDialog).not.toBeNull();
+    expect(confirmDialog!.className).toContain(
+      'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
+    );
+
+    // Mount a changes-requested PR and verify Dismiss dialog also uses popover-layer z-index.
+    const crPr = makePr();
+    const mountedCr = mountTooltip({ pr: crPr, prActions });
+    act(() => {
+      mountedCr.container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+    await act(async () => {
+      mountedCr.portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-dismiss-review="${crPr.url}"]`,
+        )!
+        .click();
+    });
+    const dismissDialog = mountedCr.portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-dismiss-review-dialog="42"]',
+    );
+    expect(dismissDialog).not.toBeNull();
+    expect(dismissDialog!.className).toContain(
+      'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
+    );
+  });
+
+  it('keeps hover Popover mounted while Update branch is in flight so feedback survives pointer leave', async () => {
+    vi.useFakeTimers();
+    let resolveUpdate!: () => void;
+    const pr = makePr();
+    const prActions = makePrActions({
+      updateBranch: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveUpdate = () =>
+              resolve({ updated: true, message: 'Updating.' });
+          }),
+      ),
+    });
+    const { container, portalRoot } = mountTooltip({
+      pr,
+      prActions,
+      openOnClick: false,
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-test-trigger]',
+    )!;
+    act(() => {
+      trigger.dispatchEvent(
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+      );
+      vi.advanceTimersByTime(350);
+    });
+    act(() => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+        )!
+        .click();
+    });
+    act(() => {
+      portalRoot
+        .querySelector<HTMLElement>('[data-web-shell-session-details-content]')!
+        .dispatchEvent(
+          new MouseEvent('pointerout', { bubbles: true, cancelable: true }),
+        );
+      vi.advanceTimersByTime(250);
+    });
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-details-content]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      resolveUpdate();
+    });
+    expect(
+      portalRoot.querySelector(
+        '[data-web-shell-session-pr-action-feedback="success"]',
+      )?.textContent,
+    ).toContain('Branch updated.');
+  });
 });

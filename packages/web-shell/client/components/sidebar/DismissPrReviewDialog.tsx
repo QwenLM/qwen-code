@@ -221,9 +221,9 @@ export function DismissPrReviewDialog({
       onOpenChange={(next) => !submitting && onOpenChange(next)}
     >
       <DialogContent
-        className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+10)] sm:max-w-md"
+        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] sm:max-w-md"
         overlayProps={{
-          className: 'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+10)]',
+          className: 'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
         }}
         data-web-shell-dismiss-review-dialog={pr.number}
         onClick={(event) => event.stopPropagation()}

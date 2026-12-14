@@ -144,7 +144,10 @@ export function useSessionPrRowActions({
     return { menuTrigger: null, footer: null, overlayOpen: false };
   }
 
-  const overlayOpen = menuOpen || confirmUpdateOpen || dismissDialogOpen;
+  // Keep the parent hover card alive while any portaled overlay is open or an
+  // inline Update branch request is in flight so feedback is not dropped.
+  const overlayOpen =
+    menuOpen || confirmUpdateOpen || dismissDialogOpen || updatingBranch;
 
   const menuTrigger = (
     <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -167,7 +170,7 @@ export function useSessionPrRowActions({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+10)] min-w-48"
+        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] min-w-48"
         data-web-shell-session-pr-actions-menu={pr.number}
         onCloseAutoFocus={(event) => {
           if (openingDialogFromMenuRef.current) {
@@ -295,10 +298,9 @@ export function useSessionPrRowActions({
         onOpenChange={(next) => !updatingBranch && setConfirmUpdateOpen(next)}
       >
         <DialogContent
-          className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+10)] sm:max-w-sm"
+          className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] sm:max-w-sm"
           overlayProps={{
-            className:
-              'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+10)]',
+            className: 'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
           }}
           data-web-shell-update-branch-confirm-dialog={pr.number}
           onClick={(event) => event.stopPropagation()}

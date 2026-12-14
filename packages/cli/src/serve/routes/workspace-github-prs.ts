@@ -103,6 +103,23 @@ function sweepAbsolutePaths(message: string): string {
   );
 }
 
+/**
+ * Redact workspace, resolved fallback binary, and any remaining absolute-path
+ * tokens from a GitHub CLI failure message before truncating to the wire cap.
+ */
+export function sanitizeGitHubPrErrorMessage(
+  rawMessage: string,
+  workspaceCwd: string,
+  binary?: string,
+): string {
+  const sanitized = sweepAbsolutePaths(
+    redactKnownValue(sanitizeMessage(rawMessage, workspaceCwd), binary),
+  );
+  return sanitized.length > GITHUB_PR_ERROR_MESSAGE_MAX
+    ? `${sanitized.slice(0, GITHUB_PR_ERROR_MESSAGE_MAX - 1)}…`
+    : sanitized;
+}
+
 export function registerWorkspaceQualifiedGitHubPrsRoutes(
   app: Application,
   deps: {

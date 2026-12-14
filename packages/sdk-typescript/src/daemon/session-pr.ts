@@ -6,7 +6,6 @@
 
 import type { DaemonClient } from './DaemonClient.js';
 import type {
-  DaemonSessionPrBlockingReview,
   DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrDismissReviewOptions,
   DaemonSessionPrDismissReviewResult,
@@ -16,7 +15,9 @@ import type {
   SessionMetadataResult,
 } from './types.js';
 import {
+  isDaemonSessionPrBlockingReviewsResult,
   isDaemonSessionPrInfo,
+  isDaemonSessionPrReviewId,
   type SessionMetadataInput,
 } from '@qwen-code/sdk-protocol/session-pr';
 
@@ -61,47 +62,6 @@ export async function refreshWorkspaceSessionPr(
     throw new Error('Daemon returned an invalid refreshed pull request');
   }
   return pr;
-}
-
-const HEAD_SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
-const REVIEW_ID_PATTERN = /^[1-9]\d{0,24}$/;
-
-function hasControlCharacter(value: string): boolean {
-  return Array.from(value).some((character) => {
-    const code = character.charCodeAt(0);
-    return code <= 31 || code === 127;
-  });
-}
-
-function isTimestamp(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length <= 64 &&
-    Number.isFinite(Date.parse(value))
-  );
-}
-
-function isDaemonSessionPrBlockingReview(
-  value: unknown,
-): value is DaemonSessionPrBlockingReview {
-  if (typeof value !== 'object' || value === null) return false;
-  const v = value as Record<string, unknown>;
-  return (
-    typeof v['id'] === 'string' &&
-    REVIEW_ID_PATTERN.test(v['id']) &&
-    typeof v['author'] === 'string' &&
-    v['author'].length > 0 &&
-    v['author'].length <= 100 &&
-    !hasControlCharacter(v['author']) &&
-    isTimestamp(v['submittedAt']) &&
-    (v['commitSha'] === undefined ||
-      (typeof v['commitSha'] === 'string' &&
-        HEAD_SHA_PATTERN.test(v['commitSha']))) &&
-    (v['bodyExcerpt'] === undefined ||
-      (typeof v['bodyExcerpt'] === 'string' &&
-        v['bodyExcerpt'].length <= 512 &&
-        !hasControlCharacter(v['bodyExcerpt'])))
-  );
 }
 
 function parseOptionalRefreshedPr(
@@ -169,36 +129,17 @@ export async function listWorkspaceSessionPrBlockingReviews(
     'GET /workspaces/:workspace/session/:id/prs/:number/blocking-reviews',
     { method: 'GET', mode: 'rest' },
   );
-  if (typeof body !== 'object' || body === null) {
-    throw new Error('Daemon returned an invalid PR blocking reviews response');
-  }
-  const v = body as Record<string, unknown>;
-  const state = v['state'];
-  const reviews = v['reviews'];
-  if (
-    (state !== 'open' && state !== 'merged' && state !== 'closed') ||
-    !Array.isArray(reviews) ||
-    !reviews.every(isDaemonSessionPrBlockingReview) ||
-    (v['headSha'] !== undefined &&
-      (typeof v['headSha'] !== 'string' ||
-        !HEAD_SHA_PATTERN.test(v['headSha']))) ||
-    (v['viewerLogin'] !== undefined &&
-      (typeof v['viewerLogin'] !== 'string' ||
-        v['viewerLogin'].length === 0 ||
-        v['viewerLogin'].length > 100 ||
-        hasControlCharacter(v['viewerLogin']))) ||
-    (v['truncated'] !== undefined && typeof v['truncated'] !== 'boolean')
-  ) {
+  if (!isDaemonSessionPrBlockingReviewsResult(body)) {
     throw new Error('Daemon returned an invalid PR blocking reviews response');
   }
   return {
-    state,
-    reviews,
-    ...(typeof v['headSha'] === 'string' ? { headSha: v['headSha'] } : {}),
-    ...(typeof v['viewerLogin'] === 'string'
-      ? { viewerLogin: v['viewerLogin'] }
+    state: body.state,
+    reviews: body.reviews,
+    ...(body.headSha !== undefined ? { headSha: body.headSha } : {}),
+    ...(body.viewerLogin !== undefined
+      ? { viewerLogin: body.viewerLogin }
       : {}),
-    ...(v['truncated'] === true ? { truncated: true } : {}),
+    ...(body.truncated === true ? { truncated: true } : {}),
   };
 }
 
@@ -212,7 +153,7 @@ export async function dismissWorkspaceSessionPrReview(
   options: DaemonSessionPrDismissReviewOptions,
 ): Promise<DaemonSessionPrDismissReviewResult> {
   const trimmedReviewId = reviewId.trim();
-  if (!REVIEW_ID_PATTERN.test(trimmedReviewId)) {
+  if (!isDaemonSessionPrReviewId(trimmedReviewId)) {
     throw new Error('reviewId must be a positive numeric GitHub review id');
   }
   const body = await client.workspaceJsonRequest<unknown>(

@@ -12,6 +12,7 @@ import {
   isGitHubRateLimitMessage,
   pullRequestViewUrl,
   runGh,
+  runGhRaw,
   sanitizeBoundedText,
   viewWorkingDirectoryProblem,
 } from './github-prs.js';
@@ -189,12 +190,33 @@ function ghHostDispatch(
   childEnv: Readonly<Record<string, string | undefined>> | undefined;
 } {
   // `gh api --hostname` rejects `host:port`, whereas `GH_HOST` accepts it and
-  // survives `ghEnv()`. Match `fetchGitHubPullRequestCommentActivity`.
-  const hostArgs = target.hasPort ? [] : ['--hostname', target.hostname];
+  // survives `ghEnv()`. Fold only `www.github.com` -> `github.com` to match
+  // `canonicalGhRepoHost` / `isAllowedPrSelectorHost` without touching
+  // enterprise `www.<host>` names.
+  const hostname =
+    target.hostname.toLowerCase() === 'www.github.com'
+      ? 'github.com'
+      : target.hostname;
+  const hostArgs = target.hasPort ? [] : ['--hostname', hostname];
   const childEnv = target.hasPort
     ? { ...(env ?? process.env), GH_HOST: target.host }
     : env;
   return { hostArgs, childEnv };
+}
+
+function actionWorkingDirectoryError(
+  cwd: string,
+): { kind: 'error'; reason: 'failed'; message: string } | undefined {
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem === undefined) return undefined;
+  return {
+    kind: 'error',
+    reason: 'failed',
+    message:
+      cwdProblem.reason === 'cwd_missing'
+        ? 'The session workspace directory does not exist.'
+        : 'The session workspace directory is unavailable.',
+  };
 }
 
 function classifyGhFailure(
@@ -330,14 +352,8 @@ export async function updateGitHubPullRequestBranch(
       };
     }
   }
-  const cwdProblem = viewWorkingDirectoryProblem(cwd);
-  if (cwdProblem !== undefined) {
-    return {
-      kind: 'error',
-      reason: 'failed',
-      message: cwdProblem.message,
-    };
-  }
+  const cwdError = actionWorkingDirectoryError(cwd);
+  if (cwdError !== undefined) return cwdError;
   const { hostArgs, childEnv } = ghHostDispatch(target, options?.env);
   const args = [
     'api',
@@ -427,11 +443,14 @@ function normalizeReviewDatabaseId(raw: unknown): string | undefined {
   return undefined;
 }
 
-function parseBlockingReviewsResponse(
-  stdout: string,
-):
+function parseBlockingReviewsResponse(stdout: string):
   | { kind: 'ok'; data: GitHubPullRequestBlockingReviews }
-  | { kind: 'error'; reason: GitHubPrActionFailureReason; message: string } {
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      fromGraphqlPayload?: boolean;
+    } {
   let payload: unknown;
   try {
     payload = JSON.parse(stdout);
@@ -473,21 +492,37 @@ function parseBlockingReviewsResponse(
         ? sanitizeBoundedText(root.errors[0].message, 300)
         : undefined;
     if (firstError && isGitHubRateLimitMessage(firstError)) {
-      return { kind: 'error', reason: 'rate_limited', message: firstError };
+      return {
+        kind: 'error',
+        reason: 'rate_limited',
+        message: firstError,
+        fromGraphqlPayload: true,
+      };
     }
     if (
       firstError &&
       /forbidden|resource not accessible|insufficient/i.test(firstError)
     ) {
-      return { kind: 'error', reason: 'forbidden', message: firstError };
+      return {
+        kind: 'error',
+        reason: 'forbidden',
+        message: firstError,
+        fromGraphqlPayload: true,
+      };
     }
     if (firstError && /could not resolve|not found/i.test(firstError)) {
-      return { kind: 'error', reason: 'not_found', message: firstError };
+      return {
+        kind: 'error',
+        reason: 'not_found',
+        message: firstError,
+        fromGraphqlPayload: true,
+      };
     }
     return {
       kind: 'error',
       reason: firstError ? 'failed' : 'not_found',
       message: firstError || 'Pull request was not found on GitHub.',
+      fromGraphqlPayload: Boolean(firstError || root.data !== undefined),
     };
   }
 
@@ -600,52 +635,60 @@ export async function fetchGitHubPullRequestBlockingReviews(
       message: 'Invalid GitHub pull request URL',
     };
   }
-  const cwdProblem = viewWorkingDirectoryProblem(cwd);
-  if (cwdProblem !== undefined) {
-    return {
-      kind: 'error',
-      reason: 'failed',
-      message: cwdProblem.message,
-    };
-  }
+  const cwdError = actionWorkingDirectoryError(cwd);
+  if (cwdError !== undefined) return cwdError;
   const { hostArgs, childEnv } = ghHostDispatch(target, options?.env);
-  try {
-    const stdout = await runGh(
-      [
-        'api',
-        'graphql',
-        ...hostArgs,
-        '-f',
-        `query=${GH_BLOCKING_REVIEWS_QUERY}`,
-        '-f',
-        `owner=${target.owner}`,
-        '-f',
-        `repo=${target.repo}`,
-        '-F',
-        `number=${target.number}`,
-      ],
-      cwd,
-      childEnv,
-      GH_BLOCKING_REVIEWS_TIMEOUT_MS,
-      options?.signal,
-    );
-    const parsed = parseBlockingReviewsResponse(stdout);
-    if (parsed.kind === 'error') {
-      return {
-        ...parsed,
-        ...fallbackBinaryField(ghEnv(childEnv), cwd),
-      };
-    }
-    return { kind: 'ok', ...parsed.data };
-  } catch (error) {
+  const { error, stdout, stderr, aborted } = await runGhRaw(
+    [
+      'api',
+      'graphql',
+      ...hostArgs,
+      '-f',
+      `query=${GH_BLOCKING_REVIEWS_QUERY}`,
+      '-f',
+      `owner=${target.owner}`,
+      '-f',
+      `repo=${target.repo}`,
+      '-F',
+      `number=${target.number}`,
+    ],
+    cwd,
+    childEnv,
+    GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+    options?.signal,
+  );
+  // Real `gh api graphql` exits non-zero whenever the JSON payload contains
+  // GraphQL `errors`, even while writing the full payload to stdout. Timeout
+  // kills, aborts, or empty stdout leave no usable payload and go straight to
+  // `classifyGhFailure`.
+  if (error && (aborted || error.killed || !stdout.trim())) {
     return classifyGhFailure(
-      error,
+      Object.assign(error, { stderr }),
       'gh api graphql',
       GH_BLOCKING_REVIEWS_TIMEOUT_MS,
       childEnv,
       cwd,
     );
   }
+  const parsed = parseBlockingReviewsResponse(stdout);
+  if (parsed.kind === 'error') {
+    if (error && !parsed.fromGraphqlPayload) {
+      return classifyGhFailure(
+        Object.assign(error, { stderr }),
+        'gh api graphql',
+        GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+        childEnv,
+        cwd,
+      );
+    }
+    return {
+      kind: 'error',
+      reason: parsed.reason,
+      message: parsed.message,
+      ...fallbackBinaryField(ghEnv(childEnv), cwd),
+    };
+  }
+  return { kind: 'ok', ...parsed.data };
 }
 
 /**
@@ -682,14 +725,8 @@ export async function dismissGitHubPullRequestReview(
       message: `Dismissal message must be 1..${GITHUB_PR_DISMISS_MESSAGE_MAX} characters without control characters.`,
     };
   }
-  const cwdProblem = viewWorkingDirectoryProblem(cwd);
-  if (cwdProblem !== undefined) {
-    return {
-      kind: 'error',
-      reason: 'failed',
-      message: cwdProblem.message,
-    };
-  }
+  const cwdError = actionWorkingDirectoryError(cwd);
+  if (cwdError !== undefined) return cwdError;
   const { hostArgs, childEnv } = ghHostDispatch(target, options.env);
   try {
     await runGh(

@@ -46,7 +46,7 @@ Create `packages/core/src/utils/github-pr-actions.ts` (keeping `github-prs.ts` f
 1. `updateGitHubPullRequestBranch(url, cwd, options)`:
    - Calls `gh api --method PUT -H Accept:application/vnd.github+json -H X-GitHub-Api-Version:2022-11-28 repos/{owner}/{repo}/pulls/{number}/update-branch`, optionally passing `-f expected_head_sha=<sha>` when a valid hex SHA (`/^[0-9a-f]{7,64}$/i`) is provided.
    - Timeout: `30_000 ms`.
-   - Classifies failures into machine-readable reasons: `invalid_url`, `invalid_sha`, `cli_unavailable`, `merge_conflict`, `head_mismatch`, `forbidden`, `not_found`, `unprocessable`, `rate_limited`, `timed_out`, `failed`.
+   - Classifies failures into machine-readable reasons: `invalid_url`, `invalid_input` (invalid `expected_head_sha`, `reviewId`, or dismissal message), `cli_unavailable`, `merge_conflict`, `head_mismatch`, `forbidden`, `not_found`, `unprocessable`, `rate_limited`, `timed_out`, `failed`.
 2. `fetchGitHubPullRequestBlockingReviews(url, cwd, options)`:
    - Runs a read-only `gh api graphql` query against `repository(owner, name).pullRequest(number)` fetching `viewer { login }`, `state`, `headRefOid`, and `latestOpinionatedReviews(last: 50)` (`pageInfo { hasPreviousPage }`, `nodes { fullDatabaseId state submittedAt body author { login } commit { oid } }`).
    - Filters `state === 'CHANGES_REQUESTED'`, keeps only entries with a valid positive numeric `fullDatabaseId` (`/^[1-9]\d{0,24}$/`), sorts newest-first by `submittedAt`, and bounds `bodyExcerpt` with `sanitizeBoundedText(body, 280)`.
@@ -72,7 +72,7 @@ Create `packages/cli/src/serve/routes/session-pr-actions-route.ts` and register 
    - Validates `:reviewId` (`/^[1-9]\d{0,24}$/`) and body `{ message: string }` (trimmed `1..1000` chars; rejects unknown keys).
    - Resolves the session-bound GitHub PR, executes `dismissGitHubPullRequestReview`, then best-effort calls `sessionPrRefreshBound` and returns `200 { dismissed: true, reviewId, pr?: refreshedPr }`.
 
-All error responses sanitize workspace paths and binary paths before returning JSON.
+Classified GitHub-action failure responses sanitize workspace paths and binary paths via the shared GitHub PR error redactor before returning JSON; unexpected internal errors use the daemon's standard error envelope.
 
 ### SDK Surface
 
@@ -96,14 +96,14 @@ Extend `packages/sdk-typescript/src/daemon/`:
    - **Update branch confirmation**: runs immediately when not approved; opens a lightweight confirmation `Dialog` warning about CI rerun / possible stale approval dismissal when `reviewDecision === 'approved'` or `approvedByCount > 0`.
    - **Feedback**: surfaces inline loading, success, and error messages per PR and immediately applies returned `result.pr` into `SessionDetailsContent` overrides while reconciling the catalog.
 3. **Dismiss review dialog** (`DismissPrReviewDialog.tsx`):
-   - Uses shared `Dialog` (responsive mobile bottom-aligned presentation + `useWebShellPortalRoot()`).
+   - Uses the shared centered `Dialog` (`useWebShellPortalRoot()`, keyboard-safe `max-h`, `44 px` touch buttons on mobile, and popover-layer z-index so it paints above hosted detail popovers).
    - Fetches live blocking reviews on open; displays loading, error + retry, or empty state.
    - Lists each active `CHANGES_REQUESTED` review with checkbox selection (`@author`, timestamp, stale-commit badge when `commitSha !== headSha`, bounded `bodyExcerpt`). Auto-selects only when exactly 1 blocking review exists; requires explicit selection when multiple exist.
    - Displays current GitHub `viewerLogin` when available.
    - Requires a non-empty dismissal message with quick-fill chips (`Addressed in latest commit`, `Review is outdated`, `No longer blocking`).
    - Submits selected reviews sequentially, updating `SessionDetailsContent` on any success and keeping only failed items + per-item errors visible on partial failure.
 4. **Hover Popover keep-alive**:
-   - `SessionDetailsTooltip` suppresses hover auto-close while any PR overflow menu, Update Branch confirmation dialog, or Dismiss Review dialog is open (`data-web-shell-session-pr-action-open="true"`), preventing pointer movement into portaled overlays from unmounting the active dialog.
+   - `SessionDetailsTooltip` suppresses hover auto-close while any PR overflow menu, Update Branch confirmation dialog, Dismiss Review dialog, or in-flight Update Branch request is active (`data-web-shell-session-pr-action-open="true"`), preventing pointer movement from unmounting active dialogs or dropping action feedback.
 5. **Localization**:
    - Add all strings to `packages/web-shell/client/components/sidebar/pr-attention-messages.ts` (EN / ZH / RU), `packages/web-shell/client/i18n-zh-tw.ts`, and `packages/web-shell/client/i18n/ar-interactive.ts` so `pr-attention-messages.transcript-stub.ts` keeps document export bundle size unchanged (`0 B` delta).
 
@@ -116,10 +116,10 @@ Extend `packages/sdk-typescript/src/daemon/`:
 
 ## Validation Plan and Acceptance Criteria
 
-1. **Core unit tests** (`github-pr-actions.test.ts`): verify URL validation, `--hostname` vs `GH_HOST` for port hosts, `expected_head_sha` forwarding and rejection, error classification (`merge_conflict`, `head_mismatch`, `forbidden`, `rate_limited`, `timed_out`, `cli_unavailable`), GraphQL `latestOpinionatedReviews` filtering/sorting/truncation/BigInt `fullDatabaseId` validation, and REST `dismissals` payload and validation.
-2. **Daemon route & capability tests** (`session-pr-actions-route.test.ts`, `server.test.ts`): verify trusted workspace isolation, untrusted/unknown/draining fail-closed rejection, strict mutation enforcement, unknown-field rejection, host allowlist enforcement, unbound/terminal PR refusal, post-action best-effort refresh, path sanitization, and `session_pr_actions` conditional advertisement (`hostedHarness` excluded).
-3. **SDK tests** (`DaemonClient.test.ts`, `daemon-public-surface.test.ts`): verify request shapes, strict response validation guards, and `SESSION_PR_ACTIONS_CAPABILITY` export.
-4. **Web Shell unit & component tests** (`session-pr-actions.test.ts`, `SessionPrActionControls.test.tsx`, `SessionDetailsTooltip.test.tsx`, `SessionPrHeaderStatus.test.tsx`, `i18n.test.ts`): verify capability/scope gating, contextual visibility, conflict disabling, approved confirmation flow, multi-review checkbox selection + partial failure handling, hover Popover keep-alive, and header `onRefreshPr` + `prActions` wiring.
+1. **Core unit tests** (`github-pr-actions.test.ts`): verify URL validation, `--hostname` (`www.github.com` folded to `github.com`) vs `GH_HOST` for port hosts, `expected_head_sha` forwarding and rejection, error classification (`invalid_url`, `invalid_input`, `merge_conflict`, `head_mismatch`, `forbidden`, `not_found`, `unprocessable`, `rate_limited`, `timed_out`, `cli_unavailable`), GraphQL `latestOpinionatedReviews` filtering/sorting/truncation/BigInt `fullDatabaseId` validation (including non-zero exit GraphQL `errors`), and REST `dismissals` payload and validation.
+2. **Daemon route & capability tests** (`session-pr-actions-route.test.ts`, `server.test.ts`): verify trusted workspace isolation, untrusted/unknown/draining fail-closed rejection, strict mutation enforcement, unknown-field rejection, host allowlist enforcement, unbound/duplicate/corrupt/non-GitHub/terminal PR refusal, read vs mutation timeout retryability, post-action best-effort refresh, path sanitization, and `session_pr_actions` conditional advertisement (`hostedHarness` excluded).
+3. **SDK tests** (`DaemonClient.session-pr-actions.test.ts`, `daemon-public-surface.test.ts`): verify request shapes, strict response validation guards, and `SESSION_PR_ACTIONS_CAPABILITY` export.
+4. **Web Shell unit & component tests** (`session-pr-actions.test.ts`, `SessionPrActionControls.test.tsx`, `DismissPrReviewDialog.test.tsx`, `SessionActionSheet.test.tsx`, `i18n.test.ts`): verify capability/scope gating, contextual visibility, conflict disabling, approved confirmation flow, multi-review checkbox selection + partial failure and non-happy states, popover-layer z-index stacking, hover Popover keep-alive (overlays and in-flight update), mobile sheet forwarding, and header `onRefreshPr` + `prActions` wiring.
 5. **Real-environment E2E & visual verification**: Playwright desktop + mobile Chromium tests and real `dist/cli.js serve` + fake `gh` + Chromium end-to-end probe with before/after screenshots.
 6. **Repository gates**: `npm run build`, `npm run typecheck`, `npm run bundle`, Prettier, ESLint/oxlint, TS file size ratchet, diff-scoped test size gate, and bilingual design doc checks.
 

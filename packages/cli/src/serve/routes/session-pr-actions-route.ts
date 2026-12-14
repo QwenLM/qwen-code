@@ -24,7 +24,6 @@ import {
   type GitHubPullRequestTarget,
   type UpdateGitHubPullRequestBranchResult,
 } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
-import { GITHUB_PR_ERROR_MESSAGE_MAX } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
@@ -34,6 +33,7 @@ import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { sendGenerationClosedError } from '../workspace-route-runtime.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { applyReadHeaders } from './workspace-file-read.js';
+import { sanitizeGitHubPrErrorMessage } from './workspace-github-prs.js';
 
 export const SESSION_PR_REFRESH_BOOT_WAIT_MS = 5_000;
 
@@ -59,31 +59,17 @@ interface ActionHttpError {
   retryable: boolean;
 }
 
-function sanitizeActionErrorMessage(
-  rawMessage: string,
-  workspaceCwd: string,
-  binary?: string,
-): string {
-  let message = rawMessage.split(workspaceCwd).join('<workspace>');
-  if (binary !== undefined && binary !== '') {
-    message = message.split(binary).join('<path>');
-  }
-  message = message.replace(
-    /(?<![\w~.:/\\<>-])(?:\/|[A-Za-z]:[\\/]|\\\\)[^\s'"<>]*/g,
-    '<path>',
-  );
-  return message.length > GITHUB_PR_ERROR_MESSAGE_MAX
-    ? `${message.slice(0, GITHUB_PR_ERROR_MESSAGE_MAX - 1)}…`
-    : message;
-}
-
 function mapActionFailureToHttp(
   reason: GitHubPrActionFailureReason,
   rawMessage: string,
   workspaceCwd: string,
-  binary?: string,
+  options: { binary?: string; isMutation: boolean },
 ): ActionHttpError {
-  const message = sanitizeActionErrorMessage(rawMessage, workspaceCwd, binary);
+  const message = sanitizeGitHubPrErrorMessage(
+    rawMessage,
+    workspaceCwd,
+    options.binary,
+  );
   switch (reason) {
     case 'invalid_url':
     case 'invalid_input':
@@ -131,7 +117,14 @@ function mapActionFailureToHttp(
         retryable: true,
       };
     case 'timed_out':
-      return { status: 503, code: 'github_timeout', message, retryable: true };
+      // A killed mutating `gh` subprocess leaves the remote outcome unknown,
+      // so follow the serve mutation contract and never advertise safe retry.
+      return {
+        status: 503,
+        code: 'github_timeout',
+        message,
+        retryable: !options.isMutation,
+      };
     case 'cli_unavailable':
       return {
         status: 502,
@@ -428,7 +421,7 @@ export function registerSessionPrActionsRoutes(
               outcome.reason,
               outcome.message,
               runtime.workspaceCwd,
-              outcome.binary,
+              { binary: outcome.binary, isMutation: true },
             ),
           );
           return;
@@ -504,7 +497,7 @@ export function registerSessionPrActionsRoutes(
               outcome.reason,
               outcome.message,
               runtime.workspaceCwd,
-              outcome.binary,
+              { binary: outcome.binary, isMutation: false },
             ),
           );
           return;
@@ -618,7 +611,7 @@ export function registerSessionPrActionsRoutes(
               outcome.reason,
               outcome.message,
               runtime.workspaceCwd,
-              outcome.binary,
+              { binary: outcome.binary, isMutation: true },
             ),
           );
           return;

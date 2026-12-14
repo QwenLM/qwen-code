@@ -345,7 +345,7 @@ describe('github-pr-actions', () => {
       });
     });
 
-    it('returns not_found when pullRequest is null and forbidden on GraphQL permission error', async () => {
+    it('returns not_found when pullRequest is null and parses GraphQL errors on non-zero exit', async () => {
       mockExecOnce({
         stdout: JSON.stringify({
           data: { repository: { pullRequest: null } },
@@ -357,11 +357,35 @@ describe('github-pr-actions', () => {
       );
       expect(res).toMatchObject({ kind: 'error', reason: 'not_found' });
 
+      // Real `gh api graphql` exits 1 while writing GraphQL `errors` to stdout.
       mockExecOnce({
+        error: Object.assign(new Error('exit 1'), { code: 1 }),
+        stdout: JSON.stringify({
+          data: { repository: null },
+          errors: [
+            {
+              message: "Could not resolve to a Repository with the name 'o/r'.",
+            },
+          ],
+        }),
+        stderr: "gh: Could not resolve to a Repository with the name 'o/r'.",
+      });
+      const notFoundOnExit1 = await fetchGitHubPullRequestBlockingReviews(
+        'https://github.com/o/r/pull/999',
+        tmpDir,
+      );
+      expect(notFoundOnExit1).toMatchObject({
+        kind: 'error',
+        reason: 'not_found',
+      });
+
+      mockExecOnce({
+        error: Object.assign(new Error('exit 1'), { code: 1 }),
         stdout: JSON.stringify({
           data: { repository: null },
           errors: [{ message: 'Resource not accessible by integration' }],
         }),
+        stderr: 'gh: Resource not accessible by integration',
       });
       const forbiddenRes = await fetchGitHubPullRequestBlockingReviews(
         'https://github.com/o/r/pull/999',
@@ -371,6 +395,35 @@ describe('github-pr-actions', () => {
         kind: 'error',
         reason: 'forbidden',
       });
+    });
+
+    it('folds www.github.com to github.com while keeping enterprise www hosts intact', async () => {
+      mockExecOnce({ stdout: JSON.stringify({ message: 'Updating.' }) });
+      const res = await updateGitHubPullRequestBranch(
+        'https://www.github.com/QwenLM/qwen-code/pull/42',
+        tmpDir,
+      );
+      expect(res.kind).toBe('ok');
+      expect(getLastCall().args).toContain('github.com');
+      expect(getLastCall().args).not.toContain('www.github.com');
+
+      mockExecOnce({ stdout: '{"state":"DISMISSED"}' });
+      const dismissRes = await dismissGitHubPullRequestReview(
+        'https://www.github.com/QwenLM/qwen-code/pull/42',
+        tmpDir,
+        { reviewId: '6311345541', message: 'Resolved' },
+      );
+      expect(dismissRes.kind).toBe('ok');
+      expect(getLastCall().args).toContain('github.com');
+      expect(getLastCall().args).not.toContain('www.github.com');
+
+      mockExecOnce({ stdout: JSON.stringify({ message: 'Updating.' }) });
+      const enterpriseRes = await updateGitHubPullRequestBranch(
+        'https://www.ghe.internal/org/repo/pull/7',
+        tmpDir,
+      );
+      expect(enterpriseRes.kind).toBe('ok');
+      expect(getLastCall().args).toContain('www.ghe.internal');
     });
   });
 
@@ -422,14 +475,29 @@ describe('github-pr-actions', () => {
       expect(execFile).not.toHaveBeenCalled();
     });
 
-    it('reports cwd_missing failure without invoking gh', async () => {
+    it('reports neutral cwd_missing failure without invoking gh or naming gh pr view', async () => {
       const missing = path.join(tmpDir, 'does-not-exist');
-      const res = await dismissGitHubPullRequestReview(
+      const updateRes = await updateGitHubPullRequestBranch(
+        'https://github.com/o/r/pull/1',
+        missing,
+      );
+      expect(updateRes).toMatchObject({
+        kind: 'error',
+        reason: 'failed',
+        message: 'The session workspace directory does not exist.',
+      });
+      expect(updateRes.message).not.toContain('gh pr view');
+
+      const dismissRes = await dismissGitHubPullRequestReview(
         'https://github.com/o/r/pull/1',
         missing,
         { reviewId: '12345', message: 'Resolved' },
       );
-      expect(res).toMatchObject({ kind: 'error', reason: 'failed' });
+      expect(dismissRes).toMatchObject({
+        kind: 'error',
+        reason: 'failed',
+        message: 'The session workspace directory does not exist.',
+      });
       expect(execFile).not.toHaveBeenCalled();
     });
   });

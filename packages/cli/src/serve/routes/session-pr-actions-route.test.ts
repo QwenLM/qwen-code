@@ -381,13 +381,28 @@ describe('session-pr-actions-route', () => {
     expect(updateBranch).not.toHaveBeenCalled();
   });
 
-  it('sanitizes workspace and binary paths in error messages and maps conflict / head_mismatch to 409', async () => {
+  it('sanitizes workspace and binary paths and maps every failure reason including head_mismatch and mutation vs read timeouts', async () => {
+    type MappedReason =
+      | 'merge_conflict'
+      | 'head_mismatch'
+      | 'forbidden'
+      | 'not_found'
+      | 'unprocessable'
+      | 'rate_limited'
+      | 'timed_out'
+      | 'cli_unavailable';
+    let nextReason: MappedReason = 'merge_conflict';
     const { app, primaryRuntime } = makeApp({
       updateBranch: async () => ({
         kind: 'error',
-        reason: 'merge_conflict',
-        message: `merge conflict in ${primaryRuntime.workspaceCwd} via /opt/homebrew/bin/gh`,
+        reason: nextReason,
+        message: `${nextReason} in ${primaryRuntime.workspaceCwd} via /opt/homebrew/bin/gh`,
         binary: '/opt/homebrew/bin/gh',
+      }),
+      listBlockingReviews: async () => ({
+        kind: 'error',
+        reason: 'timed_out',
+        message: 'gh api graphql timed out after 15000ms',
       }),
     });
     seedSessionWithPrs(primaryRuntime, sessionId, [
@@ -397,16 +412,140 @@ describe('session-pr-actions-route', () => {
         state: 'open',
       },
     ]);
-    const res = await request(app)
+    const ws = encodeURIComponent(primaryRuntime.workspaceCwd);
+    const url = `/workspaces/${ws}/session/${sessionId}/prs/42/update-branch`;
+
+    const cases: Array<{
+      reason: MappedReason;
+      status: number;
+      code: string;
+      retryable: boolean;
+    }> = [
+      {
+        reason: 'merge_conflict',
+        status: 409,
+        code: 'pr_merge_conflict',
+        retryable: false,
+      },
+      {
+        reason: 'head_mismatch',
+        status: 409,
+        code: 'pr_head_mismatch',
+        retryable: false,
+      },
+      {
+        reason: 'forbidden',
+        status: 403,
+        code: 'pr_action_forbidden',
+        retryable: false,
+      },
+      {
+        reason: 'not_found',
+        status: 404,
+        code: 'pr_not_found',
+        retryable: false,
+      },
+      {
+        reason: 'unprocessable',
+        status: 422,
+        code: 'pr_action_unprocessable',
+        retryable: false,
+      },
+      {
+        reason: 'rate_limited',
+        status: 503,
+        code: 'github_rate_limited',
+        retryable: true,
+      },
+      {
+        reason: 'timed_out',
+        status: 503,
+        code: 'github_timeout',
+        retryable: false,
+      },
+      {
+        reason: 'cli_unavailable',
+        status: 502,
+        code: 'github_cli_unavailable',
+        retryable: false,
+      },
+    ];
+    for (const c of cases) {
+      nextReason = c.reason;
+      const res = await request(app).post(url).send({});
+      expect(res.status).toBe(c.status);
+      expect(res.body.code).toBe(c.code);
+      expect(res.body.retryable).toBe(c.retryable);
+      expect(res.body.error).toContain('<workspace>');
+      expect(res.body.error).not.toContain(primaryRuntime.workspaceCwd);
+      expect(res.body.error).not.toContain('/opt/homebrew/bin/gh');
+    }
+
+    // Read-only GET blocking-reviews keeps retryable=true on timeout.
+    const getTimeout = await request(app).get(
+      `/workspaces/${ws}/session/${sessionId}/prs/42/blocking-reviews`,
+    );
+    expect(getTimeout.status).toBe(503);
+    expect(getTimeout.body.code).toBe('github_timeout');
+    expect(getTimeout.body.retryable).toBe(true);
+  });
+
+  it('enforces session-binding authorization: unknown session, unbound/duplicate number, corrupt sidecar, and non-GitHub binding', async () => {
+    const updateBranch = vi.fn();
+    const { app, primaryRuntime } = makeApp({ updateBranch });
+    const ws = encodeURIComponent(primaryRuntime.workspaceCwd);
+
+    // Unknown session -> 404 session_not_found
+    const unknownRes = await request(app)
       .post(
-        `/workspaces/${encodeURIComponent(primaryRuntime.workspaceCwd)}/session/${sessionId}/prs/42/update-branch`,
+        `/workspaces/${ws}/session/22222222-2222-4222-8222-222222222222/prs/42/update-branch`,
       )
       .send({});
-    expect(res.status).toBe(409);
-    expect(res.body.code).toBe('pr_merge_conflict');
-    expect(res.body.error).toContain('<workspace>');
-    expect(res.body.error).not.toContain(primaryRuntime.workspaceCwd);
-    expect(res.body.error).not.toContain('/opt/homebrew/bin/gh');
+    expect(unknownRes.status).toBe(404);
+    expect(unknownRes.body.code).toBe('session_not_found');
+
+    // Seed session with duplicate #42 bindings and a GitLab #44 binding
+    seedSessionWithPrs(primaryRuntime, sessionId, [
+      { number: 42, url: 'https://github.com/org-a/r/pull/42', state: 'open' },
+      { number: 42, url: 'https://github.com/org-b/r/pull/42', state: 'open' },
+      {
+        number: 44,
+        url: 'https://gitlab.com/org/repo/-/merge_requests/44',
+        state: 'open',
+      },
+    ]);
+
+    // Unbound PR #99 -> 404 pr_not_bound
+    const unboundRes = await request(app)
+      .post(`/workspaces/${ws}/session/${sessionId}/prs/99/update-branch`)
+      .send({});
+    expect(unboundRes.status).toBe(404);
+    expect(unboundRes.body.code).toBe('pr_not_bound');
+
+    // Duplicate #42 -> 404 pr_not_bound
+    const dupRes = await request(app)
+      .post(`/workspaces/${ws}/session/${sessionId}/prs/42/update-branch`)
+      .send({});
+    expect(dupRes.status).toBe(404);
+    expect(dupRes.body.code).toBe('pr_not_bound');
+
+    // Non-GitHub binding #44 -> 400 pr_action_unsupported
+    const gitlabRes = await request(app)
+      .post(`/workspaces/${ws}/session/${sessionId}/prs/44/update-branch`)
+      .send({});
+    expect(gitlabRes.status).toBe(400);
+    expect(gitlabRes.body.code).toBe('pr_action_unsupported');
+
+    // Corrupt sidecar -> 503 session_pr_sidecar_unavailable
+    const service = createWorkspaceRuntimeSessionService(primaryRuntime);
+    const prPath = service.getPrSessionPathForArchiveState(sessionId, 'active');
+    fs.writeFileSync(prPath, '{not valid json', 'utf8');
+    const corruptRes = await request(app)
+      .post(`/workspaces/${ws}/session/${sessionId}/prs/42/update-branch`)
+      .send({});
+    expect(corruptRes.status).toBe(503);
+    expect(corruptRes.body.code).toBe('session_pr_sidecar_unavailable');
+    expect(updateBranch).not.toHaveBeenCalled();
   });
 
   it('lists live blocking reviews for a bound PR and sets read cache headers', async () => {

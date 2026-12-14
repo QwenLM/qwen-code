@@ -1167,7 +1167,7 @@ export function isGitHubRateLimitMessage(message: string): boolean {
  * discarding stdout on non-zero exits (needed for batched `gh api graphql`
  * partial-error responses, where `gh` exits 1 while still printing JSON data).
  */
-async function runGhRaw(
+export async function runGhRaw(
   args: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
