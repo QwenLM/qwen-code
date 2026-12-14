@@ -71,7 +71,13 @@ function renderCollapseHarness(initialProps: HarnessProps) {
     const materializedSessionIdRef = useRef<string | undefined>(
       props.materializedSessionId,
     );
-    materializedSessionIdRef.current = props.materializedSessionId;
+    const prevMaterializedPropRef = useRef<string | undefined>(
+      props.materializedSessionId,
+    );
+    if (prevMaterializedPropRef.current !== props.materializedSessionId) {
+      prevMaterializedPropRef.current = props.materializedSessionId;
+      materializedSessionIdRef.current = props.materializedSessionId;
+    }
     const bottomPanelsRef = useRef<HTMLDivElement | null>(null);
     const footerRef = useRef<HTMLDivElement | null>(null);
 
@@ -281,7 +287,7 @@ describe('useMobileComposerCollapse', () => {
     expect(view.result.effectiveComposerCollapsed).toBe(true);
   });
 
-  it('keeps newly materialized draft sessions expanded', () => {
+  it('keeps newly materialized draft sessions expanded across intervening renders and consumes the ref once', () => {
     const view = renderCollapseHarness({
       defaultMobileComposerCollapsed: true,
       connection: { status: 'connected', sessionId: undefined },
@@ -290,11 +296,19 @@ describe('useMobileComposerCollapse', () => {
     });
     expect(view.result.effectiveComposerCollapsed).toBe(false);
 
+    // Intervening session-less render after allocation must not clear the ref.
     view.rerender({
-      connection: { status: 'connecting', sessionId: 'sess-new' },
+      connection: { status: 'connected', sessionId: undefined },
       materializedSessionId: 'sess-new',
       isChatEmptyState: false,
-      hasCollapsibleChatContent: false,
+      hasCollapsibleChatContent: true,
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(false);
+
+    view.rerender({
+      connection: { status: 'connecting', sessionId: 'sess-new' },
+      isChatEmptyState: false,
+      hasCollapsibleChatContent: true,
     });
     expect(view.result.effectiveComposerCollapsed).toBe(false);
 
@@ -303,6 +317,25 @@ describe('useMobileComposerCollapse', () => {
       hasCollapsibleChatContent: true,
     });
     expect(view.result.effectiveComposerCollapsed).toBe(false);
+
+    // Navigating away and back to sess-new must collapse it as an existing
+    // session because the materialization ref was consumed on entry.
+    view.rerender({
+      connection: { status: 'connected', sessionId: 'sess-other' },
+      hasCollapsibleChatContent: true,
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(true);
+
+    act(() => {
+      view.state.expandMobileComposerIfCollapsed();
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(false);
+
+    view.rerender({
+      connection: { status: 'connected', sessionId: 'sess-new' },
+      hasCollapsibleChatContent: true,
+    });
+    expect(view.result.effectiveComposerCollapsed).toBe(true);
   });
 
   it('re-collapses on same-mount switch to a still-loading session, disables outside main chat, resyncs draft text, and scopes welcome inset to compactShell', () => {

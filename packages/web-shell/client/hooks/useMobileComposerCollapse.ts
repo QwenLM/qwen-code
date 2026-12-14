@@ -106,7 +106,7 @@ export interface MobileComposerCollapseControllerOptions {
   mainView: WebShellMainView;
   composerVariant: 'default' | 'simple';
   connection: DaemonConnectionState;
-  materializedSessionIdRef: RefObject<string | undefined>;
+  materializedSessionIdRef: MutableRefObject<string | undefined>;
   isChatEmptyState: boolean;
   hasCollapsibleChatContent: boolean;
   approvalOverlayActive: boolean;
@@ -273,6 +273,13 @@ export function useMobileComposerCollapseController({
     prevDefaultCollapsedRef.current = defaultMobileComposerCollapsed;
 
     const sessionChanged = prevSessionId !== connection.sessionId;
+    const materializedFromDraft =
+      sessionChanged &&
+      connection.sessionId !== undefined &&
+      connection.sessionId === materializedSessionIdRef.current;
+    if (sessionChanged) {
+      materializedSessionIdRef.current = undefined;
+    }
     const enteredEmptyState = !prevIsChatEmptyState && isChatEmptyState;
     const defaultChanged =
       prevDefaultCollapsed !== defaultMobileComposerCollapsed;
@@ -291,9 +298,6 @@ export function useMobileComposerCollapseController({
     }
 
     if (sessionChanged) {
-      const materializedFromDraft =
-        connection.sessionId !== undefined &&
-        connection.sessionId === materializedSessionIdRef.current;
       if (
         defaultCollapsedEnabled &&
         !materializedFromDraft &&

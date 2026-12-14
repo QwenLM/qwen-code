@@ -5210,6 +5210,9 @@ export function App({
   // submenu. A draft's first session allocation must keep the menu in place, so
   // remember the scope the draft used before that allocation.
   const composerMaterializedSessionRef = useRef<string | undefined>(undefined);
+  const mobileComposerMaterializedSessionRef = useRef<string | undefined>(
+    undefined,
+  );
   const composerDraftMenuScopeKeyRef = useRef<string | undefined>(undefined);
   const composerDraftMenuEpochRef = useRef(0);
   const composerPreviousSessionForMenuRef = useRef(connection.sessionId);
@@ -13967,6 +13970,7 @@ export function App({
             onSessionAllocated: (sessionId) => {
               draftMaterializedSessionIdRef.current = sessionId;
               composerMaterializedSessionRef.current = sessionId;
+              mobileComposerMaterializedSessionRef.current = sessionId;
               // A still-armed /clear carry wins over the fresh prompt title;
               // do not register a provisional title it would have to undo.
               const carryWillApply =
@@ -14023,6 +14027,12 @@ export function App({
               if (result.branch) {
                 setSessionBranch(result.branch);
               }
+            } else if (
+              allocatedSessionId &&
+              mobileComposerMaterializedSessionRef.current ===
+                allocatedSessionId
+            ) {
+              mobileComposerMaterializedSessionRef.current = undefined;
             }
             // Clear the pending intent only on success. On failure the
             // composer chip stays in the selected mode so the user knows
@@ -14039,6 +14049,12 @@ export function App({
         } catch (error) {
           sidebarCreation?.cancel();
           finishPreparation();
+          if (
+            allocatedSessionId &&
+            mobileComposerMaterializedSessionRef.current === allocatedSessionId
+          ) {
+            mobileComposerMaterializedSessionRef.current = undefined;
+          }
           if (allocatedSessionId && catalogWorkspaceCwd) {
             sessionCatalogController.invalidateWorkspace(catalogWorkspaceCwd);
           }
@@ -25823,7 +25839,7 @@ export function App({
     mainView,
     composerVariant,
     connection,
-    materializedSessionIdRef: composerMaterializedSessionRef,
+    materializedSessionIdRef: mobileComposerMaterializedSessionRef,
     isChatEmptyState,
     hasCollapsibleChatContent,
     approvalOverlayActive,

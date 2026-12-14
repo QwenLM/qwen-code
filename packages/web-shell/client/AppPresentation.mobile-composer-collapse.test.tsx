@@ -961,4 +961,110 @@ describe('App defaultMobileComposerCollapsed', () => {
       'session-workflow-origin',
     );
   });
+
+  it('keeps a draft session expanded when the first prompt materializes across intervening session-less renders, then collapses on later re-entry', async () => {
+    enableTouchComposer();
+    mockConnection.status = 'connected';
+
+    const exerciseDraftMaterialization = async (
+      mode: true | 'always',
+      sessionId: string,
+    ) => {
+      mockConnection.sessionId = undefined;
+      testState.messages = [];
+      const view = renderApp({ defaultMobileComposerCollapsed: mode });
+      await flush();
+
+      if (mode === 'always') {
+        expect(composerWrapper(view.container).className).toContain(
+          'composerHidden',
+        );
+        act(() => {
+          view.container
+            .querySelector<HTMLButtonElement>(
+              '[data-web-shell-collapsed-composer-expand]',
+            )!
+            .click();
+        });
+      }
+      expect(composerWrapper(view.container).className).not.toContain(
+        'composerHidden',
+      );
+
+      let resolveAttach!: () => void;
+      mockSessionActions.createSession.mockResolvedValueOnce({ sessionId });
+      mockSessionActions.attachSession.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveAttach = resolve;
+          }),
+      );
+
+      expect(testState.latestChatEditorProps?.onSubmit).toBeTypeOf('function');
+      let submitPromise!: Promise<unknown> | void;
+      await act(async () => {
+        submitPromise =
+          testState.latestChatEditorProps!.onSubmit('hello from draft');
+        await Promise.resolve();
+      });
+      // Let createSession -> onSessionAllocated -> setPendingWelcomePrompt flush
+      // at least one render while connection.sessionId is still undefined.
+      await flush();
+      expect(mockSessionActions.attachSession).toHaveBeenCalledTimes(1);
+      expect(composerWrapper(view.container).className).not.toContain(
+        'composerHidden',
+      );
+
+      await act(async () => {
+        resolveAttach();
+        await Promise.resolve();
+      });
+      mockConnection.sessionId = sessionId;
+      seedPopulatedMessages();
+      view.rerender({ defaultMobileComposerCollapsed: mode });
+      await act(async () => {
+        await submitPromise;
+      });
+      await flush();
+
+      expect(composerWrapper(view.container).className).not.toContain(
+        'composerHidden',
+      );
+      expect(
+        view.container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+      ).toBeNull();
+
+      // Navigating away, expanding, and switching back to the same session must
+      // collapse it as an existing session (materialization signal is one-shot).
+      mockConnection.sessionId = `${sessionId}-other`;
+      view.rerender({ defaultMobileComposerCollapsed: mode });
+      await flush();
+      expect(composerWrapper(view.container).className).toContain(
+        'composerHidden',
+      );
+      act(() => {
+        view.container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-collapsed-composer-expand]',
+          )!
+          .click();
+      });
+      expect(composerWrapper(view.container).className).not.toContain(
+        'composerHidden',
+      );
+
+      mockConnection.sessionId = sessionId;
+      view.rerender({ defaultMobileComposerCollapsed: mode });
+      await flush();
+      expect(composerWrapper(view.container).className).toContain(
+        'composerHidden',
+      );
+
+      mockSessionActions.attachSession.mockClear();
+      view.unmount();
+    };
+
+    await exerciseDraftMaterialization('always', 'session-draft-always');
+    await exerciseDraftMaterialization(true, 'session-draft-true');
+  });
 });
