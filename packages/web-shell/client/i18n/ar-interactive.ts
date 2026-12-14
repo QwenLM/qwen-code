@@ -247,6 +247,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.queue.claimed': 'جارٍ التحضير للتسليم',
   'managed.queue.blocked': 'يتطلب التسليم استردادًا',
   'managed.queue.imagesIdleOnly': 'انتظر انتهاء الدور الحالي قبل إرسال الصور.',
+  'managed.acp.attachments.imageUnsupported':
+    'مرفقات الصور غير مدعومة في هذه الجلسة.',
+  'managed.acp.attachments.fileUnsupported':
+    'مرفقات الملفات غير مدعومة في هذه الجلسة.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `لا يمكن إرسال مرفق الملف "${v?.['name'] ?? ''}" كنص UTF-8.`,
   'managed.queue.placeholder': 'أضف توجيهًا إلى الدور الجاري',
   'managed.runtime': 'البيئة',
   'managed.unavailable': 'الوكلاء المُدارون غير متاحين على هذه الخدمة الخلفية.',
