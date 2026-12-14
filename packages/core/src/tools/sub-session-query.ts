@@ -207,7 +207,8 @@ class QueryInvocation<
         // boundWaitResults ran the size check, so the generic persistence gate
         // must stand down: its envelope is not JSON.
         ...(this.params.taskIds ? { outputBudgetApplied: true } : {}),
-        // A list carries only bounded metadata, so it stays readable as-is.
+        // A list carries metadata only and is not self-sized, so the
+        // scheduler's gate still owns its size; its display keeps every field.
         returnDisplay: this.params.taskIds ? summarizeSnapshot(snapshot) : text,
       };
     } catch (error) {

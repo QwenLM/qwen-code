@@ -3000,11 +3000,14 @@ export function createSubSessionLauncher(
           if (left > 0) pinned.set(task, left);
           else pinned.delete(task);
         }
-        // The last pin release runs the trim the pins deferred, so the list
-        // does not stay over its cap until an unrelated launch or settlement.
+        // Once no wait pins a row in THIS caller's list, run the trim the pins
+        // deferred, so the list does not stay over its cap until an unrelated
+        // launch or settlement. `pinned` is launcher-wide, so gating on its
+        // total would let another caller's parked wait suppress this trim.
         // Every caller snapshots before cleaning up, so no waiter loses a row
         // it still has to read.
-        if (!pinned.size) trimOutgoing(outgoing.get(key) ?? []);
+        const list = outgoing.get(key) ?? [];
+        if (!list.some((task) => pinned.has(task))) trimOutgoing(list);
       };
       const abort = () => {
         cleanup();

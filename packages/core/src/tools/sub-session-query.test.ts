@@ -230,6 +230,38 @@ describe('sub-session queries', () => {
     expect(String(res.llmContent).length).toBeGreaterThan(24_000);
   });
 
+  it('keeps the end alone when the share cannot fit the separator', async () => {
+    // A share below the separator's own length must fall back to the tail,
+    // not spend the whole share on a head that says nothing.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `tail-${i}`,
+      status: 'completed',
+      result: `${'y'.repeat(7992)}TAILMARK`,
+    }));
+    // The metadata alone is ~1558 units, so the threshold must clear it and
+    // still leave each task a share below the separator's 21 units.
+    const res = await new WaitSubSessionsTool(
+      config(
+        vi.fn(async () => ({ timedOut: false, tasks })),
+        1_800,
+      ),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    const text = String(res.llmContent);
+    expect(text.length).toBeLessThanOrEqual(1_800);
+    const parsed = JSON.parse(text) as {
+      tasks: Array<{ result: string; resultTruncated?: boolean }>;
+    };
+    for (const t of parsed.tasks) {
+      expect(t.resultTruncated).toBe(true);
+      expect(t.result.length).toBeGreaterThan(0);
+      expect(t.result.endsWith('MARK')).toBe(true);
+      expect(t.result).not.toContain('...[truncated]...');
+      expect(tasks[0]!.result.startsWith(t.result)).toBe(false);
+    }
+  });
+
   it('sizes results in the form JSON emits them, not their raw length', async () => {
     // Escaping expands a quote or backslash 2x and a control character 6x, so
     // a raw-length budget alone lets the body past the threshold.

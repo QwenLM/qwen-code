@@ -476,17 +476,35 @@ describe('plain sent sub-session launches', () => {
   it('releases the pin when a parked wait times out', async () => {
     const { launcher, callerSessionId, a, b, signal } = await fillListToCap();
     // B never settles, so the wait ends on its timer rather than a change.
-    await expect(
-      launcher.queryOutgoing(
-        {
-          callerSessionId,
-          taskIds: [a.sessionId, b.sessionId],
-          timeoutMs: 20,
-        },
-        signal,
-      ),
-    ).resolves.toMatchObject({ timedOut: true });
+    const waiting = launcher.queryOutgoing(
+      {
+        callerSessionId,
+        taskIds: [a.sessionId, b.sessionId],
+        timeoutMs: 2000,
+      },
+      signal,
+    );
+    // Push the list one row past the cap while the wait is parked, so the
+    // release trim has something to evict. The reply must still carry A's
+    // result: the timeout snapshots before it cleans up.
     await launcher.launchForPerson({ prompt: 'one more', callerSessionId });
+    expect(launcher.listOutgoing(callerSessionId).length).toBeGreaterThan(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    const ended = await waiting;
+    expect(ended['timedOut']).toBe(true);
+    expect(ended['tasks']).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          taskId: a.sessionId,
+          status: 'completed',
+          result: 'answer-A',
+        }),
+      ]),
+    );
+    expect(launcher.listOutgoing(callerSessionId)).toHaveLength(
+      MAX_OUTGOING_PER_CALLER,
+    );
     await expect(
       launcher.queryOutgoing(
         { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },
@@ -496,6 +514,138 @@ describe('plain sent sub-session launches', () => {
       tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
       timedOut: false,
     });
+    launcher.stop();
+  });
+
+  it('trims a caller list once its own pins are gone, even if another caller is parked', async () => {
+    const { launcher, callerSessionId, a, b, signal } = await fillListToCap();
+    // Another caller parks a wait on its own running row. `pinned` is
+    // launcher-wide, so gating the deferred trim on its total would let this
+    // unrelated wait suppress the trim of the first caller's list.
+    const other = await launcher.launch({
+      prompt: 'other caller',
+      completion: 'sent',
+      callerSessionId: 'parent-2',
+    });
+    const otherParked = new AbortController();
+    const otherWaiting = launcher.queryOutgoing(
+      {
+        callerSessionId: 'parent-2',
+        taskIds: [other.sessionId],
+        timeoutMs: 30000,
+      },
+      otherParked.signal,
+    );
+    const parked = new AbortController();
+    const waiting = launcher.queryOutgoing(
+      {
+        callerSessionId,
+        taskIds: [a.sessionId, b.sessionId],
+        timeoutMs: 30000,
+      },
+      parked.signal,
+    );
+    await launcher.launchForPerson({ prompt: 'one more', callerSessionId });
+    expect(launcher.listOutgoing(callerSessionId).length).toBeGreaterThan(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    parked.abort();
+    await expect(waiting).rejects.toBeDefined();
+    expect(launcher.listOutgoing(callerSessionId)).toHaveLength(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    // The other caller's row is still pinned and still readable.
+    await expect(
+      launcher.queryOutgoing(
+        {
+          callerSessionId: 'parent-2',
+          taskIds: [other.sessionId],
+          timeoutMs: 0,
+        },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: other.sessionId, status: 'running' }],
+    });
+    otherParked.abort();
+    await expect(otherWaiting).rejects.toBeDefined();
+    launcher.stop();
+  });
+
+  it('does not pin a person-initiated row a parked wait names', async () => {
+    // `byPerson` rows are never visible, so the pin filter must exclude them
+    // even when the wait names one: otherwise a row the snapshot cannot show
+    // would be unevictable for the whole parked wait.
+    const opts: {
+      blockAfterEvents: boolean;
+      events: (pid: string) => Array<ReturnType<typeof chunk>>;
+    } = { blockAfterEvents: true, events: () => [] };
+    const fake = makeFakeBridge(opts);
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 4,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 4,
+    });
+    const callerSessionId = 'parent-1';
+    for (let i = 0; i < MAX_OUTGOING_PER_CALLER - 3; i++) {
+      await launcher.launchForPerson({
+        prompt: `person ${i}`,
+        callerSessionId,
+      });
+    }
+    opts.blockAfterEvents = false;
+    opts.events = (pid) => [chunk('answer-A'), turnComplete(pid)];
+    const a = await launcher.launch({
+      prompt: 'A',
+      completion: 'sent',
+      callerSessionId,
+    });
+    const person = await launcher.launchForPerson({
+      prompt: 'person settles',
+      callerSessionId,
+    });
+    opts.blockAfterEvents = true;
+    opts.events = () => [];
+    const b = await launcher.launch({
+      prompt: 'B',
+      completion: 'sent',
+      callerSessionId,
+    });
+    const signal = new AbortController().signal;
+    await vi.waitFor(async () =>
+      expect(
+        await launcher.queryOutgoing(
+          {
+            callerSessionId,
+            taskIds: [a.sessionId, person.sessionId],
+            timeoutMs: 0,
+          },
+          signal,
+        ),
+      ).toMatchObject({
+        tasks: [
+          { taskId: a.sessionId, status: 'completed' },
+          { taskId: person.sessionId, status: 'unavailable' },
+        ],
+      }),
+    );
+    const parked = new AbortController();
+    const waiting = launcher.queryOutgoing(
+      {
+        callerSessionId,
+        taskIds: [a.sessionId, person.sessionId, b.sessionId],
+        timeoutMs: 30000,
+      },
+      parked.signal,
+    );
+    await launcher.launchForPerson({ prompt: 'one more', callerSessionId });
+    const rows = launcher.listOutgoing(callerSessionId);
+    expect(rows.some((r) => r.id === person.sessionId)).toBe(false);
+    expect(rows.some((r) => r.id === a.sessionId)).toBe(true);
+    expect(rows).toHaveLength(MAX_OUTGOING_PER_CALLER);
+    parked.abort();
+    await expect(waiting).rejects.toBeDefined();
     launcher.stop();
   });
 
