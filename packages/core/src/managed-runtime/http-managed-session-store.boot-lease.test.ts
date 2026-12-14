@@ -51,7 +51,10 @@ function grant(writerGeneration: number, leaseMs: number, bootLease: boolean) {
  * `refuseRenewal` and commits with `refuseCommit`; while `unavailable` is
  * set, renewals fail with a 503. `bootLease` is what its grants advertise.
  */
-function bootLeaseStore(sessionKey: ManagedSessionKey = SESSION_KEY) {
+function bootLeaseStore(
+  sessionKey: ManagedSessionKey = SESSION_KEY,
+  leaseDurationMs?: number,
+) {
   const state = {
     bootLease: true,
     refuseRenewal: undefined as unknown,
@@ -100,6 +103,7 @@ function bootLeaseStore(sessionKey: ManagedSessionKey = SESSION_KEY) {
     sessionKey,
     writerId: '11111111-1111-4111-8111-111111111111',
     writerToken: 'a'.repeat(32),
+    ...(leaseDurationMs !== undefined ? { leaseDurationMs } : {}),
     fetchFn,
   });
   return { state, stores };
@@ -248,6 +252,56 @@ describe('HTTP Managed Session store boot lease', () => {
       expect(state.acquires).toBe(2);
     } finally {
       await stores.stopLocal();
+    }
+  });
+
+  it('keeps a configured lease shorter than 60s instead of lengthening it to 300s', async () => {
+    vi.useFakeTimers();
+    const { state, stores } = bootLeaseStore(SESSION_KEY, 5_000);
+    try {
+      const journal = await stores.journalStore.open({
+        sessionKey: SESSION_KEY,
+      });
+      expect(journal.bootLeaseDurationMs?.()).toBeUndefined();
+      expect(stores.longestWriterLeaseMs()).toBe(5_000);
+
+      await vi.advanceTimersByTimeAsync(2_499);
+      expect(state.renewals).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state.renewals).toEqual([5_000]);
+      expect(stores.longestWriterLeaseMs()).toBe(5_000);
+
+      // A boot lapse refusal still expires the grant and re-acquires cleanly.
+      state.refuseRenewal = BOOT_LAPSED;
+      await expect(stores.resumeWriterRenewal()).resolves.toBe(true);
+      expect(state.acquires).toBe(2);
+      expect(stores.longestWriterLeaseMs()).toBe(5_000);
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+
+  it('lengthens leases configured at or above 60s and keeps 59999ms unchanged', async () => {
+    const short = bootLeaseStore(SESSION_KEY, 59_999);
+    const exact = bootLeaseStore(SESSION_KEY, 60_000);
+    const longer = bootLeaseStore(SESSION_KEY, 120_000);
+    try {
+      const shortJournal = await short.stores.journalStore.open({
+        sessionKey: SESSION_KEY,
+      });
+      const exactJournal = await exact.stores.journalStore.open({
+        sessionKey: SESSION_KEY,
+      });
+      const longerJournal = await longer.stores.journalStore.open({
+        sessionKey: SESSION_KEY,
+      });
+      expect(shortJournal.bootLeaseDurationMs?.()).toBeUndefined();
+      expect(exactJournal.bootLeaseDurationMs?.()).toBe(300_000);
+      expect(longerJournal.bootLeaseDurationMs?.()).toBe(300_000);
+    } finally {
+      await short.stores.stopLocal();
+      await exact.stores.stopLocal();
+      await longer.stores.stopLocal();
     }
   });
 });

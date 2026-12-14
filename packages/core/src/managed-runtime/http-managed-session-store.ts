@@ -3736,9 +3736,15 @@ class ManagedSessionStoreHttpClient {
     return this.longestLeaseMs;
   }
 
-  /** The lease an activation claims while the grant carries a boot lease. */
+  /**
+   * The lease an activation claims while the grant carries a boot lease.
+   * Only lengthens leases configured at or above the 60 s default; a shorter
+   * configured `leaseDurationMs` asks for a tighter expiry bound than the 60 s
+   * boot lease provides.
+   */
   bootLeaseMs(): number | undefined {
-    return this.grant?.bootLease === true
+    return this.grant?.bootLease === true &&
+      this.leaseDurationMs >= DEFAULT_LEASE_DURATION_MS
       ? HTTP_MANAGED_SESSION_STORE_CONTRACT.maximumLeaseDurationMs
       : undefined;
   }
