@@ -97,10 +97,11 @@ export function buildOfflineEnv(env = process.env) {
   return childEnv;
 }
 
-function makeGitRunner(cwd) {
+function makeGitRunner(cwd, env) {
   return (...args) =>
     execFileSync('git', args, {
       cwd,
+      env,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
@@ -163,8 +164,9 @@ export async function main({
     return 0;
   }
 
+  const childEnv = buildOfflineEnv(env);
   let repoRoot = cwd;
-  const initialGit = runGit ?? makeGitRunner(cwd);
+  const initialGit = runGit ?? makeGitRunner(cwd, childEnv);
   try {
     const topLevel = initialGit('rev-parse', '--show-toplevel');
     if (topLevel) repoRoot = topLevel;
@@ -172,7 +174,7 @@ export async function main({
     return 0;
   }
 
-  const git = runGit ?? makeGitRunner(repoRoot);
+  const git = runGit ?? makeGitRunner(repoRoot, childEnv);
   const rawStdin = stdinText !== undefined ? stdinText : await readStdinText();
   const refs = parsePrePushRefs(rawStdin);
 
@@ -193,7 +195,6 @@ export async function main({
     return 0;
   }
 
-  const childEnv = buildOfflineEnv(env);
   let failed = false;
 
   for (const headSha of targetHeads) {

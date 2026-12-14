@@ -48,6 +48,15 @@ const PARTIAL = [
   'remote.origin.promisor=true',
 ];
 
+// A blobless clone lazily fetches whatever `git diff`/`git show` asks for, and
+// PARTIAL above opts into that on purpose — so offline mode has to forbid the
+// transport. Same pair scripts/pre-push.mjs hardens its child guards with:
+// GIT_NO_LAZY_FETCH needs Git 2.45+, so GIT_ALLOW_PROTOCOL covers older git.
+const OFFLINE_GIT_ENV = {
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_ALLOW_PROTOCOL: 'none',
+};
+
 export function isTrackedTestFile(filePath) {
   const normalized = filePath.replace(/\\/g, '/');
   if (EXCLUDED_PATH_RE.test(normalized)) return false;
@@ -235,12 +244,19 @@ export async function hasBypassLabel({ fetchJson, repo, prNumber }) {
   return pr.labels.some((label) => label?.name === BYPASS_LABEL);
 }
 
-async function git(...args) {
+async function gitWith(env, ...args) {
   const { stdout } = await execFileAsync('git', args, {
     maxBuffer: 64 * 1024 * 1024,
     timeout: 120_000,
+    env,
   });
   return stdout;
+}
+
+const git = (...args) => gitWith(undefined, ...args);
+
+function makeOfflineGit(env) {
+  return (...args) => gitWith({ ...env, ...OFFLINE_GIT_ENV }, ...args);
 }
 
 function defaultReadLines(filePath) {
@@ -387,7 +403,7 @@ function parseCliArgs(argv) {
 export async function main({
   argv = process.argv.slice(2),
   env = process.env,
-  runGit = git,
+  runGit,
   measureFn = measure,
 } = {}) {
   const args = parseCliArgs(argv);
@@ -403,6 +419,7 @@ export async function main({
   const baseSha = args.base || BASE_SHA || '';
   const headSha = args.head || HEAD_SHA || (args.base ? 'HEAD' : '');
   const offlineCliMode = Boolean(args.base);
+  const gitRunner = runGit ?? (offlineCliMode ? makeOfflineGit(env) : git);
 
   if (
     !offlineCliMode &&
@@ -424,13 +441,13 @@ export async function main({
   try {
     const measureOptions = {
       fetchJson,
-      runGit,
+      runGit: gitRunner,
       repo: GITHUB_REPOSITORY,
       baseSha,
       headSha,
     };
     if (offlineCliMode) {
-      measureOptions.readLines = makeRevisionLineReader(runGit, headSha);
+      measureOptions.readLines = makeRevisionLineReader(gitRunner, headSha);
     }
     measured = await measureFn(measureOptions);
   } catch (error) {

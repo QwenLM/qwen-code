@@ -686,6 +686,124 @@ test('main supports offline --base/--head mode using git merge-base without GITH
   }
 });
 
+test('offline --base/--head mode fails closed instead of fetching a missing object', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-offline-nonet-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const gitSync = (cwd, ...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();
+  // Probe with the transport blocked, or the probe itself fetches the object.
+  const blobMissing = (cwd, blob) => {
+    try {
+      execFileSync('git', ['cat-file', '-e', blob], {
+        cwd,
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          GIT_NO_LAZY_FETCH: '1',
+          GIT_ALLOW_PROTOCOL: 'none',
+        },
+      });
+      return false;
+    } catch {
+      return true;
+    }
+  };
+
+  try {
+    const origin = join(dir, 'origin.git');
+    const work = join(dir, 'work');
+    mkdirSync(origin);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    gitSync(origin, 'init', '--bare', '--initial-branch=main');
+    gitSync(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+
+    gitSync(work, 'init', '--initial-branch=main');
+    // Keeps the base blob loose so it can be removed below.
+    gitSync(work, 'config', 'gc.auto', '0');
+    gitSync(work, 'remote', 'add', 'origin', origin);
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(2600),
+    );
+    gitSync(work, 'add', '.');
+    gitSync(work, 'commit', '-m', 'base');
+    const baseSha = gitSync(work, 'rev-parse', 'HEAD');
+    const baseBlob = gitSync(
+      work,
+      'rev-parse',
+      'HEAD:packages/core/src/big.test.ts',
+    );
+
+    writeFileSync(
+      join(work, 'packages/core/src/big.test.ts'),
+      'line\n'.repeat(2640),
+    );
+    gitSync(work, 'commit', '-am', 'grow oversized test');
+    const headSha = gitSync(work, 'rev-parse', 'HEAD');
+    gitSync(work, 'push', 'origin', 'HEAD:refs/heads/main');
+
+    // Blobless-clone shape without `--filter`: the base blob is gone locally
+    // and `origin` is the promisor remote able to serve it.
+    rmSync(
+      join(work, '.git', 'objects', baseBlob.slice(0, 2), baseBlob.slice(2)),
+    );
+    gitSync(work, 'config', 'core.repositoryformatversion', '1');
+    gitSync(work, 'config', 'extensions.partialClone', 'origin');
+    gitSync(work, 'config', 'remote.origin.promisor', 'true');
+    assert.ok(blobMissing(work, baseBlob), 'fixture must start blobless');
+
+    const scriptPath = join(
+      repoRoot,
+      '.github/scripts/check-test-file-size.mjs',
+    );
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.GITHUB_TOKEN;
+    delete cleanEnv.GITHUB_REPOSITORY;
+    delete cleanEnv.BASE_SHA;
+    delete cleanEnv.HEAD_SHA;
+
+    let failed = null;
+    try {
+      execFileSync(
+        process.execPath,
+        [scriptPath, '--base', baseSha, '--head', headSha, '--json'],
+        { cwd: work, encoding: 'utf8', env: cleanEnv },
+      );
+    } catch (error) {
+      failed = error;
+    }
+    assert.ok(failed, 'expected offline mode to fail closed on a missing blob');
+    assert.equal(failed.status, 1);
+    assert.ok(
+      blobMissing(work, baseBlob),
+      'offline mode must not fetch the missing blob',
+    );
+    assert.match(failed.stdout, /could not run/);
+
+    // Positive control: unclamped, the same blob is one lazy fetch away, so the
+    // assertions above cannot pass on a fixture with nothing to fetch.
+    gitSync(
+      work,
+      'diff',
+      '--numstat',
+      '--no-renames',
+      baseSha,
+      headSha,
+      '--',
+      'packages/core/src/big.test.ts',
+    );
+    assert.equal(blobMissing(work, baseBlob), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('ci.yml wires check-test-file-size in lint_and_static before incremental lint fetch', () => {
   const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
   const jobStart = ci.indexOf('\n  lint_and_static:');
