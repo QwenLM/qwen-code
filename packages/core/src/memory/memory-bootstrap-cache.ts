@@ -349,8 +349,19 @@ export async function collectDirectoryTreePathsForWatch(
   let entries;
   try {
     entries = await fs.readdir(rootDir, { withFileTypes: true });
-  } catch {
-    return true;
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    // An absent directory is fully observed: its parent is watched, so creating
+    // it later changes that parent. Any other failure leaves the subtree
+    // unenumerated, and claiming coverage would let an edit inside it go unseen.
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      target.add(path.dirname(rootDir));
+      return target.size <= limit;
+    }
+    return false;
   }
   for (const entry of entries) {
     if (target.size >= limit) return false;

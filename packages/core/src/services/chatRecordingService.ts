@@ -5116,6 +5116,7 @@ export class ChatRecordingService {
     this.idleTrimState.resetFromRestoredRecords(
       messages,
       this.turnParentUuids.length,
+      this.getSessionId(),
     );
     this.advanceBranch();
     this.pendingBranchToolCalls = collectPendingBranchToolCalls(messages);

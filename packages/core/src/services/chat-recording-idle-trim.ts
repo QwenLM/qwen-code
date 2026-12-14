@@ -16,6 +16,7 @@ import {
 } from './branch-points.js';
 import { getToolCallFingerprint } from '../core/toolCallIdUtils.js';
 import { canonicalToolName } from '../tools/tool-names.js';
+import { getSessionTurnRecordHint } from './session-turn-state.js';
 
 interface TrackedCompressionEntry {
   uuid: string;
@@ -211,12 +212,22 @@ export class ChatRecordingIdleTrimState {
   resetFromRestoredRecords(
     records: readonly ChatRecord[],
     turnCount: number,
+    sessionId?: string,
   ): void {
     this.compressions = [];
     this.hookLifecycleExecutions = [];
     let runningTurns = 0;
     for (const record of records) {
-      if (record.type === 'user' && !record.isSidechain) {
+      // Count turns on the same scale `collectSessionTurnState` uses: only
+      // records that produce a turn parent are turns. Counting every
+      // non-sidechain user record (mid-turn notes, notifications, agent
+      // mentions, ...) would push a restored compression past its real turn and
+      // let the next rewind prune it.
+      if (
+        record.type === 'user' &&
+        getSessionTurnRecordHint(record, sessionId ?? record.sessionId ?? '')
+          .turnParentUuid !== undefined
+      ) {
         runningTurns = Math.min(runningTurns + 1, turnCount);
       }
       this.recordAppended(record, runningTurns);

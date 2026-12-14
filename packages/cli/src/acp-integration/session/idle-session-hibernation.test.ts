@@ -151,7 +151,21 @@ async function createHibernationHarness(
     });
   }
   if (options.withCompression) {
+    // Real fast-compression keeps entry 0 (the startup reminder) inside the
+    // compressed history, so the rebuilt history already opens with it.
+    const preludeEntry: Content | undefined =
+      options.withPrelude !== false
+        ? {
+            role: 'user',
+            parts: [
+              {
+                text: '<system-reminder>\nStartup environment context\n</system-reminder>',
+              },
+            ],
+          }
+        : undefined;
     const compressed: Content[] = [
+      ...(preludeEntry ? [preludeEntry] : []),
       { role: 'user', parts: [{ text: 'compressed summary' }] },
       { role: 'model', parts: [{ text: 'understood summary' }] },
     ];
@@ -171,12 +185,7 @@ async function createHibernationHarness(
       role: 'model',
       parts: [{ text: 'reply after compress' }],
     };
-    history = [
-      ...history.slice(0, options.withPrelude !== false ? 1 : 0),
-      ...compressed,
-      postUser,
-      postModel,
-    ];
+    history = [...compressed, postUser, postModel];
     recorder.recordUserMessage(
       'after compress',
       undefined,
@@ -198,6 +207,8 @@ async function createHibernationHarness(
     pendingDeletedMessages: false,
     askUserQuestionRestore: false,
     waitingManagedBinding: false,
+    pendingExternalAgentContext: false,
+    pendingRecovery: false,
   };
 
   let clock = 1_000_000;
@@ -212,6 +223,8 @@ async function createHibernationHarness(
     shouldHintAskUserQuestionRestore: () => hostState.askUserQuestionRestore,
     isWaitingForManagedConversationBinding: () =>
       hostState.waitingManagedBinding,
+    hasPendingExternalAgentContext: () => hostState.pendingExternalAgentContext,
+    hasPendingRecovery: () => hostState.pendingRecovery,
   };
 
   const controller = new SessionHibernationController(host, () => clock);
@@ -268,7 +281,8 @@ describe('ACP idle session memory hibernation', () => {
     h.advanceTime(60_000);
     const result = await h.controller.tryHibernate(60_000);
     expect(result.hibernated).toBe(true);
-    expect(result.releasedHistoryEntries).toBe(5);
+    // The startup prelude stays pinned, so only the remaining entries count.
+    expect(result.releasedHistoryEntries).toBe(4);
     expect(result.releasedBranchRecords).toBeGreaterThan(0);
     expect(h.controller.isHibernated).toBe(true);
     expect(h.history).toEqual([]);
@@ -313,6 +327,12 @@ describe('ACP idle session memory hibernation', () => {
       { waitingManagedBinding: true },
       'pending_managed_binding',
     ],
+    [
+      'pending external agent context',
+      { pendingExternalAgentContext: true },
+      'pending_external_agent_context',
+    ],
+    ['pending recovery', { pendingRecovery: true }, 'pending_recovery'],
     ['disposed or closing', { disposedOrClosing: true }, 'disposed'],
   ] as const)(
     'never hibernates when blocked by %s',
@@ -432,6 +452,11 @@ describe('ACP idle session memory hibernation', () => {
     ).toBe(true);
     expect(
       HYDRATING_ACP_EXT_METHODS.has(SERVE_CONTROL_EXT_METHODS.sessionCd),
+    ).toBe(true);
+    expect(
+      HYDRATING_ACP_EXT_METHODS.has(
+        SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+      ),
     ).toBe(true);
 
     // Polling routes must NOT wake hibernated sessions.

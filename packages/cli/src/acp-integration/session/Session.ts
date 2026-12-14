@@ -2734,6 +2734,9 @@ export class Session implements SessionContext {
       isWaitingForManagedConversationBinding: () =>
         this.requiresManagedConversationBinding &&
         !this.managedConversationBinding,
+      hasPendingExternalAgentContext: () =>
+        this.pendingExternalAgentContext.size > 0,
+      hasPendingRecovery: () => this.getRecoveryStatus().canContinue,
     });
     this.unsubscribeHookBusChange = this.config.onMessageBusChange?.((bus) => {
       this.unsubscribeHookProgress?.();
@@ -3089,9 +3092,22 @@ export class Session implements SessionContext {
     ) {
       return;
     }
+    if (this.goalQueue.length === 0) return;
+    try {
+      await this.hibernation.ensureHydrated();
+    } catch (error) {
+      // Hydrate before dequeuing so a failure leaves the turn and its permit
+      // untouched, and swallow the rejection so `void this.#drainGoalQueue()`
+      // callers do not see it as unhandled.
+      debugLogger.warn(
+        `ACP Goal continuation hydration failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return;
+    }
     const turn = this.goalQueue.shift();
     if (!turn) return;
-    await this.hibernation.ensureHydrated();
 
     this.goalProcessing = true;
     this.#activeWorkChanged();

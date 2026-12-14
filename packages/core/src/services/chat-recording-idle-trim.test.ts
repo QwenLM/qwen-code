@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { ChatRecordingService } from './chatRecordingService.js';
+import { ChatRecordingIdleTrimState } from './chat-recording-idle-trim.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { SessionService } from './sessionService.js';
 
@@ -319,5 +320,50 @@ describe('ChatRecordingService idle branch trim', () => {
       (last?.systemPayload as { summaryPrefixLength?: number })
         .summaryPrefixLength,
     ).toBe(0);
+  });
+
+  it('numbers restored turns like the live turn predicate, so a mid-turn user note cannot get a compression pruned', () => {
+    const sid = '66666666-6666-4666-8666-666666666666';
+    const base = (over: Record<string, unknown>) => ({
+      sessionId: sid,
+      uuid: 'u',
+      parentUuid: null,
+      timestamp: new Date().toISOString(),
+      ...over,
+    });
+    const records = [
+      base({
+        uuid: 'u1',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'turn one' }] },
+      }),
+      base({
+        uuid: 'u2',
+        parentUuid: 'u1',
+        type: 'user',
+        subtype: 'mid_turn_user_message',
+        message: { role: 'user', parts: [{ text: 'note' }] },
+      }),
+      base({
+        uuid: 'c1',
+        parentUuid: 'u2',
+        type: 'system',
+        subtype: 'chat_compression',
+        systemPayload: { compressedHistory: [], summaryPrefixLength: 2 },
+      }),
+      base({
+        uuid: 'u3',
+        parentUuid: 'c1',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'turn two' }] },
+      }),
+    ];
+    const state = new ChatRecordingIdleTrimState();
+    state.resetFromRestoredRecords(records as never, 2, sid);
+    expect(state.lastChatCompressionPayload?.summaryPrefixLength).toBe(2);
+
+    // Rewinding to turn index 1 drops turn two but keeps turn one's compression.
+    state.collectAndPruneRewoundHooks(1, new Set());
+    expect(state.lastChatCompressionPayload?.summaryPrefixLength).toBe(2);
   });
 });

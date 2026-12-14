@@ -56,6 +56,9 @@ export const HYDRATING_ACP_EXT_METHODS: ReadonlySet<string> = new Set([
   SERVE_CONTROL_EXT_METHODS.sessionBranch,
   SERVE_CONTROL_EXT_METHODS.sessionSideTask,
   SERVE_CONTROL_EXT_METHODS.sessionLiveTranscript,
+  // Appends a user entry straight onto the live chat history; without waking
+  // first, the next prompt's rehydration replaces the chat and drops it.
+  SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
 ]);
 
 export interface SessionHibernationHost {
@@ -68,6 +71,8 @@ export interface SessionHibernationHost {
   hasPendingDeletedMessages(): boolean;
   shouldHintAskUserQuestionRestore(): boolean;
   isWaitingForManagedConversationBinding(): boolean;
+  hasPendingExternalAgentContext(): boolean;
+  hasPendingRecovery(): boolean;
 }
 
 export interface SessionHibernationResult {
@@ -78,11 +83,8 @@ export interface SessionHibernationResult {
 }
 
 interface HibernatedSnapshotState {
-  hibernatedAtMs: number;
   prelude: Content[];
   completedToolCallIds: readonly string[];
-  releasedHistoryEntries: number;
-  releasedBranchRecords: number;
   conversationFilePath: string;
   expectedLastRecordUuid: string | null;
 }
@@ -136,8 +138,21 @@ export async function rehydrateSessionHistoryFromTranscript(
       `Cannot rehydrate hibernated session ${config.getSessionId()}: persisted transcript chain is empty`,
     );
   }
+  if (
+    expectedLastRecordUuid !== null &&
+    !records.some((record) => record.uuid === expectedLastRecordUuid)
+  ) {
+    throw new Error(
+      `Cannot rehydrate hibernated session ${config.getSessionId()}: persisted transcript chain no longer contains the hibernation anchor`,
+    );
+  }
   const restored = buildSessionHistoryFromConversation({ messages: records });
-  const fullHistory = [...prelude, ...restored.apiHistory];
+  // A fast compression keeps the startup reminder inside compressedHistory, so
+  // the rebuilt history may already open with it; prepending would duplicate
+  // the startup context and collapse the compressed-prefix accounting.
+  const rebuilt = restored.apiHistory;
+  const fullHistory =
+    getStartupContextLength(rebuilt) > 0 ? rebuilt : [...prelude, ...rebuilt];
   const llmClient = config.getLlmClient();
   if (!llmClient) {
     throw new Error('Cannot rehydrate session without initialized LlmClient');
@@ -174,10 +189,6 @@ export class SessionHibernationController {
 
   get isHibernated(): boolean {
     return this.hibernatedState !== undefined;
-  }
-
-  getLastActivityAtMs(): number {
-    return this.lastActivityAtMs;
   }
 
   touchActivity(): void {
@@ -241,6 +252,16 @@ export class SessionHibernationController {
     }
     if (this.host.isWaitingForManagedConversationBinding()) {
       return 'pending_managed_binding';
+    }
+    if (this.host.hasPendingExternalAgentContext()) {
+      // The transcript already carries the record, so waking would splice the
+      // same agent message into the prompt a second time.
+      return 'pending_external_agent_context';
+    }
+    if (this.host.hasPendingRecovery()) {
+      // Recovery is derived from live history; emptying it would report a
+      // continuable interrupted turn as clean.
+      return 'pending_recovery';
     }
     return undefined;
   }
@@ -355,18 +376,16 @@ export class SessionHibernationController {
 
     const prelude = history.slice(0, startupLen);
     const completedToolCallIds = [...chat.getCompletedToolCallIds()];
-    const releasedHistoryEntries = history.length;
+    // The startup prelude stays pinned in `prelude`, so it is not released.
+    const releasedHistoryEntries = history.length - startupLen;
 
     chat.setHistory([]);
     const releasedBranchRecords = recording.releaseIdleBranchRecords();
     config.getBaseLlmClient?.()?.clearPerModelGeneratorCache?.();
 
     this.hibernatedState = {
-      hibernatedAtMs: this.now(),
       prelude,
       completedToolCallIds,
-      releasedHistoryEntries,
-      releasedBranchRecords,
       conversationFilePath: finalInfo.conversationFilePath,
       expectedLastRecordUuid: finalInfo.lastRecordUuid,
     };
@@ -446,7 +465,6 @@ export interface HibernatableSessionLike {
 
 export interface IdleSessionHibernationManagerOptions {
   idleThresholdMs?: number;
-  sweepIntervalMs?: number;
   getSessions: () => Iterable<HibernatableSessionLike>;
 }
 
@@ -462,13 +480,12 @@ export class IdleSessionHibernationManager {
     this.idleThresholdMs =
       options.idleThresholdMs ?? resolveAcpHibernateIdleMsFromEnv();
     this.sweepIntervalMs =
-      options.sweepIntervalMs ??
-      (this.idleThresholdMs > 0
+      this.idleThresholdMs > 0
         ? Math.min(
             DEFAULT_ACP_HIBERNATE_SWEEP_MS,
             Math.max(100, Math.floor(this.idleThresholdMs / 2)),
           )
-        : 0);
+        : 0;
     this.getSessions = options.getSessions;
   }
 

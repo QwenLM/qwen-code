@@ -385,6 +385,71 @@ describe('memory-bootstrap-cache', () => {
     expect(second.memoryContent).not.toContain('IMPORTED_BODY');
   });
 
+  it('invalidates when a previously missing @import target is created', async () => {
+    const { root, projectA } = createWorkspaceFixture();
+    const docsDir = path.join(projectA, 'docs');
+    fs.mkdirSync(docsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectA, 'QWEN.md'),
+      'ROOT\n@./docs/later.md\n',
+      'utf8',
+    );
+    await ageTreeBackAndSettle(root);
+    const fileService = new FileDiscoveryService(projectA);
+
+    const first = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      fileService,
+      [],
+      true,
+    );
+    expect(first.memoryContent).not.toContain('LATER_TARGET');
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(1);
+
+    fs.writeFileSync(
+      path.join(docsDir, 'later.md'),
+      'LATER_TARGET body\n',
+      'utf8',
+    );
+    const second = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      fileService,
+      [],
+      true,
+    );
+    expect(second.memoryContent).toContain('LATER_TARGET');
+  });
+
+  it('invalidates when a dangling context symlink target is created', async () => {
+    const { root, projectA } = createWorkspaceFixture();
+    const linkPath = path.join(projectA, 'QWEN.md');
+    const targetPath = path.join(projectA, 'real-instructions.md');
+    fs.symlinkSync(targetPath, linkPath);
+    await ageTreeBackAndSettle(root);
+    const fileService = new FileDiscoveryService(projectA);
+
+    const first = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      fileService,
+      [],
+      true,
+    );
+    expect(first.memoryContent).not.toContain('SYMLINK_TARGET');
+
+    fs.writeFileSync(targetPath, 'SYMLINK_TARGET instructions\n', 'utf8');
+    const second = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      fileService,
+      [],
+      true,
+    );
+    expect(second.memoryContent).toContain('SYMLINK_TARGET');
+  });
+
   it('never caches a snapshot whose watched file changed after its content was read', async () => {
     const { root, projectA } = createWorkspaceFixture();
     const projectFile = path.join(projectA, 'QWEN.md');

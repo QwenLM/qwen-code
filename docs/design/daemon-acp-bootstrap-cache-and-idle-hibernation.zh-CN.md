@@ -90,7 +90,7 @@
 - **严格冬眠资格守卫（在 `flush()` 前检查，并在 `flush()` 完成后同步复核，彻底杜绝 TOCTOU 竞态）**：
   - 会话存活、未关闭/未释放、未处于冬眠或水合态，且连续空闲时长 `>= idleThresholdMs`。
   - `session.isIdle()` 为真，且 `session.collectActiveWorkHolds({ includeScheduledTasks: true }).length === 0`、`!session.hasRunningBackgroundTasks()`、`!session.hasPendingPermission()`、`!session.hasPendingDeletedMessages()`、`!session.shouldHintAskUserQuestionRestore()`、`!session.isWaitingForManagedConversationBinding()`。
-  - `recording.canSafelyHibernateHistory()` 为真，且经 `fs.stat()` 确认磁盘 `.jsonl` 文件存在且 `size > 0`。
+  - `recording.getIdleHibernationInfo().canHibernate` 为真，且经 `fs.stat()` 确认磁盘 `.jsonl` 文件存在且 `size > 0`。
   - 会话确实持有可释放的重型状态（`history.length > startupPreludeLength || activeBranchRecords.length > 0`）。
 - **冬眠动作**：
   - 保存极小的启动前导消息（`history.slice(0, getStartupContextLength(history))`，保住原始日期/git 快照与 LLM KV-cache 前缀）及 `completedToolCallIds`。

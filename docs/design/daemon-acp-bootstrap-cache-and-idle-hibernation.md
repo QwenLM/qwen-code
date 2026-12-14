@@ -90,7 +90,7 @@ Two bounded, process-scoped LRU caches with **racy-mtime protection** (`MIN_RACY
 - **Eligibility guards (checked before `flush()` AND re-checked synchronously after `flush()` to eliminate TOCTOU races)**:
   - Session is live, not disposed/closing, not already hibernated/rehydrating, and idle for `>= idleThresholdMs`.
   - `session.isIdle()` is true AND `session.collectActiveWorkHolds({ includeScheduledTasks: true }).length === 0` AND `!session.hasRunningBackgroundTasks()` AND `!session.hasPendingPermission()` AND `!session.hasPendingDeletedMessages()` AND `!session.shouldHintAskUserQuestionRestore()` AND `!session.isWaitingForManagedConversationBinding()`.
-  - `recording.canSafelyHibernateHistory()` is true AND the flushed `.jsonl` file on disk is verified via `fs.stat()` to exist with `size > 0`.
+  - `recording.getIdleHibernationInfo().canHibernate` is true AND the flushed `.jsonl` file on disk is verified via `fs.stat()` to exist with `size > 0`.
   - Session actually holds heavy in-memory state (`history.length > startupPreludeLength || activeBranchRecords.length > 0`).
 - **Hibernation action**:
   - Save the small startup prelude (`history.slice(0, getStartupContextLength(history))`, preserving exact KV-cache prefix and original git/date reminder) and `completedToolCallIds`.

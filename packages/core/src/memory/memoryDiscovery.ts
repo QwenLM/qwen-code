@@ -128,6 +128,7 @@ async function getMemoryFilePathsInternalForEachDir(
     if (!implicitDiscoveryEnabled) {
       watchedDirs?.add(resolvedDir);
       const explicitContextPath = path.join(resolvedDir, memoryFilename);
+      watchedDirs?.add(explicitContextPath);
       try {
         await fs.access(explicitContextPath, fsSync.constants.R_OK);
         allPaths.add(explicitContextPath);
@@ -140,6 +141,7 @@ async function getMemoryFilePathsInternalForEachDir(
     } else {
       // This part that finds the global file always runs.
       watchedDirs?.add(globalQwenDir);
+      watchedDirs?.add(globalMemoryPath);
       try {
         await fs.access(globalMemoryPath, fsSync.constants.R_OK);
         allPaths.add(globalMemoryPath);
@@ -159,6 +161,7 @@ async function getMemoryFilePathsInternalForEachDir(
       // For home directory, only check for QWEN.md directly in the home directory
       watchedDirs?.add(resolvedHome);
       const homeContextPath = path.join(resolvedHome, memoryFilename);
+      watchedDirs?.add(homeContextPath);
       try {
         await fs.access(homeContextPath, fsSync.constants.R_OK);
         if (homeContextPath !== globalMemoryPath) {
@@ -195,6 +198,9 @@ async function getMemoryFilePathsInternalForEachDir(
 
         watchedDirs?.add(currentDir);
         const potentialPath = path.join(currentDir, memoryFilename);
+        // Record the probed candidate even when it is absent or unreadable:
+        // creating or chmod-ing it later must invalidate a cached snapshot.
+        watchedDirs?.add(potentialPath);
         try {
           await fs.access(potentialPath, fsSync.constants.R_OK);
           if (potentialPath !== globalMemoryPath) {
@@ -272,6 +278,7 @@ async function readMemoryFiles(
     notification: InstructionsLoadedNotification,
   ) => void | Promise<void>,
   loadReason: Exclude<InstructionLoadReason, 'include'> = 'session_start',
+  onImportAttempt?: (filePath: string) => void,
 ): Promise<MemoryFileContent[]> {
   // Process files in parallel with concurrency limit to prevent EMFILE errors
   const CONCURRENT_LIMIT = 20; // Higher limit for file reads as they're typically faster
@@ -321,6 +328,7 @@ async function readMemoryFiles(
                   parentFilePath,
                 });
               },
+              ...(onImportAttempt ? { onImportAttempt } : {}),
             },
           );
           await notifyInstructionsLoaded({
@@ -690,6 +698,13 @@ export async function loadServerHierarchicalMemory(
         await options.onInstructionsLoaded?.(notification);
       },
       loadReason,
+      (attemptedPath) => {
+        // A missing import is part of this snapshot's result: watch the path
+        // (and its parent) so creating it later invalidates the snapshot.
+        const resolved = path.resolve(attemptedPath);
+        watchedPaths.add(resolved);
+        watchedPaths.add(path.dirname(resolved));
+      },
     );
     hasUnreadableFile = contentsWithPaths.some((item) => item.content === null);
     // Pass CWD for relative path display in concatenated content
