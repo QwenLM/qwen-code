@@ -3,6 +3,7 @@ import type { DaemonClient, DaemonEvent } from '@qwen-code/sdk/daemon';
 import { useSessionCatalogQueries } from '../../session-catalog/session-catalog-hooks';
 import {
   getSessionCatalogStore,
+  getSessionCatalogQueryKey,
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
 import type { ActivityEntry } from './activity-model';
@@ -148,20 +149,32 @@ export function useActivityCatalog({
   // the panel on "Checking conversations…" with no failure notice and no Retry.
   // Reuse the loop's own stage/commit pair so rows land through the identical
   // merge path, and declare this after the subscription hook so the roots are
-  // already subscribed when the stage runs.
+  // already subscribed when the stage runs. Only live-state daemons need it:
+  // a legacy daemon reads through the store's own background path, and staging
+  // there would re-read the closed-Activity compatibility root a second time.
   useEffect(() => {
-    if (queriesActive && !wasActive.current) {
-      for (const cwd of new Set(
-        initialQueries.map((query) => query.workspaceCwd),
-      )) {
+    if (liveStateEnabled && queriesActive && !wasActive.current) {
+      const byCwd = new Map<string, string[]>();
+      for (const query of initialQueries) {
+        // Only roots the store actually lost need this. A root the
+        // closed-Activity compatibility subscription already read shares this
+        // exact query key, and re-reading it would double that workspace's
+        // catalog request for no new information.
+        const snapshot = store.getSnapshot(query);
+        if (snapshot.page || snapshot.error) continue;
+        const keys = byCwd.get(query.workspaceCwd) ?? [];
+        keys.push(getSessionCatalogQueryKey(query));
+        byCwd.set(query.workspaceCwd, keys);
+      }
+      for (const [cwd, onlyKeys] of byCwd) {
         void store
-          .stageWorkspaceRefresh(cwd)
+          .stageWorkspaceRefresh(cwd, { onlyKeys })
           .then((staged) => store.commitWorkspaceRefresh(staged))
           .catch(() => undefined);
       }
     }
     wasActive.current = queriesActive;
-  }, [initialQueries, queriesActive, store]);
+  }, [initialQueries, liveStateEnabled, queriesActive, store]);
   useEffect(() => {
     const reachable: SessionCatalogQuery[] = [];
     if (queriesActive) {

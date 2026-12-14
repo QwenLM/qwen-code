@@ -35,6 +35,7 @@ const fixtures = vi.hoisted(() => ({
   reload: vi.fn().mockResolvedValue(undefined),
   stage: vi.fn().mockResolvedValue({ workspaceCwd: '/work', pages: [] }),
   commit: vi.fn(() => true),
+  getSnapshot: vi.fn(() => ({ loading: false, stale: false })),
 }));
 vi.mock('./use-closed-activity-attention', () => ({
   useClosedActivityAttention: vi.fn(() => []),
@@ -65,6 +66,8 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   },
 }));
 vi.mock('../../session-catalog/session-catalog-store', () => ({
+  getSessionCatalogQueryKey: (query: { workspaceCwd: string }) =>
+    `key:${query.workspaceCwd}`,
   getSessionCatalogStore: () => ({
     patchSession: fixtures.patch,
     invalidateWorkspace: fixtures.invalidate,
@@ -72,6 +75,7 @@ vi.mock('../../session-catalog/session-catalog-store', () => ({
     refresh: fixtures.reload,
     stageWorkspaceRefresh: fixtures.stage,
     commitWorkspaceRefresh: fixtures.commit,
+    getSnapshot: fixtures.getSnapshot,
   }),
 }));
 
@@ -166,6 +170,7 @@ describe('activity controller', () => {
     fixtures.reload.mockResolvedValue(undefined);
     fixtures.stage.mockResolvedValue({ workspaceCwd: '/work', pages: [] });
     fixtures.commit.mockReturnValue(true);
+    fixtures.getSnapshot.mockReturnValue({ loading: false, stale: false });
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     fixtures.snapshots = [
       {
@@ -374,8 +379,33 @@ describe('activity controller', () => {
     // Arming a live-state refresh is not enough: the entry was evicted while
     // closed, so a workspace whose catalog fails would never be read and the
     // panel would sit on "Checking conversations…" with no failure notice.
-    expect(fixtures.stage).toHaveBeenCalledWith('/work');
+    expect(fixtures.stage).toHaveBeenCalledWith('/work', {
+      onlyKeys: ['key:/work'],
+    });
     expect(fixtures.commit).toHaveBeenCalled();
+  });
+
+  it('REG-1: a root the compatibility subscription already read is not re-read on open', async () => {
+    fixtures.getSnapshot.mockReturnValue({
+      loading: false,
+      stale: false,
+      page: { sessions: [] },
+    });
+    open = false;
+    await render();
+    open = true;
+    await render();
+    expect(fixtures.stage).not.toHaveBeenCalled();
+  });
+
+  it('REG-1: a legacy daemon does not stage on open, which would re-read the compatibility root twice', async () => {
+    liveStateEnabled = false;
+    open = false;
+    await render();
+    open = true;
+    await render();
+    expect(fixtures.stage).not.toHaveBeenCalled();
+    liveStateEnabled = true;
   });
 
   it.each(['error', 'truncated', 'liveMergeFailed'] as const)(

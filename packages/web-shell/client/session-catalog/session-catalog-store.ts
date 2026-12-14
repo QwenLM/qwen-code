@@ -1383,6 +1383,7 @@ export class SessionCatalogStore {
 
   async stageWorkspaceRefresh(
     workspaceCwd: string,
+    options: { onlyKeys?: readonly string[] } = {},
   ): Promise<StagedWorkspaceSessionCatalog> {
     if (this.paused) throw new DaemonUnavailableError();
     const workspaceEntries = [...this.entries.values()].filter(
@@ -1397,6 +1398,9 @@ export class SessionCatalogStore {
     }
     const targets: Array<{ entry: CatalogEntry; revision: number }> = [];
     for (const entry of workspaceEntries) {
+      // A caller reconciling only its own pages must not re-read a sibling
+      // subscription's page — the closed-Activity compatibility root, for one.
+      if (options.onlyKeys && !options.onlyKeys.includes(entry.key)) continue;
       if (retainsLandedStagedPage(entry)) continue;
       if (
         entry.subscribers.size > 0 ||
