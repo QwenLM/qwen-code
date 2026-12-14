@@ -18,6 +18,8 @@ export interface AutofixPrStartSessionRequest {
   prompt: string;
   workspaceCwd?: string;
   sessionTitle?: string;
+  /** Propagate non-silent dispatch failures to the fleet controller. */
+  surfaceFailure?: boolean;
 }
 
 export interface AutofixPrInSessionRequest {
@@ -27,6 +29,10 @@ export interface AutofixPrInSessionRequest {
   workspaceCwd?: string;
   /** Localized copy for a dispatch failure; defaults to the start copy. */
   failureFallback?: string;
+  /** Keep the current view instead of switching to chat (fleet fallback). */
+  keepView?: boolean;
+  /** Propagate non-silent dispatch failures to the fleet controller. */
+  surfaceFailure?: boolean;
 }
 
 export interface AutofixPrDirectStartRequest {
@@ -63,11 +69,12 @@ export type AutofixPrFleetNotice =
       kind: 'batch_partial_failure';
       started: number;
       total: number;
-      failed: number;
+      failed: AutofixPrBatchStartSummary['failed'];
     }
   | { kind: 'single_degraded'; prNumber: number }
   | { kind: 'paused' }
   | { kind: 'resumed' }
+  | { kind: 'control_unsupported' }
   | { kind: 'error'; message: string };
 
 export interface AutofixPrFleetContextValue {
@@ -76,7 +83,12 @@ export interface AutofixPrFleetContextValue {
   setAuditOnStart: (auditOnStart: boolean) => void;
   snapshot: AutofixPrFleetSnapshot | null;
   fleetApiAvailable: boolean;
+  fleetMutationAvailable: boolean;
+  /** Whether the Slice 1 direct-start REST route is usable on this daemon. */
+  directStartAvailable: boolean;
   pendingPrKeys: ReadonlySet<string>;
+  /** Targets admitted to a running batch but not yet dispatched. */
+  admittedPrKeys: ReadonlySet<string>;
   queuedPrKeys: ReadonlySet<string>;
   busyAction: 'pause' | 'resume' | 'batch' | null;
   batchProgress: { completed: number; total: number } | null;

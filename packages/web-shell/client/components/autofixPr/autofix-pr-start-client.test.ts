@@ -39,8 +39,11 @@ describe('autofix-pr-start-client', () => {
     });
 
     expect(result).toEqual({ ok: true, queued: true, state: 'queued' });
+    expect(buildStartWatchPath('/repo/my project', 'sess/1')).toBe(
+      '/workspaces/%2Frepo%2Fmy%20project/sessions/sess%2F1/autofix-pr/start',
+    );
     expect(requestRest).toHaveBeenCalledWith(
-      buildStartWatchPath('/repo/my project', 'sess/1'),
+      '/workspaces/%2Frepo%2Fmy%20project/sessions/sess%2F1/autofix-pr/start',
       expect.objectContaining({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -94,6 +97,79 @@ describe('autofix-pr-start-client', () => {
       unsupported: false,
       status: 403,
       error: 'workspace untrusted',
+    });
+  });
+
+  it('treats a scoped 404 workspace_not_found as a per-target error instead of an unsupported route', async () => {
+    const client = createAutofixPrStartClient({
+      requestRest: vi
+        .fn()
+        .mockResolvedValue(jsonResponse({ error: 'workspace_not_found' }, 404)),
+    });
+    expect(
+      await client.startWatch({
+        workspaceSelector: 'ws-missing',
+        sessionId: 'sess-1',
+        prUrl: 'https://github.com/acme/widgets/pull/7',
+        prNumber: 7,
+        mode: 'auto',
+        autonomous: true,
+        auditOnStart: false,
+      }),
+    ).toEqual({
+      ok: false,
+      unsupported: false,
+      status: 404,
+      error: 'workspace_not_found',
+    });
+
+    const sessionMissingClient = createAutofixPrStartClient({
+      requestRest: vi
+        .fn()
+        .mockResolvedValue(
+          new Response('{"code":"session_not_found"}', { status: 404 }),
+        ),
+    });
+    expect(
+      await sessionMissingClient.startWatch({
+        workspaceSelector: 'ws-1',
+        sessionId: 'sess-missing',
+        prUrl: 'https://github.com/acme/widgets/pull/7',
+        prNumber: 7,
+        mode: 'auto',
+        autonomous: true,
+        auditOnStart: false,
+      }),
+    ).toEqual({
+      ok: false,
+      unsupported: false,
+      status: 404,
+      error: 'session_not_found',
+    });
+  });
+
+  it('classifies an unparseable 2xx fleet payload as a transient error, not unsupported', async () => {
+    const client = createAutofixPrStartClient({
+      requestRest: vi.fn().mockResolvedValue(
+        new Response('<html>proxy error</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      ),
+    });
+    const res = await client.getFleet();
+    expect(res.supported).toBe(true);
+    expect(res.snapshot).toBeNull();
+    expect(res.error).toEqual(expect.any(String));
+
+    const legacy = createAutofixPrStartClient({
+      requestRest: vi
+        .fn()
+        .mockResolvedValue(new Response('Not found', { status: 404 })),
+    });
+    expect(await legacy.getFleet()).toEqual({
+      supported: false,
+      snapshot: null,
     });
   });
 

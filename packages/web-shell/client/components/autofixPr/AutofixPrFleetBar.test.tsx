@@ -58,6 +58,8 @@ function makeProps(
       items: [],
     },
     fleetApiAvailable: true,
+    fleetMutationAvailable: true,
+    directStartAvailable: true,
     busyAction: null,
     batchProgress: null,
     onPauseAll: vi.fn(),
@@ -287,6 +289,192 @@ describe('AutofixPrFleetBar', () => {
     expect(
       badgeRoot.querySelector('[data-fleet-badge="conflict"]')?.textContent,
     ).toBe('合并冲突');
+
+    act(() => bRoot.unmount());
+    badgeRoot.remove();
+  });
+
+  it('distinguishes no startable open PRs from all-watched when unwatched count is non-zero', () => {
+    const props = makeProps({
+      batchTargetCount: 0,
+      counts: {
+        all: 8,
+        readyToMerge: 2,
+        needsHuman: 1,
+        active: 3,
+        fixing: 1,
+        queued: 1,
+        watching: 1,
+        unwatched: 8,
+      },
+    });
+    const el = renderBar(props);
+    const watchAll = el.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-watch-all"]',
+    )!;
+    expect(watchAll.disabled).toBe(true);
+    expect(watchAll.textContent).toContain('No startable open PRs');
+    expect(watchAll.textContent).not.toContain('All open PRs watched');
+  });
+
+  it('disables Watch all and Pause/Resume for any in-flight busyAction', () => {
+    const pauseBusy = renderBar(
+      makeProps({ busyAction: 'pause', batchTargetCount: 2 }),
+    );
+    expect(
+      pauseBusy.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-watch-all"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      pauseBusy.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-pause-resume"]',
+      )!.disabled,
+    ).toBe(true);
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const batchBusy = renderBar(makeProps({ busyAction: 'batch' }));
+    expect(
+      batchBusy.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-pause-resume"]',
+      )!.disabled,
+    ).toBe(true);
+  });
+
+  it('keeps a permanently mounted status live region and updates its text for notices', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const props = makeProps({ notice: null });
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrFleetBar {...props} />
+        </I18nProvider>,
+      );
+    });
+    const region = container.querySelector('[role="status"]');
+    expect(region).not.toBeNull();
+    expect(region?.textContent).toBe('');
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrFleetBar
+            {...props}
+            notice={{ kind: 'batch_started', started: 3, queued: 0 }}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      'Started watching 3 open PRs.',
+    );
+  });
+
+  it('renders per-PR failure details in a partial-failure notice', () => {
+    const el = renderBar(
+      makeProps({
+        notice: {
+          kind: 'batch_partial_failure',
+          started: 1,
+          total: 3,
+          failed: [
+            {
+              prNumber: 405,
+              prUrl: 'https://github.com/acme/widgets/pull/405',
+              error: 'rate limited',
+            },
+            {
+              prNumber: 406,
+              prUrl: 'https://github.com/acme/widgets/pull/406',
+              error: 'timeout',
+            },
+          ],
+        },
+      }),
+    );
+    const notice = el.querySelector('[data-testid="watch-fleet-notice"]');
+    expect(notice?.textContent).toContain('Started 1/3 PRs; 2 failed.');
+    const details = el.querySelector(
+      '[data-testid="watch-fleet-notice-failures"]',
+    );
+    expect(details?.textContent).toContain('#405: rate limited');
+    expect(details?.textContent).toContain('#406: timeout');
+  });
+
+  it('disables automation preference controls when direct start is unavailable and hides pause when mutation is unsupported', () => {
+    const el = renderBar(
+      makeProps({ directStartAvailable: false, fleetMutationAvailable: false }),
+    );
+    expect(
+      el.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-mode-auto"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      el.querySelector<HTMLButtonElement>(
+        '[data-testid="watch-fleet-mode-ask"]',
+      )!.disabled,
+    ).toBe(true);
+    const audit = el.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-audit-toggle"]',
+    )!;
+    expect(audit.disabled).toBe(true);
+    expect(audit.title).toContain('Background direct start is unavailable');
+    expect(
+      el.querySelector('[data-testid="watch-fleet-queue-status"]'),
+    ).not.toBeNull();
+    expect(
+      el.querySelector('[data-testid="watch-fleet-pause-resume"]'),
+    ).toBeNull();
+  });
+
+  it('surfaces fleet item reasons on blocked and failed badges', () => {
+    const classified = classifyOpenPrFleet([
+      {
+        prNumber: 501,
+        prUrl: 'https://github.com/acme/widgets/pull/501',
+        fleetItem: {
+          prKey: 'github.com/acme/widgets#501',
+          state: 'blocked',
+          reason: 'Merge conflict requires manual resolution',
+        },
+      },
+      {
+        prNumber: 502,
+        prUrl: 'https://github.com/acme/widgets/pull/502',
+        fleetItem: {
+          prKey: 'github.com/acme/widgets#502',
+          state: 'failed',
+          reason: 'CI runner unavailable',
+        },
+      },
+    ]);
+    const badgeRoot = document.createElement('div');
+    document.body.appendChild(badgeRoot);
+    const bRoot = createRoot(badgeRoot);
+    act(() => {
+      bRoot.render(
+        <I18nProvider language="en">
+          {classified.map((item) => (
+            <WatchFleetPrBadges key={item.prKey} item={item} />
+          ))}
+        </I18nProvider>,
+      );
+    });
+    const blocked = badgeRoot.querySelector('[data-fleet-badge="blocked"]');
+    const failed = badgeRoot.querySelector('[data-fleet-badge="failed"]');
+    expect(blocked?.getAttribute('title')).toBe(
+      'Merge conflict requires manual resolution',
+    );
+    expect(blocked?.getAttribute('aria-label')).toContain(
+      'Merge conflict requires manual resolution',
+    );
+    expect(failed?.getAttribute('title')).toBe('CI runner unavailable');
 
     act(() => bRoot.unmount());
     badgeRoot.remove();

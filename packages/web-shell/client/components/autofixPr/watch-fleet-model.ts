@@ -377,6 +377,30 @@ function isMergeConflicting(
   );
 }
 
+function hasZeroUnresolvedThreads(
+  activity: WatchFleetPrActivityInput | undefined,
+): boolean {
+  if (!activity || activity.unresolvedReviewThreadsTruncated === true) {
+    return false;
+  }
+  if (activity.unresolvedReviewThreads !== undefined) {
+    return activity.unresolvedReviewThreads === 0;
+  }
+  // The wire omits a zero thread count
+  // (`pr-watch-observation.ts` normalizes 0 to undefined and the persisted
+  // validators reject a literal 0), so treat absence as zero only when a
+  // comment/thread observation is fresh — the same conservative rule
+  // `getPrAttention` applies before assuming zero unresolved threads.
+  if (activity.commentsObservedAt === undefined) return false;
+  const observed = activity.observedAt ? Date.parse(activity.observedAt) : NaN;
+  const comments = Date.parse(activity.commentsObservedAt);
+  return (
+    Number.isFinite(observed) &&
+    Number.isFinite(comments) &&
+    comments >= observed
+  );
+}
+
 export function classifyPrDecisionBucket(input: {
   activity?: WatchFleetPrActivityInput;
   watchEntry?: IndexedAutofixPrWatch;
@@ -428,15 +452,12 @@ export function classifyPrDecisionBucket(input: {
   const isDraft =
     activity?.isDraft === true ||
     normalizeLower(activity?.mergeStateStatus) === 'draft';
-  const hasZeroUnresolvedThreads =
-    activity?.unresolvedReviewThreads === 0 &&
-    activity?.unresolvedReviewThreadsTruncated !== true;
 
   if (
     !isDraft &&
     isApprovedDecision(activity?.reviewDecision) &&
     isChecksPassing(activity?.checks) &&
-    hasZeroUnresolvedThreads &&
+    hasZeroUnresolvedThreads(activity) &&
     isMergeableClean(activity?.mergeable)
   ) {
     return 'ready_to_merge';

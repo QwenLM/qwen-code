@@ -764,7 +764,10 @@ describe('AutofixPrActionButton', () => {
           items: [],
         },
         fleetApiAvailable: true,
+        fleetMutationAvailable: true,
+        directStartAvailable: true,
         pendingPrKeys: new Set(),
+        admittedPrKeys: new Set(),
         queuedPrKeys: new Set(),
         busyAction: null,
         batchProgress: null,
@@ -870,6 +873,44 @@ describe('AutofixPrActionButton', () => {
       expect(
         container?.querySelector('[data-autofix-pr-badge="auto"]')?.textContent,
       ).toBe('Auto');
+    });
+
+    it('surfaces a failed direct start outcome as an alert message', async () => {
+      const { ctx } = makeFleetContext([], {
+        startWatchNonPreemptive: vi.fn().mockResolvedValue({
+          ok: false,
+          transport: 'rest',
+          error: 'boom',
+        }),
+      });
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'sess-bg' },
+      });
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container?.querySelector('[role="alert"]')?.textContent).toBe(
+        'boom',
+      );
+    });
+
+    it('disables a batch-admitted PR button so it cannot be dispatched twice', async () => {
+      const { ctx, fleet } = makeFleetContext([], {
+        admittedPrKeys: new Set(['github.com/acme/widgets#42']),
+      });
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'sess-bg' },
+      });
+      expect(btn?.disabled).toBe(true);
+      expect(btn?.dataset.autofixPrState).toBe('starting');
+      expect(btn?.textContent).toBe('Starting…');
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(fleet.startWatchNonPreemptive).not.toHaveBeenCalled();
     });
   });
 });

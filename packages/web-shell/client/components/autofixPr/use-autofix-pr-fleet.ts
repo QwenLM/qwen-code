@@ -104,7 +104,14 @@ export function useAutofixPrFleet({
 
   const [snapshot, setSnapshot] = useState<AutofixPrFleetSnapshot | null>(null);
   const [fleetApiAvailable, setFleetApiAvailable] = useState(false);
+  const [fleetMutationAvailable, setFleetMutationAvailable] = useState(true);
+  const [directStartAvailable, setDirectStartAvailable] = useState(() =>
+    Boolean(injectedClient || baseUrl),
+  );
   const [pendingPrKeys, setPendingPrKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [admittedPrKeys, setAdmittedPrKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const [localQueuedPrKeys, setLocalQueuedPrKeys] = useState<
@@ -123,11 +130,21 @@ export function useAutofixPrFleet({
 
   const aliveRef = useRef(true);
   const pendingRef = useRef<Set<string>>(new Set());
+  const admittedRef = useRef<Set<string>>(new Set());
+  const busyActionRef = useRef<'pause' | 'resume' | 'batch' | null>(null);
   const fleetUnsupportedRef = useRef(false);
   const startUnsupportedRef = useRef(false);
   const legacySerialQueueRef = useRef<Promise<void>>(Promise.resolve());
   const fleetSeqRef = useRef(0);
   const pollTimerRef = useRef(0);
+
+  const updateBusyAction = useCallback(
+    (next: 'pause' | 'resume' | 'batch' | null) => {
+      busyActionRef.current = next;
+      if (aliveRef.current) setBusyAction(next);
+    },
+    [],
+  );
 
   useEffect(() => {
     aliveRef.current = true;
@@ -144,10 +161,14 @@ export function useAutofixPrFleet({
   useEffect(() => {
     fleetUnsupportedRef.current = false;
     startUnsupportedRef.current = false;
+    admittedRef.current.clear();
+    setAdmittedPrKeys(new Set());
     setSnapshot(null);
     setFleetApiAvailable(false);
+    setFleetMutationAvailable(true);
+    setDirectStartAvailable(Boolean(injectedClient || baseUrl));
     setLocalQueuedPrKeys(new Set());
-  }, [startClient]);
+  }, [baseUrl, injectedClient, startClient]);
 
   const workspaceIdByCwd = useMemo(() => {
     const map = new Map<string, string>();
@@ -205,25 +226,16 @@ export function useAutofixPrFleet({
       fleetUnsupportedRef.current = true;
       setFleetApiAvailable(false);
       setSnapshot(null);
+      setLocalQueuedPrKeys((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
     if (res.snapshot) {
       setFleetApiAvailable(true);
       setSnapshot(res.snapshot);
-      // Clear local queued markers for PRs now present in the live fleet snapshot.
-      const snapshotKeys = new Set(
-        res.snapshot.items.map((item) => item.prKey),
-      );
-      if (snapshotKeys.size > 0) {
-        setLocalQueuedPrKeys((prev) => {
-          let changed = false;
-          const next = new Set(prev);
-          for (const key of snapshotKeys) {
-            if (next.delete(key)) changed = true;
-          }
-          return changed ? next : prev;
-        });
-      }
+      // The live snapshot is authoritative for queued state (its queued items
+      // are unioned into `queuedPrKeys`), so local markers are pruned rather
+      // than left behind when a PR is no longer queued or absent.
+      setLocalQueuedPrKeys((prev) => (prev.size === 0 ? prev : new Set()));
     }
     scheduleNextFleetPoll();
   }, [clearPollTimer, enabled, scheduleNextFleetPoll, startClient]);
@@ -265,14 +277,24 @@ export function useAutofixPrFleet({
   const executeSingleStart = useCallback(
     async (
       request: AutofixPrDirectStartRequest,
-      options: { suppressNotice?: boolean; skipRefresh?: boolean } = {},
+      options: {
+        suppressNotice?: boolean;
+        skipRefresh?: boolean;
+        fromBatch?: boolean;
+      } = {},
     ): Promise<AutofixPrStartOutcome> => {
       const prKey = normalizePrUrlKey(request.prUrl);
       if (prKey && pendingRef.current.has(prKey)) {
         return { ok: true, transport: 'rest', queued: false };
       }
+      if (prKey && admittedRef.current.has(prKey) && !options.fromBatch) {
+        return { ok: true, transport: 'rest', queued: false };
+      }
 
       if (prKey) {
+        if (admittedRef.current.delete(prKey) && aliveRef.current) {
+          setAdmittedPrKeys(new Set(admittedRef.current));
+        }
         pendingRef.current.add(prKey);
         if (aliveRef.current) {
           setPendingPrKeys(new Set(pendingRef.current));
@@ -295,7 +317,12 @@ export function useAutofixPrFleet({
             auditOnStart,
           });
           if (restResult.ok) {
-            if (restResult.queued && prKey && aliveRef.current) {
+            if (
+              restResult.queued &&
+              prKey &&
+              aliveRef.current &&
+              !fleetUnsupportedRef.current
+            ) {
               setLocalQueuedPrKeys((prev) => {
                 const next = new Set(prev);
                 next.add(prKey);
@@ -314,6 +341,7 @@ export function useAutofixPrFleet({
           }
           if (restResult.unsupported) {
             startUnsupportedRef.current = true;
+            if (aliveRef.current) setDirectStartAvailable(false);
           } else {
             if (!options.suppressNotice && aliveRef.current) {
               setLastNotice({ kind: 'error', message: restResult.error });
@@ -335,6 +363,8 @@ export function useAutofixPrFleet({
               prompt: request.fallbackPrompt,
               sessionId,
               workspaceCwd: request.workspaceCwd,
+              keepView: true,
+              surfaceFailure: true,
             }),
           );
           if (degraded && !options.suppressNotice && aliveRef.current) {
@@ -355,6 +385,7 @@ export function useAutofixPrFleet({
             prompt: request.fallbackPrompt,
             workspaceCwd: request.workspaceCwd,
             sessionTitle: request.sessionTitle,
+            surfaceFailure: true,
           }),
         );
         return {
@@ -401,21 +432,33 @@ export function useAutofixPrFleet({
     async (
       targets: ReadonlyArray<AutofixPrDirectStartRequest>,
     ): Promise<AutofixPrBatchStartSummary> => {
+      const emptySummary: AutofixPrBatchStartSummary = {
+        total: 0,
+        started: 0,
+        queued: 0,
+        degradedCount: 0,
+        failed: [],
+      };
+      if (busyActionRef.current !== null) {
+        return emptySummary;
+      }
       const eligible = targets.filter((target) => {
         const key = normalizePrUrlKey(target.prUrl);
-        return !key || !pendingRef.current.has(key);
+        return (
+          !key ||
+          (!pendingRef.current.has(key) && !admittedRef.current.has(key))
+        );
       });
       if (eligible.length === 0) {
-        return {
-          total: 0,
-          started: 0,
-          queued: 0,
-          degradedCount: 0,
-          failed: [],
-        };
+        return emptySummary;
+      }
+      for (const target of eligible) {
+        const key = normalizePrUrlKey(target.prUrl);
+        if (key) admittedRef.current.add(key);
       }
       if (aliveRef.current) {
-        setBusyAction('batch');
+        setAdmittedPrKeys(new Set(admittedRef.current));
+        updateBusyAction('batch');
         setBatchProgress({ completed: 0, total: eligible.length });
       }
       try {
@@ -429,6 +472,7 @@ export function useAutofixPrFleet({
             executeSingleStart(target, {
               suppressNotice: true,
               skipRefresh: true,
+              fromBatch: true,
             }),
         });
         if (aliveRef.current) {
@@ -437,7 +481,7 @@ export function useAutofixPrFleet({
               kind: 'batch_partial_failure',
               started: summary.started,
               total: summary.total,
-              failed: summary.failed.length,
+              failed: summary.failed,
             });
           } else if (summary.degradedCount > 0) {
             setLastNotice({
@@ -457,25 +501,36 @@ export function useAutofixPrFleet({
         void reloadFleet();
         return summary;
       } finally {
+        if (admittedRef.current.size > 0) {
+          admittedRef.current.clear();
+          if (aliveRef.current) setAdmittedPrKeys(new Set());
+        }
         if (aliveRef.current) {
-          setBusyAction((prev) => (prev === 'batch' ? null : prev));
+          updateBusyAction(
+            'batch' === busyActionRef.current ? null : busyActionRef.current,
+          );
           setBatchProgress(null);
+        } else {
+          busyActionRef.current = null;
         }
       }
     },
-    [executeSingleStart, reloadFleet, reloadWatches],
+    [executeSingleStart, reloadFleet, reloadWatches, updateBusyAction],
   );
 
   const pauseFleet = useCallback(async () => {
-    if (!fleetApiAvailable || busyAction !== null) return;
-    setBusyAction('pause');
+    if (!fleetApiAvailable || busyActionRef.current !== null) return;
+    fleetSeqRef.current += 1;
+    updateBusyAction('pause');
+    let reloading = false;
     try {
       const res = await startClient.pauseFleet();
       if (!aliveRef.current) return;
       if (!res.supported) {
-        fleetUnsupportedRef.current = true;
-        setFleetApiAvailable(false);
-        setSnapshot(null);
+        // A missing pause mutation must not latch the fleet read gate: keep
+        // the snapshot and polling alive and only hide the control.
+        setFleetMutationAvailable(false);
+        setLastNotice({ kind: 'control_unsupported' });
         return;
       }
       if (!res.ok) {
@@ -489,26 +544,37 @@ export function useAutofixPrFleet({
         setSnapshot(res.snapshot);
       } else {
         setSnapshot((prev) => (prev ? { ...prev, paused: true } : prev));
+        reloading = true;
         void reloadFleet();
       }
       setLastNotice({ kind: 'paused' });
     } finally {
       if (aliveRef.current) {
-        setBusyAction((prev) => (prev === 'pause' ? null : prev));
+        updateBusyAction(null);
+        if (!reloading) scheduleNextFleetPoll();
+      } else {
+        busyActionRef.current = null;
       }
     }
-  }, [busyAction, fleetApiAvailable, reloadFleet, startClient]);
+  }, [
+    fleetApiAvailable,
+    reloadFleet,
+    scheduleNextFleetPoll,
+    startClient,
+    updateBusyAction,
+  ]);
 
   const resumeFleet = useCallback(async () => {
-    if (!fleetApiAvailable || busyAction !== null) return;
-    setBusyAction('resume');
+    if (!fleetApiAvailable || busyActionRef.current !== null) return;
+    fleetSeqRef.current += 1;
+    updateBusyAction('resume');
+    let reloading = false;
     try {
       const res = await startClient.resumeFleet();
       if (!aliveRef.current) return;
       if (!res.supported) {
-        fleetUnsupportedRef.current = true;
-        setFleetApiAvailable(false);
-        setSnapshot(null);
+        setFleetMutationAvailable(false);
+        setLastNotice({ kind: 'control_unsupported' });
         return;
       }
       if (!res.ok) {
@@ -522,15 +588,25 @@ export function useAutofixPrFleet({
         setSnapshot(res.snapshot);
       } else {
         setSnapshot((prev) => (prev ? { ...prev, paused: false } : prev));
+        reloading = true;
         void reloadFleet();
       }
       setLastNotice({ kind: 'resumed' });
     } finally {
       if (aliveRef.current) {
-        setBusyAction((prev) => (prev === 'resume' ? null : prev));
+        updateBusyAction(null);
+        if (!reloading) scheduleNextFleetPoll();
+      } else {
+        busyActionRef.current = null;
       }
     }
-  }, [busyAction, fleetApiAvailable, reloadFleet, startClient]);
+  }, [
+    fleetApiAvailable,
+    reloadFleet,
+    scheduleNextFleetPoll,
+    startClient,
+    updateBusyAction,
+  ]);
 
   const queuedPrKeys = useMemo<ReadonlySet<string>>(() => {
     const keys = new Set<string>(localQueuedPrKeys);
@@ -549,7 +625,10 @@ export function useAutofixPrFleet({
       setAuditOnStart,
       snapshot,
       fleetApiAvailable,
+      fleetMutationAvailable,
+      directStartAvailable,
       pendingPrKeys,
+      admittedPrKeys,
       queuedPrKeys,
       busyAction,
       batchProgress,
@@ -562,10 +641,13 @@ export function useAutofixPrFleet({
       reloadFleet,
     }),
     [
+      admittedPrKeys,
       batchProgress,
       busyAction,
       clearNotice,
+      directStartAvailable,
       fleetApiAvailable,
+      fleetMutationAvailable,
       lastNotice,
       pauseFleet,
       pendingPrKeys,

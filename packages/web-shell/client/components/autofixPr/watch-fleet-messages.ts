@@ -24,6 +24,7 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.action.watchAll': (v) =>
     `Watch all open PRs (${v?.['count'] ?? 0})`,
   'watchFleet.action.watchAllEmpty': 'All open PRs watched',
+  'watchFleet.action.watchAllUnavailable': 'No startable open PRs',
   'watchFleet.action.watchAllRunning': (v) =>
     `Starting ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
   'watchFleet.action.pauseAll': 'Pause all',
@@ -37,6 +38,8 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.mode.ask': 'Ask',
   'watchFleet.mode.askHint':
     'Ask for confirmation before applying changes each round',
+  'watchFleet.mode.directStartUnavailableHint':
+    'Background direct start is unavailable on this daemon; Auto/Ask and Audit on start apply only when direct start is supported',
   'watchFleet.option.auditOnStart': 'Audit on start',
   'watchFleet.option.auditOnStartHint':
     'Run an initial self-audit when starting a watch',
@@ -70,10 +73,14 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
     `Background direct start is unavailable on this daemon; dispatched ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} PRs sequentially via session fallback.`,
   'watchFleet.notice.batchPartialFailure': (v) =>
     `Started ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} PRs; ${v?.['failed'] ?? 0} failed.`,
+  'watchFleet.notice.batchFailureLine': (v) =>
+    `#${v?.['pr'] ?? ''}: ${v?.['error'] ?? ''}`,
   'watchFleet.notice.singleDegraded': (v) =>
     `Direct background start is unavailable on this daemon; started PR #${v?.['pr'] ?? ''} via session fallback.`,
   'watchFleet.notice.paused': 'All PR watches are paused.',
   'watchFleet.notice.resumed': 'PR watches have resumed.',
+  'watchFleet.notice.controlUnsupported':
+    'Fleet pause/resume is not supported by this daemon.',
   'watchFleet.notice.fleetActionFailed': (v) =>
     `Fleet action failed: ${v?.['error'] ?? ''}`,
   'watchFleet.notice.dismiss': 'Dismiss notice',
@@ -96,6 +103,7 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.action.watchAll': (v) =>
     `一键监视全部开放 PR (${v?.['count'] ?? 0})`,
   'watchFleet.action.watchAllEmpty': '全部开放 PR 已在监视中',
+  'watchFleet.action.watchAllUnavailable': '暂无可启动的开放 PR',
   'watchFleet.action.watchAllRunning': (v) =>
     `正在启动 ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
   'watchFleet.action.pauseAll': '全部暂停',
@@ -107,6 +115,8 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.mode.autoHint': '无人值守自动推进每轮修复，无需逐轮确认',
   'watchFleet.mode.ask': '询问',
   'watchFleet.mode.askHint': '每轮应用改动前先询问确认',
+  'watchFleet.mode.directStartUnavailableHint':
+    '当前守护进程不支持后台直启；自动/询问与启动时自审仅在后端支持直启时生效',
   'watchFleet.option.auditOnStart': '启动时自审',
   'watchFleet.option.auditOnStartHint': '启动监视时先执行一轮初始化自审',
   'watchFleet.badge.readyToMerge': '可合并',
@@ -131,10 +141,13 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
     `当前守护进程暂不支持后台直启，已降级为会话顺序投递 ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 个 PR。`,
   'watchFleet.notice.batchPartialFailure': (v) =>
     `已启动 ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 个 PR；${v?.['failed'] ?? 0} 个失败。`,
+  'watchFleet.notice.batchFailureLine': (v) =>
+    `#${v?.['pr'] ?? ''}：${v?.['error'] ?? ''}`,
   'watchFleet.notice.singleDegraded': (v) =>
     `当前守护进程暂不支持后台直启，已降级在会话中启动 PR #${v?.['pr'] ?? ''}。`,
   'watchFleet.notice.paused': '已暂停全部 PR 监视。',
   'watchFleet.notice.resumed': '已恢复 PR 监视。',
+  'watchFleet.notice.controlUnsupported': '当前守护进程不支持机群暂停/恢复。',
   'watchFleet.notice.fleetActionFailed': (v) =>
     `机群操作失败：${v?.['error'] ?? ''}`,
   'watchFleet.notice.dismiss': '关闭提示',
@@ -157,6 +170,7 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.action.watchAll': (v) =>
     `一鍵監視全部開放 PR (${v?.['count'] ?? 0})`,
   'watchFleet.action.watchAllEmpty': '全部開放 PR 皆在監視中',
+  'watchFleet.action.watchAllUnavailable': '暫無可啟動的開放 PR',
   'watchFleet.action.watchAllRunning': (v) =>
     `正在啟動 ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
   'watchFleet.action.pauseAll': '全部暫停',
@@ -168,6 +182,8 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.mode.autoHint': '無人值守自動推進每輪修復，無須逐輪確認',
   'watchFleet.mode.ask': '詢問',
   'watchFleet.mode.askHint': '每輪套用變更前先詢問確認',
+  'watchFleet.mode.directStartUnavailableHint':
+    '目前背景服務不支援背景直啟；自動／詢問與啟動時自審僅在後端支援直啟時生效',
   'watchFleet.option.auditOnStart': '啟動時自審',
   'watchFleet.option.auditOnStartHint': '啟動監視時先執行一輪初始自審',
   'watchFleet.badge.readyToMerge': '可合併',
@@ -192,10 +208,13 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `目前背景服務暫不支援背景直啟，已降級為工作階段順序派發 ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 個 PR。`,
   'watchFleet.notice.batchPartialFailure': (v) =>
     `已啟動 ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 個 PR；${v?.['failed'] ?? 0} 個失敗。`,
+  'watchFleet.notice.batchFailureLine': (v) =>
+    `#${v?.['pr'] ?? ''}：${v?.['error'] ?? ''}`,
   'watchFleet.notice.singleDegraded': (v) =>
     `目前背景服務暫不支援背景直啟，已降級於工作階段中啟動 PR #${v?.['pr'] ?? ''}。`,
   'watchFleet.notice.paused': '已暫停全部 PR 監視。',
   'watchFleet.notice.resumed': '已恢復 PR 監視。',
+  'watchFleet.notice.controlUnsupported': '目前背景服務不支援機群暫停／恢復。',
   'watchFleet.notice.fleetActionFailed': (v) =>
     `機群操作失敗：${v?.['error'] ?? ''}`,
   'watchFleet.notice.dismiss': '關閉提示',
@@ -218,6 +237,7 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.action.watchAll': (v) =>
     `Следить за всеми открытыми PR (${v?.['count'] ?? 0})`,
   'watchFleet.action.watchAllEmpty': 'Все открытые PR под наблюдением',
+  'watchFleet.action.watchAllUnavailable': 'Нет открытых PR для запуска',
   'watchFleet.action.watchAllRunning': (v) =>
     `Запуск ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
   'watchFleet.action.pauseAll': 'Пауза для всех',
@@ -231,6 +251,8 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.mode.ask': 'Спрашивать',
   'watchFleet.mode.askHint':
     'Запрашивать подтверждение перед применением изменений в каждом раунде',
+  'watchFleet.mode.directStartUnavailableHint':
+    'Прямой фоновый запуск недоступен в этом демоне; «Авто/Спрашивать» и «Аудит при запуске» применяются только при поддержке прямого запуска',
   'watchFleet.option.auditOnStart': 'Аудит при запуске',
   'watchFleet.option.auditOnStartHint':
     'Выполнить первичный аудит при запуске наблюдения',
@@ -265,10 +287,14 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
     `Прямой фоновый запуск не поддерживается этим демоном; последовательно отправлено ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} PR через сессию.`,
   'watchFleet.notice.batchPartialFailure': (v) =>
     `Запущено ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} PR; ошибок: ${v?.['failed'] ?? 0}.`,
+  'watchFleet.notice.batchFailureLine': (v) =>
+    `#${v?.['pr'] ?? ''} — ${v?.['error'] ?? ''}`,
   'watchFleet.notice.singleDegraded': (v) =>
     `Прямой фоновый запуск недоступен в этом демоне; PR #${v?.['pr'] ?? ''} запущен через резервный режим сессии.`,
   'watchFleet.notice.paused': 'Наблюдение за всеми PR приостановлено.',
   'watchFleet.notice.resumed': 'Наблюдение за PR возобновлено.',
+  'watchFleet.notice.controlUnsupported':
+    'Пауза и возобновление флота не поддерживаются этим демоном.',
   'watchFleet.notice.fleetActionFailed': (v) =>
     `Ошибка управления флотом: ${v?.['error'] ?? ''}`,
   'watchFleet.notice.dismiss': 'Скрыть уведомление',
@@ -291,6 +317,8 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.action.watchAll': (v) =>
     `مراقبة جميع طلبات PR المفتوحة (${v?.['count'] ?? 0})`,
   'watchFleet.action.watchAllEmpty': 'جميع طلبات PR المفتوحة قيد المراقبة',
+  'watchFleet.action.watchAllUnavailable':
+    'لا توجد طلبات PR مفتوحة قابلة للبدء',
   'watchFleet.action.watchAllRunning': (v) =>
     `جارٍ البدء ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
   'watchFleet.action.pauseAll': 'إيقاف الكل مؤقتاً',
@@ -302,6 +330,8 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.mode.autoHint': 'تشغيل جولات الإصلاح تلقائياً دون انتظار التأكيد',
   'watchFleet.mode.ask': 'سؤال',
   'watchFleet.mode.askHint': 'طلب التأكيد قبل تطبيق التغييرات في كل جولة',
+  'watchFleet.mode.directStartUnavailableHint':
+    'البدء المباشر في الخلفية غير متاح في هذا الخادم؛ يُطبَّق الوضع التلقائي/السؤال وتدقيق البدء فقط عند دعم البدء المباشر',
   'watchFleet.option.auditOnStart': 'تدقيق عند البدء',
   'watchFleet.option.auditOnStartHint':
     'تشغيل تدقيق ذاتي أولي عند بدء المراقبة',
@@ -333,16 +363,31 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
       `تم بدء مراقبة ${count} طلب PR مفتوح.`,
     );
   },
-  'watchFleet.notice.batchStartedWithQueue': (v) =>
-    `تم بدء مراقبة ${v?.['started'] ?? 0} طلب PR (${v?.['queued'] ?? 0} في الانتظار).`,
+  'watchFleet.notice.batchStartedWithQueue': (v) => {
+    const started = Number(v?.['started'] ?? 0);
+    const queued = Number(v?.['queued'] ?? 0);
+    return arPlural(
+      started,
+      `تم بدء مراقبة ${started} طلب PR مفتوح (${queued} في الانتظار).`,
+      `تم بدء مراقبة طلب PR مفتوح واحد (${queued} في الانتظار).`,
+      `تم بدء مراقبة طلبي PR مفتوحين (${queued} في الانتظار).`,
+      `تم بدء مراقبة ${started} طلبات PR مفتوحة (${queued} في الانتظار).`,
+      `تم بدء مراقبة ${started} طلب PR مفتوح (${queued} في الانتظار).`,
+      `تم بدء مراقبة ${started} طلب PR مفتوح (${queued} في الانتظار).`,
+    );
+  },
   'watchFleet.notice.batchDegraded': (v) =>
     `البدء المباشر في الخلفية غير مدعوم في هذا الخادم؛ تم إرسال ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} طلبات PR بالتتابع عبر الجلسة.`,
   'watchFleet.notice.batchPartialFailure': (v) =>
     `تم بدء ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} طلب PR؛ فشل ${v?.['failed'] ?? 0}.`,
+  'watchFleet.notice.batchFailureLine': (v) =>
+    `#${v?.['pr'] ?? ''} — ${v?.['error'] ?? ''}`,
   'watchFleet.notice.singleDegraded': (v) =>
     `البدء المباشر في الخلفية غير متاح؛ تم بدء PR #${v?.['pr'] ?? ''} عبر الوضع الاحتياطي للجلسة.`,
   'watchFleet.notice.paused': 'تم إيقاف جميع مراقبات PR مؤقتاً.',
   'watchFleet.notice.resumed': 'تم استئناف مراقبات PR.',
+  'watchFleet.notice.controlUnsupported':
+    'إيقاف/استئناف الأسطول مؤقتاً غير مدعوم في هذا الخادم.',
   'watchFleet.notice.fleetActionFailed': (v) =>
     `فشل إجراء الأسطول: ${v?.['error'] ?? ''}`,
   'watchFleet.notice.dismiss': 'إغلاق الإشعار',

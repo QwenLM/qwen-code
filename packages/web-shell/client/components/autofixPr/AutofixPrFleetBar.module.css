@@ -168,6 +168,12 @@
   outline-offset: -2px;
 }
 
+.modeOption:disabled,
+.auditToggle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .auditToggle {
   display: inline-flex;
   align-items: center;
@@ -197,7 +203,7 @@
 
 .notice {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px 6px 12px;
@@ -207,6 +213,20 @@
   color: var(--foreground);
   font-size: 12px;
   line-height: 1.4;
+}
+
+.noticeBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.noticeDetails {
+  margin: 0;
+  padding-left: 16px;
+  list-style: disc;
+  font-size: 11px;
 }
 
 .noticeWarning {

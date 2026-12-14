@@ -160,3 +160,9 @@
   font-weight: 600;
   line-height: 15px;
 }
+
+.errorText {
+  font-size: 12px;
+  color: var(--error-color);
+  line-height: 1.3;
+}

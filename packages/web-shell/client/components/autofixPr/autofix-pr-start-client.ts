@@ -65,6 +65,20 @@ function isUnsupportedStatus(status: number): boolean {
   return UNSUPPORTED_STATUSES.has(status);
 }
 
+const RESOURCE_NOT_FOUND_CODES = [
+  'workspace_not_found',
+  'session_not_found',
+] as const;
+
+async function readResourceNotFoundCode(res: Response): Promise<string | null> {
+  const text = await res.text().catch(() => '');
+  if (!text.trim()) return null;
+  for (const code of RESOURCE_NOT_FOUND_CODES) {
+    if (text.includes(code)) return code;
+  }
+  return null;
+}
+
 async function readJsonSafely(res: Response): Promise<unknown> {
   const text = await res.text().catch(() => '');
   if (!text.trim()) return null;
@@ -191,6 +205,17 @@ export function createAutofixPrStartClient(args: {
           }),
         });
         if (isUnsupportedStatus(res.status)) {
+          if (res.status === 404) {
+            const resourceCode = await readResourceNotFoundCode(res);
+            if (resourceCode) {
+              return {
+                ok: false,
+                unsupported: false,
+                status: 404,
+                error: resourceCode,
+              };
+            }
+          }
           return { ok: false, unsupported: true, status: res.status };
         }
         if (!res.ok) {
@@ -246,7 +271,11 @@ export function createAutofixPrStartClient(args: {
         const payload = await readJsonSafely(res);
         const snapshot = parseAutofixPrFleetSnapshot(payload);
         if (!snapshot) {
-          return { supported: false, snapshot: null };
+          return {
+            supported: true,
+            snapshot: null,
+            error: 'GET /autofix-pr/fleet returned an unrecognized payload',
+          };
         }
         return { supported: true, snapshot };
       } catch (err) {

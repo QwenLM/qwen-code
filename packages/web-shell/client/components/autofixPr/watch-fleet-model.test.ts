@@ -262,6 +262,66 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     ).toBe('unwatched');
   });
 
+  it('treats wire-omitted unresolvedReviewThreads as zero only with a fresh commentsObservedAt', () => {
+    const observedAt = '2026-12-15T00:00:00Z';
+    // Wire shape: a zero thread count is omitted; a fresh comment observation
+    // certifies none are unresolved.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt,
+          commentsObservedAt: observedAt,
+          isDraft: false,
+          reviewDecision: 'approved',
+          checks: 'passing',
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('ready_to_merge');
+
+    // Without any fresh comment observation, absence stays conservative.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt,
+          isDraft: false,
+          reviewDecision: 'approved',
+          checks: 'passing',
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+
+    // Stale comment observation is not fresh.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt,
+          commentsObservedAt: '2026-12-14T23:59:00Z',
+          isDraft: false,
+          reviewDecision: 'approved',
+          checks: 'passing',
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+
+    // A non-zero unresolved thread count disqualifies even with fresh comments.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt,
+          commentsObservedAt: observedAt,
+          isDraft: false,
+          reviewDecision: 'approved',
+          checks: 'passing',
+          unresolvedReviewThreads: 2,
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+  });
+
   it('prioritizes needs_human over ready_to_merge, fixing, and watching', () => {
     // Conflict overrides approved + passing.
     expect(

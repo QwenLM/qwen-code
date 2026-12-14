@@ -40,6 +40,8 @@ export interface AutofixPrFleetBarProps {
   onAuditOnStartChange: (enabled: boolean) => void;
   fleetSnapshot: AutofixPrFleetSnapshot | null;
   fleetApiAvailable: boolean;
+  fleetMutationAvailable: boolean;
+  directStartAvailable: boolean;
   busyAction: 'pause' | 'resume' | 'batch' | null;
   batchProgress: { completed: number; total: number } | null;
   onPauseAll: () => void;
@@ -59,6 +61,8 @@ export function AutofixPrFleetBar({
   onAuditOnStartChange,
   fleetSnapshot,
   fleetApiAvailable,
+  fleetMutationAvailable,
+  directStartAvailable,
   busyAction,
   batchProgress,
   onPauseAll,
@@ -70,7 +74,11 @@ export function AutofixPrFleetBar({
   const isBatchBusy = busyAction === 'batch';
   const isPauseBusy = busyAction === 'pause';
   const isResumeBusy = busyAction === 'resume';
+  const anyBusy = busyAction !== null;
   const paused = fleetSnapshot?.paused === true;
+  const preferenceTitle = directStartAvailable
+    ? null
+    : t('watchFleet.mode.directStartUnavailableHint');
 
   const filters: Array<{
     id: WatchFleetFilter;
@@ -119,7 +127,9 @@ export function AutofixPrFleetBar({
         })
       : batchTargetCount > 0
         ? t('watchFleet.action.watchAll', { count: batchTargetCount })
-        : t('watchFleet.action.watchAllEmpty');
+        : counts.unwatched > 0
+          ? t('watchFleet.action.watchAllUnavailable')
+          : t('watchFleet.action.watchAllEmpty');
 
   const noticeText = (() => {
     if (!notice) return null;
@@ -140,7 +150,7 @@ export function AutofixPrFleetBar({
         return t('watchFleet.notice.batchPartialFailure', {
           started: notice.started,
           total: notice.total,
-          failed: notice.failed,
+          failed: notice.failed.length,
         });
       case 'single_degraded':
         return t('watchFleet.notice.singleDegraded', { pr: notice.prNumber });
@@ -148,6 +158,8 @@ export function AutofixPrFleetBar({
         return t('watchFleet.notice.paused');
       case 'resumed':
         return t('watchFleet.notice.resumed');
+      case 'control_unsupported':
+        return t('watchFleet.notice.controlUnsupported');
       case 'error':
         return t('watchFleet.notice.fleetActionFailed', {
           error: notice.message,
@@ -226,7 +238,7 @@ export function AutofixPrFleetBar({
           type="button"
           size="sm"
           className={styles.touchControl}
-          disabled={isBatchBusy || batchTargetCount === 0}
+          disabled={anyBusy || batchTargetCount === 0}
           onClick={onWatchAll}
           data-testid="watch-fleet-watch-all"
         >
@@ -244,7 +256,8 @@ export function AutofixPrFleetBar({
             type="button"
             role="radio"
             aria-checked={preferences.mode === 'auto'}
-            title={t('watchFleet.mode.autoHint')}
+            disabled={!directStartAvailable}
+            title={preferenceTitle ?? t('watchFleet.mode.autoHint')}
             className={`${styles.modeOption}${preferences.mode === 'auto' ? ` ${styles.modeOptionActive}` : ''}`}
             data-testid="watch-fleet-mode-auto"
             onClick={() => onModeChange('auto')}
@@ -255,7 +268,8 @@ export function AutofixPrFleetBar({
             type="button"
             role="radio"
             aria-checked={preferences.mode === 'ask'}
-            title={t('watchFleet.mode.askHint')}
+            disabled={!directStartAvailable}
+            title={preferenceTitle ?? t('watchFleet.mode.askHint')}
             className={`${styles.modeOption}${preferences.mode === 'ask' ? ` ${styles.modeOptionActive}` : ''}`}
             data-testid="watch-fleet-mode-ask"
             onClick={() => onModeChange('ask')}
@@ -268,7 +282,8 @@ export function AutofixPrFleetBar({
           type="button"
           className={`${styles.auditToggle}${preferences.auditOnStart ? ` ${styles.auditToggleActive}` : ''}`}
           aria-pressed={preferences.auditOnStart}
-          title={t('watchFleet.option.auditOnStartHint')}
+          disabled={!directStartAvailable}
+          title={preferenceTitle ?? t('watchFleet.option.auditOnStartHint')}
           data-testid="watch-fleet-audit-toggle"
           onClick={() => onAuditOnStartChange(!preferences.auditOnStart)}
         >
@@ -276,13 +291,13 @@ export function AutofixPrFleetBar({
           <span>{t('watchFleet.option.auditOnStart')}</span>
         </button>
 
-        {fleetApiAvailable && (
+        {fleetApiAvailable && fleetMutationAvailable && (
           <Button
             type="button"
             size="sm"
             variant={paused ? 'default' : 'outline'}
             className={styles.touchControl}
-            disabled={isPauseBusy || isResumeBusy}
+            disabled={anyBusy}
             onClick={paused ? onResumeAll : onPauseAll}
             data-testid="watch-fleet-pause-resume"
           >
@@ -304,23 +319,44 @@ export function AutofixPrFleetBar({
         )}
       </div>
 
-      {noticeText && (
-        <div
-          role="status"
-          className={noticeClass}
-          data-testid="watch-fleet-notice"
-        >
-          <span>{noticeText}</span>
-          <button
-            type="button"
-            className={styles.noticeDismiss}
-            aria-label={t('watchFleet.notice.dismiss')}
-            onClick={onDismissNotice}
-          >
-            <XIcon size={15} aria-hidden="true" />
-          </button>
-        </div>
-      )}
+      <div
+        role="status"
+        aria-live="polite"
+        className={noticeText ? noticeClass : undefined}
+        data-testid="watch-fleet-notice"
+      >
+        {noticeText && (
+          <>
+            <div className={styles.noticeBody}>
+              <span>{noticeText}</span>
+              {notice?.kind === 'batch_partial_failure' &&
+                notice.failed.length > 0 && (
+                  <ul
+                    className={styles.noticeDetails}
+                    data-testid="watch-fleet-notice-failures"
+                  >
+                    {notice.failed.map((failure) => (
+                      <li key={`${failure.prNumber}:${failure.prUrl}`}>
+                        {t('watchFleet.notice.batchFailureLine', {
+                          pr: failure.prNumber,
+                          error: failure.error,
+                        })}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+            </div>
+            <button
+              type="button"
+              className={styles.noticeDismiss}
+              aria-label={t('watchFleet.notice.dismiss')}
+              onClick={onDismissNotice}
+            >
+              <XIcon size={15} aria-hidden="true" />
+            </button>
+          </>
+        )}
+      </div>
     </section>
   );
 }
@@ -330,6 +366,7 @@ export function AutofixPrFleetBar({
  */
 export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
   const { t } = useI18n();
+  const fleetReason = item.fleetItem?.reason;
   return (
     <div
       className={styles.badgeRow}
@@ -372,6 +409,12 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
         <span
           className={`${styles.statusBadge} ${styles.badgeDanger}`}
           data-fleet-badge="blocked"
+          title={fleetReason}
+          aria-label={
+            fleetReason
+              ? `${t('watchFleet.badge.blocked')}: ${fleetReason}`
+              : undefined
+          }
         >
           {t('watchFleet.badge.blocked')}
         </span>
@@ -380,6 +423,12 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
         <span
           className={`${styles.statusBadge} ${styles.badgeDanger}`}
           data-fleet-badge="failed"
+          title={fleetReason}
+          aria-label={
+            fleetReason
+              ? `${t('watchFleet.badge.failed')}: ${fleetReason}`
+              : undefined
+          }
         >
           {t('watchFleet.badge.failed')}
         </span>

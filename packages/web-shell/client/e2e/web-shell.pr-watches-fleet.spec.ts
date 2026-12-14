@@ -537,12 +537,56 @@ test('gracefully degrades when legacy daemon returns 404 on fleet and direct-sta
   expect(state.fleetGets).toBe(1);
 
   // Triggering a single PR start hits the Slice 1 route once (404), then degrades
-  // cleanly to session fallback without crashing or throwing page errors.
+  // cleanly to session fallback without leaving the PR Watches view or crashing.
   const unwatchedCard = page
     .getByTestId('pr-watches-page')
     .locator('[data-pr-link="github.com/acme/widgets#405"]');
   await expect(unwatchedCard).toBeVisible();
   await unwatchedCard.getByTestId('autofix-pr-action').click();
   await expect.poll(() => state.startPosts.length).toBe(1);
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  const promptText = (index: number) =>
+    (
+      daemon.promptRequests()[index]!.body as {
+        prompt: Array<{ text: string }>;
+      }
+    ).prompt
+      .map((block) => block.text)
+      .join('');
+  expect(promptText(0)).toContain(
+    '/autofix-pr https://github.com/acme/widgets/pull/405 --in-place --watch',
+  );
+  await expect(page.getByTestId('pr-watches-page')).toBeVisible();
+  await expect(fleetBar.getByTestId('watch-fleet-notice')).toContainText(
+    'started PR #405 via session fallback',
+  );
+
+  // Watch all open PRs in the legacy-404 mode dispatches remaining targets
+  // sequentially through session fallback without switching views.
+  const watchAll = fleetBar.getByTestId('watch-fleet-watch-all');
+  await expect(watchAll).toBeEnabled();
+  await expect(watchAll).toContainText('Watch all open PRs (2)');
+  await watchAll.click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(3);
+  expect(state.startPosts.length).toBe(1);
+  const batchPrompts = [promptText(1), promptText(2)];
+  expect(
+    batchPrompts.filter((prompt) =>
+      prompt.includes(
+        '/autofix-pr https://github.com/acme/widgets/pull/406 --in-place --watch',
+      ),
+    ),
+  ).toHaveLength(1);
+  expect(
+    batchPrompts.filter((prompt) =>
+      prompt.includes(
+        '/autofix-pr https://github.com/acme/widgets/pull/405 --in-place --watch',
+      ),
+    ),
+  ).toHaveLength(1);
+  await expect(fleetBar.getByTestId('watch-fleet-notice')).toContainText(
+    'dispatched 2/2 PRs sequentially via session fallback',
+  );
+  await expect(page.getByTestId('pr-watches-page')).toBeVisible();
   expect(pageErrors).toEqual([]);
 });

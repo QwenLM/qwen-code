@@ -54,6 +54,7 @@
     5. `watching`：`watchPhase === 'watching'` 或 `fleetItem.state` 为 `watching`/`paused`。
     6. `unwatched`：其余未监视的 Open PR。
 - **批量目标筛选（`selectBatchWatchTargets`）：** 筛出拥有合法 PR URL、未处于活跃监视/排队/启动中且所在工作区允许启动的全部 Open PR。
+- **线协议安全的可合并判定：** 未解决评审线程数为 0 时线协议会省略该字段，因此仅在 `commentsObservedAt` 新鲜（`>= observedAt`）时把缺失视为 0；显式非 0、过期的评论观测或截断标记都保持保守，绝不判为 `ready_to_merge`。
 
 ### 2. 非抢占启动与机群控制客户端（`autofix-pr-start-client.ts`）
 
@@ -62,27 +63,28 @@
   - `POST /workspaces/:ws/sessions/:sid/autofix-pr/start`
   - JSON body：`{ prUrl, prNumber, mode, autonomous, auditOnStart }`，其中 `autonomous = (mode === 'auto')`。
   - `2xx` 返回 `{ ok: true, transport: 'rest', queued }`。
-  - `404` / `405` / `501` 返回 `{ ok: false, unsupported: true }` 交由调用方平滑回退。
+  - `404` / `405` / `501` 返回 `{ ok: false, unsupported: true }` 交由调用方平滑回退；响应体指明 `workspace_not_found` 或 `session_not_found` 的 `404` 则按单目标错误处理（`unsupported: false`），不会把整页路由探测 latch 成不支持。
   - 其他 HTTP 或网络错误返回 `{ ok: false, unsupported: false, error }` 并如实提示。
 - **Slice 3 机群控制契约：**
-  - `GET /autofix-pr/fleet` → `{ supported: true, snapshot }`；`404` / `405` / `501` 时返回 `{ supported: false }`。
+  - `GET /autofix-pr/fleet` → `{ supported: true, snapshot }`；`404` / `405` / `501` 时返回 `{ supported: false }`；`2xx` 但响应体无法解析时按瞬时错误返回（`supported: true, snapshot: null, error`），让轮询继续重试而非永久关闭界面。
   - `POST /autofix-pr/fleet/pause` 与 `POST /autofix-pr/fleet/resume` → `{ supported: true, snapshot? }`；`404` / `405` / `501` 时返回 `{ supported: false }`。
 
 ### 3. 机群控制器 Hook（`use-autofix-pr-fleet.ts`）
 
-- 维护按 PR 独立的 `pendingPrKeys`（`Set<string>`）与 `queuedPrKeys`（`Set<string>`），完全脱离 `App.tsx` 的单个 `pendingBoundRunRef`。
-- 启用且页面可见时轮询 `GET /autofix-pr/fleet`；首次遇到 404 即缓存 `unsupported` 并停止后续轮询，每个连接至多探测一次，控制台零报错。
-- **批量启动策略：** 先探测首条目标。若后端支持 Slice 1 REST，剩余条目以有界并发（最多 4 路并发）非抢占启动；若返回 404，立即切换至串行降级队列逐条调用 `startInSession` / `startInNewSession`，避免 `pendingBoundRunRef` 互相取消，并展示清晰的降级完成回执。
+- 维护按 PR 独立的 `pendingPrKeys`（`Set<string>`）、`admittedPrKeys`（批量已接纳但尚未派发）与 `queuedPrKeys`（`Set<string>`），完全脱离 `App.tsx` 的单个 `pendingBoundRunRef`。
+- 启用且页面可见时轮询 `GET /autofix-pr/fleet`；首次遇到 404 即缓存 `unsupported` 并停止后续轮询，每次成功或瞬时错误都会重排下一次轮询，每个连接至多探测一次，控制台零报错（重排逻辑由假定时器测试固定）。
+- **批量启动策略：** 先探测首条目标。若后端支持 Slice 1 REST，剩余条目以有界并发（最多 4 路并发）非抢占启动；若返回 404，立即切换至串行降级队列逐条调用 `startInSession` / `startInNewSession`，避免 `pendingBoundRunRef` 互相取消，并展示清晰的降级完成回执。机群回退请求带 `keepView`（通过 detached 会话客户端派发以保留 PR Watches 视图）与 `surfaceFailure`，使非静默的旧版派发失败计入失败数与逐 PR 通知（静默 drop 与普通 AbortError 保持静默）。
+- **能力与失败边界：** 读路由不支持时不写入本地排队标记，并在权威快照返回时裁剪本地标记；Slice 1 直启返回不支持后 `directStartAvailable` 置否并禁用自动/询问与启动时自审控件；读能力与变更能力分离跟踪（`fleetMutationAvailable`），只有变更接口 404 不会关闭轮询或清空快照；暂停/恢复递增机群序号以丢弃陈旧 GET 对突变结果的覆盖；`busyAction` 同步守卫避免批量与暂停/恢复并发交叠。
 
 ### 4. 机群操控条与异常分诊 UI（`AutofixPrFleetBar.tsx`、`AutofixPrActionButton.tsx`、`AutofixPrWatchesDialog.tsx`）
 
 - **`AutofixPrFleetBar`：** 挂载于 `AutofixPrWatchesDialog` 顶部，复用共享 `ui/button` 原语与 shadcn 语义 token：
   - 决策筛选药丸（`All open` / 全部开放、`Ready to Merge`、`Needs Human`、`Active`、`Unwatched`）与实时计数。
   - 实时并发队列指示器（`Running X/Y · Queued Z`，暂停时显示 `Paused` 徽章），仅在 `fleetApiAvailable` 为真时展示。
-  - 移动端友好操控栏（渲染盒高度 ≥ 44px）：**Watch all open PRs (N)**、**Auto / Ask** 分段单选组、**Audit on start** 开关，以及 **Pause all / Resume all**（仅当 `fleetApiAvailable` 为真）。
-  - 内联可关闭回执条，展示批量完成结果、部分失败详情或旧版 Daemon 404 顺序降级说明。
-- **`AutofixPrActionButton`：** 在 `ctx.fleet` 缺省时 100% 兼容既有行为；启用时优先走 `ctx.fleet.startWatchNonPreemptive`，独立展示单 PR 的 `Starting…` / `Queued` 状态，并展示不依赖 hover 的 `Auto`、`Ready to Merge` 与 `Needs Human` 语义徽章。
-- **`AutofixPrWatchesDialog`：** 聚合 Watch 行、PR 链接与会话目录缓存中的 Open PR，送入 `classifyOpenPrFleet` 与 `AutofixPrFleetBar`，在每张 PR 卡片上显示语义徽章，并在未监视的 Open PR 卡片上提供直达非抢占启动按钮。
+  - 移动端友好操控栏（渲染盒高度 ≥ 44px）：**Watch all open PRs (N)**（区分「全部已监视」与「暂无可启动的开放 PR」）、**Auto / Ask** 分段单选组与 **Audit on start** 开关（直启不可用时禁用并给出提示说明），以及 **Pause all / Resume all**（仅当机群读能力与变更能力均可用时展示）。任意在途动作都会同时禁用批量与暂停/恢复控件。
+  - 常驻挂载 `role="status"` live region 供读屏播报，渲染内联可关闭回执条，展示批量完成结果、逐 PR 部分失败明细（PR 编号与错误原因）或旧版 Daemon 404 顺序降级说明。
+- **`AutofixPrActionButton`：** 在 `ctx.fleet` 缺省时 100% 兼容既有行为；启用时优先走 `ctx.fleet.startWatchNonPreemptive`，独立展示单 PR 的 `Starting…` / `Queued` 状态（含批量已接纳目标），将失败启动结果就地展示为行内告警，并展示不依赖 hover 的 `Auto`、`Ready to Merge` 与 `Needs Human` 语义徽章。
+- **`AutofixPrWatchesDialog`：** 聚合 Watch 行、PR 链接与会话目录缓存中的 Open PR（跳过 `source: 'review'` 绑定与已合并/关闭链接，以规范 PR 键去重），送入 `classifyOpenPrFleet` 与 `AutofixPrFleetBar`，在每张 PR 卡片上显示语义徽章（含阻塞/失败徽章的 `reason` tooltip 与可访问名称），决策筛选下保留终态 watch 管理卡片，栏卸载时重置有效筛选，重启已结束 watch 时保留原配置，并将深链仅目录目标置顶。
 - **`App.tsx`：** 在 `AutofixPrContext.Provider` 处以 ≤ 25 行完成极薄接线。
 
 ### 5. 国际化（`watch-fleet-messages.ts` + `watch-fleet-messages.transcript-stub.ts`）
@@ -110,7 +112,7 @@
    - `watch-fleet-messages.test.ts`：5 语种键对齐、transcript stub 接线、`zh-TW` 字形门禁。
    - `watch-fleet-model.test.ts`：6 类决策分桶、大小写枚举兼容、优先级规则、批量目标筛选与 `localStorage` 偏好持久化。
    - `autofix-pr-start-client.test.ts` 与 `use-autofix-pr-fleet.test.tsx`：Slice 1 直启载荷、多 PR 独立并发 pending 非抢占、404 单条与批量顺序优雅降级、Slice 3 机群轮询/暂停/恢复与 404 静默隐藏。
-   - `AutofixPrFleetBar.test.tsx`、`AutofixPrActionButton.test.tsx`、`AutofixPrWatchesDialog.test.tsx`：桌面与移动端控件、非英语（`zh-CN`）组件渲染、无障碍语义与全套回归。
+   - `AutofixPrFleetBar.test.tsx`、`AutofixPrActionButton.test.tsx`、`AutofixPrWatchesDialog.test.tsx`、`AutofixPrWatchesDialog.fleet-review.test.tsx`：桌面与移动端控件、非英语（`zh-CN`）组件渲染、无障碍语义、评审回归覆盖（就绪门控、规范键去重、已合并链接排除、重启配置保留、深链筛选重置与置顶）与全套回归。
 3. **真实浏览器验证（Playwright headless Chromium）：**
    - 挂载真实生产主题根属性 `data-web-shell-*`，在桌面（`1280×800`）与手机（`390×844`）视口下渲染真实组件。
    - 实测所有交互控件渲染盒高度 ≥ 44px。

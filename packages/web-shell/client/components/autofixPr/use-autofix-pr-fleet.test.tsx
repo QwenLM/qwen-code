@@ -8,8 +8,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { AUTOFIX_PR_WATCHES_RELOAD_MS } from '../../hooks/useAutofixPrWatches';
 import type { AutofixPrFleetContextValue } from './AutofixPrContext';
-import type { AutofixPrStartClient } from './autofix-pr-start-client';
+import type {
+  AutofixPrStartClient,
+  FleetFetchResult,
+  FleetMutationResult,
+} from './autofix-pr-start-client';
 import {
   useAutofixPrFleet,
   type UseAutofixPrFleetOptions,
@@ -27,6 +32,7 @@ afterEach(() => {
   container?.remove();
   container = null;
   window.localStorage.removeItem(WATCH_FLEET_PREFS_STORAGE_KEY);
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
@@ -80,8 +86,15 @@ describe('useAutofixPrFleet', () => {
           paused: false,
           running: 1,
           maxConcurrent: 3,
-          queued: 0,
-          items: [],
+          queued: 1,
+          items: [
+            {
+              prKey: 'github.com/acme/widgets#102',
+              prNumber: 102,
+              prUrl: 'https://github.com/acme/widgets/pull/102',
+              state: 'queued',
+            },
+          ],
         },
       }),
       pauseFleet: vi.fn(),
@@ -322,5 +335,555 @@ describe('useAutofixPrFleet', () => {
     });
     expect(hook.current.snapshot?.paused).toBe(false);
     expect(hook.current.lastNotice).toEqual({ kind: 'resumed' });
+  });
+
+  it('clears local queued markers when fleet reads are unsupported or omit the PR, while keeping snapshot-derived queued keys', async () => {
+    const key = 'github.com/acme/widgets#301';
+    const target = {
+      prNumber: 301,
+      prUrl: 'https://github.com/acme/widgets/pull/301',
+      sessionId: 's-301',
+      workspaceCwd: '/repo',
+      fallbackPrompt: '/autofix-pr https://github.com/acme/widgets/pull/301',
+    };
+    const runArm = async (getFleet: AutofixPrStartClient['getFleet']) => {
+      const startClient: AutofixPrStartClient = {
+        startWatch: vi.fn().mockResolvedValue({ ok: true, queued: true }),
+        getFleet,
+        pauseFleet: vi.fn(),
+        resumeFleet: vi.fn(),
+      };
+      const hook = mountHook({
+        enabled: true,
+        activeView: true,
+        startClient,
+        workspaces: [{ id: 'ws-1', cwd: '/repo', primary: true }],
+        reloadWatches: vi.fn().mockResolvedValue(undefined),
+        fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+        fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+      });
+      await flush();
+      await act(async () => {
+        await hook.current.startWatchNonPreemptive(target);
+      });
+      await flush();
+      const queued = hook.current.queuedPrKeys.has(key);
+      act(() => root?.unmount());
+      root = null;
+      container?.remove();
+      container = null;
+      return queued;
+    };
+
+    expect(
+      await runArm(
+        vi.fn().mockResolvedValue({ supported: false, snapshot: null }),
+      ),
+    ).toBe(false);
+    expect(
+      await runArm(
+        vi.fn().mockResolvedValue({
+          supported: true,
+          snapshot: {
+            paused: false,
+            running: 1,
+            maxConcurrent: 4,
+            queued: 0,
+            items: [],
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      await runArm(
+        vi.fn().mockResolvedValue({
+          supported: true,
+          snapshot: {
+            paused: false,
+            running: 1,
+            maxConcurrent: 4,
+            queued: 1,
+            items: [{ prKey: key, prNumber: 301, state: 'queued' }],
+          },
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it('counts rejecting legacy fallback dispatches as failed instead of started', async () => {
+    const startClient: AutofixPrStartClient = {
+      startWatch: vi
+        .fn()
+        .mockResolvedValue({ ok: false, unsupported: true, status: 404 }),
+      getFleet: vi.fn().mockResolvedValue({ supported: false, snapshot: null }),
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const fallbackStartInSession = vi
+      .fn()
+      .mockRejectedValue(new Error('dispatch failed'));
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      workspaces: [{ id: 'ws-1', cwd: '/repo', primary: true }],
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession,
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    let summary!: Awaited<
+      ReturnType<AutofixPrFleetContextValue['startBatchWatch']>
+    >;
+    await act(async () => {
+      summary = await hook.current.startBatchWatch([
+        {
+          prNumber: 401,
+          prUrl: 'https://github.com/acme/widgets/pull/401',
+          sessionId: 's-401',
+          workspaceCwd: '/repo',
+          fallbackPrompt: '/autofix-pr 401',
+        },
+        {
+          prNumber: 402,
+          prUrl: 'https://github.com/acme/widgets/pull/402',
+          sessionId: 's-402',
+          workspaceCwd: '/repo',
+          fallbackPrompt: '/autofix-pr 402',
+        },
+      ]);
+    });
+    expect(summary.started).toBe(0);
+    expect(summary.failed).toHaveLength(2);
+    expect(summary.failed.map((item) => item.prNumber).sort()).toEqual([
+      401, 402,
+    ]);
+    expect(summary.failed[0]!.error).toContain('dispatch failed');
+    expect(hook.current.lastNotice).toEqual({
+      kind: 'batch_partial_failure',
+      started: 0,
+      total: 2,
+      failed: summary.failed,
+    });
+  });
+
+  it('marks batch-admitted targets as busy so admitted PRs cannot be started twice', async () => {
+    const resolvers = new Map<
+      number,
+      (value: { ok: true; queued: boolean }) => void
+    >();
+    const startClient: AutofixPrStartClient = {
+      startWatch: vi.fn(
+        (input) =>
+          new Promise((resolve) => {
+            resolvers.set(input.prNumber, resolve);
+          }),
+      ),
+      getFleet: vi.fn().mockResolvedValue({
+        supported: true,
+        snapshot: {
+          paused: false,
+          running: 0,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+        },
+      }),
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      workspaces: [{ id: 'ws-1', cwd: '/repo', primary: true }],
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    const target = (n: number) => ({
+      prNumber: n,
+      prUrl: `https://github.com/acme/widgets/pull/${n}`,
+      sessionId: `s-${n}`,
+      workspaceCwd: '/repo',
+      fallbackPrompt: `/autofix-pr ${n}`,
+    });
+    const key = (n: number) => `github.com/acme/widgets#${n}`;
+    let batch!: Promise<unknown>;
+    act(() => {
+      batch = hook.current.startBatchWatch([
+        target(501),
+        target(502),
+        target(503),
+      ]);
+    });
+    expect(hook.current.pendingPrKeys.has(key(501))).toBe(true);
+    expect(hook.current.admittedPrKeys.has(key(502))).toBe(true);
+    expect(hook.current.admittedPrKeys.has(key(503))).toBe(true);
+    expect(startClient.startWatch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await hook.current.startWatchNonPreemptive(target(502));
+    });
+    expect(startClient.startWatch).toHaveBeenCalledTimes(1);
+    expect(hook.current.admittedPrKeys.has(key(502))).toBe(true);
+
+    await act(async () => {
+      resolvers.get(501)!({ ok: true, queued: false });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(startClient.startWatch).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      resolvers.get(502)!({ ok: true, queued: false });
+      resolvers.get(503)!({ ok: true, queued: false });
+      await batch;
+    });
+    expect(hook.current.admittedPrKeys.size).toBe(0);
+    expect(hook.current.pendingPrKeys.size).toBe(0);
+    expect(
+      startClient.startWatch.mock.calls.map((call) => call[0].prNumber).sort(),
+    ).toEqual([501, 502, 503]);
+  });
+
+  it('reports directStartAvailable false once direct start is unsupported or no transport exists', async () => {
+    const startClient: AutofixPrStartClient = {
+      startWatch: vi
+        .fn()
+        .mockResolvedValue({ ok: false, unsupported: true, status: 404 }),
+      getFleet: vi.fn().mockResolvedValue({ supported: false, snapshot: null }),
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      workspaces: [{ id: 'ws-1', cwd: '/repo', primary: true }],
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    expect(hook.current.directStartAvailable).toBe(true);
+    await act(async () => {
+      await hook.current.startWatchNonPreemptive({
+        prNumber: 701,
+        prUrl: 'https://github.com/acme/widgets/pull/701',
+        sessionId: 's-701',
+        workspaceCwd: '/repo',
+        fallbackPrompt: '/autofix-pr 701',
+      });
+    });
+    await flush();
+    expect(hook.current.directStartAvailable).toBe(false);
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const noTransport = mountHook({
+      enabled: true,
+      activeView: true,
+      workspaces: [{ id: 'ws-1', cwd: '/repo', primary: true }],
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    expect(noTransport.current.directStartAvailable).toBe(false);
+  });
+
+  it('discards a stale fleet GET that resolves after pause wins', async () => {
+    const pending = new Map<number, (value: FleetFetchResult) => void>();
+    const getFleet = vi.fn(
+      () =>
+        new Promise<FleetFetchResult>((resolve) => {
+          pending.set(pending.size + 1, resolve);
+        }),
+    );
+    const startClient: AutofixPrStartClient = {
+      startWatch: vi.fn().mockResolvedValue({ ok: true, queued: false }),
+      getFleet,
+      pauseFleet: vi.fn().mockResolvedValue({
+        ok: true,
+        supported: true,
+        snapshot: {
+          paused: true,
+          running: 2,
+          maxConcurrent: 4,
+          queued: 1,
+          items: [],
+        },
+      }),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    await act(async () => {
+      pending.get(1)!({
+        supported: true,
+        snapshot: {
+          paused: false,
+          running: 2,
+          maxConcurrent: 4,
+          queued: 1,
+          items: [],
+        },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+
+    let staleReload!: Promise<void>;
+    act(() => {
+      staleReload = hook.current.reloadFleet();
+    });
+    expect(getFleet).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await hook.current.pauseFleet();
+    });
+    expect(hook.current.snapshot?.paused).toBe(true);
+
+    await act(async () => {
+      pending.get(2)!({
+        supported: true,
+        snapshot: {
+          paused: false,
+          running: 2,
+          maxConcurrent: 4,
+          queued: 1,
+          items: [],
+        },
+      });
+      await staleReload;
+    });
+    expect(hook.current.snapshot?.paused).toBe(true);
+  });
+
+  it('keeps fleet reads and snapshot alive when pause mutation reports unsupported', async () => {
+    let paused = false;
+    const startClient: AutofixPrStartClient = {
+      startWatch: vi.fn().mockResolvedValue({ ok: true, queued: false }),
+      getFleet: vi.fn().mockImplementation(async () => ({
+        supported: true as const,
+        snapshot: {
+          paused,
+          running: 2,
+          maxConcurrent: 4,
+          queued: 1,
+          items: [],
+        },
+      })),
+      pauseFleet: vi.fn().mockResolvedValue({
+        ok: false,
+        supported: false,
+        snapshot: null,
+      }),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    expect(hook.current.fleetApiAvailable).toBe(true);
+    await act(async () => {
+      await hook.current.pauseFleet();
+    });
+    expect(hook.current.fleetApiAvailable).toBe(true);
+    expect(hook.current.fleetMutationAvailable).toBe(false);
+    expect(hook.current.snapshot).not.toBeNull();
+    expect(hook.current.lastNotice).toEqual({ kind: 'control_unsupported' });
+    const callsBefore = startClient.getFleet.mock.calls.length;
+    paused = true;
+    await act(async () => {
+      await hook.current.reloadFleet();
+    });
+    expect(startClient.getFleet.mock.calls.length).toBe(callsBefore + 1);
+    expect(hook.current.snapshot?.paused).toBe(true);
+  });
+
+  it('ignores startBatchWatch while another fleet action is in flight', async () => {
+    let resolvePause!: (value: FleetMutationResult) => void;
+    const pauseFleet = vi.fn(
+      () =>
+        new Promise<FleetMutationResult>((resolve) => {
+          resolvePause = resolve;
+        }),
+    );
+    const startClient: AutofixPrStartClient = {
+      startWatch: vi.fn().mockResolvedValue({ ok: true, queued: false }),
+      getFleet: vi.fn().mockResolvedValue({
+        supported: true,
+        snapshot: {
+          paused: false,
+          running: 1,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+        },
+      }),
+      pauseFleet,
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    let pausePromise!: Promise<void>;
+    act(() => {
+      pausePromise = hook.current.pauseFleet();
+    });
+    expect(hook.current.busyAction).toBe('pause');
+    let summary!: Awaited<
+      ReturnType<AutofixPrFleetContextValue['startBatchWatch']>
+    >;
+    await act(async () => {
+      summary = await hook.current.startBatchWatch([
+        {
+          prNumber: 801,
+          prUrl: 'https://github.com/acme/widgets/pull/801',
+          sessionId: 's-801',
+          workspaceCwd: '/repo',
+          fallbackPrompt: '/autofix-pr 801',
+        },
+      ]);
+    });
+    expect(summary.total).toBe(0);
+    expect(startClient.startWatch).not.toHaveBeenCalled();
+    await act(async () => {
+      resolvePause({
+        ok: true,
+        supported: true,
+        snapshot: {
+          paused: true,
+          running: 1,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+        },
+      });
+      await pausePromise;
+    });
+  });
+
+  it('re-arms fleet polling after the first fetch and stops polling once unsupported', async () => {
+    vi.useFakeTimers();
+    const getFleet = vi
+      .fn()
+      .mockResolvedValueOnce({
+        supported: true,
+        snapshot: {
+          paused: false,
+          running: 1,
+          maxConcurrent: 4,
+          queued: 0,
+          items: [],
+        },
+      })
+      .mockResolvedValueOnce({ supported: false, snapshot: null });
+    const startClient: AutofixPrStartClient = {
+      startWatch: vi.fn().mockResolvedValue({ ok: true, queued: false }),
+      getFleet,
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await flush();
+    expect(getFleet).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOFIX_PR_WATCHES_RELOAD_MS);
+    });
+    expect(getFleet).toHaveBeenCalledTimes(2);
+    expect(hook.current.fleetApiAvailable).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOFIX_PR_WATCHES_RELOAD_MS * 3);
+    });
+    expect(getFleet).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not latch direct start unsupported after a scoped workspace_not_found 404', async () => {
+    const startWatch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        unsupported: false,
+        status: 404,
+        error: 'workspace_not_found',
+      })
+      .mockResolvedValueOnce({ ok: true, queued: false });
+    const startClient: AutofixPrStartClient = {
+      startWatch,
+      getFleet: vi.fn().mockResolvedValue({ supported: false, snapshot: null }),
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const fallbackStartInSession = vi.fn().mockResolvedValue(undefined);
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      workspaces: [
+        { id: 'ws-a', cwd: '/a', primary: true },
+        { id: 'ws-b', cwd: '/b' },
+      ],
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession,
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    await act(async () => {
+      await hook.current.startWatchNonPreemptive({
+        prNumber: 801,
+        prUrl: 'https://github.com/acme/widgets/pull/801',
+        sessionId: 's-a',
+        workspaceCwd: '/a',
+        fallbackPrompt: '/autofix-pr 801',
+      });
+    });
+    expect(hook.current.directStartAvailable).toBe(true);
+    expect(fallbackStartInSession).not.toHaveBeenCalled();
+    await act(async () => {
+      await hook.current.startWatchNonPreemptive({
+        prNumber: 802,
+        prUrl: 'https://github.com/acme/widgets/pull/802',
+        sessionId: 's-b',
+        workspaceCwd: '/b',
+        fallbackPrompt: '/autofix-pr 802',
+      });
+    });
+    expect(startWatch).toHaveBeenCalledTimes(2);
+    expect(startWatch.mock.calls[1]![0]).toMatchObject({
+      workspaceSelector: 'ws-b',
+      prNumber: 802,
+    });
   });
 });

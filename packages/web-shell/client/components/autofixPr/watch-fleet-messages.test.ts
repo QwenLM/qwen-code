@@ -111,4 +111,20 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
       '3 открытыми PR',
     );
   });
+
+  it('keeps Arabic plural grammar consistent between batchStarted and batchStartedWithQueue', () => {
+    const ar = getTranslator('ar');
+    const withoutQueue = (started: number) =>
+      ar('watchFleet.notice.batchStarted', { started });
+    const withQueue = (started: number) =>
+      ar('watchFleet.notice.batchStartedWithQueue', { started, queued: 2 });
+    expect(withQueue(1)).toContain('طلب PR مفتوح واحد');
+    expect(withoutQueue(1)).toContain('طلب PR مفتوح واحد');
+    expect(withQueue(2)).toContain('طلبي PR مفتوحين');
+    expect(withoutQueue(2)).toContain('طلبي PR مفتوحين');
+    expect(withQueue(3)).toContain('3 طلبات PR مفتوحة');
+    expect(withoutQueue(3)).toContain('3 طلبات PR مفتوحة');
+    expect(withQueue(12)).toContain('12 طلب PR مفتوح');
+    expect(withoutQueue(12)).toContain('12 طلب PR مفتوح');
+  });
 });

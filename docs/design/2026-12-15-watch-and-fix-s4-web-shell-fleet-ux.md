@@ -54,6 +54,7 @@ Today's Watch & Fix UX breaks down under fleet scale in four ways:
     5. `watching` — `watchPhase === 'watching'` or `fleetItem.state` in `watching`/`paused`.
     6. `unwatched` — remaining open PRs.
 - **Batch target selector (`selectBatchWatchTargets`):** Selects open PRs with canonical URLs that are not already actively watched, queued, or pending start, and whose workspace allows starting.
+- **Wire-safe merge readiness:** A zero unresolved-thread count is omitted on the wire, so absence is treated as zero only when a fresh `commentsObservedAt` (`>= observedAt`) is present; explicit non-zero counts, stale comment observations, or truncation stay conservative and never qualify for `ready_to_merge`.
 
 ### 2. Non-Preemptive Start & Fleet REST Client (`autofix-pr-start-client.ts`)
 
@@ -62,27 +63,28 @@ Today's Watch & Fix UX breaks down under fleet scale in four ways:
   - `POST /workspaces/:ws/sessions/:sid/autofix-pr/start`
   - JSON body: `{ prUrl, prNumber, mode, autonomous, auditOnStart }` where `autonomous = (mode === 'auto')`.
   - `2xx` returns `{ ok: true, transport: 'rest', queued }`.
-  - `404` / `405` / `501` returns `{ ok: false, unsupported: true }` so the caller falls back cleanly.
+  - `404` / `405` / `501` returns `{ ok: false, unsupported: true }` so the caller falls back cleanly; a `404` whose body names `workspace_not_found` or `session_not_found` is instead a per-target error (`unsupported: false`) so it cannot latch the route probe.
   - Other HTTP/network errors return `{ ok: false, unsupported: false, error }` and surface to the user.
 - **Slice 3 fleet control contracts:**
-  - `GET /autofix-pr/fleet` → `{ supported: true, snapshot }` or `{ supported: false }` on `404` / `405` / `501`.
+  - `GET /autofix-pr/fleet` → `{ supported: true, snapshot }` or `{ supported: false }` on `404` / `405` / `501`; a `2xx` with an unparseable body is reported as a transient error (`supported: true, snapshot: null, error`) so polling retries instead of latching permanently.
   - `POST /autofix-pr/fleet/pause` and `POST /autofix-pr/fleet/resume` → `{ supported: true, snapshot? }` or `{ supported: false }` on `404` / `405` / `501`.
 
 ### 3. Fleet Controller Hook (`use-autofix-pr-fleet.ts`)
 
-- Manages per-PR independent `pendingPrKeys` (`Set<string>`) and `queuedPrKeys` (`Set<string>`), completely decoupled from `App.tsx`'s `pendingBoundRunRef`.
-- Polls `GET /autofix-pr/fleet` when enabled and document is visible; caches `unsupported` on first 404 so older daemons receive at most one probe per connection and zero console errors.
-- **Batch execution strategy:** Probes the first eligible target first. If the daemon supports Slice 1 REST, launches remaining targets with bounded concurrency (4 in-flight) without switching views. If the daemon returns 404, switches to a serialized legacy queue (`startInSession` / `startInNewSession`) so `pendingBoundRunRef` never cancels sibling requests, and surfaces an explicit degraded-mode status notice with completion counts.
+- Manages per-PR independent `pendingPrKeys` (`Set<string>`), `admittedPrKeys` (batch-admitted but not yet dispatched), and `queuedPrKeys` (`Set<string>`), completely decoupled from `App.tsx`'s `pendingBoundRunRef`.
+- Polls `GET /autofix-pr/fleet` when enabled and document is visible; caches `unsupported` on first 404 so older daemons receive at most one probe per connection and zero console errors; re-arms polling after each successful/transient response and stops once unsupported (covered by fake-timer tests).
+- **Batch execution strategy:** Probes the first eligible target first. If the daemon supports Slice 1 REST, launches remaining targets with bounded concurrency (4 in-flight) without switching views. If the daemon returns 404, switches to a serialized legacy queue (`startInSession` / `startInNewSession`) so `pendingBoundRunRef` never cancels sibling requests, and surfaces an explicit degraded-mode status notice with completion counts. Fleet fallback requests set `keepView` (retaining the PR Watches view by dispatching through a detached session client) and `surfaceFailure` so non-silent legacy dispatch failures are counted as failed with per-PR notices (silent drops and plain AbortErrors stay silent).
+- **Capability and failure boundaries:** Local queued markers are never recorded while the fleet read route is unsupported and are pruned against authoritative snapshots; `directStartAvailable` flips false once Slice 1 start reports unsupported (disabling Auto/Ask and Audit controls); fleet read and mutation capabilities are tracked separately (`fleetMutationAvailable`) so a mutation-only 404 cannot kill polling or the snapshot; pause/resume join the fleet sequence counter so stale GETs cannot clobber mutation results; `busyAction` is guarded synchronously so batch and pause/resume cannot overlap.
 
 ### 4. Fleet Bar & Decision UI (`AutofixPrFleetBar.tsx`, `AutofixPrActionButton.tsx`, `AutofixPrWatchesDialog.tsx`)
 
 - **`AutofixPrFleetBar`:** Mounted inside `AutofixPrWatchesDialog` using shared `ui/button` primitives and semantic tokens:
   - Decision filter pills (`All open`, `Ready to Merge`, `Needs Human`, `Active`, `Unwatched`) with live counts.
   - Live fleet concurrency status (`Running X/Y · Queued Z`, plus `Paused` badge when paused) shown only when `fleetApiAvailable` is true.
-  - Action row with ≥ 44px touch targets on both desktop/mobile (and enforced across coarse pointers): **Watch all open PRs (N)**, **Auto / Ask** segmented radiogroup, **Audit on start** toggle, and **Pause all / Resume all** (when `fleetApiAvailable`).
-  - Inline dismissible status notice for batch completion, partial failures, or legacy 404 sequential fallback.
-- **`AutofixPrActionButton`:** Preserves full backward compatibility when `ctx.fleet` is absent; when present, dispatches starts via `ctx.fleet.startWatchNonPreemptive`, reflects independent per-PR `Starting…` / `Queued` states, and renders non-hover `Auto`, `Ready to Merge`, and `Needs Human` badges.
-- **`AutofixPrWatchesDialog`:** Aggregates open PRs from watch rows, PR links, and cached session catalog entries, feeds them to `classifyOpenPrFleet` + `AutofixPrFleetBar`, renders decision badges on PR cards, and renders direct `AutofixPrActionButton` controls on unwatched open PR cards.
+  - Action row with ≥ 44px touch targets on both desktop/mobile (and enforced across coarse pointers): **Watch all open PRs (N)** (distinguishing "all watched" from "no startable open PRs"), **Auto / Ask** segmented radiogroup and **Audit on start** toggle (disabled with explanatory hint when direct start is unavailable), and **Pause all / Resume all** (only when fleet read and mutation capabilities are available). Any in-flight action disables both batch and pause/resume controls.
+  - Permanently mounted `role="status"` live region for screen-reader announcements, rendering inline dismissible notices for batch completion, per-PR partial-failure details (PR number and error), or legacy 404 sequential fallback.
+- **`AutofixPrActionButton`:** Preserves full backward compatibility when `ctx.fleet` is absent; when present, dispatches starts via `ctx.fleet.startWatchNonPreemptive`, reflects independent per-PR `Starting…` / `Queued` states (including batch-admitted targets), surfaces failed start outcomes as an inline alert, and renders non-hover `Auto`, `Ready to Merge`, and `Needs Human` badges.
+- **`AutofixPrWatchesDialog`:** Aggregates open PRs from watch rows, PR links, and cached session catalog entries (skipping `source: 'review'` bindings and merged/closed links, deduplicating through canonical PR keys), feeds them to `classifyOpenPrFleet` + `AutofixPrFleetBar`, renders decision badges on PR cards (including `reason` tooltips/accessible labels on blocked/failed badges), keeps terminal watch management cards visible under decision filters, resets effective filtering when the bar is unmounted, restarts ended watches with their original options, and hoists deep-linked catalog-only targets.
 - **`App.tsx`:** Wires `useAutofixPrFleet` into `AutofixPrContext.Provider` in ≤ 25 lines.
 
 ### 5. Localization (`watch-fleet-messages.ts` + `watch-fleet-messages.transcript-stub.ts`)
@@ -110,7 +112,7 @@ Today's Watch & Fix UX breaks down under fleet scale in four ways:
    - `watch-fleet-messages.test.ts`: 5-locale exact key parity, stub wiring, `zh-TW` glyph gate.
    - `watch-fleet-model.test.ts`: all 6 decision buckets, case-insensitive enum handling, priority rules, batch target filtering, `localStorage` preference persistence.
    - `autofix-pr-start-client.test.ts` & `use-autofix-pr-fleet.test.tsx`: Slice 1 direct start payload, concurrent independent pending state without preemption, 404 graceful fallback (single & sequential batch), Slice 3 fleet poll/pause/resume and 404 hiding.
-   - `AutofixPrFleetBar.test.tsx`, `AutofixPrActionButton.test.tsx`, `AutofixPrWatchesDialog.test.tsx`: desktop & mobile controls, non-English (`zh-CN`) rendering, accessibility roles, existing regression suites green.
+   - `AutofixPrFleetBar.test.tsx`, `AutofixPrActionButton.test.tsx`, `AutofixPrWatchesDialog.test.tsx`, `AutofixPrWatchesDialog.fleet-review.test.tsx`: desktop & mobile controls, non-English (`zh-CN`) rendering, accessibility roles, review-regression coverage (readiness gating, canonical dedupe, merged-link exclusion, restart options, deep-link filter reset/hoist) and existing regression suites green.
 3. **Real browser verification (Playwright headless Chromium):**
    - Mount production components under real `data-web-shell-*` theme attributes on both desktop (`1280×800`) and mobile (`390×844`) viewports.
    - Assert every interactive control rendered bounding box height ≥ 44px on mobile.
