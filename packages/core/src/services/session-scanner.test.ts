@@ -246,12 +246,33 @@ describe('session-scanner helper resolution', () => {
     // Behavioural tests cannot separate the two forms while the window equals
     // the cap, so pin the declaration shape: a numeric initializer only.
     // Trailing same-line text is allowed so an inline rationale stays green.
-    // Block comments are stripped first: a commented-out numeric declaration
-    // still starts its line with `const`, so it would otherwise satisfy the
-    // anchor while the live declaration aliases the read window.
-    const withoutBlockComments = source.replace(/\/\*[\s\S]*?\*\//g, '');
-    expect(withoutBlockComments).toMatch(
-      /^const MAX_ANNOTATED_PROMPT_BYTES: usize =[ \t]*[0-9][0-9_ *]*;[^\n]*$/m,
+    // Comments are stripped first: a commented-out numeric declaration still
+    // starts its line with `const`, so it would otherwise satisfy the anchor
+    // while the live declaration aliases the read window. Rust block comments
+    // nest, so a non-greedy regex would close the outer one at the inner `*/`
+    // and expose the decoy; consume them by depth instead.
+    let code = '';
+    let depth = 0;
+    for (let i = 0; i < source.length; i += 1) {
+      if (depth === 0 && source.startsWith('//', i)) {
+        const end = source.indexOf('\n', i);
+        // Stop before the newline so the loop keeps it: dropping it would join
+        // the next line to this one and break the line-start anchor.
+        i = end === -1 ? source.length : end - 1;
+        continue;
+      }
+      if (source.startsWith('/*', i)) {
+        depth += 1;
+        i += 1;
+      } else if (depth > 0 && source.startsWith('*/', i)) {
+        depth -= 1;
+        i += 1;
+      } else if (depth === 0) {
+        code += source[i];
+      }
+    }
+    expect(code).toMatch(
+      /^const MAX_ANNOTATED_PROMPT_BYTES: usize =\s*[0-9][0-9_ *]*;[^\n]*$/m,
     );
   });
 
