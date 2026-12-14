@@ -2079,15 +2079,21 @@ describe('release workflow', () => {
         expect(result.status, result.stderr).toBe(0);
         const calls = readFileSync(ghLog, 'utf8');
         expect(calls).toContain('label create');
+        const pullCalls = calls
+          .trim()
+          .split('\n')
+          .filter((line) => line.startsWith('api repos/'));
         const remainingActive = readdirSync(ghActive);
         const observed = readdirSync(ghObs).map((file) =>
           Number(readFileSync(join(ghObs, file), 'utf8').trim()),
         );
         const maxInFlight = observed.length > 0 ? Math.max(...observed) : 0;
-        const diagnostics = `max=${maxInFlight} samples=${observed.length} remaining=${remainingActive.length} stderr=${JSON.stringify(result.stderr)}`;
+        const diagnostics = `max=${maxInFlight} samples=${observed.length} pullCalls=${pullCalls.length} remaining=${remainingActive.length} stderr=${JSON.stringify(result.stderr)}`;
         expect(result.stderr, diagnostics).not.toContain('Failed to fetch PRs');
         expect(remainingActive, diagnostics).toEqual([]);
         expect(observed.length, diagnostics).toBe(20);
+        expect(pullCalls, diagnostics).toHaveLength(20);
+        expect(maxInFlight, diagnostics).toBeGreaterThanOrEqual(2);
         // 20 commits each spawn a pulls lookup; the malformed octal must
         // clamp back to 8 rather than erroring the arithmetic and skipping
         // every wait, which would let all 20 run in flight at once.
