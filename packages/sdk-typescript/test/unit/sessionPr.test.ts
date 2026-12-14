@@ -341,4 +341,35 @@ describe('isDaemonSessionPrInfo', () => {
     ).toBe(false);
     expect(isDaemonSessionPrInfo(null)).toBe(false);
   });
+
+  it('accepts absent and well-formed branch refs', () => {
+    expect(isDaemonSessionPrInfo(valid)).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        headRefName: 'feat/a',
+        baseRefName: 'main',
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({ ...valid, headRefName: 'x'.repeat(255) }),
+    ).toBe(true);
+  });
+
+  it('rejects empty, overlong, non-string and control-character refs', () => {
+    for (const key of ['headRefName', 'baseRefName'] as const) {
+      for (const bad of [
+        '',
+        'x'.repeat(256),
+        'feat/a\n',
+        'feat\u0000a',
+        'feat\u007fa',
+        7,
+        null,
+        {},
+      ]) {
+        expect(isDaemonSessionPrInfo({ ...valid, [key]: bad })).toBe(false);
+      }
+    }
+  });
 });

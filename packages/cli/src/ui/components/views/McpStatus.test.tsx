@@ -7,7 +7,7 @@
 import { render } from 'ink-testing-library';
 import { describe, it, expect } from 'vitest';
 import { McpStatus } from './McpStatus.js';
-import { MCPServerStatus } from '@qwen-code/qwen-code-core';
+import { MCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import { MessageType } from '../../types.js';
 
 describe('McpStatus', () => {
