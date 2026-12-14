@@ -34,6 +34,7 @@ describe('qwen-triage flakiness corepack', () => {
       (candidate) => candidate.name === 'Install and build PR app',
     );
     expect(seed).toBeDefined();
+    expect(seed['continue-on-error']).toBe(true);
     expect(verify.steps.indexOf(seed)).toBeLessThan(install);
     expect(seed.run).toContain("git archive 'HEAD^1' -- package.json");
     expect(seed.run).toContain('COREPACK_HOME="$seed" corepack pnpm --version');
@@ -50,6 +51,10 @@ describe('qwen-triage flakiness corepack', () => {
     expect(gate).toContain(
       'seed_dir="$GATE_DIR/corepack-seed/v1/pnpm/$pinned_version"',
     );
+    expect(gate).toContain(
+      'pinned_version="$(cat "$GATE_DIR/corepack-seed/pinned-version" 2>/dev/null || true)"',
+    );
+    expect(gate).toContain("''|*[!0-9A-Za-z.+-]*) finish error");
     expect(invoke).toBeGreaterThan(copy);
     expect(gate.slice(copy, invoke)).toContain(
       'COREPACK_HOME="$inv_tmp/.cache/node/corepack" COREPACK_ENABLE_NETWORK=0',

@@ -4661,6 +4661,10 @@ jobs:
 
       - name: 'Prepare the trusted flakiness gate corepack seed'
         if: "steps.pr.outputs.decision == 'run'"
+        # A registry outage must fail open into the gate's error verdict,
+        # not take down the verify lane; pinned-version is written only
+        # after the download and ledger checks succeed.
+        continue-on-error: true
         run: |-
           set -euo pipefail
           seed=/flake-gate/corepack-seed
@@ -5368,7 +5372,10 @@ jobs:
               # path in the uid-1000-writable $RUNNER_TEMP must not turn
               # the chown into an ownership takeover of its target.
               chown -h node:node "$inv_tmp"
-              pinned_version="$(cat "$GATE_DIR/corepack-seed/pinned-version")"
+              pinned_version="$(cat "$GATE_DIR/corepack-seed/pinned-version" 2>/dev/null || true)"
+              case "$pinned_version" in
+                ''|*[!0-9A-Za-z.+-]*) finish error 'the trusted pinned corepack seed is missing' ;;
+              esac
               seed_dir="$GATE_DIR/corepack-seed/v1/pnpm/$pinned_version"
               if [ ! -d "$seed_dir" ]; then
                 finish error 'the trusted pinned corepack seed is missing'

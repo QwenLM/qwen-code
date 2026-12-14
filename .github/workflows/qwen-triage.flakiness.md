@@ -24,6 +24,8 @@ The gate is advisory-and-demoting only. A gate implementation failure degrades t
 
 The replay's Corepack seed is prepared from the trusted base `packageManager` before PR-controlled installation or build scripts execute. The root-only seed records the version and checks both the cache ledger integrity hash and locator reference. Each invocation copies only that pinned version into its new HOME, while Corepack network access is disabled during replay so a registry outage cannot masquerade as test flakiness.
 
+Seed preparation is deliberately marked `continue-on-error: true`: a registry or download failure must not take down the verify lane. It writes the `pinned-version` marker only after the download and ledger checks succeed; the gate treats a missing or invalid marker (or missing pinned directory) as its fixed `error` verdict instead of sampling with a partial cache.
+
 For byte-size reasons this note contains the explanatory prose rather than extracting the seed logic into a helper script. Any later extraction must preserve that trusted-base and root-ownership boundary: a PR-owned helper must not gain root execution merely to prepare the cache.
 
 <details>
@@ -50,6 +52,8 @@ For byte-size reasons this note contains the explanatory prose rather than extra
 ## Corepack 种子的信任边界
 
 重放的 Corepack 种子在运行 PR 可控的安装/构建脚本之前，根据可信 base 提交的 `packageManager` 准备。root-only 种子记录版本，并校验缓存 ledger 的完整性 hash 与 locator reference。每次调用只把固定版本复制到本次新的 HOME；重放期间禁用 Corepack 网络，避免 registry 服务异常被误解为测试业务抖动。
+
+seed 准备步骤刻意标记 `continue-on-error: true`：registry 或下载故障不能拖垮 verify 车道。它只在下载与 ledger 校验全部成功后才写入 `pinned-version` 标记；缺少或非法标记（以及缺少固定版本目录）会让 gate 返回固定 `error` verdict，而不是用不完整缓存采样。
 
 为控制 workflow 体积，这份说明承载解释性文本，但未把安全逻辑抽成 PR 脚本。以后若抽取 seed 逻辑，仍必须保留可信 base 与 root 所有权边界，不能让 PR 拥有的 helper 仅为准备缓存就获得 root 执行权。
 
