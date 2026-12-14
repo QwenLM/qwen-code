@@ -1,4 +1,6 @@
 import './styles/globals.css';
+import './care-mode/care-mode.css';
+import { applyCareModeAttribute, useCareMode } from './care-mode';
 import shellStyles from './App.module.css';
 import {
   useCallback,
@@ -108,6 +110,8 @@ export interface ManagedAgentWebShellProps
   language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
   theme?: WebShellTheme;
   brand?: WebShellBrand;
+  /** Optional Care Mode override; defaults to browser-local Care Mode preference. */
+  careMode?: boolean;
   className?: string;
   style?: CSSProperties;
 }
@@ -300,6 +304,9 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     selectedSessionId = selection.selectedSessionId;
   }
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
+  const { enabled: effectiveCareMode } = useCareMode({
+    override: props.careMode,
+  });
   const shellRootRef = useRef<HTMLDivElement | null>(null);
   // Stable, or React detaches the inline callback with null in every commit's
   // mutation phase and `syncSlot` below sees no root.
@@ -320,6 +327,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       const root = shellRootRef.current;
       if (!root) return;
       const computed = getComputedStyle(root);
+      applyCareModeAttribute([slot], effectiveCareMode);
       slot.classList.toggle('dark', theme === WebShellThemeId.Dark);
       slot.lang = resolvedLanguage;
       slot.dir = languageDirection(resolvedLanguage);
@@ -338,7 +346,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         if (!current.has(name)) slot.style.removeProperty(name);
       slotTokenNames.set(slot, current);
     },
-    [theme, resolvedLanguage, slotTokenNames],
+    [effectiveCareMode, theme, resolvedLanguage, slotTokenNames],
   );
   const registerHostSlot = useCallback(
     (element: HTMLDivElement | null) => {
@@ -394,6 +402,9 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                       style={style}
                       data-web-shell-root
                       data-web-shell-shadcn
+                      data-web-shell-care-mode={
+                        effectiveCareMode ? 'true' : undefined
+                      }
                       lang={resolvedLanguage}
                       dir={languageDirection(resolvedLanguage)}
                     >

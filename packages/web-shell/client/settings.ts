@@ -85,6 +85,7 @@ const SETTING_KEYS = {
 
 const BUILTIN_IDS = [
   'builtin:chat-width',
+  'builtin:care-mode',
   'builtin:arrow-key-history',
   'builtin:browser-notifications',
   'builtin:live-setup',
