@@ -10,11 +10,8 @@ import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { SettingScope } from '../../config/settings.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-import {
-  AuthType,
-  type ContentGeneratorConfig,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { ContentGeneratorConfig, Config } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { buildAcpModelOptions } from '../../utils/acpModelUtils.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
