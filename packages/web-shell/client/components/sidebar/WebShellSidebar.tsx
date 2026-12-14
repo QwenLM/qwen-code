@@ -2779,6 +2779,8 @@ export function WebShellSidebar({
     {
       enabled: workspaceSessionLiveStateEnabled,
       batchEnabled: workspaceSessionLiveStateBatchSupported,
+      maxBatchWorkspaces:
+        workspace.capabilities?.limits?.maxSessionLiveStateBatchWorkspaces,
       pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
       workspaceCwds: liveStateWorkspaceCwds,
       groupWorkspaceCwds: liveStateGroupWorkspaceCwds,
