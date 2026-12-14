@@ -1208,4 +1208,35 @@ describeGuards('session-transcript-native-select admission and guards', () => {
       ).length,
     ).toBe(1);
   });
+
+  it('falls back when a page payload carries a null extraSegments element', async () => {
+    const sessionId = '77777777-7777-4777-8777-00000000002c';
+    await smallFixture(sessionId);
+    spawnPayload(pageOkPayload({ extraSegments: [['x', [null]]] }));
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('falls back when a restore payload carries a malformed segments tuple', async () => {
+    const sessionId = '77777777-7777-4777-8777-00000000002d';
+    const { firstRecordSegment } = await smallFixture(sessionId);
+    spawnPayload(
+      restoreOkPayload({
+        runtimeSelected: [['r0', 1, [firstRecordSegment]]],
+        segments: [['x', [null]]],
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readRestoreProjection(sessionId, {
+        replay: { kind: 'recent', limit: 5, hideInheritedHistory: false },
+      }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_restore_payload');
+    expect(value?.runtime).toBeDefined();
+  });
 });
