@@ -509,6 +509,81 @@ test('Managed MCP, write and other cards load saved details and explain missing 
       (itemId) => ({ sessionId: SESSION_ID, itemId }),
     ),
   );
+  // Collapsing and reopening completed cards in the group must reuse saved details.
+  for (const item of [
+    'item-saved-mcp',
+    'item-saved-write',
+    'item-saved-fetch',
+  ]) {
+    const toggle = line(item).getByRole('button').first();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  }
+  await expect(line('item-saved-mcp')).toContainText('open pull requests');
+  await expect(line('item-saved-mcp')).toContainText('pull request 17');
+  await expect(line('item-saved-write')).toContainText('drafted content');
+  await expect(line('item-saved-fetch')).toContainText(
+    'Arguments are too large to show.',
+  );
+  // Collapsing and reopening the enclosing tool group must also avoid refetches.
+  const groupButton = list.locator('button[aria-expanded]').first();
+  await groupButton.click();
+  await expect(groupButton).toHaveAttribute('aria-expanded', 'false');
+  await groupButton.click();
+  await expect(groupButton).toHaveAttribute('aria-expanded', 'true');
+  await line('item-saved-mcp').getByRole('button').first().click();
+  await expect(line('item-saved-mcp')).toContainText('pull request 17');
+  expect(fixture.detailRequests).toEqual(
+    ['item-saved-mcp', 'item-saved-write', 'item-saved-fetch'].map(
+      (itemId) => ({ sessionId: SESSION_ID, itemId }),
+    ),
+  );
+  expect(fixture.errors).toEqual([]);
+});
+
+test('reopening a completed single-tool Managed card reuses its saved details @smoke', async ({
+  page,
+}, testInfo) => {
+  const fixture = await installManagedScenario(page, testInfo);
+  fixture.toolDetails.set('item-reopen-write', {
+    input: { file_path: 'notes.md', content: 'saved write body' },
+    inputStatus: 'available',
+    output: 'Wrote notes.md',
+    error: null,
+    truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
+  });
+  await fixture.emit('item.tool_call.updated', {
+    itemId: 'item-reopen-write',
+    toolCallId: 'reopen-write',
+    name: 'write_file',
+    status: 'completed',
+  });
+  await fixture.emit('turn.completed');
+  const list = page
+    .getByRole('region', { name: 'Managed conversation' })
+    .locator('[data-web-shell-message-list]');
+  const header = list.locator('button[aria-expanded]').first();
+  const card = list.locator(
+    '[data-transcript-tool-call-id="p1:item-reopen-write"]',
+  );
+  expect(fixture.detailRequests).toEqual([]);
+  await header.click();
+  await expect(card).toContainText('saved write body');
+  expect(fixture.detailRequests).toEqual([
+    { sessionId: SESSION_ID, itemId: 'item-reopen-write' },
+  ]);
+  await header.click();
+  await expect(header).toHaveAttribute('aria-expanded', 'false');
+  await expect(card).toHaveCount(0);
+  await header.click();
+  await expect(card).toContainText('saved write body');
+  expect(fixture.detailRequests).toEqual([
+    { sessionId: SESSION_ID, itemId: 'item-reopen-write' },
+  ]);
   expect(fixture.errors).toEqual([]);
 });
 
