@@ -4793,6 +4793,23 @@ describe('WebShellSidebar workspace removal', () => {
     expect(workspace.refreshCapabilities).toHaveBeenCalled();
   });
 
+  it('surfaces a stale discovery record warning after removal', async () => {
+    const onError = vi.fn();
+    workspaceActions.removeWorkspace.mockResolvedValueOnce({
+      removed: true,
+      discoveryRecordWarning: true,
+    });
+    renderSidebar({ onError });
+    openRemoval('/tmp/other');
+
+    await act(async () => click(dialogButton('Remove workspace')));
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Error),
+      'The workspace was removed, but the daemon could not update its discovery record. `qwen daemon restart` may still replay it until the record is writable.',
+    );
+  });
+
   it('shows activity and blocks force for the current session workspace', async () => {
     connection.sessionId = 'active-session';
     connection.workspaceCwd = '/tmp/other';

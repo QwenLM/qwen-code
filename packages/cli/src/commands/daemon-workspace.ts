@@ -439,22 +439,22 @@ async function requestDaemonJson<T>(
 export function formatWorkspaceListLines(
   workspaces: readonly DaemonWorkspaceItem[],
 ): string[] {
-  const userWorkspaces = workspaces.filter((ws) => ws.kind !== 'live');
+  const userWorkspaces = workspaces.filter((ws) => ws?.kind !== 'live');
   if (userWorkspaces.length === 0) {
     return ['No workspaces registered.'];
   }
   return userWorkspaces.map((ws) => {
     const flags: string[] = [];
-    if (ws.primary) flags.push('primary');
-    if (ws.startup) flags.push('startup');
-    if (!ws.trusted) flags.push('untrusted');
-    if (ws.removable === true) flags.push('removable');
-    else if (ws.removable === false && !ws.primary) flags.push('pinned');
-    const namePart = ws.displayName
+    if (ws?.primary) flags.push('primary');
+    if (ws?.startup) flags.push('startup');
+    if (!ws?.trusted) flags.push('untrusted');
+    if (ws?.removable === true) flags.push('removable');
+    else if (ws?.removable === false && !ws?.primary) flags.push('pinned');
+    const namePart = ws?.displayName
       ? ` "${sanitizeDaemonText(ws.displayName)}"`
       : '';
     const flagPart = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
-    return `${sanitizeDaemonText(ws.id)}  ${sanitizeDaemonText(ws.cwd)}${namePart}${flagPart}`;
+    return `${sanitizeDaemonText(ws?.id)}  ${sanitizeDaemonText(ws?.cwd)}${namePart}${flagPart}`;
   });
 }
 
@@ -535,7 +535,7 @@ export async function handleDaemonWorkspaceList(
       `Daemon at ${sanitizeDaemonText(record.url)} returned no workspace list (HTTP 200); is it still a qwen daemon, and is its runtime still starting?`,
     );
   }
-  const userWorkspaces = caps.workspaces.filter((ws) => ws.kind !== 'live');
+  const userWorkspaces = caps.workspaces.filter((ws) => ws?.kind !== 'live');
   if (args.json) {
     writeStdoutLine(
       JSON.stringify(

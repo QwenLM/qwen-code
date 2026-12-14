@@ -17,6 +17,7 @@ import {
 } from '../workspace-registry.js';
 import { workspaceRegistrationId } from '../workspace-registration-store.js';
 import type { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
+import * as claims from '../server/worktree-retention-claims.js';
 import {
   registerWorkspaceManagementRoutes,
   type WorkspaceManagementHandle,
@@ -143,6 +144,10 @@ describe('forgetting an alias of a startup runtime', () => {
         startup,
         registrationIds: [aliasId],
       });
+      const persistClaims = vi.spyOn(
+        claims,
+        'persistRemovedWorkspaceRetentionClaims',
+      );
       const { app, handle } = makeApp({
         workspaceRegistry: createWorkspaceRegistry([primary, active]),
         workspaceRegistrationStore: {
@@ -164,6 +169,7 @@ describe('forgetting an alias of a startup runtime', () => {
       // A startup runtime survives the restart, so no retention bookkeeping
       // may be scheduled for it: nothing would ever retire those claims.
       expect(handle.hasPendingForgetClaims?.()).toBe(restartRequired);
+      expect(persistClaims).toHaveBeenCalledTimes(restartRequired ? 1 : 0);
     },
   );
 });

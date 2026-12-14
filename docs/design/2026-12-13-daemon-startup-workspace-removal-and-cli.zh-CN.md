@@ -73,7 +73,7 @@
 
 ## 约束与风险
 
-- **文件体积门禁：** 仓库的 TS 门禁已改为 diff 级——超过 5,000 行的生产文件在单个 PR 内最多净增 +30 行。本 head 实测 `run-qwen-serve.ts` 为 11,805 行、净增 +21，`WebShellSidebar.tsx` 为 11,245 行、净减 6，前者才是紧张的一侧。新增逻辑拆分到 `daemon-discovery.ts`、`daemon-identity.ts`、`useWorkspaceRemoval.ts`、`workspaceOverviewModel.ts` 与 `daemon-workspace.ts`。
+- **文件体积门禁：** 仓库的 TS 门禁已改为 diff 级——超过 5,000 行的生产文件在单个 PR 内最多净增 +30 行。本 head 实测 `run-qwen-serve.ts` 为 11,830 行、净增 +21，`WebShellSidebar.tsx` 为 11,264 行、净减 2，前者才是紧张的一侧。新增逻辑拆分到 `daemon-discovery.ts`、`daemon-identity.ts`、`useWorkspaceRemoval.ts`、`workspaceOverviewModel.ts` 与 `daemon-workspace.ts`。
 - **外部进程管理器重启：** 若用户通过 systemd 或固定脚本持续传入 `--workspace <已移除路径>`，下次经外部管理器重启仍会重新注册该工作区；Web Shell 确认弹窗与 CLI stderr 均对此给出明确提示。
 
 ## 验证计划与验收标准

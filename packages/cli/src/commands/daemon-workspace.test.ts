@@ -825,7 +825,9 @@ describe('qwen daemon workspace command', () => {
       writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
       const listFetch = vi
         .fn<typeof fetch>()
-        .mockResolvedValueOnce(jsonResponse({ workspaces: [{ name: 'x' }] }));
+        .mockResolvedValueOnce(
+          jsonResponse({ workspaces: [{ name: 'x' }, null] }),
+        );
       await handleDaemonWorkspaceList(
         { port: 4170 },
         {

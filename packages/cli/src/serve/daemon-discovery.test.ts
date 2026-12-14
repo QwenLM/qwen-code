@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDaemonDiscoveryTracker,
   daemonDiscoveryFilePath,
@@ -26,6 +26,8 @@ import {
   type DaemonDiscoveryRecord,
 } from './daemon-discovery.js';
 
+vi.mock('node:fs', { spy: true });
+
 let dir: string;
 
 beforeEach(() => {
@@ -34,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
 });
 
 function record(overrides: Partial<DaemonDiscoveryRecord> = {}) {
@@ -259,6 +262,38 @@ describe('daemon discovery records', () => {
 
   it('reports liveness for the current process', () => {
     expect(isProcessAlive(process.pid)).toBe(true);
+  });
+
+  it('retries a transient rename failure once and still syncs the removal', () => {
+    const tracker = createDaemonDiscoveryTracker({
+      getPort: () => 4170,
+      dir,
+    });
+    tracker.publish(
+      record({
+        workspaces: ['/tmp/primary', '/tmp/startup-b'],
+        startupWorkspaces: ['/tmp/primary', '/tmp/startup-b'],
+      }),
+    );
+    const realRename = fs.renameSync;
+    const rename = vi
+      .spyOn(fs, 'renameSync')
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('EIO: transient rename failure'), {
+          code: 'EIO',
+        });
+      })
+      .mockImplementation(realRename);
+
+    expect(tracker.syncWorkspaces(['/tmp/primary'], '/tmp/startup-b')).toBe(
+      true,
+    );
+    expect(rename).toHaveBeenCalledTimes(2);
+    expect(readDaemonDiscoveries(dir).entries[0]?.record).toMatchObject({
+      workspaces: ['/tmp/primary'],
+      startupWorkspaces: ['/tmp/primary'],
+    });
+    rename.mockRestore();
   });
 
   it('syncs nothing and reports success when no record was published', () => {
