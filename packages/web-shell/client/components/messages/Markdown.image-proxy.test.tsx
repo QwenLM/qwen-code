@@ -11,14 +11,17 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import {
+  TranscriptRenderModeProvider,
+  type TranscriptRenderMode,
+} from '../../transcriptRenderMode';
 import { Markdown } from './Markdown';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 afterEach(() => vi.restoreAllMocks());
 
-function renderMd(content: string, mode: 'live' | 'document' = 'live') {
+function renderMd(content: string, mode: TranscriptRenderMode = 'interactive') {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -44,7 +47,7 @@ function renderMd(content: string, mode: 'live' | 'document' = 'live') {
   };
 }
 
-it('relays remote images through the same-origin proxy in live chat', () => {
+it('relays remote images through the same-origin proxy in interactive chat', () => {
   const { container, unmount } = renderMd('![shot](https://example.com/a.png)');
   const img = container.querySelector('img');
   expect(img).not.toBeNull();
@@ -54,6 +57,24 @@ it('relays remote images through the same-origin proxy in live chat', () => {
   expect(img?.getAttribute('data-markdown-image-src')).toBe(
     'https://example.com/a.png',
   );
+  unmount();
+});
+
+it('leaves remote image URLs untouched in readonly transcript mode', () => {
+  const { container, unmount } = renderMd(
+    '![shot](https://cdn.example.com/a.png)',
+    'readonly',
+  );
+  const img = container.querySelector('img');
+  expect(img).not.toBeNull();
+  expect(img?.getAttribute('src')).toBe('https://cdn.example.com/a.png');
+  unmount();
+});
+
+it('does not proxy scheme-only http(s) refs without authority slashes', () => {
+  const { container, unmount } = renderMd('![bad](https:foo)');
+  const img = container.querySelector('img');
+  expect(img?.getAttribute('src') ?? '').not.toContain('/image-proxy');
   unmount();
 });
 

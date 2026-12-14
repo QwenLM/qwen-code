@@ -76,10 +76,23 @@ describe('GET /image-proxy', () => {
     const spy = vi.spyOn(globalThis, 'fetch');
     for (const url of [
       // Default ports so the port gate cannot mask the address partition.
-      'http://127.0.0.1/x.png',
+      // Every IPv4 clause (0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12,
+      // 192.0.0/24 metadata/NAT64, 192.0.2/24, 192.168/16, 198.18/15,
+      // 198.51.100/24, 203.0.113/24, >=224) is pinned here.
+      'http://0.0.0.0/x.png',
       'http://10.0.0.1/x.png',
-      'http://192.168.1.1/x.png',
+      'http://100.64.0.1/x.png',
+      'http://127.0.0.1/x.png',
       'http://169.254.169.254/latest/meta-data',
+      'http://172.16.0.1/x.png',
+      'http://192.0.0.192/opc/v2/instance/',
+      'http://192.0.0.170/x.png',
+      'http://192.0.2.1/x.png',
+      'http://192.168.1.1/x.png',
+      'http://198.18.0.1/x.png',
+      'http://198.51.100.1/x.png',
+      'http://203.0.113.1/x.png',
+      'http://224.0.0.1/x.png',
       'http://[::1]/x.png',
       // new URL() canonicalizes mapped literals to hex, so the guard must
       // expand them rather than match a dotted-decimal spelling.
@@ -144,27 +157,36 @@ describe('GET /image-proxy', () => {
     expect((await get('https://example.com/big.png')).status).toBe(413);
   });
 
-  it('re-validates redirect hops and refuses private ones', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+  it('re-validates redirect hops manually and refuses private ones', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(null, {
         status: 302,
         headers: { location: 'http://127.0.0.1/internal.png' },
       }),
     );
     expect((await get('https://example.com/redir.png')).status).toBe(400);
+    // Per-hop validation is only reachable when fetch does not auto-follow.
+    expect(spy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ redirect: 'manual' }),
+    );
   });
 
   it('refuses a redirect hop to a mapped loopback literal', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(null, {
         status: 302,
         headers: { location: 'http://[::ffff:7f00:1]/internal.png' },
       }),
     );
     expect((await get('https://example.com/redir.png')).status).toBe(400);
+    expect(spy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ redirect: 'manual' }),
+    );
   });
 
-  it('relays public IPv6 and public IPv4-mapped IPv6 targets', async () => {
+  it('relays public IPv4, public IPv6 and public IPv4-mapped IPv6 targets', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(
       async () =>
         new Response(PNG, {
@@ -173,6 +195,7 @@ describe('GET /image-proxy', () => {
         }),
     );
     for (const url of [
+      'https://192.0.78.1/a.png',
       'https://[::ffff:808:808]/a.png',
       'https://[2606:4700:4700::1111]/a.png',
     ]) {
@@ -265,6 +288,16 @@ describe('GET /image-proxy', () => {
       );
       expect(initialRes.status).toBe(400);
 
+      const spaceRes = await get(
+        'https://carol:secret space pw@example.com/s.png',
+      );
+      expect(spaceRes.status).toBe(400);
+
+      const malformedRes = await get(
+        'https://dave:secret-malformed-pw@[::invalid/m.png',
+      );
+      expect(malformedRes.status).toBe(400);
+
       vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
         new Response(null, {
           status: 302,
@@ -281,8 +314,13 @@ describe('GET /image-proxy', () => {
       expect(joined).toContain('credentials in url');
       expect(joined).not.toContain('secret-initial-pw');
       expect(joined).not.toContain('secret-redir-pw');
+      expect(joined).not.toContain('secret space pw');
+      expect(joined).not.toContain('secret%20space%20pw');
+      expect(joined).not.toContain('secret-malformed-pw');
       expect(joined).not.toContain('alice');
       expect(joined).not.toContain('bob');
+      expect(joined).not.toContain('carol');
+      expect(joined).not.toContain('dave');
     } finally {
       setDebugLogSession(null);
       resetDebugLoggingState();
@@ -429,6 +467,80 @@ describe('GET /image-proxy', () => {
     } finally {
       sock?.destroy();
       await new Promise<void>((ok) => stallServer.close(() => ok()));
+    }
+  });
+
+  it('delivers a full body past timeoutMs when a slow client keeps making progress', async () => {
+    const chunkSize = 64 * 1024;
+    const totalChunks = 80; // 5 MiB — triggers backpressure across multiple reads
+    const totalBytes = chunkSize * totalChunks;
+    const slowApp = express();
+    registerImageProxyRoutes(slowApp, {
+      maxBytes: totalBytes,
+      timeoutMs: 250,
+    });
+    const slowServer = createServer(slowApp);
+    await new Promise<void>((ok) => slowServer.listen(0, '127.0.0.1', ok));
+    const addr = slowServer.address();
+    const slowPort = typeof addr === 'object' && addr ? addr.port : 0;
+    try {
+      let sentChunks = 0;
+      const chunk = new Uint8Array(chunkSize);
+      chunk.set(PNG, 0);
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sentChunks >= totalChunks) {
+            controller.close();
+            return;
+          }
+          sentChunks += 1;
+          controller.enqueue(chunk);
+        },
+      });
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      );
+
+      // Paced reader: pauses 60ms every ~512 KiB so total delivery exceeds
+      // timeoutMs (250ms) while every idle gap stays well below 250ms.
+      const started = Date.now();
+      const sock = connect({ host: '127.0.0.1', port: slowPort });
+      let sincePause = 0;
+      let rawBytes = 0;
+      let headerText = '';
+      let ended = false;
+      const done = new Promise<void>((resolve) => {
+        sock.on('end', () => {
+          ended = true;
+          resolve();
+        });
+        sock.on('close', () => resolve());
+      });
+      sock.on('data', (buf: Buffer) => {
+        if (!headerText) headerText = buf.subarray(0, 128).toString('latin1');
+        rawBytes += buf.byteLength;
+        sincePause += buf.byteLength;
+        if (sincePause >= 512 * 1024) {
+          sincePause = 0;
+          sock.pause();
+          setTimeout(() => sock.resume(), 60);
+        }
+      });
+      await new Promise<void>((ok) => sock.once('connect', ok));
+      sock.write(
+        `GET /image-proxy?url=${encodeURIComponent('https://example.com/slow-link.png')} HTTP/1.1\r\nHost: 127.0.0.1:${slowPort}\r\nConnection: close\r\n\r\n`,
+      );
+      await done;
+      expect(Date.now() - started).toBeGreaterThan(250);
+      expect(ended).toBe(true);
+      expect(headerText).toContain('HTTP/1.1 200 OK');
+      expect(sentChunks).toBe(totalChunks);
+      expect(rawBytes).toBeGreaterThanOrEqual(totalBytes);
+    } finally {
+      await new Promise<void>((ok) => slowServer.close(() => ok()));
     }
   });
 

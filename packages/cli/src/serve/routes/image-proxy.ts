@@ -7,9 +7,11 @@
 import { lookup } from 'node:dns/promises';
 import type { Application, Request, Response } from 'express';
 import { isIP } from 'node:net';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import {
   expandIPv6Groups,
   extractMappedIPv4,
+  isBlockedAddress,
 } from '@qwen-code/qwen-code-core/hooks/ssrfGuard.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
@@ -33,15 +35,20 @@ export interface ImageProxyDeps {
 function isPrivateAddress(address: string): boolean {
   const kind = isIP(address);
   if (kind === 4) {
-    const [a, b] = address.split('.').map(Number);
+    // Delegate core's private/CGNAT/link-local partition first so new core
+    // ranges propagate here, then add loopback and reserved/metadata/doc
+    // ranges that core hooks intentionally allow or do not cover.
+    if (isBlockedAddress(address)) return true;
+    const [a, b, c] = address.split('.').map(Number);
+    // Keep 192.0.0.0/24 narrow (Oracle Cloud metadata 192.0.0.192, NAT64
+    // discovery 192.0.0.170) so public 192.0.64.0/18 hosts stay reachable.
     return (
-      a === 0 ||
-      a === 10 ||
       a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 192 && b === 0 && c === 0) ||
+      (a === 192 && b === 0 && c === 2) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113) ||
       a >= 224
     );
   }
@@ -49,6 +56,7 @@ function isPrivateAddress(address: string): boolean {
     const lower = address.toLowerCase();
     const mappedV4 = extractMappedIPv4(lower);
     if (mappedV4 !== null) return isPrivateAddress(mappedV4);
+    if (isBlockedAddress(lower)) return true;
     const groups = expandIPv6Groups(lower);
     if (!groups) return true;
     const g0 = groups[0]!;
@@ -111,6 +119,9 @@ function lookupWithSignal(
 }
 
 function redactUrlForLog(raw: string): string {
+  // Parse first so whitespace/newline-bearing credentials (which WHATWG URL
+  // normalizes, unlike a whitespace-delimited regex) are stripped cleanly;
+  // delegate malformed or multi-@ forms to the shared core redactor.
   try {
     const parsed = new URL(raw);
     if (parsed.username || parsed.password) {
@@ -118,9 +129,11 @@ function redactUrlForLog(raw: string): string {
       parsed.password = parsed.password ? '***' : '';
       return parsed.toString();
     }
-    return raw;
+    return redactUrlCredentials(raw);
   } catch {
-    return raw.replace(/(\/\/)[^/@\s]+@/, '$1***@');
+    return redactUrlCredentials(
+      raw.includes('@') ? raw.replace(/\s+/g, '%20') : raw,
+    );
   }
 }
 
@@ -156,12 +169,13 @@ async function assertPublicTarget(
  * not in the pre-auth static allowlist, so it inherits the daemon's standard
  * bearer policy (loopback without a configured token is locally trusted).
  * SSRF guards: http/https on port 80/443 only, no credentials, every resolved
- * address (and every redirect hop) must be public — IPv4-mapped IPv6 expanded
- * via core ssrfGuard, IPv6 restricted to public Global Unicast `2000::/3`
- * excluding 6to4/Teredo/reserved ranges — image content types only (SVG
- * excluded), a byte cap (declared and streamed) and a deadline raced against
- * DNS lookup as well as fetch. Cross-site fetch metadata is refused; a client
- * disconnect aborts the upstream pull and backpressure is honored.
+ * address (and every redirect hop) must be public — delegating core ssrfGuard
+ * plus loopback/reserved IPv4 and Global Unicast `2000::/3` IPv6 excluding
+ * 6to4/Teredo/reserved ranges — image content types only (SVG excluded), a
+ * byte cap (declared and streamed), an absolute acquisition deadline raced
+ * against DNS lookup and upstream headers, and a progress-resetting idle timer
+ * while streaming to the browser. Cross-site fetch metadata is refused; a
+ * client disconnect aborts the upstream pull and backpressure is honored.
  */
 export function registerImageProxyRoutes(
   app: Application,
@@ -177,7 +191,15 @@ export function registerImageProxyRoutes(
       return;
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // Acquisition (DNS + redirects + headers) runs under one absolute deadline;
+    // once 200 headers are sent, the same timer becomes an idle timeout reset
+    // on each chunk/drain so slow-but-progressing links can finish large images.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resetTimer = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), timeoutMs);
+    };
+    resetTimer();
     // Stop pulling upstream bytes once the browser cancels the load.
     const onClose = () => controller.abort();
     res.on('close', onClose);
@@ -267,9 +289,12 @@ export function registerImageProxyRoutes(
       }
       let sent = 0;
       const reader = upstream.body.getReader();
+      // Switch from acquisition deadline to per-progress idle timeout.
+      resetTimer();
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        resetTimer();
         sent += value.byteLength;
         if (sent > maxBytes) {
           debugLogger.debug('image-proxy stream cap exceeded:', sent);
@@ -278,7 +303,7 @@ export function registerImageProxyRoutes(
           return;
         }
         if (!res.write(Buffer.from(value))) {
-          // Bound memory on a slow client; wake on drain, disconnect, or deadline.
+          // Bound memory on a slow client; wake on drain, disconnect, or idle timeout.
           await new Promise<void>((resolve) => {
             if (controller.signal.aborted) {
               resolve();
@@ -299,6 +324,7 @@ export function registerImageProxyRoutes(
             if (!res.destroyed) res.destroy();
             return;
           }
+          resetTimer();
         }
       }
       res.end();
@@ -310,7 +336,7 @@ export function registerImageProxyRoutes(
         res.status(502).json({ error: 'image fetch failed' });
       else res.destroy();
     } finally {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       res.off('close', onClose);
     }
   });

@@ -1054,17 +1054,18 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const [failedSrc, setFailedSrc] = useState<string>();
   const documentMode = renderMode === 'document';
   const localPath = isLocalFilePath(src);
-  // Live chat cannot load remote images directly: the shell CSP is
-  // `img-src 'self' data: blob:`. Relay them through the daemon's
-  // authenticated same-origin /image-proxy instead of contacting the host.
-  const trimmedSrc = src?.trim();
+  // Live interactive chat served by the daemon cannot load remote images
+  // directly because its CSP is `img-src 'self' data: blob:`. Relay them
+  // through the daemon's same-origin /image-proxy. Embedded readonly hosts do
+  // not serve /image-proxy and do not carry that CSP, so leave readonly URLs
+  // untouched.
   const proxied =
-    !documentMode &&
+    renderMode === 'interactive' &&
     !localPath &&
-    !!trimmedSrc &&
-    /^https?:\/\//i.test(trimmedSrc);
+    !!src &&
+    /^https?:\/\//i.test(src);
   const safeSrc = proxied
-    ? `/image-proxy?url=${encodeURIComponent(trimmedSrc)}`
+    ? `/image-proxy?url=${encodeURIComponent(src)}`
     : !localPath && isSafeImageSrc(src, documentMode)
       ? src
       : undefined;

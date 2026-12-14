@@ -21,27 +21,35 @@ bytes, which the existing CSP already permits. No CSP change.
   configured token is locally trusted, exactly like every other API route).
   Guards: http/https
   on port 80/443 only; no URL credentials; every resolved address and every
-  redirect hop (≤3) must be public (loopback/private/link-local/CGNAT/multicast
-  rejected, IPv4-mapped IPv6 included — mapped literals are expanded with core
-  `ssrfGuard.extractMappedIPv4`, covering the hex form `new URL()` produces
-  (`::ffff:7f00:1`) plus dotted and expanded spellings; non-mapped IPv6 is
-  restricted numerically via `ssrfGuard.expandIPv6Groups` to Global Unicast
-  `2000::/3` excluding 6to4 (`2002::/16`), Teredo (`2001::/32`), benchmarking,
-  ORCHID, and documentation (`2001:db8::/32`), which also rejects `::/96`
+  redirect hop (≤3) must be public (delegates core `ssrfGuard.isBlockedAddress`,
+  `extractMappedIPv4`, and `expandIPv6Groups`, adding loopback and reserved
+  IPv4 ranges `192.0.0.0/24` (Oracle Cloud metadata `192.0.0.192`, NAT64
+  discovery `192.0.0.170`), `192.0.2.0/24`, `198.18.0.0/15`, `198.51.100.0/24`,
+  `203.0.113.0/24`, `>=224` while keeping `192.0.0.0/24` narrow so public
+  `192.0.64.0/18` hosts stay reachable; mapped IPv6 covers the hex form
+  `new URL()` produces (`::ffff:7f00:1`) plus dotted and expanded spellings;
+  non-mapped IPv6 is restricted numerically to Global Unicast `2000::/3`
+  excluding 6to4 (`2002::/16`), Teredo (`2001::/32`), benchmarking, ORCHID, and
+  documentation (`2001:db8::/32`), which also rejects `::/96`
   (IPv4-compatible), NAT64 (`64:ff9b::/96` & `64:ff9b:1::/48`), site-local
   (`fec0::/10`), ULA, link-local, and multicast); image content types only (SVG
-  excluded); byte cap (10 MiB) on declared and streamed bodies; a 10 s deadline
-  raced against DNS lookup as well as fetch (Node 22's `dns.promises.lookup`
-  ignores `AbortSignal`, so the race bounds request latency even though the
-  underlying libuv `getaddrinfo` call cannot be cancelled once started);
-  cross-site fetch metadata refused; a client disconnect aborts the upstream
-  pull and backpressure is honored (draining wakes on drain, disconnect, or
-  deadline without accumulating listeners); debug rejection logs redact URL
-  `userinfo`; `nosniff`, `Content-Disposition: inline`,
-  `Cache-Control: private, max-age=300`.
-- Frontend: `MarkdownImage` in live mode rewrites remote `http(s)` src to
-  `/image-proxy?url=…`; same-origin/data/local images are untouched. On proxy
-  failure the existing alt chip remains. Document/export mode is unchanged.
+  excluded); byte cap (10 MiB) on declared and streamed bodies; a 10 s
+  acquisition deadline raced against DNS lookup, redirects, and upstream
+  headers (Node 22's `dns.promises.lookup` ignores `AbortSignal`, so the race
+  bounds request latency even though the underlying libuv `getaddrinfo` call
+  cannot be cancelled once started), switching to a progress-resetting idle
+  timeout once 200 headers are sent so slow-but-progressing links can deliver
+  large images while stalled readers still terminate; cross-site fetch metadata
+  refused; a client disconnect aborts the upstream pull and backpressure is
+  honored (draining wakes on drain, disconnect, or idle timeout without
+  accumulating listeners); debug rejection logs redact URL `userinfo` via
+  URL parsing plus shared `redactUrlCredentials`; `nosniff`,
+  `Content-Disposition: inline`, `Cache-Control: private, max-age=300`.
+- Frontend: `MarkdownImage` rewrites remote `http(s)://` src to
+  `/image-proxy?url=…` **only in `interactive` renderMode** (the daemon-served
+  chat surface carrying the shell CSP); embedded `readonly` transcripts,
+  `document`/export mode, and same-origin/data/local images are untouched. On
+  proxy failure the existing alt chip remains.
 - Copy fidelity: the rendered `<img>` carries `data-markdown-image-src` (the
   original URL); the turndown `image` rule prefers it, so selection copy
   rebuilds the original reference, not the relay URL. The rule mirrors
@@ -67,14 +75,20 @@ window is accepted given those bounds, not because of the bearer alone.
 
 ## Acceptance
 
-Unit: SSRF/private/protocol/port/content-type/size/redirect rejection and a
-same-origin relay; mapped-loopback/metadata literals (`::ffff:7f00:1`,
+Unit: SSRF/private/protocol/port/content-type/size/redirect (`redirect: 'manual'`)
+rejection and a same-origin relay; every IPv4 non-public clause (including
+`192.0.0.192` metadata and `198.18.0.1` benchmarking, with public `192.0.78.1`
+relayed), mapped-loopback/metadata literals (`::ffff:7f00:1`,
 `::ffff:a9fe:a9fe`, expanded spelling) plus NAT64 (well-known & local), 6to4,
 IPv4-compatible, Teredo, site-local, and documentation IPv6 rejected on default
-ports and redirect hops, public IPv6 and public mapped relayed; streamed-cap
-truncation without content-length; signal-ignoring slow DNS and stalled
-upstream fetch aborted at the deadline; debug rejection logs redact URL
-userinfo; TCP socket backpressure and drain-wait deadline wake; cross-site
-refused / same-origin allowed; live-mode rewrite + copy fidelity and escaping.
+ports and redirect hops, public IPv6 and public mapped relayed; `createServeApp`
+mount placement behind `bearerAuth` (401 unauthenticated / wrong bearer, 400
+private with valid bearer); streamed-cap truncation without content-length;
+signal-ignoring slow DNS and stalled upstream fetch aborted at the deadline;
+debug rejection logs redact URL userinfo (including whitespace and malformed
+hosts); TCP socket backpressure, drain-wait idle timeout, and slow-but-progressing
+delivery past `timeoutMs`; cross-site refused / same-origin allowed;
+`interactive` rewrite, `readonly` untouched, scheme-only `https:foo` untouched,
+plus copy fidelity and escaping.
 E2E: real daemon + WebKit, assistant markdown with a remote image loads via
 `/image-proxy` with `naturalWidth>0` and zero browser requests to the remote host.
