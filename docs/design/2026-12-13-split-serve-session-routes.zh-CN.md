@@ -58,7 +58,7 @@
    - `session/shared.ts`：由两个及以上模块共同消费的纯辅助函数（`isValidGitBranchName`、`isSessionNotFoundError`、`sendConversationRuntimeError`）与多模块共享回调类型（`CaptureRuntimeGenerationAssertion`、`ResolveRuntimeForSessionRestore`、`RunOwnerRuntimeActivity`）。
    - `session/worktree-ownership-routes.ts`：`createWorktreeOwnershipTargetResolver` 以及 `POST /session/:id/worktree-reset`、`POST /session/:id/worktree-restore`、`POST /session/:id/worktree-branch`。
    - `session/worktree-handoff-routes.ts`：`POST /session/:id/worktree-handoff` 及其 `HANDOFF_RESTORE_NOTE_*` 常量（直接从 `worktree-ownership-routes.ts` 复用 `createWorktreeOwnershipTargetResolver`）。
-   - `session/transcript-routes.ts`：私有 cursor 编解码缓存、`redactSdkSurfaceEvent`、`withRequestAbortSignal`、`readDaemonLocalTranscriptPage`、`handleSessionExport`、`workspaceTranscriptCursorExceedsLimit`、嵌套的 `registerAgentTranscriptRoute` 以及 10 条 transcript/export/tool-calls/turn-hooks/turn-index 路由。
+   - `session/transcript-routes.ts`：私有 cursor 编解码缓存、`redactSdkSurfaceEvent`、`readDaemonLocalTranscriptPage`、`handleSessionExport`、`workspaceTranscriptCursorExceedsLimit`、嵌套的 `registerAgentTranscriptRoute`，以及 11 条路由（export 3、transcript 2、agent-transcript 1、tool-calls 1、turn-hooks 2、turn-index 2）。它复用 `server/request-helpers.ts` 的共享 `withRequestAbortSignal`，不再自行定义。
    - `packages/cli/src/serve/routes/session-route-table.test.ts`：路由表黄金顺序守卫单测，逐条钉住全部 132 条路由的顺序、handler 数量和 `mutate` 模式（`none` / `default` / `strict`）。
    - `scripts/ts-file-size-ratchet.json`：按实际缩减后的行数下调 `packages/cli/src/serve/routes/session.ts` 的棘轮上限。
 
