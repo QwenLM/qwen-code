@@ -145,8 +145,8 @@ helper costs the caller, which existing tests pin; an extraction must not
 change outcomes. The policy is therefore a callback, and the _framing_ rules are
 shared.
 
-**Two deliberate fail-closed alignments.** Everything else is
-behaviour-preserving; these two are not, and both are pinned by new tests:
+**Three deliberate fail-closed alignments.** Everything else is
+behaviour-preserving; these three are not, and all are pinned by new tests:
 
 1. The artifact one-shot arm's missing empty-line count and its acceptance of a
    duplicate `done` were drift, not design: the same module's worker arm and
@@ -157,9 +157,20 @@ behaviour-preserving; these two are not, and both are pinned by new tests:
    callback that aborted during delivery still had the rest of that chunk
    processed. `pr-command-scanner` and `usage-scanner` already stopped per line;
    the machine adopts that stricter rule everywhere.
+3. The pr-command **worker** arm's ceiling moves to the machine's measurement
+   points. It used to measure a complete line only after stripping the trailing
+   `\r`, and it appended an unterminated tail to `pendingLine` _before_ checking
+   its length. The machine measures the raw segment before assembly and checks
+   the tail before appending, so a CRLF line at exactly the byte cap is now
+   rejected there, and the pending buffer can no longer overshoot the cap by one
+   chunk. The other four `pushText` sites (both artifact arms, both prompt-time
+   arms) and the pr-command one-shot arm already measured the raw piece before
+   assembling, so they are unchanged in this respect. Its witness is the
+   machine's CRLF measurement pair, which is the mechanism this arm drives
+   through `pushText`; there is no separate 2 MiB worker-mode fixture.
 
-Both only ever _stop_ work that the caller has already asked to stop, or reject
-a stream the helper never produces.
+All three only ever _stop_ work the caller has already asked to stop, bound a
+buffer more tightly, or reject a stream the helper never produces.
 
 **`seenKeys` stays caller-owned.** Making the machine own the set would break
 the mid-batch fallback contract: after a worker crash the scanner filters
@@ -195,16 +206,26 @@ plain `{kind:'done'}`. The machine does not grow a payload concept for one op.
 - Constants stay where they are; each call site passes its own ceiling and
   empty-line limit.
 - No public API change to any scanner entry point.
+- Violation reason strings are unified, which changes one debug-log line. Each
+  site used to name its own rule (`malformed JSON frame`, `duplicate file idx`,
+  `unexpected done frame`, …); the machine names the shared rule (`malformed
+frame`, `duplicate record key`, `duplicate done frame`). Seven of the eight
+  drive sites ignore the argument entirely — their policies are zero-argument
+  callbacks — and the eighth, the pr-command one-shot arm, interpolates it into
+  its `Rust scan-pr-commands protocol abort (…); falling back to JS.` debug
+  line. The observable effect is the text of that debug line, not any API, wire
+  frame or user-visible surface.
 
 ## Risks
 
 - **Framing regression in a hot path.** A mistake here silently degrades the
   daemon to JS scanning or drops records. Mitigated by running the full
   scanner suites unchanged, plus focused machine tests.
-- **The two alignments could reject a stream that used to be accepted.** Only
-  streams with >1024 consecutive empty lines or a duplicate `done` are affected,
-  and delivery stops earlier only after the caller itself aborted; neither is
-  produced by the Rust helper.
+- **The three alignments could reject a stream that used to be accepted.** Only
+  streams with >1024 consecutive empty lines, a duplicate `done`, or a CRLF line
+  at exactly the pr-command **worker** arm's byte cap are affected, and delivery
+  stops earlier only after the caller itself aborted. The Rust helper produces
+  none of these.
 - **Ordering of duplicate detection.** The machine checks `seenKeys` after
   `parseFrame` succeeds, where two originals checked their map first. Both
   orders end in the same violation for a duplicate key, so the outcome is
@@ -242,10 +263,14 @@ plain `{kind:'done'}`. The machine does not grow a payload concept for one op.
 - The eight enumerated call sites drive `createSessionScanNdjsonMachine`; none
   of them keeps its own line assembly, envelope ordering or duplicate-key
   check. The two sites named in Non-Goals keep their own framing by design.
-- The only behaviour changes are the two fail-closed alignments disclosed
-  above, each covered by a test.
+- The only behaviour changes are the three fail-closed alignments disclosed
+  above, each covered by a test, plus the unified debug-log reason strings
+  recorded under Constraints.
 - No Rust, vendored-binary or wire-protocol change.
-- Existing scanner and worker suites pass without modification.
+- Suites that already exist on `main` pass with every pre-existing expectation
+  unmodified; this PR only adds cases and table rows to them. The machine suite
+  is new here, and its own assertions were strengthened during review (exact
+  violation reasons instead of counts, cap boundaries).
 
 ## Open Questions
 
