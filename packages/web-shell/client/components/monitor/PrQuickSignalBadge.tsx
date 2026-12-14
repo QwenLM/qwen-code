@@ -18,13 +18,9 @@ import type { LiveMonitorPrSignal } from './live-monitor-model';
 
 interface PrQuickSignalBadgeProps {
   signal: LiveMonitorPrSignal;
-  compact?: boolean;
 }
 
-export function PrQuickSignalBadge({
-  signal,
-  compact = false,
-}: PrQuickSignalBadgeProps) {
+export function PrQuickSignalBadge({ signal }: PrQuickSignalBadgeProps) {
   const { t } = useI18n();
   const openExternal = useExternalLinkOpener();
   const safeHref = isExternalOpenUrl(signal.url) ? signal.url : undefined;
@@ -75,7 +71,7 @@ export function PrQuickSignalBadge({
       icon: 'pending',
     });
   }
-  if (signal.unresolvedThreads > 0 && !compact) {
+  if (signal.unresolvedThreads > 0) {
     statusChips.push({
       key: 'threads',
       label: t('monitor.card.prThreads', { count: signal.unresolvedThreads }),
@@ -90,9 +86,7 @@ export function PrQuickSignalBadge({
     });
   }
 
-  const visibleChips = compact
-    ? statusChips.slice(0, 2)
-    : statusChips.slice(0, 3);
+  const visibleChips = statusChips.slice(0, 2);
 
   const prPillClass = `inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium tabular-nums leading-tight transition-colors ${toneClass}`;
 

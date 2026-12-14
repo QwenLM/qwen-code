@@ -71,6 +71,9 @@
   `STANDALONE_SESSIONS_CAPABILITY` 时合并独立会话（standalone）。
 - 当宿主传入 `workspaceCwd` 锁定工作区时，监控墙严格限定只读取该工作区，隐藏跨工作区
   和全局独立会话。
+- 跨工作区扇出的 `loading` 与 `notReadyCwds` 视为目录未就绪（展示骨架屏或加载错误
+  提示，而不是误报空态）。独立会话轮询对非不可用错误通过 `console.warn` 记录，翻页中途
+  失败时保留已取回的页面，并在能力消失或 Daemon 不可用时清空过期独立会话卡片。
 
 #### 纯聚合与排序模型（`live-monitor-model.ts`）
 
@@ -83,9 +86,10 @@
   6. `idle`（其余）
 - 排队数计算：`queuedCount = hasActivePrompt ? Math.max(0, (pendingPromptCount ?? 0) - 1) : Math.max(0, pendingPromptCount ?? 0)`，
   避免将后端 `pendingPromptCount` 中正在执行的当前回合误算进排队数。
-- PR 关键信号提炼（`derivePrQuickSignal`）：优先取最新 open PR（无 open 时取最新
-  PR），紧凑提取 CI 失败、合并冲突、Changes Requested、检查待完成、已批准与未解决
-  评审线程数，不重复或修改 `SessionPrHeaderStatus`。
+- PR 关键信号提炼（`derivePrQuickSignal`）：忽略 `source: 'review'` 绑定（仅在本
+  会话被评审的 PR 不算本会话产出），优先取最新 open PR（无 open 时取最新 PR），紧凑
+  提取 CI 失败、合并冲突、Changes Requested、检查待完成、已批准与未解决评审线程数
+  （英文提供单数形式），不重复或修改 `SessionPrHeaderStatus`。
 - 四种视角（`LiveMonitorViewMode`）：
   - `active`（全部活跃，默认）：展示全部非空闲会话（`needsApproval`、
     `askUserQuestion`、`error`、`running`、`background`），并提供一键显示/隐藏最近
@@ -96,16 +100,23 @@
     降序、名称升序排列。
   - `lineage`（按父子任务聚合）：基于 `parentSessionId` 将父会话与其子会话聚合成家族
     集群（即使父会话已空闲只要仍有活跃子会话也作为簇头展示，并汇总集群计数）；无父子
-    关系的活跃会话归入下方独立分区。
+    关系的活跃会话归入下方独立分区。父链成环时规范化到最小 sessionId，保证每个成员
+    只出现在一个簇；聚焦根节点离开目录时回退为未聚焦视图。
 - 卡片快捷动作：
-  - **进入会话**：调用 `onOpenSession(sessionId, workspaceCwd, openContext)`。
+  - **进入会话**：工作区卡片调用 `onOpenSession(sessionId, workspaceCwd)` 由宿主按
+    能力将 live 工作区归类为 `{ kind: 'live' }`；独立会话卡片传
+    `{ kind: 'standalone' }`。
   - **停止回合**：状态为 `running`、`needsApproval` 或 `askUserQuestion` 时可用，
-    调用 `workspace.client.cancel(sessionId)`，带在途防重入保护并刷新共享目录。
+    仅在客户端提供 `cancel` 时调用 `workspace.client.cancel(sessionId)`，带在途防重入
+    保护并刷新共享目录；按钮具备含会话名的无障碍名称。
   - **查看父子关系**：当 `parentSessionId` 存在或 `childCount > 0` 时展示，一键切到
     `lineage` 视角并聚焦到对应父子簇（支持一键清除聚焦）。
   - **一键打开进分屏**：可选多选框（上限 `MAX_SPLIT_PANES = 6`），并提供「在分屏中
     打开所选」及「一键分屏打开前 6 个异常/活跃会话」快捷动作，仅通过既有
-    `onOpenSplit(ids)` 回调衔接，不碰 `SplitView.tsx`。
+    `onOpenSplit(ids)` 回调衔接，不碰 `SplitView.tsx`。独立会话卡片不显示多选框且
+    不参与前 N 分屏选择，因为 `SplitView` 只接收工作区会话。
+  - 1 秒相对时间时钟下沉到每张卡片内部，仅非空闲卡片订阅；卡片使用 `memo`，避免空闲
+    卡片与工具栏每秒整体重渲染。
 
 ### 2. 父会话子任务集群面板（`packages/web-shell/client/components/panels/`）
 
@@ -153,7 +164,9 @@
    高并发下仍保持零额外网络开销。
 4. **语义 Token、无障碍与触屏热区**：所有新增组件使用 shadcn 语义 Token、
    `tabular-nums` 数值对齐、完整 `aria-pressed` / `aria-expanded` /
-   `role="progressbar"` 语义，移动端操作按钮满足 ≥ 44px 触屏热区。
+   `role="progressbar"` 语义，移动端操作按钮满足 ≥ 44px 触屏热区。提示条与卡片的
+   停止按钮具备含会话名的 `aria-label`；提示条折叠按钮的无障碍名称包含集群进度摘要；
+   提示条隐藏时重置展开状态，下一批集群默认折叠出现。
 
 ## 风险与缓解
 
@@ -179,12 +192,16 @@
    - `SubSessionFleetPanel` 与 `SubSessionFleetBanner`：覆盖进度条计数、状态筛选、
      分支与 PR 信号展示、原地跳转与中止、远端 `daemonLink` 不显示中止、顶栏折叠/展开
      交互，以及原有 `EnvironmentPanel` 全量回归。
-   - `monitor-messages`：覆盖全部 5 语言键集合逐一对齐、非英语翻译断言、`zh-TW` 字形
-     门禁与 transcript stub 导出对齐。
+   - `monitor-messages`：覆盖全部 5 语言键集合逐一对齐、非英语翻译断言、英文单数
+     计数、`zh-TW` 字形门禁、transcript stub 导出对齐以及 `TRANSCRIPT_STUBS` 注册锁定。
+   - 接线伴随套件覆盖侧栏 `liveMonitor` 入口门、`useAppWorkspaceLiveState` 的
+     monitor 分支、App 监控面板/提示条挂载，以及 `useEnvironmentSubSessions` 的目录
+     订阅与取消流程。
 2. **构建、静态检查与仓库门禁**：
    - `npm run build`、`npm run typecheck`
    - `packages/web-shell` lint、format、`i18n` 与 `build-artifact` 测试
-   - `scripts/tests/ts-file-size-ratchet.test.js` 与
+   - diff 级 `scripts/ts-file-size-ratchet.mjs`（及
+     `scripts/tests/ts-file-size-ratchet.test.js`）与
      `.github/scripts/check-test-file-size.mjs`
 3. **真实浏览器视觉验证**：
    - 在真实浏览器（桌面多列 + 手机窄屏）截取实时监控墙（12+ 并发卡片与视角筛选）及

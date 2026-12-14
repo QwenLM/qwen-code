@@ -110,6 +110,11 @@ describe('SubSessionFleetBanner', () => {
     expect(banner?.textContent).toContain('待干预 1');
     expect(banner?.textContent).toContain('运行 1');
 
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sub-session-fleet-banner-toggle"]',
+    )!;
+    expect(toggle.getAttribute('aria-label')).toContain('待干预 1');
+
     act(() => {
       container
         .querySelector<HTMLButtonElement>(
@@ -143,10 +148,38 @@ describe('SubSessionFleetBanner', () => {
     act(() => openWaitBtn!.click());
     expect(onOpenSubSession).toHaveBeenCalledWith(tasks[1]);
 
-    const stopBtn = rowButtons.find((el) => el.textContent?.includes('停止'));
-    expect(stopBtn).toBeDefined();
-    act(() => stopBtn!.click());
-    expect(onCancelSubSession).toHaveBeenCalledWith(tasks[1]);
+    const stopButtons = Array.from(
+      expandedList!.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label^="停止子会话"]',
+      ),
+    );
+    expect(stopButtons.map((el) => el.getAttribute('aria-label'))).toEqual([
+      '停止子会话 Worker wait-1',
+      '停止子会话 Worker run-1',
+    ]);
+    act(() => stopButtons[0]!.click());
+    expect(onCancelSubSession).toHaveBeenLastCalledWith(tasks[1]);
+
+    // Non-first-row actions target that row's own task, not entries[0].
+    const openRunBtn = rowButtons.find((el) =>
+      el.textContent?.includes('Worker run-1'),
+    );
+    expect(openRunBtn).toBeDefined();
+    act(() => openRunBtn!.click());
+    expect(onOpenSubSession).toHaveBeenLastCalledWith(tasks[2]);
+    act(() => stopButtons[1]!.click());
+    expect(onCancelSubSession).toHaveBeenLastCalledWith(tasks[2]);
+
+    // Second toggle click collapses the quick list again.
+    act(() => toggle.click());
+    expect(banner?.getAttribute('data-expanded')).toBe('false');
+    expect(
+      container.querySelector('[data-testid="sub-session-fleet-banner-list"]'),
+    ).toBeNull();
+    act(() => toggle.click());
+    expect(
+      container.querySelector('[data-testid="sub-session-fleet-banner-list"]'),
+    ).not.toBeNull();
 
     // Switch session resets expanded state
     act(() => {
@@ -165,5 +198,124 @@ describe('SubSessionFleetBanner', () => {
     expect(
       container.querySelector('[data-testid="sub-session-fleet-banner-list"]'),
     ).toBeNull();
+  });
+
+  it('resets expanded state when the banner hides and reappears for a later fleet', () => {
+    const running = [
+      makeTask('run-a', { status: 'running' }),
+      makeTask('run-b', { status: 'running' }),
+    ];
+    const renderWith = (tasks: DaemonSessionSubSessionTaskStatus[]) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SubSessionFleetBanner sessionKey="parent-1" subSessions={tasks} />
+          </I18nProvider>,
+        );
+      });
+    };
+    renderWith(running);
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sub-session-fleet-banner-toggle"]',
+        )!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-testid="sub-session-fleet-banner-list"]'),
+    ).not.toBeNull();
+
+    renderWith([
+      makeTask('run-a', { status: 'completed' }),
+      makeTask('run-b', { status: 'completed' }),
+    ]);
+    expect(
+      container.querySelector('[data-testid="sub-session-fleet-banner"]'),
+    ).toBeNull();
+
+    renderWith(running);
+    expect(
+      container
+        .querySelector('[data-testid="sub-session-fleet-banner"]')
+        ?.getAttribute('data-expanded'),
+    ).toBe('false');
+    expect(
+      container.querySelector('[data-testid="sub-session-fleet-banner-list"]'),
+    ).toBeNull();
+  });
+
+  it('shows location, PR signal, in-flight stop, and omits stop for remote launches', () => {
+    const catalogSummaries = new Map<string, DaemonSessionSummary>([
+      [
+        'sess-local-1',
+        {
+          sessionId: 'sess-local-1',
+          workspaceCwd: '/work/other-repo',
+          prs: [
+            {
+              number: 123,
+              url: 'https://github.com/QwenLM/qwen-code/pull/123',
+              state: 'open',
+              activity: {
+                observedAt: '2026-12-14T10:00:00.000Z',
+                checks: 'failing',
+                failingChecksTotal: 1,
+              },
+            },
+          ],
+        },
+      ],
+    ]);
+    const tasks = [
+      makeTask('local-1', {
+        status: 'running',
+        workspaceCwd: '/work/other-repo',
+      }),
+      makeTask('remote-1', {
+        status: 'running',
+        daemonLink: 'devbox',
+        workspaceCwd: '/srv/remote',
+      }),
+    ];
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetBanner
+            sessionKey="parent-1"
+            subSessions={tasks}
+            baseWorkspaceCwd="/work/qwen-code"
+            catalogSummaries={catalogSummaries}
+            cancellingSubSessionIds={new Set(['sess-local-1'])}
+            onOpenSubSession={vi.fn()}
+            onCancelSubSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sub-session-fleet-banner-toggle"]',
+        )!
+        .click();
+    });
+    const localRow = container.querySelector<HTMLElement>(
+      '[data-testid="sub-session-fleet-banner-list"] li[data-session-id="sess-local-1"]',
+    )!;
+    expect(localRow.textContent).toContain('other-repo');
+    expect(localRow.textContent).toContain('#123');
+    expect(localRow.textContent).toContain('CI failed (1)');
+    const localStop = localRow.querySelector<HTMLButtonElement>(
+      'button[aria-label="Stop Worker local-1"]',
+    )!;
+    expect(localStop.disabled).toBe(true);
+    expect(localStop.querySelector('.animate-spin')).not.toBeNull();
+
+    const remoteRow = container.querySelector<HTMLElement>(
+      '[data-testid="sub-session-fleet-banner-list"] li[data-session-id="sess-remote-1"]',
+    )!;
+    expect(remoteRow.querySelector('button[aria-label^="Stop"]')).toBeNull();
+    expect(remoteRow.textContent).toContain('devbox');
   });
 });

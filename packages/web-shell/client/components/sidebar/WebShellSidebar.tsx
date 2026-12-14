@@ -1447,7 +1447,8 @@ export function WebShellSidebar({
     connection.capabilities?.features?.includes('daemon_update');
   const hasScrollingPrimaryNav =
     (projectFeaturesEnabled &&
-      (primaryNavItems.has('plugins') ||
+      ((primaryNavItems.has('liveMonitor') && Boolean(onOpenLiveMonitor)) ||
+        primaryNavItems.has('plugins') ||
         (primaryNavItems.has('agents') && Boolean(onOpenAgents)) ||
         primaryNavItems.has('channels') ||
         (primaryNavItems.has('channelEvents') &&

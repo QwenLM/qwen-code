@@ -24,6 +24,11 @@ const state = vi.hoisted(() => {
     sessions: [] as DaemonStandaloneSessionSummary[],
     nextCursor: undefined as string | undefined,
   }));
+  const defaultFeatures = [
+    'workspace_session_live_state',
+    'workspace_session_live_state_batch',
+    'standalone_sessions_v1',
+  ];
   const workspaces = [
     {
       cwd: '/work/qwen-code',
@@ -37,17 +42,20 @@ const state = vi.hoisted(() => {
       primary: false,
       trusted: true,
     },
+    {
+      cwd: '/work/live',
+      displayName: 'live',
+      primary: false,
+      trusted: true,
+      kind: 'live',
+    },
   ];
   const connectionValue = {
     sessionId: 'run-0',
     workspaceCwd: '/work/qwen-code',
     sessionContext: { kind: 'workspace' as const, cwd: '/work/qwen-code' },
     capabilities: {
-      features: [
-        'workspace_session_live_state',
-        'workspace_session_live_state_batch',
-        'standalone_sessions_v1',
-      ],
+      features: [...defaultFeatures],
       workspaces,
     },
   };
@@ -64,8 +72,12 @@ const state = vi.hoisted(() => {
     },
   };
   return {
+    defaultFeatures,
     primarySessions: [] as DaemonSessionSummary[],
     otherSessions: [] as DaemonSessionSummary[],
+    otherLoading: false,
+    notReadyCwds: [] as string[],
+    otherHookEnabled: undefined as boolean | undefined,
     cancelMock,
     subscribeEventsMock,
     reloadPrimary: vi.fn(async () => []),
@@ -91,13 +103,16 @@ vi.mock('../../hooks/useScopedSessions', () => ({
 }));
 
 vi.mock('../../hooks/useOtherWorkspaceSessions', () => ({
-  useOtherWorkspaceSessions: () => ({
-    sessions: state.otherSessions,
-    loading: false,
-    queriedCwds: ['/work/backend-api'],
-    notReadyCwds: [],
-    reload: state.reloadOther,
-  }),
+  useOtherWorkspaceSessions: (enabled?: boolean) => {
+    state.otherHookEnabled = enabled;
+    return {
+      sessions: enabled === false ? [] : state.otherSessions,
+      loading: state.otherLoading,
+      queriedCwds: ['/work/backend-api'],
+      notReadyCwds: state.notReadyCwds,
+      reload: state.reloadOther,
+    };
+  },
 }));
 
 vi.mock('../../session-catalog/session-catalog-hooks', () => ({
@@ -131,6 +146,10 @@ let root: Root;
 beforeEach(() => {
   state.primarySessions = [];
   state.otherSessions = [];
+  state.otherLoading = false;
+  state.notReadyCwds = [];
+  state.otherHookEnabled = undefined;
+  state.connectionValue.capabilities.features = [...state.defaultFeatures];
   state.cancelMock.mockReset().mockResolvedValue(undefined);
   state.subscribeEventsMock.mockClear();
   state.reloadPrimary.mockClear();
@@ -284,6 +303,15 @@ describe('LiveMonitorGrid', () => {
 
     const { onOpenSession } = mountMonitor();
 
+    const stopLabels = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="live-monitor-card-stop"]',
+      ),
+    ).map((el) => el.getAttribute('aria-label'));
+    expect(stopLabels).toContain('Stop Slice Worker A');
+    expect(stopLabels).toContain('Stop API Deploy');
+    expect(new Set(stopLabels).size).toBe(stopLabels.length);
+
     // Switch to attention view
     act(() => {
       container
@@ -350,10 +378,7 @@ describe('LiveMonitorGrid', () => {
         )!
         .click();
     });
-    expect(onOpenSession).toHaveBeenCalledWith('child-1', '/work/qwen-code', {
-      kind: 'workspace',
-      cwd: '/work/qwen-code',
-    });
+    expect(onOpenSession).toHaveBeenCalledWith('child-1', '/work/qwen-code');
 
     // Stop active turn
     await act(async () => {
@@ -464,5 +489,213 @@ describe('LiveMonitorGrid', () => {
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('Failed to stop turn.');
     expect(alert?.textContent).toContain('session already ended');
+  });
+
+  it('treats loading and not-ready cross-workspace catalogs as incomplete instead of empty', () => {
+    state.otherLoading = true;
+    mountMonitor();
+    expect(
+      container.querySelector('[data-testid="monitor-empty-state"]'),
+    ).toBeNull();
+    expect(container.querySelectorAll('.animate-pulse')).toHaveLength(8);
+
+    state.otherLoading = false;
+    state.notReadyCwds = ['/work/backend-api'];
+    mountMonitor();
+    expect(
+      container.querySelector('[data-testid="monitor-empty-state"]'),
+    ).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Failed to load sessions.',
+    );
+  });
+
+  it('locks other-workspace and standalone fetching when a workspace cwd is locked', async () => {
+    state.primarySessions = [
+      makeSession('locked-1', { hasActivePrompt: true }),
+    ];
+    state.otherSessions = [
+      makeSession('foreign-1', {
+        workspaceCwd: '/work/backend-api',
+        hasActivePrompt: true,
+      }),
+    ];
+    state.listStandalonePage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'solo-locked',
+          displayName: 'Solo locked',
+          hasActivePrompt: true,
+        },
+      ],
+      nextCursor: undefined,
+    });
+
+    mountMonitor({ workspaceCwd: '/work/qwen-code' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(state.otherHookEnabled).toBe(false);
+    expect(state.listStandalonePage).not.toHaveBeenCalled();
+    expect(
+      Array.from(
+        container.querySelectorAll('[data-testid="live-monitor-card"]'),
+      ).map((el) => el.getAttribute('data-session-id')),
+    ).toEqual(['locked-1']);
+  });
+
+  it('does not fetch standalone sessions when the daemon lacks the capability', async () => {
+    state.connectionValue.capabilities.features = [
+      'workspace_session_live_state',
+      'workspace_session_live_state_batch',
+    ];
+    state.primarySessions = [
+      makeSession('hosted-1', { hasActivePrompt: true }),
+    ];
+    mountMonitor();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(state.listStandalonePage).not.toHaveBeenCalled();
+    expect(
+      Array.from(
+        container.querySelectorAll('[data-testid="live-monitor-card"]'),
+      ).map((el) => el.getAttribute('data-session-id')),
+    ).toEqual(['hosted-1']);
+  });
+
+  it('excludes standalone cards from split selection and hides their checkbox', async () => {
+    state.listStandalonePage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'solo-1',
+          displayName: 'Solo scratchpad',
+          isWaitingForPermission: true,
+          updatedAt: '2026-12-14T11:00:00.000Z',
+        },
+      ],
+      nextCursor: undefined,
+    });
+    state.primarySessions = [
+      makeSession('hosted-1', { hasActivePrompt: true }),
+    ];
+    const onOpenSplit = vi.fn();
+    mountMonitor({ onOpenSplit });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const soloCard = container.querySelector<HTMLElement>(
+      '[data-session-id="solo-1"]',
+    );
+    expect(soloCard).not.toBeNull();
+    expect(soloCard!.querySelector('[role="checkbox"]')).toBeNull();
+    expect(container.querySelectorAll('[role="checkbox"]')).toHaveLength(1);
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="monitor-open-top-split"]',
+        )!
+        .click();
+    });
+    expect(onOpenSplit).toHaveBeenCalledTimes(1);
+    expect(onOpenSplit.mock.calls[0]![0]).toEqual(['hosted-1']);
+  });
+
+  it('keeps fetched standalone pages on a later page failure and warns, then clears stale cards when capability disappears', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    state.listStandalonePage
+      .mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 'solo-page-1',
+            displayName: 'Solo page one',
+            hasActivePrompt: true,
+            updatedAt: '2026-12-14T10:00:00.000Z',
+          },
+        ],
+        nextCursor: 'cursor-2',
+      })
+      .mockRejectedValueOnce(new Error('page two exploded'));
+
+    mountMonitor();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[LiveMonitorGrid] failed to list standalone sessions:',
+      expect.any(Error),
+    );
+    expect(
+      container.querySelector('[data-session-id="solo-page-1"]'),
+    ).not.toBeNull();
+
+    state.connectionValue.capabilities.features = [
+      'workspace_session_live_state',
+      'workspace_session_live_state_batch',
+    ];
+    mountMonitor();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-session-id="solo-page-1"]'),
+    ).toBeNull();
+    warnSpy.mockRestore();
+  });
+
+  it('delegates live-workspace classification to the host and shows unresolved-thread PR chips', () => {
+    state.primarySessions = [
+      makeSession('live-1', {
+        workspaceCwd: '/work/live',
+        displayName: 'Live session',
+        hasActivePrompt: true,
+        prs: [
+          {
+            number: 901,
+            url: 'https://github.com/QwenLM/qwen-code/pull/901',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-14T10:00:00.000Z',
+              checks: 'passing',
+              unresolvedReviewThreads: 3,
+            },
+          },
+        ],
+      }),
+      makeSession('thread-1', {
+        displayName: 'One thread',
+        hasActivePrompt: true,
+        prs: [
+          {
+            number: 902,
+            url: 'https://github.com/QwenLM/qwen-code/pull/902',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-14T10:00:00.000Z',
+              checks: 'passing',
+              unresolvedReviewThreads: 1,
+            },
+          },
+        ],
+      }),
+    ];
+    const { onOpenSession } = mountMonitor();
+
+    expect(container.textContent).toContain('3 threads');
+    expect(container.textContent).toContain('1 thread');
+
+    act(() => {
+      container
+        .querySelector<HTMLElement>('[data-session-id="live-1"]')!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="live-monitor-card-open"]',
+        )!
+        .click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('live-1', '/work/live');
   });
 });

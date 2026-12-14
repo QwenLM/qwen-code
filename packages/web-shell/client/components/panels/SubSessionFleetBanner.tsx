@@ -66,6 +66,10 @@ export function SubSessionFleetBanner({
   );
   const summary = useMemo(() => summarizeSubSessionFleet(entries), [entries]);
 
+  useEffect(() => {
+    if (!summary.shouldShowBanner && expanded) setExpanded(false);
+  }, [expanded, summary.shouldShowBanner]);
+
   if (!summary.shouldShowBanner) return null;
 
   const totalSafe = Math.max(summary.total, 1);
@@ -80,11 +84,17 @@ export function SubSessionFleetBanner({
         <button
           type="button"
           aria-expanded={expanded}
-          aria-label={
+          aria-label={`${
             expanded
               ? t('subSessionFleet.banner.collapse')
               : t('subSessionFleet.banner.expand')
-          }
+          } — ${t('subSessionFleet.progressLabel', {
+            completed: summary.completed,
+            running: summary.running,
+            waiting: summary.waiting,
+            failed: summary.failed,
+            total: summary.total,
+          })}`}
           data-testid="sub-session-fleet-banner-toggle"
           className="inline-flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 rounded-md py-1 text-start hover:text-primary focus-visible:outline-2 focus-visible:outline-ring sm:min-h-7 sm:py-0"
           onClick={() => setExpanded((prev) => !prev)}
@@ -199,6 +209,7 @@ export function SubSessionFleetBanner({
             return (
               <li
                 key={entry.task.id}
+                data-session-id={entry.task.sessionId}
                 className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md px-1.5 py-1 hover:bg-accent/40 sm:flex-nowrap"
               >
                 <button
@@ -222,7 +233,7 @@ export function SubSessionFleetBanner({
                 </button>
                 {entry.prSignal && (
                   <span className="order-3 w-full ps-4 sm:order-2 sm:w-auto sm:shrink-0 sm:ps-0">
-                    <PrQuickSignalBadge signal={entry.prSignal} compact />
+                    <PrQuickSignalBadge signal={entry.prSignal} />
                   </span>
                 )}
                 {entry.canCancel && onCancelSubSession && (
@@ -231,6 +242,9 @@ export function SubSessionFleetBanner({
                     size="xs"
                     variant="destructive"
                     disabled={cancelling}
+                    aria-label={t('subSessionFleet.stopAction', {
+                      name: entry.displayLabel,
+                    })}
                     className="order-2 min-h-11 shrink-0 px-2 sm:order-3 sm:min-h-6"
                     onClick={() => void onCancelSubSession(entry.task)}
                   >

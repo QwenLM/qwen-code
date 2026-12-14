@@ -130,4 +130,19 @@ describe('WebShellSidebar liveMonitor navigation entry', () => {
     const zh = mountSidebar({ onOpenLiveMonitor: vi.fn() }, 'zh-CN');
     expect(zh.container.textContent).toContain('实时监控墙');
   });
+
+  it('renders the entry on a non-rail layout when liveMonitor is the only enabled primary nav item', () => {
+    const onOpenLiveMonitor = vi.fn();
+    const { container } = mountSidebar({
+      onOpenLiveMonitor,
+      activePage: 'monitor',
+      primaryNav: { items: ['liveMonitor'] },
+    });
+    const button = Array.from(container.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('Live monitor'),
+    );
+    expect(button).toBeDefined();
+    act(() => button!.click());
+    expect(onOpenLiveMonitor).toHaveBeenCalledTimes(1);
+  });
 });

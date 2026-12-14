@@ -84,6 +84,11 @@ Web Shell surfaces leave two blind spots:
   is advertised.
 - When `workspaceCwd` is locked by an embedded host, the monitor wall restricts
   both workspace catalog queries and standalone visibility to that workspace.
+- Cross-workspace fan-out `loading` and `notReadyCwds` are treated as an
+  incomplete catalog (skeletons or a load-error alert instead of a false empty
+  state). Standalone polling logs non-availability errors via `console.warn`,
+  keeps pages already collected before a mid-pagination failure, and clears
+  stale standalone cards when the capability or daemon availability disappears.
 
 #### Pure Model (`live-monitor-model.ts`)
 
@@ -97,10 +102,12 @@ Web Shell surfaces leave two blind spots:
 - Queue depth calculation: `queuedCount = hasActivePrompt ? Math.max(0, (pendingPromptCount ?? 0) - 1) : Math.max(0, pendingPromptCount ?? 0)`,
   accounting for the daemon's `pendingPromptCount` including the currently
   running prompt.
-- PR quick signal derivation (`derivePrQuickSignal`): inspects the latest open
-  PR (or latest PR if none are open) to produce concise badges for CI failing,
-  merge conflict, changes requested, checks pending, approved, and unresolved
-  review threads, without duplicating `SessionPrHeaderStatus`.
+- PR quick signal derivation (`derivePrQuickSignal`): skips `source: 'review'`
+  bindings (a PR merely reviewed from this session is not its own work), inspects
+  the latest open PR (or latest PR if none are open) to produce concise badges
+  for CI failing, merge conflict, changes requested, checks pending, approved,
+  and unresolved review threads (singularized in English), without duplicating
+  `SessionPrHeaderStatus`.
 - Four view modes (`LiveMonitorViewMode`):
   - `active` (default): all non-idle sessions (`needsApproval`,
     `askUserQuestion`, `error`, `running`, `background`), with an optional
@@ -112,17 +119,27 @@ Web Shell surfaces leave two blind spots:
     count descending, active count descending, then label.
   - `lineage`: grouped by `parentSessionId` clusters so parent + children appear
     together with a cluster progress header; standalone/unparented active
-    sessions appear in an independent section below.
+    sessions appear in an independent section below. Parent cycles canonicalize
+    to their smallest session id so each member appears in one cluster, and a
+    focused root missing from the catalog falls back to the unfiltered view.
 - Card actions:
-  - **Open**: invokes `onOpenSession(sessionId, workspaceCwd, openContext)`.
+  - **Open**: workspace cards invoke `onOpenSession(sessionId, workspaceCwd)` so
+    the host classifies live workspaces as `{ kind: 'live' }`; standalone cards
+    pass `{ kind: 'standalone' }`.
   - **Stop turn**: enabled when `status` is `running`, `needsApproval`, or
-    `askUserQuestion`; calls `workspace.client.cancel(sessionId)`, guards
-    against concurrent clicks, and refreshes the shared catalog.
+    `askUserQuestion`; calls `workspace.client.cancel(sessionId)` only when the
+    client exposes `cancel`, guards against concurrent clicks, and refreshes the
+    shared catalog. Buttons carry a session-specific accessible name.
   - **Lineage**: shown when `parentSessionId` or `childCount > 0`; switches to
     the `lineage` view focused on that cluster (with a clear button to reset).
   - **Split handoff**: optional checkbox selection capped at
     `MAX_SPLIT_PANES` (6) plus a quick "Open top active/attention in Split"
-    action invoking the existing `onOpenSplit(ids)` callback.
+    action invoking the existing `onOpenSplit(ids)` callback. Standalone cards
+    are excluded from both manual selection and top-N picks because SplitView
+    only accepts workspace sessions.
+  - The 1-second relative-time tick lives inside each card and only subscribes
+    for non-idle cards; cards are memoized so idle cards and the toolbar do not
+    reconcile every second.
 
 ### 2. Parent Sub-session Fleet (`packages/web-shell/client/components/panels/`)
 
@@ -186,7 +203,10 @@ Web Shell surfaces leave two blind spots:
    monitor wall and fleet banner use semantic tokens (`background`, `muted`,
    `border`, `destructive`, `primary`), `tabular-nums` for counts/timers,
    explicit `aria-pressed` / `aria-expanded` / `role="progressbar"` semantics,
-   and ≥ 44px touch targets on coarse/mobile viewports.
+   and ≥ 44px touch targets on coarse/mobile viewports. Banner and card stop
+   buttons expose session-specific `aria-label`s; the banner toggle's accessible
+   name carries the fleet progress summary; a hidden banner resets its expanded
+   state so the next fleet opens collapsed.
 
 ## Risks and Mitigations
 
@@ -217,11 +237,16 @@ Web Shell surfaces leave two blind spots:
      `daemonLink` cancel omission, collapsible banner toggling, and preserved
      `EnvironmentPanel` regression suite.
    - `monitor-messages`: exact key parity across all 5 locales, non-English
-     translation checks, `zh-TW` glyph gate, and transcript stub parity.
+     translation checks, English singular counts, `zh-TW` glyph gate, transcript
+     stub parity, and pinned `TRANSCRIPT_STUBS` registration.
+   - Wiring companion suites cover the sidebar `liveMonitor` entry gate, the
+     `useAppWorkspaceLiveState` monitor arm, the App monitor panel/banner mounts,
+     and the `useEnvironmentSubSessions` catalog subscription and cancel flow.
 2. **Build, lint, typecheck, and repository gates**:
    - `npm run build` and `npm run typecheck`
    - `packages/web-shell` lint, format, and `build-artifact` / `i18n` checks
-   - `scripts/tests/ts-file-size-ratchet.test.js` and
+   - diff-scoped `scripts/ts-file-size-ratchet.mjs` (plus
+     `scripts/tests/ts-file-size-ratchet.test.js`) and
      `.github/scripts/check-test-file-size.mjs`
 3. **Real browser visual verification**:
    - Capture desktop multi-column and mobile narrow-viewport screenshots of the

@@ -92,6 +92,7 @@ describe('SubSessionFleetPanel', () => {
             subSessions={tasks}
             baseWorkspaceCwd="/work/qwen-code"
             catalogSummaries={catalogSummaries}
+            cancellingSubSessionIds={new Set(['sess-run-1'])}
             onOpenSubSession={onOpen}
             onCancelSubSession={onCancel}
           />
@@ -115,6 +116,12 @@ describe('SubSessionFleetPanel', () => {
       ),
     );
     expect(stopButtons).toHaveLength(2);
+    expect(
+      stopButtons.map((button) => button.getAttribute('aria-label')),
+    ).toEqual(['Stop Slice wait-1', 'Stop Slice run-1']);
+    expect(stopButtons[0]!.disabled).toBe(false);
+    expect(stopButtons[1]!.disabled).toBe(true);
+    expect(stopButtons[1]!.querySelector('.animate-spin')).not.toBeNull();
     act(() => stopButtons[0]!.click());
     expect(onCancel).toHaveBeenCalledWith(tasks[2]);
 
@@ -154,6 +161,26 @@ describe('SubSessionFleetPanel', () => {
     });
     expect(container.textContent).toContain('已完成 1/2');
     expect(container.textContent).toContain('运行 1');
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sub-session-fleet-filter-waiting"]',
+        )!
+        .click();
+    });
+    expect(container.textContent).toContain('当前状态下没有子会话。');
+    expect(
+      container.querySelectorAll('[data-testid="sub-session-fleet-row"]'),
+    ).toHaveLength(0);
+    const reset = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === '显示全部');
+    expect(reset).toBeDefined();
+    act(() => reset!.click());
+    expect(
+      container.querySelectorAll('[data-testid="sub-session-fleet-row"]'),
+    ).toHaveLength(2);
 
     act(() => {
       root.render(

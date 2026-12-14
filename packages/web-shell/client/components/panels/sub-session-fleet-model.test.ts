@@ -53,11 +53,11 @@ describe('sub-session-fleet-model', () => {
   it('orders waiting -> failed -> running -> completed -> cancelled while preserving intra-bucket order', () => {
     const tasks = [
       makeTask('done-1', { status: 'completed', endTime: 2000 }),
-      makeTask('run-a', { status: 'running' }),
       makeTask('run-b', {
         status: 'running',
         workspaceCwd: '/work/other-repo',
       }),
+      makeTask('run-a', { status: 'running' }),
       makeTask('fail-1', { status: 'failed', endTime: 1900 }),
       makeTask('wait-1', { status: 'running', waitingForInput: true }),
       makeTask('cancel-1', { status: 'cancelled', endTime: 1800 }),
@@ -98,8 +98,8 @@ describe('sub-session-fleet-model', () => {
     expect(entries.map((e) => e.task.id)).toEqual([
       'wait-1',
       'fail-1',
-      'run-a',
       'run-b',
+      'run-a',
       'done-1',
       'cancel-1',
     ]);

@@ -168,6 +168,8 @@ export function useEnvironmentSubSessions(deps: {
     refreshKey + cancelRefreshNonce,
     lockedWorkspaceCwd,
   );
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
   const onOpenSubSession = useCallback(
     (task: DaemonSessionSubSessionTaskStatus) => {
       const preserveIfEnvOpen = () => {
@@ -204,43 +206,60 @@ export function useEnvironmentSubSessions(deps: {
     return JSON.stringify([...cwds].sort());
   }, [tasks]);
 
-  useEffect(() => {
-    if (!client || tasks.length === 0) {
+  const readSummaries = useCallback(() => {
+    if (!client) {
       setCatalogSummaries(EMPTY_SUMMARIES);
       return;
     }
     const store = getSessionCatalogStore(client);
-    const readSummaries = () => {
-      if (typeof store.peekSessionSummary !== 'function') {
-        setCatalogSummaries(EMPTY_SUMMARIES);
-        return;
-      }
-      const map = new Map<string, DaemonSessionSummary>();
-      for (const task of tasks) {
-        if (task.daemonLink) continue;
-        const summary = store.peekSessionSummary(
-          task.sessionId,
-          task.workspaceCwd || workspaceCwd,
-        );
-        if (summary) map.set(task.sessionId, summary);
-      }
-      setCatalogSummaries(map.size > 0 ? map : EMPTY_SUMMARIES);
-    };
-    readSummaries();
-    const cwds = JSON.parse(localWorkspaceCwdsKey) as string[];
-    if (
-      cwds.length === 0 ||
-      typeof store.subscribeWorkspacePages !== 'function'
-    ) {
+    if (typeof store.peekSessionSummary !== 'function') {
+      setCatalogSummaries(EMPTY_SUMMARIES);
       return;
     }
+    const map = new Map<string, DaemonSessionSummary>();
+    for (const task of tasksRef.current) {
+      if (task.daemonLink) continue;
+      const summary = store.peekSessionSummary(
+        task.sessionId,
+        task.workspaceCwd || workspaceCwd,
+      );
+      if (summary) map.set(task.sessionId, summary);
+    }
+    setCatalogSummaries((prev) => {
+      if (map.size === 0) {
+        return prev.size === 0 ? prev : EMPTY_SUMMARIES;
+      }
+      if (prev.size === map.size) {
+        let unchanged = true;
+        for (const [sessionId, summary] of map) {
+          if (prev.get(sessionId) !== summary) {
+            unchanged = false;
+            break;
+          }
+        }
+        if (unchanged) return prev;
+      }
+      return map;
+    });
+  }, [client, workspaceCwd]);
+
+  useEffect(() => {
+    readSummaries();
+  }, [readSummaries, tasks]);
+
+  useEffect(() => {
+    if (!client) return;
+    const cwds = JSON.parse(localWorkspaceCwdsKey) as string[];
+    if (cwds.length === 0) return;
+    const store = getSessionCatalogStore(client);
+    if (typeof store.subscribeWorkspacePages !== 'function') return;
     const unsubs = cwds.map((cwd) =>
       store.subscribeWorkspacePages(cwd, readSummaries),
     );
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [client, localWorkspaceCwdsKey, tasks, workspaceCwd]);
+  }, [client, localWorkspaceCwdsKey, readSummaries]);
 
   const cancelSubSession = useCallback(
     async (task: DaemonSessionSubSessionTaskStatus) => {

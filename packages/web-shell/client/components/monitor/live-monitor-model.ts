@@ -157,10 +157,11 @@ export function deriveQueuedPromptCount(
 export function derivePrQuickSignal(
   prs: readonly DaemonSessionPrInfo[] | undefined,
 ): LiveMonitorPrSignal | undefined {
-  if (!prs || prs.length === 0) return undefined;
-  let chosen = prs[prs.length - 1]!;
-  for (let i = prs.length - 1; i >= 0; i--) {
-    const candidate = prs[i]!;
+  const ownPrs = prs?.filter((pr) => pr.source !== 'review') ?? [];
+  if (ownPrs.length === 0) return undefined;
+  let chosen = ownPrs[ownPrs.length - 1]!;
+  for (let i = ownPrs.length - 1; i >= 0; i--) {
+    const candidate = ownPrs[i]!;
     if (candidate.state === 'open' || candidate.state === undefined) {
       chosen = candidate;
       break;
@@ -450,12 +451,20 @@ export function resolveLineageRootId(
   allCardsById: ReadonlyMap<string, LiveMonitorCard>,
 ): string {
   let currentId = sessionId;
-  const visited = new Set<string>([currentId]);
+  const pathIds: string[] = [sessionId];
+  const indexById = new Map<string, number>([[sessionId, 0]]);
   while (true) {
     const card = allCardsById.get(currentId);
     const parentId = card?.parentSessionId;
-    if (!parentId || visited.has(parentId)) return currentId;
-    visited.add(parentId);
+    if (!parentId) return currentId;
+    const cycleStart = indexById.get(parentId);
+    if (cycleStart !== undefined) {
+      return pathIds
+        .slice(cycleStart)
+        .reduce((min, id) => (id.localeCompare(min) < 0 ? id : min));
+    }
+    indexById.set(parentId, pathIds.length);
+    pathIds.push(parentId);
     currentId = parentId;
   }
 }
@@ -467,16 +476,18 @@ export function groupLiveMonitorByLineage(
 ): LiveMonitorLineageResult {
   const independent: LiveMonitorCard[] = [];
   const activeFamilyRoots = new Set<string>();
+  const effectiveFocus =
+    focusedRootId && allCardsById.has(focusedRootId) ? focusedRootId : null;
 
-  if (focusedRootId) {
-    activeFamilyRoots.add(focusedRootId);
+  if (effectiveFocus) {
+    activeFamilyRoots.add(effectiveFocus);
   }
 
   for (const card of visibleCards) {
     const rootId = resolveLineageRootId(card.sessionId, allCardsById);
     if (card.parentSessionId || card.childCount > 0) {
       activeFamilyRoots.add(rootId);
-    } else if (!focusedRootId) {
+    } else if (!effectiveFocus) {
       independent.push(card);
     }
   }
@@ -495,7 +506,7 @@ export function groupLiveMonitorByLineage(
 
   const clusters: LiveMonitorLineageCluster[] = [];
   for (const rootId of activeFamilyRoots) {
-    if (focusedRootId && rootId !== focusedRootId) continue;
+    if (effectiveFocus && rootId !== effectiveFocus) continue;
     const members = allMembersByRoot.get(rootId) ?? [];
     const parentCard = allCardsById.get(rootId);
     const children = members
@@ -540,7 +551,7 @@ export function groupLiveMonitorByLineage(
 
   return {
     clusters,
-    independent: focusedRootId ? [] : independent,
+    independent: effectiveFocus ? [] : independent,
   };
 }
 
@@ -565,6 +576,7 @@ export function selectTopSplitSessionIds(
   const result: string[] = [];
   const seen = new Set<string>();
   for (const card of cards) {
+    if (card.isStandalone) continue;
     if (seen.has(card.sessionId)) continue;
     seen.add(card.sessionId);
     result.push(card.sessionId);

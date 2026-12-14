@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { memo } from 'react';
 import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
@@ -18,6 +19,7 @@ import {
   SquareStopIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { useSharedNow } from '../../hooks/useSharedNow';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -27,7 +29,6 @@ import type { LiveMonitorCard, LiveMonitorStatus } from './live-monitor-model';
 
 interface LiveMonitorCardItemProps {
   card: LiveMonitorCard;
-  now: number;
   selectedForSplit?: boolean;
   splitSelectionDisabled?: boolean;
   cancelling?: boolean;
@@ -123,9 +124,8 @@ function StatusBadge({ status }: { status: LiveMonitorStatus }) {
   }
 }
 
-export function LiveMonitorCardItem({
+export const LiveMonitorCardItem = memo(function LiveMonitorCardItem({
   card,
-  now,
   selectedForSplit = false,
   splitSelectionDisabled = false,
   cancelling = false,
@@ -136,6 +136,7 @@ export function LiveMonitorCardItem({
   onFocusLineage,
 }: LiveMonitorCardItemProps) {
   const { t } = useI18n();
+  const now = useSharedNow(card.status !== 'idle');
   const hasLineage = Boolean(card.parentSessionId) || card.childCount > 0;
   const relativeActivity = card.activityAt
     ? formatRelativeTime(card.activityAt, t, now)
@@ -152,7 +153,7 @@ export function LiveMonitorCardItem({
       }`}
     >
       <div className="flex min-w-0 items-center gap-2">
-        {onToggleSplitSelect && (
+        {onToggleSplitSelect && !card.isStandalone && (
           <Checkbox
             checked={selectedForSplit}
             disabled={!selectedForSplit && splitSelectionDisabled}
@@ -234,7 +235,7 @@ export function LiveMonitorCardItem({
 
       {card.prSignal && (
         <div className="min-w-0">
-          <PrQuickSignalBadge signal={card.prSignal} compact />
+          <PrQuickSignalBadge signal={card.prSignal} />
         </div>
       )}
 
@@ -275,6 +276,7 @@ export function LiveMonitorCardItem({
             disabled={cancelling}
             className="min-h-11 px-2.5 sm:min-h-7"
             data-testid="live-monitor-card-stop"
+            aria-label={t('monitor.card.stopAction', { name: card.label })}
             onClick={() => onStop(card)}
           >
             {cancelling ? (
@@ -307,4 +309,4 @@ export function LiveMonitorCardItem({
       </div>
     </article>
   );
-}
+});

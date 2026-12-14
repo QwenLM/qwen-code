@@ -351,7 +351,7 @@ export function SubSessionFleetPanel({
                       </span>
                     )}
                     {entry.prSignal && (
-                      <PrQuickSignalBadge signal={entry.prSignal} compact />
+                      <PrQuickSignalBadge signal={entry.prSignal} />
                     )}
                   </div>
                 )}

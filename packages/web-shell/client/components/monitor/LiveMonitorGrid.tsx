@@ -29,16 +29,12 @@ import {
 import { isDaemonUnavailableError } from '../../daemon/availability';
 import {
   SESSION_LIST_PAGE_SIZE,
-  SESSION_LIVE_STATE_BATCH_FEATURE,
-  SESSION_LIVE_STATE_FEATURE,
   SESSION_ORGANIZATION_FEATURE,
 } from '../../constants/sessions';
 import { useI18n } from '../../i18n';
 import { useOtherWorkspaceSessions } from '../../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../../hooks/useScopedSessions';
-import { useSharedNow } from '../../hooks/useSharedNow';
 import { useWorkspaceLiveStateCoverage } from '../../session-catalog/session-catalog-hooks';
-import { useWorkspaceSessionLiveState } from '../../session-catalog/workspace-session-live-state';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import { mergeSessionsById } from '../../utils/workspace';
 import { Badge } from '../ui/badge';
@@ -61,10 +57,6 @@ import {
 const FALLBACK_POLL_MS = 3_000;
 const STANDALONE_POLL_MS = 10_000;
 
-function isAbsolutePath(value: string): boolean {
-  return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value);
-}
-
 export interface LiveMonitorGridProps {
   onOpenSession: (
     sessionId: string,
@@ -73,26 +65,18 @@ export interface LiveMonitorGridProps {
   ) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   workspaceCwd?: string;
-  /**
-   * When false (the default), assumes the parent shell already manages
-   * batched live-state coverage for the active monitor view. Set true only
-   * when rendering standalone without a host live-state coordinator.
-   */
-  manageLiveState?: boolean;
 }
 
 export function LiveMonitorGrid({
   onOpenSession,
   onOpenSplit,
   workspaceCwd,
-  manageLiveState = false,
 }: LiveMonitorGridProps) {
   const { t } = useI18n();
   const connection = useConnection();
   const workspace = useWorkspace();
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
-  const now = useSharedNow(true);
 
   const [viewMode, setViewMode] = useState<LiveMonitorViewMode>('active');
   const [includeIdle, setIncludeIdle] = useState(false);
@@ -120,60 +104,17 @@ export function LiveMonitorGrid({
   const organizationEnabled =
     connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE) ??
     false;
-  const liveStateSupported =
-    connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) ??
-    false;
-  const liveStateBatchEnabled = Boolean(
-    connection.capabilities?.features?.includes(
-      SESSION_LIVE_STATE_BATCH_FEATURE,
-    ) && typeof workspace.client.getSessionsLiveState === 'function',
-  );
   const primaryCwd =
     registeredWorkspaces?.find((entry) => entry.primary)?.cwd ??
     workspace.capabilities?.workspaceCwd ??
     connection.capabilities?.workspaceCwd ??
     connection.workspaceCwd;
 
-  const pollableWorkspaceCwds = useMemo(() => {
-    if (!registeredWorkspaces) {
-      const fallback = workspaceCwd || primaryCwd;
-      return fallback ? [fallback] : [];
-    }
-    return registeredWorkspaces
-      .filter((entry) => {
-        const inScope = workspaceCwd
-          ? entry.cwd === workspaceCwd
-          : entry.primary || entry.trusted;
-        return (
-          inScope &&
-          entry.trusted &&
-          entry.kind !== 'live' &&
-          isAbsolutePath(entry.cwd)
-        );
-      })
-      .map((entry) => entry.cwd);
-  }, [primaryCwd, registeredWorkspaces, workspaceCwd]);
-
-  const ownLiveStateActive =
-    manageLiveState && liveStateSupported && pollableWorkspaceCwds.length > 0;
-  useWorkspaceSessionLiveState(workspace.client, {
-    enabled: ownLiveStateActive,
-    batchEnabled: liveStateBatchEnabled,
-    pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    workspaceCwds: pollableWorkspaceCwds,
-    groupWorkspaceCwds: [],
-  });
-
   const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
   const isWorkspaceCovered = useCallback(
-    (cwd: string | undefined) => {
-      if (!cwd) return false;
-      if (ownLiveStateActive && pollableWorkspaceCwds.includes(cwd)) {
-        return true;
-      }
-      return liveStateCoverage.isEnabled(cwd);
-    },
-    [liveStateCoverage, ownLiveStateActive, pollableWorkspaceCwds],
+    (cwd: string | undefined) =>
+      cwd ? liveStateCoverage.isEnabled(cwd) : false,
+    [liveStateCoverage],
   );
 
   const scopedCwd = workspaceCwd || primaryCwd;
@@ -193,12 +134,16 @@ export function LiveMonitorGrid({
     (cwd: string) => !isWorkspaceCovered(cwd),
     [isWorkspaceCovered],
   );
-  const { sessions: otherSessions, reload: reloadOther } =
-    useOtherWorkspaceSessions(
-      !workspaceCwd,
-      FALLBACK_POLL_MS,
-      shouldPollOtherWorkspace,
-    );
+  const {
+    sessions: otherSessions,
+    loading: otherLoading,
+    notReadyCwds,
+    reload: reloadOther,
+  } = useOtherWorkspaceSessions(
+    !workspaceCwd,
+    FALLBACK_POLL_MS,
+    shouldPollOtherWorkspace,
+  );
 
   const standaloneSupported =
     !workspaceCwd &&
@@ -224,8 +169,8 @@ export function LiveMonitorGrid({
       return;
     }
     const generation = ++standaloneGenerationRef.current;
+    const collected: DaemonStandaloneSessionSummary[] = [];
     try {
-      const collected: DaemonStandaloneSessionSummary[] = [];
       let cursor: string | undefined;
       for (let page = 0; page < 5; page += 1) {
         const res = await workspace.client.listStandaloneSessionsPage({
@@ -244,12 +189,24 @@ export function LiveMonitorGrid({
         );
       }
     } catch (err) {
+      if (standaloneGenerationRef.current !== generation) return;
       if (isDaemonUnavailableError(err)) return;
+      console.warn(
+        '[LiveMonitorGrid] failed to list standalone sessions:',
+        err,
+      );
+      if (collected.length > 0) {
+        setStandaloneSessions(collected);
+      }
     }
   }, [availability, available, standaloneSupported, workspace.client]);
 
   useEffect(() => {
-    if (!standaloneSupported || !available) return;
+    if (!standaloneSupported || !available) {
+      standaloneGenerationRef.current += 1;
+      setStandaloneSessions((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
     void reloadStandalone();
     const timer = window.setInterval(
       () => void reloadStandalone(),
@@ -331,19 +288,19 @@ export function LiveMonitorGrid({
     });
   }, [allCardsById]);
 
+  useEffect(() => {
+    setFocusedLineageRootId((prev) =>
+      prev && !allCardsById.has(prev) ? null : prev,
+    );
+  }, [allCardsById]);
+
   const handleOpenCard = useCallback(
     (card: LiveMonitorCard) => {
       if (card.isStandalone) {
         onOpenSession(card.sessionId, undefined, { kind: 'standalone' });
         return;
       }
-      onOpenSession(
-        card.sessionId,
-        card.workspaceCwd || undefined,
-        card.workspaceCwd
-          ? { kind: 'workspace', cwd: card.workspaceCwd }
-          : undefined,
-      );
+      onOpenSession(card.sessionId, card.workspaceCwd || undefined);
     },
     [onOpenSession],
   );
@@ -357,8 +314,11 @@ export function LiveMonitorGrid({
     }
   }, [reload, reloadOther, reloadStandalone]);
 
+  const canStopSessions = typeof workspace.client.cancel === 'function';
+
   const handleStopCard = useCallback(
     async (card: LiveMonitorCard) => {
+      if (typeof workspace.client.cancel !== 'function') return;
       if (cancellingIdsRef.current.has(card.sessionId)) return;
       cancellingIdsRef.current.add(card.sessionId);
       setActionError(null);
@@ -430,14 +390,13 @@ export function LiveMonitorGrid({
     <LiveMonitorCardItem
       key={card.sessionId}
       card={card}
-      now={now}
       selectedForSplit={selectedSplitIds.includes(card.sessionId)}
       splitSelectionDisabled={splitSelectionFull}
       cancelling={cancellingIds.has(card.sessionId)}
       showWorkspaceLabel={showWorkspaceLabel}
       onToggleSplitSelect={onOpenSplit ? handleToggleSplitSelect : undefined}
       onOpen={handleOpenCard}
-      onStop={handleStopCard}
+      onStop={canStopSessions ? handleStopCard : undefined}
       onFocusLineage={handleFocusLineage}
     />
   );
@@ -657,7 +616,7 @@ export function LiveMonitorGrid({
           </div>
         )}
 
-        {(actionError || error) && (
+        {(actionError || error || notReadyCwds.length > 0) && (
           <div
             role="alert"
             className="flex items-center justify-between gap-2 rounded-lg border border-[color-mix(in_srgb,var(--error-color)_45%,transparent)] bg-[color-mix(in_srgb,var(--error-color)_10%,transparent)] px-3 py-2 text-xs text-[var(--error-color)]"
@@ -680,7 +639,7 @@ export function LiveMonitorGrid({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-5">
-        {loading && allCards.length === 0 ? (
+        {(loading || otherLoading) && allCards.length === 0 ? (
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
             {Array.from({ length: 8 }).map((_, index) => (
               <div
@@ -690,6 +649,10 @@ export function LiveMonitorGrid({
             ))}
           </div>
         ) : visibleCards.length === 0 &&
+          !(
+            allCards.length === 0 &&
+            (otherLoading || notReadyCwds.length > 0)
+          ) &&
           !(
             viewMode === 'lineage' &&
             lineageGroups &&

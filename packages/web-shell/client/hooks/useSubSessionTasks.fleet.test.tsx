@@ -23,7 +23,13 @@ const harness = vi.hoisted(() => {
   const peekSessionSummary = vi.fn<
     (sessionId: string, cwd?: string) => DaemonSessionSummary | undefined
   >(() => undefined);
-  const subscribeWorkspacePages = vi.fn(() => () => {});
+  const unsubscribeMock = vi.fn();
+  const subscriptions: Array<{ cwd: string; listener: () => void }> = [];
+  const subscribeWorkspacePages = vi.fn((cwd: string, listener: () => void) => {
+    subscriptions.push({ cwd, listener });
+    return unsubscribeMock;
+  });
+  const toastMock = vi.fn();
   const client = { cancel: cancelMock };
   const workspaceValue = { client };
   const actionsValue = { getTasks: getTasksMock };
@@ -35,6 +41,9 @@ const harness = vi.hoisted(() => {
     getTasksMock,
     peekSessionSummary,
     subscribeWorkspacePages,
+    subscriptions,
+    unsubscribeMock,
+    toastMock,
     workspaceValue,
     actionsValue,
     ownerGuardValue,
@@ -55,65 +64,220 @@ vi.mock('../session-catalog/session-catalog-store', () => ({
   }),
 }));
 
+vi.mock('../components/ToastHost', () => ({
+  requestToast: harness.toastMock,
+}));
+
 const { useEnvironmentSubSessions } = await import('./useSubSessionTasks');
 
 let container: HTMLDivElement;
-let root: Root;
+let root: Root | null;
 
 beforeEach(() => {
   harness.cancelMock.mockReset().mockResolvedValue(undefined);
   harness.getTasksMock.mockReset();
   harness.peekSessionSummary.mockReset();
   harness.subscribeWorkspacePages.mockClear();
+  harness.subscriptions.length = 0;
+  harness.unsubscribeMock.mockClear();
+  harness.toastMock.mockClear();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
 });
 
 afterEach(() => {
-  act(() => root.unmount());
+  if (root) act(() => root!.unmount());
+  root = null;
   container.remove();
 });
 
-describe('useEnvironmentSubSessions fleet wiring', () => {
-  it('enriches from cached catalog store, deduplicates concurrent cancels, skips remote daemonLink, and wires banner panel opener', async () => {
-    const localTask: DaemonSessionSubSessionTaskStatus = {
-      kind: 'session',
-      id: 'sub-local',
-      sessionId: 'child-local',
-      workspaceCwd: '/work/qwen-code',
-      label: 'Local Worker',
-      status: 'running',
-      startTime: 1,
-      runtimeMs: 100,
-      byPerson: false,
-    };
-    const remoteTask: DaemonSessionSubSessionTaskStatus = {
-      kind: 'session',
-      id: 'sub-remote',
-      sessionId: 'child-remote',
-      workspaceCwd: '/remote/repo',
-      daemonLink: 'devbox',
-      label: 'Remote Worker',
-      status: 'running',
-      startTime: 2,
-      runtimeMs: 50,
-      byPerson: false,
-    };
+const localTask: DaemonSessionSubSessionTaskStatus = {
+  kind: 'session',
+  id: 'sub-local',
+  sessionId: 'child-local',
+  workspaceCwd: '/work/qwen-code',
+  label: 'Local Worker',
+  status: 'running',
+  startTime: 1,
+  runtimeMs: 100,
+  byPerson: false,
+};
 
-    harness.getTasksMock.mockResolvedValue({
+const remoteTask: DaemonSessionSubSessionTaskStatus = {
+  kind: 'session',
+  id: 'sub-remote',
+  sessionId: 'child-remote',
+  workspaceCwd: '/remote/repo',
+  daemonLink: 'devbox',
+  label: 'Remote Worker',
+  status: 'running',
+  startTime: 2,
+  runtimeMs: 50,
+  byPerson: false,
+};
+
+function makeProbe(
+  ref: { current?: ReturnType<typeof useEnvironmentSubSessions> },
+  setOpen = vi.fn(),
+  persistOpen = vi.fn(),
+) {
+  return function Probe({ refreshKey = 0 }: { refreshKey?: number }) {
+    ref.current = useEnvironmentSubSessions({
+      connection: {
+        sessionId: 'parent-1',
+        status: 'connected',
+        workspaceCwd: '/work/qwen-code',
+        capabilities: { features: ['session_sub_session_send'] },
+      },
+      refreshKey,
+      workspaceCwd: '/work/qwen-code',
+      logicalSessionKey: 'parent-1',
+      artifactPanelOpenRef: { current: false },
+      environmentOpenRef: {
+        current: { sessionKey: 'parent-1', open: false },
+      },
+      preserveEnvironmentPanelRef: { current: false },
+      openLocal: vi.fn(),
+      openRemote: vi.fn(),
+      setEnvironmentPanelOpen: setOpen,
+      persistEnvironmentPanelOpen: persistOpen,
+    });
+    return null;
+  };
+}
+
+describe('useEnvironmentSubSessions fleet wiring', () => {
+  it('peeks and subscribes only local workspaces, preserves catalog identity, and wires banner panel opener', async () => {
+    harness.getTasksMock.mockImplementation(async () => ({
       sessionId: 'parent-1',
       subSessions: [localTask, remoteTask],
+    }));
+    harness.peekSessionSummary.mockImplementation((sessionId) => {
+      if (sessionId === 'child-local') {
+        return {
+          sessionId: 'child-local',
+          workspaceCwd: '/work/qwen-code',
+          branch: { name: 'feat/fleet' },
+        };
+      }
+      if (sessionId === 'child-remote') {
+        return {
+          sessionId: 'child-remote',
+          workspaceCwd: '/remote/repo',
+          branch: { name: 'remote/branch' },
+        };
+      }
+      return undefined;
     });
+
+    const ref: {
+      current?: ReturnType<typeof useEnvironmentSubSessions>;
+    } = {};
+    const setOpen = vi.fn();
+    const persistOpen = vi.fn();
+    const Probe = makeProbe(ref, setOpen, persistOpen);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+
+    expect(
+      ref.current!.props.subSessionCatalogSummaries.get('child-local')?.branch
+        ?.name,
+    ).toBe('feat/fleet');
+    expect(
+      ref.current!.props.subSessionCatalogSummaries.has('child-remote'),
+    ).toBe(false);
+    expect(
+      harness.peekSessionSummary.mock.calls.map(([sessionId]) => sessionId),
+    ).toContain('child-local');
+    expect(
+      harness.peekSessionSummary.mock.calls.map(([sessionId]) => sessionId),
+    ).not.toContain('child-remote');
+    expect(harness.subscribeWorkspacePages).toHaveBeenCalledTimes(1);
+    expect(harness.subscribeWorkspacePages.mock.calls[0]?.[0]).toBe(
+      '/work/qwen-code',
+    );
+    expect(
+      harness.subscriptions.map((subscription) => subscription.cwd),
+    ).toEqual(['/work/qwen-code']);
+
+    // A catalog page update refreshes summaries in place without re-subscribing.
     harness.peekSessionSummary.mockImplementation((sessionId) =>
       sessionId === 'child-local'
         ? {
             sessionId: 'child-local',
             workspaceCwd: '/work/qwen-code',
-            branch: { name: 'feat/fleet' },
+            branch: { name: 'feat/updated' },
           }
         : undefined,
     );
+    await act(async () => {
+      harness.subscriptions[0]!.listener();
+    });
+    expect(
+      ref.current!.props.subSessionCatalogSummaries.get('child-local')?.branch
+        ?.name,
+    ).toBe('feat/updated');
+    expect(harness.subscribeWorkspacePages).toHaveBeenCalledTimes(1);
+
+    // A task refresh with a fresh array identity but the same local cwds key
+    // refreshes summaries without tearing down or re-subscribing.
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe refreshKey={1} />
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(harness.getTasksMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(harness.subscribeWorkspacePages).toHaveBeenCalledTimes(1);
+    expect(harness.unsubscribeMock).not.toHaveBeenCalled();
+
+    // Banner panel opener persists + opens
+    ref.current!.banner.onOpenPanel?.();
+    expect(persistOpen).toHaveBeenCalledWith(true);
+    expect(setOpen).toHaveBeenCalledWith(true);
+
+    // Remote launch cancel is a no-op
+    await act(async () => {
+      await ref.current!.props.onCancelSubSession?.(remoteTask);
+    });
+    expect(harness.cancelMock).not.toHaveBeenCalled();
+
+    act(() => root!.unmount());
+    root = null;
+    expect(harness.unsubscribeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces in-flight cancel state, coalesces concurrent clicks, re-reads tasks after cancel, and toasts failures', async () => {
+    let currentTasks: DaemonSessionSubSessionTaskStatus[] = [
+      localTask,
+      remoteTask,
+    ];
+    harness.getTasksMock.mockImplementation(async () => ({
+      sessionId: 'parent-1',
+      subSessions: currentTasks,
+    }));
+
+    const ref: {
+      current?: ReturnType<typeof useEnvironmentSubSessions>;
+    } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    expect(ref.current!.props.subSessions).toHaveLength(2);
 
     let resolveCancel!: () => void;
     harness.cancelMock.mockImplementationOnce(
@@ -123,70 +287,50 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
         }),
     );
 
-    const setOpen = vi.fn();
-    const persistOpen = vi.fn();
-    let latest!: ReturnType<typeof useEnvironmentSubSessions>;
-
-    function Probe() {
-      latest = useEnvironmentSubSessions({
-        connection: {
-          sessionId: 'parent-1',
-          status: 'connected',
-          workspaceCwd: '/work/qwen-code',
-          capabilities: { features: ['session_sub_session_send'] },
-        },
-        refreshKey: 0,
-        workspaceCwd: '/work/qwen-code',
-        logicalSessionKey: 'parent-1',
-        artifactPanelOpenRef: { current: false },
-        environmentOpenRef: {
-          current: { sessionKey: 'parent-1', open: false },
-        },
-        preserveEnvironmentPanelRef: { current: false },
-        openLocal: vi.fn(),
-        openRemote: vi.fn(),
-        setEnvironmentPanelOpen: setOpen,
-        persistEnvironmentPanelOpen: persistOpen,
-      });
-      return null;
-    }
-
+    let p1!: Promise<void> | void;
+    let p2!: Promise<void> | void;
     await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <Probe />
-        </I18nProvider>,
-      );
+      p1 = ref.current!.props.onCancelSubSession?.(localTask);
+      p2 = ref.current!.props.onCancelSubSession?.(localTask);
     });
-
-    expect(
-      latest.props.subSessionCatalogSummaries.get('child-local')?.branch?.name,
-    ).toBe('feat/fleet');
-    expect(latest.props.subSessionCatalogSummaries.has('child-remote')).toBe(
-      false,
+    expect(ref.current!.props.cancellingSubSessionIds?.has('child-local')).toBe(
+      true,
     );
+    expect(
+      ref.current!.banner.cancellingSubSessionIds?.has('child-local'),
+    ).toBe(true);
+    const getTasksBeforeResolve = harness.getTasksMock.mock.calls.length;
 
-    // Banner panel opener persists + opens
-    latest.banner.onOpenPanel?.();
-    expect(persistOpen).toHaveBeenCalledWith(true);
-    expect(setOpen).toHaveBeenCalledWith(true);
-
-    // Remote launch cancel is a no-op
+    currentTasks = [{ ...localTask, status: 'completed' }, remoteTask];
     await act(async () => {
-      await latest.props.onCancelSubSession?.(remoteTask);
-    });
-    expect(harness.cancelMock).not.toHaveBeenCalled();
-
-    // Concurrent local cancel clicks coalesce to one request
-    await act(async () => {
-      const p1 = latest.props.onCancelSubSession?.(localTask);
-      const p2 = latest.props.onCancelSubSession?.(localTask);
       resolveCancel();
       await Promise.all([p1, p2]);
+      await Promise.resolve();
     });
     expect(harness.cancelMock).toHaveBeenCalledTimes(1);
     expect(harness.cancelMock).toHaveBeenCalledWith('child-local', undefined, {
       cancelReason: 'user',
     });
+    expect(ref.current!.props.cancellingSubSessionIds?.has('child-local')).toBe(
+      false,
+    );
+    expect(harness.getTasksMock.mock.calls.length).toBeGreaterThan(
+      getTasksBeforeResolve,
+    );
+    expect(ref.current!.props.subSessions[0]?.status).toBe('completed');
+
+    // A rejecting cancel surfaces a toast and clears the in-flight state.
+    harness.cancelMock.mockRejectedValueOnce(new Error('already stopped'));
+    await act(async () => {
+      await ref.current!.props.onCancelSubSession?.(localTask);
+    });
+    expect(harness.toastMock).toHaveBeenCalledTimes(1);
+    expect(harness.toastMock.mock.calls[0]?.[0]).toBe('error');
+    expect(harness.toastMock.mock.calls[0]?.[1]).toBe(
+      'Failed to stop sub-session.',
+    );
+    expect(ref.current!.props.cancellingSubSessionIds?.has('child-local')).toBe(
+      false,
+    );
   });
 });
