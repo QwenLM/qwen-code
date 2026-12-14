@@ -15,7 +15,7 @@
 
 由于大量 daemon 会话功能与修复 PR 都会改动此文件，且棘轮上限只降不升，日常 PR 频繁在 `Lint & Static` 阶段撞上文件体积门禁，被迫反复做零星应急抽离（例如 `#20305` 及随后补导入的 `#20290`）。
 
-与此同时，`packages/cli/src/serve/server.ts` 自身也已逼近棘轮上限（`4,942 / 4,962`，余量 20 行），并在源码中明确注释不能继续把新会话路由注册移入 `createServeApp`。
+与此同时，`packages/cli/src/serve/server.ts` 自身也已逼近棘轮上限（在 `ab4b5d675d7d` 与本 head 上均为 4,937 行，对上限 4,962 行，余量 25 行），因此也无法承接这些注册。「不得上移」这条约束记录在 `routes/session.ts` 的注册现场（`registerSessionTitleSuggestionRoutes` 调用上方）；`server.ts` 写的是与之互补的规则——它保持为中间件顺序的装配点。
 
 ## 目标与非目标
 
@@ -83,7 +83,7 @@
 
 PR 1 及后续每个拆分 PR 均须满足：
 
-1. `packages/cli/src/serve/routes/session-route-table.test.ts` 通过，证明 131 条路由的 `(method, path, handlers, mutate)` 集合与顺序与拆分前完全一致，且 `registerSessionRoutes` 及两处 `*ForTesting` 导出保持兼容。
+1. `packages/cli/src/serve/routes/session-route-table.test.ts` 通过。它读取 Express router stack（而非包装 `app.<verb>` 调用），因此能观测到全部注册形态，并按顺序钉住 131 条 `(method, path, handlers, mutate)` 元组、每条路由各自独立的终止 handler，以及两处 `*ForTesting` 导出。fixture 的出处记录在测试文件中：它由 `ab4b5d675d7d` 上拆分前的单体推导而来，并在本 head 上按 router stack 重新推导，两者完全一致。此后一次绿运行证明的是 head == fixture，并不会每次重新推导基线。它也不对匿名 handler 函数体做指纹，因此把两个不同的内联 handler 在路径之间对调不在其覆盖范围内。
 2. 既有路由单测套件未经修改直接通过：`session-worktree-reset.test.ts`、`session-worktree-restore.test.ts`、`session-worktree-branch.test.ts`、`session-worktree-handoff.test.ts`、`session-worktree-custom-root.test.ts`、`session-persisted-index-trust.test.ts`、`session-pr-refresh-route.test.ts`、`session-telemetry.test.ts`、`multi-workspace-sessions.test.ts`、`server/session-list-worktree-workspace.test.ts` 与 `server/telemetry-catalog.test.ts`。
 3. 全仓 `npm run build && npm run typecheck` 零报错通过。
 4. `node scripts/ts-file-size-ratchet.mjs` 与 `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` 通过，`scripts/ts-file-size-ratchet.json` 中 `packages/cli/src/serve/routes/session.ts` 上限已同步下调，且所有新增模块均低于 1,500 行。

@@ -15,7 +15,7 @@
 
 Because every session-related daemon PR touches this file and ratchet ceilings only move downward, routine bugfixes and features repeatedly hit the file-size gate in `Lint & Static`, forcing emergency piecemeal extractions (such as `#20305` and the follow-up import fix `#20290`).
 
-At the same time, `packages/cli/src/serve/server.ts` is itself near its ratchet ceiling (`4,942 / 4,962`, 20 lines of headroom) and explicitly documents that new session route registrations must not be moved up into `createServeApp`.
+At the same time, `packages/cli/src/serve/server.ts` is itself near its ratchet ceiling (4,937 lines against 4,962 at `ab4b5d675d7d` and at this head — 25 lines of headroom), so it cannot absorb the registrations either. The prohibition on moving them up is recorded at the registration site in `routes/session.ts`, above the `registerSessionTitleSuggestionRoutes` call; `server.ts` states the complementary rule that it stays the assembly point for middleware order.
 
 ## Goals and non-goals
 
@@ -83,7 +83,7 @@ All extracted internal modules live under `packages/cli/src/serve/routes/session
 
 For PR 1 (and repeated for each follow-up PR):
 
-1. `packages/cli/src/serve/routes/session-route-table.test.ts` passes, verifying all 131 routes match the pre-split `(method, path, handlers, mutate)` order and that `registerSessionRoutes` and both `*ForTesting` exports remain intact.
+1. `packages/cli/src/serve/routes/session-route-table.test.ts` passes. It reads the Express router stack (not wrapped `app.<verb>` calls), so it observes every registration shape, and pins the 131 `(method, path, handlers, mutate)` tuples in order, one terminal handler per route, and both `*ForTesting` exports. The fixture's provenance is recorded in the test file: it was derived from the pre-split monolith at `ab4b5d675d7d` and re-derived from the router stack at this head, the two being identical. A green run thereafter proves head == fixture; it does not re-derive the base on every run. It also does not fingerprint anonymous handler bodies, so exchanging two distinct inline handlers between paths is outside its reach.
 2. Existing route suites pass without modification: `session-worktree-reset.test.ts`, `session-worktree-restore.test.ts`, `session-worktree-branch.test.ts`, `session-worktree-handoff.test.ts`, `session-worktree-custom-root.test.ts`, `session-persisted-index-trust.test.ts`, `session-pr-refresh-route.test.ts`, `session-telemetry.test.ts`, `multi-workspace-sessions.test.ts`, `server/session-list-worktree-workspace.test.ts`, and `server/telemetry-catalog.test.ts`.
 3. `npm run build && npm run typecheck` passes cleanly across all workspace packages.
 4. `node scripts/ts-file-size-ratchet.mjs` and `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` pass, with `scripts/ts-file-size-ratchet.json` lowered for `packages/cli/src/serve/routes/session.ts` and every new module under 1,500 lines.

@@ -25,6 +25,9 @@ type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 type MutateMode = 'none' | 'default' | 'strict';
 type RouteEntry = readonly [HttpMethod, string, number, MutateMode];
 
+// Provenance: derived from the pre-split monolith at ab4b5d675d7d, then
+// re-derived from the Express router stack at the split head; the two tables
+// were identical. A green run proves head == this fixture, not head == base.
 const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   ['POST', '/session/:id/title/suggest', 2, 'strict'],
   ['POST', '/workspaces/:workspace/session/:id/title/suggest', 2, 'strict'],
@@ -176,70 +179,94 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
 
 type TaggedHandler = RequestHandler & { [MUTATE_TAG]?: 'default' | 'strict' };
 
+interface RouterLayer {
+  name?: string;
+  route?: {
+    path: string;
+    methods: Record<string, boolean>;
+    stack: Array<{ handle: TaggedHandler }>;
+  };
+}
+
+function buildApp(): express.Express {
+  const app = express();
+  const runtime = {
+    workspaceId: randomUUID(),
+    workspaceCwd: '/repo/primary',
+    sessionRuntimeBaseDir: '/repo/primary/.runtime',
+    primary: true,
+    trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
+    bridge: {
+      markSessionCatalogChanged: () => {},
+    } as unknown as AcpSessionBridge,
+  } as unknown as WorkspaceRuntime;
+
+  const result = registerSessionRoutes(app, {
+    boundWorkspace: runtime.workspaceCwd,
+    bridge: runtime.bridge,
+    workspaceRegistry: createWorkspaceRegistry([runtime]),
+    archiveCoordinator: {
+      runSharedMany: async (_ids: string[], fn: () => Promise<unknown>) =>
+        await fn(),
+    } as Parameters<typeof registerSessionRoutes>[1]['archiveCoordinator'],
+    mutate: (opts?: { strict?: boolean }) => {
+      const middleware: TaggedHandler = (_req, _res, next) => next();
+      middleware[MUTATE_TAG] = opts?.strict ? 'strict' : 'default';
+      return middleware;
+    },
+    sendBridgeError,
+    sessionShellCommandEnabled: true,
+    languageCodes: ['en'],
+  });
+  expect(typeof result.resolveSubagentSessionRuntime).toBe('function');
+  return app;
+}
+
+function routerStackOf(app: express.Express): RouterLayer[] {
+  return (app as unknown as { router: { stack: RouterLayer[] } }).router.stack;
+}
+
+// Reads the router stack rather than wrapping `app.<verb>`: a wrapper misses
+// `app.route()`, `app.all()`, `app.use()` and mounted Routers, and records
+// phantom rows for the `app.get(setting)` getter form. The method field stays
+// a plain string so a non-route layer surfaces as a mismatched row instead of
+// being cast into the HttpMethod union.
+function deriveRouteTable(
+  stack: RouterLayer[],
+): ReadonlyArray<readonly [string, string, number, MutateMode]> {
+  return stack.map((layer) => {
+    const route = layer.route;
+    if (!route) return ['MIDDLEWARE', String(layer.name), 0, 'none'];
+    const methods = Object.keys(route.methods).filter((m) => route.methods[m]);
+    const handles = route.stack.map((entry) => entry.handle);
+    const tags = handles
+      .map((handle) => handle?.[MUTATE_TAG])
+      .filter((tag): tag is 'default' | 'strict' => tag !== undefined);
+    expect(tags.length).toBeLessThanOrEqual(1);
+    return [
+      methods.map((m) => m.toUpperCase()).join('|'),
+      route.path,
+      handles.length,
+      tags[0] ?? 'none',
+    ];
+  });
+}
+
 describe('registerSessionRoutes route table parity', () => {
   it('registers the exact 131 routes in order with matching handler counts and mutate guards', () => {
-    const app = express();
-    const recorded: RouteEntry[] = [];
+    const stack = routerStackOf(buildApp());
 
-    for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
-      const original = app[method].bind(app) as (
-        path: string,
-        ...handlers: unknown[]
-      ) => unknown;
-      (app as unknown as Record<string, unknown>)[method] = (
-        path: string,
-        ...handlers: unknown[]
-      ) => {
-        const flat = handlers.flat(Infinity) as TaggedHandler[];
-        const tags = flat
-          .map((handler) => handler?.[MUTATE_TAG])
-          .filter((tag): tag is 'default' | 'strict' => tag !== undefined);
-        expect(tags.length).toBeLessThanOrEqual(1);
-        recorded.push([
-          method.toUpperCase() as HttpMethod,
-          path,
-          flat.length,
-          tags[0] ?? 'none',
-        ]);
-        return original(path, ...handlers);
-      };
-    }
-
-    const runtime = {
-      workspaceId: randomUUID(),
-      workspaceCwd: '/repo/primary',
-      sessionRuntimeBaseDir: '/repo/primary/.runtime',
-      primary: true,
-      trusted: true,
-      env: {
-        mode: 'parent-process',
-        overlayKeys: [],
-        effectiveEnv: process.env,
-      },
-      bridge: {
-        markSessionCatalogChanged: () => {},
-      } as unknown as AcpSessionBridge,
-    } as unknown as WorkspaceRuntime;
-
-    const result = registerSessionRoutes(app, {
-      boundWorkspace: runtime.workspaceCwd,
-      bridge: runtime.bridge,
-      workspaceRegistry: createWorkspaceRegistry([runtime]),
-      archiveCoordinator: {
-        runSharedMany: async (_ids: string[], fn: () => Promise<unknown>) =>
-          await fn(),
-      } as Parameters<typeof registerSessionRoutes>[1]['archiveCoordinator'],
-      mutate: (opts?: { strict?: boolean }) => {
-        const middleware: TaggedHandler = (_req, _res, next) => next();
-        middleware[MUTATE_TAG] = opts?.strict ? 'strict' : 'default';
-        return middleware;
-      },
-      sendBridgeError,
-      sessionShellCommandEnabled: true,
-      languageCodes: ['en'],
-    });
-
-    expect(typeof result.resolveSubagentSessionRuntime).toBe('function');
+    // Every layer must be a route: middleware or a mounted Router would mean
+    // the registrar grew a surface this table does not describe.
+    expect(stack.filter((layer) => !layer.route).map((l) => l.name)).toEqual(
+      [],
+    );
+    const recorded = deriveRouteTable(stack);
     expect(recorded).toEqual(EXPECTED_SESSION_ROUTES);
 
     const currentTurnIdx = recorded.findIndex(
@@ -252,6 +279,33 @@ describe('registerSessionRoutes route table parity', () => {
     );
     expect(currentTurnIdx).toBeGreaterThan(-1);
     expect(currentTurnIdx).toBeLessThan(paramTurnIdx);
+  });
+
+  it('gives every route its own terminal handler, so a re-point cannot hide behind an identical tuple', () => {
+    const stack = routerStackOf(buildApp());
+    const pathsByHandler = new Map<TaggedHandler, string[]>();
+    for (const layer of stack) {
+      const route = layer.route;
+      if (!route) continue;
+      const terminal = route.stack[route.stack.length - 1]?.handle;
+      pathsByHandler.set(terminal, [
+        ...(pathsByHandler.get(terminal) ?? []),
+        `${Object.keys(route.methods)
+          .filter((m) => route.methods[m])
+          .join('|')} ${route.path}`,
+      ]);
+    }
+    expect(
+      [...pathsByHandler.values()].filter((paths) => paths.length > 1),
+    ).toEqual([]);
+    expect(pathsByHandler.size).toBe(EXPECTED_SESSION_ROUTES.length);
+  });
+
+  it('does not record the app.get(setting) getter form as a route', () => {
+    const app = buildApp();
+    const before = deriveRouteTable(routerStackOf(app));
+    expect(app.get('env')).toBeTypeOf('string');
+    expect(deriveRouteTable(routerStackOf(app))).toEqual(before);
   });
 
   it('preserves testing re-exports from routes/session.ts', () => {
