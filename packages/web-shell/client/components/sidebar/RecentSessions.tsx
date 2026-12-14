@@ -145,8 +145,20 @@ function isBatchCatalogUnsupportedError(error: unknown): boolean {
 
 function isBatchCatalogTooManyWorkspacesError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const candidate = error as { code?: unknown; message?: unknown };
+  const candidate = error as {
+    code?: unknown;
+    body?: unknown;
+    message?: unknown;
+  };
   if (candidate.code === 'too_many_workspaces') return true;
+  const body = candidate.body;
+  if (
+    body !== null &&
+    typeof body === 'object' &&
+    (body as { code?: unknown }).code === 'too_many_workspaces'
+  ) {
+    return true;
+  }
   return (
     typeof candidate.message === 'string' &&
     /too_many_workspaces|at most \d+ workspaces/i.test(candidate.message)

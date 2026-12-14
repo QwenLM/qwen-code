@@ -325,4 +325,62 @@ describe('session-list live timeline authority and prompt-time single-flight', (
     expect(await p2).toEqual({ value: isoMinute(30), stale: true });
     expect(runnerCalls).toBe(1);
   });
+
+  it('does not cache a prompt-time result that was invalidated while in flight', async () => {
+    const idA = makeId(30);
+    await writeTranscript(idA, isoMinute(10), 'a');
+
+    let entered!: () => void;
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const orig = SessionService.prototype.getLastUserPromptAt;
+    const promptSpy = vi
+      .spyOn(SessionService.prototype, 'getLastUserPromptAt')
+      .mockImplementation(async function (this: SessionService, ...args) {
+        entered();
+        await gate;
+        return orig.apply(this, args);
+      });
+    const bridge = bridgeFor([]);
+
+    const p1 = listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { view: 'organized', sortBy: 'lastUserPromptAt', size: 10 },
+      { runtimeBaseDir },
+    );
+    await enteredP;
+    invalidatePromptTimeFlights(
+      buildPromptTimeFlightScope(runtimeBaseDir, workspaceCwd, 'active'),
+      idA,
+    );
+    release();
+
+    const promptPathCalls = () =>
+      promptSpy.mock.calls.filter(
+        (call) =>
+          (call[2] as { preferCache?: boolean } | undefined)?.preferCache ===
+          true,
+      ).length;
+
+    const first = await p1;
+    expect(first.sessions[0]?.lastUserPromptAt).toBe(isoMinute(10));
+    expect(promptPathCalls()).toBe(1);
+
+    // The stale in-flight result must not have been committed to the snapshot
+    // cache, so a follow-up listing re-reads the prompt time from disk.
+    const second = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { view: 'organized', sortBy: 'lastUserPromptAt', size: 10 },
+      { runtimeBaseDir },
+    );
+    expect(second.sessions[0]?.lastUserPromptAt).toBe(isoMinute(10));
+    expect(promptPathCalls()).toBe(2);
+  });
 });

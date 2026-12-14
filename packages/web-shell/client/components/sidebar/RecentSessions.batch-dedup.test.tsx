@@ -2,10 +2,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  DaemonClient,
-  DaemonSessionSummary,
-  DaemonWorkspaceCapability,
+import {
+  DaemonHttpError,
+  type DaemonClient,
+  type DaemonSessionSummary,
+  type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { RecentSessions } from './RecentSessions';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
@@ -115,10 +116,14 @@ describe('RecentSessions batch-64, legacy fallback, and SessionCatalogStore conv
     const listSessionsCatalog = vi.fn(
       async (req: { workspaces: Array<{ workspace: string }> }) => {
         if (req.workspaces.length > 20) {
-          throw Object.assign(new Error('Select at most 20 workspaces'), {
-            status: 400,
-            code: 'too_many_workspaces',
-          });
+          throw new DaemonHttpError(
+            400,
+            {
+              code: 'too_many_workspaces',
+              error: 'Select at most 20 workspaces per request.',
+            },
+            'POST /sessions/catalog: Select at most 20 workspaces per request.',
+          );
         }
         return {
           v: 1,
@@ -293,5 +298,65 @@ describe('RecentSessions batch-64, legacy fallback, and SessionCatalogStore conv
     ).toEqual(['/ws-2']);
 
     unsubscribe();
+  });
+
+  it('detects a legacy >20 batch rejection from the DaemonHttpError body code even when the message omits the count', async () => {
+    const workspaces = Array.from({ length: 23 }, (_, i) => makeWorkspace(i));
+    const listSessionsCatalog = vi.fn(
+      async (req: { workspaces: Array<{ workspace: string }> }) => {
+        if (req.workspaces.length > 20) {
+          throw new DaemonHttpError(
+            400,
+            { code: 'too_many_workspaces', error: 'Workspace limit exceeded.' },
+            'POST /sessions/catalog: Workspace limit exceeded.',
+          );
+        }
+        return {
+          v: 1,
+          workspaces: req.workspaces.map((selector) => ({
+            workspace: selector.workspace,
+            cwd: selector.workspace,
+            sessions: [
+              makeSession(
+                `s-${selector.workspace.slice(1)}`,
+                '2026-11-01T00:00:00Z',
+                selector.workspace,
+              ),
+            ],
+          })),
+        };
+      },
+    );
+    const client = {
+      listSessionsCatalog,
+      listWorkspaceSessionsPage: vi.fn(),
+      listStandaloneSessionsPage: vi.fn(),
+    } as unknown as DaemonClient;
+
+    await act(async () =>
+      root.render(
+        <RecentSessions
+          client={client}
+          workspaces={workspaces}
+          includeStandalone={false}
+          sourceMetadataEnabled
+          organizationEnabled
+          batchCatalogEnabled
+          refreshKey={0}
+          onNewSession={() => {}}
+          newSessionDisabled={false}
+          renderSession={(entry) => (
+            <button title={entry.session.displayName}>
+              {entry.session.displayName}
+            </button>
+          )}
+        />,
+      ),
+    );
+
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+    expect(listSessionsCatalog.mock.calls[0]![0].workspaces).toHaveLength(23);
+    expect(listSessionsCatalog.mock.calls[1]![0].workspaces).toHaveLength(20);
+    expect(listSessionsCatalog.mock.calls[2]![0].workspaces).toHaveLength(3);
   });
 });

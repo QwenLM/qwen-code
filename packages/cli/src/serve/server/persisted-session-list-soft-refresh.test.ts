@@ -372,4 +372,58 @@ describe('PersistedSessionListCache healthy-watcher soft revalidation and idle e
     expect(loader).toHaveBeenCalledTimes(2);
     cache.clear();
   });
+
+  it('reschedules the idle eviction timer while reads keep the snapshot active', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const idA = '550e8400-e29b-41d4-a716-446655440402';
+    const fileMtime = now - 60_000;
+    await writeTranscriptFile(idA, fileMtime);
+
+    const watcher = makeFakeWatcher();
+    const cache = new PersistedSessionListCache(2_000, 50_000, {
+      watchedTtlMs: 30_000,
+      watchedIdleEvictMs: 300_000,
+      watchDirectory: watcher.watchDirectory,
+    });
+    const loader = vi.fn(async () =>
+      buildSnapshot([{ id: idA, mtimeMs: fileMtime }]),
+    );
+    const refreshFiles = vi.fn(
+      async (
+        _dirty: ReadonlySet<string>,
+        prev: PersistedSessionListSnapshot,
+      ) => ({
+        snapshot: prev,
+      }),
+    );
+
+    const first = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    await first.promise;
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    // Read before the 5-minute idle ceiling so the timer re-arms from this access.
+    await vi.advanceTimersByTimeAsync(200_000);
+    const mid = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    expect(mid.status).toBe('cache_hit');
+    await mid.promise;
+
+    // 400 s after creation but only 200 s after last access: still alive.
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(watcher.isClosed()).toBe(false);
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    // Past the re-armed 300 s idle window the timer evicts and closes the watcher.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(watcher.isClosed()).toBe(true);
+    cache.clear();
+  });
 });

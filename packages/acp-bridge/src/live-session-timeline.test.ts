@@ -12,7 +12,10 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { preloadRestoredSessionTimeline } from './live-session-timeline.js';
 import { makeBridge, makeChannel } from './internal/testUtils.js';
-import { SERVE_CONTROL_EXT_METHODS } from './status.js';
+import {
+  SERVE_CONTROL_EXT_METHODS,
+  SERVE_STATUS_EXT_METHODS,
+} from './status.js';
 
 const SESSION_ID = '550e8400-e29b-41d4-a716-446655440901';
 const FIRST_PROMPT = '2026-06-01T10:00:00.000Z';
@@ -157,6 +160,69 @@ describe('live session timeline authority', () => {
       ).toBeUndefined();
 
       // Persisted transcript read still returns the surviving prompt timestamp.
+      const svc = new SessionService(workspaceCwd, { runtimeBaseDir });
+      expect(await svc.getLastUserPromptAt(SESSION_ID)).toBe(FIRST_PROMPT);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('clears lastUserPromptAt after rewindSession completes', async () => {
+    await writeTranscriptAndRecency();
+    const handle = makeChannel({
+      loadSessionImpl: async () => ({}),
+      extMethodImpl: async (method) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots) {
+          return {
+            snapshots: [
+              {
+                promptId: 'prompt-1',
+                daemonPromptId: 'daemon-target',
+                turnIndex: 0,
+              },
+            ],
+          };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionRewind) {
+          return { targetTurnIndex: 0, filesChanged: [], filesFailed: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      boundWorkspace: workspaceCwd,
+      artifactSnapshotRuntimeBaseDir: runtimeBaseDir,
+      channelFactory: async () => handle.channel,
+    });
+
+    try {
+      await bridge.loadSession({
+        workspaceCwd,
+        sessionId: SESSION_ID,
+      });
+      expect(bridge.getSessionSummary(SESSION_ID).lastUserPromptAt).toBe(
+        FIRST_PROMPT,
+      );
+
+      await handle.agentConnection.sessionUpdate({
+        sessionId: SESSION_ID,
+        update: {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: 'rewind target' },
+          _meta: { promptId: 'daemon-target' },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(
+          JSON.stringify(bridge.getSessionReplaySnapshot(SESSION_ID)),
+        ).toContain('daemon-target');
+      });
+
+      await bridge.rewindSession(SESSION_ID, { promptId: 'prompt-1' });
+      expect(
+        bridge.getSessionSummary(SESSION_ID).lastUserPromptAt,
+      ).toBeUndefined();
+
       const svc = new SessionService(workspaceCwd, { runtimeBaseDir });
       expect(await svc.getLastUserPromptAt(SESSION_ID)).toBe(FIRST_PROMPT);
     } finally {
