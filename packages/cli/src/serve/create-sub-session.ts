@@ -69,8 +69,15 @@ import {
   isBranchWorktreeCreationSupported,
   resolveBranchWorktreeBaseCheckout,
 } from './branch-worktree-preparation.js';
+import {
+  resolveRefWorktreeBase,
+  resolveSessionWorktreeBase,
+} from './sub-session-worktree-base.js';
+import {
+  mergeSubSessionDependencies,
+  DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
+} from '@qwen-code/qwen-code-core/subSessionConstants';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
-import { DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
@@ -1962,19 +1969,41 @@ export function createSubSessionLauncher(
             runtimeBaseDir,
             worktreeRoot,
           });
-          const base = await resolveBranchWorktreeBaseCheckout({
-            workspaceCwd: boundWorkspace,
-            sessionId: info.callerSessionId,
-            worktreeRoot,
-            snapshot: bridge.getSessionExecutionSnapshot(info.callerSessionId),
-            sidecarPath: service.getWorktreeSessionPath(info.callerSessionId),
-          });
+          const base = info.baseSessionId
+            ? await resolveSessionWorktreeBase({
+                bridge,
+                workspaceCwd: boundWorkspace,
+                baseSessionId: info.baseSessionId,
+                service,
+                worktreeRoot,
+              })
+            : info.baseRef
+              ? await resolveRefWorktreeBase({
+                  workspaceCwd: boundWorkspace,
+                  baseRef: info.baseRef,
+                  worktreeRoot,
+                })
+              : await resolveBranchWorktreeBaseCheckout({
+                  workspaceCwd: boundWorkspace,
+                  sessionId: info.callerSessionId,
+                  worktreeRoot,
+                  snapshot: bridge.getSessionExecutionSnapshot(
+                    info.callerSessionId,
+                  ),
+                  sidecarPath: service.getWorktreeSessionPath(
+                    info.callerSessionId,
+                  ),
+                });
           if (
             !base ||
             !(await isBranchWorktreeCreationSupported(base, worktreeRoot))
           ) {
             throw new Error(
-              'Cannot create a worktree from the parent checkout.',
+              info.baseSessionId
+                ? `Cannot create a worktree from base session ${info.baseSessionId}.`
+                : info.baseRef
+                  ? `Cannot create a worktree from baseRef ${JSON.stringify(info.baseRef)}.`
+                  : 'Cannot create a worktree from the parent checkout.',
             );
           }
           const originalHeadCommit = await getHeadCommit(base.repoTop);
@@ -2018,13 +2047,29 @@ export function createSubSessionLauncher(
           };
           worktree = meta;
           attachWorktree = async (sessionId) => {
+            // Resolved here, not at meta construction: the new session's own
+            // id is only known after spawn, and a stack must not record a
+            // self-edge. Ids are stored in lookup form because the base was
+            // resolved that way and both stack derivations compare ids
+            // exactly — a raw upper-case UUID would persist an id no session
+            // matches.
+            const dependsOnSessionIds = mergeSubSessionDependencies(
+              info.dependsOnSessionIds?.map(normalizeSessionIdForLookup),
+              info.baseSessionId === undefined
+                ? undefined
+                : normalizeSessionIdForLookup(info.baseSessionId),
+              sessionId,
+            );
+            const owned = dependsOnSessionIds
+              ? { ...meta, dependsOnSessionIds }
+              : meta;
             const changed = await bridge.changeSessionCwd(sessionId, {
               path: worktreePath,
               allowedRoots: [git.getUserWorktreesDir()],
             });
             if (changed.newCwd !== canonicalPath)
               throw new Error('Sub-session worktree relocation failed.');
-            bridge.setSessionWorktree(sessionId, meta);
+            bridge.setSessionWorktree(sessionId, owned);
             try {
               await createWorktreeSessionMarkerExclusive(
                 worktreePath,
@@ -2048,6 +2093,7 @@ export function createSubSessionLauncher(
                 originalBranch: base.branch,
                 originalHeadCommit,
                 worktreeBase: base.headCommit,
+                ...(dependsOnSessionIds ? { dependsOnSessionIds } : {}),
               },
             );
             return () => {
