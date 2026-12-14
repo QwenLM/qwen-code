@@ -1042,6 +1042,7 @@ export class SkillManager {
               ? undefined
               : (hook['onFailure'] as HookOnFailure | undefined),
           if: hook['if'] as string | undefined,
+          ...(hook['once'] === true && { once: true }),
         };
         hooks.push(commandHook);
       } else if (hookType === 'http') {
@@ -1056,6 +1057,7 @@ export class SkillManager {
             typeof hook['enabled'] === 'boolean' ? hook['enabled'] : undefined,
           onFailure: hook['onFailure'] as HookOnFailure | undefined,
           if: hook['if'] as string | undefined,
+          ...(hook['once'] === true && { once: true }),
         };
         hooks.push(httpHook);
       } else {
