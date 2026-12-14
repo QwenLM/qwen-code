@@ -262,7 +262,7 @@ test('ci.yml pins base tip once in classify_pr and wires trial merge into all 5 
   const getJob = (name) => {
     const start = ci.indexOf(`\n  ${name}:\n`);
     assert.ok(start > 0, `job ${name} not found`);
-    const next = ci.slice(start + 1).search(/\n  [a-z][a-z0-9_]*:\n/);
+    const next = ci.slice(start + 1).search(/\n {2}[a-z][a-z0-9_]*:\n/);
     return next === -1 ? ci.slice(start) : ci.slice(start, start + 1 + next);
   };
 

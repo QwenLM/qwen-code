@@ -97,7 +97,8 @@ sizes`、`Report test growth`、增量 Lint、workflow 体积棘轮）的精确�
 ## 约束与风险
 
 - **Git 版本要求**：`git merge-tree --write-tree --merge-base` 要求 Git >=
-  2.38；已在 `ubuntu-latest` 与自持 ECS runner（Git 2.53.0）确认支持。
+  2.40（`--merge-base` 选项在 Git 2.40.0 引入，`--write-tree` 则更早在 2.38
+  引入）；已在 `ubuntu-latest` 与自持 ECS runner（Git 2.53.0）确认支持。
 - **并发时间窗**：本方案对齐的是 PR CI 启动时刻的 `main`，而非合入瞬间的
   `main`。同一时段并发跑 CI 的两个冲突 PR 仍存在窄竞争窗口，后续由依赖图重叠
   新鲜度检查与合入后自动二分回滚补齐。

@@ -107,8 +107,9 @@ A shared composite action `.github/actions/merge-base-tip/action.yml` calling
 ## Constraints and Risks
 
 - **Git version requirement**: `git merge-tree --write-tree --merge-base`
-  requires Git >= 2.38. Verified on both `ubuntu-latest` and self-hosted ECS
-  runners (Git 2.53.0).
+  requires Git >= 2.40 (`--merge-base` was added in Git 2.40.0; `--write-tree`
+  arrived earlier in 2.38). Verified on both `ubuntu-latest` and self-hosted
+  ECS runners (Git 2.53.0).
 - **In-flight staleness window**: this change validates against `main` at the
   start of each PR CI run, not at the instant of merge. A narrow race remains
   if two conflicting PRs run CI concurrently; follow-up work covers
