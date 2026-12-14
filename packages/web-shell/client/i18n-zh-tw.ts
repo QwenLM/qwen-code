@@ -14,6 +14,7 @@
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
+import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 
 type MessageValue =
@@ -7204,5 +7205,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
+  ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
 };

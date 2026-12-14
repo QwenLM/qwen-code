@@ -64,7 +64,8 @@ export function useAppWorkspaceLiveState(
         connectionSessionId: connection.sessionId,
         connectionSessionContextKind: connection.sessionContext?.kind,
         connectionWorkspaceCwd: connection.workspaceCwd,
-        overviewOpen: activePanel === 'sessions',
+        overviewOpen:
+          activePanel === 'sessions' || activePanel === 'event-inbox',
         lockedWorkspaceCwd,
         getLiveStateUserCount: liveStateCoverage.getUserCount,
         selfRetainedCwds:

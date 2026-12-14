@@ -500,6 +500,7 @@ export interface WebShellSidebarLockedWorkspace {
 
 export type WebShellSidebarPrimaryNavItem =
   | 'newTask'
+  | 'eventInbox'
   | 'agents'
   | 'plugins'
   | 'channels'
@@ -628,6 +629,7 @@ export const DESKTOP_DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] 
 export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[] =
   [
     'newTask',
+    'eventInbox',
     'agents',
     'plugins',
     'channels',
@@ -704,6 +706,7 @@ interface WebShellSidebarProps {
   /** Opens the cross-Channel event timeline; absent when the host does not
    * offer it. */
   onOpenChannelEvents?: () => void;
+  onOpenEventInbox?: () => void;
   onOpenLive?: () => void;
   onLiveVoiceSlotChange?: (element: HTMLDivElement | null) => void;
   onOpenManagedSessions?: () => void;
@@ -1255,6 +1258,7 @@ export function WebShellSidebar({
   onOpenPlugins,
   onOpenChannels,
   onOpenChannelEvents,
+  onOpenEventInbox,
   onOpenLive,
   onLiveVoiceSlotChange,
   onOpenManagedSessions,
@@ -1447,6 +1451,7 @@ export function WebShellSidebar({
         primaryNavItems.has('channels') ||
         (primaryNavItems.has('channelEvents') &&
           Boolean(onOpenChannelEvents)) ||
+        (primaryNavItems.has('eventInbox') && Boolean(onOpenEventInbox)) ||
         (showLive && primaryNavItems.has('live') && Boolean(onOpenLive)) ||
         primaryNavItems.has('scheduledTasks') ||
         (primaryNavItems.has('prWatches') && Boolean(onOpenPrWatches)) ||
@@ -8787,6 +8792,19 @@ export function WebShellSidebar({
       active: activePage === 'sessions',
       icon: <PanelsTopLeftIcon size={16} />,
       onClick: () => openNavigation(onOpenSessions),
+    });
+  }
+  if (
+    projectFeaturesEnabled &&
+    onOpenEventInbox &&
+    primaryNavItems.has('eventInbox')
+  ) {
+    primaryNavEntries.push({
+      key: 'event-inbox',
+      label: t('eventInbox.navTitle'),
+      active: activePage === 'event-inbox',
+      icon: <InboxIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenEventInbox),
     });
   }
   if (projectFeaturesEnabled && onOpenAgents && primaryNavItems.has('agents')) {

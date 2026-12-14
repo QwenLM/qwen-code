@@ -1,0 +1,411 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
+import type { SessionCard } from '../overview/overview-model';
+import {
+  applyAckToEngineState,
+  canEmbedCardInSidePane,
+  clampInboxSplitRatio,
+  countEventInboxFilters,
+  countEventInboxTabs,
+  createInitialEventInboxEngineState,
+  DEFAULT_INBOX_SPLIT_RATIO,
+  matchesEventInboxFilter,
+  matchesSearchQuery,
+  matchesWorkspaceScope,
+  MAX_INBOX_SPLIT_RATIO,
+  MAX_RESOLVED_EVENTS,
+  MIN_INBOX_SPLIT_RATIO,
+  reconcileEventInbox,
+  resolveInboxNavigation,
+  selectTabItems,
+  type EventInboxAckMap,
+} from './event-inbox-model';
+
+function makeCard(overrides: Partial<SessionCard> = {}): SessionCard {
+  return {
+    sessionId: 'sess-1',
+    label: 'Session One',
+    status: 'idle',
+    updatedAt: '2026-12-14T10:00:00.000Z',
+    isCurrent: false,
+    workspaceCwd: '/repo/alpha',
+    hasActivePrompt: false,
+    hasRunningBackgroundTasks: false,
+    pendingPromptCount: 0,
+    isLive: true,
+    hasPrNeedsAction: false,
+    hasPrMergedPendingCleanup: false,
+    ...overrides,
+  };
+}
+
+describe('event-inbox-model', () => {
+  it('synthesizes baseline P0/P1/P2 events sorted by severity and kind priority', () => {
+    const cards: SessionCard[] = [
+      makeCard({
+        sessionId: 'idle-live',
+        label: 'Idle Resident',
+        status: 'idle',
+        isLive: true,
+      }),
+      makeCard({
+        sessionId: 'pr-merged',
+        label: 'Merged PR Task',
+        hasPrMergedPendingCleanup: true,
+        prSummary: {
+          kind: 'merged',
+          prNumber: 20447,
+          needsAction: false,
+          mergedPendingCleanup: true,
+        },
+      }),
+      makeCard({
+        sessionId: 'pr-fail',
+        label: 'Failing PR Task',
+        hasPrNeedsAction: true,
+        prSummary: {
+          kind: 'failingCi',
+          prNumber: 20433,
+          count: 2,
+          needsAction: true,
+          mergedPendingCleanup: false,
+        },
+      }),
+      makeCard({
+        sessionId: 'child-err',
+        label: 'Worker Child',
+        parentSessionId: 'pr-fail',
+        status: 'error',
+      }),
+      makeCard({
+        sessionId: 'perm-1',
+        label: 'Approval Needed',
+        status: 'needsApproval',
+        hasActivePrompt: true,
+      }),
+      makeCard({
+        sessionId: 'q-1',
+        label: 'Question Needed',
+        status: 'askUserQuestion',
+        hasActivePrompt: true,
+      }),
+    ];
+    const issues: DaemonStatusReportIssue[] = [
+      {
+        code: 'channel_restore_failed',
+        severity: 'error',
+        message: 'GitHub rate limit exceeded',
+        section: 'channels',
+      },
+    ];
+
+    const state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards,
+      daemonIssues: issues,
+      ackMap: {},
+      now: 1_700_000_000_000,
+    });
+
+    const inbox = selectTabItems(state, 'inbox');
+    expect(inbox.map((item) => item.kind)).toEqual([
+      'permission_requested',
+      'question_asked',
+      'sub_session_failed',
+      'daemon_issue',
+      'pr_attention',
+      'pr_merged_cleanup',
+    ]);
+    expect(inbox[2]?.parentLabel).toBe('Failing PR Task');
+    expect(inbox[0]?.ackable).toBe(false);
+    expect(inbox[1]?.ackable).toBe(false);
+    expect(inbox[2]?.ackable).toBe(true);
+
+    // Idle resident belongs to "All activity", keeping default Inbox focused.
+    const all = selectTabItems(state, 'all');
+    expect(all.some((item) => item.kind === 'session_idle_resident')).toBe(
+      true,
+    );
+    expect(inbox.some((item) => item.kind === 'session_idle_resident')).toBe(
+      false,
+    );
+  });
+
+  it('captures live running -> idle transitions as turn_completed and sub_session_completed with observed duration', () => {
+    const t0 = 1_700_000_000_000;
+    const t1 = t0 + 25_000;
+
+    const parentRunning = makeCard({
+      sessionId: 'parent-1',
+      label: 'Main Refactor',
+      status: 'running',
+      hasActivePrompt: true,
+    });
+    const childRunning = makeCard({
+      sessionId: 'child-1',
+      label: 'Subagent Slice',
+      parentSessionId: 'parent-1',
+      status: 'running',
+      hasActivePrompt: true,
+    });
+
+    const initial = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [parentRunning, childRunning],
+      ackMap: {},
+      now: t0,
+    });
+    expect(selectTabItems(initial, 'inbox')).toHaveLength(0);
+
+    const settled = reconcileEventInbox(initial, {
+      cards: [
+        { ...parentRunning, status: 'idle', hasActivePrompt: false },
+        { ...childRunning, status: 'idle', hasActivePrompt: false },
+      ],
+      ackMap: {},
+      now: t1,
+    });
+
+    const inbox = selectTabItems(settled, 'inbox');
+    expect(inbox.map((item) => item.kind)).toEqual([
+      'sub_session_completed',
+      'turn_completed',
+    ]);
+    expect(inbox[0]?.durationMs).toBe(25_000);
+    expect(inbox[0]?.isLiveEdge).toBe(true);
+    expect(inbox[0]?.parentLabel).toBe('Main Refactor');
+    expect(inbox[1]?.durationMs).toBe(25_000);
+    // Settling ambient background_running items must not flood Resolved history.
+    expect(settled.resolvedItems).toHaveLength(0);
+
+    // Resuming the session clears the completion event into auto-resolved history.
+    const resumed = reconcileEventInbox(settled, {
+      cards: [
+        { ...parentRunning, status: 'running', hasActivePrompt: true },
+        { ...childRunning, status: 'idle', hasActivePrompt: false },
+      ],
+      ackMap: {},
+      now: t1 + 5_000,
+    });
+    expect(selectTabItems(resumed, 'inbox').map((i) => i.kind)).toEqual([
+      'sub_session_completed',
+    ]);
+    expect(resumed.resolvedItems[0]?.item.kind).toBe('turn_completed');
+    expect(resumed.resolvedItems[0]?.reason).toBe('auto_resolved');
+  });
+
+  it('auto-resolves cleared approvals and caps resolved history at MAX_RESOLVED_EVENTS', () => {
+    const t0 = 1_700_000_000_000;
+    const blocking = makeCard({
+      sessionId: 'perm-x',
+      status: 'needsApproval',
+      hasActivePrompt: true,
+    });
+    let state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [blocking],
+      ackMap: {},
+      now: t0,
+    });
+    expect(selectTabItems(state, 'inbox').map((i) => i.kind)).toEqual([
+      'permission_requested',
+    ]);
+
+    state = reconcileEventInbox(state, {
+      cards: [{ ...blocking, status: 'running', hasActivePrompt: true }],
+      ackMap: {},
+      now: t0 + 1_000,
+    });
+    expect(selectTabItems(state, 'inbox')).toHaveLength(0);
+    expect(state.resolvedItems).toHaveLength(1);
+    expect(state.resolvedItems[0]?.item.kind).toBe('permission_requested');
+    expect(state.resolvedItems[0]?.reason).toBe('auto_resolved');
+
+    // Fill past MAX_RESOLVED_EVENTS to verify bounded ring behavior.
+    const bulkCards = Array.from({ length: MAX_RESOLVED_EVENTS + 25 }, (_, i) =>
+      makeCard({
+        sessionId: `err-${i}`,
+        status: 'error',
+      }),
+    );
+    state = reconcileEventInbox(state, {
+      cards: bulkCards,
+      ackMap: {},
+      now: t0 + 2_000,
+    });
+    state = reconcileEventInbox(state, {
+      cards: [],
+      ackMap: {},
+      now: t0 + 3_000,
+    });
+    expect(state.resolvedItems.length).toBe(MAX_RESOLVED_EVENTS);
+  });
+
+  it('keeps acked items quiet while fingerprint is unchanged and wakes them up on new PR signal transitions', () => {
+    const t0 = 1_700_000_000_000;
+    const prCard = makeCard({
+      sessionId: 'pr-1',
+      label: 'PR Watch',
+      hasPrNeedsAction: true,
+      prSummary: {
+        kind: 'behind',
+        prNumber: 20500,
+        needsAction: true,
+        mergedPendingCleanup: false,
+      },
+    });
+    const state1 = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [prCard],
+      ackMap: {},
+      now: t0,
+    });
+    const prItem = selectTabItems(state1, 'inbox')[0]!;
+    const { nextState: stateAfterAck, ackPatch } = applyAckToEngineState(
+      state1,
+      [prItem],
+      t0 + 500,
+    );
+    const ackMap: EventInboxAckMap = { ...ackPatch };
+    expect(selectTabItems(stateAfterAck, 'inbox')).toHaveLength(0);
+
+    // Same PR signal stays quiet on subsequent refresh.
+    const state2 = reconcileEventInbox(stateAfterAck, {
+      cards: [prCard],
+      ackMap,
+      now: t0 + 5_000,
+    });
+    expect(selectTabItems(state2, 'inbox')).toHaveLength(0);
+
+    // PR transitions from behind -> failingCi: new fingerprint wakes it up with previousPrSignal.
+    const state3 = reconcileEventInbox(state2, {
+      cards: [
+        {
+          ...prCard,
+          prSummary: {
+            kind: 'failingCi',
+            prNumber: 20500,
+            count: 3,
+            needsAction: true,
+            mergedPendingCleanup: false,
+          },
+        },
+      ],
+      ackMap,
+      now: t0 + 10_000,
+    });
+    const woken = selectTabItems(state3, 'inbox');
+    expect(woken).toHaveLength(1);
+    expect(woken[0]?.previousPrSignal).toBe('behind');
+    expect(woken[0]?.isLiveEdge).toBe(true);
+    expect(woken[0]?.occurrences).toBe(2);
+  });
+
+  it('does not allow acknowledging non-ackable blocking approvals or questions', () => {
+    const state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [
+        makeCard({
+          sessionId: 'perm-lock',
+          status: 'needsApproval',
+          hasActivePrompt: true,
+        }),
+      ],
+      ackMap: {},
+      now: 1_700_000_000_000,
+    });
+    const item = selectTabItems(state, 'inbox')[0]!;
+    const { nextState, ackPatch } = applyAckToEngineState(
+      state,
+      [item],
+      1_700_000_001_000,
+    );
+    expect(Object.keys(ackPatch)).toHaveLength(0);
+    expect(selectTabItems(nextState, 'inbox')).toHaveLength(1);
+  });
+
+  it('filters by category, workspace scope, search query, and resolves queue navigation', () => {
+    const state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [
+        makeCard({
+          sessionId: 'ws-a',
+          label: 'Alpha Fix',
+          workspaceCwd: '/repo/alpha',
+          gitBranch: 'fix/alpha-race',
+          status: 'error',
+        }),
+        makeCard({
+          sessionId: 'st-1',
+          label: 'Standalone Chat',
+          workspaceCwd: '',
+          sourceType: 'standalone',
+          status: 'needsApproval',
+          hasActivePrompt: true,
+        }),
+      ],
+      ackMap: {},
+      now: 1_700_000_000_000,
+    });
+    const items = selectTabItems(state, 'inbox');
+    expect(countEventInboxTabs(state)).toEqual({
+      inbox: 2,
+      all: 2,
+      resolved: 0,
+    });
+    expect(countEventInboxFilters(items)).toMatchObject({
+      all: 2,
+      blocking: 2,
+      error: 1,
+      pr: 0,
+    });
+    expect(
+      items.filter((i) => matchesEventInboxFilter(i, 'error')),
+    ).toHaveLength(1);
+    expect(
+      items.filter((i) => matchesWorkspaceScope(i, '__standalone__')),
+    ).toHaveLength(1);
+    expect(
+      items.filter((i) => matchesSearchQuery(i, 'alpha-race')),
+    ).toHaveLength(1);
+
+    const nav0 = resolveInboxNavigation(items, items[0]!.id);
+    expect(nav0).toEqual({
+      index: 0,
+      total: 2,
+      previousId: undefined,
+      nextId: items[1]!.id,
+    });
+    const nav1 = resolveInboxNavigation(items, items[1]!.id);
+    expect(nav1).toEqual({
+      index: 1,
+      total: 2,
+      previousId: items[0]!.id,
+      nextId: undefined,
+    });
+  });
+
+  it('rejects live voice and removed-worktree cards from side-pane embedding and clamps split ratios', () => {
+    expect(canEmbedCardInSidePane(makeCard())).toEqual({ ok: true });
+    expect(
+      canEmbedCardInSidePane(makeCard({ sourceType: 'qwen-live' })),
+    ).toEqual({ ok: false, reason: 'liveVoice' });
+    expect(
+      canEmbedCardInSidePane(
+        makeCard({
+          worktree: {
+            slug: 'wt-1',
+            path: '/tmp/wt-1',
+            branch: 'feat/x',
+            worktreeRemoved: { archiveKey: 'arch-1' },
+          },
+        }),
+      ),
+    ).toEqual({ ok: false, reason: 'removedWorktree' });
+
+    expect(clampInboxSplitRatio(Number.NaN)).toBe(DEFAULT_INBOX_SPLIT_RATIO);
+    expect(clampInboxSplitRatio(0.1)).toBe(MIN_INBOX_SPLIT_RATIO);
+    expect(clampInboxSplitRatio(0.9)).toBe(MAX_INBOX_SPLIT_RATIO);
+    expect(clampInboxSplitRatio(0.45)).toBe(0.45);
+  });
+});

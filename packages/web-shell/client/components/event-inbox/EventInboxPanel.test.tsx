@@ -1,0 +1,692 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { createContext, useContext, useEffect, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  STANDALONE_SESSIONS_CAPABILITY,
+  type DaemonSessionSummary,
+  type DaemonStatusReport,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+
+const mocks = vi.hoisted(() => ({
+  scopedSessions: [] as DaemonSessionSummary[],
+  otherSessions: [] as DaemonSessionSummary[],
+  standaloneSessions: [] as DaemonSessionSummary[],
+  statusReport: undefined as DaemonStatusReport | undefined,
+  outerConnection: {
+    status: 'connected' as const,
+    sessionId: 'sess-perm' as string | undefined,
+    workspaceCwd: '/repo/alpha' as string | undefined,
+    clientId: 'outer-client-1',
+    sessionContext: undefined as { kind: 'standalone' } | undefined,
+    capabilities: {
+      workspaceCwd: '/repo/alpha',
+      workspaces: [
+        { id: 'ws-a', cwd: '/repo/alpha', primary: true, trusted: true },
+        { id: 'ws-b', cwd: '/repo/beta', primary: false, trusted: true },
+      ],
+      features: [
+        'session_live_state',
+        'session_live_state_batch',
+        'session_archive',
+        'standalone_sessions',
+        'sessions.standalone',
+      ],
+    },
+  },
+  suspendOuterSseCalls: [] as boolean[],
+  mountedProviders: [] as Array<{
+    sessionId?: string;
+    workspaceCwd?: string;
+    sessionContext?: unknown;
+    clientId?: string;
+  }>,
+  unmountedProviders: [] as string[],
+  cancelCurrent: vi.fn().mockResolvedValue(undefined),
+  cancelSession: vi.fn().mockResolvedValue(undefined),
+  releaseSession: vi.fn().mockResolvedValue(undefined),
+  archiveSessionsData: vi.fn().mockResolvedValue({
+    archived: ['sess-merged'],
+    alreadyArchived: [],
+    notFound: [],
+    errors: [],
+  }),
+  archiveStandaloneSessions: vi.fn().mockResolvedValue({
+    archived: [],
+    alreadyArchived: [],
+    notFound: [],
+    errors: [],
+  }),
+  refreshWorkspace: vi.fn(),
+  reloadScoped: vi.fn(),
+  reloadOther: vi.fn(),
+  reloadStatus: vi.fn(),
+  mockContainerWidth: 1280,
+}));
+
+const mockClient = {
+  cancel: mocks.cancelSession,
+  closeSession: mocks.releaseSession,
+  archiveSessionsData: mocks.archiveSessionsData,
+  workspaceByCwd: () => ({
+    archiveSessionsData: mocks.archiveSessionsData,
+  }),
+  archiveStandaloneSessions: mocks.archiveStandaloneSessions,
+  detachSession: vi.fn().mockResolvedValue(undefined),
+  listStandaloneSessionsPage: vi.fn(async () => ({
+    sessions: mocks.standaloneSessions,
+  })),
+  getSessionsLiveState: vi.fn(),
+};
+const mockActions = {
+  cancel: mocks.cancelCurrent,
+  releaseSession: mocks.releaseSession,
+};
+const mockCatalogController = {
+  refreshWorkspace: mocks.refreshWorkspace,
+};
+const mockLiveStateCoverage = {
+  isEnabled: () => true,
+};
+const mockAvailabilityController = {
+  getSnapshot: () => 'available' as const,
+};
+
+const MockInnerSessionContext = createContext<{
+  sessionId?: string;
+  status: 'connected' | 'disconnected';
+}>({ sessionId: undefined, status: 'disconnected' });
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: () => mocks.outerConnection,
+  useWorkspace: () => ({
+    capabilities: mocks.outerConnection.capabilities,
+    client: mockClient,
+  }),
+  useActions: () => mockActions,
+  useStatusReport: () => ({
+    report: mocks.statusReport,
+    reload: mocks.reloadStatus,
+  }),
+  useSession: () => {
+    const inner = useContext(MockInnerSessionContext);
+    return {
+      connection: {
+        status: inner.status,
+        sessionId: inner.sessionId,
+        sessionArchived: false,
+      },
+    };
+  },
+  DaemonSessionProvider: ({
+    sessionId,
+    workspaceCwd,
+    sessionContext,
+    clientId,
+    children,
+  }: {
+    sessionId?: string;
+    workspaceCwd?: string;
+    sessionContext?: unknown;
+    clientId?: string;
+    children: ReactNode;
+  }) => {
+    useEffect(() => {
+      mocks.mountedProviders.push({
+        sessionId,
+        workspaceCwd,
+        sessionContext,
+        clientId,
+      });
+      return () => {
+        if (sessionId) mocks.unmountedProviders.push(sessionId);
+      };
+    }, [clientId, sessionContext, sessionId, workspaceCwd]);
+    return (
+      <MockInnerSessionContext.Provider
+        value={{ sessionId, status: 'connected' }}
+      >
+        <div
+          data-testid="mock-session-provider"
+          data-session-id={sessionId}
+          data-workspace-cwd={workspaceCwd ?? ''}
+          data-client-id={clientId ?? ''}
+        >
+          {children}
+        </div>
+      </MockInnerSessionContext.Provider>
+    );
+  },
+}));
+
+vi.mock('../../daemon/availability-context.js', () => ({
+  useDaemonAvailability: () => 'available',
+  useDaemonAvailabilityController: () => mockAvailabilityController,
+}));
+
+vi.mock('../../daemon/session/session-event-stream.js', () => ({
+  useSuspendDaemonSessionEventStream: (suspended: boolean) => {
+    mocks.suspendOuterSseCalls.push(suspended);
+  },
+}));
+
+vi.mock('../../hooks/useScopedSessions', () => ({
+  useScopedSessions: () => ({
+    sessions: mocks.scopedSessions,
+    loading: false,
+    error: null,
+    reload: mocks.reloadScoped,
+  }),
+}));
+
+vi.mock('../../hooks/useOtherWorkspaceSessions', () => ({
+  useOtherWorkspaceSessions: () => ({
+    sessions: mocks.otherSessions,
+    reload: mocks.reloadOther,
+  }),
+}));
+
+vi.mock('../../session-catalog/session-catalog-hooks', () => ({
+  useSessionCatalogController: () => mockCatalogController,
+  useWorkspaceLiveStateCoverage: () => mockLiveStateCoverage,
+}));
+
+vi.mock('../../session-catalog/workspace-session-live-state', () => ({
+  useWorkspaceSessionLiveState: () => undefined,
+}));
+
+vi.mock('../ChatPane', () => ({
+  ChatPane: ({
+    sessionId,
+    title,
+    embedded,
+  }: {
+    sessionId?: string;
+    title?: string;
+    embedded?: boolean;
+  }) => (
+    <div
+      data-testid="mock-chat-pane"
+      data-session-id={sessionId}
+      data-embedded={String(Boolean(embedded))}
+    >
+      ChatPane: {title ?? sessionId}
+    </div>
+  ),
+}));
+
+import { EventInboxPanel } from './EventInboxPanel';
+
+function makeSession(
+  overrides: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId: 'sess-1',
+    displayName: 'Alpha Session',
+    workspaceCwd: '/repo/alpha',
+    updatedAt: '2026-12-14T10:00:00.000Z',
+    hasActivePrompt: false,
+    ...overrides,
+  };
+}
+
+class MockResizeObserver {
+  private readonly callback: ResizeObserverCallback;
+  constructor(callback: ResizeObserverCallback) {
+    this.callback = callback;
+  }
+  observe(target: Element) {
+    this.callback(
+      [
+        {
+          target,
+          contentRect: {
+            width: mocks.mockContainerWidth,
+            height: 800,
+          } as DOMRectReadOnly,
+          borderBoxSize: [],
+          contentBoxSize: [],
+          devicePixelContentBoxSize: [],
+        },
+      ],
+      this as unknown as ResizeObserver,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
+describe('EventInboxPanel', () => {
+  let rectSpy: ReturnType<typeof vi.spyOn> | undefined;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    mocks.scopedSessions = [];
+    mocks.otherSessions = [];
+    mocks.standaloneSessions = [];
+    mocks.statusReport = undefined;
+    mocks.outerConnection.capabilities.features = [
+      'session_live_state',
+      'session_live_state_batch',
+      'session_archive',
+      STANDALONE_SESSIONS_CAPABILITY,
+    ];
+    mocks.suspendOuterSseCalls = [];
+    mocks.mountedProviders = [];
+    mocks.unmountedProviders = [];
+    mocks.mockContainerWidth = 1280;
+    mocks.cancelCurrent.mockClear();
+    mocks.cancelSession.mockClear();
+    mocks.releaseSession.mockClear();
+    mocks.archiveSessionsData.mockClear();
+    mocks.refreshWorkspace.mockClear();
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+    rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(
+        () =>
+          ({
+            width: mocks.mockContainerWidth,
+            height: 800,
+            left: 0,
+            top: 0,
+            right: mocks.mockContainerWidth,
+            bottom: 800,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      );
+  });
+
+  afterEach(() => {
+    cleanup();
+    rectSpy?.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it('opens selected event in right-side interactive pane, suspends duplicate outer SSE, and switches single active provider', async () => {
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'sess-perm',
+        displayName: 'Approval Task',
+        isWaitingForPermission: true,
+        hasActivePrompt: true,
+      }),
+      makeSession({
+        sessionId: 'sess-err',
+        displayName: 'Error Task',
+        hasTurnError: true,
+      }),
+    ];
+    mocks.otherSessions = [
+      makeSession({
+        sessionId: 'sess-pr',
+        displayName: 'PR Beta Task',
+        workspaceCwd: '/repo/beta',
+        prs: [
+          {
+            number: 20433,
+            url: 'https://github.com/QwenLM/qwen-code/pull/20433',
+            state: 'open',
+            activity: { checks: 'failing', failingChecksTotal: 2 },
+          },
+        ],
+      }),
+    ];
+
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel
+          includeOtherWorkspaces
+          onOpenSession={vi.fn()}
+          onOpenDaemonStatus={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const cards = await screen.findAllByTestId('event-inbox-card');
+    expect(cards).toHaveLength(3);
+    expect(screen.getByTestId('event-inbox-placeholder')).toBeTruthy();
+
+    // Select first (P0 approval matching outerConnection.sessionId === 'sess-perm').
+    fireEvent.click(cards[0]!);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('sess-perm');
+    });
+    expect(
+      screen.getByTestId('mock-chat-pane').getAttribute('data-embedded'),
+    ).toBe('true');
+    expect(mocks.suspendOuterSseCalls.at(-1)).toBe(true);
+    // Inbox list remains mounted alongside the right pane.
+    expect(screen.getByTestId('event-inbox-list-pane')).toBeTruthy();
+
+    // Switch to the secondary workspace PR event: previous provider unmounts and outer SSE resumes.
+    fireEvent.click(cards[2]!);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('sess-pr');
+    });
+    expect(mocks.unmountedProviders).toContain('sess-perm');
+    expect(
+      screen
+        .getByTestId('mock-session-provider')
+        .getAttribute('data-workspace-cwd'),
+    ).toBe('/repo/beta');
+    expect(mocks.suspendOuterSseCalls.at(-1)).toBe(false);
+  });
+
+  it('surfaces live running -> idle transitions and keeps side pane open with resolved banner when approval clears', async () => {
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'sess-perm',
+        displayName: 'Approval Task',
+        isWaitingForPermission: true,
+        hasActivePrompt: true,
+      }),
+      makeSession({
+        sessionId: 'sess-run',
+        displayName: 'Long Build',
+        hasActivePrompt: true,
+      }),
+    ];
+
+    const { rerender } = render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+
+    const initialCards = await screen.findAllByTestId('event-inbox-card');
+    expect(initialCards).toHaveLength(1);
+    fireEvent.click(initialCards[0]!);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('sess-perm');
+    });
+
+    // Approval clears to running AND Long Build transitions running -> idle.
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'sess-perm',
+        displayName: 'Approval Task',
+        isWaitingForPermission: false,
+        hasActivePrompt: true,
+      }),
+      makeSession({
+        sessionId: 'sess-run',
+        displayName: 'Long Build',
+        hasActivePrompt: false,
+      }),
+    ];
+    rerender(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      const nextCards = screen.getAllByTestId('event-inbox-card');
+      expect(nextCards).toHaveLength(1);
+      expect(nextCards[0]?.getAttribute('data-event-kind')).toBe(
+        'turn_completed',
+      );
+    });
+
+    // Side pane was NOT yanked away from sess-perm; it shows the resolved banner instead.
+    expect(
+      screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+    ).toBe('sess-perm');
+    expect(
+      screen.getByTestId('event-inbox-side-context').textContent,
+    ).toContain('This event has resolved');
+  });
+
+  it('supports Done & Next, Alt+Arrow navigation, Escape close, and ignores Escape while editing search', async () => {
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'err-1',
+        displayName: 'First Error',
+        hasTurnError: true,
+        updatedAt: '2026-12-14T10:05:00.000Z',
+      }),
+      makeSession({
+        sessionId: 'err-2',
+        displayName: 'Second Error',
+        hasTurnError: true,
+        updatedAt: '2026-12-14T10:04:00.000Z',
+      }),
+    ];
+
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+
+    // Click Start Triage from placeholder to select first event.
+    fireEvent.click(await screen.findByTestId('event-inbox-start-triage'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('err-1');
+    });
+
+    // Alt+ArrowDown advances to err-2; Alt+ArrowUp goes back to err-1.
+    fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('err-2');
+    });
+    fireEvent.keyDown(window, { key: 'ArrowUp', altKey: true });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('err-1');
+    });
+
+    // Escape and Alt shortcuts inside search input must NOT hijack editing or close/advance the right pane.
+    const search = screen.getByTestId('event-inbox-search');
+    fireEvent.keyDown(search, { key: 'Escape' });
+    fireEvent.keyDown(search, { key: 'ArrowDown', altKey: true });
+    fireEvent.keyDown(search, { code: 'KeyE', key: 'e', altKey: true });
+    expect(screen.getByTestId('event-inbox-side-pane')).toBeTruthy();
+    expect(
+      screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+    ).toBe('err-1');
+
+    // Done & Next acknowledges err-1 and advances straight to err-2.
+    fireEvent.click(screen.getByTestId('event-inbox-done-and-next'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('err-2');
+    });
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+
+    // Escape outside inputs closes the right pane back to placeholder.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.getByTestId('event-inbox-placeholder')).toBeTruthy();
+    });
+  });
+
+  it('uses an in-panel overlay on narrow viewports while preserving search and filters', async () => {
+    mocks.mockContainerWidth = 420;
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'err-narrow',
+        displayName: 'Mobile Triage Task',
+        hasTurnError: true,
+      }),
+      makeSession({
+        sessionId: 'err-other',
+        displayName: 'Unrelated Failure',
+        hasTurnError: true,
+      }),
+    ];
+
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+
+    const search = screen.getByTestId('event-inbox-search') as HTMLInputElement;
+    fireEvent.change(search, { target: { value: 'Mobile' } });
+    await waitFor(() => {
+      expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+    });
+
+    fireEvent.click(screen.getAllByTestId('event-inbox-card')[0]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('event-inbox-narrow-overlay')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId('event-inbox-side-back'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('event-inbox-narrow-overlay')).toBeNull();
+    });
+    // Search state stayed intact because inbox stayed mounted underneath.
+    expect(
+      (screen.getByTestId('event-inbox-search') as HTMLInputElement).value,
+    ).toBe('Mobile');
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+  });
+
+  it('renders diagnostic fallback for daemon issues and open-full fallback for voice/removed worktrees, plus inline archive', async () => {
+    const onOpenDaemonStatus = vi.fn();
+    const onOpenSession = vi.fn();
+    mocks.statusReport = {
+      issues: [
+        {
+          code: 'channel_restore_failed',
+          severity: 'error',
+          message: 'GitHub rate limit reached',
+          section: 'channels',
+        },
+      ],
+    } as DaemonStatusReport;
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'voice-1',
+        displayName: 'Voice Call',
+        sourceType: 'qwen-live',
+        hasTurnError: true,
+      }),
+      makeSession({
+        sessionId: 'sess-merged',
+        displayName: 'Merged Cleanup',
+        prs: [
+          {
+            number: 20447,
+            url: 'https://github.com/QwenLM/qwen-code/pull/20447',
+            state: 'merged',
+          },
+        ],
+      }),
+    ];
+
+    render(
+      <I18nProvider language="zh-CN">
+        <EventInboxPanel
+          includeOtherWorkspaces
+          onOpenSession={onOpenSession}
+          onOpenDaemonStatus={onOpenDaemonStatus}
+        />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText('事件收件箱')).toBeTruthy();
+    const cards = await screen.findAllByTestId('event-inbox-card');
+    expect(cards).toHaveLength(3);
+
+    // Click voice error card -> fallback detail + Open in main view.
+    const voiceCard = cards.find(
+      (el) => el.getAttribute('data-event-kind') === 'turn_errored',
+    )!;
+    fireEvent.click(voiceCard);
+    expect(
+      await screen.findByTestId('event-inbox-fallback-detail'),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId('event-inbox-fallback-open-full'));
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'voice-1',
+      '/repo/alpha',
+      undefined,
+    );
+
+    // Click daemon issue card -> diagnostic card + Open Daemon Status.
+    const issueCard = cards.find(
+      (el) => el.getAttribute('data-event-kind') === 'daemon_issue',
+    )!;
+    fireEvent.click(issueCard);
+    expect(
+      await screen.findByTestId('event-inbox-daemon-issue-detail'),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId('event-inbox-open-daemon-status'));
+    expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
+
+    // Inline archive action on merged PR cleanup card.
+    const archiveBtn = screen.getByTestId('event-inbox-card-archive');
+    fireEvent.click(archiveBtn);
+    await waitFor(() => {
+      expect(mocks.archiveSessionsData).toHaveBeenCalledWith(['sess-merged']);
+      expect(mocks.refreshWorkspace).toHaveBeenCalledWith('/repo/alpha');
+    });
+  });
+
+  it('mounts standalone sessions with explicit standalone sessionContext and supports keyboard splitter resizing', async () => {
+    mocks.standaloneSessions = [
+      makeSession({
+        sessionId: 'st-err-1',
+        displayName: 'Standalone Issue',
+        workspaceCwd: '',
+        sourceType: 'standalone',
+        hasTurnError: true,
+      }),
+    ];
+
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+
+    const card = await screen.findByTestId('event-inbox-card');
+    fireEvent.click(card);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('st-err-1');
+    });
+    const lastMount = mocks.mountedProviders.at(-1);
+    expect(lastMount?.workspaceCwd).toBeUndefined();
+    expect(lastMount?.sessionContext).toEqual({ kind: 'standalone' });
+
+    const splitter = screen.getByTestId('event-inbox-splitter');
+    expect(splitter.getAttribute('aria-valuenow')).toBe('40');
+    fireEvent.keyDown(splitter, { key: 'ArrowRight' });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('43');
+    fireEvent.keyDown(splitter, { key: 'Home' });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('40');
+  });
+});
