@@ -16,13 +16,17 @@ import {
 } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import express from 'express';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/storage';
 import { createServeApp } from './server.js';
 import { getServeAppLifecycle } from './serve-app-lifecycle.js';
+import { mountManagedLocalForkRoutes } from './managed-local-fork.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
 
 const SIGNING_KEY = '0123456789abcdef0123456789abcdef';
 const BROWSER_TOKEN = 'browser-fork-token';
@@ -123,14 +127,12 @@ async function startFixture(options?: {
       if (id === 'ws-managed-1' || id === 'ws-managed-2') {
         res.end(
           JSON.stringify({
-            workspace: {
-              workspaceId: id,
-              displayName: id === 'ws-managed-1' ? 'demo-project' : 'sandbox',
-              state: 'active',
-              canCreateSession: true,
-              defaultCwdRelative: '.',
-              canSelectDirectory: true,
-            },
+            workspaceId: id,
+            displayName: id === 'ws-managed-1' ? 'demo-project' : 'sandbox',
+            state: 'active',
+            canCreateSession: true,
+            defaultCwdRelative: '.',
+            canSelectDirectory: true,
           }),
         );
         return;
@@ -507,6 +509,86 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
       expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
     });
 
+    it('reads archived sessions read-only and validates targetCwdRelative and archive state parameters', async () => {
+      const archivedId = 'session-archived-001';
+      const archiveDir = path.join(fixture!.chatsDir, 'archive');
+      await mkdir(archiveDir, { recursive: true });
+      await writeFile(
+        path.join(archiveDir, `${archivedId}.jsonl`),
+        `${JSON.stringify({
+          type: 'user',
+          message: { parts: [{ text: 'Archived session objective' }] },
+        })}\n`,
+        'utf8',
+      );
+
+      const preview = await fixture!.post('/managed/local/fork-preview', {
+        sourceSessionId: archivedId,
+        sourceWorkspace: fixture!.workspaceDir,
+      });
+      expect(preview.status).toBe(200);
+      expect(
+        (await preview.json()) as { source: { archiveState: string } },
+      ).toMatchObject({ source: { archiveState: 'archived' } });
+
+      const badArchive = await fixture!.post('/managed/local/fork-preview', {
+        sourceSessionId: archivedId,
+        sourceWorkspace: fixture!.workspaceDir,
+        sourceArchiveState: 'deleted',
+      });
+      expect(badArchive.status).toBe(400);
+      expect(await badArchive.json()).toMatchObject({
+        error: 'invalid_archive_state',
+      });
+
+      const created = await fixture!.post(
+        '/managed/local/fork-to-managed',
+        {
+          sourceSessionId: archivedId,
+          sourceWorkspace: fixture!.workspaceDir,
+          sourceArchiveState: 'archived',
+          targetWorkspaceId: 'ws-managed-1',
+          targetCwdRelative: 'packages/app',
+          title: 'Archived Fork',
+          handoffPrompt: 'Handoff from archived session',
+          deliveryMode: 'draft',
+        },
+        { 'Idempotency-Key': 'fork-key-archived-1' },
+      );
+      expect(created.status).toBe(201);
+      expect(await created.json()).toMatchObject({
+        workspaceId: 'ws-managed-1',
+        cwdRelative: 'packages/app',
+        sourceArchiveState: 'archived',
+      });
+      const createCall = fixture!.calls.find(
+        (c) => c.url === '/api/agent/web-shell/v1/sessions/create',
+      );
+      expect(createCall).toBeDefined();
+      verifyHmacSignature(createCall!);
+      const sentBody = JSON.parse(createCall!.body.toString('utf8')) as {
+        workspace: { cwdRelative: string };
+      };
+      expect(sentBody.workspace.cwdRelative).toBe('packages/app');
+
+      const badCwd = await fixture!.post(
+        '/managed/local/fork-to-managed',
+        {
+          sourceSessionId: archivedId,
+          sourceWorkspace: fixture!.workspaceDir,
+          targetWorkspaceId: 'ws-managed-1',
+          targetCwdRelative: '../escape',
+          title: 'Bad Cwd',
+          handoffPrompt: 'Valid prompt',
+        },
+        { 'Idempotency-Key': 'fork-key-bad-cwd-1' },
+      );
+      expect(badCwd.status).toBe(400);
+      expect(await badCwd.json()).toMatchObject({
+        error: 'invalid_target_cwd',
+      });
+    });
+
     it('re-sanitizes and re-redacts client-edited handoffPrompt server-side before forwarding to Managed', async () => {
       const sessionId = 'session-redact-edit-001';
       await writeFile(
@@ -568,6 +650,56 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
       expect(await symRes.json()).toMatchObject({
         error: 'invalid_source_session',
       });
+      const symForkRes = await fixture!.post(
+        '/managed/local/fork-to-managed',
+        {
+          sourceSessionId: 'sym-src',
+          sourceWorkspace: fixture!.workspaceDir,
+          targetWorkspaceId: 'ws-managed-1',
+          title: 'Symlink Source',
+          handoffPrompt: 'Edited prompt for symlink source',
+        },
+        { 'Idempotency-Key': 'fork-key-symlink-source' },
+      );
+      expect(symForkRes.status).toBe(400);
+      expect(await symForkRes.json()).toMatchObject({
+        error: 'invalid_source_session',
+      });
+
+      // Mismatched Idempotency-Key header vs body rejected before any Managed call.
+      const mismatch = await fixture!.post(
+        '/managed/local/fork-to-managed',
+        {
+          sourceSessionId: sessionId,
+          sourceWorkspace: fixture!.workspaceDir,
+          targetWorkspaceId: 'ws-managed-1',
+          title: 'Mismatch Key',
+          handoffPrompt: 'Valid prompt',
+          idempotencyKey: 'body-key-1',
+        },
+        { 'Idempotency-Key': 'header-key-1' },
+      );
+      expect(mismatch.status).toBe(400);
+      expect(await mismatch.json()).toMatchObject({
+        error: 'invalid_idempotency_key',
+      });
+
+      // Invalid Idempotency-Key containing a space rejected with 400.
+      const badKey = await fixture!.post(
+        '/managed/local/fork-to-managed',
+        {
+          sourceSessionId: sessionId,
+          sourceWorkspace: fixture!.workspaceDir,
+          targetWorkspaceId: 'ws-managed-1',
+          title: 'Bad Key',
+          handoffPrompt: 'Valid prompt',
+        },
+        { 'Idempotency-Key': 'bad key with space' },
+      );
+      expect(badKey.status).toBe(400);
+      expect(await badKey.json()).toMatchObject({
+        error: 'invalid_idempotency_key',
+      });
 
       // Oversized user-edited handoffPrompt rejected with 413.
       const hugePrompt = await fixture!.post(
@@ -609,14 +741,12 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
         if (req.url === '/api/agent/web-shell/v1/workspaces/get') {
           res.end(
             JSON.stringify({
-              workspace: {
-                workspaceId: 'ws-readonly',
-                displayName: 'Read Only',
-                state: 'active',
-                canCreateSession: false,
-                defaultCwdRelative: '.',
-                canSelectDirectory: false,
-              },
+              workspaceId: 'ws-readonly',
+              displayName: 'Read Only',
+              state: 'active',
+              canCreateSession: false,
+              defaultCwdRelative: '.',
+              canSelectDirectory: false,
             }),
           );
           return;
@@ -652,14 +782,12 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
         if (req.url === '/api/agent/web-shell/v1/workspaces/get') {
           res.end(
             JSON.stringify({
-              workspace: {
-                workspaceId: 'ws-managed-1',
-                displayName: 'demo-project',
-                state: 'active',
-                canCreateSession: true,
-                defaultCwdRelative: '.',
-                canSelectDirectory: true,
-              },
+              workspaceId: 'ws-managed-1',
+              displayName: 'demo-project',
+              state: 'active',
+              canCreateSession: true,
+              defaultCwdRelative: '.',
+              canSelectDirectory: true,
             }),
           );
           return;
@@ -703,14 +831,12 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
         if (req.url === '/api/agent/web-shell/v1/workspaces/get') {
           res.end(
             JSON.stringify({
-              workspace: {
-                workspaceId: 'ws-managed-1',
-                displayName: 'demo-project',
-                state: 'active',
-                canCreateSession: true,
-                defaultCwdRelative: '.',
-                canSelectDirectory: true,
-              },
+              workspaceId: 'ws-managed-1',
+              displayName: 'demo-project',
+              state: 'active',
+              canCreateSession: true,
+              defaultCwdRelative: '.',
+              canSelectDirectory: true,
             }),
           );
           return;
@@ -782,5 +908,62 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
       error: 'workspace_untrusted',
     });
     expect(fixture.calls).toHaveLength(0);
+  });
+
+  it('fails closed with 409 workspace_ambiguous when two active workspaces share the selected path', async () => {
+    const duplicateCwd = path.join(tmpdir(), 'fork-ambiguous-workspace');
+    const app = express();
+    app.use(express.json());
+    mountManagedLocalForkRoutes(app, {
+      managedLocalWeb: {
+        javaUrl: 'http://127.0.0.1:1',
+        signingKey: SIGNING_KEY,
+        tenantId: 'local-tenant',
+        actorId: 'local-actor',
+        productScope: 'local:test',
+        agentId: 'qwen-code',
+      },
+      workspaceRegistry: {
+        listEntries: () => [
+          {
+            workspaceId: 'ws-a',
+            workspaceCwd: duplicateCwd,
+            state: 'active',
+            internal: false,
+          },
+          {
+            workspaceId: 'ws-b',
+            workspaceCwd: duplicateCwd,
+            state: 'active',
+            internal: false,
+          },
+        ],
+      } as unknown as WorkspaceRegistry,
+    });
+    const srv = createServer(app);
+    await new Promise<void>((resolve) =>
+      srv.listen(0, '127.0.0.1', () => resolve()),
+    );
+    const port = (srv.address() as AddressInfo).port;
+    try {
+      const res = await fetch(
+        `http://127.0.0.1:${port}/managed/local/fork-preview`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sourceSessionId: 'session-ambiguous-001',
+            sourceWorkspace: duplicateCwd,
+          }),
+        },
+      );
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        error: 'workspace_ambiguous',
+      });
+    } finally {
+      srv.closeAllConnections();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 });

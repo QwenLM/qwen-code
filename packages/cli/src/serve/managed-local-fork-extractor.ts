@@ -336,6 +336,7 @@ function consumeParsedLine(
   line: string,
   acc: ParseAccumulator,
   mode: 'head' | 'body',
+  captureOpeningObjective = true,
 ): void {
   const trimmed = line.trim();
   if (!trimmed) return;
@@ -399,7 +400,7 @@ function consumeParsedLine(
     acc.redactedCount += redacted.redactedCount;
     const cleanText = redacted.text.trim();
     if (!cleanText) return;
-    if (acc.openingObjective === undefined) {
+    if (captureOpeningObjective && acc.openingObjective === undefined) {
       acc.openingObjective = cleanText;
     }
     if (mode === 'body') {
@@ -524,6 +525,29 @@ async function scanHandleRange(
   return totalRead;
 }
 
+async function isPrecededByNewline(
+  handle: FileHandle,
+  offset: number,
+): Promise<boolean> {
+  if (offset <= 0) return true;
+  const probe = Buffer.allocUnsafe(1);
+  const { bytesRead } = await handle.read(probe, 0, 1, offset - 1);
+  return bytesRead === 1 && probe[0] === 0x0a;
+}
+
+function sliceTextSafely(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let cut = maxChars;
+  if (
+    cut > 0 &&
+    isHighSurrogate(text.charCodeAt(cut - 1)) &&
+    isLowSurrogate(text.charCodeAt(cut))
+  ) {
+    cut -= 1;
+  }
+  return text.slice(0, cut);
+}
+
 function buildSuggestedTitle(sessionId: string, acc: ParseAccumulator): string {
   const raw =
     acc.customTitle ||
@@ -544,7 +568,7 @@ function buildSuggestedTitle(sessionId: string, acc: ParseAccumulator): string {
   if (singleLine.length <= 72) {
     return singleLine;
   }
-  return `${singleLine.slice(0, 69).trimEnd()}...`;
+  return `${sliceTextSafely(singleLine, 69).trimEnd()}...`;
 }
 
 function formatTurnEntry(turn: ParsedTurn): string {
@@ -855,7 +879,7 @@ export async function extractLocalSessionForkSummary(
         maxLineBytes,
         skipFirstPartialLine: false,
         dropTrailingPartialLine: false,
-        onLine: (line) => consumeParsedLine(line, acc, 'body'),
+        onLine: (line) => consumeParsedLine(line, acc, 'body', true),
         onOversizedLine: () => {
           acc.skippedOversizedLines += 1;
         },
@@ -867,17 +891,19 @@ export async function extractLocalSessionForkSummary(
         maxLineBytes,
         skipFirstPartialLine: false,
         dropTrailingPartialLine: headEnd < fileSize,
-        onLine: (line) => consumeParsedLine(line, acc, 'head'),
+        onLine: (line) => consumeParsedLine(line, acc, 'head', true),
         onOversizedLine: () => {
           acc.skippedOversizedLines += 1;
         },
       });
       const tailStart = Math.max(0, fileSize - maxSourceReadBytes);
+      const tailStartsAtLineBoundary =
+        tailStart === 0 || (await isPrecededByNewline(handle, tailStart));
       const tailRead = await scanHandleRange(handle, tailStart, fileSize, {
         maxLineBytes,
-        skipFirstPartialLine: tailStart > 0,
+        skipFirstPartialLine: tailStart > 0 && !tailStartsAtLineBoundary,
         dropTrailingPartialLine: false,
-        onLine: (line) => consumeParsedLine(line, acc, 'body'),
+        onLine: (line) => consumeParsedLine(line, acc, 'body', false),
         onOversizedLine: () => {
           acc.skippedOversizedLines += 1;
         },

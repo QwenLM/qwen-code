@@ -382,4 +382,43 @@ describe('ForkToManagedDialog', () => {
     );
     expect(portalRoot.textContent).toContain('تم الاقتطاع ضمن الميزانية');
   });
+
+  it('shows a localized preview error and retries when Retry is clicked', async () => {
+    const preview = makePreview();
+    const previewMock = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ManagedLocalForkRequestError(
+          403,
+          'workspace_untrusted',
+          'untrusted',
+        ),
+      )
+      .mockResolvedValueOnce(preview);
+    const client: ManagedLocalForkClient = {
+      preview: previewMock,
+      forkToManaged: vi.fn(),
+    };
+
+    await renderDialog({ client });
+
+    expect(
+      portalRoot.querySelector('[data-testid="fork-preview-error"]'),
+    ).not.toBeNull();
+    expect(portalRoot.textContent).toContain(
+      'This Local workspace is untrusted and cannot be forked to Managed.',
+    );
+
+    const retry = Array.from(portalRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Retry'),
+    );
+    expect(retry).toBeDefined();
+    await act(async () => {
+      retry!.click();
+    });
+    expect(previewMock).toHaveBeenCalledTimes(2);
+    expect(
+      portalRoot.querySelector('[data-testid="fork-handoff-textarea"]'),
+    ).not.toBeNull();
+  });
 });

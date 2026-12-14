@@ -291,12 +291,118 @@ describe('managed-local-fork extractor', () => {
     expect(hasLoneSurrogate(result.handoffPrompt)).toBe(false);
   });
 
+  it('does not duplicate a recent tail turn as initial goal when head window has no user message', async () => {
+    const sessionId = 'session-windowed-no-head-user';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const lines: string[] = [
+      `${JSON.stringify({
+        type: 'system',
+        subtype: 'custom_title',
+        systemPayload: { title: 'Windowed Metadata Test' },
+      })}\n${JSON.stringify({
+        type: 'tool_result',
+        message: { parts: [{ text: 'A'.repeat(40_000) }] },
+      })}\n${JSON.stringify({
+        type: 'tool_result',
+        message: { parts: [{ text: 'B'.repeat(30_000) }] },
+      })}\n`,
+    ];
+    for (const record of [
+      {
+        type: 'user',
+        message: { parts: [{ text: 'Tail-only recent user question' }] },
+      },
+      {
+        type: 'assistant',
+        message: { parts: [{ text: 'Tail-only recent assistant answer' }] },
+      },
+    ]) {
+      lines.push(`${JSON.stringify(record)}\n`);
+    }
+    await writeFile(filePath, lines.join(''), 'utf8');
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      maxSourceReadBytes: 64 * 1024,
+    });
+
+    expect(result.stats.sourceWindowed).toBe(true);
+    expect(result.handoffPrompt).toContain('Tail-only recent user question');
+    expect(result.handoffPrompt).not.toContain('## Initial Goal');
+  });
+
+  it('keeps a complete tail line when the window start coincides with a line boundary', async () => {
+    const sessionId = 'session-tail-line-boundary';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const head = [
+      `${JSON.stringify({
+        type: 'tool_result',
+        message: { parts: [{ text: 'A'.repeat(40_000) }] },
+      })}\n`,
+      `${JSON.stringify({
+        type: 'tool_result',
+        message: { parts: [{ text: 'B'.repeat(8_000) }] },
+      })}\n`,
+    ].join('');
+    const tailLines = [
+      `${JSON.stringify({
+        type: 'user',
+        message: {
+          parts: [{ text: `BOUNDARY_LEAD_USER ${'C'.repeat(5_000)}` }],
+        },
+      })}\n`,
+      `${JSON.stringify({
+        type: 'user',
+        message: { parts: [{ text: 'SECOND_TAIL_TURN' }] },
+      })}\n`,
+    ];
+    await writeFile(filePath, head + tailLines.join(''), 'utf8');
+    const tailBytes = Buffer.byteLength(tailLines.join(''), 'utf8');
+    expect(tailBytes).toBeGreaterThanOrEqual(4096);
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      maxSourceReadBytes: tailBytes,
+    });
+
+    expect(result.stats.sourceWindowed).toBe(true);
+    expect(result.handoffPrompt).toContain('BOUNDARY_LEAD_USER');
+    expect(result.handoffPrompt).toContain('SECOND_TAIL_TURN');
+  });
+
   it('preserves UTF-16 surrogate boundaries when truncating emoji-heavy text', () => {
     const emojis = '🚀🔥✅'.repeat(80);
     const { text, truncated } = truncateToSerializedBudget(emojis, 96);
     expect(truncated).toBe(true);
     expect(jsonSerializedByteLength(text)).toBeLessThanOrEqual(96);
     expect(hasLoneSurrogate(text)).toBe(false);
+  });
+
+  it('does not split surrogate pairs when truncating suggestedTitle', async () => {
+    const sessionId = 'session-title-surrogate';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    await writeFile(
+      filePath,
+      jsonl([
+        {
+          type: 'user',
+          message: {
+            parts: [{ text: `${'a'.repeat(68)}🚀tail-of-long-title` }],
+          },
+        },
+      ]),
+      'utf8',
+    );
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+    });
+
+    expect(result.suggestedTitle.endsWith('...')).toBe(true);
+    expect(hasLoneSurrogate(result.suggestedTitle)).toBe(false);
   });
 
   it('refuses symlinked transcript files, symlinked chats dirs, and directories via O_NOFOLLOW', async () => {

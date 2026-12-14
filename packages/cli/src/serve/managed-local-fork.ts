@@ -147,7 +147,6 @@ export function matchManagedTargetWorkspace(
 interface ManagedUpstreamResponse {
   status: number;
   body: unknown;
-  headers: Record<string, string | string[] | undefined>;
 }
 
 async function callManagedUpstreamJson(
@@ -215,7 +214,6 @@ async function callManagedUpstreamJson(
           resolve({
             status: res.statusCode ?? 502,
             body: parsed,
-            headers: res.headers,
           });
         });
         res.on('error', () => {
@@ -520,8 +518,6 @@ async function resolveTrustedSourceWorkspace(
       .listEntries()
       .filter(
         (candidate) =>
-          !candidate.internal &&
-          candidate.state !== 'removed' &&
           normalizePathForMatch(candidate.workspaceCwd) === normalized,
       );
     if (matching.length > 1) {
@@ -979,13 +975,7 @@ export function mountManagedLocalForkRoutes(
           'Failed to verify target Managed workspace.',
         );
       }
-      const targetBody =
-        targetCheck.body && typeof targetCheck.body === 'object'
-          ? (targetCheck.body as Record<string, unknown>)
-          : {};
-      const parsedTarget =
-        parseWorkspaceOption(targetBody['workspace']) ??
-        parseWorkspaceOption(targetBody);
+      const parsedTarget = parseWorkspaceOption(targetCheck.body);
       if (
         !parsedTarget ||
         parsedTarget.state !== 'active' ||
