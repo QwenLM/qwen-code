@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
@@ -19,10 +20,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -62,7 +63,7 @@ public class HeadLivenessTest {
         var properties = new ManagedAgentProperties();
         properties.getSessionStore().setBindingKey("0123456789abcdef0123456789abcdef");
         credentials = new WriterCredentialPolicy(properties);
-        store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc, credentials);
+        store = VerificationFixtures.managedSessionStore(jdbc, credentials);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, SESSION);
     }
@@ -151,10 +152,14 @@ public class HeadLivenessTest {
 
     @Test
     void noProductionSqlComparesALeaseColumnOutsideTheHelper() throws IOException {
-        List<Path> sources;
-        try (Stream<Path> files = Files.walk(Path.of(".."))) {
-            sources = files.filter(file -> file.toString().endsWith(".java")
-                    && file.toString().replace(File.separatorChar, '/').contains("/src/main/java/")).toList();
+        // Other Surefire forks can remove temporary files under target during this scan.
+        List<Path> sources = new ArrayList<>();
+        try (Stream<Path> modules = Files.list(VerificationFixtures.moduleRoot())) {
+            for (Path root : modules.map(dir -> dir.resolve("src/main/java")).filter(Files::isDirectory).toList()) {
+                try (Stream<Path> files = Files.walk(root)) {
+                    files.filter(file -> file.toString().endsWith(".java")).forEach(sources::add);
+                }
+            }
         }
         assertThat(sources).anyMatch(file -> file.endsWith("JdbcHarnessPlacementStore.java"));
         assertThat(rawComparisons("+ \" AND h.writer_lease_until\"\n+ \" > \" + SQL_NOW")).hasSize(1);

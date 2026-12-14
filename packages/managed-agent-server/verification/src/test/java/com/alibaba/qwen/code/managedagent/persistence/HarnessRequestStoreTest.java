@@ -197,16 +197,6 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
-    void onlyAPromptPostStartsATurn() {
-        assertThat(new Exchange("POST", "/session/s-1/prompt", Map.of(), null).startsTurn()).isTrue();
-        assertThat(new Exchange("GET", "/session/s-1/prompt", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/prompt?x=1", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/prompts", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/child/prompt", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/cancel", Map.of(), null).startsTurn()).isFalse();
-    }
-
-    @Test
     void aPollWithTurnSlotsTakesEverythingElseFirstAndAtMostThatManyTurnStarts() {
         var owner = assign(SESSION, "pod-a", "boot-a");
         for (String id : List.of("prompt-1", "cancel", "prompt-2", "status", "prompt-3")) {

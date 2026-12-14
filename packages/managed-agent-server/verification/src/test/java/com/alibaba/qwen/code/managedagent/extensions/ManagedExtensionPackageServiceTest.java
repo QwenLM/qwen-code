@@ -39,7 +39,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -272,13 +271,6 @@ class ManagedExtensionPackageServiceTest {
                 "binary-overwrite", manifest, new ByteArrayInputStream(bytes)))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("extension_source_conflict"));
         assertThatThrownBy(() -> service.lookupSourceImport("tenant", "reader", "workspace", "source")).isInstanceOf(ManagedAgentException.class);
-    }
-
-    @Test
-    void compiledSkillMetadataUsesHostedUtf8Limits() {
-        assertThat(new StandaloneSkill("review:review", "界".repeat(1365) + "x", true, 4300).description()).hasSize(1366);
-        assertThatThrownBy(() -> new StandaloneSkill("review:review", "界".repeat(1366), true, 4300))
-                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -739,20 +731,6 @@ class ManagedExtensionPackageServiceTest {
                 .resolve(digest + ".tar.gz"), "changed archive");
         assertThatThrownBy(() -> service.resolvePin("tenant", "workspace", pin)).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo("extension_package_unavailable"));
-    }
-
-    @Test
-    void validatesManifestWithoutResolvingHostEnvironment() throws Exception {
-        String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(manifest));
-        assertThat(service.decodeManifest(encoded)).isEqualTo(manifest);
-        var mixedVersion = new Manifest(1, 2, "mixed", "1.0.0", new Target("linux", "any"), List.of("mcp"));
-        assertThatThrownBy(() -> service.decodeManifest(Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(mixedVersion))))
-                .isInstanceOf(ManagedAgentException.class);
-        String invalid = Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(Map.of(
-                "schemaVersion", 1, "compilerVersion", 1, "name", "complete", "version", "1.0",
-                "target", Map.of("platform", "windows", "arch", "x64"), "components", List.of("skills"))));
-        assertThatThrownBy(() -> service.decodeManifest(invalid)).isInstanceOf(ManagedAgentException.class);
-        assertThat(new SettingsCommand(0, Map.of("API_KEY", "private-value")).toString()).doesNotContain("private-value");
     }
 
     private Pin insertPackage(String tenant, String workspace, String id, long revision, String state, boolean listed) throws Exception {

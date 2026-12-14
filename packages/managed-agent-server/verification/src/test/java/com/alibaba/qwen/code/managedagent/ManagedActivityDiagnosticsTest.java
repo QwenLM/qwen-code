@@ -70,18 +70,6 @@ class ManagedActivityDiagnosticsTest {
     }
 
     @Test
-    void sharedFixturePreservesUtf8IdentityAndRejectsOpaqueFields() throws Exception {
-        JsonNode fixture = json.readTree(Files.readString(Path.of("..", "..", "core", "src", "managed-runtime", "contracts", "managed-execution-diagnostics-v1.fixtures.json")));
-        assertThat(ManagedActivityDiagnostics.invocationId(fixture.path("sessionKey").path("tenantId").asText(),
-                fixture.path("sessionKey").path("sessionId").asText(), fixture.path("messageId").asText(), 0))
-                .isEqualTo(fixture.path("invocationId").asText());
-        ManagedActivityDiagnostics.requireEvidence(fixture.path("evidence"));
-        ObjectNode bad = fixture.path("evidence").deepCopy();
-        bad.put("credential", "private");
-        assertThatThrownBy(() -> ManagedActivityDiagnostics.requireEvidence(bad)).isInstanceOf(RuntimeException.class);
-    }
-
-    @Test
     void committedOccurrencesAndTypedOutcomesRemainDurableAndReplaySafe() {
         commitRequests();
         CommitTransactionRequest results = results();

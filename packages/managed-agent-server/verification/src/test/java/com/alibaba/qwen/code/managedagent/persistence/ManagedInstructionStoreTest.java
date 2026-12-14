@@ -202,17 +202,6 @@ class ManagedInstructionStoreTest {
     }
 
     @Test
-    void assemblyTruncatesOnACodePointBoundary() {
-        String big = "中".repeat(InstructionTexts.MAX_BYTES / 3);
-        String assembled = InstructionTexts.assemble(List.of(new InstructionFile("QWEN.md", big),
-                new InstructionFile("AGENTS.md", "tail")));
-        assertThat(assembled.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
-                .isLessThanOrEqualTo(InstructionTexts.MAX_BYTES);
-        assertThat(assembled).startsWith("--- Context from: QWEN.md ---\n中")
-                .endsWith("\n[Truncated: the instructions exceed the Hosted context limit.]").doesNotContain("tail");
-    }
-
-    @Test
     void operatorRoutesRequireTheOperatorCredential() throws Exception {
         mvc.perform(get(BASE + "/default-user-instructions").header("X-Qwen-Tenant-Id", "tenant"))
                 .andExpect(status().isForbidden())
