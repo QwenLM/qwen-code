@@ -134,6 +134,48 @@ describe('managedDiagnosticStatsToUsageSnapshot', () => {
     expect(snapshot.models).toEqual({});
     expect(summarizeSessionUsage(snapshot).total).toBe(0);
   });
+
+  it('forwards main-source recent timing samples and excludes hook/compression calls', () => {
+    const snapshot = managedDiagnosticStatsToUsageSnapshot({
+      ...diagnosticStats,
+      statistics: {
+        ...diagnosticStats.statistics!,
+        recent: [
+          {
+            executionId: 'e1',
+            source: 'main',
+            modelKey: 'a'.repeat(64),
+            at: 1_000,
+            outcome: 'success',
+            durationMs: 1_200,
+            ttftMs: 200,
+            generationMs: 1_000,
+            outputTokens: 120,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+          {
+            executionId: 'e2',
+            source: 'compression',
+            modelKey: 'a'.repeat(64),
+            at: 2_000,
+            outcome: 'success',
+            durationMs: 5_000,
+            ttftMs: 4_000,
+            generationMs: 1_000,
+            outputTokens: 50,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+        ],
+      },
+    });
+    expect(snapshot.models.totals?.timingSamples).toEqual([
+      { at: 1_000, ttftMs: 200, generationMs: 1_000, outputTokens: 120 },
+    ]);
+  });
 });
 
 describe('managedDiagnosticStatsToPanelSnapshot', () => {

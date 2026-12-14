@@ -43,7 +43,9 @@ for (const { width, language, theme } of [
         },
         { language, theme },
       );
-      const scenario = createWebShellDaemonScenario();
+      const scenario = createWebShellDaemonScenario({
+        currentModel: 'qwen3.8-flash',
+      });
       const daemon = await installMockDaemon(page, scenario, {
         baseURL: String(testInfo.project.use.baseURL),
       });

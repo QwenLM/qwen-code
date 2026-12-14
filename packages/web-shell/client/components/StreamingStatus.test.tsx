@@ -299,6 +299,216 @@ describe('StreamingStatus response speed', () => {
     expect(metaText).not.toContain('tokens');
     expect(container.textContent).not.toContain('t/s');
   });
+
+  it('counts streaming thought blocks and uses CJK-aware token estimation', () => {
+    vi.useFakeTimers();
+    mocks.blocks = [
+      {
+        kind: 'thought',
+        id: 't1',
+        text: '你好世界'.repeat(50), // 200 CJK chars => 300 estimated tokens
+        streaming: true,
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+    ];
+    const container = render({}, { showResponseTokensPerSecond: true });
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    const metaText =
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+    expect(metaText).toMatch(/\b300 tok\b/);
+    expect(metaText).toContain('60 t/s');
+  });
+
+  it('does not cap live rate at 125 t/s for fast streams', () => {
+    vi.useFakeTimers();
+    // 4000 ASCII chars = 1000 tokens over 4 seconds => 250 t/s.
+    stream('x'.repeat(4000));
+    const container = render({}, { showResponseTokensPerSecond: true });
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    const metaText =
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+    expect(metaText).toContain('250 t/s');
+  });
+
+  it('excludes tool-wait pauses from the live rate denominator across a turn', () => {
+    vi.useFakeTimers();
+    mocks.streamingState = 'waiting';
+    mocks.blocks = [
+      {
+        kind: 'tool',
+        id: 'tool-1',
+        toolCallId: 'tool-1',
+        title: 'run_shell_command',
+        status: 'in_progress',
+        preview: { kind: 'text', text: '' },
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+    ];
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const rerender = () => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider value={{}}>
+              <StreamingStatus showResponseTokensPerSecond hasActivePrompt />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+    rerender();
+
+    // 60 seconds spent running a tool before any assistant text arrives.
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(container.textContent).not.toContain('t/s');
+
+    // First streaming segment: 800 ASCII chars (200 tokens) over 2 seconds => 100 t/s.
+    mocks.streamingState = 'responding';
+    mocks.blocks = [
+      ...mocks.blocks,
+      {
+        kind: 'assistant',
+        id: 'a1',
+        text: 'x'.repeat(800),
+        streaming: true,
+        createdAt: 2,
+        updatedAt: 2,
+        clientReceivedAt: 2,
+      },
+    ];
+    rerender();
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '',
+    ).toContain('100 t/s');
+
+    // Another 30s tool execution pause (hasActivePrompt keeps the turn alive).
+    mocks.streamingState = 'idle';
+    mocks.blocks = [
+      mocks.blocks[0]!,
+      { ...mocks.blocks[1]!, streaming: false } as DaemonTranscriptBlock,
+    ];
+    rerender();
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(container.textContent).not.toContain('t/s');
+
+    // Second streaming segment: +1200 ASCII chars (+300 tokens => 500 total) over 3 seconds => 500 / 5s = 100 t/s.
+    mocks.streamingState = 'responding';
+    mocks.blocks = [
+      ...mocks.blocks,
+      {
+        kind: 'assistant',
+        id: 'a2',
+        text: 'x'.repeat(1200),
+        streaming: true,
+        createdAt: 3,
+        updatedAt: 3,
+        clientReceivedAt: 3,
+      },
+    ];
+    rerender();
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    const metaText =
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+    expect(metaText).toContain('100 t/s');
+  });
+
+  it('resets active receiving time when a queued user turn begins without going idle', () => {
+    vi.useFakeTimers();
+    mocks.streamingState = 'responding';
+    mocks.blocks = [
+      {
+        kind: 'user',
+        id: 'u1',
+        text: 'turn 1',
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+      {
+        kind: 'assistant',
+        id: 'a1',
+        text: 'x'.repeat(800), // 200 tok
+        streaming: true,
+        createdAt: 2,
+        updatedAt: 2,
+        clientReceivedAt: 2,
+      },
+    ];
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const rerender = () => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider value={{}}>
+              <StreamingStatus showResponseTokensPerSecond hasActivePrompt />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+    rerender();
+    // Turn 1 streams for 10 seconds at 20 t/s.
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '',
+    ).toContain('20 t/s');
+
+    // Queued Turn 2 starts back-to-back while hasActivePrompt stays true:
+    // 1600 ASCII chars (400 tok) over 2 seconds => 200 t/s (not 400 / 12s = 33 t/s).
+    mocks.blocks = [
+      mocks.blocks[0]!,
+      { ...mocks.blocks[1]!, streaming: false } as DaemonTranscriptBlock,
+      {
+        kind: 'user',
+        id: 'u2',
+        text: 'turn 2',
+        createdAt: 3,
+        updatedAt: 3,
+        clientReceivedAt: 3,
+      },
+      {
+        kind: 'assistant',
+        id: 'a2',
+        text: 'x'.repeat(1600),
+        streaming: true,
+        createdAt: 4,
+        updatedAt: 4,
+        clientReceivedAt: 4,
+      },
+    ];
+    rerender();
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '',
+    ).toContain('200 t/s');
+  });
 });
 
 describe('StreamingStatus trailing slot', () => {

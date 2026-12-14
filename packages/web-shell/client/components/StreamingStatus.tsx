@@ -78,8 +78,13 @@ export function StreamingStatus({
   trailing,
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
-  const { estimatedOutputTokens, isReceivingContent } =
-    useStreamingLoadingMetrics();
+  const isActive = streamingState !== 'idle' || hasActivePrompt === true;
+  const {
+    estimatedOutputTokens,
+    actualOutputTokens,
+    receivingElapsedMs,
+    isReceivingContent,
+  } = useStreamingLoadingMetrics(isActive);
   const { t } = useI18n();
   const estimateDescriptionId = useId();
   const backgroundDescriptionId = useId();
@@ -90,7 +95,6 @@ export function StreamingStatus({
   // us not to dismiss the software keyboard mid-tap: the viewport resize
   // would move this button before its click arrives (#12462).
   const pressWasTouchRef = useRef(false);
-  const isActive = streamingState !== 'idle' || hasActivePrompt === true;
   // Tracks whether the previous effect run was active, so a silent gap (active
   // via hasActivePrompt while the host's startedAt goes undefined) keeps the
   // turn's original anchor instead of restarting the elapsed clock at zero.
@@ -150,8 +154,9 @@ export function StreamingStatus({
     showResponseTokensPerSecond &&
     streamingState === 'responding' &&
     isReceivingContent &&
-    elapsed > 0
-      ? ` · ${formatTokensPerSecond(estimatedOutputTokens / elapsed)}`
+    actualOutputTokens > 0 &&
+    receivingElapsedMs >= 500
+      ? ` · ${formatTokensPerSecond(actualOutputTokens / (receivingElapsedMs / 1000))}`
       : '';
   // Same copy on every pointer: touch devices may still have a hardware Esc
   // (iPad + keyboard), and the hint is a tappable button for those that don't.

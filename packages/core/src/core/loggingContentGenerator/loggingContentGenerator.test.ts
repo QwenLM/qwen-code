@@ -1892,7 +1892,7 @@ describe('LoggingContentGenerator', () => {
     expect(llmSpan().endMetadata?.ttftMs).toBe(800);
   });
 
-  it('times TTFT from the first request dispatch, not from before the request is built', async () => {
+  it('times TTFT from the latest request dispatch before stream open, excluding SDK retry backoff', async () => {
     let wallClockMs = 0;
     let monotonicClockMs = 0;
     const dateNowSpy = vi
@@ -1902,11 +1902,12 @@ describe('LoggingContentGenerator', () => {
       .spyOn(performance, 'now')
       .mockImplementation(() => monotonicClockMs);
     const streamFn = vi.fn().mockImplementation(async () => {
+      // First outbound attempt at 200 ms, then SDK retry backoff until 600 ms.
       wallClockMs = 200;
       monotonicClockMs = 200;
       markRequestDispatched();
-      wallClockMs = 250;
-      monotonicClockMs = 250;
+      wallClockMs = 600;
+      monotonicClockMs = 600;
       markRequestDispatched();
       return (async function* () {
         wallClockMs = 1000;
@@ -1926,17 +1927,17 @@ describe('LoggingContentGenerator', () => {
 
       expect(loggedResponse()).toMatchObject({
         duration_ms: 1600,
-        ttft_ms: 800,
+        ttft_ms: 400,
         generation_ms: 500,
         first_visible_offset_ms: 1000,
       });
       const spanRecord = llmSpan();
       expect(spanRecord.endMetadata).toMatchObject({
-        ttftMs: 800,
-        requestBuildMs: 200,
+        ttftMs: 400,
+        requestBuildMs: 600,
         durationMs: 1600,
       });
-      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.8);
+      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.4);
     } finally {
       dateNowSpy.mockRestore();
       performanceNowSpy.mockRestore();

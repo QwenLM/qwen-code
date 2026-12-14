@@ -33,7 +33,9 @@ The same build time also lands in the span's derived timing: `sampling_ms` and t
 
 A generator that never reports dispatch keeps the old start, the beginning of `generateContentStream`. The mark sits above the HTTP layer: the SDK's own work and opening the connection still count. On the first request of a session these took about 26 ms in the probes, and under 4 ms afterwards.
 
-### D2 — The first dispatch wins
+### D2 — The first dispatch wins (superseded for SDK retries)
+
+> **Update:** [Accurate Web Shell Composer Output Speed & Live Streaming Rate](accurate-composer-output-speed.md) (D3) supersedes the first-dispatch latch so SDK-internal retries after 429/5xx backoff refresh the dispatch anchor before the stream opens, while preserving nested-call isolation and `sampling_ms` / `first_visible_offset_ms` invariants.
 
 Only the first report within one `generateContentStream` call counts. A request the provider sends again inside that call, for example an SDK retry or a pipeline retry, therefore stays in TTFT, as [Output speed over the full request](output-speed-full-request.md) describes. Each attempt of `retryWithBackoff` is its own `generateContentStream` call and is timed from its own dispatch. Non-streaming calls and stream iteration or cleanup clear inherited dispatch observers. A nested request, including a retry when reading the nested stream, cannot start the enclosing request's clock.
 

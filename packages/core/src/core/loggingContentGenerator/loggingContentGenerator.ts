@@ -704,7 +704,8 @@ export class LoggingContentGenerator implements ContentGenerator {
           let dispatchedAt: number | undefined;
           const stream = await observeRequestDispatch(
             () => {
-              if (dispatchedAt !== undefined) return;
+              // Refresh on each outbound attempt before stream open so
+              // SDK-internal 429/5xx retry backoffs do not inflate TTFT.
               dispatchedAt = Date.now();
               requestIssuedAtMs = performance.now();
             },

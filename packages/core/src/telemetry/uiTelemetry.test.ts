@@ -438,11 +438,20 @@ describe('UiTelemetryService', () => {
       });
     });
 
-    it('does not create samples for missing TTFT or internal prompts', () => {
+    it('does not create samples for missing TTFT or internal/auxiliary prompts', () => {
       service.addEvent(timedResponse({ ttft_ms: undefined }));
       service.addEvent(timedResponse({ prompt_id: 'prompt_suggestion' }));
+      service.addEvent(timedResponse({ prompt_id: 'generation:req-1' }));
+      service.addEvent(timedResponse({ prompt_id: 'compress-1700000000000' }));
 
       expect(service.getMetrics().generation).toBeUndefined();
+      // Tokens and request counts are still accounted for.
+      expect(
+        service.getMetrics().models['qwen3-coder']?.api.totalRequests,
+      ).toBe(4);
+      expect(
+        service.getMetrics().models['qwen3-coder']?.tokens.candidates,
+      ).toBe(80);
     });
 
     it('measures generation time from generation_ms when the event has it', () => {
@@ -508,9 +517,11 @@ describe('UiTelemetryService', () => {
           subagent_name: 'explorer',
           generation_ms: 50,
         });
-        // Untimed, internal and timestamp-less events.
+        // Untimed, internal, auxiliary, and timestamp-less events.
         add({ ttft_ms: undefined });
         add({ prompt_id: 'prompt_suggestion' });
+        add({ prompt_id: 'generation:req-1' });
+        add({ prompt_id: 'compress-1700000000000' });
         add({ 'event.timestamp': 'not a date', model: 'qwen-plus' });
         // Without a session id the stats route has no model buckets.
         service.addEvent(timedResponse());

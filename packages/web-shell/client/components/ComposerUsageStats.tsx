@@ -9,7 +9,8 @@ import { DatabaseIcon, GaugeIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
   formatCompact,
-  outputSpeed,
+  formatOutputSpeedTooltip,
+  resolvePrimaryOutputSpeed,
   summarizeSessionUsage,
   type SessionUsageStatsSnapshot,
 } from './artifacts/tokenUsageTotals';
@@ -34,6 +35,8 @@ interface ComposerUsageStatsProps {
   refreshSignal?: unknown;
   /** The session is working; usage is read on a slow poll meanwhile. */
   running: boolean;
+  /** Active model ID in the composer; scopes the headline tok/s reading. */
+  currentModel?: string;
   /** Opens the full token usage or diagnostics statistics panel. */
   onOpen?: () => void;
 }
@@ -72,6 +75,7 @@ export function ComposerUsageStats({
   loadStats,
   refreshSignal,
   running,
+  currentModel,
   onOpen,
 }: ComposerUsageStatsProps) {
   const { t } = useI18n();
@@ -172,7 +176,8 @@ export function ComposerUsageStats({
   const totals = summarizeSessionUsage(status);
   if (totals.total <= 0) return null;
 
-  const speed = outputSpeed(totals.generation, totals.legacySpeed);
+  const speedReading = resolvePrimaryOutputSpeed(status, totals, currentModel);
+  const speed = speedReading?.speed;
   const speedText =
     speed !== undefined
       ? t('tokenUsage.tokensPerSecond', { rate: formatSpeed(speed) })
@@ -204,12 +209,19 @@ export function ComposerUsageStats({
     (part): part is string => !!part,
   );
   const reading = [...activity, ...usage].join(' · ');
-  const detail = t('tokenUsage.bar.detailTokens', {
-    total: formatCompact(totals.total),
-    input: formatCompact(totals.prompt),
-    cached: formatCompact(totals.cached),
-    output: formatCompact(totals.output),
-  });
+  const speedTooltip = formatOutputSpeedTooltip(speedReading, formatSpeed, t);
+  const tokenDetail = cacheHitUnknown
+    ? undefined
+    : t('tokenUsage.bar.detailTokens', {
+        total: formatCompact(totals.total),
+        input: formatCompact(totals.prompt),
+        cached: formatCompact(totals.cached),
+        output: formatCompact(totals.output),
+      });
+  const titleParts = [speedTooltip, tokenDetail].filter(
+    (part): part is string => Boolean(part),
+  );
+  const title = titleParts.length > 0 ? titleParts.join('\n') : undefined;
 
   return (
     <div className={styles.bar} data-web-shell-composer-usage>
@@ -219,7 +231,7 @@ export function ComposerUsageStats({
         onClick={onOpen}
         disabled={!onOpen}
         aria-label={`${reading}. ${t('tokenUsage.open')}`}
-        title={cacheHitUnknown ? undefined : detail}
+        title={title}
       >
         {activity.length > 0 && (
           <span className={styles.group} data-stat="activity">

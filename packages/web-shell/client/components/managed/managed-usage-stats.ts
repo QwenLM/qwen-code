@@ -81,6 +81,7 @@ export function managedDiagnosticStatsToUsageSnapshot(
     return empty;
   }
   const cacheHitUnknown = hasIncompleteCacheCoverage(stats.statistics);
+  const samples = timedSamples(stats.statistics.recent, () => true);
   return {
     sessionId: stats.sessionId,
     promptCount: 0,
@@ -114,6 +115,7 @@ export function managedDiagnosticStatsToUsageSnapshot(
           totalGenerationDurationMs: totals.timing.totalGenerationMs,
           totalThroughputOutputTokens: totals.timing.throughputOutputTokens,
         },
+        ...(samples.length > 0 ? { timingSamples: samples } : {}),
       },
     },
   };

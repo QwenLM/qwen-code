@@ -4,46 +4,66 @@ import {
   useTranscriptBlocks,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 
-interface LoadingMetrics {
+export interface LoadingMetrics {
   estimatedOutputTokens: number;
+  actualOutputTokens: number;
+  receivingElapsedMs: number;
   isReceivingContent: boolean;
 }
 
 interface BlocksScan {
-  chars: number;
+  turnAnchorId: string | null;
+  weightedChars: number;
   agentTokens: number;
   isReceiving: boolean;
 }
 
 /**
- * CLI-aligned streaming loading metrics derived from transcript blocks.
- *
- * CLI source (use-llm-stream.ts + LoadingIndicator.tsx):
- * - streamingChars: accumulated from text_delta (+text.length) and
- *   ToolCallRequest (+JSON.stringify(args).length). Reset only on new
- *   user queries, NOT on tool-result continuations.
- * - isReceivingContent: false at submitQuery start, true on first
- *   content event. Never changed elsewhere (tool calls don't flip it).
- * - outputTokens = agentTokens + round(animatedChars / 4)
- *   where agentTokens = sum of subagent task_execution.tokenCount
- * - Animation: 100ms interval, gap<70→+3, 70-200→+20%, >200→+50
+ * Converts text into ASCII-equivalent characters (4 units ≈ 1 token):
+ * ASCII counts 1 unit (0.25 tok/char), non-ASCII/CJK counts 6 units
+ * (1.5 tok/char), matching core's `estimateContextTextTokens` ratios.
  */
-export function useStreamingLoadingMetrics(): LoadingMetrics {
+export function estimateStreamingWeightedChars(text: string): number {
+  if (!text) return 0;
+  let units = 0;
+  for (let i = 0; i < text.length; i++) {
+    units += text.charCodeAt(i) < 128 ? 1 : 6;
+  }
+  return units;
+}
+
+/**
+ * Streaming loading metrics derived from transcript blocks.
+ *
+ * Counts main-agent assistant text, thought/reasoning chunks, tool-call
+ * arguments, and subagent reported tokens. Smooths the displayed token counter
+ * with proportional catch-up (no 125 t/s ceiling), and tracks active receiving
+ * duration separately from whole-turn elapsed time so tool execution and
+ * approval waits do not deflate live `t/s`.
+ */
+export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
   const streamingState = useStreamingState();
   const blocks = useTranscriptBlocks();
-  const isActive = streamingState !== 'idle';
+  const active = isActive ?? streamingState !== 'idle';
 
   const displayRef = useRef(0);
   const prevCharsRef = useRef(0);
+  const prevTurnAnchorRef = useRef<string | null>(null);
+  const streamingStateRef = useRef(streamingState);
+  streamingStateRef.current = streamingState;
+  const accumulatedReceivingMsRef = useRef(0);
+  const receivingSegmentStartRef = useRef<number | null>(null);
 
   const [metrics, setMetrics] = useState<LoadingMetrics>({
     estimatedOutputTokens: 0,
+    actualOutputTokens: 0,
+    receivingElapsedMs: 0,
     isReceivingContent: false,
   });
 
   // Derive metrics from transcript blocks via useMemo (avoids O(n) work in render body).
   const scan = useMemo((): BlocksScan => {
-    let chars = 0;
+    let weightedChars = 0;
     let agentTokens = 0;
     let isReceiving = false;
     const countedToolIds = new Set<string>();
@@ -55,13 +75,17 @@ export function useStreamingLoadingMetrics(): LoadingMetrics {
         break;
       }
     }
+    const turnAnchorId = lastUserIndex >= 0 ? blocks[lastUserIndex]!.id : null;
 
     for (let i = lastUserIndex + 1; i < blocks.length; i++) {
       const block = blocks[i]!;
 
-      // Main agent assistant text (not subagent).
-      if (block.kind === 'assistant' && !block.parentToolCallId) {
-        chars += block.text.length;
+      // Main agent assistant and thought text (not subagent).
+      if (
+        (block.kind === 'assistant' || block.kind === 'thought') &&
+        !block.parentToolCallId
+      ) {
+        weightedChars += estimateStreamingWeightedChars(block.text);
         if (block.streaming) {
           isReceiving = true;
         }
@@ -72,7 +96,9 @@ export function useStreamingLoadingMetrics(): LoadingMetrics {
       if (block.kind === 'tool' && !block.parentToolCallId) {
         if (block.rawInput !== undefined) {
           try {
-            chars += JSON.stringify(block.rawInput).length;
+            weightedChars += estimateStreamingWeightedChars(
+              JSON.stringify(block.rawInput),
+            );
           } catch {
             // Best-effort
           }
@@ -85,35 +111,86 @@ export function useStreamingLoadingMetrics(): LoadingMetrics {
       }
     }
 
-    return { chars, agentTokens, isReceiving };
+    return { turnAnchorId, weightedChars, agentTokens, isReceiving };
   }, [blocks]);
 
   // Sync refs from memoized scan results.
   const scanRef = useRef(scan);
   scanRef.current = scan;
 
-  // Snap down immediately on reset (no animation needed for decrease).
-  if (scan.chars < prevCharsRef.current) {
-    displayRef.current = scan.chars;
+  // Reset per-turn receiving clock when a new user turn begins back-to-back
+  // without `active` dipping to false (e.g. queued follow-up prompts).
+  if (scan.turnAnchorId !== prevTurnAnchorRef.current) {
+    prevTurnAnchorRef.current = scan.turnAnchorId;
+    displayRef.current = scan.weightedChars;
+    accumulatedReceivingMsRef.current = 0;
+    receivingSegmentStartRef.current = null;
+  } else if (scan.weightedChars < prevCharsRef.current) {
+    displayRef.current = scan.weightedChars;
   }
-  prevCharsRef.current = scan.chars;
+  prevCharsRef.current = scan.weightedChars;
 
-  // Animation loop: 100ms interval, smooth interpolation.
+  const syncReceivingClock = (isReceiving: boolean): number => {
+    const now = Date.now();
+    const activelyReceiving =
+      streamingStateRef.current === 'responding' && isReceiving;
+    if (activelyReceiving) {
+      if (receivingSegmentStartRef.current === null) {
+        receivingSegmentStartRef.current = now;
+      }
+    } else if (receivingSegmentStartRef.current !== null) {
+      accumulatedReceivingMsRef.current += Math.max(
+        0,
+        now - receivingSegmentStartRef.current,
+      );
+      receivingSegmentStartRef.current = null;
+    }
+    return (
+      accumulatedReceivingMsRef.current +
+      (receivingSegmentStartRef.current !== null
+        ? Math.max(0, now - receivingSegmentStartRef.current)
+        : 0)
+    );
+  };
+
+  // Anchor/pause the receiving clock immediately on state transitions so
+  // segment boundaries do not drift by up to one 100ms poll tick.
   useEffect(() => {
-    if (!isActive) {
+    if (!active) return;
+    syncReceivingClock(scan.isReceiving);
+  }, [active, streamingState, scan.isReceiving, scan.turnAnchorId]);
+
+  // Animation & active-receiving clock loop: 100ms interval.
+  useEffect(() => {
+    if (!active) {
       displayRef.current = 0;
-      setMetrics({ estimatedOutputTokens: 0, isReceivingContent: false });
+      accumulatedReceivingMsRef.current = 0;
+      receivingSegmentStartRef.current = null;
+      setMetrics({
+        estimatedOutputTokens: 0,
+        actualOutputTokens: 0,
+        receivingElapsedMs: 0,
+        isReceivingContent: false,
+      });
       return;
     }
 
     const id = setInterval(() => {
-      const { chars: realValue, agentTokens, isReceiving } = scanRef.current;
+      const {
+        weightedChars: realValue,
+        agentTokens,
+        isReceiving,
+      } = scanRef.current;
+      const receivingElapsedMs = syncReceivingClock(isReceiving);
+      const actualOutputTokens = agentTokens + Math.round(realValue / 4);
 
       // Snap down on reset.
       if (realValue < displayRef.current) {
         displayRef.current = realValue;
         setMetrics({
-          estimatedOutputTokens: agentTokens + Math.round(realValue / 4),
+          estimatedOutputTokens: actualOutputTokens,
+          actualOutputTokens,
+          receivingElapsedMs,
           isReceivingContent: isReceiving,
         });
         return;
@@ -121,32 +198,36 @@ export function useStreamingLoadingMetrics(): LoadingMetrics {
 
       const gap = realValue - displayRef.current;
       if (gap <= 0) {
-        // No char movement, but sync agentTokens and isReceivingContent.
         setMetrics((prev) => {
-          const next = {
-            estimatedOutputTokens:
-              agentTokens + Math.round(displayRef.current / 4),
-            isReceivingContent: isReceiving,
-          };
+          const estimatedOutputTokens =
+            agentTokens + Math.round(displayRef.current / 4);
           if (
-            prev.estimatedOutputTokens === next.estimatedOutputTokens &&
-            prev.isReceivingContent === next.isReceivingContent
+            prev.estimatedOutputTokens === estimatedOutputTokens &&
+            prev.actualOutputTokens === actualOutputTokens &&
+            prev.receivingElapsedMs === receivingElapsedMs &&
+            prev.isReceivingContent === isReceiving
           ) {
             return prev;
           }
-          return next;
+          return {
+            estimatedOutputTokens,
+            actualOutputTokens,
+            receivingElapsedMs,
+            isReceivingContent: isReceiving,
+          };
         });
         return;
       }
 
-      // Smooth interpolation: small gaps crawl, large gaps leap.
+      // Smooth interpolation: small gaps crawl, large gaps catch up proportionally
+      // so fast models (>125 t/s) are never bottlenecked by a fixed step cap.
       let increment: number;
       if (gap < 70) {
         increment = 3;
       } else if (gap <= 200) {
         increment = Math.max(3, Math.round(gap * 0.2));
       } else {
-        increment = 50;
+        increment = Math.max(50, Math.round(gap * 0.35));
       }
 
       const next = Math.min(displayRef.current + increment, realValue);
@@ -154,12 +235,14 @@ export function useStreamingLoadingMetrics(): LoadingMetrics {
 
       setMetrics({
         estimatedOutputTokens: agentTokens + Math.round(next / 4),
+        actualOutputTokens,
+        receivingElapsedMs,
         isReceivingContent: isReceiving,
       });
     }, 100);
 
     return () => clearInterval(id);
-  }, [isActive]);
+  }, [active]);
 
   return metrics;
 }

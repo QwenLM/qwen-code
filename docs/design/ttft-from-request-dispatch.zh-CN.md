@@ -33,7 +33,9 @@ TTFT 从 `LoggingContentGenerator.generateContentStream` 开头开始计时。�
 
 从不上报的 generator 保持原起点，即 `generateContentStream` 开头。打点位置在 HTTP 层之上：SDK 自身的处理和建立连接仍计入。打点中，会话第一个请求的这部分约 26 ms，之后不到 4 ms。
 
-### D2 — 以第一次发出为准
+### D2 — 以第一次发出为准（SDK 重试场景已由后续设计更新）
+
+> **更新说明：** [改进 Web Shell 输入框输出速度与实时流式速率准确性](accurate-composer-output-speed.zh-CN.md)（D3）已更新此条：流建立前若发生 SDK 内部 429/5xx 重试，新尝试发包时会刷新 `dispatchedAt` 锚点，从而将退避等待排除出 `ttft_ms`，同时保持嵌套调用隔离与 `sampling_ms` / `first_visible_offset_ms` 不变式。
 
 一次 `generateContentStream` 调用内只取第一次上报。因此 provider 在这次调用内再次发出的请求，例如 SDK 重试或 pipeline 重试，仍计入 TTFT，与[按完整请求时间计算输出速度](output-speed-full-request.zh-CN.md)的描述一致。`retryWithBackoff` 的每次尝试都是独立的 `generateContentStream` 调用，各自从自己的发出时刻计时。非流式调用、流的读取和关闭都会清除继承来的 dispatch 监听。这样嵌套请求及其读取期间的重试都不会启动外层计时。
 
