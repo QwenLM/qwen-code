@@ -1365,6 +1365,25 @@ button.livePendingSession:hover {
   background: currentColor;
 }
 
+/* Stacked-child position. A permanent structural indicator like the parent
+   toggle, not a transient status marker, so it stays put on hover and lives
+   outside the meta slot the row actions overlay. Non-interactive: the jump
+   lives in the details card and the chat header. */
+.sessionStackBadge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
 .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
   animation: sidebarPulse 1.6s ease-in-out infinite;
 }

@@ -415,6 +415,12 @@ class WorkspaceFileUploadStoreTest {
             var other = executor.submit(() -> upload(UUID.randomUUID().toString(), "second.bin", revision, new byte[0]));
             try {
                 await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                    if (original.isDone()) {
+                        original.get();
+                    }
+                    if (other.isDone()) {
+                        other.get();
+                    }
                     assertThat(temp.resolve("entered-first.bin")).exists();
                     assertThat(temp.resolve("entered-second.bin")).exists();
                 });
