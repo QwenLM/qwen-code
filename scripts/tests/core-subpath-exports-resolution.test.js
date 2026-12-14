@@ -330,8 +330,18 @@ const expectedServeSrcTargets = {
 // entries.
 const expectedSettingsSrcTargets = {
   ...expectedSrcTargets,
+  '@qwen-code/qwen-code-core/utils/bundlePaths.js':
+    'packages/core/src/utils/bundlePaths.ts',
   '@qwen-code/qwen-code-core/utils/debugLogger.js':
     'packages/core/src/utils/debugLogger.ts',
+  '@qwen-code/qwen-code-core/utils/gitUtils.js':
+    'packages/core/src/utils/gitUtils.ts',
+  '@qwen-code/qwen-code-core/utils/paths.js':
+    'packages/core/src/utils/paths.ts',
+  '@qwen-code/qwen-code-core/utils/runtime-info.js':
+    'packages/core/src/utils/runtime-info.ts',
+  '@qwen-code/qwen-code-core/utils/sanitize-child-env.js':
+    'packages/core/src/utils/sanitize-child-env.ts',
 };
 
 describe.each([
