@@ -453,6 +453,45 @@ describe('getSlashCommandArgumentHint progressive skill hints', () => {
 });
 
 describe('getSlashCommandCompletionResult', () => {
+  it('ranks browsing Skills by name so re-sourcing the catalog cannot move rows', () => {
+    const skill = (name: string): CommandInfo => ({
+      name,
+      description: 'Published Skill',
+      source: 'skill',
+    });
+    const browse = (commands: CommandInfo[]) =>
+      getSlashCommandCompletionResult('/', 1, commands, [])?.items.map(
+        (item) => item.id,
+      );
+    // The session catalog lists Skills in daemon order; the workspace snapshot
+    // that replaces it while the menu is open sorts by name. Both must place
+    // the same row at the same offset, or the row under the pointer silently
+    // becomes a different command.
+    const sessionOrder = [
+      skill('dataanalysis'),
+      skill('standalone'),
+      skill('analysis:report'),
+    ];
+    const workspaceOrder = [
+      skill('analysis:report'),
+      skill('dataanalysis'),
+      skill('standalone'),
+    ];
+    expect(browse(sessionOrder)).toEqual([
+      'analysis:report',
+      'dataanalysis',
+      'standalone',
+    ]);
+    expect(browse(workspaceOrder)).toEqual(browse(sessionOrder));
+    // Other categories keep the order their publisher curated.
+    expect(
+      browse([
+        { name: 'help', description: 'Help', source: 'builtin-command' },
+        { name: 'agents', description: 'Agents', source: 'builtin-command' },
+      ]),
+    ).toEqual(['help', 'agents']);
+  });
+
   it.each(['en', 'zh-CN', 'ar'] as const)(
     'keeps Skill names separate from built-in syntax in %s',
     (language) => {

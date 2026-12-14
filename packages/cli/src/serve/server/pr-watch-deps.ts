@@ -7,6 +7,13 @@
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import { fetchGitHubPullRequestCommentActivity } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  changeLink,
+  lifecyclePrKey,
+  linkedTasks,
+} from '../routes/pr-link-lifecycle.js';
+import { resolvePrRecipients } from './pr-watch-drain.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
 import { defaultPrWatchDir, defaultPrWatchUiDir } from './pr-watch-store.js';
 import { readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
@@ -251,6 +258,114 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     locks,
     allowedHosts,
     drainEnabled: sources.subscription.anyEvents,
+    lifecycle: async (runtime, bindings, coveragePartial) => {
+      const links = await linkedTasks(runtime);
+      if (!links.length) return;
+      const rows = new Map(bindings.map((row) => [row.sessionId, row]));
+      return {
+        urls: new Set(links.map((link) => link.url)),
+        keys: new Set(
+          links
+            .map((link) => lifecyclePrKey(link.url))
+            .filter((key): key is string => key !== undefined),
+        ),
+        async apply(
+          view,
+          startedAt,
+          commentsStable,
+          pending,
+          commentsChangedAt,
+        ) {
+          const identity = prWatchIdentityFromUrl(view.url);
+          if (!identity) return;
+          const bound = new Map(
+            bindings
+              .filter(
+                (row) =>
+                  row.workspaceCwd === runtime.workspaceCwd &&
+                  row.sourceType !== 'channel',
+              )
+              .map((row) => [
+                row.sessionId,
+                row.prs.find(
+                  (pr) =>
+                    pr.number === identity.number &&
+                    pr.url.toLowerCase() === view.url.toLowerCase(),
+                ),
+              ]),
+          );
+          const { subscription, workspaceRegistry } = sources;
+          const events = subscription.eventsForHost(identity.host);
+          await Storage.runWithResolvedRuntimeBaseDir(
+            runtime.sessionRuntimeBaseDir,
+            () =>
+              changeLink(
+                runtime,
+                (id) => workspaceRegistry.resolveLiveSessionOwner(id),
+                {
+                  view,
+                  startedAt,
+                  commentsStable,
+                  commentsChangedAt,
+                  bound: (sessionId, role) => {
+                    const pr = bound.get(sessionId);
+                    return Boolean(
+                      pr &&
+                        (role === 'fix'
+                          ? pr.role === undefined || pr.role === 'fix'
+                          : pr.role === role),
+                    );
+                  },
+                  covered(sessionId, role) {
+                    const pr = bound.get(sessionId);
+                    if (
+                      !pr ||
+                      (role === 'fix'
+                        ? pr.role !== undefined && pr.role !== 'fix'
+                        : pr.role !== role) ||
+                      coveragePartial ||
+                      pending ||
+                      !subscription.anyEvents ||
+                      !sources.archiveCoordinator() ||
+                      workspaceRegistry.listAll().length !== 1
+                    )
+                      return false;
+                    const required =
+                      role === 'fix'
+                        ? ([
+                            'head_change',
+                            'state_change',
+                            'ci_failure',
+                            'merge_conflict',
+                          ] as const)
+                        : (['head_change', 'state_change'] as const);
+                    return required.every((type) => {
+                      if (!events.has(type)) return false;
+                      const actions = subscription.actionsForEvent(
+                        type,
+                        identity.host,
+                      );
+                      const { recipients } = resolvePrRecipients(
+                        rows,
+                        identity,
+                        actions,
+                        type,
+                      );
+                      const winner = recipients.find(
+                        (r) => !actions || r.role === pr.role,
+                      );
+                      return (
+                        winner?.sessionId === sessionId &&
+                        winner.workspaceCwd === runtime.workspaceCwd
+                      );
+                    });
+                  },
+                },
+              ),
+          );
+        },
+      };
+    },
     eventsForHost: sources.subscription.eventsForHost,
     viewCommentActivity: fetchGitHubPullRequestCommentActivity,
     ...(sources.language ? { language: sources.language } : {}),
