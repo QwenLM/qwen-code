@@ -3200,6 +3200,10 @@
           "sourceType": {
             "type": "string"
           },
+          "scheduledTaskPending": {
+            "type": "boolean",
+            "description": "The bound scheduled task is awaiting its first run. Hide this row in conversation lists while preserving direct access."
+          },
           "sourceId": {
             "type": "string"
           },

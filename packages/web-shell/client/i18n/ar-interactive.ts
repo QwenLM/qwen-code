@@ -2438,6 +2438,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.searchNavigate': 'تنقل',
   'sidebar.searchOpen': 'فتح',
   'sidebar.rename': 'إعادة تسمية',
+  'sidebar.branch': 'تفريع المحادثة',
   'sidebar.export': 'تصدير سجل المحادثة',
   'sidebar.exportFailed': 'فشل تصدير الجلسة',
   'sidebar.delete': 'حذف',
@@ -2731,6 +2732,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'background.peerController': (v) => `وحدة تحكم (${v?.['who'] ?? ''})`,
   'background.peerProcess': (v) => `عملية (${v?.['who'] ?? ''})`,
   'branch.failed': 'فشل تفريع الجلسة.',
+  'branch.openFailed': 'تم إنشاء الفرع. افتحه من قائمة الجلسات.',
   'branch.stale': 'لم يعد هذا الرد على مسار السجل النشط. تم تحديث النص.',
   'branch.staleRefreshFailed':
     'لم يعد هذا الرد على مسار السجل النشط، وتعذر تحديث النص. يُرجى المحاولة مرة أخرى.',
@@ -2970,6 +2972,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.goal': 'تعيين هدف ومواصلة العمل حتى يتحقق',
   'local.recap': 'توليد ملخص للجلسة',
   'recap.label': 'ملخص الجلسة',
+  'recap.dismiss': 'إغلاق ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
   'recap.failed': 'فشل توليد الملخص',
