@@ -12,6 +12,7 @@
   - `packages/cli/src/serve/routes/session-pr-watches.ts`
   - `packages/cli/src/serve/routes/session-pr-bindings.ts`
 - Explicit boundary: `packages/cli/src/serve/routes/autofix-pr-watches.ts` is intentionally left untouched to avoid overlap with in-flight PR `#20495`.
+- Companion CI repair: `packages/web-templates/src/export-html/build.mjs` only re-tracks the document export runtime budget to clear an inherited mainline build failure; it does not change PR watch behavior.
 
 ## Problem
 

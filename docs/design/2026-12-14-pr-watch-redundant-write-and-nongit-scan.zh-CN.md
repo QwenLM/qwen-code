@@ -12,6 +12,7 @@
   - `packages/cli/src/serve/routes/session-pr-watches.ts`
   - `packages/cli/src/serve/routes/session-pr-bindings.ts`
 - 明确边界：刻意不修改 `packages/cli/src/serve/routes/autofix-pr-watches.ts`，避免与在途 PR `#20495` 产生冲突。
+- 附带 CI 修复：`packages/web-templates/src/export-html/build.mjs` 仅对文档导出运行时预算做重定标以清除主线继承的构建失败，不改变 PR Watch 行为。
 
 ## 背景与问题
 
