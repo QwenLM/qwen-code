@@ -29,7 +29,8 @@ const CLI_BOILERPLATE_OUTPUT = [
   'id: bg_watch01',
   'pid: 98765',
   'output file: /tmp/qwen-shell-bg_watch01.log',
-  'Status file (JSON, updated on exit): /tmp/qwen-shell-bg_watch01.status.json',
+  'status file: /tmp/qwen-shell-bg_watch01.status',
+  'To check whether this process is still running, Read the status file (status: running|completed|failed|cancelled). Do NOT infer liveness from the output file: programs often block-buffer stdout when not attached to a TTY, so an empty output file is normal while the process is alive (for live output, re-run with e.g. `python -u` or `stdbuf -oL`).',
   'To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.',
 ].join('\n');
 

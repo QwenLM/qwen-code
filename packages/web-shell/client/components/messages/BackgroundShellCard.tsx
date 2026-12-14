@@ -23,7 +23,7 @@ const OUTPUT_BANNER_RE =
   /^Background shell(?:\s+\S+)?\s+started(?:\s+\(pid\s+\d+\))?\.$/i;
 const OUTPUT_PROMOTED_RE = /^Promoted to background:/i;
 const OUTPUT_CLI_NOISE_RE =
-  /^(?:To (?:inspect:|check status|stop the now-background process:)|Status(?: file|:))|^Process has already exited|Background tasks dialog|footer Background tasks pill|↓ \+/i;
+  /^(?:To (?:inspect:|check|stop the now-background process:)|Status(?: file|:))|^Process has already exited|Background tasks (?:dialog|pill)|↓ \+/i;
 const OUTPUT_ID_RE = /^id:\s*(\S+)\s*$/;
 const OUTPUT_PID_RE = /^pid:\s*(\d+)\s*$/;
 const OUTPUT_FILE_RE =
