@@ -135,7 +135,7 @@ describe('EnvironmentPanel task prioritization, labels, badges, metrics, and fol
       view.querySelectorAll<HTMLButtonElement>('ul button'),
     );
     expect(visibleButtons).toHaveLength(2);
-    // Running task pinned first with description; failed task second with boilerplate stripped.
+    // Running task pinned first with description; failed task second with its first line verbatim.
     expect(visibleButtons[0]?.textContent).toContain(
       'Watch PR #20427 CI checks',
     );
