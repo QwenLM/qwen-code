@@ -28553,6 +28553,9 @@ describe('createAcpSessionBridge', () => {
       expect(setModelCalls).toHaveLength(1);
       expect(setModelCalls[0]?.sessionId).toBe(session.sessionId);
       expect(setModelCalls[0]?.modelId).toBe('qwen-route:v1:abcdefghijklmnop');
+      expect(setModelCalls[0]?._meta).toEqual({
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+      });
       const abort = new AbortController();
       const iter = bridge.subscribeEvents(session.sessionId, {
         signal: abort.signal,
@@ -31943,7 +31946,11 @@ describe('createAcpSessionBridge', () => {
   describe('setSessionModel', () => {
     /** Set up a channel where the agent records setSessionModel calls. */
     async function setup(response: Record<string, unknown> = {}) {
-      const setModelCalls: Array<{ sessionId: string; modelId: string }> = [];
+      const setModelCalls: Array<{
+        sessionId: string;
+        modelId: string;
+        _meta?: Record<string, unknown> | null;
+      }> = [];
       const factory: ChannelFactory = async () => {
         const { clientStream, agentStream } = createInMemoryChannel();
         const fakeAgent = new FakeAgent();
@@ -31952,10 +31959,15 @@ describe('createAcpSessionBridge', () => {
         const augmented = new Proxy(fakeAgent, {
           get(target, prop) {
             if (prop === 'unstable_setSessionModel') {
-              return async (req: { sessionId: string; modelId: string }) => {
+              return async (req: {
+                sessionId: string;
+                modelId: string;
+                _meta?: Record<string, unknown> | null;
+              }) => {
                 setModelCalls.push({
                   sessionId: req.sessionId,
                   modelId: req.modelId,
+                  _meta: req._meta,
                 });
                 return response;
               };
@@ -31989,6 +32001,17 @@ describe('createAcpSessionBridge', () => {
       expect(response).toEqual({});
       expect(setModelCalls[0]?.sessionId).toBe(session.sessionId);
       expect(setModelCalls[0]?.modelId).toBe('qwen3-coder');
+      expect(setModelCalls[0]?._meta).toEqual({
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+      });
+      await bridge.setSessionModel(session.sessionId, {
+        sessionId: session.sessionId,
+        modelId: 'qwen3-coder-transient',
+        _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false },
+      });
+      expect(setModelCalls[1]?._meta).toEqual({
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+      });
       await bridge.shutdown();
     });
 
