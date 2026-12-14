@@ -24,9 +24,11 @@ import {
   SOFT_MIN_NET_GROWTH,
   SOURCE_ROOTS,
   countLogicalLines,
+  curlJson,
   evaluateProductionFileSizes,
   hasBypassLabel,
   isMeasuredProductionFile,
+  main,
   measureDiff,
   measureProductionFiles,
   parseNameStatus,
@@ -245,6 +247,31 @@ describe('ts-file-size-ratchet helpers', () => {
         deleted: 5,
         headLines: 3200,
       },
+      // Existing 4,991-line file crossing 5,000 within the +30 budget ->
+      // yellow, so a file cannot enter the oversized bucket unnoticed
+      {
+        path: 'packages/core/src/crossed-hard-limit.ts',
+        status: 'M',
+        added: 15,
+        deleted: 0,
+        headLines: HARD_LIMIT_LINES + 6,
+      },
+      // Existing >2,000 file growing by exactly +79 (< +80) -> green
+      {
+        path: 'packages/core/src/grew-just-under-soft.ts',
+        status: 'M',
+        added: SOFT_MIN_NET_GROWTH - 1,
+        deleted: 0,
+        headLines: 2500,
+      },
+      // Existing file at exactly 5,000 lines growing by exactly +30 -> green
+      {
+        path: 'packages/core/src/at-hard-limit.ts',
+        status: 'M',
+        added: HARD_MAX_NET_GROWTH,
+        deleted: 0,
+        headLines: HARD_LIMIT_LINES,
+      },
       // Existing >5,000 file growing by +31 (> +30) -> red
       {
         path: 'packages/core/src/grew-red.ts',
@@ -285,13 +312,30 @@ describe('ts-file-size-ratchet helpers', () => {
     expect(res.yellow.map((r) => r.path)).toEqual([
       'packages/core/src/new-yellow.ts',
       'packages/core/src/grew-yellow.ts',
+      'packages/core/src/crossed-hard-limit.ts',
     ]);
     expect(res.green.map((r) => r.path)).toEqual([
       'packages/core/src/small.ts',
       'packages/core/src/config/config.ts',
       'packages/cli/src/acp-integration/acpAgent.ts',
       'packages/core/src/medium-small-edit.ts',
+      'packages/core/src/grew-just-under-soft.ts',
+      'packages/core/src/at-hard-limit.ts',
     ]);
+    // The crossing entry is advisory only: it stays out of `red`, and both
+    // limit comparisons are strict (`>`), so 5,000 and +30 remain green.
+    expect(res.yellow[2]).toEqual(
+      expect.objectContaining({
+        baseLines: HARD_LIMIT_LINES - 9,
+        headLines: HARD_LIMIT_LINES + 6,
+        netDelta: 15,
+        crossesHardLimit: true,
+      }),
+    );
+    expect(
+      res.green.filter((r) => r.crossesHardLimit),
+      'a file already above the hard limit must not be reported as crossing',
+    ).toEqual([]);
   });
 
   it('renders annotations and summaries for blocked, advisory, and bypassed states', () => {
@@ -325,10 +369,52 @@ describe('ts-file-size-ratchet helpers', () => {
       /^::warning file=packages\/core\/src\/grew-red\.ts,line=1,title=TypeScript file size limit \(bypassed\)::.*large-file-approved/,
     );
 
+    // A hard-limit crossing inside the growth budget warns instead of passing
+    // silently, and names the hard limit rather than reusing the soft target.
+    const [crossingAnnotation] = renderAnnotations(
+      evaluateProductionFileSizes([
+        {
+          path: 'packages/core/src/crossed.ts',
+          status: 'M',
+          added: 15,
+          deleted: 0,
+          headLines: HARD_LIMIT_LINES + 6,
+        },
+      ]),
+    );
+    expect(crossingAnnotation).toContain(
+      '::warning file=packages/core/src/crossed.ts,line=1,title=Large TypeScript file::Production file crossed the hard limit: 4,991 -> 5,006 lines (hard limit 5,000) on a +15 net change within the +30 budget.',
+    );
+
     expect(renderSummary(result)).toContain('| Blocked |');
     expect(renderSummary(result)).toContain('| Advisory |');
     expect(renderSummary(result, { bypassed: true })).toContain('| Bypassed |');
     expect(renderSummary({ red: [], yellow: [], green: [] })).toBe('');
+  });
+
+  it('rebuilds a failed curl from its exit code and stderr, never the argv', async () => {
+    const token = 'ghs_TOKEN_THAT_MUST_NOT_BE_ECHOED';
+    // execFile puts the whole command line on line 1 of error.message and the
+    // child's own stderr on line 2; main() prints only line 1.
+    const exec = async () => {
+      throw Object.assign(
+        new Error(
+          `Command failed: curl -fsSL -H Authorization: Bearer ${token}\ncurl: (22) The requested URL returned error: 404`,
+        ),
+        {
+          code: 22,
+          stderr: 'curl: (22) The requested URL returned error: 404\n',
+        },
+      );
+    };
+    const message = await curlJson('/repos/o/r/pulls/7', token, { exec }).then(
+      () => null,
+      (error) => error.message,
+    );
+    expect(message).toBe(
+      'GET /repos/o/r/pulls/7 failed (curl exit 22): curl: (22) The requested URL returned error: 404',
+    );
+    expect(message).not.toContain(token);
   });
 
   it('checks live PR labels for large-file-approved bypass', async () => {
@@ -382,7 +468,7 @@ describe('ts-file-size-ratchet helpers', () => {
     }
   });
 
-  it('runs diff-scoped CLI cleanly: ignores untouched huge files, allows small edits, and blocks >+30 net growth', async () => {
+  it('runs diff-scoped CLI cleanly: ignores untouched huge files, allows small edits, blocks >+30 net growth, fails closed on an unreadable revision, and honors the bypass label', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'ts-ratchet-git-'));
     const git = (...args) =>
       execFileSync('git', args, {
@@ -563,6 +649,50 @@ describe('ts-file-size-ratchet helpers', () => {
           netDelta: 35,
         }),
       ]);
+
+      // Cases 7 and 8 drive main() in process, because the git and JSON seams
+      // they need are injection points, not environment variables.
+      const exitCodeBefore = process.exitCode;
+      const realLog = console.log;
+      const logged = [];
+      try {
+        console.log = (...args) => logged.push(args.join(' '));
+
+        // Case 7: an unreadable revision fails the check closed. Every path
+        // measured here was listed by `diff --numstat` for that revision, so
+        // scoring it 0 lines would pass a 5,235-line file as green.
+        process.exitCode = 0;
+        await main({
+          argv: ['--base', baseSha, '--head', bigEditSha],
+          env: {},
+          repoRoot: tmp,
+          runGit: async (...args) => {
+            // Fails the plain read and the partial-clone retry alike.
+            if (args.includes('show')) throw new Error('fatal: bad object');
+            return git(...args);
+          },
+        });
+        expect(process.exitCode).toBe(1);
+        expect(logged.join('\n')).toContain('could not run');
+
+        // Case 8: the bypass label is the guard's only escape hatch, and the
+        // pull_request-only gate is what keeps it reachable — pin the wiring
+        // from PR_NUMBER through to a green exit.
+        logged.length = 0;
+        process.exitCode = 0;
+        await main({
+          argv: ['--base', baseSha, '--head', bigEditSha],
+          env: { PR_NUMBER: '42', GITHUB_REPOSITORY: 'o/r' },
+          repoRoot: tmp,
+          runGit: async (...args) => git(...args),
+          fetchJsonFn: async () => ({ labels: [{ name: BYPASS_LABEL }] }),
+        });
+        expect(process.exitCode).toBe(0);
+        expect(logged.join('\n')).toContain('| Bypassed |');
+      } finally {
+        console.log = realLog;
+        process.exitCode = exitCodeBefore;
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

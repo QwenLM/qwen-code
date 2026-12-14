@@ -10,9 +10,9 @@
  * Prevents oversized production TS/TSX modules from growing unchecked without
  * maintaining a repo-wide static line-count manifest:
  *   - Green  (<= 2,000 lines, or small edits within budget): silent pass.
- *   - Yellow (2,001–5,000 lines): advisory warning + job summary when a PR
- *     adds a new file in this range or grows an existing one by >= +80 net
- *     lines. Never blocks CI.
+ *   - Yellow (advisory, never blocks CI): a new 2,001–5,000 line file, an
+ *     existing one growing by >= +80 net lines, or an existing file crossing
+ *     the hard ceiling from below it. Emits a warning and a job summary table.
  *   - Red    (> 5,000 lines): blocks CI when a PR adds a new file above the
  *     hard ceiling or grows an existing one by > +30 net lines (small bugfixes
  *     and formatting wraps stay allowed). Bypassed when the PR carries the
@@ -187,12 +187,18 @@ export function evaluateProductionFileSizes(records) {
     const isNew = status === 'A';
     const netDelta = isNew ? headLines : added - deleted;
     const baseLines = isNew ? 0 : Math.max(0, headLines - netDelta);
+    // Entering the oversized bucket happens once per file, so surface it even
+    // when the growth itself stays inside the budget that keeps formatting
+    // wraps quiet.
+    const crossesHardLimit =
+      !isNew && baseLines <= HARD_LIMIT_LINES && headLines > HARD_LIMIT_LINES;
     const entry = {
       path: normalizedPath,
       isNew,
       baseLines,
       headLines,
       netDelta,
+      crossesHardLimit,
       suggestedSplit: suggestedSplitName(normalizedPath),
     };
 
@@ -205,7 +211,7 @@ export function evaluateProductionFileSizes(records) {
 
     const hitsSoftLimit =
       headLines > SOFT_LIMIT_LINES &&
-      (isNew || netDelta >= SOFT_MIN_NET_GROWTH);
+      (isNew || crossesHardLimit || netDelta >= SOFT_MIN_NET_GROWTH);
     if (hitsSoftLimit) {
       yellow.push(entry);
       continue;
@@ -280,7 +286,9 @@ export function renderAnnotations(result, { bypassed = false } = {}) {
   for (const item of result.yellow) {
     const detail = item.isNew
       ? `New production file has ${fmt(item.headLines)} lines (soft target ${fmt(SOFT_LIMIT_LINES)}, hard limit ${fmt(HARD_LIMIT_LINES)}).`
-      : `Large production file grew by ${signed(item.netDelta)} lines to ${fmt(item.headLines)} lines (soft target ${fmt(SOFT_LIMIT_LINES)}).`;
+      : item.crossesHardLimit
+        ? `Production file crossed the hard limit: ${fmt(item.baseLines)} -> ${fmt(item.headLines)} lines (hard limit ${fmt(HARD_LIMIT_LINES)}) on a ${signed(item.netDelta)} net change within the +${fmt(HARD_MAX_NET_GROWTH)} budget.`
+        : `Large production file grew by ${signed(item.netDelta)} lines to ${fmt(item.headLines)} lines (soft target ${fmt(SOFT_LIMIT_LINES)}).`;
     const guidance = ` Consider extracting cohesive helpers into ${item.suggestedSplit}.`;
     lines.push(
       `::warning file=${escapeAnnotationProp(item.path)},line=1,title=Large TypeScript file::${escapeAnnotation(detail + guidance)}`,
@@ -332,23 +340,38 @@ export async function curlJson(path, token, { exec = execFileAsync } = {}) {
   const apiUrl = (
     process.env.GITHUB_API_URL || 'https://api.github.com'
   ).replace(/\/+$/, '');
-  const { stdout } = await exec(
-    'curl',
-    [
-      '-fsSL',
-      '--max-time',
-      '30',
-      '-H',
-      'Accept: application/vnd.github+json',
-      '-H',
-      'X-GitHub-Api-Version: 2022-11-28',
-      '-H',
-      `Authorization: Bearer ${token}`,
-      `${apiUrl}${path}`,
-    ],
-    { maxBuffer: 16 * 1024 * 1024, timeout: 35_000 },
-  );
-  return JSON.parse(stdout);
+  let result;
+  try {
+    result = await exec(
+      'curl',
+      [
+        '-fsSL',
+        '--max-time',
+        '30',
+        '-H',
+        'Accept: application/vnd.github+json',
+        '-H',
+        'X-GitHub-Api-Version: 2022-11-28',
+        '-H',
+        `Authorization: Bearer ${token}`,
+        `${apiUrl}${path}`,
+      ],
+      { maxBuffer: 16 * 1024 * 1024, timeout: 35_000 },
+    );
+  } catch (error) {
+    // execFile puts the full argv — bearer token included — on line 1 of
+    // error.message, which main() prints. Actions masks the exact secret, but
+    // a local run would leak it, so rebuild the error from the exit code and
+    // curl's own stderr, as check-lint-gate-freshness.mjs does.
+    const stderr = String(error.stderr ?? '')
+      .trim()
+      .split('\n')
+      .pop();
+    throw new Error(
+      `GET ${path} failed (curl exit ${error.code ?? '?'})${stderr ? `: ${stderr}` : ''}`,
+    );
+  }
+  return JSON.parse(result.stdout);
 }
 
 export async function hasBypassLabel({ fetchJson, repo, prNumber }) {
@@ -377,13 +400,20 @@ function makeLineReader(repoRoot) {
   };
 }
 
-/** Sizes come from `revision` because the checkout may be a different commit. */
+/**
+ * Sizes come from `revision` because the checkout may be a different commit.
+ * Every path measured here was just listed by `diff --numstat` for that
+ * revision, so an unreadable blob is a measurement error, not a small file:
+ * it propagates and main() fails the check instead of scoring 0 lines. The
+ * retry mirrors runDiff — a blobless checkout has the trees but not the blobs.
+ */
 function makeRevisionLineReader(runGit, revision) {
   return async (filePath) => {
+    const target = `${revision}:${filePath}`;
     try {
-      return countLogicalLines(await runGit('show', `${revision}:${filePath}`));
+      return countLogicalLines(await runGit('show', target));
     } catch {
-      return 0;
+      return countLogicalLines(await runGit(...PARTIAL, 'show', target));
     }
   };
 }
@@ -625,8 +655,10 @@ export async function main({
     return;
   }
 
-  const baseSha = args.base ?? env.BASE_SHA ?? '';
-  const headSha = args.head ?? env.HEAD_SHA ?? 'HEAD';
+  // `||`, not `??`: an empty-string env var (`HEAD_SHA=""`) must fall through
+  // to the default rather than reach git as an empty revision.
+  const baseSha = args.base || env.BASE_SHA || '';
+  const headSha = args.head || env.HEAD_SHA || 'HEAD';
   const isCi = env.GITHUB_ACTIONS === 'true';
   const eventName = env.GITHUB_EVENT_NAME ?? '';
 
