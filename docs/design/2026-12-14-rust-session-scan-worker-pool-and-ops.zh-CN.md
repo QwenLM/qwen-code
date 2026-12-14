@@ -2,7 +2,7 @@
 
 [English](2026-12-14-rust-session-scan-worker-pool-and-ops.md) | [简体中文](2026-12-14-rust-session-scan-worker-pool-and-ops.zh-CN.md)
 
-**状态：** 已在全部 4 个发布目标完成实现与验证（`x64-linux`、`riscv64-linux` 本机重编，`arm64-linux`、`arm64-darwin` 从 run `49271673657` 同步并核验），已合流 `main` `2892c211a307`（2026-12-14）
+**状态：** 已在全部 4 个发布目标完成实现与验证（`x64-linux`、`riscv64-linux` 本机重编，`arm64-linux`、`arm64-darwin` 从 run `49271673657` 同步并核验），已合流 `main` `5811a5829ae7`（2026-12-14）
 
 ## 问题陈述
 

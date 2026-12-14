@@ -2,7 +2,7 @@
 
 [English](2026-12-14-rust-session-scan-worker-pool-and-ops.md) | [简体中文](2026-12-14-rust-session-scan-worker-pool-and-ops.zh-CN.md)
 
-**Status:** Implemented and verified across all 4 shipped targets (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin` synced from run `49271673657`), merged with `main` `2892c211a307` (2026-12-14)
+**Status:** Implemented and verified across all 4 shipped targets (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin` synced from run `49271673657`), merged with `main` `5811a5829ae7` (2026-12-14)
 
 ## Problem Statement
 
