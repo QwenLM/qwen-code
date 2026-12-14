@@ -968,3 +968,19 @@ snapshot formats:
     publishes after the existence check. A ref published by the intervening
     capture supersedes that old pending obligation; the author may not force
     the stale object back into the ref and make the new object eligible for GC.
+
+    The snapshot registration store uses the ordinary store's own
+    `resolveConfigPathLite(qwenHome)` normalization. It does not reinterpret a
+    relative `QWEN_HOME` from inside the workspace. Relative homes therefore use
+    the same process-base resolution as the normal registration store and its
+    existing legacy files, without deriving a second history location from the
+    workspace itself.
+
+    Every trusted activation also re-reads persisted history completeness before
+    registry activation. The successful `initializedConsumers` memo is not a
+    durable authorization to reuse after an activation-time write has made the
+    store incomplete. Ordinary directory recording, including a duplicate
+    directory or a write that no longer throws, is not promoted into proof of
+    completeness. `false` still rejects the grant; `undefined` retains only the
+    already-established non-Git/deleted-root quiet path. An available untrusted
+    fallback is not evidence that a later grant can bypass this check.

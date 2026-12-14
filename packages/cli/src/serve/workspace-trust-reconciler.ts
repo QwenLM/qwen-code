@@ -158,6 +158,17 @@ export function createWorkspaceTrustReconciler(
               );
               return false;
             }
+            if (
+              candidate.trusted &&
+              (await readWorkspaceSnapshotConsumerHistoryCompleteness(
+                options.registry,
+                candidate.workspaceCwd,
+              )) === false
+            ) {
+              throw new WorkspaceRegistrationStoreError(
+                'Snapshot consumer history is incomplete',
+              );
+            }
             options.registry.activateReplacement(
               entry,
               candidate,

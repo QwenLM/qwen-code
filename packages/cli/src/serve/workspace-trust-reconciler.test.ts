@@ -273,7 +273,7 @@ describe('workspace trust reconciler', () => {
     expect(registry.primaryEntry.applyError).toContain('trusted build failed');
   });
 
-  it('keeps an untrusted fallback when its consumer-history write fails', async () => {
+  it('keeps fallback but requires complete history for a later grant', async () => {
     const root = fs.mkdtempSync(
       path.join(os.tmpdir(), 'qwen-grant-fallback-history-'),
     );
@@ -293,26 +293,34 @@ describe('workspace trust reconciler', () => {
           new WorkspaceRegistrationStore(target.repo, target.home + '/.qwen'),
         );
       let historyWrites = 0;
-      vi.spyOn(
-        WorkspaceRegistrationStore.prototype,
-        'recordSnapshotConsumerDirectories',
-      ).mockImplementation(async (repoCommonDir, directories) => {
-        historyWrites++;
-        if (historyWrites === 2) {
-          throw new Error('fallback history write failed');
-        }
-        return realRecord(repoCommonDir, directories);
-      });
-      const disposeRuntime = vi.fn(async () => undefined);
+      const record = vi
+        .spyOn(
+          WorkspaceRegistrationStore.prototype,
+          'recordSnapshotConsumerDirectories',
+        )
+        .mockImplementation(async (repoCommonDir, directories) => {
+          historyWrites++;
+          if (historyWrites === 2) {
+            throw new Error('fallback history write failed');
+          }
+          return realRecord(repoCommonDir, directories);
+        });
+      let latestPolicy = nextPolicy;
+      let trustedBuilds = 0;
+      const disposeRuntime = vi.fn<
+        WorkspaceTrustReconcilerOptions['disposeRuntime']
+      >(async () => undefined);
       const reconciler = createWorkspaceTrustReconciler({
         registry,
-        readLatestSnapshot: async () => nextPolicy,
+        readLatestSnapshot: async () => latestPolicy,
         buildRuntime: async ({ trusted, generationGuard }) => {
-          if (trusted) throw new Error('trusted build failed');
+          if (trusted && ++trustedBuilds === 1) {
+            throw new Error('trusted build failed');
+          }
           return {
             ...initial,
-            trusted: false,
-            trustMaterialization: 'false',
+            trusted,
+            trustMaterialization: String(trusted),
             generationGuard,
           };
         },
@@ -325,7 +333,24 @@ describe('workspace trust reconciler', () => {
       expect(historyWrites).toBeGreaterThanOrEqual(2);
       expect(registry.primaryEntry.state).toBe('active');
       expect(registry.primary.trusted).toBe(false);
-      expect(disposeRuntime).toHaveBeenCalledOnce();
+
+      record.mockRestore();
+      latestPolicy = { ...nextPolicy, revision: 'grant-after-fallback' };
+      await reconciler.reconcile(latestPolicy);
+
+      expect(historyWrites).toBe(2);
+      expect(registry.primaryEntry.state).toBe('blocked');
+      expect(registry.primaryEntry.current).toBeUndefined();
+      expect(disposeRuntime).toHaveBeenCalledTimes(3);
+      expect(disposeRuntime.mock.calls.at(-1)?.[0].trusted).toBe(true);
+      expect(
+        (
+          await new WorkspaceRegistrationStore(
+            target.repo,
+            path.join(target.home, '.qwen'),
+          ).readSnapshotConsumerHistory()
+        ).complete,
+      ).toBe(false);
     } finally {
       vi.restoreAllMocks();
       fs.rmSync(root, { recursive: true, force: true });

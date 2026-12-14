@@ -314,7 +314,7 @@ export function prepareWorkspaceSnapshotRegistrationStore(
   }
   const store = new WorkspaceRegistrationStore(
     runtime.workspaceCwd,
-    resolveConfigPathLite(qwenHome, runtime.workspaceCwd),
+    resolveConfigPathLite(qwenHome),
   );
   snapshotRegistrationStores.set(registry, store);
   return store;

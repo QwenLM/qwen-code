@@ -783,3 +783,12 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
     Git `update-ref` 将原对象作为新值、零对象名作为期望旧值执行原子 compare-and-swap，
     即使检查存在性后才发布另一个捕获，也不会覆盖它。期间发布的新捕获取代了旧的待恢复义务；
     不得强制把陈旧对象写回 ref，使新对象变为可被 GC 回收。
+
+    快照注册 store 沿用普通 store 自己的 `resolveConfigPathLite(qwenHome)` 归一化，不把相对
+    `QWEN_HOME` 再从 workspace 内重新解释。相对目录因而与普通注册 store 及其既有 legacy 文件
+    使用同一 current-process base 解析，不能再从 workspace 本身派生另一份历史位置。
+
+    每次激活 trusted runtime 前，还要重新读取持久化历史完整性。`initializedConsumers` 曾成功，
+    不能替代 activation 时的检查，更不能在写入已使 store 不完整后充当长期授权。普通目录记录，
+    包括重复目录或不再抛错的写入，不能被提升为完整性证明。`false` 仍拒绝提升；`undefined` 仅保留
+    既有 non-Git 或已删除根的安静路径。可用的非受信 fallback 不证明后续 grant 可以绕过该检查。
