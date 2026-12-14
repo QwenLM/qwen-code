@@ -43,6 +43,7 @@ import {
 import {
   PR_TRIAGE_BUCKETS,
   buildPrTriageEntries,
+  prTriageDomId,
   sanitizeTriageText,
   summarizePrBuckets,
   type PrTriageBucket,
@@ -451,6 +452,7 @@ export function PrTriagePanel({
   };
 
   const renderCard = (entry: PrTriageEntry) => {
+    const domId = prTriageDomId(entry.pr.number, entry.workspaceCwd);
     const href = canonicalSessionPrUrl(entry.pr.url);
     const externalSafe = Boolean(href && isExternalOpenUrl(href));
     const isRefreshing = refreshingKeys.has(entry.key);
@@ -463,7 +465,7 @@ export function PrTriagePanel({
     return (
       <article
         key={entry.key}
-        data-testid={`pr-triage-card-${entry.pr.number}`}
+        data-testid={`pr-triage-card-${domId}`}
         data-pr-triage-bucket={entry.bucket}
         className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3.5 text-card-foreground shadow-xs"
       >
@@ -520,7 +522,7 @@ export function PrTriagePanel({
           <Button
             type="button"
             variant="default"
-            data-testid={`pr-triage-open-session-${entry.pr.number}`}
+            data-testid={`pr-triage-open-session-${domId}`}
             onClick={() => onOpenSession(entry.sessionId, entry.workspaceCwd)}
             className="min-h-[44px] h-auto flex-1 gap-1.5 px-3 py-2 text-xs sm:flex-none"
           >
@@ -532,7 +534,7 @@ export function PrTriagePanel({
             <Button
               type="button"
               variant="secondary"
-              data-testid={`pr-triage-closeout-${entry.pr.number}`}
+              data-testid={`pr-triage-closeout-${domId}`}
               onClick={() => setCloseoutEntry(entry)}
               className="min-h-[44px] h-auto flex-1 gap-1.5 px-3 py-2 text-xs sm:flex-none"
             >
@@ -545,7 +547,7 @@ export function PrTriagePanel({
             <Button
               type="button"
               variant="outline"
-              data-testid={`pr-triage-refresh-${entry.pr.number}`}
+              data-testid={`pr-triage-refresh-${domId}`}
               disabled={isRefreshing || batchProgress !== null}
               onClick={() => void handleRefreshOne(entry)}
               className="min-h-[44px] h-auto gap-1.5 px-3 py-2 text-xs"
@@ -566,7 +568,7 @@ export function PrTriagePanel({
             <Button
               asChild
               variant="ghost"
-              data-testid={`pr-triage-external-${entry.pr.number}`}
+              data-testid={`pr-triage-external-${domId}`}
               className="min-h-[44px] h-auto gap-1.5 px-3 py-2 text-xs text-muted-foreground"
             >
               <a
@@ -675,14 +677,13 @@ export function PrTriagePanel({
       )}
 
       <div
-        role="tablist"
-        aria-label={t('triage.panel.title')}
+        role="group"
+        aria-label={t('triage.panel.bucketFilterLabel')}
         className="flex flex-wrap items-center gap-1.5"
       >
         <button
           type="button"
-          role="tab"
-          aria-selected={bucketFilter === 'all'}
+          aria-pressed={bucketFilter === 'all'}
           data-testid="pr-triage-bucket-all"
           onClick={() => setBucketFilter('all')}
           className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
@@ -702,8 +703,7 @@ export function PrTriagePanel({
             <button
               key={bucket}
               type="button"
-              role="tab"
-              aria-selected={active}
+              aria-pressed={active}
               data-testid={`pr-triage-bucket-${bucket}`}
               onClick={() => setBucketFilter(bucket)}
               className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${

@@ -141,6 +141,25 @@ export function pathBaseName(target: string): string {
   return parts.at(-1) ?? target;
 }
 
+/**
+ * Stable DOM id fragment for a rendered triage entry. PR numbers are
+ * per-repository, so two workspaces can legitimately carry the same number;
+ * the workspace digest keeps `data-testid` values unique across the list.
+ */
+export function prTriageDomId(prNumber: number, workspaceCwd: string): string {
+  const base =
+    pathBaseName(workspaceCwd)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'workspace';
+  let hash = 0;
+  for (let index = 0; index < workspaceCwd.length; index += 1) {
+    hash = (hash * 31 + workspaceCwd.charCodeAt(index)) | 0;
+  }
+  const digest = (hash >>> 0).toString(36).slice(-4).padStart(4, '0');
+  return `${prNumber}-${base}-${digest}`;
+}
+
 export function resolveWorkspaceLabel(
   workspaceCwd: string,
   workspaces?: readonly DaemonWorkspaceCapability[],

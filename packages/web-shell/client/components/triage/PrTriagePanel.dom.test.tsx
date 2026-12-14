@@ -20,6 +20,15 @@ import type {
 import { I18nProvider, loadLanguage, type WebShellLanguage } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
+import { prTriageDomId } from './triage-model';
+
+const ALPHA = '/repo/alpha';
+const BETA = '/repo/beta';
+const UNTRUSTED = '/repo/untrusted';
+const cardId = (n: number, cwd: string) =>
+  `[data-testid="pr-triage-card-${prTriageDomId(n, cwd)}"]`;
+const actionId = (prefix: string, n: number, cwd: string) =>
+  `[data-testid="${prefix}${prTriageDomId(n, cwd)}"]`;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -366,9 +375,7 @@ describe('PrTriagePanel DOM behavior', () => {
     const { onOpenSession } = await renderPanel();
 
     // Direct inline signals visible without hover
-    const crCard = container.querySelector(
-      '[data-testid="pr-triage-card-202"]',
-    );
+    const crCard = container.querySelector(cardId(202, BETA));
     expect(crCard?.textContent).toContain('#202');
     expect(crCard?.textContent).toContain('Beta');
     expect(crCard?.textContent).toContain('Changes requested');
@@ -384,12 +391,8 @@ describe('PrTriagePanel DOM behavior', () => {
         ?.click(),
     );
     await flush();
-    expect(
-      container.querySelector('[data-testid="pr-triage-card-101"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="pr-triage-card-202"]'),
-    ).toBeNull();
+    expect(container.querySelector(cardId(101, ALPHA))).not.toBeNull();
+    expect(container.querySelector(cardId(202, BETA))).toBeNull();
 
     // Reset to all and filter by workspace Beta
     act(() =>
@@ -410,18 +413,14 @@ describe('PrTriagePanel DOM behavior', () => {
       }
     });
     await flush();
-    expect(
-      container.querySelector('[data-testid="pr-triage-card-101"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-testid="pr-triage-card-202"]'),
-    ).not.toBeNull();
+    expect(container.querySelector(cardId(101, ALPHA))).toBeNull();
+    expect(container.querySelector(cardId(202, BETA))).not.toBeNull();
 
     // Single PR refresh targets owning workspace
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-triage-refresh-202"]',
+          actionId('pr-triage-refresh-', 202, BETA),
         )
         ?.click();
       await Promise.resolve();
@@ -436,7 +435,7 @@ describe('PrTriagePanel DOM behavior', () => {
     act(() =>
       container
         .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-triage-open-session-202"]',
+          actionId('pr-triage-open-session-', 202, BETA),
         )
         ?.click(),
     );
@@ -451,7 +450,7 @@ describe('PrTriagePanel DOM behavior', () => {
     act(() =>
       container
         .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-triage-closeout-105"]',
+          actionId('pr-triage-closeout-', 105, ALPHA),
         )
         ?.click(),
     );
@@ -495,7 +494,7 @@ describe('PrTriagePanel DOM behavior', () => {
     act(() =>
       container
         .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-triage-closeout-206"]',
+          actionId('pr-triage-closeout-', 206, BETA),
         )
         ?.click(),
     );
@@ -569,12 +568,8 @@ describe('PrTriagePanel DOM behavior', () => {
     expect(
       container.querySelector('[data-testid="pr-triage-workspace-filter"]'),
     ).toBeNull();
-    expect(
-      container.querySelector('[data-testid="pr-triage-card-202"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="pr-triage-card-101"]'),
-    ).toBeNull();
+    expect(container.querySelector(cardId(202, BETA))).not.toBeNull();
+    expect(container.querySelector(cardId(101, ALPHA))).toBeNull();
   });
 
   it('excludes untrusted-workspace rows that the daemon merged into the primary page', async () => {
@@ -607,18 +602,49 @@ describe('PrTriagePanel DOM behavior', () => {
 
     const { onOpenSession } = await renderPanel();
 
-    expect(
-      container.querySelector('[data-testid="pr-triage-card-999"]'),
-    ).toBeNull();
+    expect(container.querySelector(cardId(999, UNTRUSTED))).toBeNull();
     expect(container.textContent).not.toContain('Untrusted secret work');
     const select = container.querySelector<HTMLSelectElement>(
       '[data-testid="pr-triage-workspace-filter"]',
     );
     expect(select?.innerHTML).not.toContain('/repo/untrusted');
     // Trusted rows from the same merged page still render.
-    expect(
-      container.querySelector('[data-testid="pr-triage-card-101"]'),
-    ).not.toBeNull();
+    expect(container.querySelector(cardId(101, ALPHA))).not.toBeNull();
     expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps card test ids unique when two workspaces carry the same PR number', async () => {
+    seedMultiWorkspacePrs();
+    // PR numbers are per-repository, so both workspaces can bind #101.
+    mockClient.__pagesByCwd.get('/repo/beta')!.sessions.push({
+      sessionId: 's-beta-101',
+      workspaceCwd: '/repo/beta',
+      displayName: 'Same number elsewhere',
+      updatedAt: '2026-12-14T10:30:00.000Z',
+      prs: [
+        {
+          number: 101,
+          url: 'https://github.com/QwenLM/qwen-code/pull/101',
+          state: 'open',
+        },
+      ],
+    });
+
+    await renderPanel();
+
+    const alphaCard = container.querySelector(cardId(101, ALPHA));
+    const betaCard = container.querySelector(cardId(101, BETA));
+    expect(alphaCard).not.toBeNull();
+    expect(betaCard).not.toBeNull();
+    expect(alphaCard?.getAttribute('data-testid')).not.toBe(
+      betaCard?.getAttribute('data-testid'),
+    );
+    expect(
+      new Set(
+        Array.from(
+          container.querySelectorAll('[data-testid^="pr-triage-card-101-"]'),
+        ).map((el) => el.getAttribute('data-testid')),
+      ).size,
+    ).toBe(2);
   });
 });
