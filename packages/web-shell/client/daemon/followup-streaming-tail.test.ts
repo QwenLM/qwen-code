@@ -17,13 +17,13 @@ import {
   type DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import { transcriptBlocksToDaemonMessages } from '../adapters/transcriptToMessages';
-import type { DaemonMessage } from '../adapters/messageTypes';
 import type { DaemonPromptSettledEvent } from './session/types';
 import {
   clearSidechannelFollowupSuggestion,
   publishSidechannelFollowupSuggestion,
 } from './followupSidechannel';
 import {
+  hasSettledLiveTurnAnswer,
   hasStreamingForegroundTail,
   useDaemonFollowupSuggestion,
 } from './useDaemonFollowupSuggestion';
@@ -127,23 +127,10 @@ function projectedHasSettledMainTurn(
   blocks: readonly DaemonTranscriptBlock[],
   promptId: string,
 ): boolean {
-  const list: readonly DaemonMessage[] =
-    transcriptBlocksToDaemonMessages(blocks);
-  for (let i = list.length - 1; i >= 0; i--) {
-    const message = list[i];
-    if (message.backgroundTurn) continue;
-    if (message.role === 'user') return false;
-    if (
-      message.role !== 'assistant' ||
-      message.parentToolCallId ||
-      message.agentMessage ||
-      message.source === 'slash_command'
-    ) {
-      continue;
-    }
-    return message.promptId === promptId && !message.isStreaming;
-  }
-  return false;
+  return hasSettledLiveTurnAnswer(
+    transcriptBlocksToDaemonMessages(blocks),
+    promptId,
+  );
 }
 
 const mainUser = textBlock('u1', 'user', 'Check the build', {
@@ -328,6 +315,24 @@ describe('hasStreamingForegroundTail', () => {
       true,
     );
     expect(hasStreamingForegroundTail(compressionProgress)).toBe(false);
+
+    const compressionNotice = [
+      mainUser,
+      mainSettled,
+      textBlock('comp-2', 'assistant', 'Compaction payload...', {
+        streaming: true,
+        meta: {
+          contextCompressionNotice: {
+            phase: 'notice',
+            instructionsLimit: 2000,
+          },
+        },
+      }),
+    ];
+    expect(projectedHasSettledMainTurn(compressionNotice, 'main-turn')).toBe(
+      true,
+    );
+    expect(hasStreamingForegroundTail(compressionNotice)).toBe(false);
   });
 
   it('falls back to projection on whitespace-only or insight-only streaming tails', () => {

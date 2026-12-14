@@ -49,7 +49,9 @@ export function isStandbyRuntimeDirCwdRelative(configured: unknown): boolean {
     typeof configured === 'string' &&
     configured.length > 0 &&
     !path.isAbsolute(configured) &&
-    !configured.startsWith('~')
+    configured !== '~' &&
+    !configured.startsWith('~/') &&
+    !configured.startsWith('~\\')
   );
 }
 
@@ -102,9 +104,17 @@ export function createServeAcpStandbyPool(
   ) {
     return undefined;
   }
-  if (isStandbyRuntimeDirCwdRelative(options.configuredRuntimeOutputDir)) {
+  const runtimeEnvKey = ['QWEN_RUNTIME_DIR', 'QWEN_CODE_MEMORY_BASE_DIR'].find(
+    (key) => isStandbyRuntimeDirCwdRelative(options.env[key]),
+  );
+  const relativeSource = isStandbyRuntimeDirCwdRelative(
+    options.configuredRuntimeOutputDir,
+  )
+    ? 'advanced.runtimeOutputDir'
+    : runtimeEnvKey;
+  if (relativeSource) {
     options.onDiagnosticLine?.(
-      'ACP standby pre-warming disabled: advanced.runtimeOutputDir is workspace-relative, so a pre-warmed child could never be claimed',
+      `ACP standby pre-warming disabled: ${relativeSource} is workspace-relative, so a pre-warmed child could never be claimed`,
       'info',
     );
     return undefined;
@@ -114,7 +124,10 @@ export function createServeAcpStandbyPool(
   let disposed = false;
   const ensureStandbyDir = (): string | undefined => {
     if (disposed) return undefined;
-    if (standbyCwd !== undefined) return standbyCwd;
+    if (standbyCwd !== undefined && fs.existsSync(standbyCwd)) {
+      return standbyCwd;
+    }
+    standbyCwd = undefined;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-acp-standby-'));
     // Record before chmod so a chmod failure still leaves the directory
     // reachable by removeStandbyDir(); otherwise every retry leaks one.

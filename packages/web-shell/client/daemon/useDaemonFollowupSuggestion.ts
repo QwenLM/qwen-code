@@ -183,7 +183,7 @@ export function hasStreamingForegroundTail(
   return false;
 }
 
-function hasSettledLiveTurnAnswer(
+export function hasSettledLiveTurnAnswer(
   list: readonly DaemonMessage[],
   promptId: string,
 ): boolean {

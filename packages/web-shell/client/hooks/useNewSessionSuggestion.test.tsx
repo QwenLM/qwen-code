@@ -15,8 +15,22 @@ import {
   type UseNewSessionSuggestionOptions,
 } from './useNewSessionSuggestion';
 import type { Message } from '../adapters/types';
+import type { DaemonPromptSettledEvent } from '../daemon/session/types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const settlementBridge = vi.hoisted(() => ({
+  listener: undefined as
+    | ((event: DaemonPromptSettledEvent) => void)
+    | undefined,
+}));
+vi.mock('../daemon/session/DaemonSessionProvider.js', () => ({
+  useOptionalDaemonPromptSettled: (
+    listener: ((event: DaemonPromptSettledEvent) => void) | undefined,
+  ) => {
+    settlementBridge.listener = listener;
+  },
+}));
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -25,7 +39,9 @@ let latestSuggestion: NewSessionSuggestionState | null = null;
 const testState = {
   enabled: true,
   inputText: '',
-  messages: [] as Message[],
+  messages: [] as Message[] | undefined,
+  getMessages: () => testState.messages ?? [],
+
   sessionId: 'session-1' as string | undefined,
   contextUsageRatio: 0,
   isRunning: false,
@@ -81,12 +97,15 @@ afterEach(async () => {
   testState.enabled = true;
   testState.inputText = '';
   testState.messages = [];
+  testState.getMessages = () => testState.messages ?? [];
+  testState.transcriptBlockCount = 0;
   testState.sessionId = 'session-1';
   testState.contextUsageRatio = 0;
   testState.isRunning = false;
   testState.dialogOpen = false;
   testState.hasAttachments = false;
   testState.generateContent.mockReset();
+  settlementBridge.listener = undefined;
   vi.useRealTimers();
 });
 
@@ -432,6 +451,62 @@ describe('useNewSessionSuggestion', () => {
     await classify(decision);
 
     expect(latestSuggestion).toBeNull();
+  });
+
+  it('re-evaluates a lazy transcript when a turn settles without changing isRunning', async () => {
+    vi.useFakeTimers();
+    let projectedMessages: readonly Message[] = [];
+    const getMessages = vi.fn(() => projectedMessages);
+    const first: Message[] = [
+      { id: 'before-1', role: 'user', content: 'Current task', timestamp: 1 },
+    ];
+    testState.messages = undefined;
+    testState.getMessages = getMessages;
+    testState.inputText = '这里的 confidence 阈值为什么是 0.75？';
+    testState.isRunning = false;
+    testState.generateContent.mockImplementation(async function* () {
+      yield {
+        type: 'delta',
+        requestId: 'late-turn',
+        seq: 0,
+        text: JSON.stringify({ suggestion: 'btw', confidence: 0.9 }),
+      };
+      yield {
+        type: 'done',
+        requestId: 'late-turn',
+        model: 'fast-model',
+        modelSource: 'fast',
+      };
+    });
+    await renderHost();
+    expect(testState.generateContent).not.toHaveBeenCalled();
+    expect(getMessages).toHaveBeenCalledTimes(1);
+
+    // Production has no eager messages prop on this path: advance only the getter.
+    projectedMessages = [
+      ...first,
+      {
+        id: 'late-2',
+        role: 'assistant',
+        content: 'The reply has now settled in the transcript.',
+        timestamp: 2,
+      },
+    ];
+    act(() => {
+      settlementBridge.listener?.({
+        sessionId: 'session-1',
+        promptId: 'late-turn',
+        outcome: 'completed',
+        stopReason: 'end_turn',
+        replay: false,
+      });
+    });
+    act(() => vi.advanceTimersByTime(701));
+    await flush(3);
+    expect(testState.generateContent).toHaveBeenCalledOnce();
+    expect(latestSuggestion?.suggestion).toBe('btw');
+    expect(getMessages).toHaveBeenCalledTimes(2);
+    expect(testState.isRunning).toBe(false);
   });
 
   it('stays fail-closed on prose with no recoverable JSON object', async () => {

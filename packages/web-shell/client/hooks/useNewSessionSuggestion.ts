@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '../adapters/types';
 import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import { useOptionalDaemonPromptSettled } from '../daemon/session/DaemonSessionProvider.js';
 
 const MIN_PROMPT_LENGTH = 12;
 const MIN_BTW_MESSAGE_COUNT = 2;
@@ -374,6 +375,29 @@ export function useNewSessionSuggestion({
       }, REQUEST_DEBOUNCE_MS);
     },
     [clearPending, clearSuggestion],
+  );
+
+  // A settled turn can advance messages without changing isRunning. Refresh
+  // only this getter path, then use the normal input/debounce/cancel flow.
+  useOptionalDaemonPromptSettled(
+    useCallback(
+      (event) => {
+        if (
+          event.sessionId !== latestSessionIdRef.current ||
+          event.replay ||
+          !optionsRef.current.enabled ||
+          !optionsRef.current.getMessages ||
+          currentInputRef.current.trim().length < MIN_PROMPT_LENGTH
+        ) {
+          return;
+        }
+        optionsRef.current.recentMessages = summarizeMessages(
+          optionsRef.current.getMessages(),
+        );
+        scheduleInput(currentInputRef.current);
+      },
+      [scheduleInput],
+    ),
   );
 
   const updateInput = useCallback(

@@ -4,19 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { useTranscriptStore } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   transcriptBlocksToLocalizedMessages,
   type Translator,
 } from '../adapters/localizedMessages';
-import { readReportedArtifacts } from '../adapters/reported-artifacts';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
-import { assistantBlockRendersAsSystemNotice } from '../adapters/transcriptToMessages';
 import type { Message, PermissionRequest } from '../adapters/types';
 import { settledAgentRunKey } from '../components/workspace-agents/use-session-agent-runs';
-import { isAutomaticTriggerSource } from '../utils/automatic-trigger.js';
+import {
+  collectAttachmentAndToolDeps,
+  createAttachmentActivityTracker,
+  EMPTY_REFS,
+  sameReferenceList,
+} from './transcript-attachment-activity.js';
 import { parseContextCompressionMeta } from '../utils/contextCompression';
 import { filterModelSwitchMessages } from '../utils/modelSwitchMessages';
 import { getRetryableTurnError } from '../utils/promptAdmission';
@@ -32,7 +35,6 @@ import {
 
 const EMPTY_MESSAGES: readonly Message[] = Object.freeze([]);
 const EMPTY_BLOCKS: readonly DaemonTranscriptBlock[] = Object.freeze([]);
-const EMPTY_REFS: readonly unknown[] = Object.freeze([]);
 
 export function subscribeTranscriptStore(
   store: { subscribe?: (listener: () => void) => () => void },
@@ -140,100 +142,6 @@ function computeTranscriptVisibility(
   };
 }
 
-function sameReferenceList(
-  a: readonly unknown[],
-  b: readonly unknown[],
-): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-/**
- * Collects copy-on-write references for blocks that affect root tool/todo/
- * attachment surfaces. Comparing block references rather than `updatedAt`
- * catches same-millisecond updates (e.g. `rawOutput`/`content` mutations during
- * burst replay) without re-projecting on unrelated streaming text chunks, which
- * leave earlier tool and status block references untouched.
- */
-function collectAttachmentAndToolDeps(
-  blocks: readonly DaemonTranscriptBlock[],
-): {
-  toolDeps: readonly unknown[];
-  userAfterPlanOrTodo: boolean;
-  attachmentDeps: readonly unknown[];
-} {
-  const toolDeps: unknown[] = [];
-  const attachmentDeps: unknown[] = [];
-  let hasPlanOrTodoCandidate = false;
-  let userAfterPlanOrTodo = false;
-
-  for (const block of blocks) {
-    switch (block.kind) {
-      case 'tool': {
-        hasPlanOrTodoCandidate = true;
-        userAfterPlanOrTodo = false;
-        toolDeps.push(block);
-        attachmentDeps.push(block);
-        break;
-      }
-      case 'status': {
-        hasPlanOrTodoCandidate = true;
-        userAfterPlanOrTodo = false;
-        toolDeps.push(block);
-        break;
-      }
-      case 'user': {
-        const source =
-          block.meta && typeof block.meta['source'] === 'string'
-            ? block.meta['source']
-            : undefined;
-        if (source && isAutomaticTriggerSource(source)) {
-          toolDeps.push(block);
-        }
-        if (
-          (block.images && block.images.length > 0) ||
-          (block.files && block.files.length > 0) ||
-          (block.resourceLinks && block.resourceLinks.length > 0)
-        ) {
-          attachmentDeps.push(block);
-        }
-        if (hasPlanOrTodoCandidate && !block.parentToolCallId) {
-          userAfterPlanOrTodo = true;
-        }
-        break;
-      }
-      case 'user_shell': {
-        if (hasPlanOrTodoCandidate) {
-          userAfterPlanOrTodo = true;
-        }
-        break;
-      }
-      case 'assistant': {
-        if (assistantBlockRendersAsSystemNotice(block)) {
-          toolDeps.push(block);
-        }
-        if (readReportedArtifacts(block.meta).length > 0) {
-          // Track `block.meta` rather than `block` so plain text deltas on an
-          // assistant block carrying reported artifacts do not re-trigger.
-          toolDeps.push(block.id, block.meta);
-        }
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  return {
-    toolDeps: toolDeps.length === 0 ? EMPTY_REFS : toolDeps,
-    userAfterPlanOrTodo,
-    attachmentDeps: attachmentDeps.length === 0 ? EMPTY_REFS : attachmentDeps,
-  };
-}
-
 function computeCompressionReconcileSlice(
   blocks: readonly DaemonTranscriptBlock[],
 ): {
@@ -307,6 +215,7 @@ export function useAppTranscriptSummary(
   options: UseAppTranscriptSummaryOptions,
 ): AppTranscriptSummaryResult {
   const store = useTranscriptStore();
+  const trackAttachmentActivity = useMemo(createAttachmentActivityTracker, []);
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
@@ -365,8 +274,6 @@ export function useAppTranscriptSummary(
     toolDeps: readonly unknown[];
     userAfterPlanOrTodo: boolean;
     toolMessages: readonly Message[];
-    attachmentDeps: readonly unknown[];
-    attachmentVersion: number;
     compressionSignature: string;
     compressionBlocks: readonly DaemonTranscriptBlock[];
     summary: AppTranscriptSummary | undefined;
@@ -380,8 +287,6 @@ export function useAppTranscriptSummary(
     toolDeps: EMPTY_REFS,
     userAfterPlanOrTodo: false,
     toolMessages: EMPTY_MESSAGES,
-    attachmentDeps: EMPTY_REFS,
-    attachmentVersion: 0,
     compressionSignature: '',
     compressionBlocks: EMPTY_BLOCKS,
     summary: undefined,
@@ -436,7 +341,7 @@ export function useAppTranscriptSummary(
 
     const settledAgentRunsKey = settledAgentRunKey(blocks);
 
-    const { toolDeps, userAfterPlanOrTodo, attachmentDeps } =
+    const { toolDeps, userAfterPlanOrTodo } =
       collectAttachmentAndToolDeps(blocks);
 
     const toolChanged =
@@ -453,11 +358,7 @@ export function useAppTranscriptSummary(
       toolActivityMessages = projectBlocks(blocks, opts.t);
     }
 
-    if (!sameReferenceList(attachmentDeps, memo.attachmentDeps)) {
-      memo.attachmentVersion += 1;
-    }
-    const attachmentActivityKey =
-      attachmentDeps.length === 0 ? '' : String(memo.attachmentVersion);
+    const attachmentActivityKey = trackAttachmentActivity(blocks);
 
     const compression = computeCompressionReconcileSlice(blocks);
     const compressionReconcileBlocks =
@@ -474,7 +375,6 @@ export function useAppTranscriptSummary(
     memo.toolDeps = toolDeps;
     memo.userAfterPlanOrTodo = userAfterPlanOrTodo;
     memo.toolMessages = toolActivityMessages;
-    memo.attachmentDeps = attachmentDeps;
     memo.compressionSignature = compression.signature;
     memo.compressionBlocks = compressionReconcileBlocks;
 
@@ -508,7 +408,7 @@ export function useAppTranscriptSummary(
     };
     memo.summary = next;
     return next;
-  }, [projectBlocks, store]);
+  }, [projectBlocks, store, trackAttachmentActivity]);
 
   const subscribe = useCallback(
     (listener: () => void) => {

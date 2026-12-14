@@ -92,6 +92,7 @@ if (token) {
     const rest = lineBuf.slice(nl + 1);
     const parsed = JSON.parse(first);
     if (mode === 'hang_bind') {
+      process.stderr.write('bind-waiting\\n');
       return;
     }
     if (parsed[${JSON.stringify(ACP_STANDBY_BIND_MARKER)}] !== 1 || parsed.token !== token) {
@@ -1170,5 +1171,114 @@ describe('StandbyChannelPool & createSpawnChannelFactory integration', () => {
     // Registry shutdown afterwards must see zero remaining standby children
     // and resolve cleanly without an unclean-SIGTERM AggregateError.
     await expect(registry.shutdown()).resolves.toBeUndefined();
+  });
+
+  it.each(['shutdown', 'killAllSync'] as const)(
+    'reaps a claim awaiting a bind ack during %s',
+    async (method) => {
+      const fixture = makeFixture();
+      const registry = new ProcessRegistry();
+      registries.push(registry);
+      const baseEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        QWEN_CLI_ENTRY: fixture.workerScript,
+        FAKE_STANDBY_MODE: 'hang_bind',
+      };
+      const diagnostics: string[] = [];
+      const pool = new StandbyChannelPool({
+        processRegistry: registry,
+        initialWarmupDelayMs: 5,
+        claimTimeoutMs: 10_000,
+        readyTimeoutMs: 10_000,
+        replenishDelayMs: 10_000,
+        onDiagnosticLine: (line) => diagnostics.push(line),
+        createStandbyStderrSink: (pid) =>
+          createStderrForwarder({
+            prefix: `[claim-${pid}] `,
+            onDiagnosticLine: (line) => diagnostics.push(line),
+          }),
+        resolveLaunchSpec: () => {
+          const launch = prepareAcpChildLaunch({ sourceEnv: baseEnv });
+          return {
+            execPath: process.execPath,
+            cliEntry: launch.cliEntry,
+            nodeArgs: launch.nodeArgs,
+            cliArgs: launch.cliArgs,
+            childEnv: launch.childEnv,
+            standbyCwd: fixture.standbyCwd,
+          };
+        },
+      });
+      pools.push(pool);
+      pool.scheduleInitialWarmup();
+      await waitForCondition(() => pool.snapshot().state === 'ready');
+      const standbyPid = pool.snapshot().pid!;
+      const launch = prepareAcpChildLaunch({ sourceEnv: baseEnv });
+      const fingerprint = computeStandbyFingerprint({
+        execPath: process.execPath,
+        cliEntry: launch.cliEntry,
+        nodeArgs: launch.nodeArgs,
+        cliArgs: launch.cliArgs,
+        childEnv: launch.childEnv,
+      });
+
+      // Waiting for this stderr proves the child has read the bind frame but
+      // deliberately not answered it, so the slot is actually claiming.
+      const claim = pool.tryClaim({
+        fingerprint,
+        workspaceCwd: fixture.workspaceA,
+        capabilities: {},
+      });
+      await waitForCondition(() =>
+        diagnostics.some((line) => line.includes('bind-waiting')),
+      );
+      if (method === 'shutdown') {
+        await pool.shutdown();
+      } else {
+        pool.killAllSync();
+      }
+      await expect(claim).resolves.toBeUndefined();
+      await waitForCondition(() => !isPidAlive(standbyPid));
+      await waitForCondition(() => registry.committedProcessCount === 0);
+      await expect(registry.shutdown()).resolves.toBeUndefined();
+    },
+  );
+
+  it('reaps a child that never becomes ready and records its warmup failure', async () => {
+    const fixture = makeFixture();
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      QWEN_CLI_ENTRY: fixture.workerScript,
+      FAKE_STANDBY_MODE: 'hang_ready',
+    };
+    const pool = new StandbyChannelPool({
+      processRegistry: registry,
+      initialWarmupDelayMs: 5,
+      readyTimeoutMs: 100,
+      replenishDelayMs: 10_000,
+      resolveLaunchSpec: () => {
+        const launch = prepareAcpChildLaunch({ sourceEnv: baseEnv });
+        return {
+          execPath: process.execPath,
+          cliEntry: launch.cliEntry,
+          nodeArgs: launch.nodeArgs,
+          cliArgs: launch.cliArgs,
+          childEnv: launch.childEnv,
+          standbyCwd: fixture.standbyCwd,
+        };
+      },
+    });
+    pools.push(pool);
+    pool.scheduleInitialWarmup();
+    await waitForCondition(() => pool.snapshot().pid !== undefined);
+    const pid = pool.snapshot().pid!;
+    await waitForCondition(() => pool.snapshot().warmupsFailed === 1);
+    expect(pool.snapshot().consecutiveFailures).toBe(1);
+    expect(pool.snapshot().circuitOpen).toBe(false);
+    expect(pool.snapshot().state).toBe('idle');
+    await waitForCondition(() => !isPidAlive(pid));
+    await waitForCondition(() => registry.committedProcessCount === 0);
   });
 });

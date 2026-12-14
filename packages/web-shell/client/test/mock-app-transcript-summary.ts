@@ -1,7 +1,9 @@
+import { useMemo } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import type { Message } from '../adapters/types';
 import { settledAgentRunKey } from '../components/workspace-agents/use-session-agent-runs';
+import { createAttachmentActivityTracker } from '../hooks/transcript-attachment-activity.js';
 import type {
   AppTranscriptSummaryResult,
   UseAppTranscriptSummaryOptions,
@@ -10,11 +12,12 @@ import { filterModelSwitchMessages } from '../utils/modelSwitchMessages';
 import { getRetryableTurnError } from '../utils/promptAdmission';
 import { getLatestUserBlock } from '../utils/userBlocks';
 
-export function buildMockAppTranscriptSummary(
+export function useMockAppTranscriptSummary(
   blocks: readonly DaemonTranscriptBlock[],
   messages: readonly Message[],
   opts: UseAppTranscriptSummaryOptions,
 ): AppTranscriptSummaryResult {
+  const trackAttachmentActivity = useMemo(createAttachmentActivityTracker, []);
   return {
     summary: {
       // Keep the two flags distinct: the welcome placeholder gates on the raw
@@ -35,7 +38,7 @@ export function buildMockAppTranscriptSummary(
           ? getLatestUserBlock(blocks)
           : undefined,
       settledAgentRunsKey: settledAgentRunKey(blocks),
-      attachmentActivityKey: String(blocks.length),
+      attachmentActivityKey: trackAttachmentActivity(blocks),
       toolActivityMessages: messages,
       compressionReconcileBlocks: blocks,
     },

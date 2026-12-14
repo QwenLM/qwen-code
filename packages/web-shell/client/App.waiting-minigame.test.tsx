@@ -40,7 +40,7 @@ describe('App waiting minigame mounting', () => {
     minigame.openHistory = [];
     testState.streamingState = 'responding';
     testState.renderStreamingTrailing = true;
-    const { container } = renderApp();
+    const { container, rerender } = renderApp();
     await flush();
     await flush();
 
@@ -81,5 +81,12 @@ describe('App waiting minigame mounting', () => {
     expect(minigame.mounts).toBe(1);
     expect(minigame.unmounts).toBe(0);
     expect(minigame.openHistory.at(-1)).toBe(true);
+
+    // Retained state belongs to the active wait, never the whole session.
+    testState.streamingState = 'idle';
+    act(() => rerender());
+    await flush();
+    expect(minigame.mounts).toBe(1);
+    expect(minigame.unmounts).toBe(1);
   });
 });

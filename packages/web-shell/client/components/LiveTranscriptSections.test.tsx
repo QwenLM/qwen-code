@@ -3,7 +3,7 @@
  * Pins the leaf half of the transcript-subscription split: the App root stops
  * subscribing structurally, and these wrappers must be the ones that do.
  */
-import { act, useEffect } from 'react';
+import { act, useEffect, useSyncExternalStore } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
@@ -17,6 +17,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const live = vi.hoisted(() => ({
   blocks: [] as readonly DaemonTranscriptBlock[],
+  listeners: new Set<() => void>(),
   options: [] as Array<{ structuralOnly?: boolean } | undefined>,
   viewportMessages: [] as readonly unknown[],
   rewindBlocks: [] as readonly DaemonTranscriptBlock[],
@@ -26,14 +27,25 @@ const live = vi.hoisted(() => ({
   minigameUnmounts: 0,
 }));
 
-vi.mock('../hooks/useAnimationFrameTranscriptBlocks', () => ({
-  useAnimationFrameTranscriptSnapshot: (options?: {
-    structuralOnly?: boolean;
-  }) => {
-    live.options.push(options);
-    return { blocks: live.blocks, blockChangeSummary: undefined };
-  },
-}));
+vi.mock('../hooks/useAnimationFrameTranscriptBlocks', () => {
+  const subscribe = (listener: () => void) => {
+    live.listeners.add(listener);
+    return () => live.listeners.delete(listener);
+  };
+  return {
+    useAnimationFrameTranscriptSnapshot: (options?: {
+      structuralOnly?: boolean;
+    }) => {
+      live.options.push(options);
+      const blocks = useSyncExternalStore(
+        subscribe,
+        () => live.blocks,
+        () => live.blocks,
+      );
+      return { blocks, blockChangeSummary: undefined };
+    },
+  };
+});
 
 vi.mock('../hooks/useMessages', () => ({
   useMessagesFromBlocks: (
@@ -114,6 +126,7 @@ describe('Live transcript wrappers', () => {
     container?.remove();
     root = null;
     container = null;
+    live.listeners.clear();
   });
 
   function mount(node: React.ReactNode) {
@@ -142,6 +155,28 @@ describe('Live transcript wrappers', () => {
     );
     expect(live.viewportMessages.map((m) => (m as { id: string }).id)).toEqual([
       'live-1',
+    ]);
+  });
+
+  it('LiveMessageList forwards transcript blocks to its host on change', () => {
+    const onTranscriptChange = vi.fn();
+    const props = {
+      sessionKey: 's1',
+      recapMessage: null,
+      messagesRef: { current: [] },
+      onTranscriptChange,
+      t,
+    };
+    mount(<LiveMessageList {...props} />);
+    expect(onTranscriptChange).toHaveBeenLastCalledWith(live.blocks);
+    live.blocks = [block('live-1'), block('live-2')];
+    act(() => {
+      for (const listener of live.listeners) listener();
+    });
+    expect(onTranscriptChange).toHaveBeenLastCalledWith(live.blocks);
+    expect(onTranscriptChange.mock.lastCall?.[0].map((b) => b.id)).toEqual([
+      'live-1',
+      'live-2',
     ]);
   });
 
