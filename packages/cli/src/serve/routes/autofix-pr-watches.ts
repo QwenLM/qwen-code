@@ -745,7 +745,10 @@ export async function resolveGitCommonDirAsync(
         if ((await stat(parent)).dev !== startDev) {
           return {
             realCwd,
-            definitelyNotRepo: !process.env['GIT_DISCOVERY_ACROSS_FILESYSTEM'],
+            // Read through the sanitized git env (same env passed to git
+            // children) instead of direct process.env, per serve env guard.
+            definitelyNotRepo:
+              !sanitizedGitEnv()['GIT_DISCOVERY_ACROSS_FILESYSTEM'],
           };
         }
       } catch {
