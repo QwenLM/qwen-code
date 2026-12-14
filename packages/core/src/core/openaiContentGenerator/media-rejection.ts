@@ -37,6 +37,15 @@ const MAX_SINGLE_EDGE_PIXEL_LIMIT = 65_536;
 // so a filename never survives intact here — only measurements do.
 const PER_FILE_ERROR_CUE =
   /\b(?:dimensions?|decode\w*|corrupt\w*|damaged|truncated)\b|\b\d{1,6}\s*[x×]\s*\d{1,6}\b/i;
+const MIME_TYPE_RE = /\b(?:image|audio|video|application)\/[a-z0-9.+-]+\b/gi;
+const ENDS_WITH_MIME_RE =
+  /\b(?:image|audio|video|application)\/[a-z0-9.+-]+(?:\s*,)?\s*$/i;
+const STARTS_WITH_MIME_RE =
+  /^\s*(?:and\s+)?(?:image|audio|video|application)\/[a-z0-9.+-]+\b/i;
+const MAX_DIM_SUFFIX_RE =
+  /^\s*(?:(?:px|pixels?)\b\s*)?(?:or\s+(?:smaller|less|fewer|below|under)|at\s+most|max(?:imum)?|limit|(?:is|are)\s+(?:the\s+)?(?:max(?:imum)?|upper\s+limit|limit))\b/i;
+const MIN_DIM_SUFFIX_RE =
+  /^\s*(?:(?:px|pixels?)\b\s*)?(?:or\s+(?:larger|bigger|greater|more|above)|at\s+least|min(?:imum)?|(?:is|are)\s+(?:the\s+)?min(?:imum)?)\b/i;
 
 export interface ImageDimensions {
   width: number;
@@ -374,16 +383,60 @@ function mentionsFilename(errorText: string, displayName: string): boolean {
   return pattern.test(errorText);
 }
 
-function sliceAround(text: string, index: number, stopPattern: RegExp): string {
-  let start = index;
-  while (start > 0 && !stopPattern.test(text[start - 1]!)) {
-    start--;
+interface TextSpan {
+  start: number;
+  end: number;
+}
+
+/**
+ * Split the `[.;()\n]`-bounded clause containing `index` into sub-clauses on
+ * non-numeric commas and `and` separators that demarcate per-MIME clauses,
+ * while keeping compound MIME lists (`image/gif and image/png`) and bare axis
+ * pairs (`width and height`) intact.
+ */
+function splitMajorClauseSubClauses(
+  text: string,
+  index: number,
+): { subClauses: TextSpan[]; currentIndex: number } {
+  let majorStart = index;
+  while (majorStart > 0 && !/[.;()\n]/.test(text[majorStart - 1]!)) {
+    majorStart--;
   }
-  let end = index;
-  while (end < text.length && !stopPattern.test(text[end]!)) {
-    end++;
+  let majorEnd = index;
+  while (majorEnd < text.length && !/[.;()\n]/.test(text[majorEnd]!)) {
+    majorEnd++;
   }
-  return text.slice(start, end);
+  const major = text.slice(majorStart, majorEnd);
+  const subClauses: TextSpan[] = [];
+  let segStart = 0;
+  for (const sep of major.matchAll(/(?<!\d),(?!\d)|\band\b/gi)) {
+    const sepStart = sep.index ?? 0;
+    const sepEnd = sepStart + sep[0].length;
+    const left = major.slice(0, sepStart);
+    const right = major.slice(sepEnd);
+    const leftIsMime = ENDS_WITH_MIME_RE.test(left);
+    const rightIsMime = STARTS_WITH_MIME_RE.test(right);
+    const isSplit =
+      sep[0] === ','
+        ? !(leftIsMime && rightIsMime)
+        : leftIsMime !== rightIsMime;
+    if (isSplit) {
+      subClauses.push({
+        start: majorStart + segStart,
+        end: majorStart + sepStart,
+      });
+      segStart = sepEnd;
+    }
+  }
+  subClauses.push({ start: majorStart + segStart, end: majorEnd });
+  let currentIndex = subClauses.length - 1;
+  for (let i = 0; i < subClauses.length; i++) {
+    if (index <= subClauses[i]!.end) {
+      currentIndex = i;
+      break;
+    }
+  }
+  return { subClauses, currentIndex };
 }
 
 function sliceSentence(text: string, index: number): string {
@@ -449,9 +502,7 @@ export function selectRejectedMediaParts(
   const rejectedTopTypes = new Set<string>();
   const allowedMimesByType = new Map<string, Set<string>>();
   for (const clause of errorText.split(/[.;()\n]+/)) {
-    const mimeMatches = Array.from(
-      clause.matchAll(/\b(?:image|audio|video|application)\/[a-z0-9.+-]+\b/gi),
-    );
+    const mimeMatches = Array.from(clause.matchAll(MIME_TYPE_RE));
     if (mimeMatches.length === 0) continue;
     for (const match of mimeMatches) {
       const normalized =
@@ -465,10 +516,15 @@ export function selectRejectedMediaParts(
       // A WxH governed by a limit word states the provider's policy, not one
       // file's own measurement, so it must not cancel the format refusal.
       const isPerFileError = PER_FILE_ERROR_CUE.test(
-        after.replace(
-          /(?:\b(?:limit|max(?:imum)?|min(?:imum)?|exceed\w*|up to|at most|at least)\b|<=?|>=?)[^.\n;,]{0,48}?\b\d{1,6}\s*[x×]\s*\d{1,6}\b/gi,
-          ' ',
-        ),
+        after
+          .replace(
+            /(?:\b(?:limit|max(?:imum)?|min(?:imum)?|exceed\w*|up to|at most|at least)\b|<=?|>=?)[^.\n;,]{0,48}?\b\d{1,6}\s*[x×]\s*\d{1,6}\b/gi,
+            ' ',
+          )
+          .replace(
+            /\b\d{1,6}\s*[x×]\s*\d{1,6}\b\s*(?:(?:px|pixels?)\b\s*)?(?:or\s+(?:smaller|less|fewer|below|under|larger|bigger|greater|more|above)|at\s+(?:most|least)|max(?:imum)?|min(?:imum)?|limit|(?:is|are)\s+(?:the\s+)?(?:max(?:imum)?|min(?:imum)?|upper\s+limit|limit))\b/gi,
+            ' ',
+          ),
       );
       let lastNegIdx = -1;
       for (const neg of before.matchAll(
@@ -504,12 +560,15 @@ export function selectRejectedMediaParts(
           allowed.add(normalized);
         }
       } else if (!isPerFileError && (negativeAfter || lastNegIdx >= 0)) {
-        // "Invalid" can refer to one file. Resolve it after all size and
+        // "Invalid" can refer to one file (even when prose like "image data
+        // for" separates it from the MIME). Resolve it after all size and
         // filename matches, even when the limit is in a separate clause.
+        const lastNegIsInvalid =
+          lastNegIdx >= 0 && /^invalid\b/i.test(before.slice(lastNegIdx));
         const invalidMime = negativeAfter
           ? negativeAfter.toLowerCase() === 'invalid' &&
-            (lastNegIdx < 0 || /^invalid\b/i.test(before.slice(lastNegIdx)))
-          : /\binvalid\s*$/i.test(before);
+            (lastNegIdx < 0 || lastNegIsInvalid)
+          : lastNegIsInvalid;
         if (invalidMime) {
           invalidMimes.add(normalized);
         } else {
@@ -520,14 +579,11 @@ export function selectRejectedMediaParts(
     }
   }
 
-  const extractClauseMimeTypes = (
-    index: number,
-  ): ReadonlySet<string> | undefined => {
-    const mimeClause = sliceAround(errorText, index, /[.;()\n]/);
+  const collectScopedMimes = (span: TextSpan): Set<string> => {
     const clauseMimes = new Set<string>();
-    for (const mimeMatch of mimeClause.matchAll(
-      /\b(?:image|audio|video|application)\/[a-z0-9.+-]+\b/gi,
-    )) {
+    for (const mimeMatch of errorText
+      .slice(span.start, span.end)
+      .matchAll(MIME_TYPE_RE)) {
       const normalized =
         normalizeMediaMimeType(mimeMatch[0]) ?? mimeMatch[0].toLowerCase();
       const topType = normalized.split('/')[0]!;
@@ -539,7 +595,20 @@ export function selectRejectedMediaParts(
         clauseMimes.add(normalized);
       }
     }
-    return clauseMimes.size > 0 ? clauseMimes : undefined;
+    return clauseMimes;
+  };
+
+  const extractClauseMimeTypes = (
+    subClauses: readonly TextSpan[],
+    currentIndex: number,
+  ): ReadonlySet<string> | undefined => {
+    for (let i = currentIndex; i >= 0; i--) {
+      const clauseMimes = collectScopedMimes(subClauses[i]!);
+      if (clauseMimes.size > 0) {
+        return clauseMimes;
+      }
+    }
+    return undefined;
   };
 
   const areaPixelLimits: AreaPixelLimit[] = [];
@@ -550,8 +619,8 @@ export function selectRejectedMediaParts(
     { start: number; end: number; limit: number }
   >();
   for (const regex of [
-    /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;]*?\b(\d[\d,_]*)\s*(?:pixels?|px)\b/gi,
-    /\b(\d[\d,_]*)\s*(?:pixels?|px)\b[^.\n;]*?\b(?:limit|max(?:imum)?)\b/gi,
+    /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;,]*?\b(\d[\d,_]*)\s*(?:pixels?|px)\b/gi,
+    /\b(\d[\d,_]*)\s*(?:pixels?|px)\b[^.\n;,]*?\b(?:limit|max(?:imum)?)\b/gi,
     /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;,]*?\b(?:width|height)\b(?:\s*(?:of|is|:|<=?))?\s*(\d[\d,_]*)\b(?!\s*(?:[x×]|bytes?|kb|mb|gb|kib|mib|gib|%|ms|sec|seconds?)\b)/gi,
     /\b(?:width|height)\b[^.\n;,]*?\b(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b(?:\s*(?:of|is|:|<=?))?\s*(\d[\d,_]*)\b(?!\s*(?:[x×]|bytes?|kb|mb|gb|kib|mib|gib|%|ms|sec|seconds?)\b)/gi,
   ]) {
@@ -572,15 +641,14 @@ export function selectRejectedMediaParts(
   );
   let prevLimitEnd = 0;
   for (const { start, end, limit } of orderedLimitMatches) {
-    const clauseStart = Math.max(
-      errorText.lastIndexOf('.', start),
-      errorText.lastIndexOf(';', start),
-      errorText.lastIndexOf('\n', start),
+    const { subClauses, currentIndex } = splitMajorClauseSubClauses(
+      errorText,
+      start,
     );
-    const windowStart = Math.max(clauseStart + 1, prevLimitEnd);
+    const windowStart = Math.max(subClauses[currentIndex]!.start, prevLimitEnd);
     const segment = errorText.slice(windowStart, end);
     prevLimitEnd = Math.max(prevLimitEnd, end);
-    const mimeTypes = extractClauseMimeTypes(start);
+    const mimeTypes = extractClauseMimeTypes(subClauses, currentIndex);
     const area = /\b(?:area|total)\b/i.test(segment);
     // An explicit axis word pins the cap to a side and outranks area wording
     // ("total width 2048 pixels"); a bare "dimensions" is generic and only
@@ -636,19 +704,28 @@ export function selectRejectedMediaParts(
     const height = parsePositiveInt(match[2]!);
     if (width <= 0 || height <= 0) continue;
     const matchIndex = match.index ?? 0;
-    let prefixStart = matchIndex;
-    while (prefixStart > 0 && !/[.;()\n]/.test(errorText[prefixStart - 1]!)) {
-      prefixStart--;
-    }
-    const prefix = errorText.slice(prefixStart, matchIndex);
-    const mimeTypes = extractClauseMimeTypes(matchIndex);
+    const { subClauses, currentIndex } = splitMajorClauseSubClauses(
+      errorText,
+      matchIndex,
+    );
+    const currentSubClause = subClauses[currentIndex]!;
+    const prefix = errorText.slice(currentSubClause.start, matchIndex);
+    const suffix = errorText.slice(
+      matchIndex + match[0].length,
+      currentSubClause.end,
+    );
+    const mimeTypes = extractClauseMimeTypes(subClauses, currentIndex);
     if (
       /(?:(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b|<=?)[^.\n;,]*$/i.test(
         prefix,
-      )
+      ) ||
+      MAX_DIM_SUFFIX_RE.test(suffix)
     ) {
       maxDimLimits.push({ width, height, mimeTypes });
-    } else if (/(?:(?:min(?:imum)?|at least)\b|>=?)[^.\n;,]*$/i.test(prefix)) {
+    } else if (
+      /(?:(?:min(?:imum)?|at least)\b|>=?)[^.\n;,]*$/i.test(prefix) ||
+      MIN_DIM_SUFFIX_RE.test(suffix)
+    ) {
       minDimLimits.push({ width, height, mimeTypes });
     } else {
       reportedDims.push({

@@ -792,26 +792,97 @@ describe('selectRejectedMediaParts', () => {
     ).toEqual(new Set([gif]));
   });
 
+  it('defers weak invalid diagnostics with intervening prose when a filename identifies the failing image', async () => {
+    const goodPng = await makeImagePart(200, 200, 'png', 'good.png');
+    const badPng = await makeImagePart(200, 200, 'png', 'bad.png');
+    const photoJpg = await makeImagePart(200, 200, 'jpeg', 'photo.jpg');
+
+    const msg =
+      '400 Invalid image data for image/png; failed to decode bad.png';
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [goodPng, badPng] }],
+        { image: true },
+        new Error(msg),
+      ),
+    ).toEqual(new Set([badPng]));
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [goodPng, badPng, photoJpg] }],
+        { image: true },
+        new Error(msg),
+      ),
+    ).toEqual(new Set([badPng]));
+
+    // Without per-file evidence, an invalid media type still condemns that MIME.
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [goodPng, photoJpg] }],
+        { image: true },
+        new Error('400 Invalid media type: image/png'),
+      ),
+    ).toEqual(new Set([goodPng]));
+
+    // Explicit format refusal still condemns all parts of that MIME.
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [goodPng, badPng, photoJpg] }],
+        { image: true },
+        new Error('400 Unsupported image/png; failed to decode bad.png'),
+      ),
+    ).toEqual(new Set([goodPng, badPng]));
+  });
+
+  it('treats trailing upper- and lower-bound wording after WxH as limits rather than reported dimensions', async () => {
+    const ok2048 = await makeImagePart(2048, 2048, 'png', 'ok2048.png');
+    const huge = await makeImagePart(3000, 2000, 'png', 'huge.png');
+    const contents: Content[] = [{ role: 'user', parts: [ok2048, huge] }];
+
+    for (const msg of [
+      '400 image must be 2048x2048 or smaller',
+      '400 2048x2048 is the maximum allowed resolution',
+      '400 image dimensions 2048x2048 at most',
+    ]) {
+      expect(
+        selectRejectedMediaParts(contents, { image: true }, new Error(msg)),
+      ).toEqual(new Set([huge]));
+    }
+
+    const tiny = await makeImagePart(100, 100, 'png', 'tiny.png');
+    const exactMin = await makeImagePart(512, 512, 'png', 'exact.png');
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [tiny, exactMin] }],
+        { image: true },
+        new Error('400 image must be 512x512 or larger'),
+      ),
+    ).toEqual(new Set([tiny]));
+  });
+
   it('scopes pixel and dimension caps to the MIME type named in their own clause', async () => {
     const okGif = await makeImagePart(1000, 100, 'gif', 'a.gif');
     const okJpeg = await makeImagePart(3000, 100, 'jpeg', 'b.jpg');
     const wideGif = await makeImagePart(2500, 100, 'gif', 'wide.gif');
-    const msg =
-      '400 image/gif maximum width 2048 pixels; image/jpeg maximum width 4096 pixels';
 
-    expect(
-      selectRejectedMediaParts(
-        [{ role: 'user', parts: [okGif, okJpeg] }],
-        { image: true },
-        new Error(msg),
-      ),
-    ).toBeUndefined();
-    expect(
-      selectRejectedMediaParts(
-        [{ role: 'user', parts: [wideGif, okJpeg] }],
-        { image: true },
-        new Error(msg),
-      ),
-    ).toEqual(new Set([wideGif]));
+    for (const msg of [
+      '400 image/gif maximum width 2048 pixels; image/jpeg maximum width 4096 pixels',
+      '400 image/gif maximum width 2048 pixels, image/jpeg maximum width 4096 pixels',
+      '400 image/gif maximum width 2048 pixels and image/jpeg maximum width 4096 pixels',
+    ]) {
+      expect(
+        selectRejectedMediaParts(
+          [{ role: 'user', parts: [okGif, okJpeg] }],
+          { image: true },
+          new Error(msg),
+        ),
+      ).toBeUndefined();
+      expect(
+        selectRejectedMediaParts(
+          [{ role: 'user', parts: [wideGif, okJpeg] }],
+          { image: true },
+          new Error(msg),
+        ),
+      ).toEqual(new Set([wideGif]));
+    }
   });
 });
