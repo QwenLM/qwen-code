@@ -315,7 +315,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Merging main 575070c67bb6 measures 2,147,502 injected JS bytes (component CSS
+// 1,948,296). This is main's own growth, not this branch's: main's own push run
+// 49352952324 (head 575070c67bb6) fails the same gate with the identical
+// 2,147,502 / ceiling 2,146,936, and this branch's unminified
+// web-shell/dist/transcript.js contains none of the compaction core identifiers
+// (the transcript entry does not load them), so the PR contributes 0 bytes.
+// Re-track to the measurement with the same 713 / 1,713 margins; both ledger
+// rows are kept.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_502;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
