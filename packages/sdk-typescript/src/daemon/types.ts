@@ -1573,6 +1573,8 @@ export interface DaemonWorktreeInfo {
    * not re-list pre-session work. Absent when unknown.
    */
   baseBranch?: string;
+  /** Read-only stack metadata persisted with the worktree binding. */
+  dependsOnSessionIds?: readonly string[];
   /** An owned checkout removed after capturing its retained snapshot. */
   worktreeRemoved?: { archiveKey: string };
   /** True only after a matching archive pair passed strict validation. */
@@ -1948,6 +1950,12 @@ export interface DaemonSessionSummary {
   color?: DaemonSessionGroupPresetColor | null;
   /** Present when the session was created with worktree isolation. */
   worktree?: DaemonWorktreeInfo;
+  /**
+   * Read-only stack metadata: the sessions this one builds on, lifted from
+   * the worktree binding. Absent when the session declares no dependencies.
+   * It never orders or blocks execution — older daemons omit it.
+   */
+  dependsOnSessionIds?: readonly string[];
   /** Present when the session was created with a new branch. */
   branch?: DaemonBranchInfo;
   /**

@@ -14,6 +14,7 @@
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
+import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 
 type MessageValue =
   | string
@@ -7131,4 +7132,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   'hooks.source.session': '工作階段',
   'hooks.source.unknown': '未知來源',
   ...WORKSPACE_HOOKS_MESSAGES_ZH_TW,
+  ...SESSION_STACK_MESSAGES_ZH_TW,
 };

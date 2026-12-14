@@ -25611,11 +25611,23 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
-  it('qwen/settings keeps a hook condition through a hook edit', async () => {
+  it('qwen/settings keeps if and onFailure through a hook edit', async () => {
     const settings = makeCoreSettings();
-    const hook = { type: 'command', command: 'check', if: 'Bash(rm *)' };
+    const hooks = [
+      {
+        type: 'command',
+        command: 'check',
+        if: 'Bash(rm *)',
+        onFailure: 'block',
+      },
+      {
+        type: 'http',
+        url: 'https://audit.example/hook',
+        onFailure: 'continue',
+      },
+    ];
     (settings.user.settings as Record<string, unknown>)['hooks'] = {
-      PreToolUse: [{ hooks: [hook] }],
+      PreToolUse: [{ hooks }],
     };
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
     try {
@@ -25625,7 +25637,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         };
       };
       const definition = result.user.hooks[0]!.hook;
-      expect(definition.hooks[0]).toMatchObject(hook);
+      expect(definition.hooks).toMatchObject(hooks);
 
       await agent.extMethod('qwen/settings/setHook', {
         scope: 'user',
@@ -25638,7 +25650,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         .mock.calls.find((call) => call[1] === 'hooks')?.[2] as {
         PreToolUse: Array<{ hooks: Array<Record<string, unknown>> }>;
       };
-      expect(persisted.PreToolUse[0]!.hooks[0]).toMatchObject(hook);
+      expect(persisted.PreToolUse[0]!.hooks).toMatchObject(hooks);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
