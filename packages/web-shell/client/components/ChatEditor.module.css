@@ -2805,6 +2805,32 @@
   transform: scale(0.96);
 }
 
+.editorShell[data-web-shell-composer-variant='default']
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn)
+  .toolBtnText {
+  color: color-mix(in srgb, var(--foreground) 76%, var(--background));
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  .sendBtn:not(.sendBtnRunning) {
+  border-radius: 50%;
+  background-color: var(--foreground);
+  color: var(--background);
+  box-shadow: none;
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  .sendBtn:not(.sendBtnRunning):disabled {
+  background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
+  color: var(--muted-foreground);
+}
+
+.editorShell[data-web-shell-composer-variant='default'][data-web-shell-mobile-composer]
+  .sendBtn:not(.sendBtnRunning) {
+  border: 4px solid transparent;
+  background-clip: padding-box;
+}
+
 .sendBtnRunning,
 .sendBtnRunning:not(:disabled) {
   border: none;
@@ -3469,6 +3495,73 @@
   );
 }
 
+.welcome .container:focus-within:not([data-image-drag-active]) .content {
+  border-color: color-mix(
+    in srgb,
+    var(--chat-editor-accent-color) 72%,
+    var(--foreground)
+  );
+}
+
+.welcome
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow) {
+  order: 1;
+  margin-block: 0 -4px;
+}
+
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .mobileEditingKeys
+  > button,
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .mobileKeyboardPlaceholder {
+  display: none;
+}
+
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  [data-web-shell-git-branch-label] {
+  display: block;
+  max-width: 112px;
+  margin-inline-start: 4px;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']
+  [data-slot='select-value'] {
+  display: none;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  ) {
+  margin-inline: -10px;
+  gap: 2px;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  )
+  .mobileEditingKeys,
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  )
+  .mobileEditingTail {
+  gap: 0;
+  margin-inline-start: 0;
+}
+
 .welcome:not([data-web-shell-mobile-composer]) .contextRow {
   margin-top: 0;
   padding-block: 6px;
@@ -3850,6 +3943,36 @@
       > svg {
       width: 15px;
       height: 15px;
+    }
+  }
+}
+
+@container (min-width: 270px) {
+  .editorShell
+    .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) {
+    align-self: flex-end;
+    position: relative;
+    margin: 4px 0 -48px;
+    padding: 0;
+    height: 44px;
+    flex: none;
+
+    & .mobileEditingKeys > button:not([data-web-shell-mobile-history]),
+    & .mobileKeyboardPlaceholder {
+      display: none;
+    }
+
+    & .mobileEditingActionBtn {
+      min-width: 44px;
+    }
+
+    & ~ .inputRow .editorArea {
+      margin-inline-end: 140px;
+
+      & .mobileTextarea::placeholder {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
     }
   }
 }
