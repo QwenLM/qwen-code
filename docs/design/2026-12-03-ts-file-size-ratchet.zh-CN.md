@@ -4,8 +4,8 @@
 
 ## 状态与范围
 
-- 已实现。完整 TypeScript CI 在 `Lint & Static` 中检出源码并配置 Node 后、安装依赖前执行检查。仅涉及 Java 的改动会跳过此检查。本地、发布和夜间运行的脚本测试也会校验行数上限。
-- 日期：2026-12-03
+- 已实现。在 Pull Request 上，`Lint & Static` 于安装依赖前执行 **diff 范围内**的生产文件门禁（`node scripts/ts-file-size-ratchet.mjs --diff`）；仅涉及 Java 的改动会跳过此检查。全仓四条规则扫描仍是该脚本无参数运行时的默认行为，供手工调用以及负责追踪漂移、收紧清单的 hygiene 车道使用。`npm run check:file-sizes` 可在本地无 token 运行两套文件体积门禁。
+- 日期：2026-12-03（2026-12-14 增加 diff 范围内 enforcement 与统一本地入口）
 - 范围：`packages/core/src`、`packages/cli/src`、`packages/web-shell/client`、`packages/acp-bridge/src`、`packages/sdk-typescript/src` 以及 `packages/channels/*/src` 下的生产 `.ts` 和 `.tsx` 源码。
 - 基线：`origin/main` `d4c162f9e1a`。
 
@@ -28,7 +28,7 @@
 
 ## 设计方案
 
-对标 `packages/managed-agent-server` 的 `ClassSizeRatchetTest`，引入三个产物：
+对标 `packages/managed-agent-server` 的 `ClassSizeRatchetTest`，引入以下产物：
 
 1. `scripts/ts-file-size-ratchet.json` — 纳入版本控制的基线清单，记录 `largeFileThreshold`（`5000`）、`globalMaxLines`（`31446`）以及当前全部 35 个达到或超过 5,000 行生产文件的按文件上限（按路径排序）。
 2. `scripts/ts-file-size-ratchet.mjs` — 零依赖 Node 模块（同时支持 CLI 直接运行），遍历上述六个源码根，按换行字节（`0x0a`，与 `wc -l` 一致）统计行数，并执行四条规则与清单完整性校验：
@@ -36,7 +36,35 @@
    - **单文件上限**：任何已登记文件不得超过 `pins` 中记录的上限。
    - **大文件登记阈值**：任何达到或超过 `largeFileThreshold` 行的纳入度量文件都必须已登记。
    - **禁止过期条目**：`pins` 中的每一条都必须映射到实际存在的纳入度量生产文件，且键须按 ASCII 升序排列、上限为不超过 `globalMaxLines` 的正整数。
-3. `scripts/tests/ts-file-size-ratchet.test.js` — 使用合成输入验证全部四条规则、路径过滤边界与清单不变量的单元测试，以及针对当前工作树的真实仓库门禁测试。
+3. `scripts/tests/ts-file-size-ratchet.test.js` — 使用合成输入验证全部四条规则、路径过滤边界与清单不变量的单元测试，以及对真实清单的结构性校验。它**不再**针对工作树断言全仓扫描结果：在没有合并队列的情况下，并发合入耗尽某个零余量 pin 会让该断言在 `main` 以及所有无关 PR 的单测分片上形成红墙。
+4. `evaluateProductionFileDiff(manifest, records)` — 同一模块导出的纯函数式 diff 范围内评估器，记录结构（`path`、`status`、`headLines`、`added`、`deleted`）与 `.github/scripts/check-test-file-size.mjs` 对齐。
+5. `scripts/check-file-sizes.mjs` — 统一本地入口（`npm run check:file-sizes`），两套门禁全部跑完后再汇总退出码。
+
+### diff 范围内的 enforcement
+
+只判定本次改动触碰的文件，且只判定其中纳入度量的生产文件。文件一旦已登记在清单中、或行数已达到/超过 `largeFileThreshold`（5,000 行），即视为**大文件**。三种情况阻断：
+
+1. 新建文件达到或超过 5,000 行。
+2. 原本未登记且低于 5,000 行的已有文件，被本次改动推到 5,000 行及以上。
+3. 已经是大文件者，本次改动的净增行数超过 `MAX_LARGE_FILE_NET_GROWTH`（`+15` 行）。
+
+减行、零增长以及 `+15` 以内的增长始终放行，因此零余量的 pin 不再阻断合理的小幅修改。清单从未登记的大文件（main 侧漂移）只按本次改动自身的净增判定——无关 PR 绝不会因为他人的漂移而变红。`large-file-approved` 标签可豁免阻断结论，与测试门禁的 `large-test-approved` 对应。
+
+该门禁提供三种模式，外加原有的全仓默认行为：
+
+- `--diff` — CI PR 模式。读取 `GITHUB_TOKEN`、`BASE_SHA`、`HEAD_SHA`、`GITHUB_REPOSITORY`、`PR_NUMBER`；通过 compare API 解析 merge base，并使用与测试门禁一致的 depth-1 partial-clone 兜底；缺少必要环境变量或测量异常时 fail-closed；输出 `GITHUB_STEP_SUMMARY` 表格与 Actions annotations。
+- `--local [baseRef]` — 将解析出的 merge base（`origin/main` → `main` → `HEAD~1`）与工作树对比，同时覆盖已提交与未提交改动。无需 token、无需网络。
+- `--staged [files...]` — 不带文件列表时，将 `HEAD` 与暂存区对比，并通过 `git show :path` 读取暂存内容，因此未暂存的修改无法掩盖即将提交的内容。带列表时（即 `lint-staged` 的契约），改为对这些路径将 `HEAD` 与工作树对比。在 lint-staged 16.1.6 上实测：任务改写只在**整条链跑完之后**才进入索引，且未暂存修改在此期间被 stash 隐藏，因此任务执行期间工作树才是即将提交的内容，而索引仍是格式化前的内容。此时若读索引，就会放过 `prettier --write` 折行带来的超限增长。
+
+所有模式的行数都保持 `wc -l` 口径（`countNewlines`），与清单上限的单位一致。
+
+### CI 编排：消除早退
+
+`lint_and_static` 中两个体积步骤都带 `continue-on-error: true` 并记录自身 `outcome`；在全部静态检查（ESLint、actionlint、shellcheck/yamllint、Prettier、敏感词、i18n、notices、helper 测试）之后，由单独的 `Enforce file size guards` 步骤把任一 `failure` outcome 转为该 job 的最终结论。此前第一个体积违规就会中断 job，把其后的所有 lint 发现全部掩盖，造成 3–4 轮剥洋葱式返工。两个步骤都保持在 `Fetch incremental lint history` 之上，因为它们会以 depth-1 抓取 merge base，否则会嫁接增量 lint 范围所依赖的那个提交。不新增顶层 job，因此 PR 阶段 CI 预算不变。
+
+### 统一本地入口
+
+`npm run check:file-sizes` 依次运行生产门禁与测试门禁，打印两份报告，任一失败即以非零退出——一次调用暴露全部超限文件。支持 `--base <ref>`、`--staged [files...]` 与 `--json`，并追加在 `lint-staged` 的 `*.{js,jsx,ts,tsx}` 链中 `prettier --write`、`oxlint --fix`、`eslint --fix` 之后，使格式化引起的行数增长在提交生成前就被拦住。测试门禁的硬缓冲为 2,500 行以上净增 `+50` 行（1,000 行 / `+80` 的软告警不变）。
 
 ### 排除范围
 
@@ -52,19 +80,23 @@
 
 ## 约束与风险
 
-- **高频修改文件在合并队列中的摩擦**：对 `App.tsx`、`Session.ts`、`acpAgent.ts`、`config.ts`、`routes/session.ts` 等活跃巨石文件采用零余量锁定，意味着向其净增行数的 PR 必须优先抽离辅助模块或在评审中显式调整上限。该摩擦是有意设计；阈值定为 `5,000` 行（覆盖 3,925 个生产文件中的 35 个，占比不足 1%），不干扰绝大多数常规模块开发。
-- **不自动收紧**：与 `ClassSizeRatchetTest` 一致，上限下调通过经过评审的提交显式完成，避免基线静默漂移。
+- **无合并队列下的并发合入**：全仓扫描在 CI 时刻读取清单、也在 CI 时刻读取工作树，但两者只在合入时刻才对账。在几十个并行 PR 的情况下，一次合入耗尽某个零余量 pin，就会让所有触碰该文件的在途 PR 因为自身 diff 之外的原因变红——`main` 自身也会在该合入与下调上限的跟进之间变红。diff 范围内判定消除了这层耦合：PR 只按自身净增被评判，`+15` 的余量吸收对已登记巨石文件（`App.tsx`、`Session.ts`、`acpAgent.ts`、`config.ts`、`routes/session.ts`）的常规修改。大幅膨胀仍须抽离辅助模块到兄弟文件，或显式提出经过评审的上限变更。阈值仍为 `5,000` 行（占纳入度量生产文件不足 1%），不干扰绝大多数常规模块开发。
+- **全仓漂移仍有人记账**：把全仓扫描从 PR 车道移除并不等于放弃这本账。hygiene 车道负责漂移检测与清单收紧；`node scripts/ts-file-size-ratchet.mjs` 仍是随时可用的全量扫描。
+- **本次变更不自动收紧**：与 `ClassSizeRatchetTest` 一致，上限下调通过经过评审的提交显式完成，避免基线静默漂移。
 
 ## 验证与验收标准
 
-- 在完整 TypeScript CI 中，生产文件超过行数上限时，`Lint & Static` 会在安装依赖前失败。
-- `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` 全部通过（覆盖四条规则、过滤边界、清单不变量以及真实仓库门禁）。
-- `node scripts/ts-file-size-ratchet.mjs` 在干净树上以 `0` 退出，并输出实际度量文件数（`3,925`）与登记数（`35`）。
-- `npm run lint:ci` 与 Prettier 格式检查零告警通过。
+- 在 Pull Request 上，生产或测试文件体积的阻断结论通过 `Enforce file size guards` 使 `Lint & Static` 失败，且发生在其余所有静态车道报告之后。
+- `npm run test:scripts:unit -- scripts/tests/ts-file-size-ratchet.test.js scripts/tests/check-file-sizes.test.js` 全部通过：合成输入下的四条全仓规则与过滤边界、diff 范围内规则（`+15` 放行 / `+16` 阻断、跨阈值、新建大文件、无关漂移不连坐），以及在真实临时 git 仓库中运行 `--local`、`--staged`、`--diff`（含 `large-file-approved` 豁免）。
+- `node --test .github/scripts/check-test-file-size.test.mjs` 全部通过，含 `+50` / `+51` 边界、无 token 的本地模式，以及真实执行的收口步骤脚本体。
+- `npm run check:file-sizes` 在干净分支上以 `0` 退出；两侧同时超限时一次报全。
+- `node scripts/ts-file-size-ratchet.mjs` 在干净树上仍以 `0` 退出，并输出实际度量的生产文件数与登记数。
+- `.github/scripts/check-workflow-size.sh`、`npm run lint:ci` 与 Prettier 格式检查零告警通过。
 
 ## 后续演进
 
 - 随着 `App.tsx`、`Session.ts`、`acpAgent.ts`、`config.ts` 与 `serve/routes/session.ts` 逐步拆解，持续下调对应单文件上限及 `globalMaxLines`。
 - 待现有 `>= 5,000` 行文件群缩减后，逐步下调 `largeFileThreshold`（例如 `5000 -> 3000 -> 2000`）。
+- 配套变更把 pin 基线按 50 行台阶圆整，并让 hygiene workflow 自动收紧。它只触碰清单、step-down 脚本与 `repo-hygiene.yml`，因此两个变更文件零交集、可任意顺序合入；本变更保持全部既有导出（`SOURCE_ROOTS`、`toPosixPath`、`isMeasuredProductionFile`、`countNewlines`、`measureProductionFiles`、`evaluateRatchet`、`loadDefaultManifest`）签名与行为不变，供其直接复用。
 
 相关设计：[Managed Agent 类大小棘轮](2026-11-04-managed-agent-class-size-ratchet.zh-CN.md)。

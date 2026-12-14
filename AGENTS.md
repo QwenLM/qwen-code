@@ -183,8 +183,18 @@ npm run preflight  # Full check: clean → install → format → lint → build
   helpers) rather than appending to large files. CI emits an advisory warning
   for new test files over 1,000 lines or net additions of 80+ lines to existing
   files over 1,000 lines, and blocks new test files over 2,500 lines or net
-  additions of >30 lines to existing files over 2,500 lines (editing existing
+  additions of >50 lines to existing files over 2,500 lines (editing existing
   assertions stays allowed; maintainers can bypass with `large-test-approved`).
+- **File size guards**: `npm run check:file-sizes` runs both diff-scoped guards
+  locally — no token, no network — and reports every violation in one pass
+  instead of stopping at the first. `-- --staged` judges what the pending
+  commit contains and runs automatically from `lint-staged`; `-- --base <ref>`
+  picks the comparison base. Measured production `.ts`/`.tsx` files may not
+  cross 5,000 lines, and a file already at or above 5,000 lines (or pinned in
+  `scripts/ts-file-size-ratchet.json`) may grow by at most +15 net lines per
+  change; maintainers can bypass with `large-file-approved`. CI defers both
+  verdicts to the end of `Lint & Static` so a size violation never hides the
+  ESLint/Prettier findings behind it.
 - **File naming**: `PascalCase.tsx` for React components, `kebab-case.ts` for
   `.ts` files in `packages/core` and `packages/cli` (enforced by ESLint). Existing camelCase files are allowlisted in `eslint.legacy-filenames.mjs`; rename opportunistically when touching them, updating all imports in the same commit (note: renames lose `git blame` history).
 - **Comments**: Default to none. Add only when _why_ is non-obvious; don't delete existing ones as cleanup.

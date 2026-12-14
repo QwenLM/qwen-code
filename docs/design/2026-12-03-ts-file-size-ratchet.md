@@ -4,8 +4,8 @@
 
 ## Status and scope
 
-- Implemented. Full TypeScript CI runs the check in `Lint & Static` after checkout and Node setup, before installing dependencies. Java-only changes skip this check. The script test suite also enforces the ratchet in local, release, and nightly runs.
-- Date: 2026-12-03
+- Implemented. On pull requests, `Lint & Static` enforces a **diff-scoped** production guard (`node scripts/ts-file-size-ratchet.mjs --diff`) before installing dependencies; Java-only changes skip it. The repo-wide four-rule scan remains the script's default invocation for manual runs and for the hygiene lane that tracks drift and tightens the manifest. `npm run check:file-sizes` runs both file size guards locally without a token.
+- Date: 2026-12-03 (diff-scoped enforcement and the unified local entry added 2026-12-14)
 - Scope: production `.ts` and `.tsx` sources under `packages/core/src`, `packages/cli/src`, `packages/web-shell/client`, `packages/acp-bridge/src`, `packages/sdk-typescript/src`, and `packages/channels/*/src`.
 - Baseline: `origin/main` `d4c162f9e1a`.
 
@@ -28,7 +28,7 @@ Non-goals:
 
 ## Design
 
-Mirror `packages/managed-agent-server`'s `ClassSizeRatchetTest` with three artifacts:
+Mirror `packages/managed-agent-server`'s `ClassSizeRatchetTest` with the following artifacts:
 
 1. `scripts/ts-file-size-ratchet.json` — the checked-in manifest recording `largeFileThreshold` (`5000`), `globalMaxLines` (`31446`), and sorted per-file ceilings for all 35 production files at or above 5,000 lines.
 2. `scripts/ts-file-size-ratchet.mjs` — a zero-dependency Node module (and runnable CLI) that walks the six configured source roots, counts newline bytes (`0x0a`, matching `wc -l`), and evaluates four rules plus manifest invariants:
@@ -36,7 +36,35 @@ Mirror `packages/managed-agent-server`'s `ClassSizeRatchetTest` with three artif
    - **Per-file ceiling**: no pinned file exceeds its ceiling in `pins`.
    - **Large-file threshold**: every measured production file with `>= largeFileThreshold` lines must be pinned.
    - **No stale pins**: every key in `pins` must map to an existing measured production file, and pin keys must stay sorted in ascending ASCII order with positive integer ceilings `<= globalMaxLines`.
-3. `scripts/tests/ts-file-size-ratchet.test.js` — unit tests proving each rule and filter exclusion against synthetic inputs, plus a live repository test enforcing the manifest against the working tree.
+3. `scripts/tests/ts-file-size-ratchet.test.js` — unit tests proving each rule and filter exclusion against synthetic inputs, plus structural checks on the real manifest. It deliberately does **not** assert the repo-wide scan against the working tree: with no merge queue, a pin exhausted by a concurrent merge turned that assertion into a red wall on `main` and on every unrelated PR's unit shard.
+4. `evaluateProductionFileDiff(manifest, records)` — a pure, diff-scoped evaluator exported from the same module, sharing the record shape (`path`, `status`, `headLines`, `added`, `deleted`) with `.github/scripts/check-test-file-size.mjs`.
+5. `scripts/check-file-sizes.mjs` — the unified local entry (`npm run check:file-sizes`), running both guards to completion before aggregating their exit codes.
+
+### Diff-scoped enforcement
+
+Only files the change touches are judged, and only measured production files among them. A file counts as **large** once it is pinned in the manifest or already sits at/above `largeFileThreshold` (5,000 lines). Three conditions block:
+
+1. A new file at or above 5,000 lines.
+2. An existing, unpinned file below 5,000 lines that this change pushes to 5,000 or more.
+3. An already-large file whose net growth in this change exceeds `MAX_LARGE_FILE_NET_GROWTH` (`+15` lines).
+
+Shrinking, zero growth, and growth within `+15` are always allowed, so a pin with no headroom no longer blocks a legitimate small edit. A large file the manifest never pinned (main-side drift) is judged only on this change's own net growth — an unrelated PR is never reddened by someone else's drift. The `large-file-approved` label bypasses a blocking verdict, mirroring the test guard's `large-test-approved`.
+
+The guard runs in three modes plus the original repo-wide default:
+
+- `--diff` — CI PR mode. Reads `GITHUB_TOKEN`, `BASE_SHA`, `HEAD_SHA`, `GITHUB_REPOSITORY`, `PR_NUMBER`; resolves the merge base through the compare API with the same depth-1 partial-clone fallback as the test guard; fails closed when a required variable is missing or measurement throws; writes a `GITHUB_STEP_SUMMARY` table and Actions annotations.
+- `--local [baseRef]` — compares the resolved merge base (`origin/main` → `main` → `HEAD~1`) with the working tree, covering committed and uncommitted changes. No token, no network.
+- `--staged [files...]` — without a file list, compares `HEAD` with the index and reads staged content through `git show :path`, so unstaged edits cannot mask what the pending commit contains. With a list — the `lint-staged` contract — it compares `HEAD` with the working tree for those paths instead. Measured on lint-staged 16.1.6: task rewrites reach the index only _after_ the whole chain, and unstaged edits are stashed for the duration, so during a task the working tree is what the commit will contain while the index still holds the pre-formatter content. Reading the index there would let a `prettier --write` expansion past the allowance.
+
+Line counts stay in `wc -l` units (`countNewlines`) in every mode, matching the manifest's ceilings.
+
+### CI ordering: no early exit
+
+Both size steps in `lint_and_static` carry `continue-on-error: true` and record their `outcome`; a single `Enforce file size guards` step after every static lane (ESLint, actionlint, shellcheck/yamllint, Prettier, sensitive keywords, i18n, notices, helper tests) turns any `failure` outcome into the job's verdict. Previously the first size violation aborted the job and hid every lint finding behind it, costing 3–4 peel-the-onion review rounds. Both steps stay above `Fetch incremental lint history` because they fetch the merge base at depth 1, which would otherwise graft the commit the incremental lint scope walks from. No new top-level job is added, so the PR-stage CI budget is unchanged.
+
+### Unified local entry
+
+`npm run check:file-sizes` runs the production guard and the test guard sequentially, prints both reports, and exits non-zero if either failed — one invocation surfaces every oversized file. It supports `--base <ref>`, `--staged [files...]` and `--json`, and is appended to `lint-staged`'s `*.{js,jsx,ts,tsx}` chain after `prettier --write`, `oxlint --fix` and `eslint --fix`, so formatting-induced growth is caught before the commit exists. The test guard's hard buffer is `+50` net lines above 2,500 (soft advisory unchanged at 1,000 lines / `+80`).
 
 ### Exclusions
 
@@ -52,19 +80,23 @@ Ceilings only ever go **down**. When a pinned file shrinks, lower its ceiling in
 
 ## Constraints and risks
 
-- **Merge-queue contention on high-churn files**: pinning active god files (`App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, `routes/session.ts`) at zero headroom means PRs that add net lines to those files must extract helper logic into sibling modules or explicitly justify a ceiling change in review. This friction is intentional; the threshold is set at `5,000` lines (35 files out of 3,925 measured production files, <1%) so ordinary modules remain unaffected.
-- **No auto-tightening**: like `ClassSizeRatchetTest`, pins are lowered explicitly in reviewed commits rather than rewritten automatically.
+- **Concurrent merges with no merge queue**: a repo-wide scan reads the manifest at CI time and the tree at CI time, but the two are reconciled only at merge time. With dozens of parallel PRs, one merge exhausts a zero-headroom pin and every other open PR touching that file reddens for a reason outside its own diff — and `main` itself reddens between the merge and the follow-up that lowers the ceiling. Diff-scoping removes that coupling: a PR is judged on its own net growth, and the `+15` allowance absorbs ordinary edits to pinned god files (`App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, `routes/session.ts`). Substantial growth still requires extracting helper logic into sibling modules or an explicit, reviewed ceiling change. The threshold stays at `5,000` lines (<1% of measured production files), so ordinary modules remain unaffected.
+- **Repo-wide drift is still tracked**: dropping the repo-wide scan from the PR lane does not drop the account. The hygiene lane owns drift detection and manifest tightening; `node scripts/ts-file-size-ratchet.mjs` remains the on-demand full scan.
+- **No auto-tightening in this change**: like `ClassSizeRatchetTest`, pins are lowered explicitly in reviewed commits rather than rewritten automatically.
 
 ## Verification and acceptance criteria
 
-- In full TypeScript CI, an over-limit production file fails `Lint & Static` before dependencies are installed.
-- `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` passes all unit tests (all four rules + filter boundaries + manifest invariants) and the live repository gate.
-- `node scripts/ts-file-size-ratchet.mjs` exits `0` on the clean tree and prints the measured file count (`3,925`) and pinned count (`35`).
-- `npm run lint:ci` and Prettier checks pass with zero warnings.
+- On a pull request, a blocking production or test file size finding fails `Lint & Static` through `Enforce file size guards`, after every other static lane has reported.
+- `npm run test:scripts:unit -- scripts/tests/ts-file-size-ratchet.test.js scripts/tests/check-file-sizes.test.js` passes: the four repo-wide rules and filter boundaries against synthetic inputs, the diff-scoped rules (`+15` allowed / `+16` blocked, threshold crossing, new large file, unrelated drift not reddened), and real temporary-git-repository runs of `--local`, `--staged` and `--diff` including the `large-file-approved` bypass.
+- `node --test .github/scripts/check-test-file-size.test.mjs` passes, including the `+50` / `+51` boundary, the token-free local modes, and the executed enforcement-step body.
+- `npm run check:file-sizes` exits `0` on a clean branch and reports both guards' findings in one pass when both are over their limits.
+- `node scripts/ts-file-size-ratchet.mjs` still exits `0` on a clean tree and prints the measured production file count and pinned count.
+- `.github/scripts/check-workflow-size.sh`, `npm run lint:ci` and Prettier checks pass with zero warnings.
 
 ## Follow-up
 
 - Lower per-file ceilings and `globalMaxLines` as `App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, and `serve/routes/session.ts` are decomposed.
 - Lower `largeFileThreshold` incrementally (e.g., `5000 -> 3000 -> 2000`) once the current >=5,000-line cluster shrinks.
+- A companion change rounds the pin baseline to 50-line steps and teaches the hygiene workflow to tighten it automatically. It touches only the manifest, the step-down script and `repo-hygiene.yml`, so the two changes share no file and can land in either order; this one keeps every existing export (`SOURCE_ROOTS`, `toPosixPath`, `isMeasuredProductionFile`, `countNewlines`, `measureProductionFiles`, `evaluateRatchet`, `loadDefaultManifest`) unchanged for it to reuse.
 
 Related design: [Managed Agent class-size ratchet](2026-11-04-managed-agent-class-size-ratchet.md).
