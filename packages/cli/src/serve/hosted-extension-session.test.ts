@@ -276,6 +276,19 @@ describe('Hosted extension Session configuration', () => {
         expectedRevision: 1,
       }),
     ).rejects.toBeInstanceOf(HostedMcpInvalidCommandError);
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'mcpDefinitions',
+    ).mockResolvedValue([{ ...legacy.server, transport: 'stdio' }]);
+    await expect(
+      context.manager.submitMcp({
+        operationId: randomUUID(),
+        actorKey: legacy.actorKey,
+        action: 'reload',
+        serverId: legacy.serverId,
+        expectedRevision: 1,
+      }),
+    ).rejects.toBeInstanceOf(HostedMcpInvalidCommandError);
     expect(context.session.authority.committedSequence).toBe(sequence);
   });
 

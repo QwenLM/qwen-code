@@ -2831,6 +2831,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.searchNavigate': '選擇',
   'sidebar.searchOpen': '開啟',
   'sidebar.rename': '重新命名',
+  'sidebar.branch': '建立聊天分支',
   'sidebar.export': '匯出對話記錄',
   'sidebar.exportFailed': '匯出會話失敗',
   'sidebar.delete': '刪除',
@@ -3112,6 +3113,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'notification.agent.cancelled': (v) =>
     `後臺智慧體已取消：${v?.description ?? ''}`,
   'branch.failed': '分支會話失敗。',
+  'branch.openFailed': '分支已建立，請從會話列表開啟。',
   'branch.stale': '這條回覆已不在當前活躍歷史路徑中，會話記錄已重新整理。',
   'branch.staleRefreshFailed':
     '這條回覆已不在當前活躍歷史路徑中，且會話記錄重新整理失敗，請重試。',
@@ -3382,6 +3384,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
+  'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',

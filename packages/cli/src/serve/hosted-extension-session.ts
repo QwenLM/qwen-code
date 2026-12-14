@@ -514,9 +514,10 @@ export class HostedExtensionSession {
       active.independentMcpSelections,
       command,
     );
+    const selected = servers.find((pin) => pin.serverId === command.serverId)!;
+    requireWritableHostedMcpCommand(command, selected);
     const broker = await this.runtime(command.operationId);
     const available = await broker.mcpDefinitions();
-    const selected = servers.find((pin) => pin.serverId === command.serverId)!;
     if (
       (selected.state === 'enabled' || command.action === 'edit') &&
       !available.some(

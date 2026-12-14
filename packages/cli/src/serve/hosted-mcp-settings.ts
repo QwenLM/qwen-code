@@ -68,8 +68,11 @@ export class HostedMcpInvalidCommandError extends Error {
 
 export function requireWritableHostedMcpCommand(
   command: HostedMcpCommand,
+  selection?: HostedMcpSelection,
 ): void {
-  if (command.server && command.server.serverRevision > HOSTED_COUNTER_CEILING)
+  const pin =
+    command.server ?? (selection?.state === 'enabled' ? selection : undefined);
+  if (pin && pin.serverRevision > HOSTED_COUNTER_CEILING)
     throw new HostedMcpInvalidCommandError();
 }
 
@@ -436,9 +439,10 @@ export class HostedMcpManager {
         this.admission.map((pin) => ({ ...pin, state: 'enabled' as const })),
       command,
     );
+    const selected = servers.find((pin) => pin.serverId === command.serverId)!;
+    requireWritableHostedMcpCommand(command, selected);
     const { broker, originalOwner } = this.inventoryBroker();
     const available = await broker.mcpDefinitions(originalOwner);
-    const selected = servers.find((pin) => pin.serverId === command.serverId)!;
     if (
       (selected.state === 'enabled' || command.action === 'edit') &&
       !available.some(

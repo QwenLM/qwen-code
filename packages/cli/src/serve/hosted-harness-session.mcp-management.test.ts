@@ -334,6 +334,60 @@ describe('Hosted Harness tool approvals', () => {
     expect(resident.managed.authority.committedSequence).toBe(sequence);
   });
 
+  it.each(['enable', 'reload', 'restart'] as const)(
+    'refuses a new %s for a legacy MCP pin but permits its removal',
+    async (action) => {
+      const pin = {
+        serverId: 'demo',
+        serverRevision: Number.MAX_SAFE_INTEGER,
+        definitionDigest: 'a'.repeat(64),
+      };
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'mcpDefinitions',
+      ).mockResolvedValue([{ ...pin, transport: 'stdio' }]);
+      const { server, authorize } = await mcpApp(
+        false,
+        ['demo'],
+        'hosted-workspace-mcp/1',
+        { mcpServers: [pin] },
+      );
+      const resident = (
+        wakeDeps.last as {
+          session: { managed: Awaited<ReturnType<typeof openManagedSession>> };
+        }
+      ).session;
+      const route = `/session/${SESSION_ID}/mcp/management`;
+      const command = {
+        operationId: randomUUID(),
+        actorKey: 'c'.repeat(64),
+        action,
+        serverId: pin.serverId,
+        expectedRevision: 0,
+      };
+      if (action === 'enable') {
+        await authorize(supertest(server).post(route))
+          .send({ ...command, operationId: randomUUID(), action: 'disable' })
+          .expect(202);
+        command.expectedRevision = 1;
+      }
+      const sequence = resident.managed.authority.committedSequence;
+      const refused = await authorize(supertest(server).post(route)).send(
+        command,
+      );
+      expect(refused.status).toBe(400);
+      expect(refused.body.code).toBe('invalid_mcp_command');
+      expect(resident.managed.authority.committedSequence).toBe(sequence);
+      const removed = await authorize(supertest(server).post(route)).send({
+        ...command,
+        operationId: randomUUID(),
+        action: 'remove',
+      });
+      expect(removed.status).toBe(202);
+      expect(removed.body.operation.state).toBe('settled');
+    },
+  );
+
   it('preserves an unknown MCP settings append as retryable instead of a definite conflict', async () => {
     const pin = {
       serverId: 'demo',
