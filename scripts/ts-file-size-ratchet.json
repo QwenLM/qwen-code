@@ -29,7 +29,7 @@
     "packages/core/src/tools/agent/agent.ts": 5600,
     "packages/core/src/tools/shell.ts": 7300,
     "packages/sdk-typescript/src/daemon/DaemonClient.ts": 11100,
-    "packages/sdk-typescript/src/daemon/types.ts": 6850,
+    "packages/sdk-typescript/src/daemon/types.ts": 6800,
     "packages/web-shell/client/App.tsx": 31250,
     "packages/web-shell/client/components/ChatEditor.tsx": 6100,
     "packages/web-shell/client/components/MessageList.tsx": 7300,
