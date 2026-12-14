@@ -417,12 +417,6 @@ export function stopReadAloud(): void {
   }
 }
 
-export function stopReadAloudIfActive(id: string): void {
-  if (state.activeId === id) {
-    stopReadAloud();
-  }
-}
-
 export function clearReadAloudError(id?: string): void {
   if (!state.error) return;
   if (id !== undefined && state.error.id !== id) return;
