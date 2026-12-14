@@ -10,16 +10,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionOrganizationService,
-  SessionService,
-  Storage,
   WORKTREE_SESSION_FILE,
   createWorktreeSessionMarkerExclusive,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
-  writeWorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-artifact-summary-sidecar.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,

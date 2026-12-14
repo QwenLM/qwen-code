@@ -97,7 +97,6 @@ import {
   captureHookExecutionOwner,
   enterHookExecutionOwner,
   runWithHookExecutionOwner,
-  type HookExecutionOwner,
 } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
 
 import { shellResultText } from '@qwen-code/qwen-code-core/shellResult';
@@ -107,6 +106,7 @@ import {
   isUserPromptSubmitContextPartText,
 } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
   appendAsyncHookContextPart,
@@ -261,14 +261,12 @@ import {
   applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
   evaluateAutoMode,
-  getAutoModeActionFingerprint,
   getAutoModePermissionDeniedReason,
-  prepareAutoModeFallback,
+  prepareAutoModeEvaluation,
+  recordAutoModeAllow,
   isApproveOutcome,
   isDenialFallbackReason,
-  MAX_TRANSCRIPT_MESSAGES,
   formatDenialStateLog,
-  recordAllow,
   recordFallbackApprove,
   confirmAutomaticReviewOnAllow,
   finalizeToolResponses,
@@ -521,17 +519,16 @@ import {
 } from '../../ui/commands/types.js';
 import { extractAtPathCommands } from '../../ui/hooks/atCommandProcessor.js';
 import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
-import { escapeJsonTagCharacters } from '@qwen-code/qwen-code-core/utils/formatters.js';
 import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import {
   ListSubSessionsTool,
   WaitSubSessionsTool,
 } from '@qwen-code/qwen-code-core/tools/sub-session-query.js';
 import {
-  READ_SESSION_TOOL_NAME,
-  ReadSessionTool,
+  createSessionReferencePart,
   resolveSessionReferences,
-} from './session-references.js';
+  SessionReferenceScope,
+} from '../../runtime/session-references.js';
 import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
 import {
   ACP_ROUTE_ID_PREFIX,
@@ -2293,8 +2290,7 @@ export class Session implements SessionContext {
   private activeGoalProposalTurn?: AgentResponseCapture['goalProposalTurn'];
   private sessionReferenceScope?: {
     signal: AbortSignal;
-    tool: ReadSessionTool;
-    ids: Set<string>;
+    scope: SessionReferenceScope;
   };
   /**
    * Tracks the completion of the current prompt so that the next prompt
@@ -2490,6 +2486,7 @@ export class Session implements SessionContext {
   private unsubscribeRequestLifecycle?: () => void;
   private unsubscribeHookBusChange?: () => void;
   private unsubscribeHookProgress?: () => void;
+  private readonly unsubscribeTerminalSequence: () => void;
   private requestLifecycleSessionId: string;
   private readonly requestLifecycleExecutions = new Set<string>();
   /** The exact status-change callback this Session installed, so dispose can
@@ -2721,6 +2718,10 @@ export class Session implements SessionContext {
     this.planEmitter = new PlanEmitter(this);
     this.historyReplayer = new HistoryReplayer(this);
     this.messageEmitter = new MessageEmitter(this, (u) => this.#deliver(u));
+    this.unsubscribeTerminalSequence = setHookTerminalSequenceSink(
+      this.config,
+      (terminalSequence) => this.#sendTerminalSequence(terminalSequence),
+    );
     this.unsubscribeHookBusChange = this.config.onMessageBusChange?.((bus) => {
       this.unsubscribeHookProgress?.();
       const listener = (message: HookProgress) => {
@@ -5349,6 +5350,7 @@ export class Session implements SessionContext {
     this.unsubscribeWorkflowModeChange = undefined;
     this.unsubscribeApprovalModeChange?.();
     this.unsubscribeApprovalModeChange = undefined;
+    this.unsubscribeTerminalSequence();
     this.unsubscribeHookBusChange?.();
     this.unsubscribeHookBusChange = undefined;
     this.unsubscribeHookProgress?.();
@@ -12884,84 +12886,37 @@ export class Session implements SessionContext {
       return;
 
     const references = await resolveSessionReferences(
-      text,
+      extractAtPathCommands(text),
       this.config,
       signal,
     );
     if (references.length === 0 || !ownsTurn() || signal.aborted) return;
 
-    let scope = this.sessionReferenceScope;
-    if (!scope) {
-      const registry = this.config.getToolRegistry();
-      const permissions = this.config.getPermissionManager?.();
-      const status = await permissions?.getToolRegistrationStatus(
-        READ_SESSION_TOOL_NAME,
-      );
-      if (
-        status === 'disabled' ||
-        !ownsTurn() ||
-        signal.aborted ||
-        registry.getAllToolNames().includes(READ_SESSION_TOOL_NAME)
-      )
-        return;
-
-      const ids = new Set<string>();
-      const tool = new ReadSessionTool(
+    const owner = (this.sessionReferenceScope ??= {
+      signal: turnSignal,
+      scope: new SessionReferenceScope(
         this.config,
-        // Background tool calls can run in the same Session during this turn.
-        (id) =>
-          ownsTurn() && promptIdContext.getStore() === promptId && ids.has(id),
-        status === 'deferred',
-      );
-      registry.registerTool(tool);
-      if (registry.getTool(tool.name) !== tool) return;
-      scope = { signal: turnSignal, tool, ids };
-      this.sessionReferenceScope = scope;
-      try {
-        await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
-      } catch (error) {
-        await this.#clearSessionReferenceTool(turnSignal);
-        debugLogger.warn(
-          'Failed to announce the session reference tool',
-          error,
-        );
-        return;
-      }
-    }
-
-    if (scope.signal !== turnSignal || !ownsTurn() || signal.aborted) return;
-    for (const { session_id } of references) scope.ids.add(session_id);
-    const tool =
-      this.config.getToolMode?.() === ToolMode.CodeModeOnly
-        ? 'tools.read_session via exec'
-        : READ_SESSION_TOOL_NAME;
-    return {
-      text: [
-        '<qwen:session-references>',
-        `These references are session identifiers. Use ${tool} with the session_id when you need the history.`,
-        escapeJsonTagCharacters(JSON.stringify(references)),
-        '</qwen:session-references>',
-      ].join('\n'),
-    };
+        promptId,
+        ownsTurn,
+        deriveLedgerTurnKey,
+      ),
+    });
+    if (owner.signal !== turnSignal) return;
+    const prepared = await owner.scope.prepare([
+      createSessionReferencePart(this.config, references),
+    ]);
+    if (!prepared || !ownsTurn() || signal.aborted) return;
+    prepared.accept();
+    return Array.isArray(prepared.parts)
+      ? (prepared.parts[0] as Part | undefined)
+      : undefined;
   }
 
   async #clearSessionReferenceTool(signal: AbortSignal): Promise<void> {
     const scope = this.sessionReferenceScope;
     if (scope?.signal !== signal) return;
     this.sessionReferenceScope = undefined;
-    scope.ids.clear();
-    const registry = this.config.getToolRegistry();
-    if (registry.getTool(scope.tool.name) === scope.tool) {
-      registry.unregisterTool(scope.tool.name);
-    }
-    try {
-      await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
-    } catch (error) {
-      debugLogger.warn(
-        'Failed to refresh tool declarations after a session reference',
-        error,
-      );
-    }
+    await scope.scope.close();
   }
 
   /**
@@ -16522,19 +16477,6 @@ export class Session implements SessionContext {
           if (succeeded) this.relatedAgentIds.add(agentId);
         };
       },
-      sendTerminalSequence: (terminalSequence) => {
-        void this.client
-          .extNotification('qwen/notify/session/terminal-sequence', {
-            v: 1,
-            sessionId: this.sessionId,
-            terminalSequence,
-          })
-          .catch((error: unknown) =>
-            debugLogger.debug(
-              `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
-            ),
-          );
-      },
       refuseToolCall: (request) => {
         const name = canonicalToolName(request.name);
         if (
@@ -18592,6 +18534,7 @@ export class Session implements SessionContext {
                   defaultPermission: 'allow' as const,
                   finalPermission: 'allow' as const,
                   pmForcedAsk: false,
+                  pmExplicitAllow: false,
                   pmCtx: buildPermissionCheckContext(
                     policyToolName,
                     toolParams,
@@ -18615,6 +18558,7 @@ export class Session implements SessionContext {
           const {
             finalPermission,
             pmForcedAsk,
+            pmExplicitAllow,
             pmCtx,
             denyMessage,
             requiresUserInteraction,
@@ -18719,13 +18663,18 @@ export class Session implements SessionContext {
           // classifier-eligible call doesn't surprise the user with a manual
           // prompt right after an allow-rule call just worked.
           const forceAutoReviewForAllow =
+            finalPermission === 'allow' &&
             approvalMode === ApprovalMode.AUTO &&
-            shouldRequireAutoModeReviewForAllow(
+            (await shouldRequireAutoModeReviewForAllow(
               invocation,
               pmCtx,
               policyToolName,
               this.config,
-            );
+              pmExplicitAllow,
+            ));
+          const autoReviewCancellation =
+            cancelBeforeExecutionIfAborted(toolName);
+          if (autoReviewCancellation) return autoReviewCancellation;
           const confirmationPermission = getEffectivePermissionForConfirmation(
             finalPermission,
             forceAutoReviewForAllow,
@@ -18735,19 +18684,9 @@ export class Session implements SessionContext {
               `Auto mode: L4 allow overridden by protected-write guard for ${policyToolName}`,
             );
           }
-          const recordAutoModeAllow = (params: Record<string, unknown>) => {
-            const actionFingerprint = getAutoModeActionFingerprint(
-              policyToolName,
-              params,
-              this.config.getCwd(),
-            );
-            this.config.setAutoModeDenialState(
-              recordAllow(
-                this.config.getAutoModeDenialState(),
-                actionFingerprint,
-              ),
-            );
-          };
+          const recordSessionAutoModeAllow = (
+            params: Record<string, unknown>,
+          ) => recordAutoModeAllow(this.config, policyToolName, params);
           // ── L5: AUTO mode three-layer filter (duplicated from
           // coreToolScheduler.ts; ACP routes through this Session path).
           // Returns 'approved' / 'blocked' / 'fallback', or the cancellation
@@ -18756,6 +18695,7 @@ export class Session implements SessionContext {
             params: Record<string, unknown>,
             ctx: typeof pmCtx,
             forcedAsk: boolean,
+            forceReview?: boolean,
           ): Promise<
             | {
                 response: Awaited<
@@ -18767,28 +18707,16 @@ export class Session implements SessionContext {
                 denialState: Parameters<typeof applyAutoModeDecision>[2];
               }
           > => {
-            const actionFingerprint = getAutoModeActionFingerprint(
-              policyToolName,
-              params,
-              this.config.getCwd(),
-            );
-            const { fallback } = prepareAutoModeFallback(
-              this.config,
+            const {
               actionFingerprint,
-            );
-            // `buildClassifierContents` retains only the most recent
-            // MAX_TRANSCRIPT_MESSAGES messages; ask the chat client for
-            // exactly that tail rather than triggering a `structuredClone`
-            // of the whole session on every non-fast-path AUTO call.
-            // Parallels coreToolScheduler.ts.
-            const llmClient = this.config.getLlmClient?.();
-            const messages =
-              llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
-            const trustedUserAnswers =
-              llmClient?.getTrustedUserAnswers?.() ?? [];
+              fallback,
+              messages,
+              trustedUserAnswers,
+            } = prepareAutoModeEvaluation(this.config, policyToolName, params);
             const decision = await evaluateAutoMode({
               ctx,
               pmForcedAsk: forcedAsk,
+              forceReview,
               toolParams: params,
               messages,
               trustedUserAnswers,
@@ -18851,7 +18779,7 @@ export class Session implements SessionContext {
             !preToolUseAsk &&
             !planShellRequiresConfirmation;
           if (autoModeAllowed && approvalMode === ApprovalMode.AUTO) {
-            recordAutoModeAllow(toolParams);
+            recordSessionAutoModeAllow(toolParams);
           }
           let wasAutoModeManualFallback = false;
           let autoModeFallback: AutoModeFallbackConfirmation | undefined;
@@ -18913,6 +18841,7 @@ export class Session implements SessionContext {
               toolParams,
               pmCtx,
               pmForcedAsk,
+              invocation.requiresAutoReviewOnAllow?.() === true,
             );
             if ('response' in classified) return classified.response;
             const { outcome, denialState } = classified;
@@ -19357,13 +19286,19 @@ export class Session implements SessionContext {
                         replacementFlow.finalPermission === 'allow' &&
                         !(
                           replacementApprovalMode === ApprovalMode.AUTO &&
-                          shouldRequireAutoModeReviewForAllow(
+                          (await shouldRequireAutoModeReviewForAllow(
                             replacement,
                             replacementFlow.pmCtx,
                             policyToolName,
                             this.config,
-                          )
+                            replacementFlow.pmExplicitAllow,
+                          ))
                         );
+                      const replacementReviewCancellation =
+                        cancelBeforeExecutionIfAborted(toolName);
+                      if (replacementReviewCancellation) {
+                        return replacementReviewCancellation;
+                      }
                       hookSuppliedApproval =
                         !replacementAllowed &&
                         needsConfirmation(
@@ -19380,7 +19315,7 @@ export class Session implements SessionContext {
                         replacementAllowed &&
                         replacementApprovalMode === ApprovalMode.AUTO
                       ) {
-                        recordAutoModeAllow(replacementParams);
+                        recordSessionAutoModeAllow(replacementParams);
                         updateAutoModeFallback();
                       } else if (
                         !replacementAllowed &&
@@ -19393,6 +19328,7 @@ export class Session implements SessionContext {
                           replacementParams,
                           replacementFlow.pmCtx,
                           replacementFlow.pmForcedAsk,
+                          replacement.requiresAutoReviewOnAllow?.() === true,
                         );
                         if ('response' in classified) {
                           return classified.response;
@@ -19552,11 +19488,12 @@ export class Session implements SessionContext {
                   new PermissionNotificationTiming());
                 void runInToolContext(
                   () =>
-                    this.fireNotificationHookWithTerminalSequence(
+                    fireNotificationHook(
                       messageBus,
                       `Qwen Code needs your permission to use ${toolName}`,
                       NotificationType.PermissionPrompt,
                       'Permission needed',
+                      undefined,
                       hookOwner,
                     ),
                   notification,
@@ -21929,43 +21866,17 @@ export class Session implements SessionContext {
     }
   }
 
-  /**
-   * Fire a notification hook and forward any terminalSequence to the ACP
-   * client as an extNotification. Fire-and-forget — errors are logged at
-   * debug level.
-   */
-  private fireNotificationHookWithTerminalSequence(
-    messageBus: MessageBus,
-    message: string,
-    notificationType: NotificationType,
-    title?: string,
-    owner?: HookExecutionOwner,
-  ): Promise<void> {
-    return fireNotificationHook(
-      messageBus,
-      message,
-      notificationType,
-      title,
-      undefined,
-      owner,
-    )
-      .then((hookResult) => {
-        if (!hookResult.terminalSequence) return;
-        return this.client.extNotification(
-          'qwen/notify/session/terminal-sequence',
-          {
-            v: 1,
-            sessionId: this.sessionId,
-            terminalSequence: hookResult.terminalSequence,
-          },
-        );
+  #sendTerminalSequence(terminalSequence: string): void {
+    void this.client
+      .extNotification('qwen/notify/session/terminal-sequence', {
+        v: 1,
+        sessionId: this.sessionId,
+        terminalSequence,
       })
-      .catch((err: unknown) => {
+      .catch((error: unknown) =>
         debugLogger.debug(
-          `ACP terminalSequence notification dropped ` +
-            `(session=${this.sessionId}): ` +
-            `${err instanceof Error ? err.message : String(err)}`,
-        );
-      });
+          `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
+        ),
+      );
   }
 }

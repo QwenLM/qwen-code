@@ -22,6 +22,13 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
+import {
+  clearWorktreeStatCache,
+  deleteSharedWorktreeMarkerStamp,
+  getSharedWorktreeMarkerStamp,
+  runWorktreeStatSingleFlight,
+  setSharedWorktreeMarkerStamp,
+} from './session-list-worktree-stat-cache.js';
 import { runWithConcurrency } from '../concurrency.js';
 import {
   computeLiveFingerprint,
@@ -126,6 +133,7 @@ const fastEtagEntries = new Map<string, FastEtagRecord>();
 
 export function clearSessionListEtagCache(): void {
   fastEtagEntries.clear();
+  clearWorktreeStatCache();
 }
 
 export { matchesIfNoneMatch };
@@ -196,23 +204,26 @@ async function readRegularFileStamp(
   filePath: string,
   signal?: AbortSignal,
 ): Promise<WorktreeMarkerStamp | undefined> {
-  signal?.throwIfAborted();
-  try {
-    const st = await fsPromises.lstat(filePath, { bigint: true });
-    signal?.throwIfAborted();
-    if (!st.isFile()) return undefined;
-    return {
-      dev: st.dev,
-      ino: st.ino,
-      nlink: st.nlink,
-      size: st.size,
-      mtimeNs: st.mtimeNs,
-      ctimeNs: st.ctimeNs,
-    };
-  } catch {
-    signal?.throwIfAborted();
-    return undefined;
-  }
+  return runWorktreeStatSingleFlight(
+    `file:${filePath}`,
+    signal,
+    async (): Promise<WorktreeMarkerStamp | undefined> => {
+      try {
+        const st = await fsPromises.lstat(filePath, { bigint: true });
+        if (!st.isFile()) return undefined;
+        return {
+          dev: st.dev,
+          ino: st.ino,
+          nlink: st.nlink,
+          size: st.size,
+          mtimeNs: st.mtimeNs,
+          ctimeNs: st.ctimeNs,
+        };
+      } catch {
+        return undefined;
+      }
+    },
+  );
 }
 
 function markerStampsEqual(
@@ -244,15 +255,18 @@ async function isPathAbsent(
   targetPath: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  signal?.throwIfAborted();
-  try {
-    await fsPromises.lstat(targetPath);
-    signal?.throwIfAborted();
-    return false;
-  } catch (error) {
-    signal?.throwIfAborted();
-    return (error as NodeJS.ErrnoException).code === 'ENOENT';
-  }
+  return runWorktreeStatSingleFlight(
+    `absent:${targetPath}`,
+    signal,
+    async (): Promise<boolean> => {
+      try {
+        await fsPromises.lstat(targetPath);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT';
+      }
+    },
+  );
 }
 
 async function resolveExistingPathRealpath(
@@ -287,22 +301,24 @@ async function readDirectoryLstatStamp(
   dirPath: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  signal?.throwIfAborted();
-  try {
-    const st = await fsPromises.lstat(dirPath, { bigint: true });
-    signal?.throwIfAborted();
-    if (!st.isDirectory()) return undefined;
-    const real = await fsPromises.realpath(dirPath);
-    signal?.throwIfAborted();
-    return `${st.dev}:${st.ino}:${st.mode}:${real}`;
-  } catch (error) {
-    signal?.throwIfAborted();
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      const real = await resolveExistingPathRealpath(dirPath, signal);
-      return real !== undefined ? `enoent:${real}` : undefined;
-    }
-    return undefined;
-  }
+  return runWorktreeStatSingleFlight(
+    `dir:${dirPath}`,
+    signal,
+    async (): Promise<string | undefined> => {
+      try {
+        const st = await fsPromises.lstat(dirPath, { bigint: true });
+        if (!st.isDirectory()) return undefined;
+        const real = await fsPromises.realpath(dirPath);
+        return `${st.dev}:${st.ino}:${st.mode}:${real}`;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          const real = await resolveExistingPathRealpath(dirPath);
+          return real !== undefined ? `enoent:${real}` : undefined;
+        }
+        return undefined;
+      }
+    },
+  );
 }
 
 async function readOptionalDirStamp(
@@ -328,16 +344,24 @@ async function activeWorktreeTargetStillMatches(
 ): Promise<boolean> {
   signal?.throwIfAborted();
   const markerPath = path.join(target.path, WORKTREE_SESSION_FILE);
-  const savedStamp = target.markerStamp;
+  const savedStamp =
+    target.markerStamp ??
+    getSharedWorktreeMarkerStamp(markerPath, target.sessionId);
   if (savedStamp !== undefined) {
     const current = await readRegularFileStamp(markerPath, signal);
     if (current !== undefined && markerStampsEqual(current, savedStamp)) {
+      target.markerStamp = savedStamp;
       return true;
     }
     target.markerStamp = undefined;
+    deleteSharedWorktreeMarkerStamp(markerPath);
   }
   const preStat = await readRegularFileStamp(markerPath, signal);
-  const ownerSessionId = await readWorktreeSessionMarker(target.path);
+  const ownerSessionId = await runWorktreeStatSingleFlight(
+    `marker:${target.path}`,
+    signal,
+    () => readWorktreeSessionMarker(target.path),
+  );
   signal?.throwIfAborted();
   if (ownerSessionId !== target.sessionId) {
     return false;
@@ -350,6 +374,7 @@ async function activeWorktreeTargetStillMatches(
       isMarkerStampSettled(postStat, Date.now())
     ) {
       target.markerStamp = postStat;
+      setSharedWorktreeMarkerStamp(markerPath, target.sessionId, postStat);
     }
   }
   return true;
@@ -611,6 +636,12 @@ export async function recordSessionListResponseEtag(
 ): Promise<void> {
   if (result.liveMergeFailed || result.truncated || !ctx.usePersisted) return;
   if (observedCatalogVersions === undefined) return;
+  // A run can change visibility without touching the transcript or live state.
+  if (
+    result.sessions.some((session) => session.sourceType === 'scheduled_task')
+  ) {
+    return;
+  }
 
   const pageSessionIds = result.sessions.map((s) => s.sessionId);
   const liveFingerprintWithFence = hashLiveSessions(

@@ -720,6 +720,13 @@ describe('build artifact — transcript entry (#11031)', () => {
   // without the interactive shell. Nothing here is enforced by tree shaking:
   // the package root injects its stylesheet as a top-level side effect, which
   // no bundler can drop, so the boundary has to be a real entry point.
+  it('excludes strict daemon hooks from the transcript', () => {
+    const bundle = readTranscriptBundle();
+    expect(bundle).not.toContain('useDaemonActions must be used within');
+    expect(bundle).not.toContain('useDaemonConnection must be used within');
+    expect(bundle).not.toContain('useDaemonWorkspace must be used within');
+  });
+
   it('does not pull the editor stack into the transcript entry', () => {
     // Import specifiers of externals survive minification verbatim, so their
     // absence is a reliable signal that the module never entered the graph.
@@ -1046,6 +1053,43 @@ describe('build artifact — transcript entry (#11031)', () => {
       expect(rules[preflightIndex]?.selectors).toContain(':scope ::backdrop');
       expect(katexIndex).toBeGreaterThan(preflightIndex);
     }
+  });
+
+  it('keeps the table-controls transcript stub mapped and its English lookups resolvable', () => {
+    // EnhancedMarkdownTable stays in the transcript bundle, so emptying the
+    // English catalog too would render `markdownTable.controls.*` literally.
+    const config = readFileSync(
+      resolve(__dirname, '../vite.lib.config.ts'),
+      'utf8',
+    );
+    expect(config).toContain(
+      "'./client/components/messages/markdown-table-controls-messages.ts'",
+    );
+    expect(config).toContain(
+      "'./client/components/messages/markdown-table-controls-messages.transcript-stub.ts'",
+    );
+
+    const transcript = readTranscriptBundle();
+    for (const value of [
+      'Search table',
+      'No rows match the search.',
+      'Clear all filters',
+    ]) {
+      expect(transcript).toContain(value);
+    }
+    // The other locales stay out of every exported document.
+    expect(transcript).not.toContain('搜索表格…');
+    expect(transcript).not.toContain('沒有符合搜尋條件的行。');
+    expect(transcript).not.toContain('ابحث في الجدول…');
+    // Each stub pair needs its own two-item array: a merged entry destructures
+    // only the first pair and silently leaves the other module unstubbed.
+    expect(transcript).not.toContain(
+      'Fold sub-sessions under their parent session within each workspace',
+    );
+
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('搜索表格…');
+    expect(interactive).toContain('Нет строк, соответствующих поиску.');
   });
 
   it('keeps all eight CI zero-daemon bundle-gate markers alive in the built daemon package', () => {

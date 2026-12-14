@@ -4013,15 +4013,12 @@ export function ArtifactDetail({
               value={artifact.toolCallId}
             />
           )}
-          {getDeliverableDetailFields(artifact as WebShellSessionArtifact).map(
-            (field) => (
-              <Field
-                key={field.label}
-                label={field.label}
-                value={field.value}
-              />
-            ),
-          )}
+          {getDeliverableDetailFields(
+            artifact as WebShellSessionArtifact,
+            t,
+          ).map((field) => (
+            <Field key={field.key} label={field.label} value={field.value} />
+          ))}
         </div>
       </div>
 

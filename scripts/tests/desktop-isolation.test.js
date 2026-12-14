@@ -450,8 +450,12 @@ describe('desktop rpm clean-container installation', () => {
       {
         target: 'CentOS Stream 10',
         artifact: 'desktop-linux-x64-rpm-rhel10',
-        image:
-          'quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe',
+        // The stream10 digest is renewed automatically; the build-root parity
+        // and composite-action parity tests pin all three sites to the same
+        // digest without requiring every renewal PR to churn this test file.
+        image: expect.stringMatching(
+          /^quay\.io\/centos\/centos@sha256:[0-9a-f]{64}$/,
+        ),
         root: 'rhel10',
       },
     ]);
@@ -749,4 +753,15 @@ fi`,
       }
     },
   );
+
+  it('uses a blobless checkout in prepare so self-hosted ECS runners do not time out fetching historical blobs', () => {
+    const checkout = release.jobs.prepare.steps.find((step) =>
+      String(step.uses ?? '').startsWith('actions/checkout@'),
+    );
+    expect(checkout).toBeDefined();
+    expect(checkout.with).toMatchObject({
+      'fetch-depth': 0,
+      filter: 'blob:none',
+    });
+  });
 });

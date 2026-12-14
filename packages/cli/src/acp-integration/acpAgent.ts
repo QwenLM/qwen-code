@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
+import { handleChapterTitle } from './chapter-title.js';
 import {
   proposeMemoryImport,
   type MemoryImportModelInput,
@@ -253,6 +254,7 @@ import {
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
+import type { QwenHookConfig, QwenHookDefinition } from './hook-settings.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
   CHANNEL_PROMPT_META_KEY,
@@ -455,6 +457,7 @@ import {
   degradeReplayEnvelopeAppHtml,
   HistoryReplayLimitError,
   replayTranscriptRecordPage,
+  validateLoadReplayEnvelope,
 } from './session/history-replay-page.js';
 import {
   ACP_ROUTE_ID_PREFIX,
@@ -1409,25 +1412,6 @@ function assertLoadResponseFitsFrame(
   }
 }
 
-function validateLoadReplayEnvelope(
-  sessionId: string,
-  envelope: BridgeLoadReplayEnvelope,
-  maxBytes: number = LOAD_REPLAY_MAX_BYTES,
-): void {
-  if (envelope.updates.length > LOAD_REPLAY_MAX_UPDATES) {
-    throw new HistoryReplayLimitError(
-      sessionId,
-      'updates',
-      envelope.updates.length,
-      LOAD_REPLAY_MAX_UPDATES,
-    );
-  }
-  const pageBytes = Buffer.byteLength(JSON.stringify(envelope), 'utf8');
-  if (pageBytes > maxBytes) {
-    throw new HistoryReplayLimitError(sessionId, 'bytes', pageBytes, maxBytes);
-  }
-}
-
 /**
  * Append the Goal updates a load publishes after its replayed page, unless
  * that would take the page over the limits it was cut to. Returns whether
@@ -1744,32 +1728,6 @@ type QwenMcpServerConfig = {
   includeTools?: string[];
   excludeTools?: string[];
   extensionName?: string;
-};
-
-type QwenHookConfig = {
-  type: 'command' | 'http';
-  command?: string;
-  /** The settings read returns null for invalid configured args. */
-  args?: string[] | null;
-  invalidReason?: string;
-  url?: string;
-  headers?: Record<string, string>;
-  allowedEnvVars?: string[];
-  name?: string;
-  description?: string;
-  timeout?: number;
-  env?: Record<string, string>;
-  async?: boolean;
-  once?: boolean;
-  if?: string;
-  statusMessage?: string;
-  shell?: 'bash' | 'powershell';
-};
-
-type QwenHookDefinition = {
-  matcher?: string;
-  sequential?: boolean;
-  hooks: QwenHookConfig[];
 };
 
 const QWEN_CORE_SETTING_DEFINITIONS = {
@@ -2855,6 +2813,10 @@ function normalizeHookConfig(
     if (typeof input['once'] === 'boolean') config.once = input['once'];
   }
   if (typeof input['if'] === 'string' && input['if']) config.if = input['if'];
+  const onFailure = input['onFailure'];
+  if (onFailure === 'continue' || onFailure === 'block') {
+    config.onFailure = onFailure;
+  }
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;
   for (const key of ['name', 'description', 'statusMessage'] as const) {
@@ -6039,6 +6001,7 @@ class QwenAgent implements Agent {
     this.clientCapabilities = args.clientCapabilities;
     const authMethods = pickAuthMethodsForAuthRequired(
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.(),
+      this.settings.merged.security?.auth?.enforcedType,
     );
     const version = process.env['CLI_VERSION'] || process.version;
 
@@ -6165,6 +6128,13 @@ class QwenAgent implements Agent {
 
   async authenticate({ methodId }: AuthenticateRequest): Promise<void> {
     const method = z.nativeEnum(AuthType).parse(methodId);
+    const enforcedAuthType = this.settings.merged.security?.auth?.enforcedType;
+    if (enforcedAuthType && method !== enforcedAuthType) {
+      throw RequestError.invalidParams(
+        { errorKind: 'auth_type_enforced' },
+        'Authentication is restricted by policy.',
+      );
+    }
     const currentAuthType =
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.();
     // The wire resolver throws on a hand-edited invalid `wireApi` anywhere in
@@ -6175,7 +6145,7 @@ class QwenAgent implements Agent {
     let authType = method;
     if (method === AuthType.USE_OPENAI) {
       const seeded =
-        currentAuthType === AuthType.USE_OPENAI_RESPONSES
+        !enforcedAuthType && currentAuthType === AuthType.USE_OPENAI_RESPONSES
           ? currentAuthType
           : method;
       try {
@@ -6189,6 +6159,12 @@ class QwenAgent implements Agent {
       } catch {
         authType = seeded;
       }
+    }
+    if (enforcedAuthType && authType !== enforcedAuthType) {
+      throw RequestError.invalidParams(
+        { errorKind: 'auth_type_enforced' },
+        'Authentication is restricted by policy.',
+      );
     }
 
     let authUri: string | undefined;
@@ -6213,7 +6189,8 @@ class QwenAgent implements Agent {
       this.settings.setValue(
         SettingScope.User,
         'security.auth.selectedType',
-        method === AuthType.USE_OPENAI &&
+        !enforcedAuthType &&
+          method === AuthType.USE_OPENAI &&
           this.settings.forScope(SettingScope.User).settings.security?.auth
             ?.selectedType === AuthType.USE_OPENAI_RESPONSES
           ? AuthType.USE_OPENAI_RESPONSES
@@ -7553,10 +7530,10 @@ class QwenAgent implements Agent {
         `Session not found for id: ${sessionId}`,
       );
     }
+    const persistDefault =
+      params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] === true;
     return await this.runInSessionContext(session, () =>
-      params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] === false
-        ? session.setModel({ ...params, sessionId }, { persistDefault: false })
-        : session.setModel({ ...params, sessionId }),
+      session.setModel({ ...params, sessionId }, { persistDefault }),
     );
   }
 
@@ -14398,6 +14375,8 @@ class QwenAgent implements Agent {
 
         return { language: resolvedLanguage, sessions, failed };
       }
+      case SERVE_CONTROL_EXT_METHODS.sessionChapterTitle:
+        return handleChapterTitle(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionRecap:
         return await handleSessionRecap(
           { sessionOrThrow: (id) => this.sessionOrThrow(id) },
@@ -18276,6 +18255,7 @@ class QwenAgent implements Agent {
         projection,
         authenticate,
         subscriptionFallbackModel,
+        settings.merged.security?.auth?.enforcedType,
       );
     } catch (error) {
       const auth = settings.merged.security?.auth;
@@ -18345,10 +18325,13 @@ class QwenAgent implements Agent {
     settings: LoadedSettings,
     allowSubscriptionStartupFallback = false,
   ): Promise<void> {
+    const enforcedType = settings.merged.security?.auth?.enforcedType;
     const selectedType = config.getModelsConfig().getCurrentAuthType();
     if (!selectedType) {
       throw RequestError.authRequired(
-        { authMethods: pickAuthMethodsForAuthRequired() },
+        {
+          authMethods: pickAuthMethodsForAuthRequired(undefined, enforcedType),
+        },
         'Use /auth to sign in or configure a model first.',
       );
     }
@@ -18368,7 +18351,10 @@ class QwenAgent implements Agent {
       debugLogger.error(`Authentication failed: ${e}`);
       const error = RequestError.authRequired(
         {
-          authMethods: pickAuthMethodsForAuthRequired(selectedType),
+          authMethods: pickAuthMethodsForAuthRequired(
+            selectedType,
+            enforcedType,
+          ),
         },
         'Authentication failed: ' + (e as Error).message,
       );

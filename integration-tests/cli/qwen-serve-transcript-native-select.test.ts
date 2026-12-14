@@ -10,6 +10,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sessionScannerPath } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 
 // Real-daemon coverage for the native transcript page selector. Unit tests
 // drive SessionTranscriptReader directly; only a live `qwen serve` proves the
@@ -18,16 +19,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const CLI_ENTRY = path.join(REPO_ROOT, 'packages/cli/dist/index.js');
-const SCANNER = path.join(
-  REPO_ROOT,
-  'packages/core/vendor/session-scan/x64-linux/qwen-session-scan',
-);
+// Resolve the helper through the production host→target table so a newly
+// shipped target gets live coverage instead of a silent skip.
+const SCANNER = sessionScannerPath();
 const SESSION_ID = '44444444-4444-4444-8444-000000000001';
 const SKIP =
-  process.platform !== 'linux' ||
-  process.arch !== 'x64' ||
-  !existsSync(CLI_ENTRY) ||
-  !existsSync(SCANNER);
+  SCANNER === undefined || !existsSync(CLI_ENTRY) || !existsSync(SCANNER);
 
 interface Arm {
   readonly child: ChildProcess;
@@ -147,6 +144,9 @@ async function startArm(native: boolean): Promise<Arm> {
     QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(home, 'system.json'),
     QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(home, 'defaults.json'),
     QWEN_SESSION_SCAN_BIN: wrapper,
+    // The counting wrapper only sees top-level argv; persistent worker mode
+    // multiplexes every subcommand behind a single `worker` invocation.
+    QWEN_DISABLE_RUST_SESSION_SCAN_WORKER: '1',
     QWEN_SERVE_RATE_LIMIT: '0',
     NO_PROXY: '127.0.0.1,localhost',
     no_proxy: '127.0.0.1,localhost',

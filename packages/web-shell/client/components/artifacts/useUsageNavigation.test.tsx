@@ -13,29 +13,37 @@ const STATUS = { sessionId: 's1', workspaceCwd: '/w' };
 
 function mountUsageNavigation(
   options: {
-    blocks?: Array<{ id: string; promptId: string }>;
-    messages?: Array<{ id: string; sourceBlockIds: string[] }>;
+    blocks?: Array<{ id: string; promptId: string; text?: string }>;
+    messages?: Array<{
+      id: string;
+      sourceBlockIds: string[];
+      content?: string;
+    }>;
     connection?: { sessionId?: string; workspaceCwd?: string };
     panelCoversChat?: boolean;
   } = {},
 ) {
   const scrollToMessage = vi.fn().mockReturnValue(true);
   const closeArtifactPanel = vi.fn();
-  const blocks = (options.blocks ?? [{ id: 'b1', promptId: 'p1' }]).map(
+  let blocks = (options.blocks ?? [{ id: 'b1', promptId: 'p1' }]).map(
     (block) => ({ ...block, kind: 'user' }) as unknown as DaemonTranscriptBlock,
   );
   const messages = (
-    options.messages ?? [{ id: 'm1', sourceBlockIds: ['b1'] }]
+    options.messages ?? [
+      { id: 'm1', sourceBlockIds: ['b1'], content: 'Hello world' },
+    ]
   ).map((message) => ({ ...message, role: 'user' }) as unknown as Message);
   const connection = options.connection ?? STATUS;
   const messageListRef = {
     current: { scrollToMessage },
   } as unknown as RefObject<MessageListHandle | null>;
+  const getBlocks = vi.fn(() => blocks);
+  const getMessages = vi.fn(() => messages);
   let resolver: UsageNavigationResolver | undefined;
   function Probe() {
     resolver = useUsageNavigation(
-      blocks,
-      messages,
+      getBlocks,
+      getMessages,
       connection,
       messageListRef,
       options.panelCoversChat ?? false,
@@ -50,8 +58,18 @@ function mountUsageNavigation(
   return {
     navigate: (status: typeof STATUS, promptId: string) =>
       resolver!(status, promptId),
+    getPromptPreview: (status: typeof STATUS, promptId: string) =>
+      resolver!.getPromptPreview?.(status, promptId),
     scrollToMessage,
     closeArtifactPanel,
+    getBlocks,
+    getMessages,
+    appendBlock: (block: { id: string; promptId: string; text?: string }) => {
+      blocks = [
+        ...blocks,
+        { ...block, kind: 'user' } as unknown as DaemonTranscriptBlock,
+      ];
+    },
     unmount: () => {
       act(() => root.unmount());
       host.remove();
@@ -60,6 +78,50 @@ function mountUsageNavigation(
 }
 
 describe('useUsageNavigation', () => {
+  it('does not read the transcript until a turn is resolved', () => {
+    const view = mountUsageNavigation();
+    expect(view.getBlocks).not.toHaveBeenCalled();
+    expect(view.getMessages).not.toHaveBeenCalled();
+    act(() => view.navigate(STATUS, 'p1')!());
+    expect(view.getBlocks).toHaveBeenCalledTimes(1);
+    expect(view.getMessages).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it('indexes once per transcript version, not once per resolved row', () => {
+    const view = mountUsageNavigation();
+    for (let i = 0; i < 5; i++) view.navigate(STATUS, 'p1');
+    expect(view.getMessages).toHaveBeenCalledTimes(1);
+    view.appendBlock({ id: 'b2', promptId: 'p2' });
+    view.navigate(STATUS, 'p1');
+    expect(view.getMessages).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
+  it('caches prompt previews with navigation and falls back to raw user-block text', () => {
+    const view = mountUsageNavigation({
+      blocks: [
+        { id: 'b1', promptId: 'p1', text: '  Raw prompt\nwith whitespace  ' },
+      ],
+      messages: [{ id: 'm1', sourceBlockIds: ['b1'], content: '' }],
+    });
+    expect(view.getMessages).not.toHaveBeenCalled();
+    expect(view.getPromptPreview(STATUS, 'p1')).toBe(
+      'Raw prompt with whitespace',
+    );
+    for (let i = 0; i < 4; i++) {
+      expect(view.getPromptPreview(STATUS, 'p1')).toBe(
+        'Raw prompt with whitespace',
+      );
+      view.navigate(STATUS, 'p1');
+    }
+    expect(view.getMessages).toHaveBeenCalledTimes(1);
+    view.appendBlock({ id: 'b2', promptId: 'p2', text: 'Second raw prompt' });
+    expect(view.getPromptPreview(STATUS, 'p2')).toBe('Second raw prompt');
+    expect(view.getMessages).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
   it('scrolls immediately while the chat is visible', () => {
     const view = mountUsageNavigation();
     act(() => view.navigate(STATUS, 'p1')!());
@@ -77,6 +139,16 @@ describe('useUsageNavigation', () => {
       view.navigate({ sessionId: 's1', workspaceCwd: '/elsewhere' }, 'p1'),
     ).toBeUndefined();
     expect(view.navigate(STATUS, 'p1')).toBeTypeOf('function');
+    expect(
+      view.getPromptPreview({ sessionId: 'other', workspaceCwd: '/w' }, 'p1'),
+    ).toBeUndefined();
+    expect(
+      view.getPromptPreview(
+        { sessionId: 's1', workspaceCwd: '/elsewhere' },
+        'p1',
+      ),
+    ).toBeUndefined();
+    expect(view.getPromptPreview(STATUS, 'p1')).toBe('Hello world');
     view.unmount();
   });
 

@@ -304,6 +304,11 @@ vi.mock('./acp-integration/acpAgent.js', () => ({
   runAcpAgent: (...args: unknown[]) => mockRunAcpAgent(...args),
 }));
 
+const standbyBindStub = vi.hoisted(() => ({ value: undefined as unknown }));
+vi.mock('./acp-integration/acp-standby-handoff.js', () => ({
+  maybeAwaitAcpStandbyBind: async () => standbyBindStub.value,
+}));
+
 vi.mock('./services/housekeeping/scheduler.js', async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -2825,17 +2830,42 @@ describe('llm.tsx main function', () => {
   });
 
   it('starts a fresh CLI after the host update completes', async () => {
-    await runSandboxRelaunch(['node', 'script.js', '--debug', '-p', 'hello']);
-    const { relaunchOnExitCode } = await import('./utils/relaunch.js');
-    const [, options] = vi.mocked(relaunchOnExitCode).mock.calls[0]!;
+    const originalManaged = process.env['QWEN_CODE_MANAGED_NPM_UPDATE'];
+    const originalLauncherCode =
+      process.env['QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE'];
+    delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE'];
+    delete process.env['QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE'];
 
-    await expect(options?.onUpdateRelaunch?.(true)).resolves.toBe(44);
+    try {
+      await runSandboxRelaunch(['node', 'script.js', '--debug', '-p', 'hello']);
+      const { relaunchOnExitCode } = await import('./utils/relaunch.js');
+      const { UPDATE_COMPLETE_EXIT_CODE } = await import(
+        './utils/processUtils.js'
+      );
+      const [, options] = vi.mocked(relaunchOnExitCode).mock.calls[0]!;
 
-    expect(mockUpdateBeforeRelaunch).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.any(String),
-      true,
-    );
+      await expect(options?.onUpdateRelaunch?.(true)).resolves.toBe(
+        UPDATE_COMPLETE_EXIT_CODE,
+      );
+
+      expect(mockUpdateBeforeRelaunch).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.any(String),
+        true,
+      );
+    } finally {
+      if (originalManaged === undefined) {
+        delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE'];
+      } else {
+        process.env['QWEN_CODE_MANAGED_NPM_UPDATE'] = originalManaged;
+      }
+      if (originalLauncherCode === undefined) {
+        delete process.env['QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE'];
+      } else {
+        process.env['QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE'] =
+          originalLauncherCode;
+      }
+    }
   });
 
   it('passes host update capability into a container sandbox', async () => {
@@ -3258,6 +3288,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
   });
 
   afterEach(() => {
+    standbyBindStub.value = undefined;
     for (const listener of process.listeners('SIGINT')) {
       if (
         !initialSigintListeners.includes(listener as NodeJS.SignalsListener)
@@ -3421,6 +3452,29 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       expect(mockConstructExtensionFileWatcher).not.toHaveBeenCalled();
     },
   );
+
+  it('forwards standby-bind guard flags and refuses a Conversations bind', async () => {
+    await interactiveMainSetup(false, 'acp');
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new MockProcessExitError(code);
+    });
+    const bind = {
+      privateParentCapability: 'bind-capability',
+      externalToolGuard: EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
+      externalToolGuardProvider: 'attached-v1',
+    };
+    standbyBindStub.value = bind;
+    await expect(main()).rejects.toBeInstanceOf(MockProcessExitError);
+    expect(mockRunAcpAgent.mock.calls.at(-1)?.[3]).toMatchObject({
+      externalToolGuardRequired: true,
+      externalToolGuardProviderAttached: true,
+    });
+    const parse = await import('./config/parse-arguments.js');
+    const managed = { acp: true, acpExecutionEngine: 'managed' } as never;
+    vi.mocked(parse.parseArguments).mockResolvedValue(managed);
+    standbyBindStub.value = { ...bind, conversationsRuntime: true };
+    await expect(main()).rejects.toThrow('reserved for hosts spawned');
+  });
 
   it.each(['acp', 'experimentalAcp'] as const)(
     'does not register the process-wide exit usage persist hook in %s mode',
