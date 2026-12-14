@@ -147,6 +147,7 @@ export function createHostedSessionSuspension({
   })();
 
   const countedParkRefusals = new WeakSet<HostedActionParkRegistration>();
+  const evictions = new WeakMap<HostedSession, Promise<'evicted'>>();
 
   async function releaseIdleOwner(
     sessionId: string,
@@ -937,9 +938,89 @@ export function createHostedSessionSuspension({
       reconcileTimer.unref?.();
     }
   };
+  async function evictSupersededResident(
+    sessionId: string,
+    resident: HostedSession,
+    trigger: string,
+  ): Promise<'evicted' | 'closing' | 'busy'> {
+    const existing = evictions.get(resident);
+    if (existing) return existing;
+    if (sessions.get(sessionId) !== resident) return 'evicted';
+    const gated = suspensions.get(sessionId);
+    // Lifecycle-attached residents hold `mcpClosing = true` for their entire
+    // lifetime while idle; only an in-flight close, lifecycle mutation,
+    // ownership release, or non-open suspension gate counts as closing here.
+    if (
+      resident.mcpBusy ||
+      resident.hooksBusy ||
+      (resident.mcpClosing && resident.lifecycle === undefined) ||
+      resident.ownershipRelease !== undefined ||
+      (gated !== undefined && gated.gate !== 'open')
+    )
+      return 'closing';
+    if (openings.inFlight.has(sessionId)) return 'busy';
+    let failed = false;
+    const promise = (async (): Promise<'evicted'> => {
+      try {
+        openings.inFlight.add(sessionId);
+        resident.mcpClosing = true;
+        // Clear before aborting the Turn so its finalizer never fires a remote
+        // Runtime release on a Broker owner a successor may already hold.
+        resident.runtimeLeaseOwedByTerminalRoute = false;
+        if (!gated || gated === resident.suspension) dropSuspension(sessionId);
+        resident.suspension = undefined;
+        if (resident.deadlineTimer) clearTimeout(resident.deadlineTimer);
+        resident.deadlineTimer = undefined;
+        for (const timer of resident.replyPlanRetries?.values() ?? [])
+          clearTimeout(timer);
+        resident.replyPlanRetries?.clear();
+        resident.monitorWake?.close();
+        for (const loop of resident.shell?.monitorLoops?.values() ?? [])
+          loop.abandonLocal();
+        for (const loop of resident.backgroundLane?.monitorLoops?.values() ??
+          [])
+          loop.abandonLocal();
+        try {
+          resident.stores?.stopWriterRenewal();
+        } catch {
+          // A client already closed or fenced has no renewal timer left to stop.
+        }
+        // Fence local Store writes before aborting the Turn so its catch/finally
+        // settlement and file-history drop cannot race the successor's cold open.
+        const localStop = resident.stores?.stopLocal().catch(() => undefined);
+        resident.active?.abort.abort();
+        for (const stop of resident.streams) stop();
+        clearHostedEphemeralDeltas(resident);
+        await resident.managed.stopRenewal().catch(() => undefined);
+        await localStop;
+        await resident.shell?.publisher?.close().catch(() => undefined);
+        await resident.backgroundLane?.publisher
+          ?.close()
+          .catch(() => undefined);
+        await resident.clientFiles?.close().catch(() => undefined);
+        resident.clientFiles = undefined;
+        if (sessions.get(sessionId) === resident) sessions.delete(sessionId);
+        openings.unresolved.delete(sessionId);
+        writeStderrLineSafe(
+          `qwen serve: evicted superseded Hosted Session ${sessionId} (epoch=${resident.placement?.placementEpoch ?? 'none'}, trigger=${trigger}).`,
+        );
+        return 'evicted';
+      } catch (cause) {
+        failed = true;
+        evictions.delete(resident);
+        throw cause;
+      } finally {
+        openings.inFlight.delete(sessionId);
+      }
+    })();
+    if (!failed) evictions.set(resident, promise);
+    return promise;
+  }
+
   return {
     suspensions,
     releaseIdleOwner,
+    evictSupersededResident,
     dropSuspension,
     armFor,
     noteActivity,
