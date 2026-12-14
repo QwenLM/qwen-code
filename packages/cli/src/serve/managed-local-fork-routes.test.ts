@@ -324,6 +324,29 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
         error: 'workspace_not_found',
       });
       expect(fixture!.calls).toHaveLength(0);
+
+      const badSessionId = await fixture!.post('/managed/local/fork-preview', {
+        sourceSessionId: '../escape',
+        sourceWorkspace: fixture!.workspaceDir,
+      });
+      expect(badSessionId.status).toBe(400);
+      expect(await badSessionId.json()).toMatchObject({
+        error: 'invalid_session_id',
+      });
+      expect(fixture!.calls).toHaveLength(0);
+
+      const missingSession = await fixture!.post(
+        '/managed/local/fork-preview',
+        {
+          sourceSessionId: 'missing-session-001',
+          sourceWorkspace: fixture!.workspaceDir,
+        },
+      );
+      expect(missingSession.status).toBe(404);
+      expect(await missingSession.json()).toMatchObject({
+        error: 'session_not_found',
+      });
+      expect(fixture!.calls).toHaveLength(0);
     });
 
     it('previews redacted handoff context, matches target workspace, strips localPath, and keeps JSONL untouched', async () => {

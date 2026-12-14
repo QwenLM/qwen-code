@@ -782,17 +782,18 @@ export function mountManagedLocalForkRoutes(
         body['sourceWorkspace'],
         deps.isPrimaryWorkspaceTrusted,
       );
-      const [{ extraction, archiveState: resolvedArchiveState }, managedList] =
-        await Promise.all([
-          extractFromTrustedWorkspace({
-            runtime: resolved.runtime,
-            isCurrent: resolved.isCurrent,
-            sessionId: sourceSessionId,
-            archiveState,
-            maxBytes,
-          }),
-          queryManagedWorkspaces(java, deps.managedLocalWeb),
-        ]);
+      const { extraction, archiveState: resolvedArchiveState } =
+        await extractFromTrustedWorkspace({
+          runtime: resolved.runtime,
+          isCurrent: resolved.isCurrent,
+          sessionId: sourceSessionId,
+          archiveState,
+          maxBytes,
+        });
+      const managedList = await queryManagedWorkspaces(
+        java,
+        deps.managedLocalWeb,
+      );
 
       const match = matchManagedTargetWorkspace(
         resolved.runtime.workspaceCwd,
