@@ -323,6 +323,7 @@ import {
   runWithInvocationContext,
 } from '../utils/invocation-context.js';
 import { evaluateToolInvocationGuard } from './tool-invocation-guard.js';
+import { releaseInvocation } from './invocation-release.js';
 import { goalTurnContext } from '../goals/goal-turn-context.js';
 import {
   codeModeToolResultStamp,
@@ -2377,22 +2378,11 @@ export class CoreToolScheduler {
       const invocation = currentCall.invocation;
 
       if (
-        invocation?.release &&
-        (newStatus === 'success' ||
-          newStatus === 'error' ||
-          newStatus === 'cancelled')
+        newStatus === 'success' ||
+        newStatus === 'error' ||
+        newStatus === 'cancelled'
       ) {
-        this.invocationReleases.set(
-          targetCallId,
-          Promise.resolve()
-            .then(() => invocation.release!())
-            .catch((error: unknown) => {
-              debugLogger.warn(
-                'Tool invocation resource cleanup failed:',
-                error,
-              );
-            }),
-        );
+        releaseInvocation(this.invocationReleases, targetCallId, invocation);
       }
 
       const outcome = currentCall.outcome;
@@ -2581,6 +2571,8 @@ export class CoreToolScheduler {
           call.request.executionOrigin?.kind === 'client',
         ),
       );
+      // The call drops this invocation whether or not the new input builds.
+      releaseInvocation(this.invocationReleases, targetCallId, call.invocation);
       if (invocationOrError instanceof Error) {
         invocationError = invocationOrError;
         const response = createErrorResponse(
