@@ -29,8 +29,11 @@ discussion sheet** served through the daemon host's existing `gh` CLI channel:
    so multi-hundred-KB bot reports cannot overwhelm mobile clients.
 3. **Unified three-entry access + local-only prompt prefill**: exposed from
    the sidebar (desktop popover & mobile action sheet), session header
-   (`SessionPrHeaderStatus`), and session overview (`SessionOverviewPanel`),
-   with optional one-click prompt prefill into an active writable session's
+   (`SessionPrHeaderStatus`), and session overview (`SessionOverviewPanel`).
+   All three surfaces render the shared `SessionDetailsContent` PR rows — the
+   overview reaches them through `SessionDetailsTooltip` on its session title
+   (hover on desktop, tap on mobile) — so the inspect action lives in one
+   place; optional one-click prompt prefill into an active writable session's
    composer (strictly client-side prefill, zero remote GitHub writes).
 
 ## 2. Parallel Slice Boundaries & Shared Contract
@@ -219,6 +222,9 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
     growth minimal while serving all three entry surfaces: sidebar (desktop
     `SessionDetailsTooltip` & mobile `SessionActionSheet`), session header
     (`SessionPrHeaderStatus`), and session overview (`SessionOverviewPanel`).
+    The header and overview surfaces reach the inspect action indirectly:
+    both render `SessionDetailsTooltip`, whose shared `SessionDetailsContent`
+    owns the PR rows and the inspect button.
 - **i18n**: independent `prDiscussion.*` namespace across EN, ZH-CN, RU
   (in `pr-discussion-messages.ts` with a Vite transcript stub), ZH-TW, and AR,
   preserving zero byte growth in the `web-templates` document runtime bundle.

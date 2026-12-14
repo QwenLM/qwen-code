@@ -79,12 +79,12 @@ export interface PrDiscussionSheetProps {
   onPrefillPrompt?: (prompt: string) => void;
 }
 
-function formatIsoDisplay(iso: string): string {
+function formatIsoDisplay(iso: string, language: string): string {
   if (!iso) return '';
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return iso;
   try {
-    return new Date(ts).toLocaleString(undefined, {
+    return new Date(ts).toLocaleString(language, {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
@@ -206,7 +206,7 @@ function VerificationTabPanel({
   touchTarget: boolean;
   onPrefillPrompt?: (prompt: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
 
   if (!report) {
     return (
@@ -281,7 +281,7 @@ function VerificationTabPanel({
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {report.author ? <span>@{report.author}</span> : null}
             {report.createdAt ? (
-              <span>{formatIsoDisplay(report.createdAt)}</span>
+              <span>{formatIsoDisplay(report.createdAt, language)}</span>
             ) : null}
           </div>
         </div>
@@ -413,7 +413,7 @@ function ThreadsTabPanel({
   touchTarget: boolean;
   onPrefillPrompt?: (prompt: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
 
   if (threads.length === 0) {
     return (
@@ -569,7 +569,9 @@ function ThreadsTabPanel({
                     : '—'}
                 </span>
                 {thread.firstComment.createdAt ? (
-                  <span>{formatIsoDisplay(thread.firstComment.createdAt)}</span>
+                  <span>
+                    {formatIsoDisplay(thread.firstComment.createdAt, language)}
+                  </span>
                 ) : null}
               </div>
               <div className={styles.markdownBody}>
@@ -597,7 +599,10 @@ function ThreadsTabPanel({
                     </span>
                     {thread.latestComment.createdAt ? (
                       <span>
-                        {formatIsoDisplay(thread.latestComment.createdAt)}
+                        {formatIsoDisplay(
+                          thread.latestComment.createdAt,
+                          language,
+                        )}
                       </span>
                     ) : null}
                   </div>
@@ -631,7 +636,7 @@ function CommentsTabPanel({
   comments: readonly DaemonGitHubPrRecentComment[];
   touchTarget: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
 
   if (comments.length === 0) {
     return (
@@ -696,7 +701,7 @@ function CommentsTabPanel({
                 </span>
                 {comment.createdAt ? (
                   <span className="text-muted-foreground">
-                    {formatIsoDisplay(comment.createdAt)}
+                    {formatIsoDisplay(comment.createdAt, language)}
                   </span>
                 ) : null}
               </div>

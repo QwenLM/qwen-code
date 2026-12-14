@@ -26,6 +26,7 @@ import { resolveSessionPrWorkspaceScope } from '../sidebar/session-pr-refresh';
 import { PrDiscussionSheet } from './PrDiscussionSheet';
 import {
   extractPrDiscussionErrorMessage,
+  isPrDiscussionInvalidCwdError,
   parseInspectableGitHubPr,
 } from './pr-discussion-utils';
 
@@ -123,53 +124,77 @@ export function PrDiscussionProvider({
   const loadDiscussion = useCallback(
     (nextTarget: ActivePrDiscussionTarget, refresh: boolean) => {
       if (!client) return;
-      cancelInFlight();
-      const requestId = ++requestIdRef.current;
-      const controller = new AbortController();
-      abortRef.current = controller;
+      const run = (t: ActivePrDiscussionTarget, isRefresh: boolean) => {
+        cancelInFlight();
+        const requestId = ++requestIdRef.current;
+        const controller = new AbortController();
+        abortRef.current = controller;
 
-      // When retrying after an initial load failure (no discussion loaded yet),
-      // show the loading skeleton rather than clearing error into a blank body.
-      if (refresh && hasDiscussionRef.current) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-        setRefreshing(false);
-        setDiscussion(null);
-        setAvailable(true);
-      }
-      setError(null);
+        // When retrying after an initial load failure (no discussion loaded yet),
+        // show the loading skeleton rather than clearing error into a blank body.
+        if (isRefresh && hasDiscussionRef.current) {
+          setRefreshing(true);
+        } else {
+          setLoading(true);
+          setRefreshing(false);
+          setDiscussion(null);
+          setAvailable(true);
+        }
+        setError(null);
 
-      void client
-        .workspaceByCwd(nextTarget.workspaceCwd)
-        .getGitHubPullRequestDiscussion(nextTarget.prNumber, {
-          ...(nextTarget.queryCwd && nextTarget.querySessionId
-            ? {
-                cwd: nextTarget.queryCwd,
-                sessionId: nextTarget.querySessionId,
-              }
-            : {}),
-          repo: nextTarget.repo,
-          ...(refresh ? { refresh: true } : {}),
-          signal: controller.signal,
-        })
-        .then((res) => {
-          if (requestIdRef.current !== requestId) return;
-          abortRef.current = null;
-          setLoading(false);
-          setRefreshing(false);
-          setAvailable(res.available);
-          setDiscussion(res.available ? (res.discussion ?? null) : null);
-        })
-        .catch((err: unknown) => {
-          if (requestIdRef.current !== requestId || controller.signal.aborted) {
-            return;
-          }
-          abortRef.current = null;
-          setLoading(false);
-          setRefreshing(false);
-          setError(extractPrDiscussionErrorMessage(err));
-        });
+        void client
+          .workspaceByCwd(t.workspaceCwd)
+          .getGitHubPullRequestDiscussion(t.prNumber, {
+            ...(t.queryCwd && t.querySessionId
+              ? {
+                  cwd: t.queryCwd,
+                  sessionId: t.querySessionId,
+                }
+              : {}),
+            repo: t.repo,
+            ...(isRefresh ? { refresh: true } : {}),
+            signal: controller.signal,
+          })
+          .then((res) => {
+            if (requestIdRef.current !== requestId) return;
+            abortRef.current = null;
+            setLoading(false);
+            setRefreshing(false);
+            setAvailable(res.available);
+            setDiscussion(res.available ? (res.discussion ?? null) : null);
+          })
+          .catch((err: unknown) => {
+            if (
+              requestIdRef.current !== requestId ||
+              controller.signal.aborted
+            ) {
+              return;
+            }
+            abortRef.current = null;
+            // A disk-listed session's worktree need not be registered in this
+            // process's bridge; the route then rejects the pair with 400
+            // invalid_cwd. Retry once without it so cold sessions still load,
+            // and keep the stripped target so Refresh does not resend it.
+            if (
+              isPrDiscussionInvalidCwdError(err) &&
+              t.queryCwd &&
+              t.querySessionId
+            ) {
+              const stripped: ActivePrDiscussionTarget = {
+                ...t,
+                queryCwd: undefined,
+                querySessionId: undefined,
+              };
+              setTarget(stripped);
+              run(stripped, isRefresh);
+              return;
+            }
+            setLoading(false);
+            setRefreshing(false);
+            setError(extractPrDiscussionErrorMessage(err));
+          });
+      };
+      run(nextTarget, refresh);
     },
     [cancelInFlight, client],
   );

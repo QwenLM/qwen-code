@@ -113,6 +113,8 @@ export const PR_DISCUSSION_MESSAGES_EN: Record<string, MessageValue> = {
     'Note: this excerpt was truncated; check GitHub for full context.',
   'prDiscussion.prefill.omittedMiddleNote': (v) =>
     `Note: this thread has ${v?.count ?? 0} comments; only the first and latest are included.`,
+  'prDiscussion.prefill.omittedLaterNote': (v) =>
+    `Note: this thread has ${v?.count ?? 0} later comments; only the first is included.`,
   'prDiscussion.prefill.staleHeadNote': (v) =>
     `Note: report was generated for ${v?.reportSha ?? ''}, while current HEAD is ${v?.headSha ?? ''}.`,
   'prDiscussion.prefill.defaultAuthor': 'reviewer',
@@ -217,6 +219,8 @@ export const PR_DISCUSSION_MESSAGES_ZH: Record<string, MessageValue> = {
     '提示：此处内容已裁剪，完整上下文请查看 GitHub。',
   'prDiscussion.prefill.omittedMiddleNote': (v) =>
     `提示：该线程共 ${v?.count ?? 0} 条评论，此处仅包含首条与最新一条。`,
+  'prDiscussion.prefill.omittedLaterNote': (v) =>
+    `提示：该线程另有 ${v?.count ?? 0} 条后续评论，此处仅包含首条。`,
   'prDiscussion.prefill.staleHeadNote': (v) =>
     `提示：此验证报告对应旧提交 ${v?.reportSha ?? ''}，当前 HEAD 为 ${v?.headSha ?? ''}。`,
   'prDiscussion.prefill.defaultAuthor': '评审人',
@@ -321,6 +325,8 @@ export const PR_DISCUSSION_MESSAGES_ZH_TW: Record<string, MessageValue> = {
     '提示：此處內容已裁剪，完整上下文請檢視 GitHub。',
   'prDiscussion.prefill.omittedMiddleNote': (v) =>
     `提示：該執行緒共 ${v?.count ?? 0} 則留言，此處僅包含首則與最新一則。`,
+  'prDiscussion.prefill.omittedLaterNote': (v) =>
+    `提示：該執行緒另有 ${v?.count ?? 0} 則後續留言，此處僅包含首則。`,
   'prDiscussion.prefill.staleHeadNote': (v) =>
     `提示：此驗證報告對應舊提交 ${v?.reportSha ?? ''}，目前 HEAD 為 ${v?.headSha ?? ''}。`,
   'prDiscussion.prefill.defaultAuthor': '評審人',
@@ -431,6 +437,8 @@ export const PR_DISCUSSION_MESSAGES_RU: Record<string, MessageValue> = {
     'Примечание: фрагмент сокращён; полный контекст доступен на GitHub.',
   'prDiscussion.prefill.omittedMiddleNote': (v) =>
     `Примечание: в цепочке ${v?.count ?? 0} комментариев; включены только первый и последний.`,
+  'prDiscussion.prefill.omittedLaterNote': (v) =>
+    `Примечание: в цепочке ещё ${v?.count ?? 0} более поздних комментариев; включён только первый.`,
   'prDiscussion.prefill.staleHeadNote': (v) =>
     `Примечание: отчёт относится к ${v?.reportSha ?? ''}, текущий HEAD — ${v?.headSha ?? ''}.`,
   'prDiscussion.prefill.defaultAuthor': 'ревьюер',
@@ -551,6 +559,8 @@ export const PR_DISCUSSION_MESSAGES_AR: Record<string, MessageValue> = {
     'ملاحظة: تم اقتطاع هذا المقتطف؛ راجع GitHub للسياق الكامل.',
   'prDiscussion.prefill.omittedMiddleNote': (v) =>
     `ملاحظة: تضم هذه السلسلة ${v?.count ?? 0} تعليقات؛ تم تضمين الأول والأحدث فقط.`,
+  'prDiscussion.prefill.omittedLaterNote': (v) =>
+    `ملاحظة: تضم هذه السلسلة ${v?.count ?? 0} تعليقات لاحقة؛ تم تضمين الأول فقط.`,
   'prDiscussion.prefill.staleHeadNote': (v) =>
     `ملاحظة: التقرير لإيداع أقدم (${v?.reportSha ?? ''}) بينما HEAD الحالي هو ${v?.headSha ?? ''}.`,
   'prDiscussion.prefill.defaultAuthor': 'مراجع',

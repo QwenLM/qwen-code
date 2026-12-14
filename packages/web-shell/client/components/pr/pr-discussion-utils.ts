@@ -127,6 +127,18 @@ export function extractPrDiscussionErrorMessage(error: unknown): string {
   return String(error);
 }
 
+export function isPrDiscussionInvalidCwdError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const status = (error as { status?: unknown }).status;
+  const body = (error as { body?: unknown }).body;
+  return (
+    status === 400 &&
+    typeof body === 'object' &&
+    body !== null &&
+    (body as { error?: unknown }).error === 'invalid_cwd'
+  );
+}
+
 const PREFILL_EXCERPT_LIMIT = 800;
 
 function indentColumns(line: string): number {
@@ -259,10 +271,16 @@ export function formatThreadPrefillPrompt(
   if (thread.url) {
     lines.push(t('prDiscussion.prefill.link', { url: thread.url }));
   }
-  if (thread.commentCount > 2) {
+  if (thread.commentCount > 2 && thread.latestComment) {
     lines.push(
       t('prDiscussion.prefill.omittedMiddleNote', {
         count: thread.commentCount,
+      }),
+    );
+  } else if (thread.commentCount > 1) {
+    lines.push(
+      t('prDiscussion.prefill.omittedLaterNote', {
+        count: thread.commentCount - 1,
       }),
     );
   }

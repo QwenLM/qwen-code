@@ -2649,7 +2649,7 @@ with `available: false` outside a git repository (when no `repo` is supplied),
 workspace_mismatch` for an unresolvable workspace selector, `400 invalid_cwd`
 (body `{error, message}`, no `errorKind`) for a cwd outside the resolved
 workspace, `503 workspace_runtime_unavailable` for a registered-but-inactive
-runtime, `404 github_pr_not_found` when the pull request does not exist, and `502`
+runtime, `404 github_pr_not_found` when the pull request itself does not exist (a repository-level GraphQL `NOT_FOUND` is a `502` carrying the sanitized upstream message instead), and `502`
 (`github_cli_unavailable` or sanitized `github_pr_discussion_failed`) on host
 CLI or GraphQL failures. Responses carry `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`. The TypeScript SDK method is

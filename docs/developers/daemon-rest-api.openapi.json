@@ -3110,7 +3110,7 @@
             }
           },
           "404": {
-            "description": "The pull request was not found (github_pr_not_found).",
+            "description": "The pull request was not found (github_pr_not_found). Repository-level resolution failures return 502 with the sanitized upstream message.",
             "content": {
               "application/json": {
                 "schema": {

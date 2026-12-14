@@ -90,11 +90,31 @@ describe('formatThreadPrefillPrompt omission disclosure', () => {
   it('discloses omitted middle replies when commentCount exceeds two', () => {
     const prompt = formatThreadPrefillPrompt(
       makeDiscussion(),
-      makeThread({ commentCount: 4 }),
+      makeThread({
+        commentCount: 4,
+        latestComment: {
+          id: 'PRRC_4',
+          author: 'reviewer',
+          createdAt: '2026-12-13T04:30:00Z',
+          url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r4',
+          body: 'Latest published reply.',
+          truncated: false,
+        },
+      }),
       t,
     );
     expect(prompt).toContain('4 comments');
     expect(prompt).toContain('only the first and latest are included');
+  });
+
+  it('does not claim a latest reply when core omitted the pending one', () => {
+    const prompt = formatThreadPrefillPrompt(
+      makeDiscussion(),
+      makeThread({ commentCount: 4 }),
+      t,
+    );
+    expect(prompt).not.toContain('only the first and latest are included');
+    expect(prompt).toContain('3 later comments; only the first is included');
   });
 
   it('stays silent about omission for two-comment threads', () => {

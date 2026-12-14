@@ -515,8 +515,9 @@ interface FenceState {
 function updateFenceState(
   line: string,
   current: FenceState | null,
+  inList: boolean,
 ): { next: FenceState | null; isFenceLine: boolean } {
-  if (indentColumns(line) >= 4) {
+  if (indentColumns(line) >= 4 && !inList) {
     return { next: current, isFenceLine: false };
   }
   const trimmed = line.trimStart();
@@ -714,7 +715,9 @@ function maskForStructure(raw: string, keepComments = false): string {
     // sit on an indented / quoted / fence-looking line; only the char loop may
     // decide where it ends, so whole-line masks must not preempt it.
     if (!inComment && !openTicks) {
-      const { next, isFenceLine } = updateFenceState(line, fence);
+      if (/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) inList = true;
+      else if (line.trim() && indentColumns(line) < 4) inList = false;
+      const { next, isFenceLine } = updateFenceState(line, fence, inList);
       if (isFenceLine) {
         fence = next;
         out.push(' '.repeat(line.length));
@@ -724,8 +727,6 @@ function maskForStructure(raw: string, keepComments = false): string {
         out.push(' '.repeat(line.length));
         continue;
       }
-      if (/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) inList = true;
-      else if (line.trim() && indentColumns(line) < 4) inList = false;
       if (indentColumns(line) >= 4 && !inList) {
         out.push(' '.repeat(line.length));
         continue;
@@ -737,6 +738,9 @@ function maskForStructure(raw: string, keepComments = false): string {
     }
     let masked = '';
     let pos = 0;
+    // CommonMark code spans cannot cross a blank line; an unmatched opener
+    // must not mask the rest of the comment (headings included).
+    if (openTicks && line.trim() === '') openTicks = null;
     while (pos < line.length) {
       if (inComment) {
         const close = line.indexOf('-->', pos);
@@ -898,7 +902,7 @@ function stripDetailsBlocks(
   let cursor = 0;
   for (const f of folds) {
     const block = detailsBlockFromInner(raw.slice(f.openEnd, f.closeStart));
-    if (predicate && block && predicate(block)) {
+    if (block && (!predicate || predicate(block))) {
       parts.push(raw.slice(cursor, f.openStart));
       cursor = f.closeEnd;
     }
@@ -1363,7 +1367,8 @@ export function parsePullRequestDiscussionResponse(
       if (
         err.type === 'NOT_FOUND' &&
         path[0] === 'repository' &&
-        (path.length === 1 || (path.length === 2 && path[1] === 'pullRequest'))
+        path.length === 2 &&
+        path[1] === 'pullRequest'
       ) {
         throw new GhPullRequestNotFoundError();
       }

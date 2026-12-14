@@ -544,3 +544,9 @@ describe('PrDiscussionSheet', () => {
     expect(mockState.lastSheetQuery).toBe(MODEL_SHEET_QUERY);
   });
 });
+
+it('renders sheet timestamps in the selected UI language', () => {
+  renderSheet({}, 'zh-CN');
+  expect(document.body.textContent).toMatch(/\d+月\d+日/);
+  expect(document.body.textContent).not.toMatch(/Dec \d+/);
+});

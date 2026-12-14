@@ -13,7 +13,7 @@
 
 1. **零后台轮询开销**：仅在用户主动打开抽屉或点击刷新（`refresh=1`）时按需拉取，路由闭包内提供 30 秒 TTL 缓存与按 `(workspaceId, cwd, prNumber, repo)` 键控的单飞请求合并。
 2. **服务端结构化与硬边界裁剪**：单次不分页 GraphQL 查询拉取有界窗口，Core 解析器在硬字符上限内提取验证报告摘要、未解决非 `PENDING` 行内线程和最近顶层评论/评审，避免数百 KB 原始机器人评论撑爆移动端。
-3. **三处入口统一接入与纯前端预填**：统一接入侧栏（桌面 `SessionDetailsTooltip` 与移动 `SessionActionSheet`）、会话头（`SessionPrHeaderStatus`）和会话总览（`SessionOverviewPanel`），并在当前可写活跃会话中支持「一键预填到输入框」（纯前端预填，零远端 GitHub 写操作）。
+3. **三处入口统一接入与纯前端预填**：统一接入侧栏（桌面 `SessionDetailsTooltip` 与移动 `SessionActionSheet`）、会话头（`SessionPrHeaderStatus`）和会话总览（`SessionOverviewPanel`）。三处表面都渲染共享的 `SessionDetailsContent` PR 行——总览经其会话标题上的 `SessionDetailsTooltip`（桌面悬停、移动点按）到达——故查看动作只在一处实现；并在当前可写活跃会话中支持「一键预填到输入框」（纯前端预填，零远端 GitHub 写操作）。
 
 ## 2. 并行切片边界与共享契约
 
@@ -92,7 +92,7 @@
   - 「带入会话」（`onPrefillPrompt`）：仅当宿主为当前匹配的活跃可写会话提供回调时显示，将 PR 号、文件行号与摘要预填至输入框，不自动发送。
 - **三处入口统一接入**：
   - `SessionDetailsContent` 直接读取 `PrDiscussionContext`：仅在 daemon 具备 `workspace_github_pr_discussion`、工作区可信可操作（非 untrusted、非 standalone）且 PR 为可解析 GitHub PR URL 时展示入口按钮。
-  - `PrDiscussionProvider` 在 `App.tsx` 单点挂载，将 `App.tsx` 行数增量压到最低，同时无缝覆盖侧栏（桌面 `SessionDetailsTooltip` + 移动 `SessionActionSheet`）、会话头（`SessionPrHeaderStatus`）与会话总览（`SessionOverviewPanel`）。
+  - `PrDiscussionProvider` 在 `App.tsx` 单点挂载，将 `App.tsx` 行数增量压到最低，同时无缝覆盖侧栏（桌面 `SessionDetailsTooltip` + 移动 `SessionActionSheet`）、会话头（`SessionPrHeaderStatus`）与会话总览（`SessionOverviewPanel`）。会话头与总览间接到达查看动作：二者都渲染 `SessionDetailsTooltip`，其共享 `SessionDetailsContent` 持有 PR 行与查看按钮。
 - **国际化**：使用独立 `prDiscussion.*` 键前缀覆盖 EN / ZH-CN / RU（置于 `pr-discussion-messages.ts` 并配置 Vite transcript stub）、ZH-TW 与 AR，确保 `web-templates` 文档运行时体积零增长。
 
 ## 7. 验收标准

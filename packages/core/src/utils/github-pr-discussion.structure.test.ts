@@ -246,3 +246,125 @@ describe('R4 structural projection regressions', () => {
     expect(discussion.unresolvedThreads[0]?.severity).toBeUndefined();
   });
 });
+
+describe('R5 structural and error-mapping regressions', () => {
+  const verifyHeader = [
+    '<!-- qwen-triage:verify -->',
+    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
+    '<!-- qwen-triage:verify-verdict=failed:findings -->',
+    '**Sandboxed verification: ❌ not passed — findings detected**',
+    '',
+  ];
+  const reportOf = (lines: string[]) =>
+    parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_r5',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r5',
+              createdAt: '2026-12-13T04:10:00Z',
+              author: { __typename: 'User', login: 'qwen-code-review-bot' },
+              authorAssociation: 'COLLABORATOR',
+              body: [...verifyHeader, ...lines].join('\n'),
+            },
+          ],
+        },
+      }),
+      '2026-12-13T05:00:00Z',
+    ).verificationReport;
+
+  it('terminates an unmatched inline-code opener at a blank line', () => {
+    const report = reportOf([
+      'Inspect `src/a.ts (missing closing tick).',
+      '',
+      '## Findings',
+      '- F1: kept finding.',
+      '',
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '摘要正文。',
+      '</details>',
+    ]);
+    expect(report?.findingsMarkdown).toContain('F1: kept finding.');
+    expect(report?.summaryMarkdown).toContain('摘要正文。');
+    expect(report?.summaryMarkdown).not.toContain('## Findings');
+  });
+
+  it('opens a list-nested tilde fence so decoy headings stay masked', () => {
+    const report = reportOf([
+      '## Findings',
+      '- F1: first.',
+      '',
+      '- item',
+      '    ~~~',
+      '    ## Findings',
+      '    decoy inside fence',
+      '    ~~~',
+      '- F2: second.',
+    ]);
+    const findings = report?.findingsMarkdown ?? '';
+    expect(findings).toContain('F1: first.');
+    // The decoy heading inside the list-nested fence must not terminate the
+    // Findings capture: F2 survives and the fence stays section content.
+    expect(findings).toContain('F2: second.');
+    expect(findings.indexOf('F1: first.')).toBeLessThan(
+      findings.indexOf('F2: second.'),
+    );
+    expect(findings).toContain('decoy inside fence');
+  });
+
+  it('strips verification-log folds from the English summary fallback', () => {
+    const report = reportOf([
+      '<details>',
+      '<summary>Verification log</summary>',
+      'Ran 12 assertions in 41s.',
+      '</details>',
+      '',
+      '## Findings',
+      '- F1: finding.',
+    ]);
+    expect(report?.summaryMarkdown ?? '').not.toContain('Verification log');
+    expect(report?.summaryMarkdown ?? '').not.toContain('Ran 12 assertions');
+    expect(report?.findingsMarkdown).toContain('F1: finding.');
+  });
+
+  it('maps repository-level NOT_FOUND to an upstream error, not PR not-found', () => {
+    const payload = JSON.stringify({
+      data: { repository: null },
+      errors: [
+        {
+          type: 'NOT_FOUND',
+          path: ['repository'],
+          message:
+            'Could not resolve to a Repository with the name owner/repo.',
+        },
+      ],
+    });
+    expect(() => parsePullRequestDiscussionResponse(payload)).toThrow(
+      /Could not resolve to a Repository/,
+    );
+  });
+
+  it('keeps pullRequest-level NOT_FOUND as not-found', () => {
+    const payload = JSON.stringify({
+      data: { repository: { pullRequest: null } },
+      errors: [
+        {
+          type: 'NOT_FOUND',
+          path: ['repository', 'pullRequest'],
+          message: 'Could not resolve to a PullRequest with the number 42.',
+        },
+      ],
+    });
+    try {
+      parsePullRequestDiscussionResponse(payload);
+      throw new Error('expected throw');
+    } catch (err) {
+      expect((err as Error).constructor.name).toBe(
+        'GhPullRequestNotFoundError',
+      );
+    }
+  });
+});

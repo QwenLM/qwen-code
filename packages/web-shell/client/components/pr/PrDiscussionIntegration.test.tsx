@@ -618,3 +618,72 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
     expect(getDiscussion).toHaveBeenCalledTimes(2);
   });
 });
+
+it('retries once without cwd/sessionId when a cold worktree session draws invalid_cwd', async () => {
+  const invalidCwd = Object.assign(
+    new Error('The supplied cwd is invalid or outside the workspace'),
+    {
+      status: 400,
+      body: {
+        error: 'invalid_cwd',
+        message: 'The supplied cwd is invalid or outside the workspace',
+      },
+    },
+  );
+  const getDiscussion = vi
+    .fn()
+    .mockRejectedValueOnce(invalidCwd)
+    .mockResolvedValue(makeOkResult());
+  const workspaceByCwd = vi.fn(() => ({
+    getGitHubPullRequestDiscussion: getDiscussion,
+  }));
+  const portalRoot = document.createElement('div');
+  document.body.appendChild(portalRoot);
+  const coldSession = makeSession({
+    sessionId: 'sess-cold',
+    worktree: {
+      slug: 'wt-cold',
+      path: '/work/repo/.qwen/worktrees/wt-cold',
+      branch: 'feat/cold',
+    },
+  });
+
+  render(
+    <I18nProvider language="en">
+      <WebShellPortalRootContext.Provider value={portalRoot}>
+        <PrDiscussionProvider
+          client={{ workspaceByCwd } as never}
+          features={['workspace_github_pr_discussion']}
+          workspaces={WORKSPACES}
+          primaryWorkspaceCwd={WORKSPACE_CWD}
+          activeSessionId="sess-1"
+          canPrefillActiveSession={false}
+          onPrefillPrompt={vi.fn()}
+        >
+          <SessionDetailsContent
+            session={coldSession}
+            label="Cold"
+            time="now"
+            completedUnread={false}
+          />
+        </PrDiscussionProvider>
+      </WebShellPortalRootContext.Provider>
+    </I18nProvider>,
+  );
+
+  fireEvent.click(
+    document.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-discussion="${PR.url}"]`,
+    )!,
+  );
+  await waitFor(() => {
+    expect(screen.getByTestId('pr-discussion-verification-panel')).toBeTruthy();
+  });
+  expect(getDiscussion).toHaveBeenCalledTimes(2);
+  const firstOpts = getDiscussion.mock.calls[0][1];
+  const secondOpts = getDiscussion.mock.calls[1][1];
+  expect(firstOpts.cwd).toBe('/work/repo/.qwen/worktrees/wt-cold');
+  expect(firstOpts.sessionId).toBe('sess-cold');
+  expect(secondOpts.cwd).toBeUndefined();
+  expect(secondOpts.sessionId).toBeUndefined();
+});
