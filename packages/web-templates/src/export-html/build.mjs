@@ -216,7 +216,22 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // guard passes and the third-party input mix is unchanged. Re-track the
 // merged measurement and retain the derived 713 / 1,713 byte warning and
 // ceiling margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_201_583;
+// Main 270bb760ac measures 2,198,643 JS bytes (CI run 49137140822). Managed
+// tool-card details (#20386: missing-data notes, the edit/write text fallback
+// and two catalog keys) add 1,414: 2,197,239 against 2,198,653 on base
+// cb47df9f43 (CI runs 49076204862 and 49137421770); merged onto main
+// 87934284a4 the tree measures 2,200,057 (CI run 49199111404). Main
+// e6d3557045 alone measures 2,198,703 and the merged tree 2,200,117, the same
+// +1,414, locally on Node 22.22.2 with FORBIDDEN_DOCUMENT_INPUTS passing.
+// Re-track with the same 713 / 1,713 margins.
+// Merged main 22ac575c08e9 (#20337 scheduled-task session hiding, #20302
+// same-origin markdown image proxy, #20386 Managed tool-card saved details,
+// #20343 touch-caret snapshot reuse) with the trajectory branch measures
+// 2,203,485 injected JS bytes on this host's full build; the forbidden-input
+// guard passes and the third-party input mix is unchanged. Re-track the
+// merged measurement and retain the derived 713 / 1,713 byte warning and
+// ceiling margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_485;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
