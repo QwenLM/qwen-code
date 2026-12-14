@@ -20,14 +20,20 @@ import type {
   WriteTextFileResponse,
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MAX_CRON_GATE_CHARS } from '@qwen-code/qwen-code-core/services/cron-gate.js';
 import {
-  APPROVAL_MODES,
   isValidCronTaskRoutingId,
-  MAX_CRON_GATE_CHARS,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   MAX_SCHEDULED_TASK_DELIVERIES,
-  SESSION_PR_URL_MAX_LENGTH,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SESSION_PR_URL_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  MAX_CONCURRENT_SUB_SESSION_QUERIES,
+  MAX_SUB_SESSION_QUERY_TASK_IDS,
+  MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
+  MAX_SUB_SESSION_TASK_ID_CHARS,
+} from '@qwen-code/qwen-code-core/subSessionConstants';
 import {
   hasOwnMetaKey,
   readAndUnlinkStagedPayload,
@@ -72,6 +78,7 @@ import {
 } from './workflow-ancestor-trust.js';
 import { isValidExternalToolGuardDenialReason } from './externalToolGuard.js';
 import type {
+  BridgeOptions,
   ChannelDeliveryErrorCode,
   ChannelDeliveryHandler,
   ChannelDeliveryHostResult,
@@ -93,10 +100,15 @@ import {
   LIVE_TASK_TOOL_NAMES,
   MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS,
   MAX_LIVE_SPEAK_TO_USER_MESSAGE_CHARS,
+  MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_NAME_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
   MAX_SUB_SESSION_PROMPT_CHARS,
 } from './bridgeOptions.js';
+import {
+  isValidSubSessionBaseRef,
+  mergeSubSessionDependencies,
+} from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import { CANCEL_VOTE_SENTINEL } from './permissionMediator.js';
 import {
@@ -539,6 +551,8 @@ function extractSessionUpdateArtifacts(
   updateMeta: Record<string, unknown> | undefined,
   limit: number,
   sessionId: string,
+  turnId?: string,
+  turnOrder?: number,
 ): SessionArtifactInput[] {
   const rawArtifacts = updateMeta?.['artifacts'];
   if (!Array.isArray(rawArtifacts)) {
@@ -571,6 +585,8 @@ function extractSessionUpdateArtifacts(
     (artifact) => ({
       ...artifactPayloadFields(artifact),
       source: 'tool' as const,
+      ...(turnId ? { turnId } : {}),
+      ...(turnOrder !== undefined ? { turnOrder } : {}),
       toolCallId,
       toolName,
     }),
@@ -1142,7 +1158,10 @@ export class BridgeClient implements Client {
       entry: BridgeClientSessionEntry,
       timestamp: string,
     ) => void,
+    private readonly onQuerySubSessions?: BridgeOptions['onQuerySubSessions'],
   ) {}
+
+  private readonly subSessionQueries = new Map<string, AbortController>();
 
   async requestPermission(
     params: RequestPermissionRequest,
@@ -1390,6 +1409,7 @@ export class BridgeClient implements Client {
   prepareSessionUpdateFrames(
     params: SessionNotification,
     entry?: BridgeClientSessionEntry,
+    source: 'live' | 'replay' = 'live',
   ): PreparedSessionUpdateFrames {
     const executionMeta = params.update._meta;
     const backgroundWorkflowApproval =
@@ -1400,12 +1420,14 @@ export class BridgeClient implements Client {
     const backgroundTurn = backgroundWorkflowApproval
       ? undefined
       : parseBackgroundNotificationTurn(executionMeta?.['backgroundTurn']);
-    const toolPromptId = executionMeta?.['promptId'];
+    const rawPromptId = executionMeta?.['promptId'];
+    const metadataPromptId =
+      typeof rawPromptId === 'string' && rawPromptId.length > 0
+        ? rawPromptId
+        : undefined;
     const explicitToolPromptId =
-      params.update.sessionUpdate === 'tool_call_update' &&
-      typeof toolPromptId === 'string' &&
-      toolPromptId.length > 0
-        ? toolPromptId
+      params.update.sessionUpdate === 'tool_call_update'
+        ? metadataPromptId
         : undefined;
     const promptId = outsideTurn
       ? undefined
@@ -1477,12 +1499,25 @@ export class BridgeClient implements Client {
       typeof originalTs === 'number' && Number.isFinite(originalTs)
         ? originalTs
         : undefined;
+    // Foreground replay carries the admitted id on the user frame, not the
+    // tool result. Remember it for late writes without changing the envelope.
+    const orderTurnId =
+      source === 'replay' &&
+      params.update.sessionUpdate === 'user_message_chunk'
+        ? (metadataPromptId ?? turn.promptId)
+        : turn.promptId;
+    const turnOrder =
+      orderTurnId && entry?.artifacts
+        ? entry.artifacts.resolveTurnOrder?.(orderTurnId, source)
+        : undefined;
     const artifacts = entry?.artifacts
       ? extractSessionUpdateArtifacts(
           params,
           updateMeta,
           entry.artifacts.inputBatchLimit(),
           entry.sessionId,
+          turn.promptId,
+          turnOrder,
         )
       : [];
     const publishParams = sanitizeSessionUpdateArtifacts(params, updateMeta);
@@ -1515,6 +1550,7 @@ export class BridgeClient implements Client {
       const prepared = this.prepareSessionUpdateFrames(
         { sessionId: entry.sessionId, update },
         entry,
+        'replay',
       );
       frames.push(...prepared.frames);
       if (options.ingestArtifacts !== false && prepared.artifacts.length > 0) {
@@ -1546,6 +1582,7 @@ export class BridgeClient implements Client {
       const prepared = this.prepareSessionUpdateFrames(
         { sessionId: entry.sessionId, update },
         entry,
+        'replay',
       );
       if (prepared.artifacts.length === 0) continue;
       const ingested = await this.upsertAndPublishArtifactsReady(
@@ -1799,6 +1836,12 @@ export class BridgeClient implements Client {
         throw RequestError.invalidParams(undefined, 'Invalid daemon link name');
       }
       return { ...(await resolve(callerSessionId, workspace, daemon)) };
+    }
+    if (
+      method === SERVE_CONTROL_EXT_METHODS.querySubSessions ||
+      method === SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery
+    ) {
+      return this.handleSubSessionQuery(method, params);
     }
     if (method === SERVE_CONTROL_EXT_METHODS.createSubSession) {
       return this.handleCreateSubSession(params);
@@ -2534,13 +2577,11 @@ export class BridgeClient implements Client {
     const daemon = params['daemon'];
     if (
       daemon !== undefined &&
-      (!isDaemonLinkName(daemon) ||
-        workspace === undefined ||
-        params['sessionId'] !== undefined)
+      (!isDaemonLinkName(daemon) || workspace === undefined)
     ) {
       throw RequestError.invalidParams(
         undefined,
-        '`daemon` must be a link name, requires `workspace`, and cannot be combined with `sessionId`',
+        '`daemon` must be a link name and requires `workspace`',
       );
     }
     if (
@@ -2612,8 +2653,94 @@ export class BridgeClient implements Client {
         `\`groupId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters and is only supported for scheduled-task runs`,
       );
     }
+    const isolation = params['isolation'];
+    if (
+      isolation !== undefined &&
+      (isolation !== 'worktree' ||
+        workspace !== undefined ||
+        sessionId !== undefined ||
+        isScheduledTaskRunSource(source))
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Only new local, unscheduled sub-sessions support isolation: "worktree".',
+      );
+    }
+    const baseSessionId = params['baseSessionId'];
+    const baseRef = params['baseRef'];
+    const rawDependencies = params['dependsOnSessionIds'];
+    if (
+      (baseSessionId !== undefined ||
+        baseRef !== undefined ||
+        rawDependencies !== undefined) &&
+      isolation !== 'worktree'
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`baseSessionId`, `baseRef` and `dependsOnSessionIds` require isolation: "worktree".',
+      );
+    }
+    if (baseSessionId !== undefined && baseRef !== undefined) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`baseSessionId` and `baseRef` are mutually exclusive',
+      );
+    }
+    if (
+      baseSessionId !== undefined &&
+      !isValidCronTaskRoutingId(baseSessionId)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`baseSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+      );
+    }
+    if (baseRef !== undefined && !isValidSubSessionBaseRef(baseRef)) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`baseRef` must be a single Git ref or commit SHA: no leading "-", no whitespace or control characters, and no "..", "@{" or "\\"',
+      );
+    }
+    let dependsOnSessionIds: string[] | undefined;
+    if (rawDependencies !== undefined) {
+      if (
+        !Array.isArray(rawDependencies) ||
+        rawDependencies.length === 0 ||
+        rawDependencies.length > MAX_SUB_SESSION_DEPENDENCIES
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          `\`dependsOnSessionIds\` must be a non-empty array of at most ${MAX_SUB_SESSION_DEPENDENCIES} session ids`,
+        );
+      }
+      const ids: string[] = [];
+      for (const id of rawDependencies) {
+        if (!isValidCronTaskRoutingId(id)) {
+          throw RequestError.invalidParams(
+            undefined,
+            `\`dependsOnSessionIds\` entries must be non-empty strings of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+          );
+        }
+        ids.push(id);
+      }
+      dependsOnSessionIds = ids;
+    }
+    const dependencies = mergeSubSessionDependencies(
+      dependsOnSessionIds,
+      typeof baseSessionId === 'string' ? baseSessionId : undefined,
+    );
+    if (dependencies && dependencies.length > MAX_SUB_SESSION_DEPENDENCIES) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`dependsOnSessionIds\` plus \`baseSessionId\` exceeds the ${MAX_SUB_SESSION_DEPENDENCIES}-dependency limit after deduplication`,
+      );
+    }
     const result = await this.onCreateSubSession({
       prompt,
+      ...(isolation === 'worktree' ? { isolation } : {}),
+      ...(typeof baseSessionId === 'string' ? { baseSessionId } : {}),
+      ...(typeof baseRef === 'string' ? { baseRef } : {}),
+      ...(dependencies ? { dependsOnSessionIds: dependencies } : {}),
       completion,
       ...(typeof model === 'string' ? { model } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
@@ -2634,6 +2761,7 @@ export class BridgeClient implements Client {
     });
     return {
       sessionId: result.sessionId,
+      ...(result.worktreePath ? { worktreePath: result.worktreePath } : {}),
       ...(result.workspaceCwd !== undefined
         ? { workspaceCwd: result.workspaceCwd }
         : {}),
@@ -2646,6 +2774,83 @@ export class BridgeClient implements Client {
         : {}),
       ...(result.taskId !== undefined ? { taskId: result.taskId } : {}),
     };
+  }
+
+  abortSubSessionQueries(): void {
+    for (const controller of this.subSessionQueries.values())
+      controller.abort();
+  }
+
+  private async handleSubSessionQuery(
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!this.onQuerySubSessions) throw RequestError.methodNotFound(method);
+    const callerSessionId = this.requireSubSessionCaller(params);
+    const { requestId, taskIds, mode, timeoutMs } = params;
+    if (
+      typeof requestId !== 'string' ||
+      requestId.length > MAX_SUB_SESSION_TASK_ID_CHARS ||
+      !requestId.trim()
+    ) {
+      throw RequestError.invalidParams(undefined, 'Invalid query requestId');
+    }
+    const key = JSON.stringify([callerSessionId, requestId]);
+    if (method === SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery) {
+      this.subSessionQueries.get(key)?.abort();
+      return {};
+    }
+    if (this.subSessionQueries.has(key)) {
+      throw RequestError.invalidParams(undefined, 'Duplicate query requestId');
+    }
+    if (this.subSessionQueries.size >= MAX_CONCURRENT_SUB_SESSION_QUERIES) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Too many concurrent sub-session queries',
+      );
+    }
+    const controller = new AbortController();
+    this.subSessionQueries.set(key, controller);
+    try {
+      if (
+        taskIds === undefined &&
+        mode === undefined &&
+        timeoutMs === undefined
+      ) {
+        return await this.onQuerySubSessions(
+          { callerSessionId },
+          controller.signal,
+        );
+      }
+      if (
+        !Array.isArray(taskIds) ||
+        taskIds.length < 1 ||
+        taskIds.length > MAX_SUB_SESSION_QUERY_TASK_IDS ||
+        !taskIds.every(
+          (id): id is string =>
+            typeof id === 'string' &&
+            id.length <= MAX_SUB_SESSION_TASK_ID_CHARS &&
+            /^\S+$/.test(id),
+        ) ||
+        new Set(taskIds).size !== taskIds.length ||
+        (mode !== 'all' && mode !== 'any') ||
+        typeof timeoutMs !== 'number' ||
+        !Number.isInteger(timeoutMs) ||
+        timeoutMs < 0 ||
+        timeoutMs > MAX_SUB_SESSION_QUERY_TIMEOUT_MS
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid sub-session query',
+        );
+      }
+      return await this.onQuerySubSessions(
+        { callerSessionId, taskIds, mode, timeoutMs },
+        controller.signal,
+      );
+    } finally {
+      this.subSessionQueries.delete(key);
+    }
   }
 
   private requireSubSessionCaller(params: Record<string, unknown>): string {
@@ -3483,6 +3688,29 @@ export class BridgeClient implements Client {
       typeof params['toolCallId'] === 'string'
         ? params['toolCallId']
         : undefined;
+    const daemonPromptId =
+      typeof params['daemonPromptId'] === 'string' &&
+      params['daemonPromptId'].trim()
+        ? params['daemonPromptId'].trim()
+        : undefined;
+    const fallbackPromptId =
+      typeof params['promptId'] === 'string' && params['promptId'].trim()
+        ? params['promptId'].trim()
+        : undefined;
+    const baseTurn = currentTurnMetadata(entry);
+    // Prefer the daemon's admitted turn ID (`daemonPromptId` from invocation
+    // context, then active daemon turn metadata) over the child-generated
+    // history `promptId`, and never promote a child history key to the SSE
+    // envelope's `promptId` correlation field.
+    const envelopePromptId = daemonPromptId ?? baseTurn.promptId;
+    const turnId = envelopePromptId ?? fallbackPromptId;
+    const turnOrder = turnId
+      ? entry.artifacts.resolveTurnOrder?.(turnId)
+      : undefined;
+    const turn =
+      envelopePromptId === baseTurn.promptId
+        ? baseTurn
+        : { promptId: envelopePromptId };
     const artifacts = extractCappedArtifactInputs(
       rawArtifacts,
       entry.artifacts.inputBatchLimit(),
@@ -3491,12 +3719,13 @@ export class BridgeClient implements Client {
       (artifact) => ({
         ...artifactPayloadFields(artifact),
         source: 'hook' as const,
+        ...(turnId ? { turnId } : {}),
+        ...(turnOrder !== undefined ? { turnOrder } : {}),
         hookEventName,
         toolName,
         toolCallId,
       }),
     );
-    const turn = currentTurnMetadata(entry);
     await this.upsertAndPublishArtifacts(entry, artifacts, undefined, turn);
   }
 

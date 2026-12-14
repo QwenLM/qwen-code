@@ -56,7 +56,11 @@ describe.each(workflows)('$path failure reporting', ({ path, ...meta }) => {
     expect(job.if).toContain("needs.build.result == 'success'");
     expect(job.if).toContain("needs.publish.result == 'success'");
     expect(job.if.split(/\s*&&\s*/)).toContain(publishCondition);
-    expect(job.permissions).toEqual({ contents: 'read', issues: 'write' });
+    expect(job.permissions).toEqual({
+      contents: 'read',
+      issues: 'write',
+      'pull-requests': 'read',
+    });
 
     const checkout = job.steps.find(
       (step) => step.name === 'Checkout release workflow scripts',
@@ -386,6 +390,10 @@ describe('reconcile-failure title matching', () => {
           '  cat "$GH_ISSUES"\n' +
           '  exit 0\n' +
           'fi\n' +
+          'if [ "$1" = api ] && [ "$2" = graphql ]; then\n' +
+          '  printf \'%s\\n\' \'{"data":{"repository":{"issue":{"timelineItems":{"pageInfo":{"hasPreviousPage":false},"nodes":[]}}}}}\'\n' +
+          '  exit 0\n' +
+          'fi\n' +
           'if [ "$1" = issue ] && [ "$2" = edit ]; then\n' +
           '  exit 1\n' +
           'fi\n' +
@@ -414,6 +422,9 @@ describe('reconcile-failure title matching', () => {
         );
         expect(result.status, result.stderr).toBe(0);
         const calls = readFileSync(ghLog, 'utf8');
+        expect(calls).toContain('number=202');
+        expect(calls).not.toContain('number=101');
+        expect(calls).not.toContain('number=303');
         expect(calls).toContain('issue close 202');
         expect(calls).not.toContain('issue close 101');
         expect(calls).not.toContain('issue close 303');

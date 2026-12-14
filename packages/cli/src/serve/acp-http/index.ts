@@ -10,10 +10,8 @@ import type { Duplex } from 'node:stream';
 import type { Application, Request, Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
@@ -613,6 +611,8 @@ export interface AcpHttpMountSnapshot {
   connectionCount: number;
   wsStreams: number;
   preAttachGuardFailures: number;
+  /** Number of live ACP child shards currently serving this workspace mount. */
+  activeAcpChildren?: number;
 }
 
 export interface AcpHttpConnectionDiagnostic extends AcpConnectionDiagnostic {
@@ -942,6 +942,9 @@ export function mountAcpHttp(
             sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
           };
     },
+    undefined,
+    (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) !== undefined,
+    opts.workspaceRegistry,
   );
   dispatcherRef.current = dispatcher;
 
@@ -1468,6 +1471,8 @@ export function mountAcpHttp(
       rt.provenance === 'live-conversation'
         ? opts.standaloneSessionService
         : undefined,
+      (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) === rt,
+      opts.workspaceRegistry,
     );
     secondaryDispatcherRef.current = secondaryDispatcher;
     return {

@@ -1,4 +1,5 @@
 {{- $internalTlsEnabled := include "managed-agent.internalTlsEnabled" . -}}
+{{- $eventTransportEnabled := include "managed-agent.eventTransportEnabled" . -}}
 Managed Agent exposes a signed API on Service {{ .Release.Name }} (port 8080).
 {{- if $internalTlsEnabled }}
 Control-plane replicas run in Deployment {{ .Release.Name }} ({{ .Values.server.replicas }} replica(s)) and pull-only Hosted Harnesses run independently in Deployment {{ .Release.Name }}-harness ({{ .Values.harness.replicas }} replica(s)), communicating over internal HTTPS Service {{ .Release.Name }}-internal (port 8081) using TLS Secret {{ include "managed-agent.internalTlsSecret" . }}.
@@ -15,6 +16,19 @@ Close every tool Session and confirm physical holders are clear before replacing
 {{ else }}
 Workspace tools are disabled.
 {{ end }}
+{{- if $eventTransportEnabled }}
+{{- $eventTransportSecret := default "" .Values.eventTransport.existingSecret | toString | trim }}
+External RocketMQ EventTransport is enabled (endpoints: {{ default "" .Values.eventTransport.endpoints | toString | trim }}, topic: {{ default "" .Values.eventTransport.topic | toString | trim }}, TLS: {{ ternary "enabled" "disabled" .Values.eventTransport.sslEnabled }}).
+Ensure the RocketMQ 5.5+ broker pre-creates LITE topic {{ default "" .Values.eventTransport.topic | toString | trim }} and LITE consumer groups {{ default "" .Values.eventTransport.capabilityProbeGroup | toString | trim }}, {{ default "" .Values.eventTransport.wakeBootstrapGroup | toString | trim }}, and {{ default "" .Values.eventTransport.ownerGroup | toString | trim }}.
+EventTransport is excluded from Kubernetes readiness probes so server Pods start degraded and reconnect in the background during broker outages.
+{{- if $eventTransportSecret }}
+Rotating access-key or secret-key in Secret {{ $eventTransportSecret }} takes effect after restarting the server Deployment:
+  kubectl -n {{ .Release.Namespace }} rollout restart deployment/{{ .Release.Name }}
+{{- if empty (lookup "v1" "Secret" .Release.Namespace $eventTransportSecret) }}
+Note: Helm could not inspect external EventTransport Secret {{ $eventTransportSecret }} during rendering; ensure it exists in namespace {{ .Release.Namespace }} with access-key and secret-key.
+{{- end }}
+{{- end }}
+{{- end }}
 
 Connect locally:
   kubectl -n {{ .Release.Namespace }} port-forward service/{{ .Release.Name }} 8080:8080

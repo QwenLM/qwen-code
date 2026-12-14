@@ -29,19 +29,31 @@ import {
   resolveSessionScanner,
 } from './session-scanner.js';
 import {
+  admitSessionScan,
+  clearSessionScanGateForBinary,
+} from './session-scan-gate.js';
+import {
   getRustSessionSearchMinBytes,
   getRustSessionSearchMinFiles,
   isRustSessionSearchDisabled,
   resetSessionSearchScannerForTesting,
+  resetSessionSearchTextBuildForTesting,
   searchSessionContentInDir,
   searchSessionsWithRust,
+  setSearchTotalTimeoutForTesting,
   setSessionSearchSpawnForTesting,
+  setSessionSearchTextBuildForTesting,
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
 import {
   SessionService,
   type SessionContentSearchHit,
 } from './sessionService.js';
+
+/** Unwraps the hit array; the result envelope is asserted separately. */
+const searchInDir = async (
+  options: Parameters<typeof searchSessionContentInDir>[0],
+) => (await searchSessionContentInDir(options)).hits;
 
 function detectLocalScannerIgnoringDisableEnv(): boolean {
   const prevScan = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
@@ -116,12 +128,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     cwd = path.join(runtimeBaseDir, 'workspace');
     fs.mkdirSync(cwd, { recursive: true });
     service = new SessionService(cwd, { runtimeBaseDir });
+    // Detached background builds have their own test suite; keep the dual-track
+    // search-parity suite deterministic with zero unawaited background spawns.
+    setSessionSearchTextBuildForTesting(false);
   });
 
   afterEach(() => {
     vi.unstubAllEnvs();
     resetSessionScannerCacheForTesting();
     resetSessionSearchScannerForTesting();
+    resetSessionSearchTextBuildForTesting();
   });
 
   function chatsDir(): string {
@@ -159,9 +175,11 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
 
   // `search-sessions` stdout is metadata-only (match events carry offsets and
   // lengths, fallback events a name), so the default maxBuffer is the right
-  // fail-fast ceiling even for oversized-line fixtures.
+  // fail-fast ceiling even for oversized-line fixtures. Strip wall-clock
+  // throttled `progress` heartbeats so `--threads 1` vs `--threads 4` parity
+  // assertions stay deterministic under host load.
   function runSearchCli(query: string, threads: number): string {
-    return execFileSync(
+    const raw = execFileSync(
       resolveSessionScanner()!,
       [
         'search-sessions',
@@ -174,6 +192,17 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       ],
       { input: query, encoding: 'utf8' },
     );
+    return raw
+      .split('\n')
+      .filter((line) => {
+        if (!line) return true;
+        try {
+          return (JSON.parse(line) as { type?: unknown }).type !== 'progress';
+        } catch {
+          return true;
+        }
+      })
+      .join('\n');
   }
 
   async function runParity(
@@ -231,11 +260,23 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
           buf = buf.slice(nl + 1);
           if (line) {
             try {
-              const ev = JSON.parse(line) as { type?: unknown };
+              const ev = JSON.parse(line) as {
+                type?: unknown;
+                scannedFiles?: unknown;
+                totalFiles?: unknown;
+              };
               if (ev.type === 'header') sawHeader = true;
               else if (ev.type === 'done') sawDone = true;
               else if (ev.type === 'fallback') fallbackEvents += 1;
-              else if (ev.type !== 'match') sawInvalidLine = true;
+              else if (ev.type === 'progress') {
+                if (
+                  !Number.isSafeInteger(ev.scannedFiles) ||
+                  !Number.isSafeInteger(ev.totalFiles) ||
+                  (ev.scannedFiles as number) > (ev.totalFiles as number)
+                ) {
+                  sawInvalidLine = true;
+                }
+              } else if (ev.type !== 'match') sawInvalidLine = true;
             } catch {
               sawInvalidLine = true;
             }
@@ -257,7 +298,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     let lstatCalls = 0;
     let openCalls = 0;
     try {
-      rustHits = await service.searchSessionContent(query, options);
+      rustHits = (await service.searchSessionContent(query, options)).hits;
       await closedPromise;
     } finally {
       // Capture spy counts BEFORE mockRestore(), which clears mock.calls in @vitest/spy.
@@ -294,7 +335,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     }
 
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '1');
-    const jsHits = await service.searchSessionContent(query, options);
+    const jsHits = (await service.searchSessionContent(query, options)).hits;
 
     expect(rustHits).toEqual(jsHits);
     return rustHits;
@@ -622,7 +663,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
     vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
 
-    const hits = await searchSessionContentInDir({
+    const hits = await searchInDir({
       chatsDir: chatsDir(),
       query: 'crash-recovery-needle',
       belongsToProject: async () => true,
@@ -664,24 +705,28 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
 
       setSessionSearchSpawnForTesting(fakeSpawn);
       expect(
-        await searchSessionsWithRust({
-          chatsDir: chatsDir(),
-          lowerQuery: 'x',
-          maxFiles: 10,
-          maxResults: 5,
-          belongsToProject: async () => true,
-          binaryPath: fakeBin,
-        }),
+        (
+          await searchSessionsWithRust({
+            chatsDir: chatsDir(),
+            lowerQuery: 'x',
+            maxFiles: 10,
+            maxResults: 5,
+            belongsToProject: async () => true,
+            binaryPath: fakeBin,
+          })
+        )?.hits,
       ).toBeUndefined();
       expect(
-        await searchSessionsWithRust({
-          chatsDir: chatsDir(),
-          lowerQuery: 'x',
-          maxFiles: 10,
-          maxResults: 5,
-          belongsToProject: async () => true,
-          binaryPath: fakeBin,
-        }),
+        (
+          await searchSessionsWithRust({
+            chatsDir: chatsDir(),
+            lowerQuery: 'x',
+            maxFiles: 10,
+            maxResults: 5,
+            belongsToProject: async () => true,
+            binaryPath: fakeBin,
+          })
+        )?.hits,
       ).toBeUndefined();
       return calls;
     };
@@ -752,14 +797,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     }) as unknown as SessionSearchSpawn;
 
     setSessionSearchSpawnForTesting(fakeSpawn);
-    const hits = await searchSessionsWithRust({
-      chatsDir: chatsDir(),
-      lowerQuery: 'stale-offset-needle',
-      maxFiles: 10,
-      maxResults: 5,
-      belongsToProject: async () => true,
-      binaryPath: fakeBin,
-    });
+    const hits = (
+      await searchSessionsWithRust({
+        chatsDir: chatsDir(),
+        lowerQuery: 'stale-offset-needle',
+        maxFiles: 10,
+        maxResults: 5,
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      })
+    )?.hits;
     expect(hits).toHaveLength(1);
     expect(hits?.[0]?.sessionId).toBe(SESSION_1);
     expect(hits?.[0]?.snippet).toContain('stale-offset-needle');
@@ -819,14 +866,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     }) as unknown as SessionSearchSpawn;
 
     setSessionSearchSpawnForTesting(fakeSpawn);
-    const hits = await searchSessionsWithRust({
-      chatsDir: chatsDir(),
-      lowerQuery: 'early-stop-needle',
-      maxFiles: 10,
-      maxResults: 1,
-      belongsToProject: async () => true,
-      binaryPath: fakeBin,
-    });
+    const hits = (
+      await searchSessionsWithRust({
+        chatsDir: chatsDir(),
+        lowerQuery: 'early-stop-needle',
+        maxFiles: 10,
+        maxResults: 1,
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      })
+    )?.hits;
     expect(killCalled).toBe(true);
     expect(hits).toHaveLength(1);
     expect(hits?.[0]?.sessionId).toBe(SESSION_1);
@@ -1125,14 +1174,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       }) as unknown as SessionSearchSpawn;
       mod.setSessionSearchSpawnForTesting(fakeSpawn);
 
-      const rustHits = await mod.searchSessionsWithRust({
-        chatsDir: chatsDir(),
-        lowerQuery: 'unverifiable-needle',
-        maxFiles: 10,
-        maxResults: 5,
-        belongsToProject: async () => true,
-        binaryPath: fakeBin,
-      });
+      const rustHits = (
+        await mod.searchSessionsWithRust({
+          chatsDir: chatsDir(),
+          lowerQuery: 'unverifiable-needle',
+          maxFiles: 10,
+          maxResults: 5,
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+        })
+      )?.hits;
       expect(rustHits).toEqual([]);
       expect(openSpy).toHaveBeenCalledTimes(1);
       mod.resetSessionSearchScannerForTesting();
@@ -1228,14 +1279,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       }) as unknown as SessionSearchSpawn;
 
       mod.setSessionSearchSpawnForTesting(fakeSpawn);
-      const hits = await mod.searchSessionsWithRust({
-        chatsDir: chatsDir(),
-        lowerQuery: 'bigint-ino-needle',
-        maxFiles: 10,
-        maxResults: 5,
-        belongsToProject: async () => true,
-        binaryPath: fakeBin,
-      });
+      const hits = (
+        await mod.searchSessionsWithRust({
+          chatsDir: chatsDir(),
+          lowerQuery: 'bigint-ino-needle',
+          maxFiles: 10,
+          maxResults: 5,
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+        })
+      )?.hits;
       expect(hits).toHaveLength(1);
       expect(hits?.[0]?.sessionId).toBe(SESSION_1);
       // Exactly 1 open proves the >53-bit BigInt identity matched directly without JS rescue.
@@ -1343,7 +1396,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
       vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
 
-      const hits = await searchSessionContentInDir({
+      const hits = await searchInDir({
         chatsDir: chatsDir(),
         query: 'eacces-fallback-hit',
         belongsToProject: async () => true,
@@ -1510,14 +1563,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     // 1. Direct helper call must return undefined (fail closed), NOT []
     setSessionSearchSpawnForTesting(makeJunkSpawn(true));
     expect(
-      await searchSessionsWithRust({
-        chatsDir: chatsDir(),
-        lowerQuery: 'junk-stream-needle',
-        maxFiles: 10,
-        maxResults: 5,
-        belongsToProject: async () => true,
-        binaryPath: fakeBin,
-      }),
+      (
+        await searchSessionsWithRust({
+          chatsDir: chatsDir(),
+          lowerQuery: 'junk-stream-needle',
+          maxFiles: 10,
+          maxResults: 5,
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+        })
+      )?.hits,
     ).toBeUndefined();
 
     // 2. Helper that stalls after junk until killed must be killed and rescued by JS
@@ -1527,7 +1582,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
     vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
 
-    const hits = await searchSessionContentInDir({
+    const hits = await searchInDir({
       chatsDir: chatsDir(),
       query: 'junk-stream-needle',
       belongsToProject: async () => true,
@@ -1574,9 +1629,11 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         spawnSpy as unknown as SessionSearchSpawn,
       );
 
-      const hits = await service.searchSessionContent('sub-thresh-needle', {
-        maxFiles: 1,
-      });
+      const hits = (
+        await service.searchSessionContent('sub-thresh-needle', {
+          maxFiles: 1,
+        })
+      ).hits;
       expect(spawnSpy).not.toHaveBeenCalled();
       expect(hits.map((h) => h.sessionId)).toEqual([SESSION_2]);
     },
@@ -1622,10 +1679,12 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
 
     try {
       vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '1');
-      const hits = await service.searchSessionContent('reversed-dir-needle', {
-        maxFiles: 1,
-        maxResults: 1,
-      });
+      const hits = (
+        await service.searchSessionContent('reversed-dir-needle', {
+          maxFiles: 1,
+          maxResults: 1,
+        })
+      ).hits;
       expect(hits.map((h) => h.sessionId)).toEqual([ids[0]]);
     } finally {
       readdirSpy.mockRestore();
@@ -1682,388 +1741,6 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
 
     await expect(promise).rejects.toBe(abortReason);
     expect(killCalled).toBe(true);
-  });
-
-  it('resets the inactivity deadline on stream progress and kills/falls back on a silent 30s stall', async () => {
-    const file1 = writeRawSession(
-      SESSION_1,
-      JSON.stringify(
-        makeRecord(SESSION_1, {
-          uuid: 'u1',
-          message: { role: 'user', parts: [{ text: 'progress-needle one' }] },
-        }),
-      ) + '\n',
-      new Date('2026-12-04T02:00:00Z'),
-    );
-    const file2 = writeRawSession(
-      SESSION_2,
-      JSON.stringify(
-        makeRecord(SESSION_2, {
-          uuid: 'u2',
-          message: { role: 'user', parts: [{ text: 'progress-needle two' }] },
-        }),
-      ) + '\n',
-      new Date('2026-12-04T01:00:00Z'),
-    );
-    const stat1 = fs.statSync(file1, { bigint: true });
-    const stat2 = fs.statSync(file2, { bigint: true });
-    const fakeBin = path.join(runtimeBaseDir, 'inactivity-helper');
-    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      // 1. Helper streaming events every 20s (45s total > 30s) must succeed without timeout or JS rescan
-      let killCalled = false;
-      let stdout1!: PassThrough;
-      let child1!: EventEmitter;
-      const openSpy = vi.spyOn(fs.promises, 'open');
-      const progressSpawn = (() => {
-        child1 = new EventEmitter();
-        stdout1 = new PassThrough();
-        const stdin = new PassThrough();
-        Object.assign(child1, {
-          stdout: stdout1,
-          stdin,
-          killed: false,
-          exitCode: null,
-          signalCode: null,
-          kill: () => {
-            killCalled = true;
-            Object.assign(child1, { killed: true });
-            stdout1.end();
-            child1.emit('close', null, 'SIGTERM');
-            return true;
-          },
-        });
-        return child1;
-      }) as unknown as SessionSearchSpawn;
-
-      setSessionSearchSpawnForTesting(progressSpawn);
-      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
-      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
-      vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
-
-      const progressPromise = searchSessionContentInDir({
-        chatsDir: chatsDir(),
-        query: 'progress-needle',
-        belongsToProject: async () => true,
-        binaryPath: fakeBin,
-      });
-
-      const flushIo = async () => {
-        for (let i = 0; i < 4; i++) {
-          await new Promise<void>((r) => setImmediate(r));
-        }
-      };
-
-      stdout1.write('{"version":1,"type":"header"}\n');
-      await flushIo();
-      await vi.advanceTimersByTimeAsync(20_000);
-      stdout1.write(
-        JSON.stringify({
-          type: 'match',
-          name: `${SESSION_1}.jsonl`,
-          sessionId: SESSION_1,
-          cwd,
-          lineOffset: 0,
-          lineLength: Number(stat1.size) - 1,
-          fileSize: Number(stat1.size),
-          dev: String(stat1.dev),
-          ino: String(stat1.ino),
-        }) + '\n',
-      );
-      await flushIo();
-      await vi.advanceTimersByTimeAsync(20_000);
-      stdout1.write(
-        JSON.stringify({
-          type: 'match',
-          name: `${SESSION_2}.jsonl`,
-          sessionId: SESSION_2,
-          cwd,
-          lineOffset: 0,
-          lineLength: Number(stat2.size) - 1,
-          fileSize: Number(stat2.size),
-          dev: String(stat2.dev),
-          ino: String(stat2.ino),
-        }) + '\n',
-      );
-      await flushIo();
-      await vi.advanceTimersByTimeAsync(5_000);
-      stdout1.write('{"type":"done"}\n');
-      stdout1.end();
-      Object.assign(child1, { exitCode: 0 });
-      child1.emit('close', 0, null);
-
-      const progressHits = await progressPromise;
-      const openCalls = openSpy.mock.calls.length;
-      openSpy.mockRestore();
-      expect(killCalled).toBe(false);
-      expect(progressHits.map((h) => h.sessionId)).toEqual([
-        SESSION_1,
-        SESSION_2,
-      ]);
-      // 2 opens total = 1 per match confirmation, zero JS rescan.
-      expect(openCalls).toBe(2);
-
-      // 2. Helper that emits only header and goes silent for 30s must be killed and fall back to JS
-      let silentKillCalled = false;
-      let stdout2!: PassThrough;
-      const silentSpawn = (() => {
-        const child = new EventEmitter() as ReturnType<SessionSearchSpawn>;
-        stdout2 = new PassThrough();
-        const stdin = new PassThrough();
-        Object.assign(child, {
-          stdout: stdout2,
-          stdin,
-          killed: false,
-          exitCode: null,
-          signalCode: null,
-          kill: () => {
-            silentKillCalled = true;
-            Object.assign(child, { killed: true });
-            stdout2.end();
-            child.emit('close', null, 'SIGTERM');
-            return true;
-          },
-        });
-        return child;
-      }) as unknown as SessionSearchSpawn;
-
-      setSessionSearchSpawnForTesting(silentSpawn);
-      const silentPromise = searchSessionContentInDir({
-        chatsDir: chatsDir(),
-        query: 'progress-needle',
-        belongsToProject: async () => true,
-        binaryPath: fakeBin,
-      });
-      stdout2.write('{"version":1,"type":"header"}\n');
-      await vi.advanceTimersByTimeAsync(30_000);
-      const fallbackHits = await silentPromise;
-      expect(silentKillCalled).toBe(true);
-      expect(fallbackHits.map((h) => h.sessionId)).toEqual([
-        SESSION_1,
-        SESSION_2,
-      ]);
-
-      // 3. Helper exits 0 immediately after header->match->done while TS confirmation I/O takes 31s:
-      // must NOT trip the helper inactivity timeout and must open the matched file only once (not rescan all 16 files).
-      const extraBase = new Date('2026-12-04T00:30:00Z');
-      for (let i = 0; i < 14; i++) {
-        const padId = `910e8400-e29b-41d4-a716-4466554400${String(i).padStart(2, '0')}`;
-        writeRawSession(
-          padId,
-          JSON.stringify(
-            makeRecord(padId, {
-              uuid: `slow-pad-${i}`,
-              message: { role: 'user', parts: [{ text: 'no hit here' }] },
-            }),
-          ) + '\n',
-          new Date(extraBase.getTime() - i * 1000),
-        );
-      }
-
-      let slowIoKillCalled = false;
-      const fastExitSpawn = (() => {
-        const child = new EventEmitter() as ReturnType<SessionSearchSpawn>;
-        const stdout = new PassThrough();
-        const stdin = new PassThrough();
-        Object.assign(child, {
-          stdout,
-          stdin,
-          killed: false,
-          exitCode: null,
-          signalCode: null,
-          kill: () => {
-            slowIoKillCalled = true;
-            Object.assign(child, { killed: true });
-            stdout.end();
-            child.emit('close', null, 'SIGTERM');
-            return true;
-          },
-        });
-        setImmediate(() => {
-          stdout.write('{"version":1,"type":"header"}\n');
-          stdout.write(
-            JSON.stringify({
-              type: 'match',
-              name: `${SESSION_1}.jsonl`,
-              sessionId: SESSION_1,
-              cwd,
-              lineOffset: 0,
-              lineLength: Number(stat1.size) - 1,
-              fileSize: Number(stat1.size),
-              dev: String(stat1.dev),
-              ino: String(stat1.ino),
-            }) + '\n',
-          );
-          stdout.write('{"type":"done"}\n');
-          stdout.end();
-          Object.assign(child, { exitCode: 0 });
-          child.emit('close', 0, null);
-        });
-        return child;
-      }) as unknown as SessionSearchSpawn;
-
-      const origOpen = fs.promises.open;
-      let delayedOnce = false;
-      const slowOpenSpy = vi
-        .spyOn(fs.promises, 'open')
-        .mockImplementation((async (
-          p: fs.PathLike,
-          flags?: string | number,
-          mode?: fs.Mode,
-        ) => {
-          if (!delayedOnce && String(p) === file1) {
-            delayedOnce = true;
-            await new Promise<void>((resolve) => setTimeout(resolve, 31_000));
-          }
-          return origOpen(p, flags, mode);
-        }) as typeof fs.promises.open);
-
-      try {
-        setSessionSearchSpawnForTesting(fastExitSpawn);
-        vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '');
-        vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '');
-        const slowIoPromise = searchSessionContentInDir({
-          chatsDir: chatsDir(),
-          query: 'progress-needle one',
-          belongsToProject: async () => true,
-          binaryPath: fakeBin,
-        });
-        await flushIo();
-        await vi.advanceTimersByTimeAsync(31_000);
-        const slowIoHits = await slowIoPromise;
-        const slowOpenCount = slowOpenSpy.mock.calls.length;
-        expect(slowIoKillCalled).toBe(false);
-        expect(slowIoHits.map((h) => h.sessionId)).toEqual([SESSION_1]);
-        // Only 1 open total (for confirming SESSION_1); zero fallback rescan across the 16 sessions.
-        expect(slowOpenCount).toBe(1);
-      } finally {
-        slowOpenSpy.mockRestore();
-      }
-
-      // 3b. Helper stays alive (scanning remaining files) while TS confirmation takes 31s,
-      // then helper emits done 5s later -> timer must stay paused during TS I/O and succeed with 1 open.
-      let aliveSlowKillCalled = false;
-      let stdoutAlive!: PassThrough;
-      let childAlive!: EventEmitter;
-      const aliveSlowSpawn = (() => {
-        childAlive = new EventEmitter();
-        stdoutAlive = new PassThrough();
-        const stdin = new PassThrough();
-        Object.assign(childAlive, {
-          stdout: stdoutAlive,
-          stdin,
-          killed: false,
-          exitCode: null,
-          signalCode: null,
-          kill: () => {
-            aliveSlowKillCalled = true;
-            Object.assign(childAlive, { killed: true });
-            stdoutAlive.end();
-            childAlive.emit('close', null, 'SIGTERM');
-            return true;
-          },
-        });
-        return childAlive;
-      }) as unknown as SessionSearchSpawn;
-
-      let delayedAliveOnce = false;
-      const aliveOpenSpy = vi
-        .spyOn(fs.promises, 'open')
-        .mockImplementation((async (
-          p: fs.PathLike,
-          flags?: string | number,
-          mode?: fs.Mode,
-        ) => {
-          if (!delayedAliveOnce && String(p) === file1) {
-            delayedAliveOnce = true;
-            await new Promise<void>((resolve) => setTimeout(resolve, 31_000));
-          }
-          return origOpen(p, flags, mode);
-        }) as typeof fs.promises.open);
-
-      try {
-        setSessionSearchSpawnForTesting(aliveSlowSpawn);
-        const aliveSlowPromise = searchSessionContentInDir({
-          chatsDir: chatsDir(),
-          query: 'progress-needle one',
-          belongsToProject: async () => true,
-          binaryPath: fakeBin,
-        });
-        stdoutAlive.write('{"version":1,"type":"header"}\n');
-        stdoutAlive.write(
-          JSON.stringify({
-            type: 'match',
-            name: `${SESSION_1}.jsonl`,
-            sessionId: SESSION_1,
-            cwd,
-            lineOffset: 0,
-            lineLength: Number(stat1.size) - 1,
-            fileSize: Number(stat1.size),
-            dev: String(stat1.dev),
-            ino: String(stat1.ino),
-          }) + '\n',
-        );
-        await flushIo();
-        await vi.advanceTimersByTimeAsync(31_000);
-        await flushIo();
-        await vi.advanceTimersByTimeAsync(5_000);
-        stdoutAlive.write('{"type":"done"}\n');
-        stdoutAlive.end();
-        Object.assign(childAlive, { exitCode: 0 });
-        childAlive.emit('close', 0, null);
-
-        const aliveSlowHits = await aliveSlowPromise;
-        const aliveOpenCount = aliveOpenSpy.mock.calls.length;
-        expect(aliveSlowKillCalled).toBe(false);
-        expect(aliveSlowHits.map((h) => h.sessionId)).toEqual([SESSION_1]);
-        expect(aliveOpenCount).toBe(1);
-      } finally {
-        aliveOpenSpy.mockRestore();
-      }
-
-      // 4. Helper emits done but hangs without exiting for 30s -> must be killed and fall back to JS.
-      let hangExitKillCalled = false;
-      let stdoutHang!: PassThrough;
-      const hangExitSpawn = (() => {
-        const child = new EventEmitter() as ReturnType<SessionSearchSpawn>;
-        stdoutHang = new PassThrough();
-        const stdin = new PassThrough();
-        Object.assign(child, {
-          stdout: stdoutHang,
-          stdin,
-          killed: false,
-          exitCode: null,
-          signalCode: null,
-          kill: () => {
-            hangExitKillCalled = true;
-            Object.assign(child, { killed: true });
-            return true;
-          },
-        });
-        return child;
-      }) as unknown as SessionSearchSpawn;
-
-      setSessionSearchSpawnForTesting(hangExitSpawn);
-      const hangExitPromise = searchSessionsWithRust({
-        chatsDir: chatsDir(),
-        lowerQuery: 'progress-needle one',
-        maxFiles: 20,
-        maxResults: 5,
-        belongsToProject: async () => true,
-        binaryPath: fakeBin,
-      });
-      stdoutHang.write('{"version":1,"type":"header"}\n');
-      stdoutHang.write('{"type":"done"}\n');
-      stdoutHang.end();
-      await flushIo();
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(await hangExitPromise).toBeUndefined();
-      expect(hangExitKillCalled).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it.skipIf(!hasLocalScanner)(
@@ -2719,4 +2396,125 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     },
     300_000,
   );
+  it.skipIf(process.platform === 'win32').each([0, 3])(
+    'delivers one hit across native exit %i and JS fallback',
+    async (code) => {
+      writeRawSession(
+        SESSION_1,
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'native-replay',
+            message: { role: 'user', parts: [{ text: 'replay-token' }] },
+          }),
+        ) + '\n',
+      );
+      const binaryPath = path.join(runtimeBaseDir, 'replay-helper');
+      const frames = [
+        { version: 1, type: 'header' },
+        { type: 'progress', scannedFiles: 0, totalFiles: 1 },
+        { type: 'fallback', name: `${SESSION_1}.jsonl` },
+        ...(code === 0 ? [{ type: 'done' }] : []),
+      ];
+      fs.writeFileSync(
+        binaryPath,
+        `#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n${frames.map((frame) => JSON.stringify(frame)).join('\n')}\nEOF\nexit ${code}\n`,
+        { mode: 0o755 },
+      );
+      vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+      const onHit = vi.fn();
+      const onProgress = vi.fn();
+      const result = await searchSessionContentInDir({
+        chatsDir: chatsDir(),
+        binaryPath,
+        query: 'replay-token',
+        belongsToProject: async () => true,
+        searchOptions: { onHit, onProgress },
+      });
+      expect(onProgress).toHaveBeenCalledOnce();
+      expect(result.hits).toEqual([
+        { sessionId: SESSION_1, snippet: 'replay-token' },
+      ]);
+      expect(onHit).toHaveBeenCalledExactlyOnceWith(result.hits[0]);
+    },
+  );
+
+  it('settles a detached recovery probe to transient and re-arms the cooldown on deadline', async () => {
+    const fakeBin = path.join(runtimeBaseDir, 'fake-probe-helper');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const resolvedFakeBin = fs.realpathSync(fakeBin);
+    writeRawSession(
+      SESSION_1,
+      `${JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'u-probe',
+          message: { role: 'user', parts: [{ text: 'repeat-deadline' }] },
+        }),
+      )}\n`,
+    );
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
+    clearSessionScanGateForBinary(resolvedFakeBin);
+    for (let i = 0; i < 2; i++) {
+      const seed = admitSessionScan(
+        resolvedFakeBin,
+        'search-sessions',
+        chatsDir(),
+      );
+      seed?.settle('transient', 'seed');
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      // Cooldown lapses, so the next attempt is a detached recovery probe.
+      await vi.advanceTimersByTimeAsync(61_000);
+      setSearchTotalTimeoutForTesting(5_000);
+      let spawns = 0;
+      setSessionSearchSpawnForTesting((() => {
+        spawns++;
+        const child = new EventEmitter();
+        const stdout = new PassThrough();
+        Object.assign(child, {
+          stdout,
+          stdin: new PassThrough(),
+          killed: false,
+          exitCode: null,
+          signalCode: null,
+          kill: () => {
+            Object.assign(child, { killed: true });
+            stdout.end();
+            child.emit('close', null, 'SIGTERM');
+            return true;
+          },
+        });
+        stdout.write('{"version":1,"type":"header"}\n');
+        stdout.write('{"type":"progress","scannedFiles":0,"totalFiles":1}\n');
+        return child;
+      }) as unknown as SessionSearchSpawn);
+      const onProgress = vi.fn();
+      const onHit = vi.fn();
+      const foreground = searchSessionContentInDir({
+        searchOptions: { onProgress, onHit },
+        chatsDir: chatsDir(),
+        query: 'repeat-deadline',
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await foreground).hits).toHaveLength(1);
+      expect(onHit).toHaveBeenCalledOnce();
+      expect(onProgress).not.toHaveBeenCalled();
+      // A background deadline must settle transient, climbing the ladder. A
+      // foreground-style release here would erase it and hand the slot back.
+      expect(
+        admitSessionScan(resolvedFakeBin, 'search-sessions', chatsDir()),
+      ).toBeUndefined();
+      expect(spawns).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      setSearchTotalTimeoutForTesting(undefined);
+      clearSessionScanGateForBinary(fakeBin);
+    }
+  });
 });

@@ -42,11 +42,22 @@ import {
 import { GIT_TIMEOUT_MS, git, gitOpt, repoRoot } from '../review/lib/git.js';
 import { normalizeSegment } from '../review/lib/remote-match.js';
 import { sanitizedGitEnv } from '../review/lib/worktree.js';
+import {
+  readActivity,
+  appendActivity,
+  type ActivityKind,
+  type WatchActivity,
+} from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 export const REPLY_MARKER = '<!-- qwen-autofix-pr:v1 -->';
 
 export interface AutofixPrState {
+  activity?: WatchActivity;
+  /** Attempt id whose missing-snapshot outcome was already recorded, so
+   * repeated `fix-end` calls for the same attempt neither duplicate
+   * `lostSnapshot` nor overwrite a newer `lastFix` (e.g. `abandoned`). */
+  reportedLostSnapshotAttempt?: string;
   version: 1;
   /** Session that owns the watch; '' when created outside a Qwen session. */
   sessionId: string;
@@ -306,6 +317,20 @@ export function checkAttemptKey(
 }
 
 /**
+ * Idle backoff state for scheduled `snapshot --gate` ticks. Kept in the gate
+ * cursor without modifying the cron registration; skipped ticks still update
+ * `checkedPath` so `status` and Web Shell keep `checkedRecently` accurate.
+ */
+export interface AutofixPrGateBackoff {
+  /** Consecutive settled, unchanged remote checks since the last change/wake. */
+  quietStreak: number;
+  /** ISO timestamp before which scheduled ticks skip remote GitHub queries. */
+  nextRemoteCheckAt: string;
+  /** Compact signature of local watch state when backoff was recorded. */
+  stateSig?: string;
+}
+
+/**
  * Cursor of `snapshot --gate`: what the probe has already reported, so a
  * fire wakes the session only for a transition. Independent of the prepared
  * state file — a gate needs no worktree — and never moved by push or reply.
@@ -344,6 +369,14 @@ export interface AutofixPrGateCursor {
   /** When the last run that printed something finished reading the PR: a
    * background fix starts only from a snapshot that began to read after. */
   reportedAt?: string;
+  /** Deterministic fingerprint of the last complete PR read, used by `--gate`
+   * to skip full `PR_QUERY` + pagination when nothing changed. */
+  probeFingerprint?: string;
+  /** Stepped idle backoff for scheduled `--gate` ticks. */
+  backoff?: AutofixPrGateBackoff;
+  /** Set when the host rejected newer GraphQL probe fields (older GHES), so
+   * subsequent gate ticks skip Stage 1 and query the legacy schema directly. */
+  legacySchema?: boolean;
 }
 
 export interface AutofixPrPaths {
@@ -1317,8 +1350,18 @@ function parseStateJson(statePath: string, text: string): AutofixPrState {
     failingChecks,
     lastPush,
   } = parsed;
+  const { reportedLostSnapshotAttempt, ...restParsed } = parsed;
+  const validLostSnapshotAttempt =
+    typeof reportedLostSnapshotAttempt === 'string' &&
+    /^[0-9a-f]{12}$/.test(reportedLostSnapshotAttempt)
+      ? reportedLostSnapshotAttempt
+      : undefined;
   return {
-    ...parsed,
+    ...restParsed,
+    activity: readActivity(parsed.activity),
+    ...(validLostSnapshotAttempt
+      ? { reportedLostSnapshotAttempt: validLostSnapshotAttempt }
+      : {}),
     ...(lastPush
       ? {
           lastPush: {
@@ -1448,6 +1491,22 @@ export async function readStateAsync(
  * `.qwen/tmp`.
  */
 export const NO_FOLLOW = { noFollow: true } as const;
+
+// Called under the watch lock after the authoritative marker or cursor landed.
+export function recordActivity(
+  paths: AutofixPrPaths,
+  state: AutofixPrState,
+  ...changes: ActivityKind[]
+): void {
+  try {
+    writeState(paths.statePath, {
+      ...state,
+      activity: appendActivity(state.activity, ...changes),
+    });
+  } catch {
+    // Observability must not turn a successful claim into a failed one.
+  }
+}
 
 export function writeState(statePath: string, state: AutofixPrState): void {
   atomicWriteFileSync(

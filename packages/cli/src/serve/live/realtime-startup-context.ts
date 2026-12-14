@@ -7,13 +7,10 @@
 import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import {
-  createDebugLogger,
-  findGitRoot,
-  partToString,
-  type ChatRecord,
-  type SessionListItem,
-} from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import { partToString } from '@qwen-code/qwen-code-core/utils/partUtils.js';
+import type { ChatRecord, SessionListItem } from '@qwen-code/qwen-code-core';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,

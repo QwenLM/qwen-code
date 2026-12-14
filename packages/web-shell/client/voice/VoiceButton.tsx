@@ -283,6 +283,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       target: target
         ? { ownerKey: target.ownerKey, streamPath: target.streamPath }
         : undefined,
+      sessionId: sessionKey,
       onFinal: (text) => {
         if (
           captureSessionKeyRef.current !== sessionKeyRef.current ||

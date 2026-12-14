@@ -9,8 +9,43 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as tar from 'tar';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { worktreeHasWork } from './gitWorktreeService.js';
+
+const unlinkControl = vi.hoisted(() => ({
+  enoentPath: undefined as string | undefined,
+  eaccesPath: undefined as string | undefined,
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    unlink: ((file: Parameters<typeof actual.unlink>[0]) => {
+      if (
+        unlinkControl.enoentPath !== undefined &&
+        String(file) === unlinkControl.enoentPath
+      ) {
+        return Promise.reject(
+          Object.assign(new Error('file removed concurrently'), {
+            code: 'ENOENT',
+          }),
+        );
+      }
+      if (
+        unlinkControl.eaccesPath !== undefined &&
+        String(file) === unlinkControl.eaccesPath
+      ) {
+        return Promise.reject(
+          Object.assign(new Error('partial removal denied'), {
+            code: 'EACCES',
+          }),
+        );
+      }
+      return actual.unlink(file);
+    }) as typeof actual.unlink,
+  };
+});
 import {
   LEGACY_FULL_SNAPSHOT_SCHEMA_VERSION,
   WORKTREE_SNAPSHOT_SCHEMA_VERSION,
@@ -25,6 +60,8 @@ import {
   unanchorDetachedSnapshotCommit,
   verifyRestoredWorktreeSnapshot,
 } from './worktree-snapshot-service.js';
+import { isWorktreeSnapshotFileForSessionSync } from './worktree-snapshot-prune.js';
+import { writeWorktreeSession } from './worktreeSessionService.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, {
@@ -72,6 +109,94 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     });
     return members;
   }
+
+  it('attributes only parsed regular files to the requested session', async () => {
+    const sessionId = 'sess-owner';
+    const metaPath = path.join(
+      root,
+      `${sessionId}.123.9.worktree-snapshot.json`,
+    );
+    expect(isWorktreeSnapshotFileForSessionSync(metaPath, sessionId)).toBe(
+      false,
+    );
+    await fs.writeFile(metaPath, '{}\n');
+    expect(isWorktreeSnapshotFileForSessionSync(metaPath, sessionId)).toBe(
+      true,
+    );
+    expect(
+      isWorktreeSnapshotFileForSessionSync(metaPath, 'other-session'),
+    ).toBe(false);
+
+    const otherPath = path.join(
+      root,
+      'other-session.123.9.worktree-snapshot.json',
+    );
+    await fs.writeFile(otherPath, '{}\n');
+    expect(isWorktreeSnapshotFileForSessionSync(otherPath, sessionId)).toBe(
+      false,
+    );
+    const prefixSiblingPath = path.join(
+      root,
+      `${sessionId}-other.123.9.worktree-snapshot.json`,
+    );
+    await fs.writeFile(prefixSiblingPath, '{}\n');
+    expect(
+      isWorktreeSnapshotFileForSessionSync(prefixSiblingPath, sessionId),
+    ).toBe(false);
+    const archivePath = path.join(
+      root,
+      `${sessionId}.234.9.worktree-snapshot.tar.gz`,
+    );
+    await fs.writeFile(archivePath, '{}\n');
+    expect(isWorktreeSnapshotFileForSessionSync(archivePath, sessionId)).toBe(
+      true,
+    );
+
+    const notePath = path.join(
+      root,
+      `${sessionId}.notes.worktree-snapshot.json`,
+    );
+    await fs.writeFile(notePath, '{}\n');
+    expect(isWorktreeSnapshotFileForSessionSync(notePath, sessionId)).toBe(
+      false,
+    );
+
+    const directoryPath = path.join(
+      root,
+      `${sessionId}.456.9.worktree-snapshot.tar.gz`,
+    );
+    await fs.mkdir(directoryPath);
+    expect(isWorktreeSnapshotFileForSessionSync(directoryPath, sessionId)).toBe(
+      false,
+    );
+
+    const parentFile = path.join(root, 'not-a-directory');
+    await fs.writeFile(parentFile, 'x');
+    expect(() =>
+      isWorktreeSnapshotFileForSessionSync(
+        path.join(parentFile, `${sessionId}.1.1.worktree-snapshot.json`),
+        sessionId,
+      ),
+    ).toThrow(/ENOTDIR/);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not follow a snapshot-shaped symlink to a regular file',
+    async () => {
+      const sessionId = 'sess-owner';
+      const target = path.join(
+        root,
+        `${sessionId}.123.9.worktree-snapshot.json`,
+      );
+      await fs.writeFile(target, '{}\n');
+      const link = path.join(root, `${sessionId}.456.9.worktree-snapshot.json`);
+      await fs.symlink(target, link);
+      expect(isWorktreeSnapshotFileForSessionSync(target, sessionId)).toBe(
+        true,
+      );
+      expect(isWorktreeSnapshotFileForSessionSync(link, sessionId)).toBe(false);
+    },
+  );
 
   it('captures a clean checkout as a tiny v3 root-only archive that verifies and restores', async () => {
     const head = git(repo, 'rev-parse', 'HEAD');
@@ -551,6 +676,158 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     await expect(fs.access(activeRef.tarPath)).resolves.toBeUndefined();
   });
 
+  it('does not evict a referenced snapshot after a scanned file disappears before unlink', async () => {
+    const chatsDir = path.join(root, 'chats');
+    await fs.mkdir(chatsDir, { recursive: true });
+    const now = Date.now();
+    const oldSec = (now - 20 * 60_000) / 1000;
+    const makeGroup = async (id: string, index: number) => {
+      const archiveKey = `${id}.${index}.1.worktree-snapshot.tar.gz`;
+      const tarPath = path.join(chatsDir, archiveKey);
+      const jsonPath = path.join(
+        chatsDir,
+        archiveKey.replace(/\.tar\.gz$/, '.json'),
+      );
+      await fs.writeFile(tarPath, Buffer.alloc(200));
+      await fs.writeFile(jsonPath, Buffer.alloc(200));
+      await fs.utimes(tarPath, oldSec, oldSec);
+      await fs.utimes(jsonPath, oldSec, oldSec);
+      return { archiveKey, tarPath, jsonPath };
+    };
+    const orphan = await makeGroup('orphan', 1);
+    const active = await makeGroup('referenced-active', 2);
+    unlinkControl.enoentPath = orphan.tarPath;
+    try {
+      const result = await pruneWorktreeSnapshots({
+        directories: [{ dir: chatsDir, archiveState: 'active' }],
+        referencedArchiveKeys: new Set([active.archiveKey]),
+        maxAgeMs: 30 * 86_400_000,
+        maxTotalBytes: 500,
+        graceWindowMs: 60_000,
+        nowMs: now,
+      });
+      expect(result).toMatchObject({
+        removedGroups: 1,
+        removedFiles: 1,
+        freedBytes: 200,
+      });
+      await expect(fs.access(active.tarPath)).resolves.toBeUndefined();
+      await expect(fs.access(active.jsonPath)).resolves.toBeUndefined();
+    } finally {
+      unlinkControl.enoentPath = undefined;
+    }
+  });
+
+  it('counts mixed unlink/ENOENT outcomes against the quota and preserves anchors on partial failures', async () => {
+    const chatsDir = path.join(root, 'chats');
+    await fs.mkdir(chatsDir, { recursive: true });
+    const now = Date.now();
+    const oldSec = (now - 20 * 60 * 1000) / 1000;
+    const pairs = await Promise.all(
+      [200, 100, 100, 50].map(async (bytes, index) => {
+        const id = index === 3 ? 'referenced-active' : `orphan-${index}`;
+        const archiveKey = `${id}.${index + 1}.1.worktree-snapshot.tar.gz`;
+        const tarPath = path.join(chatsDir, archiveKey);
+        const jsonPath = archiveKey.replace('.tar.gz', '.json');
+        const fullJsonPath = path.join(chatsDir, jsonPath);
+        await fs.writeFile(tarPath, Buffer.alloc(bytes));
+        await fs.writeFile(fullJsonPath, '{}');
+        await fs.utimes(tarPath, oldSec, oldSec);
+        await fs.utimes(fullJsonPath, oldSec, oldSec);
+        return { archiveKey, tarPath, fullJsonPath };
+      }),
+    );
+    const detachedWorktree = path.join(root, 'detached-prune');
+    const baseHead = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'worktree', 'add', '--detach', detachedWorktree, baseHead);
+    await fs.writeFile(
+      path.join(detachedWorktree, 'prune-anchor.txt'),
+      'prune protected commit\n',
+    );
+    git(detachedWorktree, 'add', '.');
+    git(detachedWorktree, 'commit', '-qm', 'prune anchor', '--no-verify');
+    const detachedHead = git(detachedWorktree, 'rev-parse', 'HEAD');
+    git(repo, 'worktree', 'remove', '--force', detachedWorktree);
+    expect(
+      await anchorDetachedSnapshotCommit(repo, 'orphan-2', detachedHead),
+    ).toBe(true);
+    unlinkControl.enoentPath = pairs[1]!.fullJsonPath;
+    unlinkControl.eaccesPath = pairs[2]!.fullJsonPath;
+    try {
+      const result = await pruneWorktreeSnapshots({
+        directories: [{ dir: chatsDir, archiveState: 'active' }],
+        referencedArchiveKeys: new Set([pairs[3]!.archiveKey]),
+        maxAgeMs: 30 * 86_400_000,
+        maxTotalBytes: 1,
+        graceWindowMs: 60_000,
+        nowMs: now,
+        repoDir: repo,
+      });
+      // orphan-1 has one actual unlink and one concurrent ENOENT, both
+      // charged against the cap; orphan-2's EACCES file stays while the quota
+      // accounting continues to evict eligible groups, including the active tail.
+      expect(result.freedBytes).toBe(454);
+      expect(result.removedGroups).toBe(4);
+      await expect(fs.access(pairs[0]!.tarPath)).rejects.toThrow();
+      await expect(fs.access(pairs[1]!.tarPath)).rejects.toThrow();
+      await expect(fs.access(pairs[2]!.tarPath)).rejects.toThrow();
+      // Minimum quota forces even the referenced tail to be attempted; the
+      // EACCES group's metadata stays, so its detached anchor must survive.
+      await expect(fs.access(pairs[3]!.tarPath)).rejects.toThrow();
+      expect(
+        git(
+          repo,
+          'rev-parse',
+          '--verify',
+          'refs/qwen-worktree-snapshots/orphan-2',
+        ),
+      ).toBe(detachedHead);
+    } finally {
+      unlinkControl.enoentPath = undefined;
+      unlinkControl.eaccesPath = undefined;
+    }
+  });
+
+  it('tolerates disposable empty shells from a legacy v3 snapshot in the surviving original checkout', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), '.qwen/tmp/**\n');
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-qm', 'per-file disposable glob', '--no-verify');
+    await fs.mkdir(path.join(repo, '.qwen', 'tmp'), { recursive: true });
+    await fs.writeFile(
+      path.join(repo, '.qwen', 'tmp', 'scratch.bin'),
+      'disposable\n',
+    );
+    const head = git(repo, 'rev-parse', 'HEAD');
+    const legacyTar = path.join(snapshotDir, 'legacy-shells.tar.gz');
+    await fs.mkdir(snapshotDir, { recursive: true });
+    await tar.create(
+      {
+        cwd: repo,
+        file: legacyTar,
+        gzip: true,
+        portable: true,
+        noMtime: true,
+        noDirRecurse: true,
+      },
+      ['.qwen', '.qwen/tmp'],
+    );
+    expect(
+      await verifyRestoredWorktreeSnapshot({
+        worktreePath: repo,
+        snapshotPath: legacyTar,
+        meta: {
+          sessionId: 'legacy-shells',
+          slug: 'legacy-shells',
+          baseCommit: head,
+          headCommit: head,
+          branch: 'main',
+          dirty: { tracked: 0, untracked: 0, deleted: [] },
+          version: WORKTREE_SNAPSHOT_SCHEMA_VERSION,
+        },
+      }),
+    ).toBe(true);
+  });
+
   it('anchors unreachable detached commits against git gc and skips already reachable commits', async () => {
     const mainHead = git(repo, 'rev-parse', 'HEAD');
     expect(
@@ -646,5 +923,129 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
         },
       }),
     ).toBe(false);
+  });
+
+  it('preserves a snapshot whose binding is newer than the caller reference set', async () => {
+    const chatsDir = path.join(root, 'chats-current-ref');
+    await fs.mkdir(chatsDir, { recursive: true });
+    const now = Date.now();
+    const oldSec = (now - 20 * 60_000) / 1000;
+    const makePair = async (id: string, index: number) => {
+      const archiveKey = `${id}.${index}.1.worktree-snapshot.tar.gz`;
+      const tarPath = path.join(chatsDir, archiveKey);
+      const jsonPath = path.join(
+        chatsDir,
+        archiveKey.replace(/\.tar\.gz$/, '.json'),
+      );
+      await fs.writeFile(tarPath, Buffer.alloc(200));
+      await fs.writeFile(jsonPath, '{}');
+      await fs.utimes(tarPath, oldSec, oldSec);
+      await fs.utimes(jsonPath, oldSec, oldSec);
+      return { archiveKey, tarPath };
+    };
+    const orphan = await makePair('orphan-late', 1);
+    const bound = await makePair('bound-late', 2);
+    const tarPath = bound.tarPath;
+    const sidecarPath = path.join(chatsDir, 'bound-late.worktree.json');
+    const session = {
+      slug: 'bound-late',
+      worktreePath: path.join(root, 'wt'),
+      worktreeBranch: 'worktree-bound-late',
+      originalCwd: root,
+      originalBranch: 'main',
+      originalHeadCommit: 'abc1234',
+      worktreeRemoved: { archiveKey: bound.archiveKey },
+    };
+    await writeWorktreeSession(sidecarPath, session);
+
+    const options = {
+      directories: [{ dir: chatsDir, archiveState: 'active' as const }],
+      referencedArchiveKeys: new Set<string>(),
+      maxAgeMs: 30 * 86_400_000,
+      maxTotalBytes: 250,
+      graceWindowMs: 0,
+      nowMs: now,
+    };
+    expect((await pruneWorktreeSnapshots(options)).removedGroups).toBe(1);
+    await expect(fs.access(orphan.tarPath)).rejects.toThrow();
+    await expect(fs.access(tarPath)).resolves.toBeUndefined();
+
+    const { worktreeRemoved: _removed, ...unbound } = session;
+    await writeWorktreeSession(sidecarPath, unbound);
+    expect(
+      (await pruneWorktreeSnapshots({ ...options, maxTotalBytes: 100 }))
+        .removedGroups,
+    ).toBe(1);
+    await expect(fs.access(tarPath)).rejects.toThrow();
+  });
+
+  it('aborts pruning when a sidecar reference is unreadable', async () => {
+    const chatsDir = path.join(root, 'chats-unreadable-ref');
+    await fs.mkdir(chatsDir, { recursive: true });
+    const now = Date.now();
+    const oldSec = (now - 20 * 60_000) / 1000;
+    const archiveKey = 'orphan.1.1.worktree-snapshot.tar.gz';
+    const tarPath = path.join(chatsDir, archiveKey);
+    await fs.writeFile(tarPath, Buffer.alloc(200));
+    await fs.utimes(tarPath, oldSec, oldSec);
+    const badPath = path.join(chatsDir, 'bad.worktree.json');
+    await fs.writeFile(badPath, '{not-json');
+
+    await expect(
+      pruneWorktreeSnapshots({
+        directories: [{ dir: chatsDir, archiveState: 'active' }],
+        maxAgeMs: 1,
+        graceWindowMs: 0,
+        nowMs: now,
+      }),
+    ).rejects.toThrow(badPath);
+    await expect(fs.access(tarPath)).resolves.toBeUndefined();
+  });
+
+  it('tolerates a hard-linked crash-residue sidecar (nlink === 2) while preserving its referenced archive (R4-4)', async () => {
+    const chatsDir = path.join(root, 'chats-nlink2-residue');
+    await fs.mkdir(chatsDir, { recursive: true });
+    const now = Date.now();
+    const oldSec = (now - 20 * 60_000) / 1000;
+    const makePair = async (id: string, index: number) => {
+      const archiveKey = `${id}.${index}.1.worktree-snapshot.tar.gz`;
+      const tarPath = path.join(chatsDir, archiveKey);
+      const jsonPath = path.join(
+        chatsDir,
+        archiveKey.replace(/\.tar\.gz$/, '.json'),
+      );
+      await fs.writeFile(tarPath, Buffer.alloc(200));
+      await fs.writeFile(jsonPath, '{}');
+      await fs.utimes(tarPath, oldSec, oldSec);
+      await fs.utimes(jsonPath, oldSec, oldSec);
+      return { archiveKey, tarPath };
+    };
+    const orphan = await makePair('orphan-over-cap', 1);
+    const referenced = await makePair('hardlinked-ref', 2);
+    const sidecarPath = path.join(chatsDir, 'hardlinked-ref.worktree.json');
+    const linkResiduePath = path.join(chatsDir, 'hardlinked-ref.tmp.link');
+    await writeWorktreeSession(sidecarPath, {
+      slug: 'hardlinked-ref',
+      worktreePath: path.join(root, 'wt-hardlink'),
+      worktreeBranch: 'worktree-hardlinked-ref',
+      originalCwd: root,
+      originalBranch: 'main',
+      originalHeadCommit: 'abc1234',
+      worktreeRemoved: { archiveKey: referenced.archiveKey },
+    });
+    await fs.link(sidecarPath, linkResiduePath);
+    expect((await fs.lstat(sidecarPath)).nlink).toBe(2);
+
+    const report = await pruneWorktreeSnapshots({
+      directories: [{ dir: chatsDir, archiveState: 'active' }],
+      referencedArchiveKeys: new Set<string>(),
+      maxAgeMs: 30 * 86_400_000,
+      maxTotalBytes: 250,
+      graceWindowMs: 0,
+      nowMs: now,
+    });
+    expect(report.removedGroups).toBe(1);
+    await expect(fs.access(orphan.tarPath)).rejects.toThrow();
+    await expect(fs.access(referenced.tarPath)).resolves.toBeUndefined();
   });
 });

@@ -16,7 +16,9 @@ Managed 用户应能在没有本地 daemon 的情况下安装携带脚本和资�
 
 ## 包模型与规范化
 
-独立 Skill 归档恰好包含一个 `SKILL.md`，位于根目录或一层包裹目录中。规范化为 `qwen-extension.json` 与 `skills/<name>/...`，保留受支持的元数据、脚本和资源。多 Skill 分发使用普通扩展归档。沿用限定名及冲突规则，不静默替换同名静态 Skill。
+独立 Skill 归档在根目录或单层包裹目录中包含一个根 `SKILL.md`；子目录中的嵌套 `SKILL.md` 文件作为普通内置资源文件保留，不注册为额外 Skill。规范化为 `qwen-extension.json` 与 `skills/<name>/...`，保留受支持的元数据、脚本和资源。多 Skill 分发使用普通扩展归档。沿用限定名及冲突规则，不静默替换同名静态 Skill。
+
+配置的 `skills` 根目录若自带 `SKILL.md`，即为单个 Skill 目录：编译器只注册该清单，其下所有 `SKILL.md` 均为普通资源文件。不自带 `SKILL.md` 的根目录是容器，只注册直接子级 `<root>/<name>/SKILL.md`。两种布局在磁盘上形态相同，因此由根清单决定：多 Skill 容器不得在顶层放置 `SKILL.md`，否则注册的是该文件而不是容器内的各个 Skill。
 
 准备和执行阶段共用 Skill 兼容性解析器及 MCP recipe 校验。对不支持的 hooks、权限声明、参数处理、模型覆盖、未知 MCP 字段、混合传输和非法参数明确报错，不丢弃后继续。支持 stdio、Streamable HTTP 和 SSE；可执行程序与参数分别输入，不将命令字符串隐式解释为 Shell 程序。
 

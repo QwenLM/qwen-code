@@ -477,4 +477,141 @@ describe('navigation ownership', () => {
     expect(target.sessionId).toBe('host');
     expect(window.location.pathname).toBe('/agentic-code/session/next');
   });
+
+  it('parses and builds optional category and scope query params on /settings', () => {
+    expect(
+      readNavigationUrl(
+        new URL(
+          'https://host.example/agentic-code/settings?category=Daemon&scope=user&instanceId=abc',
+        ),
+        '/agentic-code',
+      ),
+    ).toEqual({ page: 'settings', category: 'Daemon', scope: 'user' });
+
+    expect(
+      readNavigationUrl(
+        new URL(
+          'https://host.example/agentic-code/settings?category=%20%20&scope=bogus',
+        ),
+        '/agentic-code',
+      ),
+    ).toEqual({ page: 'settings' });
+
+    expect(
+      readNavigationUrl(
+        new URL(
+          'https://host.example/agentic-code/settings?category=Review&scope=invalid',
+        ),
+        '/agentic-code',
+      ),
+    ).toEqual({ page: 'settings', category: 'Review' });
+
+    expect(
+      buildNavigationUrl(
+        new URL('https://host.example/agentic-code/?instanceId=abc'),
+        { page: 'settings', category: 'Daemon', scope: 'user' },
+        '/agentic-code',
+      ).href,
+    ).toBe(
+      'https://host.example/agentic-code/settings?instanceId=abc&category=Daemon&scope=user',
+    );
+
+    expect(
+      buildNavigationUrl(
+        new URL(
+          'https://host.example/agentic-code/settings?instanceId=abc&category=Daemon&scope=user',
+        ),
+        { page: 'plugins' },
+        '/agentic-code',
+      ).href,
+    ).toBe('https://host.example/agentic-code/plugins?instanceId=abc');
+
+    expect(
+      buildNavigationUrl(
+        new URL(
+          'https://host.example/agentic-code/settings?instanceId=abc&category=Daemon&scope=user',
+        ),
+        { page: 'chat', sessionId: 's1' },
+        '/agentic-code',
+      ).href,
+    ).toBe('https://host.example/agentic-code/session/s1?instanceId=abc');
+  });
+
+  it('syncs settings category and scope with replaceState without polluting history', () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/agentic-code/session/s1?instanceId=host',
+    );
+    render();
+    const beforeOpen = history.length;
+
+    act(() => controller!.openPage('settings'));
+    expect(location.pathname).toBe('/agentic-code/settings');
+    expect(location.search).toBe('?instanceId=host');
+    expect(history.length).toBe(beforeOpen + 1);
+    const revAfterOpen = controller!.revision;
+
+    act(() => controller!.replaceSettingsParams({ category: 'Daemon' }));
+    expect(location.search).toBe('?instanceId=host&category=Daemon');
+    expect(history.length).toBe(beforeOpen + 1);
+    expect(controller!.revision).toBe(revAfterOpen);
+    expect(controller!.route).toEqual({ page: 'settings', category: 'Daemon' });
+
+    act(() => controller!.replaceSettingsParams({ scope: 'user' }));
+    expect(location.search).toBe('?instanceId=host&category=Daemon&scope=user');
+    expect(history.length).toBe(beforeOpen + 1);
+    expect(controller!.route).toEqual({
+      page: 'settings',
+      category: 'Daemon',
+      scope: 'user',
+    });
+
+    // Opening settings with explicit options while already on settings replaces
+    // rather than pushing another history entry.
+    act(() => controller!.openPage('settings', { category: 'Review' }));
+    expect(location.search).toBe('?instanceId=host&category=Review');
+    expect(history.length).toBe(beforeOpen + 1);
+
+    // Calling openPage('settings') without options while already on settings
+    // keeps the current category/scope untouched.
+    act(() => controller!.openPage('settings'));
+    expect(location.search).toBe('?instanceId=host&category=Review');
+
+    act(() => controller!.returnToChat());
+    expect(location.pathname).toBe('/agentic-code/session/s1');
+    expect(location.search).toBe('?instanceId=host');
+
+    // replaceSettingsParams is ignored outside the settings page.
+    act(() => controller!.replaceSettingsParams({ category: 'Daemon' }));
+    expect(location.pathname).toBe('/agentic-code/session/s1');
+    expect(location.search).toBe('?instanceId=host');
+  });
+
+  it('hydrates settings category and scope on cold load and popstate', () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/agentic-code/settings?category=Daemon&scope=user',
+    );
+    render();
+    expect(controller!.route).toEqual({
+      page: 'settings',
+      category: 'Daemon',
+      scope: 'user',
+    });
+    expect(location.search).toBe('?category=Daemon&scope=user');
+
+    history.replaceState(
+      history.state,
+      '',
+      '/agentic-code/settings?category=Review&scope=workspace',
+    );
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    expect(controller!.route).toEqual({
+      page: 'settings',
+      category: 'Review',
+      scope: 'workspace',
+    });
+  });
 });

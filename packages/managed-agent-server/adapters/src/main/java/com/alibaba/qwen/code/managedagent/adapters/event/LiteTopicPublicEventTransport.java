@@ -24,6 +24,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Publishes the public {@code managed_agent_event} stream as
@@ -49,7 +50,7 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     private static final int QUEUE_CAPACITY = 1024;
     private static final int WORKSPACE_CACHE_SIZE = 4096;
 
-    private final Producer producer;
+    private final Supplier<Producer> producer;
     private final ClientServiceProvider provider;
     private final String topic;
     private final ObjectMapper mapper;
@@ -70,6 +71,12 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     public LiteTopicPublicEventTransport(Producer producer,
             ClientServiceProvider provider, String topic, ObjectMapper mapper,
             BiFunction<String, String, Optional<String>> workspaces) {
+        this(() -> producer, provider, topic, mapper, workspaces);
+    }
+
+    LiteTopicPublicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic, ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces) {
         this(producer, provider, topic, mapper, workspaces,
                 new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
                         new ArrayBlockingQueue<>(QUEUE_CAPACITY),
@@ -79,6 +86,13 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
 
     // The executor is injectable so a test can distribute synchronously.
     LiteTopicPublicEventTransport(Producer producer,
+            ClientServiceProvider provider, String topic, ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces,
+            Executor executor) {
+        this(() -> producer, provider, topic, mapper, workspaces, executor);
+    }
+
+    LiteTopicPublicEventTransport(Supplier<Producer> producer,
             ClientServiceProvider provider, String topic, ObjectMapper mapper,
             BiFunction<String, String, Optional<String>> workspaces,
             Executor executor) {
@@ -162,8 +176,15 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     }
 
     private void send(ManagedEventEnvelope envelope) {
+        Producer current = producer.get();
+        if (current == null) {
+            LOG.warn("dropped public_event envelope eventId={} sessionId={}"
+                    + " (event-transport degraded; broker not connected)",
+                    envelope.eventId(), envelope.sessionId());
+            return;
+        }
         Consumer<Throwable> drop = failure -> dropped(envelope, failure);
-        RocketMqMessages.publishAsync(producer, provider, topic, envelope.sessionId(), envelope, tracer,
+        RocketMqMessages.publishAsync(current, provider, topic, envelope.sessionId(), envelope, tracer,
                 drop, drop);
     }
 

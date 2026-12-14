@@ -15,9 +15,11 @@ import {
 } from '../skills/turn-skill-snapshot.js';
 import type { ToolRegistry } from './tool-registry.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
+import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import { ToolNames } from './tool-names.js';
 import { escapeXml } from '../utils/xml.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { extractSelectBody, stripMatchingQuotes } from './select-query.js';
 
 const debugLogger = createDebugLogger('SKILL');
 
@@ -322,10 +324,24 @@ export const SKILLS_ACTIVATED_OPENER =
  */
 export function renderAvailableSkillsBlock(
   entries: AvailableSkillEntry[],
+  options: { namesOnly?: boolean; preserveOrder?: boolean } = {},
 ): string {
-  return [...entries]
-    .sort(compareSkillEntries)
+  const ordered = options.preserveOrder
+    ? [...entries]
+    : [...entries].sort(compareSkillEntries);
+  return ordered
     .map((entry) => {
+      if (options.namesOnly) {
+        // Names-only tier: keep the <skill><name> skeleton so the /context
+        // entry regex and dedup keys work unchanged, but drop the description
+        // and location. Descriptions reach the model on demand via the Skill
+        // tool's `query` parameter.
+        return `<skill>
+<name>
+${escapeXml(entry.name)}
+</name>
+</skill>`;
+      }
       if (entry.level !== undefined) {
         const levelSuffix =
           entry.level === 'bundled' ? '' : ` (${entry.level})`;
@@ -354,6 +370,180 @@ ${escapeXml(entry.description)}
 </skill>`;
     })
     .join('\n');
+}
+
+/** Cap on keyword / select-list query results (select:* returns the full set). */
+export const MAX_SKILL_QUERY_RESULTS = 20;
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+/** Result of an on-demand query: matched entries in relevance/request order,
+ * valid matches omitted by the 20-result cap (`dropped`, which a follow-up
+ * query will return), and requested `select:` names that matched no single
+ * entry (`notFound`: missing or case-ambiguous).
+ */
+export interface SkillQueryResult {
+  matched: AvailableSkillEntry[];
+  dropped: string[];
+  notFound: string[];
+}
+
+// Strip matching quotes and edge non-word characters via a linear first/last
+// scan (avoiding anchored regex alternations that backtrack quadratically on
+// long punctuation runs). The raw needle is still tried first so names ending
+// in '.' resolve.
+function normalizeNeedle(s: string): string {
+  const unquoted = stripMatchingQuotes(s);
+  let start = 0;
+  while (start < unquoted.length) {
+    const cp = unquoted.codePointAt(start)!;
+    const ch = String.fromCodePoint(cp);
+    if (WORD_CHAR_RE.test(ch)) break;
+    start += ch.length;
+  }
+  let end = unquoted.length;
+  while (end > start) {
+    const prev = unquoted.charCodeAt(end - 1);
+    const step =
+      end - 2 >= start &&
+      prev >= 0xdc00 &&
+      prev <= 0xdfff &&
+      unquoted.charCodeAt(end - 2) >= 0xd800 &&
+      unquoted.charCodeAt(end - 2) <= 0xdbff
+        ? 2
+        : 1;
+    const ch = unquoted.slice(end - step, end);
+    if (WORD_CHAR_RE.test(ch)) break;
+    end -= step;
+  }
+  return unquoted.slice(start, end).toLowerCase();
+}
+
+/**
+ * On-demand description discovery for the names-only listing tier. Mirrors the
+ * tool_search query grammar: `select:name1,name2` (exact spelling first, then an
+ * unambiguous case-insensitive fallback; surrounding quotes stripped; a whole
+ * comma-bearing name is honored before splitting), `select:*` for the full
+ * catalog, or keywords (raw contiguous needle first, then whitespace tokens that
+ * must all appear) over name/description/whenToUse, name matches ranked first.
+ * Pure: callers pass the same membership-filtered entries the listing renders,
+ * so disabled, hidden, or path-gated skills never leak through a query.
+ */
+export function searchSkillEntries(
+  entries: AvailableSkillEntry[],
+  query: string,
+): SkillQueryResult {
+  const trimmed = query.trim();
+  const selector = extractSelectBody(trimmed);
+  if (selector !== null) {
+    if (selector === '*') {
+      return {
+        matched: [...entries].sort(compareSkillEntries),
+        dropped: [],
+        notFound: [],
+      };
+    }
+    const exactByName = new Map<string, AvailableSkillEntry>();
+    const lowerByName = new Map<string, AvailableSkillEntry[]>();
+    for (const entry of entries) {
+      if (exactByName.has(entry.name)) continue;
+      exactByName.set(entry.name, entry);
+      const lower = entry.name.toLowerCase();
+      const bucket = lowerByName.get(lower);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        lowerByName.set(lower, [entry]);
+      }
+    }
+    // A command name may itself contain commas; honor the whole selector as a
+    // single name before splitting on ','.
+    const whole = stripMatchingQuotes(selector);
+    const wholeEntry = exactByName.get(whole);
+    if (wholeEntry) return { matched: [wholeEntry], dropped: [], notFound: [] };
+
+    const resolved: AvailableSkillEntry[] = [];
+    const resolvedSet = new Set<AvailableSkillEntry>();
+    const segments: Array<{
+      name: string;
+      entry: AvailableSkillEntry | undefined;
+    }> = [];
+    for (const raw of selector.split(',')) {
+      const name = stripMatchingQuotes(raw.trim());
+      if (!name) continue;
+      let entry = exactByName.get(name);
+      if (!entry) {
+        const variants = lowerByName.get(name.toLowerCase());
+        if (variants?.length === 1) entry = variants[0];
+      }
+      segments.push({ name, entry });
+      if (entry && !resolvedSet.has(entry)) {
+        resolvedSet.add(entry);
+        resolved.push(entry);
+      }
+    }
+    const matched = resolved.slice(0, MAX_SKILL_QUERY_RESULTS);
+    const matchedSet = new Set(matched);
+    const dropped: string[] = [];
+    const droppedSet = new Set<string>();
+    const notFound: string[] = [];
+    const notFoundSet = new Set<string>();
+    for (const { name, entry } of segments) {
+      if (entry && matchedSet.has(entry)) continue;
+      if (entry) {
+        if (!droppedSet.has(entry.name)) {
+          droppedSet.add(entry.name);
+          dropped.push(entry.name);
+        }
+      } else if (!notFoundSet.has(name)) {
+        notFoundSet.add(name);
+        notFound.push(name);
+      }
+    }
+    return { matched, dropped, notFound };
+  }
+  if (trimmed.length === 0) return { matched: [], dropped: [], notFound: [] };
+  const raw = trimmed.toLowerCase();
+  const tokens = [
+    ...new Set(
+      stripMatchingQuotes(trimmed)
+        .split(/\s+/)
+        .map(normalizeNeedle)
+        .filter(Boolean),
+    ),
+  ];
+  const nameHay = (entry: AvailableSkillEntry) => entry.name.toLowerCase();
+  const hay = (entry: AvailableSkillEntry) =>
+    `${entry.name} ${entry.description} ${entry.whenToUse ?? ''}`.toLowerCase();
+  // Compute raw contiguous and normalized-token matches together so trailing
+  // punctuation that raw-matches another entry's prose (e.g. "review." in
+  // "...Pairs with review.") still surfaces the named skill.
+  const ranked: Array<{ entry: AvailableSkillEntry; rank: number }> = [];
+  for (const entry of entries) {
+    const lowerName = nameHay(entry);
+    const nameRaw = lowerName.includes(raw);
+    const nameTokens =
+      tokens.length > 0 && tokens.every((token) => lowerName.includes(token));
+    let rank: number | null = nameRaw ? 0 : nameTokens ? 1 : null;
+    if (rank === null) {
+      const full = hay(entry);
+      const hayRaw = full.includes(raw);
+      const hayTokens =
+        tokens.length > 0 && tokens.every((token) => full.includes(token));
+      if (hayRaw) rank = 2;
+      else if (hayTokens) rank = 3;
+    }
+    if (rank !== null) {
+      ranked.push({ entry, rank });
+    }
+  }
+  ranked.sort(
+    (a, b) => a.rank - b.rank || a.entry.name.localeCompare(b.entry.name),
+  );
+  return {
+    matched: ranked.slice(0, MAX_SKILL_QUERY_RESULTS).map((r) => r.entry),
+    dropped: ranked.slice(MAX_SKILL_QUERY_RESULTS).map((r) => r.entry.name),
+    notFound: [],
+  };
 }
 
 /**
@@ -565,7 +755,7 @@ export async function applySkillSideEffects(
       throw new ReviewWorkflowActivationError(error);
     }
   }
-  if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+  if (isBundledAutofixPr(skill)) {
     try {
       await config.enableAutofixPrTool();
     } catch (error) {
