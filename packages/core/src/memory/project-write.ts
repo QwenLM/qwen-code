@@ -13,23 +13,86 @@ import {
 } from '../sandbox/file-version.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
-import { isSubpath, realpathNearestExisting } from '../utils/paths.js';
+import {
+  isSubpath,
+  QWEN_DIR,
+  realpathNearestExisting,
+} from '../utils/paths.js';
 import { rebuildProjectMemoryIndexLocked } from './indexer.js';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_INDEX_FILENAME,
+  getAutoMemoryRoot,
   getMemoryRootTrustedAnchor,
+  getTeamAutoMemoryRoot,
+  getUserAutoMemoryRoot,
+  TEAM_AUTO_MEMORY_DIRNAME,
   type ProjectMemoryOwner,
 } from './paths.js';
 import {
   markProjectMemoryIndexPendingLocked,
   withProjectMemoryCommit,
 } from './project-commit.js';
+import {
+  diagnoseAutoMemoryTopicFrontmatter,
+  formatAutoMemoryTopicFrontmatterError,
+} from './structured-scan.js';
 import { resolveTrustedMemoryRoot } from './trusted-memory-filesystem.js';
+import type { AutoMemoryScope } from './types.js';
 
 const debugLogger = createDebugLogger('PROJECT_MEMORY_WRITE');
 
-const INDEX_WRITE_ERROR =
-  'The project MEMORY.md index is generated automatically. Write a topic file.';
+function indexWriteError(scope: AutoMemoryScope): string {
+  return `The ${scope} MEMORY.md index is generated automatically. Write a topic file.`;
+}
+
+const INDEX_WRITE_ERROR = indexWriteError('project');
+
+export interface ManagedMemoryWriteGuardOptions {
+  owner?: ProjectMemoryOwner;
+  followAliases?: boolean;
+}
+
+function managedMemoryRoots(
+  projectRoot: string,
+  options: ManagedMemoryWriteGuardOptions = {},
+): Array<{ scope: AutoMemoryScope; root: string }> {
+  const followAliases = options.followAliases ?? true;
+  return [
+    {
+      scope: 'project',
+      root: getAutoMemoryRoot(projectRoot, options.owner),
+    },
+    {
+      scope: 'user',
+      root: getUserAutoMemoryRoot(),
+    },
+    {
+      scope: 'team',
+      root: followAliases
+        ? getTeamAutoMemoryRoot(projectRoot)
+        : path.join(projectRoot, QWEN_DIR, TEAM_AUTO_MEMORY_DIRNAME),
+    },
+  ];
+}
+
+function resolveManagedMemoryRelativePath(
+  root: string,
+  filePath: string,
+  followAliases = true,
+): string | undefined {
+  if (followAliases) {
+    const resolvedRoot = realpathNearestExisting(root);
+    const resolvedFile = realpathNearestExisting(filePath);
+    if (isSubpath(resolvedRoot, resolvedFile)) {
+      return path.relative(resolvedRoot, resolvedFile);
+    }
+  }
+  if (isSubpath(root, filePath)) {
+    return path.relative(root, filePath);
+  }
+  return undefined;
+}
 
 export function getProjectMemoryWriteRoot(
   root: string,
@@ -63,6 +126,66 @@ export function projectMemoryIndexWriteError(
     )
     ? INDEX_WRITE_ERROR
     : undefined;
+}
+
+export function managedMemoryIndexWriteError(
+  filePath: string,
+  projectRoot: string,
+  options: ManagedMemoryWriteGuardOptions = {},
+): string | undefined {
+  const followAliases = options.followAliases ?? true;
+  for (const { scope, root } of managedMemoryRoots(projectRoot, options)) {
+    if (
+      getProjectMemoryWriteRoot(root, filePath, followAliases) &&
+      isIndex(
+        path.join(root, AUTO_MEMORY_INDEX_FILENAME),
+        filePath,
+        followAliases,
+      )
+    ) {
+      return indexWriteError(scope);
+    }
+  }
+  return undefined;
+}
+
+export function managedMemoryTopicWriteError(
+  filePath: string,
+  content: string,
+  projectRoot: string,
+  options: ManagedMemoryWriteGuardOptions = {},
+): string | undefined {
+  if (path.extname(filePath) !== '.md') {
+    return undefined;
+  }
+  const followAliases = options.followAliases ?? true;
+  for (const { root } of managedMemoryRoots(projectRoot, options)) {
+    const relative = resolveManagedMemoryRelativePath(
+      root,
+      filePath,
+      followAliases,
+    );
+    if (!relative) continue;
+    if (
+      isIndex(
+        path.join(root, AUTO_MEMORY_INDEX_FILENAME),
+        filePath,
+        followAliases,
+      )
+    ) {
+      return undefined;
+    }
+    const segments = relative.split(path.sep);
+    if (
+      segments.length > 1 &&
+      segments[0]?.toLowerCase() === AUTO_MEMORY_ARCHIVE_DIRNAME
+    ) {
+      return undefined;
+    }
+    const issue = diagnoseAutoMemoryTopicFrontmatter(content);
+    return issue ? formatAutoMemoryTopicFrontmatterError(issue) : undefined;
+  }
+  return undefined;
 }
 
 function isIndex(

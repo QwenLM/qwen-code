@@ -17,6 +17,8 @@ import {
 } from './paths.js';
 import { getImportedProjectMemoryRoot } from './import-paths.js';
 import {
+  diagnoseAutoMemoryTopicFrontmatter,
+  formatAutoMemoryTopicFrontmatterError,
   parseAutoMemoryTopicDocument,
   rereadAutoMemoryDocument,
   sanitizeAutoMemoryPromptField,
@@ -593,6 +595,75 @@ describe('auto-memory topic scanning', () => {
 
     expect(parsed?.category).toBe('uncategorized');
     expect(parsed?.usageScenarios).toEqual(['Missing category handling']);
+  });
+
+  it('diagnoses unindexable topic frontmatter with category-as-type hints', () => {
+    const valid =
+      '---\nname: Valid\ndescription: Works\ntype: reference\n---\nBody';
+    expect(diagnoseAutoMemoryTopicFrontmatter(valid)).toBeNull();
+    expect(parseAutoMemoryTopicDocument('/tmp/valid.md', valid)).not.toBeNull();
+
+    const categoryAsType =
+      '---\nname: Pitfall\ndescription: Trap\ntype: common_pitfall\ncategory: common_pitfall\n---\nBody';
+    const categoryIssue = diagnoseAutoMemoryTopicFrontmatter(categoryAsType);
+    expect(categoryIssue).toEqual({
+      kind: 'type-invalid',
+      rawType: 'common_pitfall',
+      isCategory: true,
+    });
+    expect(formatAutoMemoryTopicFrontmatterError(categoryIssue!)).toContain(
+      'memory category, not a type',
+    );
+    expect(
+      parseAutoMemoryTopicDocument('/tmp/pitfall.md', categoryAsType),
+    ).toBeNull();
+
+    const unknownType = '---\nname: Custom\ntype: custom_type\n---\nBody';
+    expect(diagnoseAutoMemoryTopicFrontmatter(unknownType)).toEqual({
+      kind: 'type-invalid',
+      rawType: 'custom_type',
+      isCategory: false,
+    });
+
+    expect(
+      diagnoseAutoMemoryTopicFrontmatter('---\nname: No type\n---\nBody'),
+    ).toEqual({ kind: 'type-missing' });
+    expect(diagnoseAutoMemoryTopicFrontmatter('Plain markdown body.')).toEqual({
+      kind: 'frontmatter-missing',
+    });
+    expect(
+      diagnoseAutoMemoryTopicFrontmatter('---\nname: unclosed\ntype: user\n'),
+    ).toEqual({ kind: 'frontmatter-malformed' });
+  });
+
+  it('reports validation-skipped topic files in scanAutoMemoryIndexDocumentsFromRoot', async () => {
+    const root = getAutoMemoryRoot(projectRoot);
+    await fs.mkdir(path.join(root, 'tool_experience'), { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'tool_experience', 'dropped.md'),
+      '---\nname: Dropped\ndescription: Category used as type\ntype: tool_experience\ncategory: tool_experience\n---\nBody',
+      'utf-8',
+    );
+    await fs.writeFile(
+      path.join(root, 'kept.md'),
+      '---\nname: Kept\ndescription: Valid entry\ntype: reference\n---\nBody',
+      'utf-8',
+    );
+
+    const { docs, omitted, skipped } =
+      await scanAutoMemoryIndexDocumentsFromRoot(root, 'project');
+    expect(docs.map((doc) => doc.relativePath)).toEqual(['kept.md']);
+    expect(omitted).toEqual([]);
+    expect(skipped).toEqual([
+      {
+        relativePath: 'tool_experience/dropped.md',
+        issue: {
+          kind: 'type-invalid',
+          rawType: 'tool_experience',
+          isCategory: true,
+        },
+      },
+    ]);
   });
 
   it('scans existing auto-memory files from nested topic folders', async () => {

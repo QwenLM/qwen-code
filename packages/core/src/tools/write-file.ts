@@ -22,7 +22,8 @@ import {
 import {
   commitProjectMemoryWrite,
   getProjectMemoryWriteRoot,
-  projectMemoryIndexWriteError,
+  managedMemoryIndexWriteError,
+  managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
@@ -399,6 +400,26 @@ class WriteFileToolInvocation extends BaseToolInvocation<
         returnDisplay: teamMemoryError,
         error: {
           message: teamMemoryError,
+          type: ToolErrorType.INVALID_TOOL_PARAMS,
+        },
+      };
+    }
+
+    const topicMemoryError = managedMemoryTopicWriteError(
+      file_path,
+      content,
+      this.config.getProjectRoot(),
+      {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      },
+    );
+    if (topicMemoryError) {
+      return {
+        llmContent: `[ERROR: ${topicMemoryError}]`,
+        returnDisplay: topicMemoryError,
+        error: {
+          message: topicMemoryError,
           type: ToolErrorType.INVALID_TOOL_PARAMS,
         },
       };
@@ -856,13 +877,12 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     if (!path.isAbsolute(filePath)) {
       return `File path must be absolute: ${filePath}`;
     }
-    const indexError = projectMemoryIndexWriteError(
-      getAutoMemoryRoot(
-        this.config.getProjectRoot(),
-        this.config.getProjectMemoryOwner?.(),
-      ),
+    const owner = this.config.getProjectMemoryOwner?.();
+    const followAliases = !this.config.getFileSystemService().textFileIo;
+    const indexError = managedMemoryIndexWriteError(
       filePath,
-      !this.config.getFileSystemService().textFileIo,
+      this.config.getProjectRoot(),
+      { owner, followAliases },
     );
     if (indexError) return indexError;
 
@@ -889,6 +909,16 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     )(filePath, params.content ?? '', this.config.getProjectRoot());
     if (teamMemoryError) {
       return teamMemoryError;
+    }
+
+    const topicMemoryError = managedMemoryTopicWriteError(
+      filePath,
+      params.content ?? '',
+      this.config.getProjectRoot(),
+      { owner, followAliases },
+    );
+    if (topicMemoryError) {
+      return topicMemoryError;
     }
 
     return null;
