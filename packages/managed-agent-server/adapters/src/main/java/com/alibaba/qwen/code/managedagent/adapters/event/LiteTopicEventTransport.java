@@ -99,7 +99,7 @@ public class LiteTopicEventTransport implements JournalEventTransport {
             publish(envelope, envelope.sessionId());
             if (ManagedEventEnvelopes.KIND_WAKE_REQUESTED.equals(
                     envelope.kind())) {
-                publish(envelope, WakeBootstrapLanes.liteTopicFor(
+                publish(envelope, WakeBootstrapLanes.liteTopicForValidated(
                         wakeBootstrapLiteTopic, wakeBootstrapShards,
                         envelope.sessionId()));
             }
