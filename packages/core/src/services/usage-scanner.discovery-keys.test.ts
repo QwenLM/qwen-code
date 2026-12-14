@@ -180,5 +180,24 @@ describe('usage-scanner discovery frame keys', () => {
     });
     expect(fileOnly).not.toBeNull();
     expect(fileOnly!.entries).toHaveLength(1);
+
+    // Same control for the disc frame: the duplicate-index case and the disc
+    // leg of the cross-kind case also assert `null`, and the disc `st` branch
+    // rejects before parseRustUsageMeta is reached, so the file control above
+    // does not guard them. A lone disc frame must resolve non-null.
+    const discOnlySpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n' +
+          '{"type":"disc","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"st":"unchanged"}\n' +
+          '{"type":"done","discovered":1}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(discOnlySpy as unknown as typeof spawn);
+    const discOnly = await discoverAndSummarizeUsageWithRust({
+      projectsDir: '/fake/projects',
+    });
+    expect(discOnly).not.toBeNull();
+    expect(discOnly!.entries).toHaveLength(1);
   });
 });
