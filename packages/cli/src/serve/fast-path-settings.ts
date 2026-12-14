@@ -28,7 +28,7 @@ import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { getPathComparisonVariants } from '../config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
@@ -61,6 +61,7 @@ export type ServeFastPathSettings = Pick<
     tokenQr?: unknown;
     maxSessions?: unknown;
     sessionPrWatch?: unknown;
+    oauth?: unknown;
   };
   /**
    * Report-only: keys a workspace settings file set that only
@@ -493,6 +494,9 @@ function readSettingsSummary(
     if (serveSection['sessionPrWatch'] !== undefined) {
       ignoredKeys.push('serve.sessionPrWatch');
     }
+    if (serveSection['oauth'] !== undefined) {
+      ignoredKeys.push('serve.oauth');
+    }
   }
   return pickFastPathSettings(parsed, includeServe, includeOperatorServe);
 }
@@ -733,17 +737,20 @@ function pickFastPathSettings(
     const sessionPrWatch = includeOperatorServe
       ? serve['sessionPrWatch']
       : undefined;
+    const oauth = includeOperatorServe ? serve['oauth'] : undefined;
     if (
       channels !== undefined ||
       tokenQr !== undefined ||
       maxSessions !== undefined ||
-      sessionPrWatch !== undefined
+      sessionPrWatch !== undefined ||
+      oauth !== undefined
     ) {
       out.serve = {
         ...(channels !== undefined ? { channels } : {}),
         ...(tokenQr !== undefined ? { tokenQr } : {}),
         ...(maxSessions !== undefined ? { maxSessions } : {}),
         ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+        ...(oauth !== undefined ? { oauth } : {}),
       };
     }
   }
@@ -807,17 +814,19 @@ function mergeFastPathSettings(
       merged.policy = { ...(merged.policy ?? {}), ...source.policy };
     }
     if (source.serve) {
-      const { tokenQr, maxSessions, sessionPrWatch } = source.serve;
+      const { tokenQr, maxSessions, sessionPrWatch, oauth } = source.serve;
       if (
         tokenQr !== undefined ||
         maxSessions !== undefined ||
-        sessionPrWatch !== undefined
+        sessionPrWatch !== undefined ||
+        oauth !== undefined
       ) {
         merged.serve = {
           ...(merged.serve ?? {}),
           ...(tokenQr !== undefined ? { tokenQr } : {}),
           ...(maxSessions !== undefined ? { maxSessions } : {}),
           ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+          ...(oauth !== undefined ? { oauth } : {}),
         };
       }
     }
