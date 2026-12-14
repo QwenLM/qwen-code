@@ -2,7 +2,7 @@
 
 [English](2026-12-14-rust-session-scan-worker-pool-and-ops.md) | [简体中文](2026-12-14-rust-session-scan-worker-pool-and-ops.zh-CN.md)
 
-**Status:** Implemented and verified on `x64-linux` / `riscv64-linux` (2026-12-14; `arm64-linux` and `arm64-darwin` prebuilt helpers sync via the `Verify Session Scan helper` CI lane after push)
+**Status:** Implemented and verified on `x64-linux` / `riscv64-linux`, merged with `main` `d1bed1733ba5` and re-measured on the merged tree (2026-12-14; `arm64-linux` and `arm64-darwin` prebuilt helpers resync via the `Verify Session Scan helper` CI lane after push)
 
 ## Problem Statement
 
@@ -84,16 +84,31 @@ To avoid duplicating hundreds of lines of battle-tested frame parsing, ownership
 
 - **Cross-platform compilation:** `Verify Session Scan helper` runs `not(unix)` typechecks against `x86_64-pc-windows-msvc`. All 5 Rust targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `riscv64gc-unknown-linux-musl`, `x86_64-pc-windows-msvc`) are verified with `RUSTFLAGS="-D warnings" cargo check --offline`.
 - **Single trailing `#[cfg(test)]` invariant:** `scripts/build_session_scan.mjs` hashes only the production prefix before a single trailing `#[cfg(test)] mod tests` per `.rs` file. All test-only wrappers reside inside each module's trailing `mod tests`.
-- **Vendored binary synchronization:** Local Linux x64 builds produce `x64-linux` and `riscv64-linux` (`source sha256: f8c2ec216772894ee3484eddf05e9e257e02df18be8e21940310b843b0456c0e`). Because the local host lacks ARM64 cross-linkers, `arm64-linux` and `arm64-darwin` remain at the baseline digest until rebuilt by the `Verify Session Scan helper` CI lane and synced from its artifacts. Legacy binaries continue to work seamlessly via capability fallback.
+- **Vendored binary synchronization:** Local Linux x64 builds produce `x64-linux` and `riscv64-linux` (`source sha256: f80e3294dabfdaffb476aaeed6f53abef1aa8b885619c8557e527dd553eb1d0e`). Because the local host lacks ARM64 cross-linkers, `arm64-linux` and `arm64-darwin` carry the upstream `main` helpers and must be resynced from the `Verify Session Scan helper` CI lane artifacts. Legacy binaries continue to work seamlessly via capability fallback.
+- **Diff-scoped TS size guard:** upstream #20461 replaced the static line-count manifest with a PR-diff-scoped guard, so the local check is now `node scripts/ts-file-size-ratchet.mjs --base <main-sha> --head HEAD` rather than a repo-wide ratchet run.
+
+## Upstream Merge Resolution (main `d1bed1733ba5`)
+
+Merging `main` brought three changes that touch the same mechanisms as this design:
+
+- **#20224 made the usage partition spawn seam injectable.** `scan_usage_file_mt_unix` now delegates to `scan_usage_file_mt_unix_with`, whose boxed seam exists so a refusal test can fail the third spawn. The persistent-pool choice therefore moved **up into the wrapper**: `scan_usage_file_mt_unix` dispatches to `scan_usage_file_mt_unix_pooled` when the shared pool is active, and otherwise calls the seam with the default `spawn_scoped`. The seam body, its join-before-slot-reuse loop, and both upstream witnesses (`partially_refused_partition_pool_requests_sequential_rescan`, `padded_usage_session_guard_removes_fixture_even_on_panic`) are preserved verbatim. Keeping the pool decision out of the seam means the refusal witness no longer depends on ambient global pool state, which also removes a cross-test race because Rust tests share one process. Partition boundary probing and partition merging are extracted into `usage_partition_boundaries` and `finish_usage_partitions`, shared by both executors so the two paths cannot drift on split points or fail-closed merging.
+- **#20310 shared one NDJSON frame machine across scanner streams.** `usage-scanner.ts` keeps both sides: the worker-backed child plus its stdin payload, and upstream's `parseUsageFileFrame` / `createSessionScanNdjsonMachine` consumption.
+- **#20287 hardened the native-select stdout trust boundary.** `validateSelectRestoreOk`, `validateSelectPageOk`, and `segmentsWithinBounds` run in the callers that consume `spawnSelector`'s result, so the worker path added here passes through the same bounds guards instead of bypassing them.
+
+Both locally buildable vendored helpers were rebuilt from the merged source, and `scripts/tests/session-scan-build.test.js` still pins the 22-entry crate file list.
 
 ## Validation & Measured Results
 
+All results below were re-measured on the merged tree (main `d1bed1733ba5`), not carried over from the pre-merge head.
+
 ### Automated Checks
 
-- **Rust unit tests (`RUSTFLAGS="-D warnings" cargo test --offline`):** `156/156` passed, including new `thread_pool::tests` (thread reuse, saturated nested parallelism, panic recovery, ref-counted global guard) and new `worker::tests` (byte-for-byte parity across all 7 new ops, `line_too_large` exit code 3, invalid `summarize-usage` stdin returning exit code 2 without terminating the worker).
+- **Rust unit tests (`RUSTFLAGS="-D warnings" cargo test --offline`):** `158/158` passed — this design's `thread_pool::tests` (thread reuse, saturated nested parallelism, panic recovery, ref-counted global guard) and `worker::tests` (byte-for-byte parity across all 7 new ops, `line_too_large` exit code 3, invalid `summarize-usage` stdin returning exit code 2 without terminating the worker), plus upstream #20224's two new partition witnesses.
 - **Cross-target `cargo check` (`-D warnings`):** 5/5 targets passed (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `riscv64gc-unknown-linux-musl`, `x86_64-pc-windows-msvc`).
-- **Core TS unit tests:** `190/190` passed (`6/6` new `session-scanner-worker-ops.test.ts` including Linux `/proc/<pid>/task` thread-reuse witness + `184/184` across 8 existing scanner suites).
-- **Mutation witness (`4/4 KILLED`):**
+- **Core TS unit tests:** `337/337` passed across 16 affected suites, including this design's `6/6` in `session-scanner-worker-ops.test.ts` (with the Linux `/proc/<pid>/task` thread-reuse witness) and the suites upstream #20310 / #20287 / #20224 changed (`session-scan-ndjson`, `session-transcript-native-select-guards`, `usage-scanner-fallback-chunks`, `usage-scanner.discovery-keys`, `pr-command-scanner`, `session-artifact-scanner`).
+- **Build, typecheck, format, lint:** full-workspace `npm run build` and `npm run typecheck` exit 0 on the merged tree; Prettier and ESLint clean on every changed file.
+- **Known pending item:** `scripts/tests/session-scan-build.test.js` reports `arm64-linux` / `arm64-darwin` helpers as not embedding the merged digest. This is the disclosed ARM64 resync obligation, not a code regression; the other 30 assertions in the script guard suites pass.
+- **Mutation witness (`4/4 KILLED`, measured at the pre-merge head):**
   - `M1` (drop `"dir-fingerprint"` from Rust `WORKER_CAPABILITIES` + rebuild binary): **KILLED**
   - `M2` (bypass `current_global_pool()` in Rust `thread_pool.rs` + rebuild binary): **KILLED** (`108` unique TIDs observed vs `24` fixed pool)
   - `M3` (disable `tryRunNativeSelectViaWorker` in TS): **KILLED** (`completedRequests` dropped from `>= 9` to `8`)
@@ -101,27 +116,29 @@ To avoid duplicating hundreds of lines of battle-tested frame parsing, ownership
 
 ### Interleaved Real A/B Benchmark (5 Rounds: `B-A, A-B, B-A, A-B, B-A`)
 
-Measured in an isolated `mkdtemp` `HOME` (leaving the live daemon untouched) on a 200-session real-format corpus (`9.45 MiB`, including 4 multi-turn `1.59 MiB` transcripts), comparing baseline `d5c5d3df4627` binary (`4572835a158e...`) against the new `x64-linux` binary (`f8c2ec216772...`), 106 logical operations per round:
+Measured in an isolated `mkdtemp` `HOME` (leaving the live daemon untouched) on a 200-session real-format corpus (`9.51 MiB`, including 4 multi-turn `1.59 MiB` transcripts), comparing the baseline `d5c5d3df4627` helper (`4572835a158e...`) against the merged-tree `x64-linux` helper (`f80e3294dabf...`), 106 logical operations per round:
 
-| Metric                                        | Before (`d5c5d3df4627`)      | After (This PR)                                               | Delta                  |
-| --------------------------------------------- | ---------------------------- | ------------------------------------------------------------- | ---------------------- |
-| Worker capability coverage                    | 7 ops                        | 14 ops                                                        | +7 high-freq ops       |
-| One-shot OS spawns / round (106 ops)          | 66                           | **0**                                                         | **-100%**              |
-| `dir-fingerprint` x30 median                  | 106.3 ms                     | **27.4 ms**                                                   | **-74.2% (3.88x)**     |
-| `search-sessions` x10 median                  | 52.8 ms                      | **27.5 ms**                                                   | **-47.9% (1.92x)**     |
-| `summarize-usage` x6 median                   | 127.5 ms                     | **108.0 ms**                                                  | **-15.3% (1.18x)**     |
-| `select-restore` x12 median                   | 443.3 ms                     | **393.1 ms**                                                  | **-11.3% (1.13x)**     |
-| `collapse-turn-projection` x8 median          | 136.4 ms                     | **138.0 ms**                                                  | +1.2% (0 spawns)       |
-| `verify-prefix` x40 (4T) median               | 159.3 ms                     | **170.1 ms**                                                  | +6.7% (0 thread churn) |
-| Total 106-op round median                     | 1,039.3 ms                   | **860.0 ms**                                                  | **-17.3%**             |
-| Unique OS TIDs observed (40x `verify-prefix`) | 89 (9 live + **80 churned**) | **24** (24 fixed + **0 churned**)                             | **-100% thread churn** |
-| Exited-thread CPU share (40x `verify-prefix`) | **100.0%** (25/25 ticks)     | **3.8%** (1/26 ticks `/proc` read skew; **0 exited threads**) | **Eliminated**         |
+| Metric                                        | Before (`d5c5d3df4627`)      | After (merged tree)                                           | Delta                   |
+| --------------------------------------------- | ---------------------------- | ------------------------------------------------------------- | ----------------------- |
+| Worker capability coverage                    | 7 ops                        | 14 ops                                                        | +7 high-freq ops        |
+| One-shot OS spawns / round (106 ops)          | 66                           | **0**                                                         | **-100%**               |
+| `dir-fingerprint` x30 median                  | 137.7 ms                     | **35.5 ms**                                                   | **-74.2% (3.87x)**      |
+| `search-sessions` x10 median                  | 73.6 ms                      | **36.3 ms**                                                   | **-50.7% (2.03x)**      |
+| `summarize-usage` x6 median                   | 176.2 ms                     | **143.2 ms**                                                  | **-18.7% (1.23x)**      |
+| `select-restore` x12 median                   | 569.0 ms                     | **502.6 ms**                                                  | **-11.7% (1.13x)**      |
+| `collapse-turn-projection` x8 median          | 172.9 ms                     | **159.6 ms**                                                  | **-7.7% (1.08x)**       |
+| `verify-prefix` x40 (4T) median               | 179.8 ms                     | 228.9 ms                                                      | +27.3% (0 thread churn) |
+| Total 106-op round median                     | 1,352.9 ms                   | **1,119.0 ms**                                                | **-17.3%**              |
+| Unique OS TIDs observed (40x `verify-prefix`) | 89 (9 live + **80 churned**) | **24** (24 fixed + **0 churned**)                             | **-100% thread churn**  |
+| Exited-thread CPU share (40x `verify-prefix`) | **100.0%** (26/26 ticks)     | **2.9%** (1/33 ticks `/proc` read skew; **0 exited threads**) | **Eliminated**          |
 
-_Measurement scope:_ Wall-clock timings depend on host CPU count (32 vCPU Linux x64), local NVMe/page-cache warmth, and corpus size. Zero one-shot subprocess spawns (`66 -> 0`) and zero ephemeral thread churn (`+80 -> +0` TIDs) are deterministic structural improvements.
+_Measurement scope:_ Wall-clock timings depend on host CPU count (32 vCPU Linux x64), host load, local NVMe/page-cache warmth, and corpus size. `verify-prefix` wall time rose in this run (it was +6.7% in the pre-merge run) while its thread churn stayed at zero; that regression is reported as measured rather than smoothed away, and the pool's structural claim rests on spawn and TID counts, not on this wall number. Zero one-shot subprocess spawns (`66 -> 0`) and zero ephemeral thread churn (`+80 -> +0` TIDs) are deterministic structural improvements independent of workload scale.
 
 ## Acceptance Criteria & Follow-Up
 
 - [x] All 7 missing high-frequency ops advertised in `WORKER_CAPABILITIES` and routed through the persistent worker with full one-shot/JS fallback compatibility.
 - [x] Persistent bounded `ScanThreadPool` eliminates per-request `thread::scope` thread creation across all parallel scan paths with zero deadlocks under concurrent and nested workloads.
-- [x] Rust tests (`156/156`), 5-target `-D warnings` cross-checks, core TS tests (`190/190`), mutation witness (`4/4 KILLED`), build, typecheck, ratchet, and lint checks pass.
-- [ ] Sync `arm64-linux` and `arm64-darwin` vendored binaries from the `Verify Session Scan helper` CI lane artifacts after PR creation (verified for ELF `EM_AARCH64` / Mach-O `arm64` headers and embedded source digest `f8c2ec216772...`).
+- [x] Merged with `main` `d1bed1733ba5` keeping upstream #20224's injectable seam and witnesses, #20310's NDJSON frame machine, and #20287's stdout bounds guards intact.
+- [x] On the merged tree: Rust `158/158`, 5-target `-D warnings` cross-checks, core TS `337/337`, full build, typecheck, format, and lint pass.
+- [ ] Sync `arm64-linux` and `arm64-darwin` vendored binaries from the `Verify Session Scan helper` CI lane artifacts (verify ELF `EM_AARCH64` / Mach-O `arm64` headers and embedded source digest `f80e3294dabf...`).
+- [ ] Re-check `verify-prefix` wall time on an idle host; if the regression persists, profile the pool hand-off for that op separately.

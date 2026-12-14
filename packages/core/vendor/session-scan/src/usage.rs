@@ -2223,6 +2223,46 @@ fn scan_usage_file_mt_unix(
     stop: &AtomicBool,
     readline_unicode_separators: bool,
 ) -> Option<UsageFileResult> {
+    // Persistent worker mode reuses the shared compute pool instead of one scoped
+    // thread per partition. The choice is made here rather than inside the seam so
+    // the injectable-seam refusal witness stays independent of ambient pool state.
+    if is_global_pool_active() {
+        return scan_usage_file_mt_unix_pooled(
+            idx,
+            file,
+            expected_size,
+            threads,
+            after_ms,
+            omit_exec_ids_default,
+            force_keep_exec_ids,
+            keep_exec_id_sessions,
+            stop,
+            readline_unicode_separators,
+        );
+    }
+    scan_usage_file_mt_unix_with(
+        idx,
+        file,
+        expected_size,
+        threads,
+        after_ms,
+        omit_exec_ids_default,
+        force_keep_exec_ids,
+        keep_exec_id_sessions,
+        stop,
+        readline_unicode_separators,
+        |scope, worker| thread::Builder::new().spawn_scoped(scope, worker),
+    )
+}
+
+// Both executors share the boundary probe so they cannot drift on where a
+// partition starts.
+#[cfg(unix)]
+fn usage_partition_boundaries(
+    file: &File,
+    expected_size: u64,
+    threads: usize,
+) -> Option<Vec<u64>> {
     let num_parts = threads.clamp(2, 8);
     let mut boundaries = Vec::with_capacity(num_parts + 1);
     boundaries.push(0);
@@ -2243,97 +2283,112 @@ fn scan_usage_file_mt_unix(
         }
     }
     boundaries.push(expected_size);
-    let part_count = boundaries.len() - 1;
-    if part_count < 2 {
+    if boundaries.len() - 1 < 2 {
         return None;
     }
+    Some(boundaries)
+}
+
+// Merging is shared for the same reason: partial sums must fail closed
+// identically whichever executor produced them.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn finish_usage_partitions(
+    idx: usize,
+    results: Vec<Option<UsageFileResult>>,
+    expected_omit_exec_ids: bool,
+    keep_exec_ids: bool,
+    spawn_failed: bool,
+    need_rescan: &AtomicBool,
+    saw_real_fallback: &AtomicBool,
+) -> Option<UsageFileResult> {
+    if spawn_failed
+        || need_rescan.load(Ordering::Relaxed)
+        || matches!(results.first(), Some(Some(UsageFileResult::Empty { .. })))
+    {
+        return None;
+    }
+    if saw_real_fallback.load(Ordering::Relaxed) {
+        return Some(UsageFileResult::Fallback { idx });
+    }
+    let Some(Some(UsageFileResult::Ok {
+        omit_exec_ids: part0_omit_exec_ids,
+        ..
+    })) = results.first()
+    else {
+        return None;
+    };
+    if *part0_omit_exec_ids != expected_omit_exec_ids {
+        // Partition 0's header sessionId matched `keep_exec_id_sessions` even
+        // though the filename did not, so later partitions ran without
+        // collecting execution IDs. Rescan sequentially for full parity.
+        return None;
+    }
+    // f64 addition is not associative. With fractional inputs, or when the
+    // combined magnitude across partitions reaches 2^53, merging per-partition
+    // partial sums drifts from the sequential/JavaScript left-to-right order,
+    // so rescan this file sequentially rather than merge partial sums.
+    let mut total_float_input_abs = 0.0_f64;
+    for result in &results {
+        if let Some(UsageFileResult::Ok { accum, .. }) = result {
+            if !accum.merge_is_exact() {
+                return None;
+            }
+            total_float_input_abs += accum.float_input_abs;
+        }
+    }
+    if !(total_float_input_abs < 9_007_199_254_740_992.0) {
+        return None;
+    }
+    Some(merge_usage_partitions(idx, results, keep_exec_ids))
+}
+
+// Each partition builds its own closure here, so no caller can name the worker
+// type; the seam takes them boxed to stay injectable for refusal tests.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn scan_usage_file_mt_unix_with<S>(
+    idx: usize,
+    file: &File,
+    expected_size: u64,
+    threads: usize,
+    after_ms: Option<i64>,
+    omit_exec_ids_default: bool,
+    force_keep_exec_ids: bool,
+    keep_exec_id_sessions: Option<&HashSet<String>>,
+    stop: &AtomicBool,
+    readline_unicode_separators: bool,
+    mut spawn: S,
+) -> Option<UsageFileResult>
+where
+    S: for<'scope, 'env> FnMut(
+        &'scope thread::Scope<'scope, 'env>,
+        Box<dyn FnOnce() -> UsageFileResult + Send + 'scope>,
+    )
+        -> io::Result<thread::ScopedJoinHandle<'scope, UsageFileResult>>,
+{
+    let boundaries = usage_partition_boundaries(file, expected_size, threads)?;
+    let part_count = boundaries.len() - 1;
     let expected_omit_exec_ids = omit_exec_ids_default && !force_keep_exec_ids;
     let cancel_file = AtomicBool::new(false);
     let need_rescan = AtomicBool::new(false);
     let saw_real_fallback = AtomicBool::new(false);
     let mut spawn_failed = false;
     let mut results: Vec<Option<UsageFileResult>> = (0..part_count).map(|_| None).collect();
-    if is_global_pool_active() {
-        let slots: Vec<Mutex<Option<UsageFileResult>>> =
-            (0..part_count).map(|_| Mutex::new(None)).collect();
-        let next_part = AtomicUsize::new(0);
-        parallel_workers(part_count, || {
-            let mut scratch = UsageWorkerScratch::new();
-            loop {
-                if cancel_file.load(Ordering::Acquire) || stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let part = next_part.fetch_add(1, Ordering::Relaxed);
-                if part >= part_count {
-                    break;
-                }
-                let range = UsageFileRange {
-                    start: boundaries[part],
-                    end: boundaries[part + 1],
-                    is_first: part == 0,
-                };
-                let result = scan_usage_file_source(
-                    idx,
-                    file,
-                    Some(range),
-                    after_ms,
-                    omit_exec_ids_default,
-                    force_keep_exec_ids,
-                    keep_exec_id_sessions,
-                    stop,
-                    Some(&cancel_file),
-                    &mut scratch,
-                    readline_unicode_separators,
-                    false,
-                    None,
-                    None,
-                );
-                match &result {
-                    UsageFileResult::Ok {
-                        accum,
-                        omit_exec_ids,
-                        ..
-                    } => {
-                        if !accum.merge_is_exact()
-                            || (part == 0 && *omit_exec_ids != expected_omit_exec_ids)
-                        {
-                            need_rescan.store(true, Ordering::Relaxed);
-                            cancel_file.store(true, Ordering::Release);
-                        }
-                    }
-                    UsageFileResult::Fallback { .. } | UsageFileResult::Delta { .. } => {
-                        if !cancel_file.load(Ordering::Acquire) {
-                            saw_real_fallback.store(true, Ordering::Relaxed);
-                            cancel_file.store(true, Ordering::Release);
-                        }
-                    }
-                    UsageFileResult::Empty { .. } | UsageFileResult::Skip { .. } => {
-                        need_rescan.store(true, Ordering::Relaxed);
-                        cancel_file.store(true, Ordering::Release);
-                    }
-                }
-                *slots[part].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
-            }
-        });
-        for (dst, slot) in results.iter_mut().zip(slots) {
-            *dst = slot.into_inner().unwrap_or_else(|e| e.into_inner());
-            if dst.is_none() && !saw_real_fallback.load(Ordering::Relaxed) {
-                need_rescan.store(true, Ordering::Relaxed);
-            }
-        }
-    } else {
-        thread::scope(|scope| {
-            let mut workers = Vec::with_capacity(part_count);
-            for part in 0..part_count {
-                let cancel_ref = &cancel_file;
-                let need_rescan_ref = &need_rescan;
-                let saw_real_fallback_ref = &saw_real_fallback;
-                let range = UsageFileRange {
-                    start: boundaries[part],
-                    end: boundaries[part + 1],
-                    is_first: part == 0,
-                };
-                let spawned = thread::Builder::new().spawn_scoped(scope, move || {
+    thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(part_count);
+        for part in 0..part_count {
+            let cancel_ref = &cancel_file;
+            let need_rescan_ref = &need_rescan;
+            let saw_real_fallback_ref = &saw_real_fallback;
+            let range = UsageFileRange {
+                start: boundaries[part],
+                end: boundaries[part + 1],
+                is_first: part == 0,
+            };
+            let spawned = spawn(
+                scope,
+                Box::new(move || {
                     let mut scratch = UsageWorkerScratch::new();
                     let result = scan_usage_file_source(
                         idx,
@@ -2376,68 +2431,135 @@ fn scan_usage_file_mt_unix(
                         }
                     }
                     result
-                });
-                match spawned {
-                    Ok(worker) => workers.push(worker),
-                    Err(_) => {
-                        cancel_file.store(true, Ordering::Release);
-                        spawn_failed = true;
-                        break;
-                    }
+                }),
+            );
+            match spawned {
+                Ok(worker) => workers.push(worker),
+                Err(_) => {
+                    cancel_file.store(true, Ordering::Release);
+                    spawn_failed = true;
+                    break;
                 }
             }
-            // Scope completion alone can precede thread teardown. Join before reusing slots.
-            for (slot, worker) in results.iter_mut().zip(workers) {
-                *slot = worker.join().ok();
-                if slot.is_none() {
-                    need_rescan.store(true, Ordering::Relaxed);
-                }
-            }
-        });
-    }
-    if spawn_failed
-        || need_rescan.load(Ordering::Relaxed)
-        || matches!(results.first(), Some(Some(UsageFileResult::Empty { .. })))
-    {
-        return None;
-    }
-    if saw_real_fallback.load(Ordering::Relaxed) {
-        return Some(UsageFileResult::Fallback { idx });
-    }
-    let Some(Some(UsageFileResult::Ok {
-        omit_exec_ids: part0_omit_exec_ids,
-        ..
-    })) = results.first()
-    else {
-        return None;
-    };
-    if *part0_omit_exec_ids != expected_omit_exec_ids {
-        // Partition 0's header sessionId matched `keep_exec_id_sessions` even
-        // though the filename did not, so later partitions ran without
-        // collecting execution IDs. Rescan sequentially for full parity.
-        return None;
-    }
-    // f64 addition is not associative. With fractional inputs, or when the
-    // combined magnitude across partitions reaches 2^53, merging per-partition
-    // partial sums drifts from the sequential/JavaScript left-to-right order,
-    // so rescan this file sequentially rather than merge partial sums.
-    let mut total_float_input_abs = 0.0_f64;
-    for result in &results {
-        if let Some(UsageFileResult::Ok { accum, .. }) = result {
-            if !accum.merge_is_exact() {
-                return None;
-            }
-            total_float_input_abs += accum.float_input_abs;
         }
-    }
-    if !(total_float_input_abs < 9_007_199_254_740_992.0) {
-        return None;
-    }
-    Some(merge_usage_partitions(
+        // Scope completion alone can precede thread teardown. Join before reusing slots.
+        for (slot, worker) in results.iter_mut().zip(workers) {
+            *slot = worker.join().ok();
+            if slot.is_none() {
+                need_rescan.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    finish_usage_partitions(
         idx,
         results,
+        expected_omit_exec_ids,
         !omit_exec_ids_default || force_keep_exec_ids,
-    ))
+        spawn_failed,
+        &need_rescan,
+        &saw_real_fallback,
+    )
+}
+
+// Persistent-pool executor: the caller drives the partition queue itself, so a
+// saturated pool still completes every partition without spawning OS threads.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn scan_usage_file_mt_unix_pooled(
+    idx: usize,
+    file: &File,
+    expected_size: u64,
+    threads: usize,
+    after_ms: Option<i64>,
+    omit_exec_ids_default: bool,
+    force_keep_exec_ids: bool,
+    keep_exec_id_sessions: Option<&HashSet<String>>,
+    stop: &AtomicBool,
+    readline_unicode_separators: bool,
+) -> Option<UsageFileResult> {
+    let boundaries = usage_partition_boundaries(file, expected_size, threads)?;
+    let part_count = boundaries.len() - 1;
+    let expected_omit_exec_ids = omit_exec_ids_default && !force_keep_exec_ids;
+    let cancel_file = AtomicBool::new(false);
+    let need_rescan = AtomicBool::new(false);
+    let saw_real_fallback = AtomicBool::new(false);
+    let mut results: Vec<Option<UsageFileResult>> = (0..part_count).map(|_| None).collect();
+    let slots: Vec<Mutex<Option<UsageFileResult>>> =
+        (0..part_count).map(|_| Mutex::new(None)).collect();
+    let next_part = AtomicUsize::new(0);
+    parallel_workers(part_count, || {
+        let mut scratch = UsageWorkerScratch::new();
+        loop {
+            if cancel_file.load(Ordering::Acquire) || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let part = next_part.fetch_add(1, Ordering::Relaxed);
+            if part >= part_count {
+                break;
+            }
+            let range = UsageFileRange {
+                start: boundaries[part],
+                end: boundaries[part + 1],
+                is_first: part == 0,
+            };
+            let result = scan_usage_file_source(
+                idx,
+                file,
+                Some(range),
+                after_ms,
+                omit_exec_ids_default,
+                force_keep_exec_ids,
+                keep_exec_id_sessions,
+                stop,
+                Some(&cancel_file),
+                &mut scratch,
+                readline_unicode_separators,
+                false,
+                None,
+                None,
+            );
+            match &result {
+                UsageFileResult::Ok {
+                    accum,
+                    omit_exec_ids,
+                    ..
+                } => {
+                    if !accum.merge_is_exact()
+                        || (part == 0 && *omit_exec_ids != expected_omit_exec_ids)
+                    {
+                        need_rescan.store(true, Ordering::Relaxed);
+                        cancel_file.store(true, Ordering::Release);
+                    }
+                }
+                UsageFileResult::Fallback { .. } | UsageFileResult::Delta { .. } => {
+                    if !cancel_file.load(Ordering::Acquire) {
+                        saw_real_fallback.store(true, Ordering::Relaxed);
+                        cancel_file.store(true, Ordering::Release);
+                    }
+                }
+                UsageFileResult::Empty { .. } | UsageFileResult::Skip { .. } => {
+                    need_rescan.store(true, Ordering::Relaxed);
+                    cancel_file.store(true, Ordering::Release);
+                }
+            }
+            *slots[part].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        }
+    });
+    for (dst, slot) in results.iter_mut().zip(slots) {
+        *dst = slot.into_inner().unwrap_or_else(|e| e.into_inner());
+        if dst.is_none() && !saw_real_fallback.load(Ordering::Relaxed) {
+            need_rescan.store(true, Ordering::Relaxed);
+        }
+    }
+    finish_usage_partitions(
+        idx,
+        results,
+        expected_omit_exec_ids,
+        !omit_exec_ids_default || force_keep_exec_ids,
+        false,
+        &need_rescan,
+        &saw_real_fallback,
+    )
 }
 
 #[cfg(unix)]
@@ -5302,6 +5424,140 @@ mod tests {
                 "a partition that never ran must fall back, not merge partial counts"
             );
         }
+    }
+
+    #[cfg(unix)]
+    struct TestUsageFile(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for TestUsageFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    // Writes a session larger than USAGE_SINGLE_FILE_MT_MIN_BYTES so the partition
+    // pool is reachable, and returns a guard that removes it even on a panicking
+    // assertion.
+    #[cfg(unix)]
+    fn padded_usage_session(
+        label: &str,
+        session: &str,
+        requests: usize,
+    ) -> (PathBuf, TestUsageFile) {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "qwen-usage-{label}-{}-{id}.jsonl",
+            std::process::id()
+        ));
+        let mut text = format!(
+            "{{\"sessionId\":\"{session}\",\"cwd\":\"/p\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}}\n"
+        );
+        for i in 0..requests {
+            // One second per request so timestamps stay monotonic for the
+            // oversized neighbouring fixtures (10k+ rows) that may adopt this
+            // helper; wrapping at 60 would collapse distinct request times.
+            let ts = format!(
+                "2026-12-01T{:02}:{:02}:{:02}.000Z",
+                10 + i / 3600,
+                (i / 60) % 60,
+                i % 60
+            );
+            text.push_str(&format!(
+                "{{\"sessionId\":\"{session}\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"{ts}\",\"model\":\"m-{session}\",\"duration_ms\":10,\"input_token_count\":10,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":15}}}}}}\n"
+            ));
+        }
+        let pad = format!(
+            "{{\"timestamp\":\"2026-12-01T10:01:00.000Z\",\"text\":\"{}\"}}\n",
+            "x".repeat(4000)
+        );
+        while (text.len() as u64) < USAGE_SINGLE_FILE_MT_MIN_BYTES + 8192 {
+            text.push_str(&pad);
+        }
+        fs::write(&path, text).unwrap();
+        let guard = TestUsageFile(path.clone());
+        (path, guard)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn partially_refused_partition_pool_requests_sequential_rescan() {
+        use std::time::{Duration, Instant};
+
+        let (path, _fixture) = padded_usage_session("part-refuse", "s-part", 40);
+        let file = File::open(&path).unwrap();
+        let len = file.metadata().unwrap().len();
+        assert!(len >= USAGE_SINGLE_FILE_MT_MIN_BYTES);
+        let stop = AtomicBool::new(false);
+
+        let control =
+            scan_usage_file_mt_unix(0, &file, len, 4, None, false, false, None, &stop, false);
+        let Some(UsageFileResult::Ok { accum, .. }) = control else {
+            panic!("unrefused partitions must merge into one ok result");
+        };
+        assert_eq!(accum.models.values().map(|m| m.requests).sum::<f64>(), 40.0);
+
+        // Refuse the third spawn: partitions 0 and 1 really run, 2 and 3 never do.
+        let attempts = std::cell::Cell::new(0usize);
+        let refused = scan_usage_file_mt_unix_with(
+            0,
+            &file,
+            len,
+            4,
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            false,
+            |scope, worker| {
+                let n = attempts.get();
+                attempts.set(n + 1);
+                if n >= 2 {
+                    return Err(io::Error::from_raw_os_error(11));
+                }
+                let handle = thread::Builder::new().spawn_scoped(scope, worker)?;
+                // Let the surviving partitions finish before the refusal lands, so the
+                // pool sees [Ok, Ok, None, None] instead of cancelled Fallbacks. Without
+                // this the cancel wins the race and `results.first()` masks the refusal.
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !handle.is_finished() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "partition worker did not finish in time"
+                    );
+                    thread::yield_now();
+                }
+                Ok(handle)
+            },
+        );
+        assert_eq!(attempts.get(), 3);
+        assert!(
+            refused.is_none(),
+            "a partially refused partition pool must request a sequential rescan"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn padded_usage_session_guard_removes_fixture_even_on_panic() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let (path, _fixture) = padded_usage_session("drop-panic", "s-drop", 1);
+            tx.send(path.clone()).unwrap();
+            assert!(path.exists());
+            panic!("intentional panic to exercise the fixture drop guard");
+        });
+        let path = rx.recv().unwrap();
+        assert!(
+            handle.join().is_err(),
+            "the worker thread must have panicked"
+        );
+        assert!(
+            !path.exists(),
+            "the drop guard must remove the fixture even when an assertion panics"
+        );
     }
 
     #[test]
