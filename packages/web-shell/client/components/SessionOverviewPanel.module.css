@@ -48,6 +48,102 @@
   color: var(--warning-color);
 }
 
+.errorText {
+  color: var(--destructive);
+}
+
+.progressPills {
+  line-height: 1.2;
+}
+
+.progressPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.progressPillError {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 14%, transparent);
+}
+
+.progressPillWarning {
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
+}
+
+.progressPillSuccess {
+  color: var(--success-color);
+  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+}
+
+.progressPillInfo {
+  color: var(--agent-blue-500);
+  background: color-mix(in srgb, var(--agent-blue-500) 14%, transparent);
+}
+
+.progressPillMuted {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
+}
+
+.mobileProgressStrip {
+  display: none;
+}
+
+.desktopGroupBadges {
+  display: inline-flex;
+}
+
+@media (max-width: 767px) {
+  .desktopGroupBadges {
+    display: none;
+  }
+
+  .mobileProgressStrip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+    white-space: normal;
+  }
+}
+
+.childDepth1 {
+  padding-inline-start: 16px;
+}
+
+.childDepth2 {
+  padding-inline-start: 28px;
+}
+
+.groupExpandButton {
+  flex: 0 0 auto;
+}
+
+.touchControlBar :global(button) {
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse) {
+  .touchControlBar :global(button) {
+    min-height: 44px;
+  }
+
+  .groupExpandButton {
+    padding: 10px;
+    margin: -10px;
+    background-clip: content-box;
+  }
+}
+
 /* The running indicator mirrors the sidebar's session-loading spinner: only
    shown while a turn is active, so idle sessions stay visually quiet. */
 .loading {

@@ -28,6 +28,7 @@ import type {
   PartListUnion,
   Tool,
 } from '@google/genai';
+import { ImageGenerationReminder } from './image-generation-reminder.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import { isDeferredToolBridgeAvailable } from '../tools/tool-search.js';
 import { createUserContent } from './genai-compat.js';
@@ -814,6 +815,7 @@ export class LlmClient {
   private eagerlyRevealedMcpToolNames = new Set<string>();
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
+  private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
   private warnedAboutUnreachableEagerTools = false;
@@ -3326,6 +3328,10 @@ export class LlmClient {
         this.setTools({ skipHistoryReveal: true }),
       );
       signal?.throwIfAborted();
+      // Compaction retains the session, including any not-yet-announced change.
+      if (sessionStartSource !== SessionStartSource.Compact) {
+        this.imageReminder.reset(this.config);
+      }
 
       finishProfile(true);
       return this.chat;
@@ -4432,6 +4438,11 @@ export class LlmClient {
       // content's own pairing.
     }
 
+    // Input that starts an interaction or steers it is not hook-forced, so
+    // its Stop check starts a new chain even under a reused prompt id.
+    if (startsInteraction || messageType === SendMessageType.Steer) {
+      this.clearStopHookChain(prompt_id);
+    }
     // Fire UserPromptSubmit hook through MessageBus (only if hooks are enabled)
     const preHookUserPromptText =
       messageType === SendMessageType.UserQuery
@@ -4473,9 +4484,6 @@ export class LlmClient {
       } else {
         this.concurrentSideQueryPromptIds.add(prompt_id);
       }
-      // New input starts this interaction, so its first Stop is not
-      // hook-forced even when a retry or goal turn reuses the prompt id.
-      this.clearStopHookChain(prompt_id);
       if (!hostInteractionSpan) {
         startInteractionSpan(this.config, {
           promptId: prompt_id,
@@ -5233,6 +5241,7 @@ export class LlmClient {
         } catch (error) {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
+        this.imageReminder.drain(this.config, this.getChat());
         try {
           await this.drainSkillAndCommandReminders();
         } catch (error) {
@@ -6001,8 +6010,6 @@ export class LlmClient {
         const steerTurnBudget = boundedTurns - 1;
         const steerInput = await takeSteerInput(steerTurnBudget);
         if (steerInput) {
-          // A steered turn is user-driven, not forced by a Stop hook.
-          this.clearStopHookChain(prompt_id);
           const pushCountBefore = currentPushCount();
           let steeredTurn: Turn;
           try {
