@@ -41,14 +41,14 @@ Add a versioned, bounded, compact-JSON on-disk transcript index cache in a dedic
 
 ### Why a Bounded Disk Cache Over ACP/HTTP IPC
 
-| Criterion                                            | Bounded Disk Cache (Selected)                                                                 | Daemon ↔ Child IPC / ACP `_meta`                                    |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Daemon → child (`turn-index` → `load`)               | Supported directly                                                                            | Requires new ACP `_meta` or loopback fetch                           |
-| Child → daemon (`load` → `turn-index`/`transcript`)  | Supported directly                                                                            | Requires pushing multi-MB payload back over ACP response or callback |
-| Cross-restart & child-respawn reuse                  | Supported automatically                                                                       | Lost on child respawn or daemon restart                              |
-| Standalone CLI `--resume` reuse                      | Supported automatically                                                                       | Not applicable                                                       |
-| Writer-lease multi-read during `Config.initialize()` | Works seamlessly without protocol coupling                                                    | Tight coupling with lease acquisition & Managed repair retries       |
-| Surface area                                         | Pure TS inside `packages/core` + 5-line `runtime.trusted` wiring in `serve/routes/session.ts` | Crosses `core`, `acp-bridge`, `acp-integration`, and `serve`         |
+| Criterion                                            | Bounded Disk Cache (Selected)                                                                                   | Daemon ↔ Child IPC / ACP `_meta`                                    |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Daemon → child (`turn-index` → `load`)               | Supported directly                                                                                              | Requires new ACP `_meta` or loopback fetch                           |
+| Child → daemon (`load` → `turn-index`/`transcript`)  | Supported directly                                                                                              | Requires pushing multi-MB payload back over ACP response or callback |
+| Cross-restart & child-respawn reuse                  | Supported automatically                                                                                         | Lost on child respawn or daemon restart                              |
+| Standalone CLI `--resume` reuse                      | Supported automatically                                                                                         | Not applicable                                                       |
+| Writer-lease multi-read during `Config.initialize()` | Works seamlessly without protocol coupling                                                                      | Tight coupling with lease acquisition & Managed repair retries       |
+| Surface area                                         | Pure TS inside `packages/core` + 5-line `runtime.trusted` wiring in `serve/routes/session/transcript-routes.ts` | Crosses `core`, `acp-bridge`, `acp-integration`, and `serve`         |
 
 ### Benchmarks Motivating Compact JSON v1
 

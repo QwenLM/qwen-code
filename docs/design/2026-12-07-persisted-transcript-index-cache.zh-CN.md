@@ -41,14 +41,14 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 
 ### 为何选用有界磁盘缓存而非 ACP/HTTP IPC
 
-| 评估维度                                              | 有界磁盘缓存（采用）                                                                 | Daemon ↔ 子进程 IPC / ACP `_meta`                    |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| daemon → 子进程（`turn-index` → `load`）              | 直接支持                                                                             | 需新增 ACP `_meta` 或本机回环拉取路由                 |
-| 子进程 → daemon（`load` → `turn-index`/`transcript`） | 直接支持                                                                             | 需经 ACP 响应或回调回传数 MB 载荷                     |
-| 子进程重启与 daemon 重启复用                          | 自动保留                                                                             | 进程重启即失效                                        |
-| 独立 CLI `--resume` 复用                              | 自动受益                                                                             | 不适用                                                |
-| `Config.initialize()` 持有 writer lease 期间多次读取  | 无协议耦合、天然兼容                                                                 | 与 lease 获取及 Managed 日志修复重试深度耦合          |
-| 改动面                                                | 纯 TS 集中在 `packages/core` + `serve/routes/session.ts` 5 处 `runtime.trusted` 接线 | 横跨 `core`、`acp-bridge`、`acp-integration`、`serve` |
+| 评估维度                                              | 有界磁盘缓存（采用）                                                                                   | Daemon ↔ 子进程 IPC / ACP `_meta`                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| daemon → 子进程（`turn-index` → `load`）              | 直接支持                                                                                               | 需新增 ACP `_meta` 或本机回环拉取路由                 |
+| 子进程 → daemon（`load` → `turn-index`/`transcript`） | 直接支持                                                                                               | 需经 ACP 响应或回调回传数 MB 载荷                     |
+| 子进程重启与 daemon 重启复用                          | 自动保留                                                                                               | 进程重启即失效                                        |
+| 独立 CLI `--resume` 复用                              | 自动受益                                                                                               | 不适用                                                |
+| `Config.initialize()` 持有 writer lease 期间多次读取  | 无协议耦合、天然兼容                                                                                   | 与 lease 获取及 Managed 日志修复重试深度耦合          |
+| 改动面                                                | 纯 TS 集中在 `packages/core` + `serve/routes/session/transcript-routes.ts` 5 处 `runtime.trusted` 接线 | 横跨 `core`、`acp-bridge`、`acp-integration`、`serve` |
 
 ### 紧凑 JSON v1 实测基准
 

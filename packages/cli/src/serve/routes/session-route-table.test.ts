@@ -304,6 +304,30 @@ describe('registerSessionRoutes route table parity', () => {
     expect(pathsByHandler.size).toBe(EXPECTED_SESSION_ROUTES.length);
   });
 
+  it('registers every mutate guard first, so no earlier handler can terminate the chain before it', () => {
+    // Presence alone is not reachability: wrappers such as
+    // withOwnerMutableSession return a two-arg (req, res) handler that never
+    // calls next(), so Express stops there and a guard placed after it never
+    // runs — while the (method, path, count, mode) tuple stays identical.
+    // Index 0 is the only position that is unconditionally reachable.
+    const misplaced: string[] = [];
+    for (const layer of routerStackOf(buildApp())) {
+      const route = layer.route;
+      if (!route) continue;
+      const guardIdx = route.stack.findIndex(
+        (entry) => entry.handle?.[MUTATE_TAG] !== undefined,
+      );
+      if (guardIdx > 0) {
+        const methods = Object.keys(route.methods)
+          .filter((m) => route.methods[m])
+          .map((m) => m.toUpperCase())
+          .join('|');
+        misplaced.push(`${methods} ${route.path} guardIdx=${guardIdx}`);
+      }
+    }
+    expect(misplaced).toEqual([]);
+  });
+
   it('does not record the app.get(setting) getter form as a route', () => {
     const app = buildApp();
     const before = deriveRouteTable(routerStackOf(app));
