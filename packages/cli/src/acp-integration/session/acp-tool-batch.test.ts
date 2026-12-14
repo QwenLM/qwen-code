@@ -8,13 +8,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  FileReadCache,
-  ToolNames,
-  ToolRegistry,
-  type LlmClient,
-  type ToolCallRequestInfo,
-} from '@qwen-code/qwen-code-core';
+import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
+import { FileReadCache } from '@qwen-code/qwen-code-core/services/fileReadCache.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';

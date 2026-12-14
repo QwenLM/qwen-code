@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.adapters.event.WakeBootstrapLanes;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
 import com.alibaba.qwen.code.managedagent.event.EventTransportNodeMain;
@@ -172,7 +173,10 @@ public class EventTransportMultiNodeGate {
                     SEEN.add(new String(bytes, StandardCharsets.UTF_8));
                     return ConsumeResult.SUCCESS;
                 }).build();
-        oracle.subscribeLite(BOOTSTRAP_LITE_TOPIC);
+        for (String shard : WakeBootstrapLanes.liteTopics(
+                BOOTSTRAP_LITE_TOPIC, WakeBootstrapLanes.DEFAULT_SHARDS)) {
+            oracle.subscribeLite(shard);
+        }
     }
 
     @AfterAll
@@ -277,9 +281,12 @@ public class EventTransportMultiNodeGate {
     }
 
     /**
-     * §8 consumer crash before processing: the node the broker hands the wake to halts before it
-     * reads anything, so nothing is claimed or acknowledged; the broker re-dispatches to the other
-     * member of the shared bootstrap group, which activates the Session.
+     * §8 consumer crash before processing (#14251): the node the broker hands
+     * the wake to halts before it reads anything, so nothing is claimed or
+     * acknowledged; the broker re-dispatches that shard to the other member of
+     * the shared bootstrap group once the dead client expires, while an
+     * unrelated Session on a different bootstrap shard activates on the
+     * survivor right away without waiting for that expiry.
      */
     @Test
     @Timeout(360)
@@ -287,15 +294,33 @@ public class EventTransportMultiNodeGate {
             aWakeWhoseReceiverCrashesBeforeProcessingActivatesOnTheOtherNode() throws Exception {
         Node a = node("a").start(true);
         String session = createSession(a);
+        String candidate = createSession(a);
+        while (bootstrapLiteTopicFor(candidate).equals(bootstrapLiteTopicFor(session))) {
+            candidate = createSession(a);
+        }
+        String unrelated = candidate;
         turn(a, session, "MQ3_FIRST");
+        turn(a, unrelated, "MQ3_UNRELATED_FIRST");
         assertThat(writerId(session)).isEqualTo(a.bootId);
+        assertThat(writerId(unrelated)).isEqualTo(a.bootId);
         Node b = node("b").start(true);
         ManagedEventEnvelope wake = committedWakes(session, 1).getFirst();
-        freeSession(a, session);
+        ManagedEventEnvelope unrelatedWake = committedWakes(unrelated, 1).getFirst();
+        // Wait for both initial OWNED wakes to be acknowledged before killing a,
+        // so killing a does not stall either shard ahead of the test fault.
+        await().atMost(DELIVERY).untilAsserted(() -> {
+            assertThat(since(Map.of(), "wake", session, a, b)).isNotEmpty();
+            assertThat(since(Map.of(), "wake", unrelated, a, b)).isNotEmpty();
+        });
+        Thread.sleep(2_000);
+        freeSessions(a, session, unrelated);
         Node a2 = node("a2").start(true);
         long generation = writerGeneration(session);
+        long unrelatedGeneration = writerGeneration(unrelated);
         Map<Node, Integer> wakesBefore = baseline("wake", session, b, a2);
         Map<Node, Integer> loadsBefore = baseline("load", session, b, a2);
+        Map<Node, Integer> unrelatedWakesBefore = baseline("wake", unrelated, b, a2);
+        Map<Node, Integer> unrelatedLoadsBefore = baseline("load", unrelated, b, a2);
         arm("halt-on-receive", session);
 
         inject(wake);
@@ -307,13 +332,31 @@ public class EventTransportMultiNodeGate {
                 assertThat(line.path("rule").asText()).isEqualTo("halt-on-receive"));
         assertThat(since(wakesBefore, "wake", session, halted)).isEmpty();
         assertThat(wakeWatermark(session)).isNull();
+
+        // #14251: while the crashed node's shard waits on dead-client expiry,
+        // an unrelated Session on another shard activates immediately.
+        long unrelatedInjectedAt = System.currentTimeMillis();
+        inject(unrelatedWake);
+        await().atMost(DELIVERY).untilAsserted(() -> {
+            assertThat(outcomes(since(unrelatedLoadsBefore, "load", unrelated, survivor)))
+                    .containsExactly("ACTIVATED");
+            assertThat(outcomes(since(unrelatedWakesBefore, "wake", unrelated, survivor)))
+                    .containsExactly("SCHEDULED");
+        });
+        long unrelatedActivatedMillis = since(unrelatedWakesBefore, "wake", unrelated, survivor)
+                .getFirst().path("at").asLong() - unrelatedInjectedAt;
+        assertThat(wakeWatermark(unrelated)).isEqualTo(unrelatedWake.sequence());
+        assertThat(writerGeneration(unrelated)).isEqualTo(unrelatedGeneration + 1);
+        assertThat(writerId(unrelated)).isEqualTo(survivor.bootId);
+
         await().atMost(REDELIVERY).untilAsserted(() -> {
             assertThat(outcomes(since(loadsBefore, "load", session, survivor)))
                     .containsExactly("ACTIVATED");
             assertThat(outcomes(since(wakesBefore, "wake", session, survivor)))
                     .containsExactly("SCHEDULED");
         });
-        recordRedelivery(session, halted, since(wakesBefore, "wake", session, survivor));
+        recordRedelivery(session, halted, since(wakesBefore, "wake", session, survivor),
+                unrelated, unrelatedActivatedMillis);
         assertThat(wakeWatermark(session)).isEqualTo(wake.sequence());
         assertThat(writerGeneration(session)).isEqualTo(generation + 1);
         assertThat(writerId(session)).isEqualTo(survivor.bootId);
@@ -831,23 +874,41 @@ public class EventTransportMultiNodeGate {
 
     /** Crashes a node outright and waits until its writer lease has lapsed. */
     private void freeSession(Node node, String session) {
+        freeSessions(node, session);
+    }
+
+    private void freeSessions(Node node, String... sessions) {
         node.crash();
-        await().atMost(SETTLE).pollInterval(Duration.ofMillis(250)).until(() ->
-                Boolean.TRUE.equals(jdbc.queryForObject("SELECT writer_lease_until"
-                        + " <= " + ManagedSchemaTime.SQL_NOW + " FROM ma_session_head WHERE"
-                        + " tenant_id = ? AND session_id = ? AND head_kind ="
-                        + " 'MANAGED_SESSION'", Boolean.class, tenant, session)));
+        for (String session : sessions) {
+            await().atMost(SETTLE).pollInterval(Duration.ofMillis(250)).until(() ->
+                    Boolean.TRUE.equals(jdbc.queryForObject("SELECT writer_lease_until"
+                            + " <= " + ManagedSchemaTime.SQL_NOW + " FROM ma_session_head WHERE"
+                            + " tenant_id = ? AND session_id = ? AND head_kind ="
+                            + " 'MANAGED_SESSION'", Boolean.class, tenant, session)));
+        }
     }
 
     /** Writes how long the broker took to hand the held wake on, for the record. */
     private void recordRedelivery(String session, Node halted, List<JsonNode> survivorLines)
             throws IOException {
+        recordRedelivery(session, halted, survivorLines, null, -1L);
+    }
+
+    private void recordRedelivery(String session, Node halted, List<JsonNode> survivorLines,
+            String unrelatedSession, long unrelatedActivatedMillis)
+            throws IOException {
         long haltedAt = lines(halted, "halt").getFirst().path("at").asLong();
-        Files.writeString(caseRoot.resolve("redelivery.json"), JSON.writeValueAsString(
-                Map.of("session", session, "haltedNode", halted.name,
-                        "survivor", survivorLines.getFirst().path("node").asText(),
-                        "redeliveryMillis",
-                        survivorLines.getFirst().path("at").asLong() - haltedAt)));
+        Map<String, Object> record = new LinkedHashMap<>();
+        record.put("session", session);
+        record.put("haltedNode", halted.name);
+        record.put("survivor", survivorLines.getFirst().path("node").asText());
+        record.put("redeliveryMillis",
+                survivorLines.getFirst().path("at").asLong() - haltedAt);
+        if (unrelatedSession != null) {
+            record.put("unrelatedSession", unrelatedSession);
+            record.put("unrelatedActivatedMillis", unrelatedActivatedMillis);
+        }
+        Files.writeString(caseRoot.resolve("redelivery.json"), JSON.writeValueAsString(record));
     }
 
     private Node awaitHalt(Node... candidates) {
@@ -1086,9 +1147,15 @@ public class EventTransportMultiNodeGate {
 
     private static void inject(ManagedEventEnvelope envelope) throws Exception {
         injector.send(provider.newMessageBuilder().setTopic(topic())
-                .setLiteTopic(BOOTSTRAP_LITE_TOPIC).setKeys(envelope.eventId())
+                .setLiteTopic(bootstrapLiteTopicFor(envelope.sessionId()))
+                .setKeys(envelope.eventId())
                 .setBody(ManagedEventEnvelopes.toJson(envelope)
                         .getBytes(StandardCharsets.UTF_8)).build());
+    }
+
+    private static String bootstrapLiteTopicFor(String session) {
+        return WakeBootstrapLanes.liteTopicFor(
+                BOOTSTRAP_LITE_TOPIC, WakeBootstrapLanes.DEFAULT_SHARDS, session);
     }
 
     // --- SQL ---
