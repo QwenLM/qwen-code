@@ -2,7 +2,7 @@
 
 [English](2026-12-14-rust-session-scan-worker-pool-and-ops.md) | [简体中文](2026-12-14-rust-session-scan-worker-pool-and-ops.zh-CN.md)
 
-**状态：** 已在全部 4 个发布目标完成实现与验证（`x64-linux`、`riscv64-linux` 本机重编，`arm64-linux`、`arm64-darwin` 从 run `49271673657` 同步并核验），已合流 `main` `77b7fea67ec6`（2026-12-14）
+**状态：** 已在全部 4 个发布目标完成实现与验证（`x64-linux`、`riscv64-linux` 本机重编，`arm64-linux`、`arm64-darwin` 从 run `49271673657` 同步并核验），已合流 `main` `2892c211a307`（2026-12-14）
 
 ## 问题陈述
 
@@ -39,7 +39,7 @@
 
 #### 绝对无死锁设计
 
-1. **线程池生命周期：** `run_worker_loop_with_budget` 在启动请求调度线程前通过 `acquire_global_pool(total_budget.saturating_sub(1))` 获取带引用计数的 `GlobalPoolGuard`，并在关机阶段等待全部调度线程 `join()` 完成后释放，优雅关闭并 `join()` 全部后台池线程。默认预算下（`total_budget <= 16`、`pool_threads <= 8`），常驻 worker 模式全进程线程数硬上界为 `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 15) <= 24`；显式指定 `--threads N` 覆盖时总线程数按 `1 + min(N, 32) + max(default_threads, min(N, 32)) - 1 <= 63` 有界缩放（TS 客户端仅在显式配置时才传 `--threads`）。one-shot CLI 模式不启动全局常驻池，自动退回轻量级 scoped 线程组并显式 `join` 全部 `ScopedJoinHandle`。
+1. **线程池生命周期：** `run_worker_loop_with_budget` 在启动请求调度线程前通过 `acquire_global_pool(total_budget.saturating_sub(1))` 获取带引用计数的 `GlobalPoolGuard`，并在关机阶段等待全部调度线程 `join()` 完成后释放，优雅关闭并 `join()` 全部后台池线程。默认预算下（`total_budget <= 16`、`pool_threads <= 8`），常驻 worker 模式全进程线程数硬上界为 `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 15) <= 24`；显式指定 `--threads N` 覆盖时总线程数按 `1 + min(N, 32) + (min(N, 32) - 1) <= 64` 有界缩放（TS 客户端仅在显式配置时才传 `--threads`）。one-shot CLI 模式不启动全局常驻池，自动退回轻量级 scoped 线程组并显式 `join` 全部 `ScopedJoinHandle`。
 2. **Caller-Helps 执行模型（`parallel_workers`）：**
    - 每次并行调用构造一个共享 `BatchSlot` 并向 `pool.queue` 放出最多 `(max_workers - 1).min(pool.worker_count)` 个 helper 槽位。
    - 调用方线程自身始终作为 worker 0 原地执行 `f()`。

@@ -2,7 +2,7 @@
 
 [English](2026-12-14-rust-session-scan-worker-pool-and-ops.md) | [简体中文](2026-12-14-rust-session-scan-worker-pool-and-ops.zh-CN.md)
 
-**Status:** Implemented and verified across all 4 shipped targets (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin` synced from run `49271673657`), merged with `main` `77b7fea67ec6` (2026-12-14)
+**Status:** Implemented and verified across all 4 shipped targets (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin` synced from run `49271673657`), merged with `main` `2892c211a307` (2026-12-14)
 
 ## Problem Statement
 
@@ -39,7 +39,7 @@ A naive fixed-size thread pool deadlocks under two patterns present in `qwen-ses
 
 #### Deadlock-Free Design
 
-1. **Pool lifecycle:** `run_worker_loop_with_budget` acquires a ref-counted `GlobalPoolGuard` via `acquire_global_pool(total_budget.saturating_sub(1))` before spawning request dispatcher threads and drops it only after all dispatcher threads have joined on shutdown. Under the default budget (`total_budget <= 16`, `pool_threads <= 8`), total OS threads in persistent worker mode are hard-capped at `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 15) <= 24`; an explicit `--threads N` override scales total threads up to `1 + min(N, 32) + max(default_threads, min(N, 32)) - 1 <= 63` (the TS client only passes `--threads` when explicitly configured). One-shot CLI invocations leave the global pool inactive and fall back to a lightweight scoped group that explicitly joins every `ScopedJoinHandle`.
+1. **Pool lifecycle:** `run_worker_loop_with_budget` acquires a ref-counted `GlobalPoolGuard` via `acquire_global_pool(total_budget.saturating_sub(1))` before spawning request dispatcher threads and drops it only after all dispatcher threads have joined on shutdown. Under the default budget (`total_budget <= 16`, `pool_threads <= 8`), total OS threads in persistent worker mode are hard-capped at `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 15) <= 24`; an explicit `--threads N` override scales total threads up to `1 + min(N, 32) + (min(N, 32) - 1) <= 64` (the TS client only passes `--threads` when explicitly configured). One-shot CLI invocations leave the global pool inactive and fall back to a lightweight scoped group that explicitly joins every `ScopedJoinHandle`.
 2. **Caller-Helps execution (`parallel_workers`):**
    - Each call advertises up to `(max_workers - 1).min(pool.worker_count)` helper slots in a shared `BatchSlot` pushed onto `pool.queue`.
    - The calling thread always executes `f()` inline as worker 0.
