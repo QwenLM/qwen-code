@@ -17,7 +17,7 @@ const DIGEST = `sha256:${'a'.repeat(64)}`;
 describe('Hosted Harness in-process local dispatch', () => {
   it('dispatches JSON, binary, and 204 responses through Express middleware without binding a port', async () => {
     const app = express();
-    app.use(hostAllowlist('127.0.0.1', () => 0));
+    app.use(hostAllowlist('127.0.0.1'));
     app.use(express.json());
     const contract = {
       ...createHostedHarnessContract(DIGEST, BOOT_ID, [], 'pod-a', true),
