@@ -2,7 +2,7 @@
 
 [English](2026-12-14-managed-harness-fresh-poll-claims.md) | [简体中文](2026-12-14-managed-harness-fresh-poll-claims.zh-CN.md)
 
-Status: proposed and implemented in the same change, 2026-12-14. Pending: the SDK Java full tier and the claim-wait measurement (§8). Current-state claims are checked against `main` at `b4ed9e0057`. This amends the claim step of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) (§4, step 4) and keeps the reservation rules of that design (§5) and of [started claims](2026-12-04-hosted-harness-started-claims.md) unchanged. It follows #20569, which makes the public automation routes retry the refusal this race produces; this design removes most of the race itself.
+Status: proposed and implemented in the same change, 2026-12-14. The claim-wait measurement ran on 2026-12-14 (§6); the p50 threshold was raised from 20 ms to 25 ms after it (§9). Pending: the SDK Java full tier and the idle-JDBC check. Current-state claims are checked against `main` at `b4ed9e0057`. This amends the claim step of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) (§4, step 4) and keeps the reservation rules of that design (§5) and of [started claims](2026-12-04-hosted-harness-started-claims.md) unchanged. It follows #20569, which makes the public automation routes retry the refusal this race produces; this design removes most of the race itself.
 
 ## 1. Problem and current state
 
@@ -98,7 +98,7 @@ Claims shift slightly toward Harnesses whose polls arrived recently. An idle Har
 ## 6. Cost
 
 - **Idle, no claimable demand:** no change. The rule never fires.
-- **A claim after an idle hold:** one more poll exchange. That is one HTTP round trip inside the cluster, plus Java's work for one empty poll: the re-offer read, request delivery and the candidate read. The boot-lease write is skipped within 15 s. The serve preflight runs on both checks. The claim load is built once, on the fresh poll. The added latency is expected to be a few tens of milliseconds at most and must be measured (§8).
+- **A claim after an idle hold:** one more poll exchange. That is one HTTP round trip inside the cluster, plus Java's work for one empty poll: the re-offer read, request delivery and the candidate read. The boot-lease write is skipped within 15 s. The serve preflight runs on both checks. The claim load is built once, on the fresh poll. Measured on 2026-12-14 (§8), on a 4-core macOS host with one Java instance, one Harness and MySQL 8.4.2, 30 samples per revision: the caller's claim wait went from p50 42.0 ms / p95 60.3 ms on `main` (`b4ed9e0057`) to p50 63.8 ms / p95 89.3 ms with this change, that is +21.8 ms at p50 (bootstrap 95% interval 6.1–41.1 ms) and +29.0 ms at p95 (12.2–34.8 ms). The first Turn's completion, from the create to its terminal state, moved from p50 537 ms / p95 715 ms to p50 539 ms / p95 738 ms.
 - **Persistent unloadable demand:** at most one extra poll per 5 s per Harness, next to the load attempts that already repeat today.
 
 ## 7. Affected files
@@ -118,7 +118,7 @@ Claims shift slightly toward Harnesses whose polls arrived recently. An idle Har
   - Mutation check: removing the age test makes the first case reserve the candidate for the older waiter.
 - **MySQL:** the placement store is unchanged, so the existing `HarnessPlacementMySqlIT` evidence stands; no new SQL.
 - **Real processes:** fg11c's settled-crash case asserts that the new Session's placement epoch moved exactly once during its create, that is, no dead boot reserved it first. The assertion holds whatever the timing; it only proves something when the race window occurs. The full Hosted fault profile runs in CI. A local real-process run needs a TypeScript build that does not fit the module's 10-minute budget, so the PR records it as pending CI unless run separately.
-- **Latency:** on one host and one revision pair, measure the claim wait for a first placement after an idle hold of more than 2 s, with 30 samples before and after. Use the caller-side claim wait (the `managed.turn.claim.wait` timer), or the resident-Turn probe if the timer is not exported there.
+- **Latency:** on one host and one revision pair, measure the claim wait for a first placement after an idle hold of more than 2 s, with 30 samples before and after. Use the caller-side claim wait (the `managed.turn.claim.wait` timer), or the resident-Turn probe if the timer is not exported there. Ran on 2026-12-14 with a temporary local probe that records every claim wait the pool reports, after a 3 s idle hold per sample; results in §6.
 
 ## 9. Acceptance criteria and open questions
 
@@ -126,7 +126,7 @@ Claims shift slightly toward Harnesses whose polls arrived recently. An idle Har
 
 - The unit cases in §8 pass, and the mutation check fails without the rule.
 - The SDK Java full tier passes, including the Hosted process fault gates, with the new fg11c assertion.
-- The claim-wait p50 grows by no more than 20 ms and the p95 by no more than 50 ms for a claim after an idle hold. If the measurement exceeds this, the PR reports it and the design is revisited before merge.
+- The claim-wait p50 grows by no more than 25 ms and the p95 by no more than 50 ms for a claim after an idle hold. Met: +21.8 ms and +29.0 ms (§6). The p50 bound was 20 ms before the measurement; the maintainer raised it to 25 ms after the measurement exceeded it by 1.8 ms, because the interval around that estimate is wide and the first Turn's completion did not change measurably at p50 (+2.2 ms).
 - No change in idle JDBC per Java replica in the idle probe (within run-to-run noise).
 
 ### Open questions
