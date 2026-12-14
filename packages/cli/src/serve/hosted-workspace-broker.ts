@@ -75,6 +75,24 @@ export interface HostedWorkspaceBrokerOptions {
   mountHandbacks?: Set<() => void>;
 }
 
+const BROKER_REQUEST_TIMEOUT_MS = 30_000;
+const CONTENTION_RETRY_DELAY_MS = 250;
+
+function waitContentionRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('Invalid Hosted Workspace Broker response.');
@@ -740,15 +758,24 @@ export class HostedWorkspaceBroker {
       failure instanceof HostedWorkspaceBrokerRejection &&
       ([400, 401, 403, 404, 409].includes(failure.status) ||
         (failure.status === 501 &&
-          failure.code === 'runtime_tool_v3_unsupported'));
+          failure.code === 'runtime_tool_v3_unsupported') ||
+        (!signal.aborted &&
+          failure.status === 503 &&
+          failure.code === 'tenant_guard_contended'));
     if (!signal.aborted) {
       startAttempts++;
       try {
-        response = await this.request(`${path}:start`, {
-          payloadJson,
-          publicationId,
-          publicationToken,
-        });
+        response = await this.request(
+          `${path}:start`,
+          {
+            payloadJson,
+            publicationId,
+            publicationToken,
+          },
+          false,
+          undefined,
+          signal,
+        );
       } catch (failure) {
         if (definiteStartFailure(failure)) throw failure;
         startUncertain = true;
@@ -783,11 +810,17 @@ export class HostedWorkspaceBroker {
           startAttempts++;
           preparedObservations = 0;
           try {
-            response = await this.request(`${path}:start`, {
-              payloadJson,
-              publicationId,
-              publicationToken,
-            });
+            response = await this.request(
+              `${path}:start`,
+              {
+                payloadJson,
+                publicationId,
+                publicationToken,
+              },
+              false,
+              undefined,
+              signal,
+            );
             startUncertain = false;
           } catch (failure) {
             if (definiteStartFailure(failure)) throw failure;
@@ -824,7 +857,13 @@ export class HostedWorkspaceBroker {
     let reconciledUnknown = false;
     if (!signal.aborted) {
       try {
-        response = await this.request(`${path}:start`, { payloadJson });
+        response = await this.request(
+          `${path}:start`,
+          { payloadJson },
+          false,
+          undefined,
+          signal,
+        );
       } catch (error) {
         if (
           error instanceof HostedWorkspaceBrokerRejection &&
@@ -833,7 +872,11 @@ export class HostedWorkspaceBroker {
               error.code === 'runtime_execution_conflict')) ||
             // A payload the Broker refused to parse never became an
             // invocation, so no poll can turn it into a reply.
-            (error.status === 400 && error.code === 'runtime_payload_invalid'))
+            (error.status === 400 &&
+              error.code === 'runtime_payload_invalid') ||
+            (!signal.aborted &&
+              error.status === 503 &&
+              error.code === 'tenant_guard_contended'))
         )
           throw error;
         // A lost start reply is not permission to start another invocation.
@@ -1390,78 +1433,115 @@ export class HostedWorkspaceBroker {
     body?: Record<string, unknown>,
     harnessScoped = false,
     maximumResponseBytes = 2 * 1024 * 1024,
+    retrySignal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    const url = new URL(`/internal/runtime-broker/v1${path}`, this.baseUrl);
-    const fields = {
-      protocolVersion: 1,
-      requestId: randomUUID(),
-      ...(harnessScoped
-        ? { harnessSessionId: this.identity.harnessSessionId }
-        : this.identity),
-      ...body,
-    };
-    if (!body)
-      for (const [key, value] of Object.entries(fields))
-        url.searchParams.set(key, String(value));
-    const authority = this.options.lifecycleAuthority?.();
-    const response = await fetch(url, {
-      method: body ? 'POST' : 'GET',
-      headers: {
-        Authorization: `Bearer ${this.options.token}`,
-        'Content-Type': 'application/json',
-        ...getInternalTracePropagationHeaders(),
-        ...(authority
-          ? {
-              'X-Qwen-Lifecycle-Operation-Id': authority.operationId,
-              'X-Qwen-Lifecycle-Claim-Generation': String(
-                authority.claimGeneration,
-              ),
+    const deadline = Date.now() + BROKER_REQUEST_TIMEOUT_MS;
+    let contendedRefusal: HostedWorkspaceBrokerRejection | undefined;
+    for (;;) {
+      const url = new URL(`/internal/runtime-broker/v1${path}`, this.baseUrl);
+      const fields = {
+        protocolVersion: 1,
+        requestId: randomUUID(),
+        ...(harnessScoped
+          ? { harnessSessionId: this.identity.harnessSessionId }
+          : this.identity),
+        ...body,
+      };
+      if (!body)
+        for (const [key, value] of Object.entries(fields))
+          url.searchParams.set(key, String(value));
+      const authority = this.options.lifecycleAuthority?.();
+      const remainingMs = Math.max(1, deadline - Date.now());
+      let response: Response;
+      let chunks: Uint8Array[];
+      try {
+        response = await fetch(url, {
+          method: body ? 'POST' : 'GET',
+          headers: {
+            Authorization: `Bearer ${this.options.token}`,
+            'Content-Type': 'application/json',
+            ...getInternalTracePropagationHeaders(),
+            ...(authority
+              ? {
+                  'X-Qwen-Lifecycle-Operation-Id': authority.operationId,
+                  'X-Qwen-Lifecycle-Claim-Generation': String(
+                    authority.claimGeneration,
+                  ),
+                }
+              : {}),
+          },
+          ...(body ? { body: JSON.stringify(fields) } : {}),
+          redirect: 'error',
+          signal: AbortSignal.timeout(remainingMs),
+        });
+        if (!response.body) throw new Error('Runtime Broker returned no body.');
+        const reader = response.body.getReader();
+        chunks = [];
+        let length = 0;
+        try {
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            length += chunk.value.length;
+            if (length > maximumResponseBytes) {
+              await reader.cancel();
+              throw new Error('Runtime Broker response exceeds its limit.');
             }
-          : {}),
-      },
-      ...(body ? { body: JSON.stringify(fields) } : {}),
-      redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.body) throw new Error('Runtime Broker returned no body.');
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let length = 0;
-    try {
-      while (true) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        length += chunk.value.length;
-        if (length > maximumResponseBytes) {
-          await reader.cancel();
-          throw new Error('Runtime Broker response exceeds its limit.');
+            chunks.push(chunk.value);
+          }
+        } finally {
+          reader.releaseLock();
         }
-        chunks.push(chunk.value);
+      } catch (cause) {
+        if (
+          contendedRefusal !== undefined &&
+          cause instanceof DOMException &&
+          cause.name === 'TimeoutError' &&
+          deadline - Date.now() <= CONTENTION_RETRY_DELAY_MS
+        ) {
+          throw contendedRefusal;
+        }
+        throw cause;
       }
-    } finally {
-      reader.releaseLock();
+      const parsed = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      if (!response.ok) {
+        const details = parsed['details'];
+        const rejection = new HostedWorkspaceBrokerRejection(
+          response.status,
+          parsed['code'],
+          details && typeof details === 'object' && !Array.isArray(details)
+            ? (details as Record<string, unknown>)
+            : undefined,
+          typeof parsed['error'] === 'string' ? parsed['error'] : undefined,
+        );
+        const contended =
+          response.status === 503 &&
+          parsed['code'] === 'tenant_guard_contended' &&
+          parsed['retryable'] === true;
+        if (contended) {
+          contendedRefusal = rejection;
+          if (
+            !retrySignal?.aborted &&
+            deadline - Date.now() > CONTENTION_RETRY_DELAY_MS
+          ) {
+            await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, retrySignal);
+            if (!retrySignal?.aborted) {
+              continue;
+            }
+          }
+        }
+        throw rejection;
+      }
+      if (
+        parsed['protocolVersion'] !== 1 ||
+        parsed['harnessSessionId'] !== this.key.sessionId ||
+        // Harness-scoped routes answer no Runtime Session identity.
+        (!harnessScoped &&
+          parsed['runtimeSessionId'] !== this.identity.runtimeSessionId)
+      )
+        throw new Error('Runtime Broker response identity changed.');
+      return parsed;
     }
-    const parsed = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-    if (!response.ok) {
-      const details = parsed['details'];
-      throw new HostedWorkspaceBrokerRejection(
-        response.status,
-        parsed['code'],
-        details && typeof details === 'object' && !Array.isArray(details)
-          ? (details as Record<string, unknown>)
-          : undefined,
-        typeof parsed['error'] === 'string' ? parsed['error'] : undefined,
-      );
-    }
-    if (
-      parsed['protocolVersion'] !== 1 ||
-      parsed['harnessSessionId'] !== this.key.sessionId ||
-      // Harness-scoped routes answer no Runtime Session identity.
-      (!harnessScoped &&
-        parsed['runtimeSessionId'] !== this.identity.runtimeSessionId)
-    )
-      throw new Error('Runtime Broker response identity changed.');
-    return parsed;
   }
 }
 
