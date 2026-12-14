@@ -25,7 +25,10 @@ import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/wo
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import { isSinglePathSegment } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
+import {
+  isSinglePathSegment,
+  readLastMatchingLineFieldSync,
+} from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import { isValidSubSessionBaseRef } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
@@ -102,10 +105,14 @@ export async function resolveSessionWorktreeBase(args: {
       };
     } else {
       // A plain session never writes a sidecar, so refusing here would make the
-      // same call succeed while the base is live and fail after a restart. Its
-      // transcript head records the workspace checkout as cwd — the same
-      // evidence the live snapshot carries. A worktree session records the
-      // worktree path instead, so a lost sidecar still refuses rather than
+      // same call succeed while the base is live and fail after a restart. But
+      // the catalog row's cwd is the transcript's creation record, while the
+      // live snapshot carries the cwd the session has since moved to (`/cd`
+      // mutates it in place without rewriting that first record). A creation
+      // directory is not evidence of the current checkout: compare the latest
+      // recorded cwd instead, and refuse when it cannot be read rather than
+      // falling back to the first record. A worktree session records the
+      // worktree path there, so a lost sidecar still refuses rather than
       // silently basing on a different checkout. An archived transcript is not
       // in the active directory and reads as absent.
       if (read.state !== 'missing') return null;
@@ -114,9 +121,15 @@ export async function resolveSessionWorktreeBase(args: {
         'active',
       );
       if (!item) return null;
+      const recorded = readLastMatchingLineFieldSync(
+        item.filePath,
+        '"cwd":',
+        'cwd',
+      );
+      if (!recorded.matched || !recorded.value) return null;
       const [workspaceReal, sessionReal] = await Promise.all([
         fs.realpath(args.workspaceCwd).catch(() => null),
-        fs.realpath(item.cwd).catch(() => null),
+        fs.realpath(recorded.value).catch(() => null),
       ]);
       if (workspaceReal === null || sessionReal !== workspaceReal) return null;
       snapshot = {
@@ -141,22 +154,20 @@ export async function resolveSessionWorktreeBase(args: {
 /**
  * A branch ref records its short name; a tag or raw SHA records none. A
  * remote-tracking ref names `<remote>/<branch>`, and the stack consumer only
- * strips `origin/`, so cut the configured remote's prefix here — otherwise a
- * fork's `upstream/feat/a` base never matches the upstream session's `feat/a`
- * and the session renders unstacked. Only a configured remote is stripped: a
- * local branch legitimately contains slashes.
+ * strips `origin/`, so cut the first path component here — otherwise a fork's
+ * `upstream/feat/a` base never matches the upstream session's `feat/a` and the
+ * session renders unstacked. That component is the remote name by ref layout,
+ * even for a tracking ref whose remote is not configured; a local branch is
+ * untouched because it legitimately contains slashes.
  */
-function branchFromSymbolicRef(
-  symbolic: string | undefined,
-  remotes: readonly string[],
-): string {
+function branchFromSymbolicRef(symbolic: string | undefined): string {
   if (symbolic?.startsWith('refs/heads/')) {
     return symbolic.slice('refs/heads/'.length);
   }
   if (symbolic?.startsWith('refs/remotes/')) {
     const tail = symbolic.slice('refs/remotes/'.length);
-    const remote = remotes.find((name) => tail.startsWith(`${name}/`));
-    return remote === undefined ? tail : tail.slice(remote.length + 1);
+    const slash = tail.indexOf('/');
+    return slash === -1 ? tail : tail.slice(slash + 1);
   }
   return '';
 }
@@ -196,16 +207,10 @@ export async function resolveRefWorktreeBase(args: {
     '--end-of-options',
     args.baseRef,
   ]);
-  const remotes = symbolic?.startsWith('refs/remotes/')
-    ? ((await gitStdout(checkoutCwd, ['remote'])) ?? '')
-        .split('\n')
-        .map((name) => name.trim())
-        .filter(Boolean)
-    : [];
   return {
     repoTop: checkoutCwd,
     checkoutCwd,
     headCommit,
-    branch: branchFromSymbolicRef(symbolic, remotes),
+    branch: branchFromSymbolicRef(symbolic),
   };
 }

@@ -83,10 +83,42 @@ describe('resolveRefWorktreeBase remote-qualified base', () => {
     });
     expect(base?.branch).toBe('feat/nested/deep');
   });
+
+  it('records the branch tail for a remote-tracking ref with no configured remote', async () => {
+    const root = await makeRepo([]);
+    const sha = git(root, ['rev-parse', 'feat/a']);
+    git(root, ['update-ref', 'refs/remotes/tmp/feat/a', sha]);
+    const base = await resolveRefWorktreeBase({
+      workspaceCwd: root,
+      baseRef: 'tmp/feat/a',
+    });
+    expect(base?.branch).toBe('feat/a');
+  });
 });
 
 describe('resolveSessionWorktreeBase plain base determinism', () => {
-  function service(root: string, item: { cwd: string } | null) {
+  async function writeTranscript(
+    root: string,
+    cwds: readonly string[],
+  ): Promise<string> {
+    const chats = path.join(root, 'chats');
+    await fs.mkdir(chats, { recursive: true });
+    const filePath = path.join(chats, `${SESSION_ID}.jsonl`);
+    await fs.writeFile(
+      filePath,
+      cwds
+        .map((cwd) =>
+          JSON.stringify({ sessionId: SESSION_ID, type: 'user', cwd }),
+        )
+        .join('\n') + '\n',
+    );
+    return filePath;
+  }
+
+  function service(
+    root: string,
+    item: { cwd: string; filePath: string } | null,
+  ) {
     return {
       getWorktreeSessionPath: (sessionId: string) =>
         path.join(root, 'chats', `${sessionId}.worktree.json`),
@@ -111,10 +143,11 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
 
   it('resolves a worktree-less base identically while live and after a restart', async () => {
     const root = await makeRepo(['origin']);
+    const filePath = await writeTranscript(root, [root]);
     const args = {
       workspaceCwd: root,
       baseSessionId: SESSION_ID,
-      service: service(root, { cwd: root }),
+      service: service(root, { cwd: root, filePath }),
     };
     const live = await resolveSessionWorktreeBase({
       ...args,
@@ -128,15 +161,33 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
     expect(cold).toEqual(live);
   });
 
-  it('still refuses a cold base whose transcript records another checkout', async () => {
+  it('refuses a cold base whose latest recorded cwd moved to another checkout', async () => {
     const root = await makeRepo(['origin']);
     const other = await makeRepo(['origin']);
+    // The catalog row keeps the creation record's cwd (root); a later record
+    // records where /cd moved the session. The cold path must not certify the
+    // creation directory as the current checkout.
+    const filePath = await writeTranscript(root, [root, other]);
     await expect(
       resolveSessionWorktreeBase({
         bridge: coldBridge,
         workspaceCwd: root,
         baseSessionId: SESSION_ID,
-        service: service(root, { cwd: other }),
+        service: service(root, { cwd: root, filePath }),
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it('still refuses a cold base whose transcript records another checkout', async () => {
+    const root = await makeRepo(['origin']);
+    const other = await makeRepo(['origin']);
+    const filePath = await writeTranscript(root, [other]);
+    await expect(
+      resolveSessionWorktreeBase({
+        bridge: coldBridge,
+        workspaceCwd: root,
+        baseSessionId: SESSION_ID,
+        service: service(root, { cwd: other, filePath }),
       }),
     ).resolves.toBeNull();
   });
@@ -149,6 +200,23 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
         workspaceCwd: root,
         baseSessionId: SESSION_ID,
         service: service(root, null),
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it('refuses a cold base whose readable worktree sidecar is invalid', async () => {
+    const root = await makeRepo(['origin']);
+    const filePath = await writeTranscript(root, [root]);
+    await fs.writeFile(
+      path.join(root, 'chats', `${SESSION_ID}.worktree.json`),
+      'not json',
+    );
+    await expect(
+      resolveSessionWorktreeBase({
+        bridge: coldBridge,
+        workspaceCwd: root,
+        baseSessionId: SESSION_ID,
+        service: service(root, { cwd: root, filePath }),
       }),
     ).resolves.toBeNull();
   });

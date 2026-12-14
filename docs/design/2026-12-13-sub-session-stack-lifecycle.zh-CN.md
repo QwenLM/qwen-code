@@ -115,7 +115,9 @@ target 自身。按顺序应用三档证据：
   同理，下游 PR 一旦改以别的分支为基线，换基请求即视为已完成。
 
 基线取下游的**创建**提交：先 `worktree.baseCommit`，再 `branch.baseCommit`，
-最后是普通会话发布的顶层 `baseCommit`。顶层字段排在最后，永远不会覆盖元数据
+最后是普通会话携带的顶层 `baseCommit`。按 SDK 契约，该顶层字段仅在会话存活时
+有效（不跨 daemon 重启恢复），因此冷启动的普通会话行没有基线、在会话重新存活前
+保持 `unknown`；将其持久化留作后续工作。顶层字段排在最后，永远不会覆盖元数据
 值。只有工作树创建或 reset 会重写基线。确认后的同步会 rebase 检出，但不重写该
 sidecar，因此 `upstream-updated-stale` 是相对创建基线的，可能在一次成功 rebase
 之后仍然存在。发送即清除会在 agent 的 rebase 失败时

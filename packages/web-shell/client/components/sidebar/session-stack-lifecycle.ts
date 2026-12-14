@@ -143,7 +143,9 @@ function baseBranch(session: StackSession): string | undefined {
 
 function baseCommit(session: StackSession): string | undefined {
   // The top-level field is the plain-session shape (no branch/worktree meta).
-  // It comes last so it can never override a meta value.
+  // It comes last so it can never override a meta value. The SDK contract
+  // marks it live-only for plain sessions (not restored across a daemon
+  // restart), so a cold plain row has none and stays unknown.
   return (
     nonEmpty(session.worktree?.baseCommit) ??
     nonEmpty(session.branch?.baseCommit) ??

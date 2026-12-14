@@ -131,8 +131,11 @@ Three rules keep the signal honest:
   downstream PR targets a different base.
 
 The base is the downstream's **creation** commit: `worktree.baseCommit`, then
-`branch.baseCommit`, then the top-level `baseCommit` a plain session publishes.
-The plain field comes last, so it can never override a meta value. Only a
+`branch.baseCommit`, then the top-level `baseCommit` a plain session carries.
+That plain field is live-only per the SDK contract (not restored across a
+daemon restart), so a cold plain row has none and reports `unknown` until the
+session is live again; persisting it is a follow-up. The plain field comes
+last, so it can never override a meta value. Only a
 worktree creation or reset rewrites the base. A confirmed sync rebases the
 checkout but does not rewrite that sidecar, so `upstream-updated-stale` is
 creation-base-relative and can outlive a successful rebase. Clearing it on send would hide a genuinely
