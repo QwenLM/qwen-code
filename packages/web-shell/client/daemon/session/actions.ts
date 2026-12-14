@@ -609,7 +609,8 @@ export function createDaemonSessionActions({
       sessionRecoveryGeneration,
       session,
     );
-    const configCurrent = getConnection().context
+    const { context: previousContext, models } = getConnection();
+    const configCurrent = previousContext
       ? undefined
       : beginSessionConfigRead(sessionConfigGeneration, session);
     const isOwner = captureConfigOwner(session);
@@ -631,7 +632,7 @@ export function createDaemonSessionActions({
           return current;
         const next =
           configCurrent?.() && isOwner(current)
-            ? applySessionConfigContext(current, context)
+            ? applySessionConfigContext(current, context, models)
             : current;
         return {
           ...next,
@@ -691,6 +692,7 @@ export function createDaemonSessionActions({
   ): Promise<void> {
     if (!isOwner()) return;
     const isCurrent = beginSessionConfigRead(sessionConfigGeneration, session);
+    const { models } = getConnection();
     try {
       const context = await withActionTimeout(
         session.context(),
@@ -699,7 +701,7 @@ export function createDaemonSessionActions({
       setConnection((current) =>
         isOwner(current) && isCurrent()
           ? context.sessionId === session.sessionId
-            ? applySessionConfigContext(current, context)
+            ? applySessionConfigContext(current, context, models)
             : { ...current, workflowModeStatus: 'unknown' }
           : current,
       );
@@ -2548,12 +2550,10 @@ export function createDaemonSessionActions({
           clientId: session?.clientId,
           refreshModels: true,
         });
+        // A config write would publish a second context read before the
+        // provider catalog has been validated and block concurrent selection.
         const result = await (session
-          ? trackSessionConfigMutation(
-              session,
-              reload,
-              'Reload models timed out',
-            )
+          ? withActionTimeout(reload, 'Reload models timed out')
           : reload);
         if (!isCurrent()) return;
         modelCatalogWarning = result.modelCatalogWarning;
@@ -3552,6 +3552,7 @@ export function createDaemonSessionActions({
         session,
       );
       const isOwner = captureConfigOwner(session);
+      const { models } = getConnection();
       try {
         const context = await withActionTimeout(
           session.context(),
@@ -3578,7 +3579,9 @@ export function createDaemonSessionActions({
                 ? getPlanExecutionMode(context)
                 : current.planExecutionMode,
             currentModel:
-              getModelFromSessionContext(context) ?? current.currentModel,
+              current.models === models
+                ? (getModelFromSessionContext(context) ?? current.currentModel)
+                : current.currentModel,
             reasoning: mapSessionContextReasoning(context),
           };
         });
