@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
-import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
@@ -33,16 +32,14 @@ final class RuntimeExecutionExternalShell {
     // every other claim. Virtual threads need no shutdown of their own.
     private final Thread.Builder.OfVirtual channelRenewals =
             Thread.ofVirtual().name("external-shell-renew-", 0);
-    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
-
-    void configureTracer(ManagedTracer value) {
-        this.tracer = value == null ? ManagedTracer.NOOP : value;
-    }
+    private final RuntimeProvisionTracing tracing;
 
     RuntimeExecutionExternalShell(RuntimePublicationVerifier publicationVerifier,
-            ToolExecutionRepository executionRepository) {
+            ToolExecutionRepository executionRepository,
+            RuntimeProvisionTracing tracing) {
         this.publicationVerifier = publicationVerifier;
         this.executionRepository = executionRepository;
+        this.tracing = tracing;
     }
 
     private static boolean ownsDispatch(ToolExecutionRecord current,
@@ -189,7 +186,7 @@ final class RuntimeExecutionExternalShell {
         // renewal itself is an attested HTTP exchange. The tick thread also
         // renews every other claim, so neither may run on it: hand the pair
         // to a virtual thread and let the next tick start on time.
-        channelRenewals.start(tracer.wrap(() -> {
+        channelRenewals.start(tracing.tracer().wrap(() -> {
             try {
                 var current = publicationVerifier.verify(original,
                         grant.publicationId(), grant.token());

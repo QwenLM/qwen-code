@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
-import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -41,15 +40,11 @@ final class RuntimeExecutionRecovery {
     private final RuntimeTransport transport;
     private final RuntimeExecutionReconciler executionReconciler;
     private final AtomicBoolean closed;
+    private final RuntimeProvisionTracing tracing;
     private volatile BiFunction<String, String, CompletionStage<SessionContext>> adoptedSessions;
-    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
-
-    void configureTracer(ManagedTracer value) {
-        this.tracer = value == null ? ManagedTracer.NOOP : value;
-    }
 
     private Executor asyncExecutor() {
-        Executor inCaller = tracer.inCurrentContext();
+        Executor inCaller = tracing.tracer().inCurrentContext();
         return task -> ForkJoinPool.commonPool().execute(() -> inCaller.execute(task));
     }
 
@@ -60,6 +55,18 @@ final class RuntimeExecutionRecovery {
             RuntimeTransport transport,
             RuntimeExecutionReconciler executionReconciler,
             AtomicBoolean closed) {
+        this(bindingRegistry, executionState, executionRepository, sessionRepository, transport,
+                executionReconciler, closed, new RuntimeProvisionTracing());
+    }
+
+    RuntimeExecutionRecovery(RuntimeBindingRegistry bindingRegistry,
+            RuntimeExecutionState executionState,
+            ToolExecutionRepository executionRepository,
+            RuntimeSessionRepository sessionRepository,
+            RuntimeTransport transport,
+            RuntimeExecutionReconciler executionReconciler,
+            AtomicBoolean closed,
+            RuntimeProvisionTracing tracing) {
         this.bindingRegistry = bindingRegistry;
         this.executionState = executionState;
         this.executionRepository = executionRepository;
@@ -67,6 +74,7 @@ final class RuntimeExecutionRecovery {
         this.transport = transport;
         this.executionReconciler = executionReconciler;
         this.closed = closed;
+        this.tracing = tracing;
         this.adoptedSessions = bindingRegistry::requireReadySession;
     }
 

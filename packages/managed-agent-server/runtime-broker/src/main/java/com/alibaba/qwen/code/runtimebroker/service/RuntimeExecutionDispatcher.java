@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
-import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -83,6 +82,23 @@ final class RuntimeExecutionDispatcher {
             Duration v3ResultWindow, Clock clock,
             ScheduledExecutorService scheduler,
             ScheduledExecutorService renewalScheduler, AtomicBoolean closed) {
+        this(bindingRegistry, executionState, bindingRepository, sessionRepository, executionRepository,
+                provisioner, transport, publicationVerifier, brokerOwnerId, dispatchLeaseDuration,
+                v3ResultWindow, clock, scheduler, renewalScheduler, closed, new RuntimeProvisionTracing());
+    }
+
+    RuntimeExecutionDispatcher(RuntimeBindingRegistry bindingRegistry,
+            RuntimeExecutionState executionState,
+            RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository,
+            ToolExecutionRepository executionRepository,
+            RuntimeProvisioner provisioner, RuntimeTransport transport,
+            RuntimePublicationVerifier publicationVerifier,
+            String brokerOwnerId, Duration dispatchLeaseDuration,
+            Duration v3ResultWindow, Clock clock,
+            ScheduledExecutorService scheduler,
+            ScheduledExecutorService renewalScheduler, AtomicBoolean closed,
+            RuntimeProvisionTracing tracing) {
         this.bindingRegistry = bindingRegistry;
         this.executionState = executionState;
         this.bindingRepository = bindingRepository;
@@ -91,7 +107,7 @@ final class RuntimeExecutionDispatcher {
         this.provisioner = provisioner;
         this.transport = transport;
         this.publicationVerifier = publicationVerifier;
-        this.externalShellLane = new RuntimeExecutionExternalShell(publicationVerifier, executionRepository);
+        this.externalShellLane = new RuntimeExecutionExternalShell(publicationVerifier, executionRepository, tracing);
         this.acknowledgements = new RuntimeToolAcknowledgements(sessionRepository, transport);
         this.brokerOwnerId = brokerOwnerId;
         this.dispatchLeaseDuration = dispatchLeaseDuration;
@@ -108,10 +124,6 @@ final class RuntimeExecutionDispatcher {
                 executionState, bindingRepository, executionRepository, scheduler,
                 renewalScheduler, this::dispatchClaimed, brokerOwnerId,
                 dispatchLeaseDuration, v3ResultWindow, clock, closed);
-    }
-
-    void configureTracer(ManagedTracer tracer) {
-        externalShellLane.configureTracer(tracer);
     }
 
     void setSharedSlotOccupantReconciler(
