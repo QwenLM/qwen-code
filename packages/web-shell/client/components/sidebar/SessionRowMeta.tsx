@@ -29,6 +29,13 @@ export interface SessionRowMetaProps {
   backgroundRunningLabel: string;
   gitIcon: ReactNode;
   worktreeLabel?: string;
+  /**
+   * Compact stack-position pill for a stacked child row. Desktop keeps it in
+   * the title line beside the tree toggle; touch puts it on the secondary meta
+   * line, and only when that line already exists — a stack marker alone must
+   * not turn a single-line phone row into two.
+   */
+  stackMarker?: ReactNode;
   actionsContent: ReactNode;
 }
 
@@ -76,6 +83,7 @@ export function SessionRowMeta({
   backgroundRunningLabel,
   gitIcon,
   worktreeLabel,
+  stackMarker,
   actionsContent,
 }: SessionRowMetaProps) {
   const showRightSpinner =
@@ -136,6 +144,7 @@ export function SessionRowMeta({
   if (!useActionSheet && !details) {
     return (
       <>
+        {stackMarker}
         {prBadge}
         {goalMarker}
         <div
@@ -159,17 +168,17 @@ export function SessionRowMeta({
   const prefix =
     details && branchLabel?.match(/^[a-zA-Z0-9_-]{1,8}\/(?=.)/)?.[0];
   const activity = details?.activity;
-  const shortTime = hasPrBadge || branchLabel ? activity?.short : undefined;
-  const showSecondary =
-    details ||
-    hasMobileSecondaryMeta({
-      hasPrBadge,
-      goalMarker,
-      scheduledTaskMarker,
-      attention,
-      needsContinuation,
-      worktreeLabel,
-    });
+  const hasSecondaryMeta = hasMobileSecondaryMeta({
+    hasPrBadge,
+    goalMarker,
+    scheduledTaskMarker,
+    attention,
+    needsContinuation,
+    worktreeLabel: branchLabel,
+  });
+  const shortTime =
+    hasSecondaryMeta || Boolean(stackMarker) ? activity?.short : undefined;
+  const showSecondary = Boolean(details) || hasSecondaryMeta;
 
   return (
     <>
@@ -188,6 +197,7 @@ export function SessionRowMeta({
           className={styles.sessionSecondaryMeta}
           data-web-shell-session-secondary-meta=""
         >
+          {stackMarker}
           {prBadge}
           {branchLabel && (
             <span

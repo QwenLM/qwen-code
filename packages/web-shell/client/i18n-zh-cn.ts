@@ -26,8 +26,10 @@ import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -285,6 +287,8 @@ export const ZH: Messages = {
   'managed.refresh': '刷新',
   'managed.empty': '暂无托管任务。',
   'managed.loading': '加载中…',
+  'managed.toolDetails.inputTooLarge': '参数过大，无法显示。',
+  'managed.toolDetails.mediaOmitted': '结果中的图片和文件未显示。',
   'managed.listLoadFailed': '托管会话加载失败。',
   'managed.listRetry': '重新加载会话',
   'managed.errorDetails': (v) =>
@@ -847,6 +851,7 @@ export const ZH: Messages = {
   'toolName.omni_transcribe_audio': '转写音频',
   'toolName.omni_recall_media_memory': '召回媒体记忆',
   'toolName.display_image': '显示图片',
+  'toolName.prune_tool_result': '精简工具结果',
   // web-shell-only wire aliases (see TOOL_DISPLAY_NAMES in toolFormatting.ts)
   'toolName.bash': '运行命令',
   'toolName.shell': 'Shell 命令',
@@ -1085,6 +1090,8 @@ export const ZH: Messages = {
   'timeline.outline': '会话目录',
   'turn.failedCalls': (v) => `失败 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 轮`,
+  'timeline.chapter': '会话章节',
+  'timeline.chapterTurns': (v) => `${v?.count ?? 0} 轮`,
   'timeline.currentTurn': '当前轮次',
   'timeline.kind.thought': '思考',
   'timeline.kind.commentary': '助手更新',
@@ -1131,6 +1138,9 @@ export const ZH: Messages = {
   'artifact.field.updated': '更新时间',
   'artifact.field.tool': '工具',
   'artifact.field.toolCall': '工具调用',
+  'artifact.field.turn': '轮次',
+  'artifact.field.revision': '版本',
+  'artifact.field.content': '内容',
   'artifact.descriptionSection': '描述',
   'artifact.detailsSection': '详情',
   'artifact.locationSection': '位置',
@@ -2896,6 +2906,7 @@ export const ZH: Messages = {
   'sidebar.searchNavigate': '选择',
   'sidebar.searchOpen': '打开',
   'sidebar.rename': '重命名',
+  'sidebar.branch': '创建聊天分支',
   'sidebar.export': '导出对话记录',
   'sidebar.exportFailed': '导出会话失败',
   'sidebar.delete': '删除',
@@ -3082,6 +3093,9 @@ export const ZH: Messages = {
   'background.peer': '跨会话消息',
   'background.details': '查看详情',
   'background.processing': (v) => `正在处理 ${v?.label ?? ''} 结果`,
+  'background.peerFrom': (v) => `来自另一个会话（${v?.who ?? ''}）`,
+  'background.peerController': (v) => `控制器（${v?.who ?? ''}）`,
+  'background.peerProcess': (v) => `进程（${v?.who ?? ''}）`,
   'background.source': '来源',
   'background.pending': '等待处理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 轮后台 Shell 任务`,
@@ -3119,6 +3133,7 @@ export const ZH: Messages = {
   'notification.agent.cancelled': (v) =>
     `后台智能体已取消：${v?.description ?? ''}`,
   'branch.failed': '分支会话失败。',
+  'branch.openFailed': '分支已创建，请从会话列表打开。',
   'branch.stale': '这条回复已不在当前活跃历史路径中，会话记录已刷新。',
   'branch.staleRefreshFailed':
     '这条回复已不在当前活跃历史路径中，且会话记录刷新失败，请重试。',
@@ -3388,6 +3403,7 @@ export const ZH: Messages = {
   'local.goal': '设置目标并持续工作直到完成',
   'local.recap': '生成会话摘要',
   'recap.label': '回顾',
+  'recap.dismiss': '关闭回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',
@@ -3909,9 +3925,10 @@ export const ZH: Messages = {
   'model.none': '没有可用模型',
   'model.select': '选择模型',
   'model.section': '模型',
+  'model.search': '搜索模型',
   'reasoning.options': '选项',
-  'reasoning.thinking': '思考',
-  'reasoning.thinkingOff': '思考已关闭',
+  'reasoning.thinking': '深度思考',
+  'reasoning.thinkingOff': '深度思考已关闭',
   'reasoning.effort': '思考强度',
   'reasoning.effort.low': '低',
   'reasoning.effort.medium': '中',
@@ -4141,7 +4158,7 @@ export const ZH: Messages = {
   'contextUsage.compress': '手动压缩',
   'contextUsage.compressing': '正在压缩…',
   'contextUsage.compressed': '压缩完成，已刷新上下文用量。',
-  'contextUsage.compressedUnknown': '压缩完成，下一轮会重新观测上下文用量。',
+  'contextUsage.compressedUnknown': '压缩完成，已刷新上下文用量。',
   'managed.compression.unconfirmed':
     '尚未确认压缩结果，请先查询状态再继续操作。',
   'managed.compression.recoveryBlocked': '压缩正在等待恢复。',
@@ -4336,7 +4353,7 @@ export const ZH: Messages = {
   'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
   'waitingGame.mute': '关闭游戏音效',
   'waitingGame.unmute': '开启游戏音效',
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `当前：${v?.theme ?? ''}`,
   'theme.auto': '自动',
   'theme.dark': '暗色',
@@ -4716,22 +4733,35 @@ export const ZH: Messages = {
   'tool.status.failed': '执行失败',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `调用了 ${v?.count ?? 0} 个工具`,
-  'toolGroup.summary.ranAgents': (v) => `已运行 ${v?.count ?? 0} 个智能体`,
+  'toolGroup.summary.ranAgents': (v) =>
+    v?.compact
+      ? `智能体 ${v.count ?? 0} 个`
+      : `已运行 ${v?.count ?? 0} 个智能体`,
   'toolGroup.summary.editedFiles': (v) =>
     `${v?.compact ? '' : '已'}编辑文件 ${v?.count ?? 0} 次`,
   'toolGroup.summary.ranCommands': (v) =>
-    v?.compact ? `执行命令 ${v.count} 次` : `已运行 ${v?.count ?? 0} 条命令`,
+    v?.compact
+      ? `执行命令 ${v.count ?? 0} 次`
+      : `已运行 ${v?.count ?? 0} 条命令`,
   'toolGroup.summary.readFiles': (v) =>
     `${v?.compact ? '' : '已'}读取文件 ${v?.count ?? 0} 次`,
   'toolGroup.summary.searched': (v) =>
     `${v?.compact ? '' : '已'}搜索 ${v?.count ?? 0} 次`,
   'toolGroup.summary.updatedTodos': (v) =>
-    Number(v?.count ?? 0) > 1
-      ? `已更新任务清单 ${v?.count ?? 0} 次`
-      : '已更新任务清单',
+    v?.compact
+      ? `更新任务清单 ${v.count ?? 0} 次`
+      : Number(v?.count ?? 0) > 1
+        ? `已更新任务清单 ${v?.count ?? 0} 次`
+        : '已更新任务清单',
   'toolGroup.summary.provideInformation': '补充信息',
-  'toolGroup.summary.askedQuestions': (v) => `已询问 ${v?.count ?? 0} 个问题`,
-  'toolGroup.summary.otherTools': (v) => `调用了 ${v?.count ?? 0} 个工具`,
+  'toolGroup.summary.askedQuestions': (v) =>
+    v?.compact
+      ? `询问 ${v.count ?? 0} 个问题`
+      : `已询问 ${v?.count ?? 0} 个问题`,
+  'toolGroup.summary.otherTools': (v) =>
+    v?.compact
+      ? `其他工具 ${v.count ?? 0} 次`
+      : `调用了 ${v?.count ?? 0} 个工具`,
   'toolGroup.running': (v) =>
     Number(v?.count ?? 0) > 1
       ? `正在执行 ${v?.count ?? 0} 个工具：${v?.name ?? '工具'}`
@@ -5481,6 +5511,8 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...SESSION_STACK_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...OVERVIEW_MESSAGES_ZH,
 };

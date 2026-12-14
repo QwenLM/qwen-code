@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.adapters.event.LiteTopicEventTransport;
 import com.alibaba.qwen.code.managedagent.adapters.event.RocketMqMessages;
+import com.alibaba.qwen.code.managedagent.adapters.event.WakeBootstrapLanes;
 import com.alibaba.qwen.code.managedagent.config.EventTransportConfiguration;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
@@ -236,7 +237,7 @@ class EventTransportBrokerGate {
             throws Exception {
         String session = session("ACTIVE");
         List<String> onSession = oracle(session);
-        List<String> onBootstrap = oracle(bootstrapLiteTopic());
+        List<String> onBootstrap = oracle(bootstrapLiteTopic(session));
         List<JsonNode> journal = List.of(
                 journalEvent(session, 1, "input.accepted"),
                 journalEvent(session, 2, "wake.requested"));
@@ -287,7 +288,7 @@ class EventTransportBrokerGate {
         head(session, "SEALED", 5, -60, "old-writer");
         ManagedEventEnvelope wake = wake(session, 3);
 
-        inject(bootstrapLiteTopic(), wake);
+        inject(bootstrapLiteTopic(session), wake);
         await().atMost(DELIVERY).untilAsserted(() ->
                 assertThat(outcomes.get(session)).containsExactly(
                         Outcome.SCHEDULED));
@@ -297,7 +298,7 @@ class EventTransportBrokerGate {
         // the second copy lands; in RocketMQ 5.5.1 a message arriving while
         // the lock is held can miss the LiteEventDispatcher wake-up.
         Thread.sleep(250);
-        inject(bootstrapLiteTopic(), wake);
+        inject(bootstrapLiteTopic(session), wake);
 
         await().atMost(DELIVERY).untilAsserted(() ->
                 assertThat(outcomes.get(session)).containsExactly(
@@ -313,14 +314,14 @@ class EventTransportBrokerGate {
         String session = session("ACTIVE");
         head(session, "SEALED", 5, -60, "old-writer");
 
-        inject(bootstrapLiteTopic(), wake(session, 5));
+        inject(bootstrapLiteTopic(session), wake(session, 5));
         await().atMost(DELIVERY).untilAsserted(() ->
                 assertThat(outcomes.get(session)).containsExactly(
                         Outcome.SCHEDULED));
         verify(harness, timeout(10_000).times(1)).recoverForWake(TENANT,
                 session);
         Thread.sleep(250);
-        inject(bootstrapLiteTopic(), wake(session, 3));
+        inject(bootstrapLiteTopic(session), wake(session, 3));
 
         await().atMost(DELIVERY).untilAsserted(() ->
                 assertThat(outcomes.get(session)).containsExactly(
@@ -457,7 +458,7 @@ class EventTransportBrokerGate {
         jdbc.update("UPDATE ma_session_head SET state ="
                 + " 'SEALED' WHERE tenant_id = ? AND session_id = ?",
                 TENANT, session);
-        inject(bootstrapLiteTopic(), wake);
+        inject(bootstrapLiteTopic(session), wake);
         verify(harness, timeout(DELIVERY.toMillis()).times(1))
                 .recoverForWake(TENANT, session);
         assertThat(wakeWatermark(session)).isEqualTo(3);
@@ -725,7 +726,9 @@ class EventTransportBrokerGate {
                 message, spans.tracer, ORACLE_GROUP));
 
         LiteTopicEventTransport tracedTransport = new LiteTopicEventTransport(
-                producer, provider, properties.getEventTransport().getTopic(), bootstrapLiteTopic());
+                producer, provider, properties.getEventTransport().getTopic(),
+                properties.getEventTransport().getWakeBootstrapLiteTopic(),
+                properties.getEventTransport().getWakeBootstrapShards());
         tracedTransport.configureTracer(spans.tracer);
 
         TraceContext inbound = TraceContext.parse(
@@ -781,8 +784,11 @@ class EventTransportBrokerGate {
 
     // --- broker clients ---
 
-    private String bootstrapLiteTopic() {
-        return properties.getEventTransport().getWakeBootstrapLiteTopic();
+    private String bootstrapLiteTopic(String session) {
+        return WakeBootstrapLanes.liteTopicFor(
+                properties.getEventTransport().getWakeBootstrapLiteTopic(),
+                properties.getEventTransport().getWakeBootstrapShards(),
+                session);
     }
 
     private ClientConfiguration clientConfiguration() {

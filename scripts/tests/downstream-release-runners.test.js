@@ -20,6 +20,14 @@ const routes = [
   ['release-chrome-extension', 'publish'],
   ['build-and-publish-image', 'build-and-push-to-ghcr'],
 ];
+// OSS sync/publish jobs execute the pinned linux-amd64 ossutil binary, so they
+// opt in to the reserved x64 release slot rather than the arch-free label.
+const x64Routes = [
+  ['sync-release-to-oss', 'sync'],
+  ['sync-desktop-to-oss', 'sync'],
+  ['sync-live-host-to-oss', 'sync'],
+  ['release-managed-runtime', 'publish'],
+];
 const canonicalPreflightBootstrap = `set -euo pipefail
 bootstrap=$(mktemp -d "\${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
 trap 'rm -rf -- "$bootstrap"' EXIT
@@ -108,6 +116,55 @@ describe('downstream release pool', () => {
     },
   );
 
+  it.each(x64Routes)(
+    '%s / %s opts in to the reserved x64 release slot with job-local ossutil and a hosted fallback',
+    (file, id) => {
+      const text = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
+      expect(text).toContain('linux-amd64.zip');
+      const job = workflow(file).jobs[id];
+      const route = (enabled, repository = 'QwenLM/qwen-code') =>
+        Function(
+          'github',
+          'vars',
+          'fromJSON',
+          `return (${job['runs-on'].slice(3, -2)})`,
+        )(
+          { repository },
+          { ECS_RELEASE_HOST_RUNNER_ENABLED: enabled },
+          JSON.parse,
+        );
+      expect(route('true')).toEqual([
+        'self-hosted',
+        'linux',
+        'x64',
+        'ecs-qwen-release-host',
+      ]);
+      expect([route(''), route('false'), route('true', 'fork/repo')]).toEqual([
+        ['ubuntu-latest'],
+        ['ubuntu-latest'],
+        ['ubuntu-latest'],
+      ]);
+      expect(job.steps.findIndex(isInlinePreflight)).toBe(0);
+      const install = job.steps.find(
+        (s) =>
+          typeof s.run === 'string' &&
+          s.run.includes('ossutil') &&
+          s.run.includes('install -m 0755'),
+      );
+      expect(install, `${file}/${id} ossutil install`).toBeDefined();
+      expect(install.run).toMatch(/\$\{?RUNNER_TEMP\}?\/ossutil-bin\/ossutil/);
+      expect(install.run).toMatch(
+        /\$\{?RUNNER_TEMP\}?\/ossutil-bin['"]?\s*>>\s*['"]?\$\{?GITHUB_PATH\}?/,
+      );
+      expect(install.run).not.toMatch(/\$\{?HOME\}?\/\.local\/bin/);
+      for (const setup of job.steps.filter((s) =>
+        s.uses?.startsWith('actions/setup-node@'),
+      )) {
+        expect(setup.if).toContain("runner.environment != 'self-hosted'");
+      }
+    },
+  );
+
   // The preflight wipes the workspace before actions/checkout, so it cannot
   // use a './' local action (which resolves against GITHUB_WORKSPACE and would
   // need a checkout first) and must not use a '$/' self-repository action
@@ -117,6 +174,8 @@ describe('downstream release pool', () => {
   it('runs the shared inline preflight from the running commit, before checkout', () => {
     for (const [file, id] of [
       ...routes,
+      ...x64Routes,
+      ['sync-release-to-oss', 'prepare'],
       ['release-sdk', 'build-sdk'],
       ['audio-capture-prebuilds', 'build'],
       ['audio-capture-prebuilds', 'collect'],
@@ -133,9 +192,18 @@ describe('downstream release pool', () => {
         expect(String(step.uses ?? ''), `${file}/${id}`).not.toMatch(/^\$\//);
       }
     }
+    const prepareSetupNodes = workflow(
+      'sync-release-to-oss',
+    ).jobs.prepare.steps.filter((s) =>
+      s.uses?.startsWith('actions/setup-node@'),
+    );
+    expect(prepareSetupNodes.length).toBeGreaterThan(0);
+    for (const setup of prepareSetupNodes) {
+      expect(setup.if).toContain("runner.environment != 'self-hosted'");
+    }
   });
 
-  it('keeps incompatible native builds and npm provenance publishers hosted', () => {
+  it('keeps incompatible native builds, Maven/Python/GPG release lanes, and npm provenance publishers hosted', () => {
     expect(workflow('desktop-release').jobs.build['runs-on']).toBe(
       '${{ matrix.os }}',
     );
@@ -145,19 +213,15 @@ describe('downstream release pool', () => {
     expect(workflow('live-host-release').jobs.publish['runs-on']).toBe(
       'ubuntu-latest',
     );
-    // These execute a hardcoded linux-amd64 ossutil, so they cannot ride the
-    // architecture-free routes. Their migration to the reserved x64 slot is
-    // separate from this change.
-    for (const [file, id] of [
-      ['sync-release-to-oss', 'sync'],
-      ['sync-desktop-to-oss', 'sync'],
-      ['sync-live-host-to-oss', 'sync'],
-      ['release-managed-runtime', 'release'],
-    ]) {
-      const text = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
-      expect(text).toContain('linux-amd64.zip');
-      expect(workflow(file).jobs[id]['runs-on']).toBe('ubuntu-latest');
-    }
+    expect(workflow('release-managed-runtime').jobs.release['runs-on']).toBe(
+      'ubuntu-latest',
+    );
+    expect(workflow('release-sdk-java').jobs.release['runs-on']).toBe(
+      'ubuntu-latest',
+    );
+    expect(
+      workflow('release-sdk-python').jobs['release-sdk-python']['runs-on'],
+    ).toBe('ubuntu-latest');
   });
 
   it('isolates persistent tool and credential state', () => {

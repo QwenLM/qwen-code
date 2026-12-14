@@ -96,6 +96,7 @@ export const ToolNames = {
   OMNI_RECALL_MEDIA_MEMORY: 'omni_recall_media_memory',
   PROPOSE_GOAL: 'propose_goal',
   DISPLAY_IMAGE: 'display_image',
+  PRUNE_TOOL_RESULT: 'prune_tool_result',
 } as const;
 
 /**
@@ -189,6 +190,7 @@ export const ToolDisplayNames = {
   OMNI_RECALL_MEDIA_MEMORY: 'RecallMediaMemory',
   PROPOSE_GOAL: 'ProposeGoal',
   DISPLAY_IMAGE: 'DisplayImage',
+  PRUNE_TOOL_RESULT: 'PruneToolResult',
 } as const;
 
 // Migration from old tool names to new tool names

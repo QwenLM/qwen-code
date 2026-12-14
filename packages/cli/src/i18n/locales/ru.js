@@ -2546,6 +2546,7 @@ export default {
   'toolDisplayName.RecordSource': 'Записать источник',
   'toolDisplayName.ReportFindings': 'Сообщить о находках',
   'toolDisplayName.DisplayImage': 'Показать изображение',
+  'toolDisplayName.PruneToolResult': 'Сократить результат инструмента',
   'toolDisplayName.Skill': 'Навык',
   'toolDisplayName.EnterPlanMode': 'Войти в режим планирования',
   'toolDisplayName.ExitPlanMode': 'Выйти из режима планирования',
