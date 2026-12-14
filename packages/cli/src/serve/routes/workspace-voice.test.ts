@@ -17,11 +17,13 @@ import express, {
 } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { getQwenOAuthConfig } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SUBSCRIPTION_MODELS_UNAVAILABLE } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import {
+  loadSettings,
   SettingScope,
   resetHomeEnvBootstrapForTesting,
 } from '../../config/settings.js';
@@ -33,7 +35,14 @@ import {
 import { createServeApp } from '../server.js';
 import type { ServeOptions } from '../types.js';
 import { registerWorkspaceVoiceRoutes } from './workspace-voice.js';
-import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
+import {
+  WorkspaceVoiceStatusCache,
+  type VoiceStatusCacheReadInput,
+} from '../voice/voice-status-cache.js';
+import {
+  WorkspaceSettingsPartialPersistError,
+  type WorkspaceSettingsWrites,
+} from '../workspace-service/types.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
@@ -66,6 +75,21 @@ interface Harness {
 async function writeJson(file: string, value: unknown): Promise<void> {
   await fsp.mkdir(path.dirname(file), { recursive: true });
   await fsp.writeFile(file, JSON.stringify(value, null, 2), 'utf8');
+}
+
+/** Counts cache misses so repeated-read tests can prove status reuse. */
+class CountingVoiceStatusCache extends WorkspaceVoiceStatusCache {
+  computes = 0;
+
+  override read(input: VoiceStatusCacheReadInput) {
+    return super.read({
+      ...input,
+      compute: () => {
+        this.computes += 1;
+        return input.compute();
+      },
+    });
+  }
 }
 
 async function makeHarness(
@@ -583,7 +607,19 @@ describe('workspace voice routes', () => {
   });
 
   it('POST updates voice settings only after validating the resulting state', async () => {
-    await writeVoiceModelSettings(h);
+    await writeJson(path.join(h.home, 'settings.json'), {
+      modelProviders: {
+        openai: [
+          {
+            id: 'qwen3-asr-flash',
+            name: 'Qwen ASR',
+            baseUrl: 'https://dashscope.example/compatible-mode/v1',
+            envKey: 'DASHSCOPE_API_KEY',
+          },
+        ],
+      },
+      env: { DASHSCOPE_API_KEY: 'sk-secret' },
+    });
 
     const res = await request(h.app)
       .post('/workspace/voice')
@@ -753,9 +789,31 @@ describe('workspace voice routes', () => {
   });
 
   it('POST broadcasts settings_changed for persisted voice settings', async () => {
-    await writeVoiceModelSettings(h);
+    await writeJson(path.join(h.home, 'settings.json'), {
+      modelProviders: {
+        openai: [
+          {
+            id: 'qwen3-asr-flash',
+            name: 'Qwen ASR',
+            baseUrl: 'https://dashscope.example/compatible-mode/v1',
+            envKey: 'DASHSCOPE_API_KEY',
+          },
+        ],
+      },
+      env: { DASHSCOPE_API_KEY: 'sk-secret' },
+    });
     const broadcastSettingsChanged = vi.fn();
-    const persistSettings = vi.fn(async () => {});
+    const plannedBatches: unknown[] = [];
+    const persistSettings = vi.fn(
+      async (workspace: string, writes: WorkspaceSettingsWrites) => {
+        const fresh = loadSettings(workspace, {
+          skipLoadEnvironment: true,
+          workspaceTrusted: true,
+        });
+        const resolved = typeof writes === 'function' ? writes(fresh) : writes;
+        plannedBatches.push(resolved);
+      },
+    );
     const app = express();
     app.use(express.json({ limit: '10mb' }));
     registerWorkspaceVoiceRoutes(app, {
@@ -779,27 +837,30 @@ describe('workspace voice routes', () => {
 
     expect(res.status).toBe(200);
     expect(h.persistSetting).not.toHaveBeenCalled();
-    expect(persistSettings).toHaveBeenCalledWith(h.workspace, [
-      {
-        scope: SettingScope.User,
-        key: 'voiceModel',
-        value: 'qwen3-asr-flash',
-      },
-      {
-        scope: SettingScope.User,
-        key: 'general.voice.mode',
-        value: 'hold',
-      },
-      {
-        scope: SettingScope.User,
-        key: 'general.voice.language',
-        value: 'english',
-      },
-      {
-        scope: SettingScope.User,
-        key: 'general.voice.enabled',
-        value: true,
-      },
+    expect(persistSettings).toHaveBeenCalledOnce();
+    expect(plannedBatches).toEqual([
+      [
+        {
+          scope: SettingScope.User,
+          key: 'voiceModel',
+          value: 'qwen3-asr-flash',
+        },
+        {
+          scope: SettingScope.User,
+          key: 'general.voice.mode',
+          value: 'hold',
+        },
+        {
+          scope: SettingScope.User,
+          key: 'general.voice.language',
+          value: 'english',
+        },
+        {
+          scope: SettingScope.User,
+          key: 'general.voice.enabled',
+          value: true,
+        },
+      ],
     ]);
     expect(broadcastSettingsChanged).toHaveBeenNthCalledWith(
       1,
@@ -832,15 +893,34 @@ describe('workspace voice routes', () => {
   });
 
   it('POST broadcasts committed batch voice writes when batch persistence partially fails', async () => {
-    await writeVoiceModelSettings(h);
-    const broadcastSettingsChanged = vi.fn();
-    const persistSettings = vi.fn(async (_workspace, writes) => {
-      throw new WorkspaceSettingsPartialPersistError(
-        'batch failed',
-        [writes[0]!],
-        new Error('disk full'),
-      );
+    await writeJson(path.join(h.home, 'settings.json'), {
+      modelProviders: {
+        openai: [
+          {
+            id: 'qwen3-asr-flash',
+            name: 'Qwen ASR',
+            baseUrl: 'https://dashscope.example/compatible-mode/v1',
+            envKey: 'DASHSCOPE_API_KEY',
+          },
+        ],
+      },
+      env: { DASHSCOPE_API_KEY: 'sk-secret' },
     });
+    const broadcastSettingsChanged = vi.fn();
+    const persistSettings = vi.fn(
+      async (workspace: string, writes: WorkspaceSettingsWrites) => {
+        const fresh = loadSettings(workspace, {
+          skipLoadEnvironment: true,
+          workspaceTrusted: true,
+        });
+        const resolved = typeof writes === 'function' ? writes(fresh) : writes;
+        throw new WorkspaceSettingsPartialPersistError(
+          'batch failed',
+          [resolved[0]!],
+          new Error('disk full'),
+        );
+      },
+    );
     const app = express();
     app.use(express.json({ limit: '10mb' }));
     registerWorkspaceVoiceRoutes(app, {
@@ -871,7 +951,19 @@ describe('workspace voice routes', () => {
   });
 
   it('POST broadcasts committed fallback voice writes when a later write fails', async () => {
-    await writeVoiceModelSettings(h);
+    await writeJson(path.join(h.home, 'settings.json'), {
+      modelProviders: {
+        openai: [
+          {
+            id: 'qwen3-asr-flash',
+            name: 'Qwen ASR',
+            baseUrl: 'https://dashscope.example/compatible-mode/v1',
+            envKey: 'DASHSCOPE_API_KEY',
+          },
+        ],
+      },
+      env: { DASHSCOPE_API_KEY: 'sk-secret' },
+    });
     const broadcastSettingsChanged = vi.fn();
     const persistSetting = vi.fn(
       async (
@@ -1654,5 +1746,503 @@ describe('workspace voice routes', () => {
     expect(res.status).toBe(415);
     expect(res.body.code).toBe('unsupported_voice_content_type');
     expect(h.transcribe).not.toHaveBeenCalled();
+  });
+
+  it('POST skips unchanged same-scope writes and broadcasts inside the settings lock, and handles concurrent writers', async () => {
+    const userSettingsPath = path.join(h.home, 'settings.json');
+    await writeJson(userSettingsPath, {
+      general: { voice: { enabled: false, mode: 'tap' } },
+    });
+    const broadcastSettingsChanged = vi.fn();
+    let diskWriteCount = 0;
+    let lock: Promise<void> = Promise.resolve();
+    const withLock = async <T>(fn: () => Promise<T>): Promise<T> => {
+      const prev = lock;
+      let release!: () => void;
+      lock = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await prev;
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    };
+    const persistSettings = vi.fn(
+      async (
+        workspace: string,
+        requestedWrites: WorkspaceSettingsWrites,
+        assertGenerationOpen?: () => void,
+      ) =>
+        withLock(async () => {
+          assertGenerationOpen?.();
+          const fresh = loadSettings(workspace, {
+            skipLoadEnvironment: true,
+            workspaceTrusted: true,
+          });
+          const resolved =
+            typeof requestedWrites === 'function'
+              ? requestedWrites(fresh)
+              : requestedWrites;
+          if (resolved.length > 0) {
+            diskWriteCount += 1;
+            fresh.setValues(resolved, undefined, assertGenerationOpen);
+          } else {
+            assertGenerationOpen?.();
+          }
+        }),
+    );
+
+    const statusCache = new CountingVoiceStatusCache();
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSettings,
+      broadcastSettingsChanged,
+      parseAndValidateClientId: vi.fn(() => 'client-1'),
+      transcribe: h.transcribe,
+      statusCache,
+    });
+
+    // Warm the cache (allow initial $version migration write) so no-op POSTs
+    // prove they do not invalidate cached status while writing POSTs do.
+    await request(app).get('/workspace/voice?includeModels=false');
+    await request(app).get('/workspace/voice?includeModels=false');
+    const computesBeforeNoOp = statusCache.computes;
+    expect(computesBeforeNoOp).toBeGreaterThan(0);
+
+    // Two identical no-op POSTs perform 0 disk writes and 0 broadcasts.
+    const first = await request(app)
+      .post('/workspace/voice')
+      .send({ enabled: false, mode: 'tap' });
+    const second = await request(app)
+      .post('/workspace/voice')
+      .send({ enabled: false, mode: 'tap' });
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(diskWriteCount).toBe(0);
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+    const afterNoOp = await request(app).get(
+      '/workspace/voice?includeModels=false',
+    );
+    expect(afterNoOp.status).toBe(200);
+    expect(statusCache.computes).toBe(computesBeforeNoOp);
+
+    // Queue an earlier writer that flips mode to 'hold' while our POST waits on
+    // the same lock; the fresh in-lock comparison must see the divergence.
+    let releaseEarlier!: () => void;
+    const earlierBlocker = new Promise<void>((resolve) => {
+      releaseEarlier = resolve;
+    });
+    const earlierWrite = withLock(async () => {
+      await earlierBlocker;
+      await writeJson(userSettingsPath, {
+        general: { voice: { enabled: false, mode: 'hold' } },
+      });
+    });
+    const divergingPost = request(app)
+      .post('/workspace/voice')
+      .send({ enabled: false, mode: 'tap' })
+      .then((res) => res);
+    // Release the earlier writer only once the POST is queued behind its lock,
+    // otherwise the two writes are merely sequential.
+    await vi.waitFor(() => expect(persistSettings).toHaveBeenCalledTimes(3));
+    releaseEarlier();
+    await earlierWrite;
+    const divergedRes = await divergingPost;
+    expect(divergedRes.status).toBe(200);
+    expect(divergedRes.body.mode).toBe('tap');
+    expect(diskWriteCount).toBe(1);
+    expect(broadcastSettingsChanged).toHaveBeenCalledTimes(1);
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'general.voice.mode',
+      'tap',
+      'user',
+      'client-1',
+    );
+    const afterDiverged = await request(app).get(
+      '/workspace/voice?includeModels=false',
+    );
+    expect(afterDiverged.status).toBe(200);
+    expect(afterDiverged.body.mode).toBe('tap');
+    expect(statusCache.computes).toBe(computesBeforeNoOp + 1);
+
+    // Mirror case: the earlier writer converges the scope onto the value the
+    // queued POST requests, so the in-lock comparison must skip the write.
+    let releaseConverged!: () => void;
+    const convergedBlocker = new Promise<void>((resolve) => {
+      releaseConverged = resolve;
+    });
+    const convergedWrite = withLock(async () => {
+      await convergedBlocker;
+      await writeJson(userSettingsPath, {
+        general: { voice: { enabled: false, mode: 'hold' } },
+      });
+    });
+    const convergingPost = request(app)
+      .post('/workspace/voice')
+      .send({ enabled: false, mode: 'hold' })
+      .then((res) => res);
+    await vi.waitFor(() => expect(persistSettings).toHaveBeenCalledTimes(4));
+    releaseConverged();
+    await convergedWrite;
+    const convergedRes = await convergingPost;
+    expect(convergedRes.status).toBe(200);
+    expect(convergedRes.body.mode).toBe('hold');
+    expect(diskWriteCount).toBe(1);
+    expect(broadcastSettingsChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('GET /workspace/voice supports includeModels=false and caches unchanged reads until invalidated or generation closes', async () => {
+    await writeVoiceModelSettings(h);
+    let cacheVersion = 0;
+    let generationClosed = false;
+    let trusted = true;
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSetting: h.persistSetting,
+      broadcastSettingsChanged: vi.fn(),
+      parseAndValidateClientId: vi.fn(() => undefined),
+      isWorkspaceTrusted: () => trusted,
+      getCacheVersion: () => cacheVersion,
+      captureGenerationAssertion: () => () => {
+        if (generationClosed) throw new WorkspaceGenerationClosedError();
+      },
+    });
+
+    const invalidParam = await request(app).get(
+      '/workspace/voice?includeModels=maybe',
+    );
+    expect(invalidParam.status).toBe(400);
+    expect(invalidParam.body.code).toBe('invalid_include_models');
+
+    const conflictParam = await request(app).get(
+      '/workspace/voice?refreshModels=true&includeModels=false',
+    );
+    expect(conflictParam.status).toBe(400);
+    expect(conflictParam.body.code).toBe('invalid_include_models');
+
+    const basic1 = await request(app).get(
+      '/workspace/voice?includeModels=false',
+    );
+    expect(basic1.status).toBe(200);
+    expect(basic1.body).toMatchObject({
+      enabled: true,
+      mode: 'tap',
+      availableVoiceModels: [],
+    });
+
+    const full1 = await request(app).get('/workspace/voice');
+    expect(full1.status).toBe(200);
+    expect(full1.body.availableVoiceModels).toEqual([
+      expect.objectContaining({ id: 'qwen3-asr-flash' }),
+    ]);
+
+    // External workspace override is picked up immediately via stat fingerprint.
+    await writeJson(path.join(h.workspace, '.qwen', 'settings.json'), {
+      general: { voice: { enabled: false, mode: 'hold' } },
+    });
+    const afterDiskEdit = await request(app).get(
+      '/workspace/voice?includeModels=false',
+    );
+    expect(afterDiskEdit.status).toBe(200);
+    expect(afterDiskEdit.body).toMatchObject({
+      enabled: false,
+      mode: 'hold',
+      availableVoiceModels: [],
+    });
+
+    // Flipping workspace trust ignores workspace settings immediately.
+    trusted = false;
+    const afterUntrust = await request(app).get(
+      '/workspace/voice?includeModels=false',
+    );
+    expect(afterUntrust.status).toBe(200);
+    expect(afterUntrust.body).toMatchObject({
+      enabled: true,
+      mode: 'tap',
+    });
+
+    // Bumping external cache version invalidates cleanly.
+    trusted = true;
+    cacheVersion += 1;
+    const afterVersionBump = await request(app).get('/workspace/voice');
+    expect(afterVersionBump.status).toBe(200);
+    expect(afterVersionBump.body.enabled).toBe(false);
+
+    // Closed runtime generation fails fenced instead of serving cached data.
+    generationClosed = true;
+    const afterClose = await request(app).get(
+      '/workspace/voice?includeModels=false',
+    );
+    expect(afterClose.status).toBe(503);
+    expect(afterClose.body.code).toBe('workspace_runtime_unavailable');
+  });
+
+  it('GET /workspace/voice reuses the cached full status across repeated signed-in reads and invalidates on subscription catalog writes', async () => {
+    await writeVoiceModelSettings(h);
+    const oauthConfig = getQwenOAuthConfig();
+    const credentialsPath = path.join(h.home, 'subscription_credentials.json');
+    await writeJson(credentialsPath, {
+      revision: 'rev-1',
+      baseUrl: oauthConfig.baseUrl,
+      clientId: oauthConfig.clientId,
+      tokens: { access_token: 'tok-1' },
+      scenes: {
+        voice: [{ id: 'asr-a', display_name: 'ASR A' }],
+      },
+    });
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity').mockReturnValue(
+      'user-1',
+    );
+    const catalog = { revision: 0 };
+    const statusCache = new CountingVoiceStatusCache();
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSetting: h.persistSetting,
+      broadcastSettingsChanged: vi.fn(),
+      parseAndValidateClientId: vi.fn(() => undefined),
+      isWorkspaceTrusted: () => true,
+      modelCatalog: catalog,
+      statusCache,
+    });
+
+    const first = await request(app).get('/workspace/voice');
+    const second = await request(app).get('/workspace/voice');
+    // The first load can rewrite settings once (the $version migration), which
+    // legitimately changes the pre-load fingerprint, so measure reuse from here.
+    const computesAfterWarmUp = statusCache.computes;
+    expect(computesAfterWarmUp).toBeGreaterThan(0);
+    const third = await request(app).get('/workspace/voice');
+    const fourth = await request(app).get('/workspace/voice');
+
+    expect(first.status).toBe(200);
+    expect(first.body.availableVoiceModels).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen3-asr-flash' }),
+        expect.objectContaining({ id: 'qwen-subscription:asr-a' }),
+      ]),
+    );
+    expect(second.body).toEqual(first.body);
+    expect(third.body).toEqual(first.body);
+    expect(fourth.body).toEqual(first.body);
+    expect(statusCache.computes).toBe(computesAfterWarmUp);
+    // The catalog revision is part of the cache key, so a signed-in identity has
+    // to be recorded once instead of churning the key on every read.
+    expect(catalog.revision).toBe(1);
+
+    // Another route updating subscription_credentials.json without touching
+    // catalog.revision must invalidate the cached full status immediately.
+    await writeJson(credentialsPath, {
+      revision: 'rev-1',
+      baseUrl: oauthConfig.baseUrl,
+      clientId: oauthConfig.clientId,
+      tokens: { access_token: 'tok-1' },
+      scenes: {
+        voice: [
+          { id: 'asr-a', display_name: 'ASR A' },
+          { id: 'asr-b', display_name: 'ASR B' },
+        ],
+      },
+    });
+    const afterCatalogWrite = await request(app).get('/workspace/voice');
+    expect(afterCatalogWrite.status).toBe(200);
+    expect(statusCache.computes).toBe(computesAfterWarmUp + 1);
+    expect(afterCatalogWrite.body.availableVoiceModels).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-subscription:asr-a' }),
+        expect.objectContaining({ id: 'qwen-subscription:asr-b' }),
+      ]),
+    );
+  });
+
+  it('POST re-validates voiceModel inside the settings lock when a concurrent writer removes the provider or signs out', async () => {
+    const userSettingsPath = path.join(h.home, 'settings.json');
+    const subscriptionSettings = {
+      modelProviders: {
+        'qwen-subscription': [
+          {
+            id: 'qwen3-asr-flash',
+            name: 'Qwen ASR',
+            baseUrl: 'https://portal.qwen.ai/v1',
+            subscriptionScenes: ['voice'],
+            voiceOnly: true,
+          },
+        ],
+      },
+    };
+    await writeJson(userSettingsPath, subscriptionSettings);
+    let signedIn = true;
+    let mode: 'remove-provider' | 'sign-out' = 'remove-provider';
+    const identitySpy = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'getIdentity')
+      .mockReturnValue('user-1');
+    const signedInSpy = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'isSignedIn')
+      .mockImplementation(() => signedIn);
+    const broadcastSettingsChanged = vi.fn();
+    let diskWriteCount = 0;
+    const persistSettings = vi.fn(
+      async (workspace: string, writes: WorkspaceSettingsWrites) => {
+        if (mode === 'remove-provider') {
+          await writeJson(userSettingsPath, {});
+        } else {
+          signedIn = false;
+        }
+        const fresh = loadSettings(workspace, {
+          skipLoadEnvironment: true,
+          workspaceTrusted: true,
+        });
+        const resolved = typeof writes === 'function' ? writes(fresh) : writes;
+        if (resolved.length > 0) {
+          diskWriteCount += 1;
+          fresh.setValues(resolved);
+        }
+      },
+    );
+
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSettings,
+      broadcastSettingsChanged,
+      parseAndValidateClientId: vi.fn(() => 'client-1'),
+    });
+
+    try {
+      const removedProviderRes = await request(app)
+        .post('/workspace/voice')
+        .send({ voiceModel: 'qwen-subscription:qwen3-asr-flash' });
+      expect(removedProviderRes.status).toBe(400);
+      expect(removedProviderRes.body.code).toBe('unknown_voice_model');
+      expect(diskWriteCount).toBe(0);
+      expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+
+      await writeJson(userSettingsPath, subscriptionSettings);
+      mode = 'sign-out';
+      const signedOutRes = await request(app)
+        .post('/workspace/voice')
+        .send({ voiceModel: 'qwen-subscription:qwen3-asr-flash' });
+      expect(signedOutRes.status).toBe(401);
+      expect(signedOutRes.body.code).toBe('session_changed');
+      expect(diskWriteCount).toBe(0);
+      expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+    } finally {
+      identitySpy.mockRestore();
+      signedInSpy.mockRestore();
+    }
+  });
+
+  it('POST per-key persistSetting fallback always persists without pre-lock skipUnchanged', async () => {
+    await writeJson(path.join(h.home, 'settings.json'), {
+      general: { voice: { enabled: false, mode: 'tap' } },
+    });
+    const persistSetting = vi.fn(async () => {});
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSetting,
+      broadcastSettingsChanged: vi.fn(),
+      parseAndValidateClientId: vi.fn(() => 'client-1'),
+    });
+
+    const res = await request(app)
+      .post('/workspace/voice')
+      .send({ mode: 'tap' });
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      h.workspace,
+      SettingScope.User,
+      'general.voice.mode',
+      'tap',
+    );
+  });
+
+  it('invalidates cached voice status when a concurrent refreshModels=true request fails with 4xx', async () => {
+    await writeJson(path.join(h.home, 'settings.json'), {
+      modelProviders: {
+        'qwen-subscription': [
+          {
+            id: 'qwen3-asr-flash',
+            name: 'Qwen ASR',
+            baseUrl: 'https://portal.qwen.ai/v1',
+            subscriptionScenes: ['voice'],
+            voiceOnly: true,
+          },
+        ],
+      },
+    });
+    const identitySpy = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'getIdentity')
+      .mockReturnValue('user-1');
+    let rejectRefresh!: (err: Error) => void;
+    const scenesSpy = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'getScenes')
+      .mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectRefresh = reject;
+          }),
+      );
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSetting: h.persistSetting,
+      broadcastSettingsChanged: vi.fn(),
+      parseAndValidateClientId: vi.fn(() => undefined),
+      isWorkspaceTrusted: () => true,
+    });
+
+    try {
+      const refreshReq = request(app)
+        .get('/workspace/voice?refreshModels=true')
+        .then((res) => res);
+      await vi.waitFor(() => expect(scenesSpy).toHaveBeenCalledOnce());
+
+      // Concurrent read while refresh is pending caches catalog with scenes=undefined.
+      const duringRefresh = await request(app).get('/workspace/voice');
+      expect(duringRefresh.status).toBe(200);
+      expect(duringRefresh.body.availableVoiceModels).toHaveLength(1);
+
+      // Refresh rejects with 401 and sets catalog.scenes = {}.
+      rejectRefresh(new SubscriptionOAuthError('expired', 401));
+      const failedRefresh = await refreshReq;
+      expect(failedRefresh.status).toBe(401);
+
+      // Next read must NOT serve the poisoned pre-failure cache entry.
+      const afterFailure = await request(app).get('/workspace/voice');
+      expect(afterFailure.status).toBe(200);
+      expect(afterFailure.body.availableVoiceModels).toEqual([]);
+    } finally {
+      identitySpy.mockRestore();
+      scenesSpy.mockRestore();
+    }
   });
 });
