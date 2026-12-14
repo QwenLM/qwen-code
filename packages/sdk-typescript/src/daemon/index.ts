@@ -725,10 +725,6 @@ export type {
   DaemonSubscriptionFlow,
   DaemonWeixinAccountStatus,
   DaemonWeixinLoginFlow,
-  ManagedLocalLogSource,
-  ManagedLocalOpsLogsResponse,
-  ManagedLocalOpsStatusResponse,
-  ManagedLocalOpsWorkerItem,
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
   DaemonSessionContextStatus,
@@ -776,6 +772,12 @@ export type {
   DaemonSessionSearchOptions,
   DaemonSessionSearchResult,
 } from './types.js';
+export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+  ManagedLocalOpsWorkerItem,
+} from './managed-local-ops-types.js';
 export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
