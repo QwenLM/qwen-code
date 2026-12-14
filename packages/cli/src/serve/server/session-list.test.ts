@@ -482,7 +482,8 @@ describe('merged session catalog pagination', () => {
     );
     expect(page.sessions[0]?.sessionId).toBe(rows[0]!.sessionId);
     expect(page.sessions[0]?.recencyAt).toBe(summary(10).createdAt);
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[0]).toBe(rows[1]!.sessionId);
     expect(
       read.mock.calls.every(
         ([, state, options]) =>
