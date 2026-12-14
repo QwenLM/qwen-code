@@ -6624,8 +6624,13 @@ describe('createDaemonSessionActions', () => {
 
   it('uploads text attachments and submits attachment references', async () => {
     const session = createMockSession('session-a');
+    let snapshotBlocks: Array<{ id: string }> = [];
     const { actions, store } = createActionsHarness({
       session,
+      getSnapshot: () => ({
+        blocks: snapshotBlocks,
+        activeAssistantBlockId: undefined,
+      }),
       connection: {
         status: 'connected',
         workspaceCwd: '/workspace',
@@ -6636,6 +6641,9 @@ describe('createDaemonSessionActions', () => {
           modelServices: [],
         },
       },
+    });
+    store.appendLocalUserMessage.mockImplementation(() => {
+      snapshotBlocks = [{ id: 'local:1' }];
     });
 
     await actions.submitPrompt('check', {
@@ -6672,13 +6680,23 @@ describe('createDaemonSessionActions', () => {
           name: 'notes.txt',
           mimeType: 'text/plain',
           text: 'hello',
-          attachmentId: 'notes.txt',
+          data: expect.any(Blob),
         },
       ],
     );
-    expect(session.uploadAttachment.mock.invocationCallOrder[0]).toBeLessThan(
-      store.appendLocalUserMessage.mock.invocationCallOrder[0]!,
-    );
+    expect(
+      store.appendLocalUserMessage.mock.invocationCallOrder[0],
+    ).toBeLessThan(session.uploadAttachment.mock.invocationCallOrder[0]!);
+    expect(store.updateLocalUserMessage).toHaveBeenCalledWith('local:1', {
+      files: [
+        {
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          text: 'hello',
+          attachmentId: 'notes.txt',
+        },
+      ],
+    });
   });
 
   it('uploads arbitrary file bytes without text decoding', async () => {
@@ -7388,7 +7406,13 @@ describe('createDaemonSessionActions', () => {
       expect(getConnection().sessionId).toBe(
         openingDraft ? undefined : returnsToSource ? 'session-a' : 'session-b',
       );
-      expect(store.appendLocalUserMessage).not.toHaveBeenCalled();
+      // The optimistic bubble renders on session-a before upload starts and
+      // is not re-appended onto the destination session after navigation.
+      expect(store.appendLocalUserMessage).toHaveBeenCalledTimes(1);
+      expect(
+        store.appendLocalUserMessage.mock.invocationCallOrder[0],
+      ).toBeLessThan(session.uploadAttachment.mock.invocationCallOrder[0]!);
+      expect(store.updateLocalUserMessage).not.toHaveBeenCalled();
     },
   );
 
@@ -8800,6 +8824,7 @@ function createActionsHarness(
   const store = {
     reset: vi.fn(),
     appendLocalUserMessage: vi.fn(),
+    updateLocalUserMessage: vi.fn(),
     dispatch: vi.fn(),
     getSnapshot: vi.fn(
       opts.getSnapshot ??

@@ -16,7 +16,7 @@ import type { DaemonVoiceContext } from './resolve-voice-config.js';
 import type {
   VoiceStreamCallbacks,
   VoiceStreamSession,
-} from '../../ui/voice/voice-stream-session.js';
+} from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 
 // The daemon defaults (defaultOpenStream/defaultTranscribe) pass the resolved

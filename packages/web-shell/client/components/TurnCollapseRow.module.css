@@ -8,7 +8,7 @@
   padding-top: 10px;
   font-size: 12px;
   line-height: 1.2;
-  color: var(--muted-foreground);
+  color: color-mix(in srgb, var(--muted-foreground) 45%, var(--foreground));
 }
 
 .collapseRowClickable {
@@ -16,44 +16,26 @@
   user-select: none;
 }
 
-.collapseRowClickable:hover .collapseLabel,
-.collapseRowClickable:focus-visible .collapseLabel {
-  color: var(--muted-foreground);
+.collapseRowClickable:is(:hover, :focus-visible) {
+  color: var(--foreground);
 }
 
 .collapseRowClickable:focus-visible {
-  outline: none;
-}
-
-.collapseLabel {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: var(--muted-foreground);
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 .processedLabel {
-  flex-shrink: 0;
-  white-space: nowrap;
-  font-size: 14px;
-  color: var(--muted-foreground);
-}
-
-.processedMeta {
-  color: var(--muted-foreground);
-}
-
-.hiddenMetrics {
-  display: none;
-}
-
-.summaryMetrics {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--muted-foreground);
+  font-size: 14px;
+}
+
+.summaryMetrics {
+  font-size: 12px;
+  color: color-mix(in srgb, var(--muted-foreground) 65%, var(--foreground));
 }
 
 .collapseIcon {
@@ -61,12 +43,6 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted-foreground);
-}
-
-.collapseRowClickable:hover .collapseIcon,
-.collapseRowClickable:focus-visible .collapseIcon {
-  color: var(--muted-foreground);
 }
 
 .chevronRight,

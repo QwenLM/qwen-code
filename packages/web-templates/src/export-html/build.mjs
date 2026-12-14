@@ -130,16 +130,46 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // JS bytes against its own base 7bdee4b1cb (#19878), the +1,773 over #19560
 // being those keys plus the web-shell drift up to that base. After merging
 // `bf3a00d2331` (#19849) the same tree measures 2,193,666 — the extra 526 bytes
-// are that merge's own catalog keys, absorbed by the existing margin, so the
-// baseline was left at this change's own measurement.
+// are that merge's own catalog keys, absorbed by the existing margin, so that
+// change deliberately left the constant at its own measurement.
+// Streaming cross-session search (ten `sidebar.search*` keys across
+// en/zh-CN/zh-TW/ru/ar, two of them interpolating functions) measured
+// 2,193,421 injected JS bytes on a local Node 26 build, +2,054 over the
+// previous measurement. The document entry inlines the EN and ZH-CN
+// catalogs wholesale, so catalog keys reach it even though the transcript
+// renderer never reads them; no component code is added to the entry, the
+// forbidden-input guard passes and the third-party input mix is unchanged.
+// Merging main bf3a00d2331 (#19849) moved that build to 2,193,947, +526, and
+// merging again to 7bc6b70b1c6 (#19866, #19747, #19877) to 2,194,013, a further
+// +66. Merging ca882345219 brings Split View slice 1 (#19884) into the same
+// tree, and the two changes' keys together measure 2,194,945 injected JS bytes
+// (component CSS 1,943,644) — +932 over this change's previous merged figure,
+// which is Split View's own contribution. The constant therefore tracks the
+// merged measurement rather than either change's own figure. Merging main
+// d891a1c9165 (searchable-text projection cache #19908 and the rest of that
+// batch) measures 2,195,120 injected JS bytes, a further +175.
+// Retain the derived 713 / 1,713 byte warning and ceiling margins; the
+// install/Node spread this file already tracks may move the lane figure.
 // Main 6467eef0e0bb (CI run 48806168725) measures 2,194,876 JS bytes,
 // 23 above the previous ceiling, after the forbidden-input guard passes.
 // Re-track that measurement with the existing 713 / 1,713 byte margins.
-// Selection explain/branch (#19381) adds streaming selection actions and
-// EN/ZH-CN copy to the transcript runtime. The merged tree with main
-// 70e88c1acd measures 2,199,235 JS bytes and 1,949,380 component CSS bytes
-// with the forbidden-input guard passing. Retain the existing margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_199_235;
+// Both changes' catalog keys now share one tree, so this constant tracks the
+// merged measurement rather than either side's own change's figure.
+// Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
+// the earlier ledger rows pin CI build lanes where available, so the next
+// reference-build lane measurement is the portable figure for this head.
+// Merging main 24ca329d1ad3 measures 2,197,686 JS bytes on main alone
+// (116 below the prior 2,197,802 ceiling) and 2,197,844 JS bytes (+158 from
+// Markdown.tsx streaming PlainMarkdownTable wiring; component CSS 1,956,412)
+// identically on local Node 26.12.1, container Node 22.23.5, and CI Node
+// 22.24.0 (run 49085853395), with identical third-party inputs and
+// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
+// Selection explain/branch (#19381) adds the streaming selection-action arms,
+// the AssistantMessage enable disjunction and their EN/ZH-CN catalog entries to
+// the transcript runtime. Merged with main 373e932e87 it measures 2,202,336 JS
+// bytes (component CSS 1,958,829) on Node 22.18.0, with the forbidden-input
+// guard passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_202_336;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

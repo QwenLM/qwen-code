@@ -322,6 +322,10 @@ export type {
   ReportFindingsLevel,
 } from './tools/report-findings.js';
 export { CreateSubSessionTool } from './tools/create-sub-session.js';
+export {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from './tools/sub-session-query.js';
 export type {
   ArtifactPublisher,
   PublishArtifactInput,
@@ -909,6 +913,23 @@ export type {
   HooksListingOrigin,
   HooksListingRow,
 } from './hooks/hooks-listing.js';
+export {
+  collectDisabledHookEntries,
+  computeHookKey,
+  isHookDisabledByList,
+  matchesHookIdentifier,
+} from './hooks/hook-key.js';
+export { inspectHookHealth } from './hooks/hook-health.js';
+export type { HookHealthStatus } from './hooks/hook-health.js';
+export {
+  HookCircuitBreaker,
+  DEFAULT_HOOK_FAILURE_THRESHOLD,
+  getCircuitBreakerKey,
+} from './hooks/hook-circuit-breaker.js';
+export type {
+  HookMuteReason,
+  HookMuteState,
+} from './hooks/hook-circuit-breaker.js';
 export {
   DEFAULT_STOP_HOOK_BLOCK_CAP,
   STOP_HOOK_BLOCK_CAP_ENV,

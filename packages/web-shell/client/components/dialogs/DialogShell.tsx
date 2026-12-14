@@ -132,6 +132,9 @@ export function DialogShell({
   useEffect(() => {
     const shellId = shellIdRef.current!;
     shellStack.push(shellId);
+    // Captured at mount: the caller's restore target (e.g. the row menu
+    // trigger) is already set by the gesture that opened this dialog.
+    const restoreTarget = modalRestoreFocusRef?.current ?? null;
     const preserveImeEscape = (event: KeyboardEvent) => {
       if (
         event.key !== 'Escape' ||
@@ -164,7 +167,14 @@ export function DialogShell({
       const index = shellStack.indexOf(shellId);
       if (index >= 0) shellStack.splice(index, 1);
       if (shellStack.length === 0) {
-        previouslyFocused?.focus?.();
+        // Prefer the caller's explicit restore target over whatever happened
+        // to be focused at mount, which for a menu-handoff dialog is the
+        // about-to-unmount menu item.
+        const target =
+          restoreTarget?.isConnected && !restoreTarget.hasAttribute('disabled')
+            ? restoreTarget
+            : previouslyFocused;
+        target?.focus?.();
         return;
       }
       const scopes = Array.from(
@@ -176,7 +186,7 @@ export function DialogShell({
       );
       (preferred ?? topPanel)?.focus();
     };
-  }, [previouslyFocused]);
+  }, [modalRestoreFocusRef, previouslyFocused]);
 
   const handleBackdropMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
     backdropPressStartedRef.current = event.target === event.currentTarget;

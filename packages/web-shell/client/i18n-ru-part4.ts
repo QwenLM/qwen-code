@@ -153,6 +153,9 @@ export const RU_PART4: Record<
   'queue.insertTip': 'Вставить в текущий ход',
   'queue.insertCommandDisabled': 'Команды нельзя вставить в середине хода',
   'queue.sendNow': 'Отправить сейчас',
+  'queue.sendAll': 'Отправить все',
+  'queue.thisTurn': 'Этот ход',
+  'queue.midTurnCount': (v) => `В очереди на этот ход: ${v?.count}`,
   'queue.sendNowTip':
     'Отправить сообщения из очереди сейчас. Текущий ответ или вызов инструмента может прерваться. Команды оболочки с поддержкой фонового режима продолжат работу в фоне.',
   'queue.sendNowFailed': 'Не удалось немедленно отправить сообщения из очереди',
@@ -332,7 +335,7 @@ export const RU_PART4: Record<
   'shell.result.copy': 'Копировать команду',
   'shell.result.details': 'Сведения о выполнении',
   'shell.result.directory': 'Каталог',
-  'shell.result.timeout': 'Таймаут',
+  'shell.result.timeout': 'Тайм-аут',
   'shell.result.timeoutMs': (v) => `${v?.milliseconds} мс`,
   'shell.result.defaultTimeout': 'Использовать значение по умолчанию',
   'shell.result.exitCode': 'Код выхода',

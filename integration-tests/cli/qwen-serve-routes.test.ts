@@ -415,11 +415,13 @@ describe('qwen serve — capabilities envelope', () => {
       'session_list',
       'session_last_user_prompt_sort',
       'session_recency_sort',
+      'session_created_at_sort',
       'session_catalog_batch',
       'session_info',
       'session_source_metadata',
       'session_side_task',
       'session_sub_session_send',
+      'session_sub_session_send_daemon',
       'session_prompt',
       'session_references',
       'session_turn_status',
@@ -432,6 +434,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_mid_turn_send_now',
       'session_cancel',
       'session_events',
+      'session_events_multiplex',
       'session_artifacts',
       'session_artifacts_persistence',
       'session_artifact_library',
@@ -600,6 +603,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_move_v1',
       'voice_transcribe',
       'web_terminal',
+      'session_search_stream',
     ]);
   });
 

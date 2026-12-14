@@ -26,25 +26,6 @@ export function TabSubagentIcon() {
   );
 }
 
-export function CloseIcon() {
-  return (
-    <svg
-      className={styles.tabCloseIcon}
-      viewBox="0 0 16 16"
-      fill="none"
-      focusable="false"
-      aria-hidden="true"
-    >
-      <path
-        d="m4.5 4.5 7 7M11.5 4.5l-7 7"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
 export function TabReviewIcon() {
   return (
     <svg
