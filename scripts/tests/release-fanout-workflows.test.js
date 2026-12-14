@@ -440,11 +440,11 @@ describe('release-vscode-companion credential scoping (Batch 0)', () => {
     readFileSync('.github/workflows/release-vscode-companion.yml', 'utf8'),
   );
 
-  it('does not inject model credentials into the prepare unit-test job', () => {
-    const prepareText = JSON.stringify(yml.jobs.prepare);
-    expect(prepareText).not.toContain('OPENAI_API_KEY');
-    expect(prepareText).not.toContain('OPENAI_BASE_URL');
-    expect(prepareText).not.toContain('OPENAI_MODEL');
+  it('does not inject model credentials into any job', () => {
+    const jobsText = JSON.stringify(yml.jobs);
+    expect(jobsText).not.toContain('OPENAI_API_KEY');
+    expect(jobsText).not.toContain('OPENAI_BASE_URL');
+    expect(jobsText).not.toContain('OPENAI_MODEL');
   });
 
   it('does not inject model credentials through workflow-level env', () => {

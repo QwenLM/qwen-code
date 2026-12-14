@@ -13,25 +13,17 @@ const releaseYaml = parse(
 );
 
 describe('release workflow credential scoping (Batch 0)', () => {
-  const secretFreeQualityJobs = [
-    'quality_static',
-    'quality_build',
-    'quality_typecheck',
-    'workspace_tests',
-    'quality_scripts',
-  ];
+  const liveModelJobs = new Set(['integration_none', 'integration_docker']);
 
-  it.each(secretFreeQualityJobs)(
-    'does not inject model credentials into %s',
-    (jobName) => {
-      const job = releaseYaml.jobs[jobName];
-      expect(job).toBeDefined();
+  it('keeps model credentials out of every non-integration job', () => {
+    for (const [jobName, job] of Object.entries(releaseYaml.jobs)) {
+      if (liveModelJobs.has(jobName)) continue;
       const jobText = JSON.stringify(job);
-      expect(jobText).not.toContain('OPENAI_API_KEY');
-      expect(jobText).not.toContain('OPENAI_BASE_URL');
-      expect(jobText).not.toContain('OPENAI_MODEL');
-    },
-  );
+      expect(jobText, jobName).not.toContain('OPENAI_API_KEY');
+      expect(jobText, jobName).not.toContain('OPENAI_BASE_URL');
+      expect(jobText, jobName).not.toContain('OPENAI_MODEL');
+    }
+  });
 
   // Jobs inherit workflow-level env, so scanning job objects alone would miss
   // credentials re-added at the top of the file.
