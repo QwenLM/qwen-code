@@ -44,7 +44,7 @@ import {
   buildWorktreeGitLockedRefusal,
   captureStashCreateSafe,
   classifyGitIndexLockFailure,
-  probeExistingGitIndexLock,
+  probeWorktreeCarryPreflightRefusal,
   type WorktreeGitLockDetails,
 } from './git-index-lock.js';
 
@@ -2319,7 +2319,7 @@ export class GitWorktreeService {
     const { stashCommit, captureError } = captured;
     let { gitLock } = captured;
     let unmergedIndex = false;
-    if (captureError !== null && gitLock === null) {
+    if (captureError !== null) {
       // `stash create` also fails on an unmerged index (an in-progress merge
       // or rebase). That is a state the user can clear, not a daemon fault:
       // distinguish it so a carry-requesting caller answers a readable 409
@@ -2330,7 +2330,7 @@ export class GitWorktreeService {
         .raw(['ls-files', '-u'])
         .catch(() => '');
       unmergedIndex = unmerged.trim().length > 0;
-      if (!unmergedIndex) {
+      if (!unmergedIndex && gitLock === null) {
         gitLock = await classifyGitIndexLockFailure(
           this.sourceRepoPath,
           captureError,
@@ -4030,17 +4030,15 @@ export class GitWorktreeService {
       }
       if (options?.carryDirtyState === true) {
         const dirtySource = options.dirtyStateSource ?? this.sourceRepoPath;
-        const preLock = await raceWithAbort(signal, () =>
-          probeExistingGitIndexLock(dirtySource, {
+        const preflightRefusal = await raceWithAbort(signal, () =>
+          probeWorktreeCarryPreflightRefusal(dirtySource, {
             knownGitDir:
               dirtySource === this.sourceRepoPath && rawGitDir
                 ? rawGitDir
                 : undefined,
           }),
         );
-        if (preLock !== null) {
-          return buildWorktreeGitLockedRefusal(preLock);
-        }
+        if (preflightRefusal !== null) return preflightRefusal;
       }
       await fs.mkdir(worktreesDir, { recursive: true });
       signal?.throwIfAborted();

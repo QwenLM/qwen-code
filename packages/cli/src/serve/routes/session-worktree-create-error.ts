@@ -63,12 +63,14 @@ export function sendTypedWorktreeCreateError(
       stale,
       ...(ageMs !== undefined ? { ageMs } : {}),
     });
+    const isBareLockName = !lockPath.includes('/');
     const error =
       result.error &&
       (!rawAbsolute || !result.error.includes(rawAbsolute)) &&
       (!result.gitLock?.lockPath ||
         result.gitLock.lockPath === lockPath ||
-        !result.error.includes(result.gitLock.lockPath))
+        !result.error.includes(result.gitLock.lockPath)) &&
+      (!isBareLockName || result.error.includes('daemon log'))
         ? result.error
         : safeDefaultError;
 

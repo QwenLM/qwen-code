@@ -143,6 +143,41 @@ describe('sendTypedWorktreeCreateError', () => {
     expect(String(payload['error'])).toContain('Wait for it to finish');
   });
 
+  it('uses an honest daemon-log locator when lockPath collapses to bare index.lock (R1-9)', () => {
+    const { res, status, json } = createMockResponse();
+    const absBareLock = '/srv/bare.git/worktrees/feat/index.lock';
+    const handled = sendTypedWorktreeCreateError(
+      res,
+      {
+        code: 'worktree_git_locked',
+        error: 'Git index lock (index.lock) appears to be stale.',
+        gitLock: {
+          lockPath: 'index.lock',
+          absoluteLockPath: absBareLock,
+          stale: true,
+          ageMs: 2 * 3_600_000,
+        },
+      },
+      {
+        route: 'POST /session',
+        workspaceCwd: '/srv/worktrees/feat',
+        slug: 'wt-bare',
+      },
+    );
+    expect(handled).toBe(true);
+    expect(status).toHaveBeenCalledWith(409);
+    const payload = json.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      code: 'worktree_git_locked',
+      stale: true,
+      lockPath: 'index.lock',
+    });
+    expect(String(payload['error'])).toContain(
+      'index.lock (see daemon log for full path)',
+    );
+    expect(JSON.stringify(payload)).not.toContain('/srv/bare.git');
+  });
+
   it('returns false for untyped errors so callers fall through to 500', () => {
     const { res, status } = createMockResponse();
     const handled = sendTypedWorktreeCreateError(

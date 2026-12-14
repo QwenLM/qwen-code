@@ -44,14 +44,19 @@ export function formatWorktreeGitLockedMessage(
   t: Translator,
   details: WorktreeGitLockedErrorDetails,
 ): string {
+  const lockPath = details.lockPath.includes('/')
+    ? details.lockPath
+    : t('daemon.worktree.gitLockPathInDaemonLog', {
+        lockPath: details.lockPath,
+      });
   if (!details.stale) {
-    return t('daemon.worktree.gitLockedLive', { lockPath: details.lockPath });
+    return t('daemon.worktree.gitLockedLive', { lockPath });
   }
   if (details.ageMs !== undefined) {
     return t('daemon.worktree.gitLockedStaleWithAge', {
-      lockPath: details.lockPath,
+      lockPath,
       age: formatGitLockAgeCompact(details.ageMs),
     });
   }
-  return t('daemon.worktree.gitLockedStale', { lockPath: details.lockPath });
+  return t('daemon.worktree.gitLockedStale', { lockPath });
 }

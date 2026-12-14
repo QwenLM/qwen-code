@@ -58,23 +58,23 @@
 - 生成面向客户端的安全 `lockPath`（`formatSafeGitLockPath`）：
   - 统一分隔符为 `/`；
   - 若路径包含 `/.git/` 段（或以 `.git/` 开头），截取自 `.git/` 起的部分（例如 `.git/index.lock` 或 `.git/worktrees/<name>/index.lock`）；
-  - 否则回退为 `index.lock`。
+  - 否则回退为 `index.lock`；展示不带目录前缀的裸文件名时，文案会明确提示完整路径位于 daemon 日志中，避免误导用户前往工作区根目录查找不存在的文件。
   - HTTP 响应绝不暴露宿主机绝对路径前缀；完整路径保存在 `absoluteLockPath` 中，仅供服务端 `daemonLog` 使用。
 
 #### 保守的活锁 vs 残留锁判定
 
 `inspectGitIndexLock()` 依次执行五道门禁：
 
-| 条件                                                                                                                                         | 判定（`stale`） | 说明                                                                                                                                  |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| git 报锁错后锁已消散（`ENOENT`）                                                                                                             | `false`         | 瞬态竞争；`ageMs: 0`。                                                                                                                |
-| 非普通文件（符号链接、目录等）                                                                                                               | `false`         | 绝不建议删除异常文件对象。                                                                                                            |
-| `sizeBytes !== 0`                                                                                                                            | `false`         | 仅 0 字节锁符合 `#20546` 界定的中断残留特征。                                                                                         |
-| `ageMs < 300_000`（5 分钟）或负值时钟回拨（`mtimeMs > now`）                                                                                 | `false`         | 快速路径：跳过 `lsof`/`ps` 子进程；未来时间戳将 `ageMs` 夹持为 `0`。                                                                  |
-| 检测到打开文件句柄（`lsof -F p -- <lockPath>` 退出 `0` 且含 `p<pid>`）                                                                       | `false`         | 确证存在活跃持有者（涵盖 libgit2/IDE 等非 git 进程）。                                                                                |
-| 检测到相关活跃 git 进程（POSIX 用 `ps -eo pid=,args=`；Windows 用 `tasklist /FI "IMAGENAME eq git.exe" /FO CSV /NH`）                        | `false`         | 排除已知不锁索引的长驻守护进程（`fsmonitor--daemon`、`credential-*`）以及显式通过 `-C <dir>` 操作 `repoTop` 之外无关仓库的 git 进程。 |
-| 进程探测不可用或失败（无法确证无活跃 git 进程）                                                                                              | `false`         | 保守回落。                                                                                                                            |
-| 普通文件、`0` 字节、`ageMs >= 5 分钟`、未检测到打开句柄（`lsof` 确认无句柄或在 Windows/精简容器中不可用），且进程探测确证零相关活跃 git 进程 | `true`          | 归类为残留锁。                                                                                                                        |
+| 条件                                                                                                                                                                                                                            | 判定（`stale`） | 说明                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| git 报锁错后锁已消散（`ENOENT`）                                                                                                                                                                                                | `false`         | 瞬态竞争；`ageMs: 0`。                                                                                                                                                                                                                                                          |
+| 非普通文件（符号链接、目录等）                                                                                                                                                                                                  | `false`         | 绝不建议删除异常文件对象。                                                                                                                                                                                                                                                      |
+| `sizeBytes !== 0`                                                                                                                                                                                                               | `false`         | 仅 0 字节锁符合 `#20546` 界定的中断残留特征。                                                                                                                                                                                                                                   |
+| `ageMs < 300_000`（5 分钟）或负值时钟回拨（`mtimeMs > now`）                                                                                                                                                                    | `false`         | 快速路径：跳过 `lsof`/`ps` 子进程；未来时间戳将 `ageMs` 夹持为 `0`。                                                                                                                                                                                                            |
+| 检测到打开文件句柄（`lsof -F p -- <lockPath>` 退出 `0` 且含 `p<pid>`）                                                                                                                                                          | `false`         | 确证存在活跃持有者（涵盖 libgit2/IDE 等非 git 进程）。                                                                                                                                                                                                                          |
+| 检测到相关活跃 git 进程（Linux `/proc/<pid>/{cmdline,environ,cwd}`；macOS/BSD `ps -eo pid=,comm=` + `ps -eo pid=,args=` + `ps -E` + `lsof -a -d cwd`；Windows PowerShell CIM `Win32_Process` `CommandLine` 及 `tasklist` 回退） | `false`         | 排除已知不锁索引的长驻守护进程（`fsmonitor--daemon`、`credential-*`）以及确证操作 `repoTop` 之外独立仓库的 git 进程；遇到 `GIT_DIR`/`GIT_INDEX_FILE`、`--git-dir`、`git worktree`、无法解析的参数或元数据（含 Windows 无 `-C` 或无可读 `CommandLine` 的 `git.exe`）时保守拦截。 |
+| 进程探测不可用或失败（无法确证无活跃 git 进程）                                                                                                                                                                                 | `false`         | 保守回落。                                                                                                                                                                                                                                                                      |
+| 普通文件、`0` 字节、`ageMs >= 5 分钟`、未检测到打开句柄（`lsof` 确认无句柄或在 Windows/精简容器中不可用），且进程探测确证零相关活跃 git 进程                                                                                    | `true`          | 归类为残留锁。                                                                                                                                                                                                                                                                  |
 
 #### `CreateWorktreeResult` 结构化字段
 
@@ -98,14 +98,15 @@ export interface WorktreeGitLockDetails {
 - 活锁（`stale: false`）：
   `Git index lock (<lockPath>) is currently held by another git operation. Wait for it to finish, then try again.`
 - 残留锁（`stale: true`）：
-  `Git index lock (<lockPath>, <age> old) appears to be stale and is blocking worktree creation. Verify no git process is running, remove the lock file, and try again.`
+  `Git index lock (<locator>, <age> old) appears to be stale and is blocking worktree creation. Verify no git process or other tool is using it, remove the lock file, and try again.`（当 `<lockPath>` 含目录前缀时 `<locator>` 为 `<lockPath>`，为裸文件名时为 `index.lock (see daemon log for full path)`）。
 
 ### 4.2 无锁脏状态捕获与快速失败（`packages/core/src/services/gitWorktreeService.ts`）
 
 1. **`git worktree add` 之前预检**（仅当 `options?.carryDirtyState === true`）：
    - 对脏状态来源 checkout（`options.dirtyStateSource ?? this.sourceRepoPath`）调用 `probeExistingGitIndexLock()`。
    - 当不存在 `index.lock` 时，仅执行一次 `lstat()`（`ENOENT`），耗时 `< 1 ms`（当 `dirtyStateSource` 等于 `this.sourceRepoPath` 时复用已查得的 `rawGitDir`）。
-   - 当存在 `index.lock` 时，直接分类并返回 `{ success: false, code: 'worktree_git_locked', gitLock, error }`，不再创建并回滚删除 worktree。
+   - 当存在 `index.lock` 时，先执行只读无锁的 `git ls-files -u` 检查，确保合并/变基冲突仍优先返回 `worktree_merge_in_progress`；否则直接返回 `{ success: false, code: 'worktree_git_locked', gitLock, error }`，不再创建并回滚删除 worktree。
+   - 关于干净工作区的刻意取舍：当 `carryDirtyState === true` 时，只要源仓库存在 `index.lock` 即快速拒绝（即便工作区看似干净），因为活跃写入期间读取替换前的旧索引无法证明不存在待暂存改动，且不同 git 版本（如 `2.39.5` 与 `2.54.0`）行为不一致。`carryDirtyState: false` 的普通建 worktree、子会话与恢复路径不受源 `index.lock` 阻塞。
 2. **`captureDirtyState()` 使用临时 `GIT_INDEX_FILE` 副本**：
    - 当源 `index` 为普通文件、体积不超过 `MAX_TEMP_INDEX_COPY_BYTES`（`64 MiB`）且源 `index.lock` 不存在时：
      - 将源 `index` 拷贝到私有 `fs.mkdtemp` 目录下的临时文件（`COPYFILE_EXCL`）。
@@ -113,9 +114,9 @@ export interface WorktreeGitLockDetails {
      - 通过 `simpleGit` 传入 `config: ['core.splitIndex=false']`、`allowConfig: ['core.splitIndex']`、`allowEnvironment: ['GIT_INDEX_FILE']` 及 `.env({ ...gitEnv(), GIT_INDEX_FILE: tempIndex })` 执行 `git stash create`。
      - 在 `finally` 中删除临时目录。
    - 传入 `-c core.splitIndex=false` 可防止在启用 `core.splitIndex` 的仓库中向源 `$GIT_DIR` 写入孤儿 `sharedindex.*` 文件（已在 git `2.54.0` 实测验证）。
-   - 若无法解析源索引文件（例如 mock `simpleGit` 的单元测试），自动回退到原有的 `captureGit.stash(['create'])` 路径。
+   - 若无法解析源索引路径、源索引非普通文件、超过 `MAX_TEMP_INDEX_COPY_BYTES`（`64 MiB`）或拷贝失败（以及 mock `simpleGit` 的单元测试），则回退至对源索引直接执行原有的 `captureGit.stash(['create'])` 路径。
 3. **`catch` 路径锁分类兜底**：
-   - 若 `stash create` 失败且 `unmergedIndex` 为假，调用 `classifyGitIndexLockFailure(sourceRepoPath, captureError)` 兜底 TOCTOU 竞争与静默非零退出。
+   - 只要 `captureError !== null` 即优先检查 `git ls-files -u` 保持 `worktree_merge_in_progress` 优先级；仅当 `unmergedIndex` 为假且 `gitLock` 为空时，再调用 `classifyGitIndexLockFailure(sourceRepoPath, captureError)` 兜底 TOCTOU 竞争与静默非零退出。
 
 ### 4.3 Serve 路由映射（`packages/cli/src/serve/routes/session-worktree-create-error.ts`）
 
@@ -149,7 +150,8 @@ export interface WorktreeGitLockDetails {
 - `packages/web-shell/client/daemon/session/actions.ts`：在 `dispatchActionError()` 中统一调用 `buildWorktreeGitLockedNoticeOverride(error)`，使 `createSession`、`branchSession`、`handoffWorktree` 三条路径均发出 `code: 'worktree_git_locked'`、`gitLock` 及 `severity: gitLock.stale ? 'error' : 'warning'`。
 - `packages/web-shell/client/daemon/session/worktree-lock-error.ts`：新增 `buildWorktreeGitLockedNoticeOverride(error)` 与 `formatWorktreeGitLockedMessage(t, gitLock)`，格式化多语言恢复提示与紧凑锁龄（`<1m`、`Nm`、`Nh`、`Nd`）。
 - `packages/web-shell/client/App.tsx`：在 notice 转 toast 副作用及 `reportError()` 中调用 `formatWorktreeGitLockedMessage(t, gitLock)`。
-- 在独立的仅交互式多语言模块（`packages/web-shell/client/daemon/session/worktree-lock-messages.ts`，并在 `packages/web-shell/vite.lib.config.ts` 映射 `worktree-lock-messages.transcript-stub.ts` 使离线导出渲染器零体积增量）中定义全部五种语言的文案键，展开至五个 Web Shell 语言包（`i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、`i18n-ru.ts`、`i18n-ar.ts`），并在 `i18n.test.ts` 锁定 parity：
+- 在独立的仅交互式多语言模块（`packages/web-shell/client/daemon/session/worktree-lock-messages.ts`，并在 `packages/web-shell/vite.lib.config.ts` 映射 `worktree-lock-messages.transcript-stub.ts` 使离线导出渲染器仅保留空 stub 展开）中定义全部五种语言的文案键，展开至五个 Web Shell 语言包（`i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、`i18n-ru.ts`、`i18n-ar.ts`），并在 `worktree-lock-error.test.ts` 锁定五语言 parity 与 `zh-TW` 繁体字形守卫：
+  - `daemon.worktree.gitLockPathInDaemonLog`
   - `daemon.worktree.gitLockedLive`
   - `daemon.worktree.gitLockedStale`
   - `daemon.worktree.gitLockedStaleWithAge`
@@ -159,9 +161,9 @@ export interface WorktreeGitLockDetails {
 1. **为何不自动删除残留 `.git/index.lock`？**
    与内部 daemon 锁（`autofix-pr` 状态锁、`supervisor.lock`）不同，`.git/index.lock` 由外部用户工具共享且不携带持有者 PID。自动删除存在破坏其他用户、容器或长耗时进程正在写入的索引的风险。保守分类配合可操作的 `409` 既能消除静默卡死，又能确保仓库绝对安全。
 2. **为何将临时 `GIT_INDEX_FILE` 与预检及 `catch` 分类结合？**
-   预检与 `catch` 分类处理外部工具或先前崩溃遗留的锁；在无锁时采用临时 `GIT_INDEX_FILE` 副本则消除并发 `POST /session` 之间的锁竞争，并确保 daemon 子进程意外终止时不会在用户源仓库制造残留 `.git/index.lock`。
-3. **为何将进程探测限定在目标仓库（`-C` 与 POSIX 进程 `cwd`）？**
-   macOS 与并行测试 worker 实测显示，后台 IDE、宿主机 daemon 及其他测试 worker 会在无关仓库并发执行 `git` 命令（既有带 `-C <other-repo>` 也有不带 `-C` 的调用）。通过解析 `-C <dir>` 或 POSIX 进程真实工作目录（Linux 读 `/proc/<pid>/cwd`，macOS 批量调 `lsof -a -d cwd`），排除位于 `repoTop` 之外独立仓库的 `git` 进程（以及不锁索引的 `fsmonitor--daemon` 与 `credential-*` 守护进程），可在避免把残留锁误判为活锁的同时，对无法解析工作目录、显式带 `--git-dir`、执行 `git worktree` 或指向当前仓库的存活进程保持保守拦截。
+   预检与 `catch` 分类处理外部工具或先前崩溃遗留的锁；当使用临时 `GIT_INDEX_FILE` 副本路径时（源索引为不超过 `64 MiB` 的普通文件且拷贝成功），并发 `POST /session` 不会争抢 `.git/index.lock`，且 daemon 子进程被终止也不会在用户源仓库留下残留 `.git/index.lock`（无法使用临时副本时的回退路径见 §6）。
+3. **为何将进程探测限定在目标仓库（精确 `argv`、`-C` 与进程 `cwd`）？**
+   macOS 与并行测试 worker 实测显示，后台 IDE、宿主机 daemon 及其他测试 worker 会在无关仓库并发执行 `git` 命令（既有带 `-C <other-repo>` 也有不带 `-C` 的调用）。Linux 直接读取 NUL 分隔的 `/proc/<pid>/cmdline`、`/proc/<pid>/environ` 与 `/proc/<pid>/cwd`，彻底规避空白切分；macOS/BSD 结合 `ps -eo pid=,comm=`、`ps -eo pid=,args=`、`ps -E` 与 `lsof -a -d cwd`（保留部分 PID 退出时的部分 stdout），正确处理含空格可执行路径并排除无关仓库，同时在遇到 `GIT_DIR`/`GIT_INDEX_FILE`、`--git-dir`、`git worktree`、异常参数或不可读元数据时保守拦截；Windows 优先用 PowerShell CIM `Win32_Process` `CommandLine` 按 `-C` 限定范围，无法限定或不可用时保守回退（含 `tasklist` 兜底）。
 4. **为何在 HTTP 响应中脱敏 `lockPath`？**
    延续 `packages/cli/src/serve/routes/workspace-git-branches.ts` 的纪律，避免向远程浏览器客户端暴露宿主机绝对路径前缀，同时 `.git/index.lock` 或 `.git/worktrees/<name>/index.lock` 已足够向用户指明仓库内的确切位置。
 

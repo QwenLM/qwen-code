@@ -315,7 +315,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Main 24aab3c1e4 (#20478 added built-in OAuth login/session i18n keys to the
+// inline catalogs, 2,147,502 bytes on main) merged with #20593 (+60 bytes for
+// stubbed `worktree-lock-messages` spread wiring; all lock message strings are
+// stubbed to `{}` in transcript mode) measures 2,147,562 injected JS bytes on
+// Node 22 (component CSS 1,948,296, unchanged): +2,339 JS over the 2,145,223
+// row above, exceeding the 2,146,936 ceiling by 626 bytes. Re-track with the
+// same 713 / 1,713 margins. FORBIDDEN_DOCUMENT_INPUTS passes.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_562;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -60,6 +60,92 @@ const INDEX_LOCK_ERROR_PATTERNS = [
 ];
 
 const INDEX_LOCK_SUFFIX_RE = /(?:^|[\\/])index\.lock$/i;
+const WINDOWS_ABS_RE = /^[a-zA-Z]:[\\/]/;
+const GIT_ENV_OVERRIDE_RE = /(?:^|\s)(?:GIT_DIR|GIT_INDEX_FILE)=/;
+
+const GIT_GLOBAL_OPTS_WITH_VALUE = new Set([
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--config-env',
+  '--exec-path',
+  '--list-cmds',
+]);
+
+// Common lowercase git subcommands safe to recognize when parsing flat `ps`
+// output after an unquoted `-C` argument. Anything else fails conservative.
+const KNOWN_GIT_SUBCOMMANDS = new Set([
+  'add',
+  'am',
+  'apply',
+  'archive',
+  'bisect',
+  'blame',
+  'branch',
+  'bundle',
+  'cat-file',
+  'check-attr',
+  'check-ignore',
+  'checkout',
+  'cherry-pick',
+  'clean',
+  'clone',
+  'commit',
+  'config',
+  'describe',
+  'diff',
+  'diff-files',
+  'diff-index',
+  'diff-tree',
+  'fetch',
+  'for-each-ref',
+  'format-patch',
+  'fsck',
+  'gc',
+  'grep',
+  'init',
+  'log',
+  'ls-files',
+  'ls-remote',
+  'ls-tree',
+  'maintenance',
+  'merge',
+  'merge-base',
+  'merge-tree',
+  'mv',
+  'notes',
+  'pack-objects',
+  'pull',
+  'push',
+  'rebase',
+  'reflog',
+  'remote',
+  'repack',
+  'reset',
+  'restore',
+  'rev-list',
+  'rev-parse',
+  'revert',
+  'rm',
+  'shortlog',
+  'show',
+  'show-ref',
+  'sparse-checkout',
+  'stash',
+  'status',
+  'submodule',
+  'switch',
+  'symbolic-ref',
+  'tag',
+  'update-index',
+  'update-ref',
+  'verify-commit',
+  'verify-pack',
+  'worktree',
+  'write-tree',
+]);
 
 export function parseGitIndexLockErrorPath(
   errorMessage: string,
@@ -97,6 +183,12 @@ export function formatSafeGitLockPath(rawPath: string): string {
   return 'index.lock';
 }
 
+export function formatGitLockLocatorForDisplay(lockPath: string): string {
+  return lockPath.includes('/')
+    ? lockPath
+    : `${lockPath} (see daemon log for full path)`;
+}
+
 export function formatGitLockAge(ageMs: number): string {
   const safeMs = Number.isFinite(ageMs) && ageMs >= 0 ? ageMs : 0;
   const minutes = Math.floor(safeMs / 60_000);
@@ -110,9 +202,10 @@ export function formatGitLockAge(ageMs: number): string {
 export function formatWorktreeGitLockedMessage(
   details: Pick<WorktreeGitLockDetails, 'lockPath' | 'stale' | 'ageMs'>,
 ): string {
+  const locator = formatGitLockLocatorForDisplay(details.lockPath);
   if (!details.stale) {
     return (
-      `Git index lock (${details.lockPath}) is currently held by another git operation. ` +
+      `Git index lock (${locator}) is currently held by another git operation. ` +
       'Wait for it to finish, then try again.'
     );
   }
@@ -121,8 +214,8 @@ export function formatWorktreeGitLockedMessage(
       ? `, ${formatGitLockAge(details.ageMs)} old`
       : '';
   return (
-    `Git index lock (${details.lockPath}${ageSuffix}) appears to be stale and is blocking worktree creation. ` +
-    'Verify no git process is running, remove the lock file, and try again.'
+    `Git index lock (${locator}${ageSuffix}) appears to be stale and is blocking worktree creation. ` +
+    'Verify no git process or other tool is using it, remove the lock file, and try again.'
   );
 }
 
@@ -182,6 +275,24 @@ export async function resolveGitRepoTopLevel(
   }
 }
 
+export async function hasUnmergedGitIndex(cwd: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      [...NO_EXEC_CONFIG, 'ls-files', '-u'],
+      {
+        cwd,
+        env: gitEnv(),
+        timeout: GIT_RESOLVE_TIMEOUT_MS,
+        encoding: 'utf8',
+      },
+    );
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function defaultResolveRealPath(target: string): string | null {
   try {
     return nodeFs.realpathSync(target);
@@ -190,57 +301,16 @@ function defaultResolveRealPath(target: string): string | null {
   }
 }
 
-function extractCommandExecutableAndRest(
-  commandLine: string,
-): { executable: string; rest: string } | null {
-  const withoutPid = commandLine.trim().replace(/^\d+\s+/, '');
-  if (withoutPid.length === 0) return null;
-
-  const firstSpace = withoutPid.search(/\s/);
-  const firstToken =
-    firstSpace === -1 ? withoutPid : withoutPid.slice(0, firstSpace);
-  const firstBase = path.posix
-    .basename(firstToken.replace(/\\/g, '/'))
+function getExecutableBase(executable: string): string {
+  return path.posix
+    .basename(executable.replace(/\\/g, '/'))
     .replace(/\.exe$/i, '')
     .toLowerCase();
-  if (firstBase === 'git' || firstBase.startsWith('git-')) {
-    return {
-      executable: firstToken,
-      rest: firstSpace === -1 ? '' : withoutPid.slice(firstSpace + 1).trim(),
-    };
-  }
-
-  // Handle macOS developer paths containing spaces (e.g. `/Applications/Xcode 16.app/.../usr/bin/git ...`)
-  // without crossing into later absolute-path arguments like `/Users/alice/git`.
-  if (
-    withoutPid.startsWith('/Applications/') ||
-    withoutPid.startsWith('/Library/')
-  ) {
-    const spacedExe =
-      /^(\/(?:Applications|Library)\/(?:(?!\s\/)[^\r\n])+?\/(?:usr\/bin|bin|libexec\/git-core)\/(?:git|git-[^\s/]+))(?:\s+(.*)|$)/i.exec(
-        withoutPid,
-      );
-    if (spacedExe?.[1]) {
-      return {
-        executable: spacedExe[1],
-        rest: (spacedExe[2] ?? '').trim(),
-      };
-    }
-  }
-
-  return null;
 }
 
-const GIT_GLOBAL_OPTS_WITH_VALUE = new Set([
-  '-c',
-  '--git-dir',
-  '--work-tree',
-  '--namespace',
-  '--super-prefix',
-  '--config-env',
-  '--exec-path',
-  '--list-cmds',
-]);
+function isGitExecutableBase(exeBase: string): boolean {
+  return exeBase === 'git' || exeBase.startsWith('git-');
+}
 
 function isNonLockingGitDaemon(exeBase: string, subcommand: string): boolean {
   if (
@@ -259,90 +329,362 @@ function isNonLockingGitDaemon(exeBase: string, subcommand: string): boolean {
   return false;
 }
 
-export function isGitProcessLineRelevant(
+function isAbsoluteCrossPlatformPath(p: string): boolean {
+  return p.startsWith('/') || WINDOWS_ABS_RE.test(p) || p.startsWith('\\\\');
+}
+
+function normalizeComparablePath(p: string): string {
+  let normalized = p.replace(/\\/g, '/');
+  if (WINDOWS_ABS_RE.test(p)) {
+    normalized = `${normalized[0]!.toLowerCase()}${normalized.slice(1)}`;
+  }
+  while (
+    normalized.length > 1 &&
+    normalized.endsWith('/') &&
+    !(normalized.length === 3 && normalized[1] === ':')
+  ) {
+    normalized = normalized.slice(0, -1);
+  }
+  return normalized;
+}
+
+function joinCrossPlatformPath(base: string, rel: string): string {
+  if (WINDOWS_ABS_RE.test(base) || base.includes('\\')) {
+    return path.win32.resolve(base, rel);
+  }
+  return path.posix.resolve(base, rel);
+}
+
+function isPathWithinOrEqual(candidate: string, repoTop: string): boolean {
+  const normCand = normalizeComparablePath(candidate);
+  const normTop = normalizeComparablePath(repoTop);
+  if (normCand === normTop) return true;
+  const prefix = normTop.endsWith('/') ? normTop : `${normTop}/`;
+  return normCand.startsWith(prefix);
+}
+
+function isWhitespacePrefixOfPath(candidate: string, target: string): boolean {
+  const normCand = normalizeComparablePath(candidate);
+  const normTarget = normalizeComparablePath(target);
+  return normTarget.startsWith(`${normCand} `);
+}
+
+function extractCommandExecutableAndRest(
   commandLine: string,
-  repoTop: string | null,
-  resolveRealPath: (target: string) => string | null = defaultResolveRealPath,
-  processCwd?: string | null,
-): boolean {
-  const parsed = extractCommandExecutableAndRest(commandLine);
-  if (!parsed) return false;
+  exactExecutable?: string,
+): { executable: string; rest: string; unparsedPrefix?: boolean } | null {
+  const withoutPid = commandLine.trim().replace(/^\d+\s+/, '');
+  if (withoutPid.length === 0) return null;
 
-  const exeBase = path.posix
-    .basename(parsed.executable.replace(/\\/g, '/'))
-    .replace(/\.exe$/i, '')
-    .toLowerCase();
-  if (exeBase !== 'git' && !exeBase.startsWith('git-')) return false;
+  if (exactExecutable !== undefined) {
+    const exeBase = getExecutableBase(exactExecutable);
+    if (!isGitExecutableBase(exeBase)) return null;
+    if (withoutPid === exactExecutable) {
+      return { executable: exactExecutable, rest: '' };
+    }
+    if (
+      withoutPid.startsWith(exactExecutable) &&
+      /\s/.test(withoutPid[exactExecutable.length] ?? '')
+    ) {
+      return {
+        executable: exactExecutable,
+        rest: withoutPid.slice(exactExecutable.length).trim(),
+      };
+    }
+    return {
+      executable: exactExecutable,
+      rest: '',
+      unparsedPrefix: true,
+    };
+  }
 
-  const tokens = parsed.rest.length > 0 ? parsed.rest.split(/\s+/) : [];
-  const cDirs: string[] = [];
-  let hasExplicitGitDir = false;
-  let subcommand = '';
+  // Quoted executable (Windows CommandLine or shell-quoted paths with spaces).
+  const quoted = /^"([^"\r\n]+)"(?:\s+(.*)|$)|^'([^'\r\n]+)'(?:\s+(.*)|$)/.exec(
+    withoutPid,
+  );
+  const quotedExe = quoted?.[1] ?? quoted?.[3];
+  if (quotedExe) {
+    const base = getExecutableBase(quotedExe);
+    if (isGitExecutableBase(base)) {
+      return {
+        executable: quotedExe,
+        rest: (quoted?.[2] ?? quoted?.[4] ?? '').trim(),
+      };
+    }
+    return null;
+  }
 
-  if (exeBase === 'git') {
-    for (let i = 0; i < tokens.length; i += 1) {
-      const token = tokens[i]!;
-      if (token === '--git-dir' || token.startsWith('--git-dir=')) {
-        hasExplicitGitDir = true;
-        if (token === '--git-dir') i += 1;
-        continue;
-      }
-      if (token === '-C') {
-        const next = tokens[i + 1];
-        if (next) {
-          cDirs.push(next);
-          i += 1;
-        }
-        continue;
-      }
-      if (token.startsWith('-C') && token.length > 2) {
-        cDirs.push(token.slice(2));
-        continue;
-      }
-      if (GIT_GLOBAL_OPTS_WITH_VALUE.has(token)) {
-        i += 1;
-        continue;
-      }
-      if (token.startsWith('-')) continue;
-      subcommand = token.toLowerCase();
-      break;
+  const firstSpace = withoutPid.search(/\s/);
+  const firstToken =
+    firstSpace === -1 ? withoutPid : withoutPid.slice(0, firstSpace);
+  if (isGitExecutableBase(getExecutableBase(firstToken))) {
+    return {
+      executable: firstToken,
+      rest: firstSpace === -1 ? '' : withoutPid.slice(firstSpace + 1).trim(),
+    };
+  }
+
+  // Unquoted POSIX executable path containing spaces (e.g. `/Users/alice/My Tools/bin/git ...`
+  // or `/Applications/Xcode 16.app/.../git ...`), without crossing into a later
+  // flag or absolute-path argument (e.g. `--bin=/opt/bin/git` or `/Users/alice/git`).
+  if (withoutPid.startsWith('/')) {
+    const spacedPosix =
+      /^(\/(?:(?!\s(?:-|\/))[^\r\n])+?\/(?:git|git-[^\s/]+))(?:\s+(.*)|$)/i.exec(
+        withoutPid,
+      );
+    if (spacedPosix?.[1]) {
+      return {
+        executable: spacedPosix[1],
+        rest: (spacedPosix[2] ?? '').trim(),
+      };
     }
   }
 
+  // Unquoted Windows executable path containing spaces (e.g. `C:\Program Files\Git\cmd\git.exe ...`).
+  if (WINDOWS_ABS_RE.test(withoutPid)) {
+    const spacedWin =
+      /^([a-zA-Z]:\\(?:(?!\s(?:-|[a-zA-Z]:\\))[^\r\n])+?\\(?:git|git-[^\s\\]+)(?:\.exe)?)(?:\s+(.*)|$)/i.exec(
+        withoutPid,
+      );
+    if (spacedWin?.[1]) {
+      return {
+        executable: spacedWin[1],
+        rest: (spacedWin[2] ?? '').trim(),
+      };
+    }
+  }
+
+  return null;
+}
+
+function tokenizeFlatArgs(rest: string): {
+  tokens: string[];
+  hadQuotes: boolean;
+} {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let hadQuotes = false;
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i]!;
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hadQuotes = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current.length > 0) tokens.push(current);
+  return { tokens, hadQuotes };
+}
+
+function scanGitGlobalArgs(args: readonly string[]): {
+  cDirs: string[];
+  hasExplicitGitDir: boolean;
+  rawSubcommand: string;
+  subcommandIndex: number;
+} {
+  const cDirs: string[] = [];
+  let hasExplicitGitDir = false;
+  let rawSubcommand = '';
+  let subcommandIndex = -1;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (token === '--git-dir' || token.startsWith('--git-dir=')) {
+      hasExplicitGitDir = true;
+      if (token === '--git-dir') i += 1;
+      continue;
+    }
+    if (token === '-C') {
+      const next = args[i + 1];
+      if (next) {
+        cDirs.push(next);
+        i += 1;
+      }
+      continue;
+    }
+    if (token.startsWith('-C') && token.length > 2) {
+      cDirs.push(token.slice(2));
+      continue;
+    }
+    if (GIT_GLOBAL_OPTS_WITH_VALUE.has(token)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('-')) continue;
+    rawSubcommand = token;
+    subcommandIndex = i;
+    break;
+  }
+
+  return { cDirs, hasExplicitGitDir, rawSubcommand, subcommandIndex };
+}
+
+function evaluateParsedGitArgs(params: {
+  exeBase: string;
+  args: readonly string[];
+  repoTop: string | null;
+  resolveRealPath: (target: string) => string | null;
+  processCwd?: string | null;
+  strictFlatSplitGuard: boolean;
+}): boolean {
+  const {
+    exeBase,
+    args,
+    repoTop,
+    resolveRealPath,
+    processCwd,
+    strictFlatSplitGuard,
+  } = params;
+  const { cDirs, hasExplicitGitDir, rawSubcommand, subcommandIndex } =
+    exeBase === 'git'
+      ? scanGitGlobalArgs(args)
+      : {
+          cDirs: [],
+          hasExplicitGitDir: false,
+          rawSubcommand: '',
+          subcommandIndex: -1,
+        };
+
+  const subcommand = rawSubcommand.toLowerCase();
   if (isNonLockingGitDaemon(exeBase, subcommand)) return false;
   if (hasExplicitGitDir || subcommand === 'worktree') return true;
   if (repoTop === null || exeBase !== 'git') return true;
-  // A missing or path-like subcommand means a space-containing -C argument
-  // may have been split by whitespace; fail conservative.
-  if (cDirs.length > 0 && !/^[a-z][a-z0-9-]*$/.test(subcommand)) return true;
+
+  if (strictFlatSplitGuard && cDirs.length > 0) {
+    // Reject uppercase/non-subcommand tokens left behind by a space-split `-C`
+    // path (e.g. `-C /work/My Repo status` -> `rawSubcommand === 'Repo'`).
+    if (
+      rawSubcommand.length === 0 ||
+      rawSubcommand !== subcommand ||
+      !KNOWN_GIT_SUBCOMMANDS.has(subcommand)
+    ) {
+      return true;
+    }
+    // Also reject when a space-split lowercase word happens to collide with a
+    // known subcommand while the next token is also a git subcommand.
+    const nextToken = args[subcommandIndex + 1];
+    if (
+      nextToken &&
+      nextToken === nextToken.toLowerCase() &&
+      KNOWN_GIT_SUBCOMMANDS.has(nextToken) &&
+      subcommand !== 'help'
+    ) {
+      return true;
+    }
+  }
 
   let effectiveDir: string | null =
-    processCwd && path.isAbsolute(processCwd) ? processCwd : null;
+    processCwd && isAbsoluteCrossPlatformPath(processCwd) ? processCwd : null;
   if (cDirs.length === 0 && effectiveDir === null) return true;
 
   for (const dir of cDirs) {
-    if (path.isAbsolute(dir)) {
+    if (isAbsoluteCrossPlatformPath(dir)) {
       effectiveDir = dir;
     } else if (effectiveDir !== null) {
-      effectiveDir = path.resolve(effectiveDir, dir);
+      effectiveDir = joinCrossPlatformPath(effectiveDir, dir);
     } else {
       return true;
     }
   }
   if (effectiveDir === null) return true;
 
+  if (strictFlatSplitGuard && isWhitespacePrefixOfPath(effectiveDir, repoTop)) {
+    return true;
+  }
+
   const realDir = resolveRealPath(effectiveDir);
   const realRepoTop = resolveRealPath(repoTop);
   if (realDir === null || realRepoTop === null) return true;
 
-  return (
-    realDir === realRepoTop || realDir.startsWith(`${realRepoTop}${path.sep}`)
-  );
+  if (strictFlatSplitGuard && isWhitespacePrefixOfPath(realDir, realRepoTop)) {
+    return true;
+  }
+
+  return isPathWithinOrEqual(realDir, realRepoTop);
 }
 
-async function resolvePosixProcessCwds(
+export function isGitArgvRelevant(
+  argv: readonly string[],
+  repoTop: string | null,
+  resolveRealPath: (target: string) => string | null = defaultResolveRealPath,
+  processCwd?: string | null,
+): boolean {
+  const exe = argv[0];
+  if (!exe) return false;
+  const exeBase = getExecutableBase(exe);
+  if (!isGitExecutableBase(exeBase)) return false;
+
+  return evaluateParsedGitArgs({
+    exeBase,
+    args: argv.slice(1),
+    repoTop,
+    resolveRealPath,
+    processCwd,
+    strictFlatSplitGuard: false,
+  });
+}
+
+export function isGitProcessLineRelevant(
+  commandLine: string,
+  repoTop: string | null,
+  resolveRealPath: (target: string) => string | null = defaultResolveRealPath,
+  processCwd?: string | null,
+  exactExecutable?: string,
+): boolean {
+  const parsed = extractCommandExecutableAndRest(commandLine, exactExecutable);
+  if (!parsed) return false;
+  if (parsed.unparsedPrefix) return true;
+
+  const exeBase = getExecutableBase(parsed.executable);
+  if (!isGitExecutableBase(exeBase)) return false;
+
+  const { tokens, hadQuotes } = tokenizeFlatArgs(parsed.rest);
+  return evaluateParsedGitArgs({
+    exeBase,
+    args: tokens,
+    repoTop,
+    resolveRealPath,
+    processCwd,
+    strictFlatSplitGuard: !hadQuotes,
+  });
+}
+
+export function parseLsofCwdOutput(stdout: string): Map<string, string> {
+  const result = new Map<string, string>();
+  let currentPid: string | null = null;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line.startsWith('p')) {
+      currentPid = line.slice(1).trim();
+    } else if (line.startsWith('n') && currentPid) {
+      const cwd = line.slice(1).trim();
+      if (cwd.length > 0) result.set(currentPid, cwd);
+    }
+  }
+  return result;
+}
+
+export async function resolvePosixProcessCwds(
   pids: readonly string[],
   platform: NodeJS.Platform,
+  runLsof?: (args: readonly string[]) => Promise<{ stdout: string }>,
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
   if (pids.length === 0) return result;
@@ -356,25 +698,24 @@ async function resolvePosixProcessCwds(
     }
     return result;
   }
+  const lsofArgs = ['-a', '-d', 'cwd', '-F', 'pn', '-p', pids.join(',')];
   try {
-    const { stdout } = await execFileAsync(
-      'lsof',
-      ['-a', '-d', 'cwd', '-F', 'pn', '-p', pids.join(',')],
-      { timeout: PROBE_TIMEOUT_MS, encoding: 'utf8' },
-    );
-    let currentPid: string | null = null;
-    for (const line of stdout.split(/\r?\n/)) {
-      if (line.startsWith('p')) {
-        currentPid = line.slice(1).trim();
-      } else if (line.startsWith('n') && currentPid) {
-        const cwd = line.slice(1).trim();
-        if (cwd.length > 0) result.set(currentPid, cwd);
-      }
+    const { stdout } = runLsof
+      ? await runLsof(lsofArgs)
+      : await execFileAsync('lsof', lsofArgs, {
+          timeout: PROBE_TIMEOUT_MS,
+          encoding: 'utf8',
+        });
+    return parseLsofCwdOutput(stdout);
+  } catch (error) {
+    // lsof exits 1 when any single requested PID exited while still writing
+    // valid p/n records for every surviving PID to stdout.
+    const err = error as { stdout?: unknown };
+    if (typeof err.stdout === 'string' && err.stdout.length > 0) {
+      return parseLsofCwdOutput(err.stdout);
     }
-  } catch {
-    // lsof unavailable or timed out; caller fails conservative for living PIDs.
+    return result;
   }
-  return result;
 }
 
 function isPidAlive(pid: string): boolean {
@@ -420,56 +761,208 @@ async function defaultProbeOpenHandle(
   }
 }
 
-async function defaultProbeLiveGitProcess(
+function parseProcEnvironHasGitOverride(buf: Buffer): boolean {
+  for (const entry of buf.toString('utf8').split('\0')) {
+    if (entry.startsWith('GIT_DIR=') || entry.startsWith('GIT_INDEX_FILE=')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function probeLinuxLiveGitProcess(
+  repoTop: string | null,
+  resolveRealPath: (target: string) => string | null,
+): Promise<LiveGitProcessProbeResult> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir('/proc');
+  } catch {
+    return 'unavailable';
+  }
+
+  const ownPid = String(process.pid);
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry) || entry === ownPid) continue;
+
+    let cmdlineBuf: Buffer;
+    try {
+      cmdlineBuf = await fs.readFile(`/proc/${entry}/cmdline`);
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') continue;
+      try {
+        const comm = (await fs.readFile(`/proc/${entry}/comm`, 'utf8')).trim();
+        if (isGitExecutableBase(getExecutableBase(comm))) return 'running';
+      } catch (commErr) {
+        if (!(isNodeError(commErr) && commErr.code === 'ENOENT')) {
+          return 'running';
+        }
+      }
+      continue;
+    }
+
+    const argv = cmdlineBuf
+      .toString('utf8')
+      .split('\0')
+      .filter((part) => part.length > 0);
+    if (argv.length === 0) continue;
+    if (!isGitExecutableBase(getExecutableBase(argv[0]!))) continue;
+    if (repoTop === null) return 'running';
+
+    try {
+      const envBuf = await fs.readFile(`/proc/${entry}/environ`);
+      if (parseProcEnvironHasGitOverride(envBuf)) return 'running';
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') continue;
+      return 'running';
+    }
+
+    let pidCwd: string;
+    try {
+      pidCwd = await fs.readlink(`/proc/${entry}/cwd`);
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') continue;
+      return 'running';
+    }
+
+    if (isGitArgvRelevant(argv, repoTop, resolveRealPath, pidCwd)) {
+      return 'running';
+    }
+  }
+
+  return 'none';
+}
+
+function parsePidValueTable(stdout: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(rawLine);
+    if (match?.[1] && match[2] !== undefined) {
+      map.set(match[1], match[2].trim());
+    }
+  }
+  return map;
+}
+
+async function probeBsdCandidateEnvOverrides(
+  pids: readonly string[],
+): Promise<Set<string> | null> {
+  const overridden = new Set<string>();
+  if (pids.length === 0) return overridden;
+  try {
+    const { stdout } = await execFileAsync(
+      'ps',
+      ['-E', '-ww', '-p', pids.join(','), '-o', 'pid=,command='],
+      {
+        timeout: PROBE_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        encoding: 'utf8',
+      },
+    );
+    for (const [pid, cmdAndEnv] of parsePidValueTable(stdout)) {
+      if (GIT_ENV_OVERRIDE_RE.test(cmdAndEnv)) {
+        overridden.add(pid);
+      }
+    }
+    return overridden;
+  } catch (error) {
+    const err = error as { stdout?: unknown };
+    if (typeof err.stdout === 'string' && err.stdout.length > 0) {
+      for (const [pid, cmdAndEnv] of parsePidValueTable(err.stdout)) {
+        if (GIT_ENV_OVERRIDE_RE.test(cmdAndEnv)) {
+          overridden.add(pid);
+        }
+      }
+      return overridden;
+    }
+    return pids.some((pid) => isPidAlive(pid)) ? null : overridden;
+  }
+}
+
+async function probeBsdLiveGitProcess(
   repoTop: string | null,
   platform: NodeJS.Platform,
   resolveRealPath: (target: string) => string | null,
 ): Promise<LiveGitProcessProbeResult> {
-  if (platform === 'win32') {
-    try {
-      const { stdout } = await execFileAsync(
-        'tasklist',
-        ['/FI', 'IMAGENAME eq git.exe', '/FO', 'CSV', '/NH'],
-        { timeout: PROBE_TIMEOUT_MS, encoding: 'utf8' },
-      );
-      return /"git\.exe"/i.test(stdout) ? 'running' : 'none';
-    } catch {
-      return 'unavailable';
-    }
-  }
-
   try {
-    const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,args='], {
-      timeout: PROBE_TIMEOUT_MS,
-      maxBuffer: 4 * 1024 * 1024,
-      encoding: 'utf8',
-    });
+    const [{ stdout: commStdout }, { stdout: argsStdout }] = await Promise.all([
+      execFileAsync('ps', ['-eo', 'pid=,comm='], {
+        timeout: PROBE_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        encoding: 'utf8',
+      }),
+      execFileAsync('ps', ['-eo', 'pid=,args='], {
+        timeout: PROBE_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        encoding: 'utf8',
+      }),
+    ]);
+
     const ownPid = String(process.pid);
-    const candidates: Array<{ pid: string; line: string }> = [];
-    for (const rawLine of stdout.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      const pidMatch = /^(\d+)\s+/.exec(line);
-      const pid = pidMatch?.[1];
-      if (!pid || pid === ownPid) continue;
-      if (isGitProcessLineRelevant(line, repoTop, resolveRealPath)) {
-        candidates.push({ pid, line });
+    const commMap = parsePidValueTable(commStdout);
+    const argsMap = parsePidValueTable(argsStdout);
+    const allGitProcs: Array<{
+      pid: string;
+      comm: string;
+      line: string;
+      forceRunning: boolean;
+    }> = [];
+
+    for (const [pid, comm] of commMap) {
+      if (pid === ownPid) continue;
+      const exeBase = getExecutableBase(comm);
+      if (!isGitExecutableBase(exeBase)) continue;
+      if (isNonLockingGitDaemon(exeBase, '')) continue;
+
+      const argsLine = argsMap.get(pid);
+      if (argsLine === undefined) {
+        if (isPidAlive(pid)) {
+          allGitProcs.push({ pid, comm, line: comm, forceRunning: true });
+        }
+        continue;
       }
+      const line = `${pid} ${argsLine}`;
+      const parsed = extractCommandExecutableAndRest(line, comm);
+      if (parsed && !parsed.unparsedPrefix && exeBase === 'git') {
+        const { tokens } = tokenizeFlatArgs(parsed.rest);
+        const { rawSubcommand } = scanGitGlobalArgs(tokens);
+        if (isNonLockingGitDaemon(exeBase, rawSubcommand.toLowerCase())) {
+          continue;
+        }
+      }
+      allGitProcs.push({ pid, comm, line, forceRunning: false });
     }
-    if (candidates.length === 0) return 'none';
+
+    if (allGitProcs.length === 0) return 'none';
     if (repoTop === null) return 'running';
+    if (allGitProcs.some((c) => c.forceRunning)) return 'running';
+
+    // Check GIT_DIR / GIT_INDEX_FILE across all live git processes BEFORE -C
+    // filtering so `GIT_DIR=/this/.git git -C /other status` cannot slip past.
+    const envOverridden = await probeBsdCandidateEnvOverrides(
+      allGitProcs.map((p) => p.pid),
+    );
+    if (envOverridden === null || envOverridden.size > 0) return 'running';
+
+    const candidates = allGitProcs.filter(({ comm, line }) =>
+      isGitProcessLineRelevant(line, repoTop, resolveRealPath, undefined, comm),
+    );
+    if (candidates.length === 0) return 'none';
 
     const cwdMap = await resolvePosixProcessCwds(
       candidates.map((c) => c.pid),
       platform,
     );
-    for (const { pid, line } of candidates) {
+
+    for (const { pid, comm, line } of candidates) {
       const pidCwd = cwdMap.get(pid);
       if (pidCwd === undefined) {
         if (isPidAlive(pid)) return 'running';
         continue;
       }
-      if (isGitProcessLineRelevant(line, repoTop, resolveRealPath, pidCwd)) {
+      if (
+        isGitProcessLineRelevant(line, repoTop, resolveRealPath, pidCwd, comm)
+      ) {
         return 'running';
       }
     }
@@ -479,17 +972,74 @@ async function defaultProbeLiveGitProcess(
   }
 }
 
+async function probeWindowsLiveGitProcess(
+  repoTop: string | null,
+  resolveRealPath: (target: string) => string | null,
+): Promise<LiveGitProcessProbeResult> {
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-CimInstance Win32_Process -Filter "Name=\'git.exe\'" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }',
+      ],
+      { timeout: PROBE_TIMEOUT_MS, encoding: 'utf8' },
+    );
+    const ownPid = String(process.pid);
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const match = /^(\d+)(?:\s+(.*))?$/.exec(line);
+      const pid = match?.[1];
+      if (!pid || pid === ownPid) continue;
+      const cmdLine = (match?.[2] ?? '').trim();
+      if (cmdLine.length === 0) return 'running';
+      if (isGitProcessLineRelevant(line, repoTop, resolveRealPath)) {
+        return 'running';
+      }
+    }
+    return 'none';
+  } catch {
+    // Fall back to tasklist if PowerShell CIM query is unavailable.
+  }
+
+  try {
+    const { stdout } = await execFileAsync(
+      'tasklist',
+      ['/FI', 'IMAGENAME eq git.exe', '/FO', 'CSV', '/NH'],
+      { timeout: PROBE_TIMEOUT_MS, encoding: 'utf8' },
+    );
+    return /"git\.exe"/i.test(stdout) ? 'running' : 'none';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function defaultProbeLiveGitProcess(
+  repoTop: string | null,
+  platform: NodeJS.Platform,
+  resolveRealPath: (target: string) => string | null,
+): Promise<LiveGitProcessProbeResult> {
+  if (platform === 'win32') {
+    return probeWindowsLiveGitProcess(repoTop, resolveRealPath);
+  }
+  if (platform === 'linux') {
+    return probeLinuxLiveGitProcess(repoTop, resolveRealPath);
+  }
+  return probeBsdLiveGitProcess(repoTop, platform, resolveRealPath);
+}
+
 export async function inspectGitIndexLock(
   lockPath: string,
   options?: {
     repoTop?: string | null;
-    staleAgeMs?: number;
     treatMissingAsTransientLive?: boolean;
     deps?: GitIndexLockProbeDeps;
   },
 ): Promise<WorktreeGitLockDetails | null> {
   const displayPath = formatSafeGitLockPath(lockPath);
-  const staleAgeMs = options?.staleAgeMs ?? DEFAULT_STALE_LOCK_AGE_MS;
   const now = options?.deps?.now ?? Date.now;
   const platform = options?.deps?.platform ?? process.platform;
   const resolveRealPath =
@@ -525,7 +1075,7 @@ export async function inspectGitIndexLock(
     !stat.isFile() ||
     stat.size !== 0 ||
     !Number.isFinite(rawAgeMs) ||
-    rawAgeMs < staleAgeMs
+    rawAgeMs < DEFAULT_STALE_LOCK_AGE_MS
   ) {
     return {
       lockPath: displayPath,
@@ -566,7 +1116,6 @@ export async function probeExistingGitIndexLock(
   cwd: string,
   options?: {
     knownGitDir?: string;
-    staleAgeMs?: number;
     deps?: GitIndexLockProbeDeps;
   },
 ): Promise<WorktreeGitLockDetails | null> {
@@ -591,9 +1140,31 @@ export async function probeExistingGitIndexLock(
   const repoTop = await resolveGitRepoTopLevel(cwd);
   return inspectGitIndexLock(lockPath, {
     repoTop,
-    staleAgeMs: options?.staleAgeMs,
     deps: options?.deps,
   });
+}
+
+export async function probeWorktreeCarryPreflightRefusal(
+  cwd: string,
+  options?: { knownGitDir?: string; deps?: GitIndexLockProbeDeps },
+): Promise<{
+  success: false;
+  code: string;
+  error: string;
+  gitLock?: WorktreeGitLockDetails;
+} | null> {
+  const preLock = await probeExistingGitIndexLock(cwd, options);
+  if (preLock === null) return null;
+  if (await hasUnmergedGitIndex(cwd)) {
+    return {
+      success: false,
+      code: 'worktree_merge_in_progress',
+      error:
+        'The workspace has an in-progress merge or rebase (unmerged files). ' +
+        'Resolve or abort it before starting a worktree session.',
+    };
+  }
+  return buildWorktreeGitLockedRefusal(preLock);
 }
 
 export async function classifyGitIndexLockFailure(
@@ -601,7 +1172,6 @@ export async function classifyGitIndexLockFailure(
   errorMessage: string,
   options?: {
     knownGitDir?: string;
-    staleAgeMs?: number;
     deps?: GitIndexLockProbeDeps;
   },
 ): Promise<WorktreeGitLockDetails | null> {
@@ -611,7 +1181,6 @@ export async function classifyGitIndexLockFailure(
     const repoTop = await resolveGitRepoTopLevel(cwd);
     return inspectGitIndexLock(resolvedLockPath, {
       repoTop,
-      staleAgeMs: options?.staleAgeMs,
       treatMissingAsTransientLive: true,
       deps: options?.deps,
     });

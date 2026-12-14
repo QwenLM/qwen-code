@@ -15,8 +15,11 @@ import {
   formatSafeGitLockPath,
   formatWorktreeGitLockedMessage,
   inspectGitIndexLock,
+  isGitArgvRelevant,
   isGitProcessLineRelevant,
   parseGitIndexLockErrorPath,
+  parseLsofCwdOutput,
+  resolvePosixProcessCwds,
 } from './git-index-lock.js';
 
 describe('parseGitIndexLockErrorPath', () => {
@@ -91,7 +94,7 @@ describe('formatGitLockAge and formatWorktreeGitLockedMessage', () => {
     expect(formatGitLockAge(5 * 3_600_000)).toBe('5h');
   });
 
-  it('produces distinct actionable messages for live vs stale locks without host paths', () => {
+  it('produces distinct actionable messages for live, stale, and bare-locator locks', () => {
     const live = formatWorktreeGitLockedMessage({
       lockPath: '.git/index.lock',
       stale: false,
@@ -108,18 +111,46 @@ describe('formatGitLockAge and formatWorktreeGitLockedMessage', () => {
     });
     expect(stale).toContain('.git/worktrees/wt/index.lock');
     expect(stale).toContain('4h old');
-    expect(stale).toContain('Verify no git process is running');
+    expect(stale).toContain('appears to be stale');
+    expect(stale).toContain('Verify no git process or other tool is using it');
     expect(stale).toContain('remove the lock file');
+
+    const bare = formatWorktreeGitLockedMessage({
+      lockPath: 'index.lock',
+      stale: true,
+      ageMs: 2 * 3_600_000,
+    });
+    expect(bare).toContain('index.lock (see daemon log for full path)');
   });
 });
 
-describe('isGitProcessLineRelevant', () => {
+describe('isGitProcessLineRelevant and isGitArgvRelevant', () => {
+  const repoMain = path.join('/repo', 'main');
+  const repoMainSub = path.join(repoMain, 'sub');
+  const otherWorkspace = path.join('/other', 'workspace');
+  const outer = '/outer';
+  const outerNested = path.join(outer, 'nested-repo');
+  const spacedRepo = path.join('/work', 'My Repo');
+  const spacedRepoPrefix = path.join('/work', 'My');
+
   const realMap = new Map<string, string>([
     ['/repo/main', '/repo/main'],
     ['/repo/main/sub', '/repo/main/sub'],
     ['/other/workspace', '/other/workspace'],
     ['/outer', '/outer'],
     ['/outer/nested-repo', '/outer/nested-repo'],
+    ['/work/My Repo', '/work/My Repo'],
+    ['/work/My', '/work/My'],
+    [repoMain, repoMain],
+    [repoMainSub, repoMainSub],
+    [otherWorkspace, otherWorkspace],
+    [outer, outer],
+    [outerNested, outerNested],
+    [spacedRepo, spacedRepo],
+    [spacedRepoPrefix, spacedRepoPrefix],
+    ['C:\\work\\repo', 'C:\\work\\repo'],
+    ['C:\\work\\repo\\sub', 'C:\\work\\repo\\sub'],
+    ['C:\\other\\repo', 'C:\\other\\repo'],
   ]);
   const resolveReal = (p: string) => realMap.get(p) ?? null;
 
@@ -127,21 +158,28 @@ describe('isGitProcessLineRelevant', () => {
     expect(
       isGitProcessLineRelevant(
         '1001 node /Users/alice/git/qwen-code/dist/cli.js serve',
-        '/repo/main',
+        repoMain,
         resolveReal,
       ),
     ).toBe(false);
     expect(
       isGitProcessLineRelevant(
         '1002 /bin/zsh -c cd /Users/alice/git/qwen-code',
-        '/repo/main',
+        repoMain,
         resolveReal,
       ),
     ).toBe(false);
     expect(
       isGitProcessLineRelevant(
         '1003 /Applications/iTerm.app/Contents/MacOS/iTerm2 /Users/alice/git',
-        '/repo/main',
+        repoMain,
+        resolveReal,
+      ),
+    ).toBe(false);
+    expect(
+      isGitProcessLineRelevant(
+        '1004 /usr/local/bin/mytool --bin=/opt/bin/git status',
+        repoMain,
         resolveReal,
       ),
     ).toBe(false);
@@ -151,34 +189,34 @@ describe('isGitProcessLineRelevant', () => {
     expect(
       isGitProcessLineRelevant(
         '2001 /usr/bin/git fsmonitor--daemon run --detach',
-        '/repo/main',
+        repoMain,
         resolveReal,
       ),
     ).toBe(false);
     expect(
       isGitProcessLineRelevant(
         '2002 /usr/bin/git-fsmonitor--daemon run',
-        '/repo/main',
+        repoMain,
         resolveReal,
       ),
     ).toBe(false);
     expect(
       isGitProcessLineRelevant(
         '2003 /usr/bin/git credential-osxkeychain get',
-        '/repo/main',
+        repoMain,
         resolveReal,
       ),
     ).toBe(false);
     expect(
       isGitProcessLineRelevant(
         '2004 /usr/bin/git-credential-cache--daemon /tmp/sock',
-        '/repo/main',
+        repoMain,
         resolveReal,
       ),
     ).toBe(false);
   });
 
-  it('excludes git -C targeting another repo (including an ancestor outside nested repoTop)', () => {
+  it('excludes git -C and cwd targeting another repo across POSIX and Windows', () => {
     expect(
       isGitProcessLineRelevant(
         '3001 /usr/bin/git -C /other/workspace status --porcelain=v2',
@@ -196,19 +234,97 @@ describe('isGitProcessLineRelevant', () => {
     expect(
       isGitProcessLineRelevant(
         '3003 /usr/bin/git commit -m init',
-        '/repo/main',
+        repoMain,
         resolveReal,
-        '/other/workspace',
+        otherWorkspace,
       ),
     ).toBe(false);
     expect(
       isGitProcessLineRelevant(
         '3004 /usr/bin/git commit -m init',
-        '/repo/main',
+        repoMain,
         resolveReal,
-        '/repo/main/sub',
+        repoMainSub,
       ),
     ).toBe(true);
+    expect(
+      isGitProcessLineRelevant(
+        '3005 C:\\Program Files\\Git\\cmd\\git.exe -C C:\\other\\repo status',
+        'C:\\work\\repo',
+        resolveReal,
+      ),
+    ).toBe(false);
+    expect(
+      isGitProcessLineRelevant(
+        '3006 C:\\Program Files\\Git\\cmd\\git.exe -C C:\\work\\repo status',
+        'C:\\work\\repo',
+        resolveReal,
+      ),
+    ).toBe(true);
+  });
+
+  it('recognizes spaced executable paths and space-split -C targets conservatively (R1-1)', () => {
+    expect(
+      isGitProcessLineRelevant(
+        '4101 /Users/alice/My Tools/bin/git status',
+        '/repo/main',
+        resolveReal,
+        '/repo/main',
+      ),
+    ).toBe(true);
+    expect(
+      isGitProcessLineRelevant(
+        '4102 /Users/alice/My Tools/bin/git -C /other/workspace status',
+        '/repo/main',
+        resolveReal,
+        '/repo/main',
+        '/Users/alice/My Tools/bin/git',
+      ),
+    ).toBe(false);
+    expect(
+      isGitProcessLineRelevant(
+        '4103 /usr/bin/git -C /work/My Repo status',
+        '/work/My Repo',
+        resolveReal,
+        '/other/workspace',
+      ),
+    ).toBe(true);
+    // Space-split -C where the prefix happens to exist as an unrelated dir fails closed via subcommand check.
+    expect(
+      isGitProcessLineRelevant(
+        '4105 /usr/bin/git -C /outer Repo status',
+        '/repo/main',
+        resolveReal,
+        '/other/workspace',
+      ),
+    ).toBe(true);
+    // Exact comm mismatch fails closed.
+    expect(
+      isGitProcessLineRelevant(
+        '4104 rewritten-argv0 -C /other/workspace status',
+        '/repo/main',
+        resolveReal,
+        '/other/workspace',
+        '/Users/alice/My Tools/git',
+      ),
+    ).toBe(true);
+    // Exact NUL-separated argv handles spaces in both binary and -C cleanly.
+    expect(
+      isGitArgvRelevant(
+        ['/Users/alice/My Tools/git', '-C', '/work/My Repo', 'status'],
+        '/work/My Repo',
+        resolveReal,
+        '/other/workspace',
+      ),
+    ).toBe(true);
+    expect(
+      isGitArgvRelevant(
+        ['/Users/alice/My Tools/git', '-C', '/other/workspace', 'status'],
+        '/work/My Repo',
+        resolveReal,
+        '/work/My Repo',
+      ),
+    ).toBe(false);
   });
 
   it('treats same-repo git, unscoped git, relative -C, --git-dir, and git worktree conservatively as relevant', () => {
@@ -278,6 +394,31 @@ describe('isGitProcessLineRelevant', () => {
   });
 });
 
+describe('resolvePosixProcessCwds partial lsof output (R1-10)', () => {
+  it('retains surviving PID cwds when lsof exits non-zero because another PID exited', async () => {
+    const partialError = Object.assign(new Error('Command failed'), {
+      code: 1,
+      stdout: 'p12345\nfcwd\nn/other/workspace\n',
+      stderr: '',
+    });
+    const cwds = await resolvePosixProcessCwds(
+      ['12345', '99999'],
+      'darwin',
+      () => Promise.reject(partialError),
+    );
+    expect(cwds.get('12345')).toBe('/other/workspace');
+    expect(cwds.has('99999')).toBe(false);
+    expect(
+      parseLsofCwdOutput('p42\nfcwd\nn/repo/a\np43\nfcwd\nn/repo/b\n'),
+    ).toEqual(
+      new Map([
+        ['42', '/repo/a'],
+        ['43', '/repo/b'],
+      ]),
+    );
+  });
+});
+
 describe('inspectGitIndexLock', () => {
   let tmpDir: string;
   let gitDir: string;
@@ -294,20 +435,22 @@ describe('inspectGitIndexLock', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('classifies a 0-byte aged lock with no handle and no live git process as stale', async () => {
+  it('classifies a 0-byte aged lock with no handle and no live git process as stale and forwards repoTop', async () => {
     await fs.writeFile(lockPath, '');
     const nowMs = Date.now();
     const oldSec = (nowMs - DEFAULT_STALE_LOCK_AGE_MS - 60_000) / 1000;
     await fs.utimes(lockPath, oldSec, oldSec);
+    const probeLiveGitProcess = vi.fn().mockResolvedValue('none');
 
     const result = await inspectGitIndexLock(lockPath, {
       repoTop: tmpDir,
       deps: {
         now: () => nowMs,
         probeOpenHandle: vi.fn().mockResolvedValue('none'),
-        probeLiveGitProcess: vi.fn().mockResolvedValue('none'),
+        probeLiveGitProcess,
       },
     });
+    expect(probeLiveGitProcess).toHaveBeenCalledExactlyOnceWith(tmpDir);
     expect(result).toMatchObject({
       lockPath: '.git/index.lock',
       absoluteLockPath: lockPath,
