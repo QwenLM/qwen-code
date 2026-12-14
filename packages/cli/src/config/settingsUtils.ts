@@ -298,6 +298,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   // A repository must not spend daemon-wide gh budget or inject prompts into
   // sessions across workspaces; the trust-gated channel alias is its path.
   { section: 'serve', key: 'sessionPrWatch' },
+  { section: 'serve', key: 'oauth' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;
