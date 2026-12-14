@@ -964,3 +964,32 @@ harness 错误，故记为瞬时，不归因于本改动。
 28 项 pass、0 fail，仅 `Approval gate` pending。另有一次 A/B 因宿主污染被丢弃
 （inotify 已用 5,716/8,192，Vite dev server 崩溃，重试 `ERR_CONNECTION_REFUSED`），
 加 `CHOKIDAR_USEPOLLING=true` 重跑才得到可用数字。
+
+## 23. 跟进：第二次外部合并同时移动了体积门与渲染器基线
+
+评审者的「Update branch」合并把 head 推进到 `d75d6cbaaf89`（本 PR 的
+`84fb5b3c5cb1` 仍是其祖先），并带来两处上游变更——它们使数字失效，而非行为失效。
+
+**体积门换了形态。** #20461 把 TypeScript 文件体积门收窄到 PR diff，并删除
+`scripts/ts-file-size-ratchet.json`。不带 `--base` 运行时，脚本走无 `BASE_SHA`
+分支并打印「0 changed production file(s)」——那是空跑通过，不是判定。显式传入
+当前 merge-base 后，它评估 **8 个改动生产文件，全部在限内**。今后报告该门必须
+写明所给的 base。
+
+**渲染器基线再次下移**到 **2,142,430**（警告线 2,143,143、上限 2,144,143）。
+重新构建实测 **2,142,499**：高于 pin 69、距警告线 644、距上限 1,644，exit 0
+且不打印体积告警。
+
+**零字节归因现在是实测而非沿用。** 早先几轮由 transcript 裁剪断言零增量。因 pin
+再次移动，该声称被重新 A/B 检验：把 13 个生产文件全部还原到 merge-base
+`408495f4d14c`、并删除两个新增文件后重建，得到**完全相同的 2,142,499 字节**。
+head、base 与还原后的重建三者一致，故本 PR 增量为 **0**，相对 pin 的 +69 属
+main 相对另一宿主所测基线的自身漂移。每臂结束后均逐字节还原并以 `git status`
+复核干净。
+
+**浏览器矩阵在本 head 重跑。** main 再次动过 13 个生产文件中的 6 个
+（`WebShellSidebar.tsx` 与五个 i18n 目录）；对两次有效 diff 哈希本 PR 自己的
+新增行集合得 **6/6 MATCH**。真实 Chromium **46 观测 / 406 检查**、容器
+`hooks19964-wk:r6` 真实 Playwright WebKit **32 观测 / 294 检查**，零失败且零
+harness 错误，两臂相等（23/23 与 16/16），基线 `408495f4d14c`。生产 diff sha256
+为 `88c0174efdb338c667ee5da47e4873ba21493639ca502b520efaee8418497d4c`。

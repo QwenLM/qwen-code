@@ -1226,3 +1226,37 @@ of the failed lane then passed: 28 checks pass, 0 fail, only `Approval gate`
 pending. One A/B pass was discarded as host-contaminated (inotify 5,716/8,192
 consumed, Vite dev server crashed, retries `ERR_CONNECTION_REFUSED`); re-running
 with `CHOKIDAR_USEPOLLING=true` produced the usable numbers.
+
+## 23. Follow-up: a second external merge moved both the size guard and the renderer baseline
+
+A reviewer's "Update branch" merge advanced the head to `d75d6cbaaf89` (this
+PR's `84fb5b3c5cb1` remains an ancestor) and brought two upstream changes that
+invalidate figures rather than behaviour.
+
+**The size guard changed shape.** `#20461` scoped the TypeScript file-size guard
+to PR diffs and deleted `scripts/ts-file-size-ratchet.json`. Run without
+`--base`, the script takes its no-`BASE_SHA` branch and prints "0 changed
+production file(s)" — a vacuous pass, not a verdict. With the current merge-base
+passed explicitly it evaluates **8 changed production files, all within limits**.
+Any future report of this gate must name the base it was given.
+
+**The renderer baseline dropped again**, to **2,142,430** (warning 2,143,143,
+ceiling 2,144,143). A fresh build measures **2,142,499**: 69 above the pin, 644
+below the warning, 1,644 below the ceiling, exit 0 with no size warning.
+
+**The 0-byte attribution is now measured, not inherited.** Earlier rounds asserted
+a zero delta from the transcript prune. Because the pin moved again, the claim was
+re-tested by A/B: rebuilding with all 13 production files reverted to merge-base
+`408495f4d14c` and the two added files removed yields the **identical 2,142,499
+bytes**. Head, base and the post-restore rebuild all agree, so this PR's delta is
+**0** and the +69 against the pin is main's own drift against a baseline measured
+on another host. The tree was restored byte-identically and `git status` verified
+clean after each arm.
+
+**Browser matrix re-run at this head.** Main again touched 6 of the 13 production
+files (`WebShellSidebar.tsx` and five i18n catalogs); hashing the PR's own
+added-line set across the two effective diffs gives **6/6 MATCH**. Real Chromium
+**46 observations / 406 checks** and container `hooks19964-wk:r6` real Playwright
+WebKit **32 observations / 294 checks**, zero failures and zero harness errors,
+arms equal (23/23 and 16/16), base `408495f4d14c`. The production diff sha256 is
+`88c0174efdb338c667ee5da47e4873ba21493639ca502b520efaee8418497d4c`.
