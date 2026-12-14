@@ -34,6 +34,7 @@ import {
   readOperatorSandboxSettings,
 } from '../config/execution-sandbox-settings.js';
 import {
+  createServeFastPathGlobalScopesSnapshotReader,
   loadServeFastPathSettings,
   readServeFastPathGlobalScopesSnapshot,
   resetServeFastPathHomeEnvBootstrapForTesting,
@@ -227,5 +228,36 @@ describe('loadServeFastPathSettings globalScopesSnapshot reuse', () => {
     expect(loadServeFastPathSettings(workspace).context?.fileName).toBe(
       'edited-after-snapshot',
     );
+  });
+
+  it('memoizes once per reader without sharing stale state with a new reader', () => {
+    const userSettingsPath = path.join(qwenHome, 'settings.json');
+    fs.writeFileSync(
+      userSettingsPath,
+      JSON.stringify({ $version: 3, serve: { maxSessions: 4 } }),
+    );
+    const operator = readOperatorSandboxSettings();
+    readFilePaths.length = 0;
+    const readGlobals = createServeFastPathGlobalScopesSnapshotReader(operator);
+    expect(readFilePaths).toHaveLength(0);
+
+    const first = readGlobals();
+    expect(first.operator).toBe(operator);
+    expect(first.user.serve?.maxSessions).toBe(4);
+    expect(readFilePaths).toContain(userSettingsPath);
+
+    fs.writeFileSync(
+      userSettingsPath,
+      JSON.stringify({ $version: 3, serve: { maxSessions: 9 } }),
+    );
+    readFilePaths.length = 0;
+    expect(readGlobals()).toBe(first);
+    expect(readGlobals().user.serve?.maxSessions).toBe(4);
+    expect(readFilePaths).toHaveLength(0);
+
+    const fresh = createServeFastPathGlobalScopesSnapshotReader(operator)();
+    expect(fresh).not.toBe(first);
+    expect(fresh.user.serve?.maxSessions).toBe(9);
+    expect(readFilePaths).toContain(userSettingsPath);
   });
 });
