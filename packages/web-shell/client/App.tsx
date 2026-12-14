@@ -300,19 +300,6 @@ import {
   type EditorHandle,
 } from './hooks/useComposerCore';
 import type { PromptFile, PromptImage } from './adapters/promptTypes';
-import type {
-  CancelledPromptTakeBack,
-  CancelledRetryEntry,
-  CancelledRetryOwner,
-  CancelledRetryRestoreResult,
-  CancelledRetryState,
-  FailedPrompt,
-  FailedPromptRetry,
-  InFlightPrompt,
-  OptimisticUserMessage,
-  TranscriptTurnErrorIdentity,
-  TranscriptUserMessageIdentity,
-} from './utils/cancelled-retry-types';
 import {
   discardSubmittedPastedImages,
   markPastedImagesSubmitted,
@@ -966,6 +953,59 @@ function normalizeHiddenCommand(command: string): string {
   return command.trim().replace(/^\/+/, '').toLowerCase();
 }
 
+interface OptimisticUserMessage {
+  sessionId: string;
+  messageId: string;
+  identity: TranscriptUserMessageIdentity;
+  previousIdentity?: TranscriptUserMessageIdentity;
+  owner: CancelledRetryOwner;
+}
+
+interface FailedPrompt {
+  sessionId: string;
+  messageId: string;
+  identity: TranscriptUserMessageIdentity;
+  previousIdentity?: TranscriptUserMessageIdentity;
+  text: string;
+  images?: PromptImage[];
+  files?: PromptFile[];
+  inputAnnotations?: DaemonInputAnnotation[];
+  idempotencyKey?: string;
+  reason?: 'failed' | 'uncertain';
+  owner: CancelledRetryOwner;
+}
+
+interface TranscriptUserMessageIdentity {
+  block: DaemonTranscriptBlock;
+}
+
+interface InFlightPrompt {
+  block: DaemonTranscriptBlock;
+  text: string;
+  images?: PromptImage[];
+  files?: PromptFile[];
+  inputAnnotations?: DaemonInputAnnotation[];
+  /** The daemon's id for the prompt, known once it is admitted. */
+  promptId?: string;
+}
+
+/**
+ * A prompt this tab cancelled and may take back once the daemon reports the
+ * turn as ended. Nothing is decided before that: output the turn produced
+ * before the cancel landed can still be on its way when the cancel returns.
+ * The turn is recognised by the prompt's id, or — when the cancel cut the
+ * admission response short — as the next turn of this client's to settle.
+ */
+interface CancelledPromptTakeBack {
+  prompt: InFlightPrompt;
+  promptId: string | undefined;
+  clientId: string | undefined;
+  sessionId: string | undefined;
+  owner: DaemonSessionOwnerSnapshot;
+  historyComplete: boolean;
+  requestedAt: number;
+}
+
 function settlesCancelledPrompt(
   event: { promptId: string; originatorClientId?: string },
   takeBack: CancelledPromptTakeBack,
@@ -982,6 +1022,53 @@ function settlesCancelledPrompt(
 /** Longest a cancelled turn may take to settle before its take-back lapses. */
 const CANCELLED_TURN_SETTLE_TIMEOUT_MS = 10_000;
 
+interface TranscriptTurnErrorIdentity {
+  block: DaemonTranscriptBlock;
+}
+
+interface FailedPromptRetry {
+  sessionId: string;
+  messageId: string;
+  startedAt: number;
+  admitted: boolean;
+  settled: boolean;
+  owner: CancelledRetryOwner;
+  transcriptIdentity:
+    | { kind: 'failed-prompt'; identity: TranscriptUserMessageIdentity }
+    | { kind: 'turn-error'; identity: TranscriptTurnErrorIdentity };
+}
+
+type CancelledRetryState =
+  | {
+      kind: 'failed-prompt';
+      attemptId: number;
+      failed: FailedPrompt;
+    }
+  | {
+      kind: 'turn-error';
+      attemptId: number;
+      errorId: string;
+      identity: TranscriptTurnErrorIdentity;
+      text: string;
+      images?: PromptImage[];
+      files?: PromptFile[];
+      inputAnnotations?: DaemonInputAnnotation[];
+      idempotencyKey?: string;
+      suppressInputHistory?: boolean;
+      previousRetriedTurnErrorId: string | null;
+      previousShowRetryHint: boolean;
+    };
+
+type CancelledRetryRestoreResult = 'restored' | 'pending' | 'invalid';
+
+interface CancelledRetryOwner {
+  sessionId?: string;
+  workspaceCwd?: string;
+  sessionKey?: string;
+  sourceVersion: number;
+  snapshot: DaemonSessionOwnerSnapshot;
+}
+
 function retryOwnerMatchesCurrent(
   owner: CancelledRetryOwner,
   sessionId: string | undefined,
@@ -996,6 +1083,11 @@ function retryOwnerMatchesCurrent(
     owner.sourceVersion === sourceVersion &&
     workspaceMatches
   );
+}
+
+interface CancelledRetryEntry {
+  owner?: CancelledRetryOwner;
+  state: CancelledRetryState;
 }
 
 function mergeCancelledRetryEntries(
