@@ -76,7 +76,7 @@
   - 空的 `--job-ids=` 表示「没有 id」，不是畸形列表：与省略该 flag 完全一样地回退；非空列表内部夹带空 token 仍然拒绝。
   - 未传 `--job-ids` 或为空时，`runCiLog` 完全回退到现有 `repos/${repo}/actions/runs/${runId}/jobs?per_page=30` 分页逻辑，保持 100% 向后兼容。
   - 传入 `--job-ids` 时跳过 `runs/<runId>/jobs` 全量分页，从本轮同 `headSha` 与同 `runId` 的 `autofix-pr-<pr>-snapshot.json` 还原 check 名称，直接拉取受信任 `owner/repo` 下的 `repos/${repo}/actions/jobs/${id}/logs`。整段快照读取——`isRegularFile`、`readRegularFile` 与形状校验——都在同一个「只作参考」的 `try` 内：检查与打开之间被换成 FIFO/软链或变得不可读，只损失名称（回退 `job-<id>`），绝不损失本轮日志。
-  - skill 只传自身事件 `runId` 与该次调用一致的 id，且最多 100 个不同 id；超过则省略 `--job-ids`，交给没有该上限的列举流程读取整个 run。
+  - skill 只传自身事件 `runId` 与该次调用一致的 id，最多 100 个不同 id，且**仅当该 run 的每个 `ci_failed` 事件都带 `jobId`** 时才传。`--job-ids` 会替换整个 run 的列举，因此只要有一个缺 id 的失败，就会静默丢掉那个检查的日志；id 更多、或任一事件缺 id 时，省略 `--job-ids`，交给没有该上限的列举流程读取整个 run。
 - **有限并发与预算控制：**
   - 在 `packages/cli/src/commands/review/lib/gh.ts` 新增异步 `ghAsync(args, { timeoutMs })`，基于 `execFile` 实现与 `gh()` 一致的瞬态 5xx 重试并严守截止时间预算。
   - `runCiLog` 改为 `async`（`withRefusals` 原生支持 `await`），以 `CI_LOG_CONCURRENCY = 4` 并发下载失败 job 日志。

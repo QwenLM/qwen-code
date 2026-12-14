@@ -1012,7 +1012,9 @@ function collectGitConfigPaths(
   const globalOverride = env['GIT_CONFIG_GLOBAL'];
   if (globalOverride !== undefined) {
     if (globalOverride !== '' && !isNullDevice(globalOverride)) {
-      candidates.add(path.resolve(globalOverride));
+      // Relative to the worktree, as `git -C <worktree>` resolves it — not to
+      // this process's cwd, or the signature watches a file git never read.
+      candidates.add(path.resolve(worktree, globalOverride));
     }
   } else {
     const home = os.homedir();
@@ -1025,7 +1027,7 @@ function collectGitConfigPaths(
     const sysOverride = env['GIT_CONFIG_SYSTEM'];
     if (sysOverride !== undefined) {
       if (sysOverride !== '' && !isNullDevice(sysOverride)) {
-        candidates.add(path.resolve(sysOverride));
+        candidates.add(path.resolve(worktree, sysOverride));
       }
     } else if (process.platform !== 'win32') {
       candidates.add('/etc/gitconfig');

@@ -1552,7 +1552,10 @@ function isActionable(event: SnapshotEvent): boolean {
  */
 export function isOwnReply(node: CommentNode, viewer: string): boolean {
   return (
-    node.author?.login?.toLowerCase() === viewer.toLowerCase() &&
+    // `stateDefect` does not require `viewer`, so an absent one must read as
+    // "not own" rather than throw here.
+    node.author?.login?.toLowerCase() ===
+      (typeof viewer === 'string' ? viewer : '').toLowerCase() &&
     node.body.trimEnd().endsWith(REPLY_MARKER)
   );
 }

@@ -30,6 +30,7 @@ import {
   PREPARED_AT,
   createWatchFixture,
   gitIn,
+  statusJsonIn,
   watchConfigFor,
   writeWatchAnchorIn,
   writeWatchStateIn,
@@ -100,6 +101,18 @@ function writeWatchAnchor(
   overrides: Parameters<typeof writeWatchAnchorIn>[1] = {},
 ): string {
   return writeWatchAnchorIn(fixture(), overrides);
+}
+
+/** The CLI's `status` JSON the fake CLI echoes through FAKE_STATUS. */
+function status(watch: Record<string, unknown> = {}): string {
+  return statusJsonIn(
+    {
+      get worktree() {
+        return worktree;
+      },
+    },
+    watch,
+  );
 }
 
 function makeConfig(overrides: Partial<Record<string, unknown>> = {}): Config {
@@ -545,10 +558,17 @@ describe('permission rules', () => {
     // Zero `qwen autofix-pr status` subprocess cold starts during permission checks.
     expect(fs.existsSync(log)).toBe(false);
     for (const mode of [ApprovalMode.YOLO, ApprovalMode.PLAN]) {
-      await presented(
-        { command: 'push', pr: 12 },
-        makeConfig({ getApprovalMode: () => mode }),
-      );
+      // The mode arm skips the in-process check entirely, so it must not
+      // report a confirmed watch either — asserting only "no spawn" would
+      // stay green if the guard were deleted.
+      expect(
+        (
+          await presented(
+            { command: 'push', pr: 12 },
+            makeConfig({ getApprovalMode: () => mode }),
+          )
+        )['watch'],
+      ).toBe('unconfirmed');
     }
     expect(fs.existsSync(log)).toBe(false);
   });

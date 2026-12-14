@@ -378,6 +378,11 @@ describe.skipIf(process.platform === 'win32')(
         'QWEN_CODE_SERVE',
         'FAKE_GH_WORLD',
         'FAKE_GH_LOG',
+        'GH_TOKEN',
+        'GITHUB_TOKEN',
+        'GH_ENTERPRISE_TOKEN',
+        'GITHUB_ENTERPRISE_TOKEN',
+        'REVIEW_IDENTITY_LOGIN',
       ]) {
         savedEnv[key] = process.env[key];
       }
@@ -404,6 +409,19 @@ describe.skipIf(process.platform === 'win32')(
       delete process.env['GH_HOST'];
       process.env['QWEN_CODE_SESSION_ID'] = 'session-a';
       delete process.env['QWEN_CODE_SERVE'];
+      // A runner-exported token or review identity changes which gh calls
+      // prepare makes (local auth skips `auth token`; a configured identity
+      // drops `viewer` and adds a permission read), so the call-count pins
+      // must not depend on the ambient environment.
+      for (const key of [
+        'GH_TOKEN',
+        'GITHUB_TOKEN',
+        'GH_ENTERPRISE_TOKEN',
+        'GITHUB_ENTERPRISE_TOKEN',
+        'REVIEW_IDENTITY_LOGIN',
+      ]) {
+        delete process.env[key];
+      }
 
       const src = join(dir, 'src');
       run(dir, 'init', '-q', '-b', 'main', src);

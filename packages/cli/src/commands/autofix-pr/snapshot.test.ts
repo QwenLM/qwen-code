@@ -576,6 +576,32 @@ describe('buildSnapshot', () => {
     ]);
   });
 
+  it('omits jobId when databaseId is absent or not a positive safe integer', () => {
+    // GitHub's `databaseId` is nullable. Shipping `jobId: null`/`0` would make
+    // the tool refuse the whole ci-log call instead of falling back to the
+    // run listing, losing the log for a fixable failure.
+    const failing = (extra: Record<string, unknown>): Contexts[number] =>
+      ({
+        __typename: 'CheckRun',
+        name: 'Test ubuntu',
+        status: 'COMPLETED',
+        conclusion: 'FAILURE',
+        detailsUrl: 'https://github.com/o/r/actions/runs/123/job/456',
+        checkSuite: {
+          status: 'COMPLETED',
+          app: { databaseId: 15368 },
+          workflowRun: { event: 'pull_request', workflow: { databaseId: 2 } },
+        },
+        ...extra,
+      }) as Contexts[number];
+    for (const extra of [{}, { databaseId: 0 }, { databaseId: null }]) {
+      const snap = buildSnapshot(pr({}, [failing(extra)]), state());
+      const event = snap.events.find((e) => e.type === 'ci_failed');
+      expect(event).toMatchObject({ runId: 123 });
+      expect(event).not.toHaveProperty('jobId');
+    }
+  });
+
   it('skips a failed attempt a round handled without a push, but not a re-run that fails again', () => {
     const run = (databaseId: number): Contexts[number] => ({
       __typename: 'CheckRun',
@@ -1487,5 +1513,12 @@ describe('isOwnReply', () => {
     expect(isOwnReply(reply('octocat'), 'OctoCat')).toBe(true);
     expect(isOwnReply(reply('OctoCat'), 'octocat')).toBe(true);
     expect(isOwnReply(reply('someone-else'), 'octocat')).toBe(false);
+  });
+
+  it('reads an absent viewer as not-own instead of throwing', () => {
+    // `stateDefect` does not require `viewer`, so a state file without it is
+    // valid by the code's own contract and must not crash snapshot/reply.
+    expect(isOwnReply(reply('octocat'), undefined as never)).toBe(false);
+    expect(isOwnReply(reply('octocat'), null as never)).toBe(false);
   });
 });
