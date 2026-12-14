@@ -348,6 +348,32 @@ export const RU_PART1: Record<
   'managed.result.emptyStream': 'Пустой вывод (0 байт)',
   'managed.result.close': 'Закрыть вывод',
   'managed.result.refresh': 'Обновить вывод',
+  // `Результаты` is this catalog's tool-outputs label
+  // (`managed.result.outputs`), so reuse the `workflow.deliverables.title`
+  // term to keep the two headings apart, as the Arabic catalog does.
+  'managed.deliverables.groupDeliverables': (v) =>
+    `Результаты сессии (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `Ссылки (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `Показаны первые ${v?.count ?? 0} ${ruPlural(
+      v?.count,
+      'артефакт',
+      'артефакта',
+      'артефактов',
+    )}; более ранние скрыты.`,
+  'managed.deliverables.previewTooLarge':
+    'Размер файла превышает лимит встроенного предпросмотра.',
+  'managed.deliverables.noticeOversized':
+    'Размер файла превышает лимит загрузки; доступны только метаданные.',
+  'managed.deliverables.noticeUnavailable':
+    'Содержимое артефакта временно недоступно; доступны только метаданные.',
+  'managed.deliverables.noticeManaged':
+    'Управляемый логический артефакт (только метаданные, без загружаемых данных).',
+  'managed.deliverables.field.id': 'ID',
+  'managed.deliverables.field.path': 'Путь',
+  'managed.deliverables.field.managedId': 'Управляемый ID',
+  'managed.deliverables.field.turn': 'Ход',
+  'managed.deliverables.turnHistory': 'История ходов',
   'managed.phase.created': 'Создано',
   'managed.creationSkillsFromSettings':
     'Включённые Skill на странице Skills добавляются в новые управляемые сессии. Существующие сессии сохраняют исходные Skill.',

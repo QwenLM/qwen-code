@@ -20,7 +20,7 @@ Today `packages/web-shell` has three gaps across `qwen serve`, `ManagedAgentWebS
 - Prefer authoritative server `turnAttributions[]` and `turnId` matched against each turn's `promptId`, falling back cleanly to legacy `toolCallId` / `record_artifact` inference when absent.
 - Decouple `useSessionArtifacts` via an optional, injectable `WebShellArtifactsProvider` so embedded hosts and Managed Agent can drive native `TurnOutputs` and panels.
 - Add pure data host extension callbacks (`artifact.resolveMeta`, `artifact.onClick`) alongside existing hooks, plus a discoverable `WEB_SHELL_CAPABILITIES.supportsSessionArtifacts` capability flag.
-- Wire Managed Agent deliverable APIs (`/api/agent/web-shell/v1/deliverables/{query,get,create,delete}` and `/v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content`) and `artifact.*` SSE events into `ManagedAgentWebShell` and `ManagedSessionsPage`, completely isolated from existing stdout/stderr tool output capture.
+- Wire Managed Agent deliverable APIs (`/api/agent/web-shell/v1/deliverables/query` and `/v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content`) and `artifact.*` SSE events into `ManagedAgentWebShell` and `ManagedSessionsPage`, completely isolated from existing stdout/stderr tool output capture.
 
 ## Non-Goals
 
@@ -58,8 +58,8 @@ In Managed Agent message projection (`managed-session-messages.ts`), `accepted` 
 
 `WebShellArtifactsProvider` exposes:
 
-- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })`
-- optional `readArtifactContent?(artifact, { signal? })`
+- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })` → `Promise<{ artifacts: readonly WebShellSessionArtifact[]; truncated?: boolean }>` (`turnId` and `turnIds` are optional public host-provider filter parameters reserved for per-turn queries; built-in hooks currently query session-wide). `truncated` is optional; returning `truncated: true` is what makes the panel render the partial-list notice, so a host that never sets it reports every capped list as complete.
+- optional `readArtifactContent?(artifact, { sessionId?, signal? })`
 - optional `subscribe?(sessionId, onChange)`
 
 When `artifactsProvider` is omitted (default daemon mode), `useSessionArtifacts()` executes the exact existing daemon path (`actions.loadArtifacts()`, `restoredSnapshot`, `artifactsVersion`, `artifactCountHint`, `ownerGuard`). When provided (via `WebShellProps.artifactsProvider`, `WebShellCustomization.artifactsProvider`, or explicit hook options), `useSessionArtifacts` loads from the provider with the same bounded session cache and request-generation race guard.
@@ -79,10 +79,10 @@ Graceful degradation rules:
 
 ### 5. Managed Agent Deliverable Integration (`components/managed/`)
 
-- **Client & Provider**: `JavaManagedAgentClient` adds `queryDeliverables` and `fetchDeliverableContent` (`GET /v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content`). `ManagedAgentProvider` exposes an optional `deliverables?: ManagedDeliverablesProvider` field separate from `toolResults`.
+- **Client & Provider**: `JavaManagedAgentClient` adds `queryDeliverables` and `fetchDeliverableContent` (`GET /v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content?revision=<n>`, pinned by `revision` on a single GET without requiring `ETag`/`If-Match` exposure across host proxies). `ManagedAgentProvider` exposes an optional `deliverables?: ManagedDeliverablesProvider` field separate from `toolResults`.
 - **SSE Events**: `java-managed-agent-event-projector.ts` maps `artifact.created`, `artifact.updated`, and `artifact.removed` to `'artifact_changed'`. `managed-session-messages.ts` ignores `'artifact_changed'` for turn-boundary settlement so live assistant bubbles are never split. `use-managed-session.ts` increments a `deliverablesVersion` counter on `'artifact_changed'` and resyncs.
-- **Adapter & Hook**: `managed-deliverables-adapter.ts` maps `PublicDeliverableArtifact` (snake_case) to `WebShellSessionArtifact` (camelCase), maps optional `metadata.role` (`'reference' | 'deliverable'`) when present, and enforces `http:`/`https:` URL validation. `use-managed-deliverables.ts` queries deliverables, refreshes on `deliverablesVersion`, degrades silently on 404/405 for older servers, and supports streaming download.
-- **UI Wiring**: `ManagedAgentWebShell` forwards optional `filterArtifact`, `artifact`, `artifactsProvider`, and `onRightPanelOpen` into `WebShellCustomizationProvider`. `ManagedSessionsPage` passes `turnArtifacts`, `onOpenRequest`, and `onDownloadArtifact` into `<ChatSurface transcriptProps={...} />`, exposes the deliverables trigger in both `home` (`ChatContextHeader`) and standalone session headers, and opens `ManagedDeliverablePanel` (with opt-in lazy inline preview for small text/image deliverables) without touching `ManagedToolResultPanel` or `ManagedArtifactLibraryPage`.
+- **Adapter & Hook**: `managed-deliverables-adapter.ts` maps `PublicDeliverableArtifact` (snake_case) to `WebShellSessionArtifact` (camelCase), maps optional `metadata.role` (`'reference' | 'deliverable'`) when present, enforces `http:`/`https:` URL validation, and bounds pagination to 10 pages × 50 items while surfacing `truncated: true` when `hasMore` remains true. `use-managed-deliverables.ts` queries deliverables, refreshes on `deliverablesVersion`, degrades silently on 404/405/501 for older servers, and supports streaming download.
+- **UI Wiring**: `ManagedAgentWebShell` forwards optional `filterArtifact`, `artifact`, `artifactsProvider`, and `onRightPanelOpen` into `WebShellCustomizationProvider`. `ManagedSessionsPage` passes `turnArtifacts`, `onTurnOutputOpen`, and `onDownloadArtifact` into `<ChatSurface transcriptProps={...} />`, exposes the deliverables trigger in both `home` (`ChatContextHeader`) and standalone session headers, and opens `ManagedDeliverablePanel` (showing a truncation notice when `truncated` is set and supporting opt-in lazy inline preview bounded to 256 KiB both before fetch via `sizeBytes` and at runtime via `blob.size`) without touching `ManagedToolResultPanel` or `ManagedArtifactLibraryPage`.
 
 ## Design Decisions & Rationale
 
@@ -92,7 +92,7 @@ Graceful degradation rules:
 
 ## Constraints & Risks
 
-- **Server compatibility**: Older Managed Agent servers without `#19889` return 404/405 on `/deliverables/query`; `use-managed-deliverables.ts` must treat unsupported endpoints as an empty deliverable list rather than surfacing a session error banner.
+- **Server compatibility**: Older Managed Agent servers without `#19889` return 404/405/501 on `/deliverables/query`; `use-managed-deliverables.ts` must treat unsupported endpoints as an empty deliverable list rather than surfacing a session error banner.
 - **Daemon non-regression**: No changes to daemon connection, catch-up, `restoredSnapshot`, `artifactsVersion`, or legacy `toolCallId` attribution paths.
 - **XSS / unsafe URL schemes**: All Managed deliverable URLs are restricted to `http:` and `https:` via `URL` parsing before rendering or opening.
 
@@ -100,10 +100,10 @@ Graceful degradation rules:
 
 Targeted unit tests in `packages/web-shell`:
 
-1. `turnOutputSelectors.test.ts`: Multi-turn `turnAttributions[]`, `turnId`-only without `toolCallId`, `removed` handling, and legacy `toolCallId` fallback unchanged.
-2. `useSessionArtifacts.test.tsx`: Default daemon path unchanged; custom `artifactsProvider` fetch, subscription refresh, caching, and error isolation.
-3. `TurnOutputs.dom.test.tsx` & `TurnOutputs.test.ts`: `resolveMeta`, `onClick` intercept vs. fallback, `clickable: false`, non-byte (`managed` / `canReadContent: false` / `oversized`) degradation, and daemon download/link behavior unchanged.
-4. `managed-deliverables.test.ts` & `ManagedDeliverablePanel.test.tsx`: OpenAPI snake_case-to-camelCase mapping, `http/https` URL filtering, `artifact.created|updated|removed` event projection without splitting assistant messages, `accepted` `promptId` stamping, and `ManagedDeliverablePanel` rendering/download/fallback.
+1. `session-artifact-contract.test.tsx` & `turnOutputSelectors.test.ts`: Multi-turn `turnAttributions[]`, `turnId`-only without `toolCallId`, `removed` handling, `getDeliverableDetailFields`, and legacy `toolCallId` fallback unchanged.
+2. `useSessionArtifacts.test.tsx` & `session-artifact-contract.test.tsx`: Default daemon path unchanged; custom `artifactsProvider` fetch, subscription refresh, caching, and error isolation.
+3. `TurnOutputs.dom.test.tsx`, `ArtifactsListPanel.test.tsx` & `session-artifact-contract.test.tsx`: `resolveMeta`, `onClick` intercept vs. fallback, `clickable: false`, non-byte (`managed` / `canReadContent: false` / `oversized`) degradation, and daemon download/link behavior unchanged.
+4. `managed-deliverables.test.tsx`: OpenAPI snake_case-to-camelCase mapping, `http/https` URL filtering, `artifact.created|updated|removed` event projection without splitting assistant messages, `accepted` `promptId` stamping, pagination truncation, runtime 256 KiB preview cap, and `ManagedDeliverablePanel` rendering/localization/download/fallback.
 5. `packages/web-shell` TypeScript typecheck (`npm run typecheck`).
 
 ## Acceptance Criteria

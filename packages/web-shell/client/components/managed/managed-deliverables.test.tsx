@@ -193,7 +193,7 @@ describe('Managed Agent deliverables adapter & event projection', () => {
 });
 
 describe('ManagedDeliverablePanel', () => {
-  it('renders managed non-byte and oversized notices without download buttons', () => {
+  it('renders the managed metadata-only notice without a download button', () => {
     const managedArtifact = toWebShellDeliverableArtifact(
       makeRawDeliverable({
         id: 'deliv-managed',
@@ -223,6 +223,46 @@ describe('ManagedDeliverablePanel', () => {
     ).toContain('metadata only');
     expect(screen.queryByRole('button', { name: /download/i })).toBeNull();
   });
+
+  it.each([
+    [
+      'oversized',
+      'File content exceeds inline download size limit; metadata only.',
+    ],
+    [
+      'unavailable',
+      'Artifact content is currently unavailable; metadata only.',
+    ],
+  ] as const)(
+    'renders the %s notice instead of a download button when content is blocked',
+    (contentStatus, expected) => {
+      // `isArtifactContentReadBlocked` blocks both statuses even though the
+      // fixture still advertises `can_read_content`, so the notice must win.
+      const blocked = toWebShellDeliverableArtifact(
+        makeRawDeliverable({
+          id: `deliv-${contentStatus}`,
+          content_status: contentStatus,
+        }),
+      );
+
+      render(
+        <I18nProvider language="en">
+          <ManagedDeliverablePanel
+            artifacts={[blocked]}
+            selectedArtifactId={`deliv-${contentStatus}`}
+            onSelectArtifact={vi.fn()}
+            onDownload={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      expect(
+        screen.getByTestId('managed-deliverable-content-notice').textContent,
+      ).toBe(expected);
+      expect(screen.queryByRole('button', { name: /download/i })).toBeNull();
+    },
+  );
 
   it('triggers download when canReadContent is true', async () => {
     const downloadable = toWebShellDeliverableArtifact(makeRawDeliverable());
@@ -330,6 +370,61 @@ describe('ManagedDeliverablePanel', () => {
       sourceSessionId: 'sess-1',
     });
     expect(onSelectArtifact).not.toHaveBeenCalled();
+  });
+
+  it('renders localized group headers, truncation notice, detail labels, and metadata-only notices', async () => {
+    const deliverable = toWebShellDeliverableArtifact(makeRawDeliverable());
+    const reference = toWebShellDeliverableArtifact(
+      makeRawDeliverable({
+        id: 'ref-managed',
+        title: 'tracker-item',
+        storage: 'managed',
+        managed_id: 'issue:42',
+        workspace_path: null,
+        can_read_content: false,
+        content_status: 'none',
+        metadata: { role: 'reference' },
+      }),
+    );
+
+    const { rerender } = render(
+      <I18nProvider language="zh-CN">
+        <ManagedDeliverablePanel
+          artifacts={[deliverable, reference]}
+          truncated
+          onSelectArtifact={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByText('交付产物 (1)')).toBeTruthy();
+    expect(screen.getByText('参考 (1)')).toBeTruthy();
+    expect(
+      screen.getByTestId('managed-deliverable-truncated-notice').textContent,
+    ).toBe('仅显示前 2 项产物，更早的条目已省略。');
+
+    rerender(
+      <I18nProvider language="zh-CN">
+        <ManagedDeliverablePanel
+          artifacts={[deliverable, reference]}
+          selectedArtifactId="ref-managed"
+          truncated
+          onSelectArtifact={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    expect(
+      screen.queryByTestId('managed-deliverable-truncated-notice'),
+    ).toBeNull();
+    expect(
+      screen.getByTestId('managed-deliverable-content-notice').textContent,
+    ).toBe('托管逻辑产物（仅含元数据，无可下载二进制内容）。');
+    expect(screen.getByText('托管 ID')).toBeTruthy();
+    expect(screen.getByText('轮次')).toBeTruthy();
+    expect(screen.getByText('轮次历史')).toBeTruthy();
   });
 });
 

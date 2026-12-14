@@ -20,7 +20,7 @@
 - 优先使用服务端权威的 `turnAttributions[]` 与 `turnId` 对齐各轮消息的 `promptId`，仅在缺失时回退到既有的 `toolCallId` / `record_artifact` 推断逻辑。
 - 通过可选注入的 `WebShellArtifactsProvider` 解耦 `useSessionArtifacts`，使嵌入式宿主与 Managed Agent 均可复用原生 `TurnOutputs` 与面板。
 - 在现有钩子旁增补纯数据宿主扩展回调（`artifact.resolveMeta`、`artifact.onClick`）及可探测能力标志 `WEB_SHELL_CAPABILITIES.supportsSessionArtifacts`。
-- 将 Managed Agent 交付产物接口（`/api/agent/web-shell/v1/deliverables/{query,get,create,delete}` 与 `/v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content`）及 `artifact.*` SSE 事件接入 `ManagedAgentWebShell` 与 `ManagedSessionsPage`，与既有 stdout/stderr 工具输出捕获完全隔离。
+- 将 Managed Agent 交付产物接口（`/api/agent/web-shell/v1/deliverables/query` 与 `/v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content`）及 `artifact.*` SSE 事件接入 `ManagedAgentWebShell` 与 `ManagedSessionsPage`，与既有 stdout/stderr 工具输出捕获完全隔离。
 
 ## 非目标
 
@@ -58,8 +58,8 @@
 
 `WebShellArtifactsProvider` 提供：
 
-- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })`
-- 可选 `readArtifactContent?(artifact, { signal? })`
+- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })` → `Promise<{ artifacts: readonly WebShellSessionArtifact[]; truncated?: boolean }>`（`turnId` 与 `turnIds` 为面向宿主 provider 的公开可选过滤参数，供按轮次查询使用；当前内建 Hook 按会话维度查询）。`truncated` 为可选字段；只有返回 `truncated: true` 面板才会展示列表已截断的提示，宿主若从不设置该字段，被截断的列表也会被当作完整列表呈现。
+- 可选 `readArtifactContent?(artifact, { sessionId?, signal? })`
 - 可选 `subscribe?(sessionId, onChange)`
 
 未提供 `artifactsProvider` 时（默认 daemon 模式），`useSessionArtifacts()` 执行完全不变的既有 daemon 路径（`actions.loadArtifacts()`、`restoredSnapshot`、`artifactsVersion`、`artifactCountHint`、`ownerGuard`）。提供自定义 provider 时（通过 `WebShellProps.artifactsProvider`、`WebShellCustomization.artifactsProvider` 或显式 hook 参数），沿用同样的有界会话缓存和请求代际防乱序机制。
@@ -79,10 +79,10 @@
 
 ### 5. Managed Agent 交付产物接入（`components/managed/`）
 
-- **客户端与 Provider**：在 `JavaManagedAgentClient` 新增 `queryDeliverables` 与 `fetchDeliverableContent`（`GET /v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content`）；在 `ManagedAgentProvider` 新增可选 `deliverables?: ManagedDeliverablesProvider`，与 `toolResults` 完全隔离。
+- **客户端与 Provider**：在 `JavaManagedAgentClient` 新增 `queryDeliverables` 与 `fetchDeliverableContent`（`GET /v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content?revision=<n>`，单次 GET 按 `revision` 锁定版本，不强制依赖宿主代理透出 `ETag`/`If-Match`）；在 `ManagedAgentProvider` 新增可选 `deliverables?: ManagedDeliverablesProvider`，与 `toolResults` 完全隔离。
 - **SSE 事件**：`java-managed-agent-event-projector.ts` 将 `artifact.created`、`artifact.updated`、`artifact.removed` 映射为 `'artifact_changed'`；`managed-session-messages.ts` 跳过 `'artifact_changed'`，避免切分流式回答气泡；`use-managed-session.ts` 维护递增的 `deliverablesVersion` 计数器并在事件/重同步时触发刷新。
-- **适配层与 Hook**：`managed-deliverables-adapter.ts` 将 snake_case 的 `PublicDeliverableArtifact` 映射为 camelCase 的 `WebShellSessionArtifact`，映射可选的 `metadata.role`（`'reference' | 'deliverable'`）并做 `http:`/`https:` URL 校验；`use-managed-deliverables.ts` 负责拉取、随 `deliverablesVersion` 刷新、对老服务端 404/405 静默降级及流式下载。
-- **UI 接线**：`ManagedAgentWebShell` 将可选的 `filterArtifact`、`artifact`、`artifactsProvider`、`onRightPanelOpen` 透传给 `WebShellCustomizationProvider`；`ManagedSessionsPage` 向 `<ChatSurface transcriptProps={...} />` 传入 `turnArtifacts`、`onOpenRequest` 与 `onDownloadArtifact`，在 `home`（`ChatContextHeader`）与独立头部均提供交付产物入口，并通过 `ManagedDeliverablePanel` 提供列表/详情查看（支持小体积文本/图片的按需内联预览），不触碰 `ManagedToolResultPanel` 与 `ManagedArtifactLibraryPage`。
+- **适配层与 Hook**：`managed-deliverables-adapter.ts` 将 snake_case 的 `PublicDeliverableArtifact` 映射为 camelCase 的 `WebShellSessionArtifact`，映射可选的 `metadata.role`（`'reference' | 'deliverable'`）、做 `http:`/`https:` URL 校验，并将分页限制在 10 页 × 50 条以内（若 `hasMore` 仍为 `true` 则向上透出 `truncated: true`）；`use-managed-deliverables.ts` 负责拉取、随 `deliverablesVersion` 刷新、对老服务端 404/405/501 静默降级及流式下载。
+- **UI 接线**：`ManagedAgentWebShell` 将可选的 `filterArtifact`、`artifact`、`artifactsProvider`、`onRightPanelOpen` 透传给 `WebShellCustomizationProvider`；`ManagedSessionsPage` 向 `<ChatSurface transcriptProps={...} />` 传入 `turnArtifacts`、`onTurnOutputOpen` 与 `onDownloadArtifact`，在 `home`（`ChatContextHeader`）与独立头部均提供交付产物入口，并通过 `ManagedDeliverablePanel` 提供列表/详情查看（`truncated` 为真时展示截断提示，并支持按需内联预览——在拉取前按 `sizeBytes` 且在运行期按 `blob.size` 双重限制为 256 KiB），不触碰 `ManagedToolResultPanel` 与 `ManagedArtifactLibraryPage`。
 
 ## 设计决策与权衡
 
@@ -92,7 +92,7 @@
 
 ## 约束与风险
 
-- **服务端兼容性**：未升级 `#19889` 的老 Managed Agent 服务端访问 `/deliverables/query` 会返回 404/405，`use-managed-deliverables.ts` 需将其降级为空列表而非弹出报错横幅。
+- **服务端兼容性**：未升级 `#19889` 的老 Managed Agent 服务端访问 `/deliverables/query` 会返回 404/405/501，`use-managed-deliverables.ts` 需将其降级为空列表而非弹出报错横幅。
 - **Daemon 零回归**：不修改 daemon 连接、追赶（catch-up）、`restoredSnapshot`、`artifactsVersion` 与旧 `toolCallId` 推断逻辑。
 - **外链安全**：Managed 交付产物 URL 在渲染与打开前均通过 `URL` 解析严格限制为 `http:` 与 `https:`。
 
@@ -100,10 +100,10 @@
 
 在 `packages/web-shell` 执行定向单测与类型检查：
 
-1. `turnOutputSelectors.test.ts`：覆盖跨轮 `turnAttributions[]`、无 `toolCallId` 的 `turnId` 归属、`removed` 处理及旧 `toolCallId` 兜底不变。
-2. `useSessionArtifacts.test.tsx`：覆盖默认 daemon 路径不变，以及自定义 `artifactsProvider` 加载、订阅刷新、缓存与错误隔离。
-3. `TurnOutputs.dom.test.tsx` 与 `TurnOutputs.test.ts`：覆盖 `resolveMeta`、`onClick` 拦截与回退、`clickable: false`、非字节产物降级及既有 daemon 行为不变。
-4. `managed-deliverables.test.ts` 与 `ManagedDeliverablePanel.test.tsx`：覆盖 OpenAPI 字段映射、`http/https` 校验、`artifact.*` 事件投影不切分气泡、`accepted` 写入 `promptId` 以及 `ManagedDeliverablePanel` 渲染/下载/降级。
+1. `session-artifact-contract.test.tsx` 与 `turnOutputSelectors.test.ts`：覆盖跨轮 `turnAttributions[]`、无 `toolCallId` 的 `turnId` 归属、`removed` 处理、`getDeliverableDetailFields` 及旧 `toolCallId` 兜底不变。
+2. `useSessionArtifacts.test.tsx` 与 `session-artifact-contract.test.tsx`：覆盖默认 daemon 路径不变，以及自定义 `artifactsProvider` 加载、订阅刷新、缓存与错误隔离。
+3. `TurnOutputs.dom.test.tsx`、`ArtifactsListPanel.test.tsx` 与 `session-artifact-contract.test.tsx`：覆盖 `resolveMeta`、`onClick` 拦截与回退、`clickable: false`、非字节产物降级及既有 daemon 行为不变。
+4. `managed-deliverables.test.tsx`：覆盖 OpenAPI 字段映射、`http/https` 校验、`artifact.*` 事件投影不切分气泡、`accepted` 写入 `promptId`、分页截断提示、256 KiB 运行期内联预览上限以及 `ManagedDeliverablePanel` 渲染/国际化/下载/降级。
 5. `packages/web-shell` TypeScript 类型检查（`npm run typecheck`）。
 
 ## 验收标准
