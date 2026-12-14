@@ -1,0 +1,492 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  DaemonSessionProvider,
+  useConnection,
+  useSession,
+} from '@qwen-code/web-shell/daemon-react-sdk';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
+import {
+  ArrowLeftIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  ExternalLinkIcon,
+  Maximize2Icon,
+  PanelRightIcon,
+  XIcon,
+} from 'lucide-react';
+import { AssistantTurnSettlementObserver } from '../../assistant-turn-settlement';
+import {
+  WEB_SHELL_HISTORY_PAGE_SIZE,
+  WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
+} from '../../constants/sessions';
+import { WebShellCustomizationProvider } from '../../customization';
+import { useSuspendDaemonSessionEventStream } from '../../daemon/session/session-event-stream.js';
+import { useI18n } from '../../i18n';
+import { McpAppVisibilityContext } from '../../mcpAppHostContext';
+import { randomUUID } from '../../utils/random-uuid.js';
+import { workspaceLabelForCwd } from '../../utils/workspace';
+import { ChatPane } from '../ChatPane';
+import { ErrorBoundary } from '../ErrorBoundary';
+import { SessionPrBadge } from '../SessionPrBadge';
+import { Button } from '../ui/button';
+import {
+  isCurrentSession,
+  openSessionContext,
+  type SessionCard,
+} from './overview-model';
+import type { OverviewSideSessionNavigation } from './overview-side-session-model';
+import type { OverviewSideSessionHost } from './overview-side-session-types';
+import styles from './OverviewSideSessionPane.module.css';
+
+function SidePaneLiveReporter({
+  identity,
+  sessionId,
+  onReport,
+}: {
+  identity: string;
+  sessionId: string;
+  onReport: (identity: string, live: boolean) => void;
+}) {
+  const { connection } = useSession();
+  const live =
+    connection.status === 'connected' && connection.sessionId === sessionId;
+  useEffect(() => {
+    onReport(identity, live);
+    return () => onReport(identity, false);
+  }, [identity, live, onReport]);
+  return null;
+}
+
+function SidePaneArchivedReporter({
+  identity,
+  onArchived,
+}: {
+  identity: string;
+  onArchived: (identity: string, archived: boolean) => void;
+}) {
+  const { connection } = useSession();
+  const archived =
+    connection.sessionArchived === true &&
+    connection.status === 'disconnected' &&
+    connection.sessionId === undefined;
+  useEffect(() => {
+    onArchived(identity, archived);
+    return () => onArchived(identity, false);
+  }, [archived, identity, onArchived]);
+  return null;
+}
+
+function isEditableOrTerminalTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT' ||
+    target.isContentEditable
+  ) {
+    return true;
+  }
+  return Boolean(
+    target.closest(
+      '[contenteditable="true"], [role="textbox"], .xterm, [data-web-terminal]',
+    ),
+  );
+}
+
+function hasOpenModalSurface(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(
+    document.querySelector(
+      '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+    ),
+  );
+}
+
+export function OverviewSidePanelToggle({
+  enabled,
+  onToggle,
+}: {
+  enabled: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant={enabled ? 'secondary' : 'outline'}
+      aria-pressed={enabled}
+      title={t('sessionsOverview.sidePanelToggleHint')}
+      data-web-shell-overview-side-toggle
+      onClick={onToggle}
+    >
+      <PanelRightIcon data-icon="inline-start" />
+      {t('sessionsOverview.sidePanelToggle')}
+    </Button>
+  );
+}
+
+export interface OverviewSideSessionPaneProps {
+  card: SessionCard;
+  identity: string;
+  sessionSummary?: DaemonSessionSummary;
+  registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
+  scopeByWorkspace: boolean;
+  overlay: boolean;
+  host: OverviewSideSessionHost;
+  navigation: OverviewSideSessionNavigation;
+  canOpenInNewTab: boolean;
+  onNavigate: (card: SessionCard) => void;
+  onOpenFullScreen: (card: SessionCard) => void;
+  onOpenInNewTab: (sessionId: string) => void;
+  onClose: () => void;
+}
+
+export function OverviewSideSessionPane({
+  card,
+  identity,
+  sessionSummary,
+  registeredWorkspaces,
+  scopeByWorkspace,
+  overlay,
+  host,
+  navigation,
+  canOpenInNewTab,
+  onNavigate,
+  onOpenFullScreen,
+  onOpenInNewTab,
+  onClose,
+}: OverviewSideSessionPaneProps) {
+  const { t } = useI18n();
+  const outerConnection = useConnection();
+  const [instanceId] = useState(() => randomUUID());
+  const [liveIdentity, setLiveIdentity] = useState<string | null>(null);
+  const [archivedIdentity, setArchivedIdentity] = useState<string | null>(null);
+
+  const paneLive = liveIdentity === identity;
+  const paneArchived = archivedIdentity === identity;
+
+  const matchesOuterSession = isCurrentSession(
+    card,
+    outerConnection.sessionId,
+    outerConnection.workspaceCwd,
+    outerConnection.sessionContext?.kind,
+  );
+
+  // Suspend the outer main-chat SSE stream only while the side pane holds a
+  // healthy live connection to the exact same session + context AND the outer
+  // stream has already settled (not mid-connect or catching up).
+  useSuspendDaemonSessionEventStream(
+    paneLive &&
+      matchesOuterSession &&
+      outerConnection.status === 'connected' &&
+      !outerConnection.loadingTranscript &&
+      !outerConnection.catchingUp,
+  );
+
+  const handleReportLive = useCallback((reportedId: string, live: boolean) => {
+    setLiveIdentity((current) => {
+      if (live) return reportedId;
+      return current === reportedId ? null : current;
+    });
+  }, []);
+
+  const handleReportArchived = useCallback(
+    (reportedId: string, archived: boolean) => {
+      setArchivedIdentity((current) => {
+        if (archived) return reportedId;
+        return current === reportedId ? null : current;
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+      ) {
+        const target =
+          event.key === 'ArrowUp' ? navigation.previous : navigation.next;
+        if (!target) return;
+        event.preventDefault();
+        onNavigate(target);
+        return;
+      }
+      if (
+        event.key === 'Escape' &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey
+      ) {
+        if (hasOpenModalSurface() || isEditableOrTerminalTarget(event.target)) {
+          return;
+        }
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navigation.next, navigation.previous, onClose, onNavigate]);
+
+  const sessionContext = openSessionContext(card);
+  const providerWorkspaceCwd = sessionContext
+    ? undefined
+    : scopeByWorkspace
+      ? card.workspaceCwd
+      : undefined;
+  const workspaceDisplayLabel = sessionContext
+    ? t('sidebar.noWorkspace')
+    : workspaceLabelForCwd(card.workspaceCwd, registeredWorkspaces);
+
+  const chatPane = (
+    <ChatPane
+      sessionId={card.sessionId}
+      title={card.label}
+      sessionSummary={sessionSummary}
+      workspaceCwd={sessionContext ? undefined : card.workspaceCwd}
+      embedded
+      isActive
+      reportCatalogTurnCompletion={!matchesOuterSession}
+      onError={host.onError}
+      onImageIngestionNotice={host.onImageIngestionNotice}
+      onSlashCommand={host.onSlashCommand}
+      modelManagement={host.modelManagement}
+      unavailableModels={host.unavailableModels}
+      mountUnavailableModelTooltip={host.mountUnavailableModelTooltip}
+      onOpenGoals={host.onOpenGoals}
+      onRightPanelOpen={host.onRightPanelOpen}
+      onOpenMonitor={host.onOpenMonitor}
+      onPaneArtifactsChange={host.onPaneArtifactsChange}
+      registerContextUsageControls={host.registerContextUsageControls}
+      onBeforeContextCompress={host.onBeforeContextCompress}
+      onOpenContextUsage={host.onOpenContextUsage}
+      messageTurnOutputs={host.messageTurnOutputs}
+      sessionWorkflowEnabled={host.sessionWorkflowEnabled}
+      showResponseTokensPerSecond={host.showResponseTokensPerSecond}
+      planControlVisible={host.planControlVisible}
+    />
+  );
+
+  return (
+    <section
+      className={styles.pane}
+      aria-label={t('sessionsOverview.sidePaneRegion')}
+      data-web-shell-overview-side-pane
+      data-web-shell-overview-side-session-id={card.sessionId}
+      data-web-shell-overview-side-mode={overlay ? 'overlay' : 'split'}
+    >
+      <header className={styles.paneHeader}>
+        {overlay && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={onClose}
+            aria-label={t('sessionsOverview.sidePaneBack')}
+            title={t('sessionsOverview.sidePaneBack')}
+            data-web-shell-overview-side-back
+          >
+            <ArrowLeftIcon className="size-4 rtl:-scale-x-100" />
+          </Button>
+        )}
+        <div className={styles.paneIdentity}>
+          <div className={styles.paneTitleRow}>
+            <span
+              className={styles.paneTitle}
+              title={card.label}
+              data-web-shell-overview-side-title
+            >
+              {card.label}
+            </span>
+            <SessionPrBadge prs={card.prs ?? []} sessionId={card.sessionId} />
+          </div>
+          <div className={styles.paneMeta}>
+            <span
+              className={styles.paneMetaText}
+              title={sessionContext ? workspaceDisplayLabel : card.workspaceCwd}
+            >
+              {workspaceDisplayLabel}
+            </span>
+            {card.gitBranch && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className={styles.paneMetaText} title={card.gitBranch}>
+                  {card.gitBranch}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+        <div className={styles.paneActions}>
+          {navigation.total > 0 && (
+            <>
+              <span
+                className={styles.queueCounter}
+                data-web-shell-overview-side-counter
+              >
+                {navigation.position !== null
+                  ? `${navigation.position} / ${navigation.total}`
+                  : `– / ${navigation.total}`}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={!navigation.previous}
+                onClick={() => {
+                  if (navigation.previous) onNavigate(navigation.previous);
+                }}
+                aria-label={t('sessionsOverview.sidePanePrevious')}
+                title={t('sessionsOverview.sidePanePrevious')}
+                data-web-shell-overview-side-prev
+              >
+                <ChevronUpIcon className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={!navigation.next}
+                onClick={() => {
+                  if (navigation.next) onNavigate(navigation.next);
+                }}
+                aria-label={t('sessionsOverview.sidePaneNext')}
+                title={t('sessionsOverview.sidePaneNext')}
+                data-web-shell-overview-side-next
+              >
+                <ChevronDownIcon className="size-4" />
+              </Button>
+            </>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => onOpenFullScreen(card)}
+            aria-label={t('sessionsOverview.sidePaneOpenFull')}
+            title={t('sessionsOverview.sidePaneOpenFull')}
+            data-web-shell-overview-side-open-full
+          >
+            <Maximize2Icon className="size-3.5" />
+          </Button>
+          {canOpenInNewTab && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => onOpenInNewTab(card.sessionId)}
+              aria-label={t('sessionsOverview.sidePaneOpenNewTab')}
+              title={t('sessionsOverview.sidePaneOpenNewTab')}
+              data-web-shell-overview-side-open-tab
+            >
+              <ExternalLinkIcon className="size-3.5" />
+            </Button>
+          )}
+          {!overlay && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onClose}
+              aria-label={t('sessionsOverview.sidePaneClose')}
+              title={t('sessionsOverview.sidePaneClose')}
+              data-web-shell-overview-side-close
+            >
+              <XIcon className="size-4" />
+            </Button>
+          )}
+        </div>
+      </header>
+      {paneArchived && (
+        <div
+          className={styles.archivedBanner}
+          role="status"
+          data-web-shell-overview-side-archived
+        >
+          {t('sessionsOverview.sidePaneArchivedNotice')}
+        </div>
+      )}
+      <div className={styles.paneBody}>
+        <ErrorBoundary
+          label={`overview-side-pane:${card.sessionId}`}
+          resetKeys={[identity]}
+          fallback={(error) => (
+            <div className={styles.paneError} role="alert">
+              <div className={styles.paneErrorTitle}>
+                {t('sessionsOverview.sidePaneError')}
+              </div>
+              <div className={styles.paneErrorMessage}>{error.message}</div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={onClose}
+              >
+                {t('sessionsOverview.sidePaneClose')}
+              </Button>
+            </div>
+          )}
+        >
+          <DaemonSessionProvider
+            key={identity}
+            sessionId={card.sessionId}
+            sessionContext={sessionContext}
+            workspaceCwd={providerWorkspaceCwd}
+            clientId={`overview-side:${instanceId}:${sessionContext ? 'standalone' : 'ws'}:${card.sessionId}`}
+            autoConnect
+            historyPageSize={
+              host.historyPageSize ?? WEB_SHELL_HISTORY_PAGE_SIZE
+            }
+            subagentTranscriptMode="summary"
+            maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
+            suppressOwnUserEcho
+            restartEventStreamOnPrompt={host.restartSseOnPrompt}
+          >
+            <SidePaneLiveReporter
+              identity={identity}
+              sessionId={card.sessionId}
+              onReport={handleReportLive}
+            />
+            <SidePaneArchivedReporter
+              identity={identity}
+              onArchived={handleReportArchived}
+            />
+            {host.onAssistantTurnSettled ? (
+              <AssistantTurnSettlementObserver
+                onAssistantTurnSettled={host.onAssistantTurnSettled}
+              />
+            ) : null}
+            <McpAppVisibilityContext.Provider
+              value={host.mcpAppsVisible ?? true}
+            >
+              {host.customization ? (
+                <WebShellCustomizationProvider value={host.customization}>
+                  {chatPane}
+                </WebShellCustomizationProvider>
+              ) : (
+                chatPane
+              )}
+            </McpAppVisibilityContext.Provider>
+          </DaemonSessionProvider>
+        </ErrorBoundary>
+      </div>
+    </section>
+  );
+}

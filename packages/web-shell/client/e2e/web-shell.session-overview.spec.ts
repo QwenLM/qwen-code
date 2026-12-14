@@ -235,12 +235,100 @@ test('details button supports keyboard and Escape restores focus without navigat
   await expect(dialog).toHaveCount(0);
 });
 
-test('row opens a session without selecting it @smoke', async ({ page }) => {
+test('row opens an interactive side session without selecting it and supports full-screen jump or opt-out @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const panel = page.locator('[data-web-shell-session-panel]');
   const idle = panel.getByRole('row').filter({ hasText: 'Idle fixture' });
   await idle.locator('[data-web-shell-session-status]').click();
+  // Default on wide screens: keep overview mounted in compact queue mode and
+  // open the interactive session on the right without checking the row.
+  await expect(panel).toBeVisible();
+  await expect(panel).toHaveAttribute(
+    'data-web-shell-overview-compact',
+    'true',
+  );
+  await expect(panel.getByRole('checkbox', { checked: true })).toHaveCount(0);
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  await expect(sidePane).toBeVisible();
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-session-id',
+    'idle-session',
+  );
+  await expect(
+    sidePane.locator('[data-web-shell-overview-side-title]'),
+  ).toHaveText('Idle fixture');
+
+  // Switch sessions via the queue Previous button and close to restore full columns.
+  await sidePane.locator('[data-web-shell-overview-side-prev]').click();
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-session-id',
+    'running-session',
+  );
+  await sidePane.locator('[data-web-shell-overview-side-close]').click();
+  await expect(sidePane).toHaveCount(0);
+  await expect(
+    panel.getByRole('columnheader', { name: 'Status' }),
+  ).toBeVisible();
+
+  // Open again in side pane and jump to full-screen chat.
+  await panel
+    .getByRole('row')
+    .filter({ hasText: 'Idle fixture' })
+    .locator('[data-web-shell-session-status]')
+    .click();
+  await expect(sidePane).toBeVisible();
+  await sidePane.locator('[data-web-shell-overview-side-open-full]').click();
   await expect(panel).toHaveCount(0);
   await expect(page).toHaveURL(/\/session\/idle-session/);
+});
+
+test('toggling side panel off restores direct full-page navigation @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const panel = page.locator('[data-web-shell-session-panel]');
+  const toggle = panel.locator('[data-web-shell-overview-side-toggle]');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await panel
+    .getByRole('row')
+    .filter({ hasText: 'Idle fixture' })
+    .locator('[data-web-shell-session-status]')
+    .click();
+  await expect(panel).toHaveCount(0);
+  await expect(page).toHaveURL(/\/session\/idle-session/);
+});
+
+test('narrow viewport opens side session as an overlay and preserves filters on back @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 820 });
+  const panel = page.locator('[data-web-shell-session-panel]');
+  const search = panel.getByRole('textbox', {
+    name: 'Search title, branch, PR or ID…',
+  });
+  await search.fill('Approve');
+  await expect(panel.locator('[data-web-shell-session-title]')).toHaveText([
+    'Approve fixture',
+  ]);
+  await panel
+    .getByRole('button', { name: 'Approve fixture', exact: true })
+    .click();
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  await expect(sidePane).toBeVisible();
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-mode',
+    'overlay',
+  );
+  await sidePane.locator('[data-web-shell-overview-side-back]').click();
+  await expect(sidePane).toHaveCount(0);
+  await expect(search).toHaveValue('Approve');
+  await expect(panel.locator('[data-web-shell-session-title]')).toHaveText([
+    'Approve fixture',
+  ]);
 });
 
 test('keeps text selection and rename drafts in the overview @smoke', async ({

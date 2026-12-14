@@ -183,3 +183,29 @@
 .colorPurple {
   background: var(--agent-purple-600);
 }
+
+.compactQueue .desktopGroupBadges {
+  display: none;
+}
+
+.compactQueue .mobileProgressStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  white-space: normal;
+}
+
+.activeRow,
+.activeRow > td {
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+}
+
+.activeRow > td:first-child {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+:global([dir='rtl']) .activeRow > td:first-child {
+  box-shadow: inset -3px 0 0 var(--primary);
+}
