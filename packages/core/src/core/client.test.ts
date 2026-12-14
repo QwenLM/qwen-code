@@ -6862,8 +6862,8 @@ describe('Gemini Client (client.ts)', () => {
   describe('tryCompressChatFast', () => {
     let mcTmpDir: string;
 
-    // Real on-disk files so client.ts's `fsPromises.stat(filePath)` succeeds.
-    // `node:fs` is mocked but `node:fs/promises` is not.
+    // Real on-disk files so the disarm path's `fsPromises.stat(filePath)`
+    // succeeds. `node:fs` is mocked but `node:fs/promises` is not.
     beforeEach(async () => {
       mcTmpDir = await mkdtemp(join(tmpdir(), 'qwen-compress-fast-'));
     });
