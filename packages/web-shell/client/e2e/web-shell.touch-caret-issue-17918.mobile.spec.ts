@@ -827,7 +827,9 @@ async function openLayoutComposer(page: Page, baseURL: unknown) {
   // The dev module graph can fill Chrome's default 250-entry Resource Timing
   // buffer and evict early module URLs that the touch-caret helpers resolve.
   await page.addInitScript(() => {
-    performance.setResourceTimingBufferSize(2000);
+    if (typeof performance.setResourceTimingBufferSize === 'function') {
+      performance.setResourceTimingBufferSize(2000);
+    }
   });
   const scenario = createWebShellDaemonScenario();
   const daemon = await installMockDaemon(page, scenario, {
