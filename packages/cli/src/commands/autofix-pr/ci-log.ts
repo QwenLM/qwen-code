@@ -65,7 +65,7 @@ export function tailJob(name: string, log: string, limit: number): string[] {
  * `Number.isInteger`, so an oversized token would round to a different id
  * (or to exponent form in the URL) here while `autofix_pr` refuses it.
  */
-function assertJobId(value: number, shown: string, what = '--job-ids'): void {
+function assertJobId(value: number, shown: string, what: string): void {
   assertPositiveInteger(value, what);
   if (!Number.isSafeInteger(value)) {
     throw new TypeError(`${what} must be positive integers, got ${shown}`);

@@ -110,6 +110,7 @@ import {
 import { requireWorktree } from './worktree.js';
 import { refusalOf, type RefusalCode } from './refusal.js';
 import {
+  createPrepareClone,
   graphqlPrepare,
   isGraphql,
   neutralizePrepareEnv,
@@ -237,20 +238,12 @@ describe('runPrepare (real git)', () => {
     JSON.parse(mocks.stdout.mock.calls.at(-1)![0]) as Record<string, unknown>;
 
   beforeEach(() => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-prepare-')));
-    const src = join(dir, 'src');
-    run(dir, 'init', '-q', '-b', 'main', src);
-    run(src, 'config', 'user.email', 't@example.com');
-    run(src, 'config', 'user.name', 't');
-    run(src, 'commit', '-q', '--allow-empty', '-m', 'base');
-    run(src, 'checkout', '-q', '-b', 'feat');
-    run(src, 'commit', '-q', '--allow-empty', '-m', 'feature');
-    headSha = run(src, 'rev-parse', 'HEAD');
-    const bare = join(dir, 'bare.git');
-    run(dir, 'clone', '-q', '--bare', src, bare);
-    run(bare, 'update-ref', 'refs/pull/7/head', headSha);
-    clone = join(dir, 'clone');
-    run(dir, 'clone', '-q', bare, clone);
+    // Shared with prepare.graphql.test.ts; this suite keeps its own git
+    // identity because later cases commit in repositories of their own.
+    const fx = createPrepareClone('autofix-prepare-', false, run);
+    dir = fx.dir;
+    clone = fx.clone;
+    headSha = fx.headSha;
 
     mocks.gh.mockImplementation((...args: string[]) => {
       if (isGraphql(args))

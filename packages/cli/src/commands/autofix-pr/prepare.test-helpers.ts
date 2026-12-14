@@ -84,16 +84,23 @@ export function createPrepareClone(
   // The in-place cases need the clone already on the PR head branch; the
   // worktree cases start from the default branch.
   checkoutMain = true,
+  // A suite that keeps one git identity for its whole run (later cases commit
+  // in repositories of their own) passes its `run` and owns its disposal.
+  existingRun?: (cwd: string, ...args: string[]) => string,
 ): PrepareClone {
-  const gitHome = mkdtempSync(join(tmpdir(), 'autofix-prepare-git-'));
-  const gitConfig = join(gitHome, 'config');
-  writeFileSync(gitConfig, '[user]\n\tname = t\n\temail = t@example.com\n');
-  const run = (cwd: string, ...args: string[]) =>
-    execFileSync('git', args, {
-      cwd,
-      encoding: 'utf8',
-      env: { ...process.env, GIT_CONFIG_GLOBAL: gitConfig },
-    }).trim();
+  let gitHome: string | undefined;
+  let run = existingRun;
+  if (!run) {
+    gitHome = mkdtempSync(join(tmpdir(), 'autofix-prepare-git-'));
+    const gitConfig = join(gitHome, 'config');
+    writeFileSync(gitConfig, '[user]\n\tname = t\n\temail = t@example.com\n');
+    run = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, {
+        cwd,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_GLOBAL: gitConfig },
+      }).trim();
+  }
 
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   const src = join(dir, 'src');
@@ -118,7 +125,7 @@ export function createPrepareClone(
     run,
     dispose: () => {
       rmSync(dir, { recursive: true, force: true });
-      rmSync(gitHome, { recursive: true, force: true });
+      if (gitHome) rmSync(gitHome, { recursive: true, force: true });
     },
   };
 }
