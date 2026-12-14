@@ -56,7 +56,7 @@
 - **`packages/cli/src/serve/server/session-list.ts`：**
   - 从 `bridge.listWorkspaceSessions(workspaceCwd)` 提取持有非空值的 `liveAuthoritativePromptTimes`（`Map<string, string>`）与 `liveAuthoritativeRecencyTimes`（`Map<string, string>`）。
   - `enrichPromptTimes`：命中 `liveAuthoritativePromptTimes` 的活会话直接赋值并跳过批扫候选收集与 `service.getLastUserPromptAt`。未携带内存权威值的活会话（新建尚无提问、刚 rewind 后、managed 引擎或旧 mock）平滑回退既有磁盘读取。
-  - `enrichRecencyTimes`：命中 `liveAuthoritativeRecencyTimes` 的活会话直接保留权威 `recencyAt`，分页持久化下界 `persistedTimes` 优先取 `recencyCache?.get(session.sessionId)?.value ?? session.recencyAt ?? session.createdAt`，零 `service.getSessionRecencyAt` 读盘调用。
+  - `enrichRecencyTimes`：命中 `liveAuthoritativeRecencyTimes` 的活会话把权威值并入展示用 `recencyAt`（取行内值、内存权威值与已缓存持久化值三者中较晚者），分页持久化下界 `persistedTimes` 取 `recencyCache?.get(session.sessionId)?.value ?? session.createdAt`，零 `service.getSessionRecencyAt` 读盘调用。内存权威值**刻意不参与**下界链：它可能比任何持久化值都新，若以其作下界会在游标携带的会话 ID 到达其持久化位置之前就将其丢弃。
 
 ### 3.2 跨请求 per-file prompt-time single-flight
 

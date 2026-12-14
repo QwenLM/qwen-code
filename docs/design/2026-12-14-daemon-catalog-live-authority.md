@@ -56,7 +56,7 @@ To remain strictly orthogonal to sibling 0.30.0 optimization slices, this change
 - **`packages/cli/src/serve/server/session-list.ts`:**
   - Collect `liveAuthoritativePromptTimes` (`Map<string, string>`) and `liveAuthoritativeRecencyTimes` (`Map<string, string>`) from `bridge.listWorkspaceSessions(workspaceCwd)` for live entries carrying defined values.
   - In `enrichPromptTimes`: if `liveAuthoritativePromptTimes` has an entry for `session.sessionId`, assign it directly and skip batch candidate collection and `service.getLastUserPromptAt`. Live sessions without an authoritative memory value (fresh pre-prompt sessions, post-rewind sessions, managed sessions, or legacy mocks) fall back cleanly to the existing disk path.
-  - In `enrichRecencyTimes`: if `liveAuthoritativeRecencyTimes` has an entry for `session.sessionId`, preserve the authoritative merged `recencyAt` and derive pagination floor `persistedTimes` from `recencyCache?.get(session.sessionId)?.value ?? session.recencyAt ?? session.createdAt` without calling `service.getSessionRecencyAt`.
+  - In `enrichRecencyTimes`: if `liveAuthoritativeRecencyTimes` has an entry for `session.sessionId`, merge it into the displayed `recencyAt` (taking the later of the row value, the live authority, and any cached persisted value) and derive the pagination floor `persistedTimes` from `recencyCache?.get(session.sessionId)?.value ?? session.createdAt` without calling `service.getSessionRecencyAt`. The in-memory authority deliberately does **not** participate in the floor chain: it can be newer than anything durable, and flooring at it would drop carried cursor IDs before their persisted position is reached.
 
 ### 3.2 Cross-Request Per-File Prompt-Time Single-Flight
 
