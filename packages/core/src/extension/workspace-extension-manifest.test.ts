@@ -1069,6 +1069,31 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(extensions[old.id]!.workspaceOverrides).toEqual({});
   });
 
+  it('keeps a later disable of the incoming slot on declaration failure', async () => {
+    const { manager, store, old, v2, wsMain } = await setupSiblingInstall();
+    failDeclarationWrite(store, wsMain, async (snapshot) => {
+      const id = store.getWorkspaceExtensionId(snapshot, 'foo', wsMain)!;
+      const incoming = { id, name: 'foo' };
+      const updated = await store.setWorkspaceActivation(
+        incoming,
+        wsMain,
+        'disabled',
+      );
+      expect(updated.extensions[id]!.artifactGeneration).toBe(
+        snapshot.extensions[id]!.artifactGeneration,
+      );
+    });
+
+    await expect(install(manager, wsMain, v2)).rejects.toThrow(/Cannot update/);
+    const { extensions } = await store.readSnapshot();
+    const incoming = Object.keys(extensions).find((id) => id !== old.id)!;
+    const workspace = canonicalizeWorkspacePath(wsMain);
+    expect({
+      incoming: extensions[incoming]!.workspaceOverrides[workspace],
+      old: extensions[old.id]!.workspaceOverrides[workspace],
+    }).toEqual({ incoming: 'disabled', old: undefined });
+  });
+
   it('restores a disable that landed just before the artifact commit', async () => {
     const { manager, store, old, v2, wsMain } = await setupSiblingInstall();
     failDeclarationWrite(store, wsMain, undefined, async () => {
