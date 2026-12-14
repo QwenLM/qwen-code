@@ -12,6 +12,7 @@
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -36,6 +37,11 @@ import type {
 import { makeBridge } from './server-default-bridge-wiring.test-helpers.js';
 
 const execFileAsync = promisify(execFile);
+
+// These arms run real git worktree add/remove against temporary repositories;
+// under runner contention the default 5s ceiling flakes without any real hang.
+const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
 const mockWt = vi.hoisted(() => ({
   impl: undefined as ((cwd?: string) => Record<string, unknown>) | undefined,
