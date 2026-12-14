@@ -5,7 +5,8 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { AuthType, type AvailableModel } from '@qwen-code/qwen-code-core';
+import type { AvailableModel } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { modelCommand } from './modelCommand.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';

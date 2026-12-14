@@ -7,7 +7,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { Box } from 'ink';
 import { renderWithProviders } from '../../test-utils/render.js';
-import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core';
+import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
 import { OutputStyleDialog } from './OutputStyleDialog.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 

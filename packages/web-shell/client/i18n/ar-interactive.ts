@@ -2702,6 +2702,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'retry.none': 'لا يوجد طلب فاشل لإعادة محاولته.',
   'background.running': 'تعمل مهام في الخلفية',
   'background.processing': (v) => `جارٍ معالجة نتائج ${v?.['label'] ?? ''}`,
+  'background.peerFrom': (v) => `من جلسة أخرى (${v?.['who'] ?? ''})`,
+  'background.peerController': (v) => `وحدة تحكم (${v?.['who'] ?? ''})`,
+  'background.peerProcess': (v) => `عملية (${v?.['who'] ?? ''})`,
   'branch.failed': 'فشل تفريع الجلسة.',
   'branch.stale': 'لم يعد هذا الرد على مسار السجل النشط. تم تحديث النص.',
   'branch.staleRefreshFailed':

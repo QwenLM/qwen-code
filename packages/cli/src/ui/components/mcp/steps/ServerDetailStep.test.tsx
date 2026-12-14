@@ -6,7 +6,7 @@
 
 import { render } from 'ink-testing-library';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MCPServerStatus } from '@qwen-code/qwen-code-core';
+import { MCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import { useKeypress } from '../../../hooks/useKeypress.js';
 import { ServerDetailStep } from './ServerDetailStep.js';
 import type { MCPServerDisplayInfo } from '../types.js';
