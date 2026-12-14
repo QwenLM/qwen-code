@@ -7,6 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SOURCE_ROOTS } from '../ts-file-size-ratchet.mjs';
 
 const workflow = readFileSync('.github/workflows/repo-hygiene.yml', 'utf8');
 const runnerScriptPath = '.qwen/skills/repo-hygiene/scripts/run-agent.mjs';
@@ -925,4 +927,272 @@ describe('repo-hygiene PR label step', () => {
     expect(failed.status).toBe(0);
     expect(failed.out).toContain('Could not add label autofix/repo-hygiene');
   });
+});
+
+describe('repo-hygiene ratchet step-down', () => {
+  const STEP = 'Step down file-size ratchet';
+  const BRANCH = 'hygiene/test';
+  const MANIFEST = 'scripts/ts-file-size-ratchet.json';
+
+  it('runs a deterministic script inside the fix job, before the gate', () => {
+    const stepText = step(STEP);
+    expect(stepText).toBeTruthy();
+    expect(job('fix')).toContain(`name: '${STEP}'`);
+    expect(job('scan')).not.toContain(STEP);
+    expect(job('dedup')).not.toContain(STEP);
+    // No model call and no extra job: the patrol's token budget is untouched.
+    expect(stepText).not.toContain('run-agent.mjs');
+    expect(stepText).not.toContain('OPENAI_API_KEY');
+    expect(stepText).toContain(
+      "steps.dedup.outputs.open_prs_present == 'false'",
+    );
+    expect(stepText).toContain('node scripts/ratchet-step-down.mjs --write');
+    expect(stepText).toContain(
+      '--summary-file "${WORKDIR}/ratchet-step-down.md"',
+    );
+    expect(stepText).toContain(
+      'cat "${WORKDIR}/ratchet-step-down.md" >> "${GITHUB_STEP_SUMMARY}"',
+    );
+    // Before the gate, so the caps and the sandboxed verification cover the
+    // ratchet commit and a no-findings week still reaches the publish step.
+    expect(workflow.indexOf(`name: '${STEP}'`)).toBeLessThan(
+      workflow.indexOf("name: 'Gate on agent outcome'"),
+    );
+    // A dirty tree stays the gate's failure to report and salvage.
+    const body = stepBody(STEP);
+    expect(body.indexOf('git status --porcelain')).toBeLessThan(
+      body.indexOf('node scripts/ratchet-step-down.mjs'),
+    );
+    expect(body).toContain('git config core.hooksPath /dev/null');
+  });
+
+  // Replays the real step body against a throwaway repository that carries
+  // both ratchet scripts, so the deterministic script runs for real.
+  function withStepDownRepo(fn, { lines = 100, ceiling = 200 } = {}) {
+    withTmpDir((root) => {
+      const repo = join(root, 'repo');
+      const origin = join(root, 'origin.git');
+      const workdir = join(root, 'workdir');
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(workdir, { recursive: true });
+      // No GIT_AUTHOR_*/GIT_COMMITTER_* overrides: they would outrank the
+      // `git config user.*` the step writes and hide its identity contract.
+      const gitEnv = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+      };
+      const git = (args, cwd = repo) => {
+        const result = spawnSync('git', args, {
+          cwd,
+          env: gitEnv,
+          encoding: 'utf8',
+        });
+        if (result.status !== 0) {
+          throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+        }
+        return result.stdout;
+      };
+
+      git(['init', '-q']);
+      git(['config', 'user.email', 't@t']);
+      git(['config', 'user.name', 't']);
+      git(['config', 'commit.gpgsign', 'false']);
+      mkdirSync(join(repo, 'scripts'), { recursive: true });
+      for (const sourceRoot of SOURCE_ROOTS) {
+        mkdirSync(join(repo, sourceRoot), { recursive: true });
+      }
+      for (const name of [
+        'ts-file-size-ratchet.mjs',
+        'ratchet-step-down.mjs',
+      ]) {
+        copyFileSync(join('scripts', name), join(repo, 'scripts', name));
+      }
+      writeFileSync(
+        join(repo, 'packages/core/src/a.ts'),
+        'export const x = 1;\n'.repeat(lines),
+      );
+      writeFileSync(
+        join(repo, MANIFEST),
+        `${JSON.stringify(
+          {
+            largeFileThreshold: 10,
+            globalMaxLines: ceiling,
+            pins: { 'packages/core/src/a.ts': ceiling },
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      git(['add', '.']);
+      git(['commit', '-qm', 'base']);
+      git(['branch', '-M', 'main']);
+      spawnSync('git', ['clone', '-q', '--bare', repo, origin], {
+        env: gitEnv,
+        encoding: 'utf8',
+      });
+      git(['remote', 'add', 'origin', origin]);
+      git(['fetch', '-q', 'origin']);
+
+      const summary = join(root, 'step-summary.md');
+      writeFileSync(summary, '');
+      const script = join(root, 'step-down.sh');
+      writeFileSync(
+        script,
+        stepBody(STEP).replaceAll('${{ steps.branch.outputs.name }}', BRANCH),
+      );
+      const run = () =>
+        spawnSync('bash', ['-e', script], {
+          cwd: repo,
+          env: {
+            ...gitEnv,
+            WORKDIR: workdir,
+            GITHUB_STEP_SUMMARY: summary,
+            AUTOFIX_BOT: 'test-bot',
+          },
+          encoding: 'utf8',
+        });
+      const branchExists = () =>
+        spawnSync('git', ['rev-parse', '--verify', BRANCH], {
+          cwd: repo,
+          env: gitEnv,
+          encoding: 'utf8',
+        }).status === 0;
+
+      fn({ root, repo, workdir, git, summary, run, branchExists });
+    });
+  }
+
+  const readManifest = (repo) =>
+    JSON.parse(readFileSync(join(repo, MANIFEST), 'utf8'));
+
+  it.skipIf(!gitAvailable)(
+    'opens a ratchet-only commit when the agent produced no branch',
+    () => {
+      withStepDownRepo(({ repo, workdir, git, summary, run, branchExists }) => {
+        expect(branchExists()).toBe(false);
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        expect(branchExists()).toBe(true);
+        expect(
+          git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
+        ).toBe('1');
+        // Only the manifest is committed, and the tree is left clean.
+        expect(
+          git([
+            'diff-tree',
+            '--no-commit-id',
+            '--name-only',
+            '-r',
+            BRANCH,
+          ]).trim(),
+        ).toBe(MANIFEST);
+        expect(git(['status', '--porcelain'])).toBe('');
+        expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(150);
+        expect(git(['log', '-1', '--format=%an <%ae>', BRANCH]).trim()).toBe(
+          'test-bot <test-bot@users.noreply.github.com>',
+        );
+        // The gate requires both PR files even on a ratchet-only week.
+        expect(readFileSync(join(workdir, 'pr-title.txt'), 'utf8')).toContain(
+          'chore(scripts): step down TS file-size ratchet ceilings',
+        );
+        const body = readFileSync(join(workdir, 'pr-body.md'), 'utf8');
+        expect(body).toContain('no production code changed');
+        expect(body).toContain('### Step-downs (1)');
+        expect(readFileSync(summary, 'utf8')).toContain('### Step-downs (1)');
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(!gitAvailable)(
+    'creates no branch and no PR files when the ratchet is already tight',
+    () => {
+      withStepDownRepo(
+        ({ repo, workdir, summary, run, branchExists }) => {
+          const result = run();
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stdout).toContain('Ratchet already tight');
+          expect(branchExists()).toBe(false);
+          expect(existsSync(join(workdir, 'pr-title.txt'))).toBe(false);
+          expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(150);
+          // The drift report is still published on a quiet week.
+          expect(readFileSync(summary, 'utf8')).toContain('### Step-downs (0)');
+        },
+        { ceiling: 150 },
+      );
+    },
+    60_000,
+  );
+
+  it.skipIf(!gitAvailable)(
+    'leaves a dirty tree to the gate without writing anything',
+    () => {
+      withStepDownRepo(({ repo, workdir, summary, run, branchExists }) => {
+        writeFileSync(join(repo, 'packages/core/src/a.ts'), 'dirty\n');
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain('Working tree is dirty');
+        expect(branchExists()).toBe(false);
+        expect(readFileSync(summary, 'utf8')).toBe('');
+        expect(existsSync(join(workdir, 'pr-title.txt'))).toBe(false);
+        expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(200);
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(!gitAvailable)(
+    'reports drift without raising the ceiling or failing the run',
+    () => {
+      withStepDownRepo(
+        ({ repo, summary, run, branchExists }) => {
+          const result = run();
+          expect(result.status, result.stderr).toBe(0);
+          expect(branchExists()).toBe(false);
+          expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(150);
+          const report = readFileSync(summary, 'utf8');
+          expect(report).toContain(
+            '### Drifted files — over ceiling, split required (non-blocking) (1)',
+          );
+          expect(report).toContain(
+            '| `packages/core/src/a.ts` | 180 | 150 | 30 |',
+          );
+        },
+        { lines: 180, ceiling: 150 },
+      );
+    },
+    60_000,
+  );
+
+  it.skipIf(!gitAvailable)(
+    'stacks onto the agent branch and keeps its PR title and body',
+    () => {
+      withStepDownRepo(({ repo, workdir, git, summary, run }) => {
+        git(['checkout', '-qb', BRANCH]);
+        writeFileSync(join(repo, 'docs.md'), 'agent fix\n');
+        git(['add', '.']);
+        git(['commit', '-qm', 'fix: agent work [A]']);
+        writeFileSync(join(workdir, 'pr-title.txt'), 'fix: agent title\n');
+        writeFileSync(join(workdir, 'pr-body.md'), 'agent body\n');
+
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        expect(
+          git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
+        ).toBe('2');
+        expect(git(['log', '-1', '--format=%s', BRANCH]).trim()).toBe(
+          'chore(scripts): step down TS file-size ratchet ceilings',
+        );
+        expect(readFileSync(join(workdir, 'pr-title.txt'), 'utf8')).toBe(
+          'fix: agent title\n',
+        );
+        const body = readFileSync(join(workdir, 'pr-body.md'), 'utf8');
+        expect(body.startsWith('agent body\n')).toBe(true);
+        expect(body).toContain('### Step-downs (1)');
+        expect(readFileSync(summary, 'utf8')).toContain('### Step-downs (1)');
+      });
+    },
+    60_000,
+  );
 });
