@@ -25,6 +25,12 @@ import type {
   DaemonExtensionDetails,
 } from './extension-status-types.js';
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
+import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
+
+export type {
+  DaemonWorkspaceRemovalActivity,
+  DaemonWorkspaceRemovalResult,
+} from './workspace-removal-types.js';
 import type {
   DaemonStatusChannelSnapshot,
   DaemonStatusReportIssue,
@@ -243,17 +249,6 @@ export interface DaemonGitCloneJob {
   error?: { code: string; message: string };
 }
 
-export interface DaemonWorkspaceRemovalActivity {
-  sessions: number;
-  activePrompts: number;
-  pendingSessionStarts: number;
-  acpConnections: number;
-  memoryTasks: number;
-  channelWorkers: number;
-  voiceSessions?: number;
-  workspaceRuntime?: number;
-}
-
 export interface DaemonRuntimeStopRequest {
   confirmInterruptions: true;
   expectedChannelId: string;
@@ -337,17 +332,6 @@ export interface DaemonWorkspaceRuntimeStopResult
   workspaceId: string;
   committedAcpChildren: number;
   maxConcurrentChildren: number | null;
-}
-
-export interface DaemonWorkspaceRemovalResult {
-  removed: true;
-  workspaceId: string;
-  workspaceCwd: string;
-  /** Present when the removed workspace was passed via `--workspace` at startup. */
-  startup?: boolean;
-  forced: boolean;
-  persistedRegistrationRemoved: boolean;
-  activity: DaemonWorkspaceRemovalActivity;
 }
 
 /** In-progress Git operation detected from the repo's transient state. */
