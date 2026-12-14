@@ -1205,6 +1205,7 @@ export function setupSessionTests() {
       getDisabledTools: vi.fn().mockReturnValue(new Set<string>()),
       getPermissionManager: vi.fn().mockReturnValue(null),
       isTodoWriteEnabled: vi.fn().mockReturnValue(false),
+      isSessionWorkflowTodoContextActive: vi.fn().mockReturnValue(false),
       getToolInvocationGuard: vi.fn().mockReturnValue(undefined),
       getFileService: vi.fn().mockReturnValue(fileService),
       getFileFilteringRespectGitIgnore: vi.fn().mockReturnValue(true),
