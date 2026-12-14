@@ -1797,10 +1797,11 @@ function SessionOverviewPanelInner({
     setRowSelection({});
     setDetailsOpen(null);
   }, [excludedWorkspaceCwds, groupByParent, searchQuery, statusFilter]);
+  // Prune against the filtered sessions, not the rendered rows: collapsing a
+  // parent group hides child rows without removing the sessions, and a pure
+  // view toggle must not destroy their selection.
   useEffect(() => {
-    const validIds = new Set(
-      displayRows.map((row) => getSessionIdentity(row.card)),
-    );
+    const validIds = new Set(filteredCards.map(getSessionIdentity));
     setRowSelection((prev) => {
       const next = Object.fromEntries(
         Object.entries(prev).filter(([identity]) => validIds.has(identity)),
@@ -1809,7 +1810,7 @@ function SessionOverviewPanelInner({
         ? prev
         : next;
     });
-  }, [displayRows]);
+  }, [filteredCards]);
   useEffect(() => {
     setPagination((prev) => {
       const lastPageIndex = Math.max(
@@ -2435,10 +2436,22 @@ function SessionOverviewPanelInner({
         : current,
     );
   }, [visibleRows, clampPending, editingIdentity, cancelRename]);
-  const selectedCards = table
+  const visibleSelectedCards = table
     .getSortedRowModel()
     .rows.filter((row) => row.getIsSelected())
     .map((row) => row.original.card);
+  const visibleSelectedIds = new Set(
+    visibleSelectedCards.map(getSessionIdentity),
+  );
+  // Selection is a set of sessions, not of rendered rows: a collapsed group's
+  // selected children stay actionable, matching how paging already behaves.
+  const selectedCards = [
+    ...visibleSelectedCards,
+    ...filteredCards.filter((card) => {
+      const identity = getSessionIdentity(card);
+      return rowSelection[identity] && !visibleSelectedIds.has(identity);
+    }),
+  ];
   const selectedCount = selectedCards.length;
   const canOpenSelection =
     selectedCount > 0 &&

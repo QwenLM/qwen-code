@@ -178,6 +178,21 @@ function rows(): HTMLElement[] {
   return Array.from(container!.querySelectorAll('tbody tr'));
 }
 
+function bulkButton(kind: 'stop' | 'release'): HTMLButtonElement {
+  return container!.querySelector(
+    `[data-web-shell-overview-bulk-${kind}]`,
+  ) as HTMLButtonElement;
+}
+
+function rowByTitle(title: string): HTMLElement {
+  return rows().find(
+    (tr) =>
+      tr
+        .querySelector('[data-web-shell-session-title]')
+        ?.textContent?.trim() === title,
+  )!;
+}
+
 function rowTitles(): string[] {
   return rows().map(
     (tr) =>
@@ -629,14 +644,6 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     renderPanel('en');
     await flushAsync();
 
-    const rowByTitle = (title: string) =>
-      rows().find(
-        (tr) =>
-          tr
-            .querySelector('[data-web-shell-session-title]')
-            ?.textContent?.trim() === title,
-      )!;
-
     // Cold disk session and current session must NOT render a Release button.
     expect(
       rowByTitle('Cold Disk Idle').querySelector(
@@ -655,6 +662,11 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     ) as HTMLButtonElement;
     expect(dupStop.disabled).toBe(true);
     expect(dupStop.title).toContain('same ID');
+
+    // An untrusted workspace is never enumerated into the overview at all, so
+    // its sessions cannot be mutated from here (the trust gate itself is pinned
+    // by the stale-card test below, where such a card does reach the table).
+    expect(rowTitles()).not.toContain('Untrusted Runner');
 
     // Inline Release on detached live idle session (clientCount: 0, activeWorkState: 'idle').
     const releaseBtn = rowByTitle('Detached Live Idle').querySelector(
@@ -747,5 +759,238 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
       tr.querySelector('td [data-slot="checkbox"]')!.getAttribute('data-state'),
     );
     expect(checkboxes).toEqual(['unchecked', 'checked', 'checked']);
+  });
+
+  it('keeps child selections across a group collapse and still stops collapsed children', async () => {
+    sessionsState.sessions = [
+      makeSession('p', {
+        displayName: 'Parent',
+        updatedAt: '2026-12-14T08:00:00Z',
+      }),
+      makeSession('c1', {
+        displayName: 'Child one',
+        parentSessionId: 'p',
+        hasActivePrompt: true,
+        updatedAt: '2026-12-14T08:05:00Z',
+      }),
+      makeSession('c2', {
+        displayName: 'Child two',
+        parentSessionId: 'p',
+        hasActivePrompt: true,
+        updatedAt: '2026-12-14T08:10:00Z',
+      }),
+    ];
+    renderPanel('en');
+    await flushAsync();
+
+    const expandBtn = () =>
+      rows()[0]!.querySelector(
+        '[data-web-shell-overview-group-expand]',
+      ) as HTMLButtonElement;
+    const checkState = (title: string) =>
+      rowByTitle(title)
+        .querySelector('td [data-slot="checkbox"]')!
+        .getAttribute('data-state');
+
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-group-toggle]')!,
+      ),
+    );
+    act(() => click(expandBtn()));
+    act(() =>
+      click(
+        rowByTitle('Child one').querySelector('td [data-slot="checkbox"]')!,
+      ),
+    );
+    act(() =>
+      click(
+        rowByTitle('Child two').querySelector('td [data-slot="checkbox"]')!,
+      ),
+    );
+    const footer = () =>
+      container!.querySelector('[data-web-shell-session-footer]')!
+        .textContent ?? '';
+    expect(footer()).toContain('2 of 3 row(s) selected.');
+    expect(bulkButton('stop').disabled).toBe(false);
+
+    // Collapsing hides the child rows but must not destroy their selection.
+    act(() => click(expandBtn()));
+    expect(rowTitles()).toEqual(['Parent']);
+    expect(footer()).toContain('2 of 1 row(s) selected.');
+    expect(bulkButton('stop').disabled).toBe(false);
+
+    // Re-expanding restores the very same checked rows.
+    act(() => click(expandBtn()));
+    expect(checkState('Child one')).toBe('checked');
+    expect(checkState('Child two')).toBe('checked');
+
+    // A batch launched while collapsed still reaches both hidden children.
+    act(() => click(expandBtn()));
+    act(() => click(bulkButton('stop')));
+    act(() =>
+      click(document.querySelector('[data-slot="alert-dialog-action"]')!),
+    );
+    await flushAsync();
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('c1', undefined);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('c2', undefined);
+  });
+
+  it('persists the grouping preference across a remount', async () => {
+    sessionsState.sessions = [makeSession('solo', { displayName: 'Solo' })];
+    renderPanel('en');
+    await flushAsync();
+    const toggle = () =>
+      container!.querySelector(
+        '[data-web-shell-overview-group-toggle]',
+      ) as HTMLButtonElement;
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+    act(() => click(toggle()));
+    expect(
+      window.localStorage.getItem(
+        'qwen-web-shell-session-overview-group-by-parent',
+      ),
+    ).toBe('1');
+
+    act(() => root!.unmount());
+    root = null;
+    container!.remove();
+    container = null;
+    renderPanel('en');
+    await flushAsync();
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps a single batch in flight when stop is re-triggered mid-batch', async () => {
+    sessionsState.sessions = [
+      makeSession('r1', { displayName: 'Runner one', hasActivePrompt: true }),
+      makeSession('r2', { displayName: 'Runner two', hasActivePrompt: true }),
+    ];
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    workspaceClient.cancel.mockImplementation(() => gate);
+
+    renderPanel('en');
+    await flushAsync();
+    act(() => click(container!.querySelector('thead [data-slot="checkbox"]')!));
+    act(() => click(bulkButton('stop')));
+    act(() =>
+      click(document.querySelector('[data-slot="alert-dialog-action"]')!),
+    );
+    await flushAsync();
+    expect(workspaceClient.cancel).toHaveBeenCalledTimes(2);
+
+    // In flight: the confirm dialog is gone and every stop entry point is busy.
+    expect(
+      document.querySelector('[data-slot="alert-dialog-action"]'),
+    ).toBeNull();
+    expect(bulkButton('stop').disabled).toBe(true);
+    for (const tr of rows()) {
+      expect(
+        (tr.querySelector('[data-web-shell-session-stop]') as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    }
+    act(() => click(bulkButton('stop')));
+    expect(
+      document.querySelector('[data-slot="alert-dialog-action"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      openGate();
+      await gate;
+    });
+    await flushAsync();
+    expect(workspaceClient.cancel).toHaveBeenCalledTimes(2);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('r1', undefined);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('r2', undefined);
+  });
+
+  it('withholds Stop and Release for cards outside primary and trusted scopes', async () => {
+    // A landed catalog page can outlive trust revocation or unregistration:
+    // the card still renders, but no owner-routed mutation may target it.
+    sessionsState.sessions = [
+      makeSession('untrusted-stale', {
+        workspaceCwd: '/ws-untrusted',
+        displayName: 'Revoked trust',
+        hasActivePrompt: true,
+        clientCount: 1,
+      }),
+      makeSession('unknown-stale', {
+        workspaceCwd: '/ws-unknown',
+        displayName: 'Unregistered',
+        activeWorkState: 'idle',
+        clientCount: 1,
+      }),
+    ];
+    renderPanel('en');
+    await flushAsync();
+    const stop = rowByTitle('Revoked trust').querySelector(
+      '[data-web-shell-session-stop]',
+    ) as HTMLButtonElement;
+    const release = rowByTitle('Unregistered').querySelector(
+      '[data-web-shell-session-release]',
+    ) as HTMLButtonElement;
+    expect(stop.disabled).toBe(true);
+    expect(release.disabled).toBe(true);
+    expect(
+      rowByTitle('Revoked trust').querySelector(
+        '[data-web-shell-session-release]',
+      ),
+    ).toBeNull();
+    act(() => click(stop));
+    act(() => click(release));
+    expect(
+      document.querySelector('[data-slot="alert-dialog-action"]'),
+    ).toBeNull();
+    expect(workspaceClient.cancel).not.toHaveBeenCalled();
+    expect(workspaceClient.closeSession).not.toHaveBeenCalled();
+    expect(workspaceActions.releaseSession).not.toHaveBeenCalled();
+  });
+
+  it('offers neither Stop nor Release for a realtime voice session', async () => {
+    sessionsState.sessions = [
+      makeSession('voice-active', {
+        displayName: 'Voice active',
+        sourceType: 'qwen-live',
+        hasActivePrompt: true,
+        clientCount: 1,
+      }),
+      makeSession('voice-idle', {
+        displayName: 'Voice idle',
+        sourceId: 'realtime_voice:abc',
+        activeWorkState: 'idle',
+        clientCount: 1,
+      }),
+    ];
+    renderPanel('en');
+    await flushAsync();
+    for (const title of ['Voice active', 'Voice idle']) {
+      const tr = rows().find(
+        (row) =>
+          row
+            .querySelector('[data-web-shell-session-title]')
+            ?.textContent?.trim() === title,
+      )!;
+      expect(tr.querySelector('[data-web-shell-session-stop]')).toBeNull();
+      expect(tr.querySelector('[data-web-shell-session-release]')).toBeNull();
+      expect(
+        (tr.querySelector('button[aria-label="Archive"]') as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+      expect(
+        (tr.querySelector('button[aria-label="Delete"]') as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    }
+    // Bulk is where the eligibility terms bite: the render guard above cannot
+    // hide a voice row from a selection-driven batch.
+    act(() => click(container!.querySelector('thead [data-slot="checkbox"]')!));
+    expect(bulkButton('stop').disabled).toBe(true);
+    expect(bulkButton('release').disabled).toBe(true);
+    expect(workspaceClient.cancel).not.toHaveBeenCalled();
+    expect(workspaceActions.releaseSession).not.toHaveBeenCalled();
   });
 });

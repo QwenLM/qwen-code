@@ -2,6 +2,13 @@
 
 [English](web-shell-mission-control-overview.md) | [简体中文](web-shell-mission-control-overview.zh-CN.md)
 
+## 状态
+
+已随 #20447 合入（squash `667bec1af7d1`，2026-12-14）。同一设计下随后落地两处评审修正：
+
+- **活跃回合判定改为跨来源加性。** 持久化目录投影会硬写 `hasActivePrompt: false`，因此空值回退永远无法让更新的 status report 升级陈旧摘要；运行中的回合会被渲染成空闲且「停止」被禁用。现在两个来源取逻辑或，与 `needsApproval` 既有的合并方式一致。
+- **勾选是会话集合，而非可见行集合。** 按渲染行裁剪勾选会让纯视图切换破坏状态：折叠父组会丢掉其子会话的勾选。现在按筛选后的会话集合裁剪，已折叠但仍勾选的子会话继续计数并可被批量操作，与分页的既有语义一致。
+
 ## 问题
 
 当单个 Qwen Code Daemon 作为高并发批处理引擎同时托管 20+ 工作区、数十路并行父/子会话以及数十个 Open PR 时，现有的 `SessionOverviewPanel` 仍停留在扁平四态列表（`needsApproval`、`askUserQuestion`、`running`、`idle`）且仅支持归档与删除清理：

@@ -2,6 +2,22 @@
 
 [English](web-shell-mission-control-overview.md) | [简体中文](web-shell-mission-control-overview.zh-CN.md)
 
+## Status
+
+Landed in #20447 (squash `667bec1af7d1`, 2026-12-14). Two review corrections
+followed on the same design:
+
+- **Active-turn detection is additive across sources.** The persisted catalog
+  projection pins an explicit `hasActivePrompt: false`, so a nullish fallback
+  could never let a fresher status report upgrade a stale summary; a running
+  turn would render idle and Stop would be disabled. Both sources are now ORed,
+  matching how `needsApproval` already combines them.
+- **Selection is a set of sessions, not of rendered rows.** Pruning selection
+  against the rendered rows let a pure view toggle destroy state: collapsing a
+  parent group dropped its children's selections. Selection is now pruned
+  against the filtered sessions, and collapsed-but-selected children stay
+  counted and actionable, matching how paging already behaves.
+
 ## Problem
 
 When a single Qwen Code daemon runs as a high-concurrency batch engine across
