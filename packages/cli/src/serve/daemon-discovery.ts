@@ -10,7 +10,7 @@ import {
   getGlobalQwenDirLite,
   isFullyQualifiedPath,
   resolveConfigPathLite,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 
 export const DAEMON_DISCOVERY_VERSION = 1;
