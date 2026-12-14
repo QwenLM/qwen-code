@@ -18255,8 +18255,10 @@ describe('DaemonSessionProvider', () => {
         workspaceCwd: '/mock-workspace',
         state: {
           models: {
-            currentModelId: readOnly ? modelId : 'catalog-a0',
-            availableModels: [{ modelId }],
+            currentModelId: modelId,
+            availableModels: [
+              { modelId, contextLimit: modelId === 'catalog-a' ? 4096 : 8192 },
+            ],
           },
         },
       });
@@ -18293,10 +18295,18 @@ describe('DaemonSessionProvider', () => {
       const reloadModelProviders = vi.fn(async () => ({
         status: 'applied' as const,
       }));
+      const refreshedProviders = {
+        v: 1,
+        workspaceCwd: '/mock-workspace',
+        initialized: true,
+        current: { modelId: 'catalog-b' },
+        providers: [],
+      };
+      sdkMocks.workspaceProviders.mockClear();
       sdkMocks.workspaceByCwd.mockImplementation((cwd) => ({
         ...originalWorkspace(cwd),
         reloadModelProviders,
-        workspaceProviders: sdkMocks.workspaceProviders,
+        workspaceProviders: vi.fn(async () => refreshedProviders),
       }));
       let reload: Promise<void> | undefined;
       act(() => {
@@ -18308,6 +18318,7 @@ describe('DaemonSessionProvider', () => {
         await flushPromises();
       });
       expect(context).toHaveBeenCalledOnce();
+      expect(sdkMocks.workspaceProviders).toHaveBeenCalledOnce();
       await act(async () => {
         await requireActions(actions).refreshModels(
           undefined,
@@ -18315,6 +18326,7 @@ describe('DaemonSessionProvider', () => {
         );
       });
       expect(connection?.models?.map((m) => m.id)).toEqual(['catalog-b']);
+      expect(connection?.providers).toBe(refreshedProviders);
       await act(async () => {
         goal.resolve({ snapshot: { v: 2, goal: null, activity: 'idle' } });
         await reload;
@@ -18325,6 +18337,8 @@ describe('DaemonSessionProvider', () => {
       expect(connection?.currentModel).toBe(
         readOnly ? 'catalog-b' : 'catalog-a0',
       );
+      expect(connection?.contextWindow).toBe(8192);
+      expect(connection?.providers).toBe(refreshedProviders);
       expect(reloadModelProviders).toHaveBeenCalledTimes(readOnly ? 0 : 1);
     },
   );

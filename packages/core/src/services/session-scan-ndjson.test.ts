@@ -95,7 +95,14 @@ describe('createSessionScanNdjsonMachine framing', () => {
     // the property in this test's name unwitnessed. No ceiling is set here:
     // every production caller feeds StringDecoder output, so a split pair is
     // out of contract for the byte measure (see the impl's ceiling comment).
-    const mid = text.indexOf('🙂') + 1;
+    const pairAt = text.indexOf('🙂');
+    expect(pairAt).toBeGreaterThan(-1);
+    const mid = pairAt + 1;
+    // Pin the boundary itself: without this, a fixture edit that drops the
+    // astral character would leave mid at 0, pushText('') would be a no-op and
+    // the whole document would arrive in one chunk with the test still green.
+    expect(text.charCodeAt(mid - 1)).toBe(0xd83d);
+    expect(text.charCodeAt(mid)).toBe(0xde42);
     machine.pushText(text.slice(0, mid));
     machine.pushText(text.slice(mid));
     machine.finish();
@@ -192,8 +199,10 @@ describe('createSessionScanNdjsonMachine caps', () => {
   });
 
   it('enforces the ceiling on the pushLine path too', () => {
-    // No production pushLine caller sets a ceiling today, so this is the only
-    // witness for handleLine's own ceiling re-check.
+    // No production pushLine caller sets a ceiling today, so this case and the
+    // byte-unit one below are the only witnesses for handleLine's own ceiling
+    // re-check. Neither is a duplicate of the pushText cap tests: those fire
+    // the assembly check before handleLine is reached.
     const line = record('a');
     const { machine, violations, delivered } = setup({
       maxLineChars: line.length - 1,
@@ -219,6 +228,20 @@ describe('createSessionScanNdjsonMachine caps', () => {
     machine.pushLine(line);
     expect(machine.sawHeader).toBe(true);
     expect(violations).toEqual(['line exceeded byte/char cap']);
+    expect(delivered).toEqual([]);
+  });
+
+  it('bounds an unterminated multi-byte tail in bytes', () => {
+    // The tail branch is the third measure() call site. With ASCII the byte
+    // and char measures are numerically identical, so only a multi-byte tail
+    // separates `measure(tail)` from `tail.length` here.
+    const { machine, violations, delivered } = setup({
+      maxLineBytes: HEADER.length + 8,
+    });
+    machine.pushText(`${HEADER}\n`);
+    machine.pushText('会'.repeat(13));
+    expect(machine.sawHeader).toBe(true);
+    expect(violations).toEqual(['unterminated line exceeded byte/char cap']);
     expect(delivered).toEqual([]);
   });
 

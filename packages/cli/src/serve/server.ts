@@ -762,6 +762,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     assertGenerationOpen?: () => void,
     snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
   ) => Promise<void>;
+  /** Monotonic invalidation version bumped on daemon-wide settings/env changes. */
+  getVoiceCacheVersion?: () => number;
   updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
   /**
@@ -1223,7 +1225,7 @@ export function createServeApp(
   const gitWorkspaceCloneAvailable =
     deps.createWorkspaceRuntime !== undefined &&
     (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
-  const { languageCodes, currentServeFeatures, invalidateServeFeaturesCache } =
+  const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
       opts,
       boundWorkspace,
@@ -1402,11 +1404,24 @@ export function createServeApp(
           ? { env: primaryEffectiveEnv }
           : {}),
     });
+  let serveSettingsVersion = 0;
+  const invalidateServeFeaturesCache = () => {
+    serveSettingsVersion += 1;
+    serveFeatures.invalidateServeFeaturesCache();
+  };
+  const getVoiceCacheVersion = () =>
+    serveSettingsVersion + (deps.getVoiceCacheVersion?.() ?? 0);
   (
     app.locals as {
       invalidateServeFeaturesCache?: () => void;
+      getVoiceCacheVersion?: () => number;
     }
   ).invalidateServeFeaturesCache = invalidateServeFeaturesCache;
+  (
+    app.locals as {
+      getVoiceCacheVersion?: () => number;
+    }
+  ).getVoiceCacheVersion = () => serveSettingsVersion;
   const statusProvider =
     deps.statusProvider ??
     createDaemonStatusProvider(
@@ -1736,6 +1751,7 @@ export function createServeApp(
       ...(deps.persistSettings
         ? { persistSettings: deps.persistSettings }
         : {}),
+      getVoiceCacheVersion,
       publishWorkspaceEvent: (event) => {
         if (
           event.type === 'settings_changed' ||
@@ -3715,6 +3731,7 @@ export function createServeApp(
       acquireVoiceLease: acquirePrimaryVoiceLease,
       ...primaryRuntimeTrustOptions,
       broadcastSettingsChanged,
+      getCacheVersion: getVoiceCacheVersion,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
     },
@@ -3729,6 +3746,7 @@ export function createServeApp(
       parseAndValidateClientId: (req, res, runtime) =>
         parseAndValidateWorkspaceClientId(req, res, runtime.bridge),
       invalidateServeFeaturesCache,
+      getCacheVersion: getVoiceCacheVersion,
     },
   );
   if (deps.persistSettings) {

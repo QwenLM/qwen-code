@@ -3823,6 +3823,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             sessionConfigGenerationRef.current,
             activeSession,
           );
+          const modelsAtLoadStart = connectionRef.current.models;
           const goalStateAtLoadStart =
             connectionRef.current.sessionId === activeSession.sessionId
               ? connectionRef.current.goalState
@@ -3979,6 +3980,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ) {
               return current;
             }
+            // A picker refresh can replace the catalog while metadata loads.
+            const catalogCurrent =
+              configSnapshotCurrent && current.models === modelsAtLoadStart;
             const recoverySnapshotCurrent =
               context?.sessionId === activeSession.sessionId &&
               recoveryGeneration !== undefined &&
@@ -4024,11 +4028,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 supportedCommands !== undefined ? commands : current.commands,
               skills: supportedCommands !== undefined ? skills : current.skills,
               models:
-                configSnapshotCurrent &&
+                catalogCurrent &&
                 (sessionModels.length > 0 || hasContextModelCatalog)
                   ? sessionModels
                   : current.models,
-              currentModel: configSnapshotCurrent
+              currentModel: catalogCurrent
                 ? (sessionCurrentModel ?? current.currentModel)
                 : current.currentModel,
               currentMode: configSnapshotCurrent
@@ -4053,11 +4057,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               displayName:
                 getActiveSessionDisplayName(activeSession) ??
                 current.displayName,
-              contextWindow: configSnapshotCurrent
+              contextWindow: catalogCurrent
                 ? (sessionContextWindow ?? current.contextWindow)
                 : current.contextWindow,
               providers: activeWorkspaceScoped
-                ? configSnapshotCurrent
+                ? catalogCurrent
                   ? (providers ?? current.providers)
                   : current.providers
                 : undefined,
@@ -4235,6 +4239,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   sessionConfigGenerationRef.current,
                   activeSession,
                 );
+                const { models } = connectionRef.current;
                 void withActionTimeout(
                   activeSession.context(),
                   'Refresh session configuration timed out',
@@ -4245,7 +4250,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       readCurrent() &&
                       current.sessionId === activeSession.sessionId
                         ? updated.sessionId === activeSession.sessionId
-                          ? applySessionConfigContext(current, updated)
+                          ? applySessionConfigContext(current, updated, models)
                           : { ...current, workflowModeStatus: 'unknown' }
                         : current,
                     );
