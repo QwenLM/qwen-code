@@ -284,6 +284,31 @@ const sparseStatistics: NonNullable<ManagedDiagnosticStats['statistics']> = {
   modelBreakdownOmitted: true,
 };
 
+// Two requests, both reported prompt tokens, only one reported cache: the
+// bucket's cached sum covers half its input, so no exact rate exists.
+const partialStatistics: NonNullable<ManagedDiagnosticStats['statistics']> = {
+  ...sparseStatistics,
+  totals: bucket({
+    requests: { total: 2, success: 2 },
+    tokens: {
+      prompt: 200_000,
+      candidates: 12_000,
+      total: 212_000,
+      cached: 40_000,
+      thoughts: 600,
+    },
+    usageKnown: { prompt: 2, candidates: 2, total: 2, cached: 1, thoughts: 2 },
+    latencyMs: 3_000,
+    timing: {
+      ttftCount: 2,
+      totalTtftMs: 600,
+      generationCount: 2,
+      totalGenerationMs: 2_400,
+      throughputOutputTokens: 12_000,
+    },
+  }),
+};
+
 const sessionId = view === 'foreign' ? 'other-session' : 's-managed';
 
 let errorCalls = 0;
@@ -302,6 +327,7 @@ const diagnostics: ManagedDiagnosticsProvider = {
     }
     if (view === 'unavailable') return envelope(id, null, 'unsupported');
     if (view === 'sparse') return envelope(id, sparseStatistics);
+    if (view === 'partial') return envelope(id, partialStatistics);
     return envelope(sessionId, richStatistics);
   },
   async getContextUsage() {

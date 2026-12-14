@@ -20,15 +20,25 @@ type ManagedRecentCall = NonNullable<
   ManagedDiagnosticStats['statistics']
 >['recent'][number];
 
+/**
+ * `usageKnown` counts the requests that reported each field, not tokens, so a
+ * bucket's cached/prompt ratio is exact only when the same requests reported
+ * both. A failed request that reported no usage leaves both counts equal and
+ * the rate certifiable; a request that reported prompt without cache does not.
+ */
+function bucketCacheKnown(bucket: ManagedModelBucket): boolean {
+  return bucket.usageKnown.cached === bucket.usageKnown.prompt;
+}
+
 function hasIncompleteCacheCoverage(
   statistics: NonNullable<ManagedDiagnosticStats['statistics']>,
 ): boolean {
-  if (statistics.totals.usageKnown.cached <= 0) return true;
+  if (!bucketCacheKnown(statistics.totals)) return true;
   const buckets = [
     ...statistics.models.map((model) => model.metrics),
     ...(statistics.overflow.requests.total > 0 ? [statistics.overflow] : []),
   ];
-  return buckets.some((b) => b.tokens.prompt > 0 && b.usageKnown.cached <= 0);
+  return buckets.some((b) => b.tokens.prompt > 0 && !bucketCacheKnown(b));
 }
 
 /**
@@ -185,7 +195,7 @@ function bucketMetrics(
       totalLatencyMs: bucket.latencyMs,
     },
     tokens: bucketTokens(bucket),
-    ...(bucket.usageKnown.cached <= 0 ? { cacheHitUnknown: true } : {}),
+    ...(bucketCacheKnown(bucket) ? {} : { cacheHitUnknown: true }),
     // Generation-window timing only; omitting totalOutputSpeedDurationMs
     // selects the matching legacy rate formula, as in the composer snapshot.
     // timedRequests keeps the TTFT sum's population; the generation-window
@@ -271,6 +281,9 @@ export function managedDiagnosticStatsToPanelSnapshot(
   return {
     sessionId: stats.sessionId,
     promptCount: 0,
+    // Session-wide "nothing reported cache" marker, including a session whose
+    // requests all failed without usage. Partial coverage rides the per-bucket
+    // flags instead, so a mixed session keeps its measured-denominator bar.
     cacheHitUnknown: totals.usageKnown.cached <= 0,
     trendUsesSampleCount: true,
     models,

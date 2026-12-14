@@ -120,6 +120,21 @@ test('aggregate fallback and unknown cache render unavailable, never zero @smoke
   ).toBeVisible();
 });
 
+test('a bucket that only partly reported cache claims no rate @smoke', async ({
+  page,
+}) => {
+  await page.goto(`${FIXTURE}?view=partial`);
+  const hero = page.locator('[data-testid="token-usage-hero"]');
+  await expect(hero).toBeVisible();
+  await expect(hero).toContainText('Unavailable');
+  await expect(hero).not.toContainText('20.0%');
+  const tokens = page.locator('[data-testid="token-usage-tokens"]');
+  await expect(tokens).toContainText('Cache: Unavailable');
+  // The backend never said the other 160K was uncached.
+  await expect(tokens).not.toContainText('Uncached input');
+  await expect(tokens).not.toContainText('160K');
+});
+
 test('a foreign-session envelope renders unavailable @smoke', async ({
   page,
 }) => {

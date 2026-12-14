@@ -411,6 +411,39 @@ describe('TokenUsagePanel neutral backend contract', () => {
     );
   });
 
+  it('keeps the failure-cap disclosure from api.totalErrors alone', async () => {
+    // Daemon-shaped snapshot: no trendUsesSampleCount, and the retained
+    // failure window is shorter than the session's error count. byKind is
+    // empty so only api.totalErrors can raise the disclosure.
+    const container = await renderLoaded({
+      sessionId: 's-daemon',
+      promptCount: 1,
+      models: {
+        m: {
+          api: {
+            totalRequests: 60,
+            totalErrors: 12,
+            totalLatencyMs: 60_000,
+          },
+          tokens: {
+            prompt: 1_000,
+            candidates: 100,
+            total: 1_100,
+            cached: 0,
+            thoughts: 0,
+          },
+          timingSamples: [
+            { at: 1, ttftMs: 100, generationMs: 400, outputTokens: 10 },
+          ],
+          failures: { byKind: {}, recent: [{ at: 1, kind: '500' }] },
+        },
+      },
+    });
+    expect(section(container, 'speed').textContent).toContain(
+      'Failure history may be incomplete (50/model).',
+    );
+  });
+
   it('inflects Russian trendWindow counts via ruPlural for 1, 3, and 5 observations', async () => {
     const make = (windowSize: number): SessionUsagePanelSnapshot => ({
       sessionId: 's-ru',
