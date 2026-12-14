@@ -278,6 +278,7 @@ jobs:
           echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
 
       - name: 'Run Java SDK tests (self-hosted)'
+        id: 'sdk_java_tests_self_hosted'
         if: "${{ runner.environment == 'self-hosted' }}"
         working-directory: 'packages/sdk-java/qwencode'
         env:
@@ -474,6 +475,7 @@ jobs:
           exit "${mvn_status}"
 
       - name: 'Run Java SDK tests (hosted)'
+        id: 'sdk_java_tests_hosted'
         if: "${{ runner.environment == 'github-hosted' }}"
         working-directory: 'packages/sdk-java/qwencode'
         env:
@@ -494,6 +496,15 @@ jobs:
           else
             mvn --batch-mode --no-transfer-progress '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test
           fi
+
+      - name: 'Require Java SDK tests to have run'
+        if: "${{ steps.sdk_java_tests_self_hosted.outcome == 'skipped' && steps.sdk_java_tests_hosted.outcome == 'skipped' }}"
+        shell: 'bash'
+        env:
+          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
+        run: |-
+          echo "::error::Neither self-hosted nor hosted Java SDK tests ran (runner.environment='${RUNNER_ENVIRONMENT}')"
+          exit 1
 
       - name: 'Upload Maven test reports on failure'
         if: 'failure() || cancelled()'
