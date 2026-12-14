@@ -232,6 +232,19 @@ describe('isolated browser runtime fixtures', () => {
     expect(browserUseIndex).toBeLessThan(
       publish.indexOf('npm run build --workspace @qwen-code/qwen-code-core'),
     );
+    const acpBridgeIndex = publish.indexOf(
+      'npm run build --workspace @qwen-code/acp-bridge',
+    );
+    const sdkProtocolIndex = publish.indexOf(
+      'npm run build --workspace @qwen-code/sdk-protocol',
+    );
+    const sdkIndex = publish.indexOf(
+      'npm run build --workspace @qwen-code/sdk\n',
+    );
+    expect(acpBridgeIndex).toBeGreaterThanOrEqual(0);
+    expect(sdkProtocolIndex).toBeGreaterThanOrEqual(0);
+    expect(sdkProtocolIndex).toBeGreaterThan(acpBridgeIndex);
+    expect(sdkProtocolIndex).toBeLessThan(sdkIndex);
   });
 
   it('keeps the pinned Playwright installable as a workspace dependency', () => {
