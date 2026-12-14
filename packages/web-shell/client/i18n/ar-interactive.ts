@@ -939,6 +939,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'artifact.previewFailed': (v) =>
     `تعذر تحميل المعاينة: ${v?.['message'] ?? ''}`,
   'artifact.showSource': 'إظهار المصدر',
+  'artifact.field.turn': 'الدور',
+  'artifact.field.revision': 'الإصدار',
+  'artifact.field.content': 'المحتوى',
   'common.na': 'غير متاح',
   'common.auto': 'تلقائي',
   'common.runtime': 'بيئة التشغيل',
