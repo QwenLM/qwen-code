@@ -963,7 +963,8 @@ class ManagedApprovalChangeTest {
         var properties = new ManagedAgentProperties();
         properties.setDefinitionToolProfiles(List.of("hosted-workspace-files/1", "hosted-workspace-shell/1",
                 "hosted-workspace-shell/3", "hosted-workspace-shell/4", "hosted-workspace-files/2",
-                "hosted-workspace-files/3", "hosted-workspace-files/4", "hosted-workspace-read/1"));
+                "hosted-workspace-files/3", "hosted-workspace-files/4", "hosted-workspace-mcp/1",
+                "hosted-workspace-read/1"));
         properties.getHarness().setWorkspaceFilesEnabled(true);
         properties.getHarness().setWorkspaceShellEnabled(true);
         properties.getHarness().setApprovalMode("default");
@@ -1048,12 +1049,136 @@ class ManagedApprovalChangeTest {
                     "invalid-" + invalid, "default", 0, null,
                     Map.of("allow", List.of(invalid), "ask", List.of(), "deny", List.of()))), "invalid_permission_rules");
         }
-        assertCode(() -> change("actor", "auto-unsupported", "auto", 0), "unsupported_approval_mode");
+        assertUnsupportedMode(() -> change("actor", "auto-unsupported", "auto", 0),
+                List.of("default", "auto-edit", "yolo"));
         when(harness.supportsAutoApproval()).thenReturn(true);
         assertThat(change("actor", "auto", "auto", 0).approvalMode()).isEqualTo("auto");
         when(harness.supportsAutoApproval()).thenReturn(false);
         assertThat(service.getWebShellSession(tenant, "actor", session).capabilities().workspaceTurns()).isFalse();
+        // Readback keeps the withdrawn effective mode listed for the WebShell selector; change still refuses it.
+        assertUnsupportedMode(() -> change("actor", "auto-withdrawn", "auto", 1),
+                List.of("default", "auto-edit", "yolo"));
         assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).approvalMode()).isEqualTo("auto");
+        assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).availableApprovalModes())
+                .containsExactly("default", "auto", "auto-edit", "yolo");
+    }
+
+    @Test
+    void externalShellReadbackAndMutationAgreeOnAskingModesOnly() {
+        var extRegistry = spy(new JdbcManagedWorkspaceRegistry(jdbc));
+        org.mockito.Mockito.doReturn(true).when(extRegistry).isExternal(any());
+        org.mockito.Mockito.doReturn(true).when(extRegistry).externalShellAvailable();
+        org.mockito.Mockito.doReturn(true).when(extRegistry).externalShellAllowed(any());
+        org.mockito.Mockito.doReturn(true).when(extRegistry).externalExecutionAllowed(any());
+        when(harness.supportsAutoApproval()).thenReturn(true);
+        when(harness.supportsSavedLifecycle("hosted-workspace-external-shell/1")).thenReturn(true);
+        when(harness.supportsLifecycle("hosted-workspace-external-shell/1")).thenReturn(true);
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getHarness().setApprovalMode("default");
+        properties.getRuntimeBroker().setProvisioner(
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE);
+        properties.getRuntimeBroker().setWorkspaceMounts(List.of(
+                new ManagedAgentProperties.RuntimeBroker.WorkspaceMount(tenant, "storage", "/tmp")));
+        var extStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(
+                jdbc, json, Clock.systemUTC(), ignored -> {}, extRegistry, properties,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules(), definitions, null);
+        var extService = new ManagedAgentService(extStore, new RequestDigests(),
+                mock(HarnessCoordinator.class), harness, extRegistry,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(extService,
+                "configureExternalFiles", properties);
+        assertUnsupportedMode(() -> transaction().execute(status -> extService.createWorkspaceSession(
+                tenant, "actor", "ext-shell-create-yolo", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "yolo", null, null, null, null, null, null, null,
+                "hosted-workspace-external-shell/1")), List.of("default", "auto-edit"));
+        String extSession = transaction().execute(status -> extService.createWorkspaceSession(
+                tenant, "actor", "ext-shell-create-default", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "default", null, null, null, null, null, null, null,
+                "hosted-workspace-external-shell/1")).sessionId();
+        var readback = extService.queryWebShellSessionApproval(tenant, "actor", extSession);
+        assertThat(readback.supported()).isTrue();
+        assertThat(readback.approvalMode()).isEqualTo("default");
+        assertThat(readback.availableApprovalModes()).containsExactly("default", "auto-edit");
+        for (String rejected : List.of("yolo", "auto")) {
+            assertUnsupportedMode(() -> transaction().execute(status -> extService.changeWebShellSessionApproval(
+                    tenant, "actor", extSession, "ext-shell-" + rejected, rejected, 0)),
+                    List.of("default", "auto-edit"));
+        }
+        assertThat(transaction().execute(status -> extService.changeWebShellSessionApproval(
+                tenant, "actor", extSession, "ext-shell-auto-edit", "auto-edit", 0)).approvalMode())
+                .isEqualTo("auto-edit");
+        assertThat(extService.getWebShellSession(tenant, "actor", extSession).approvalMode()).isEqualTo("auto-edit");
+        var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
+        var turn = transaction().execute(status -> extStore.insertTurnCommand(tenant, "SUBMIT_TURN", "ext-shell-turn",
+                "ext-shell-digest", extSession, input, SubmitHarnessTurn.computePayloadDigest(input), "actor"));
+        String prompt = extStore.findTurn(tenant, extSession, turn.turnId()).orElseThrow().promptId();
+        assertThat(extStore.findTurnApprovalSelection(tenant, extSession, prompt))
+                .isEqualTo(new WebShellApprovalSelection("auto-edit", 1));
+    }
+
+    @Test
+    void extensionEnabledPinnedDefinitionsKeepConsistentReadbackRejectionAndTurnSelection() throws Exception {
+        var shellDef = defineWithExtensions("hosted-workspace-shell/1", "auto-edit");
+        var shellOptions = service.queryWebShellSessionOptions(tenant, "actor", shellDef.agentId());
+        assertThat(shellOptions.approvalMode()).isEqualTo("auto-edit");
+        assertThat(shellOptions.availableApprovalModes()).containsExactly("auto-edit");
+        assertUnsupportedMode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "ext-pin-bad-yolo", shellDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "yolo")), List.of("auto-edit"));
+        String extSession = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "ext-pin-ok", shellDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "auto-edit")).sessionId();
+        assertThat(service.getWebShellSession(tenant, "actor", extSession).approvalMode()).isEqualTo("auto-edit");
+        assertThat(service.getWebShellSession(tenant, "actor", extSession).initialApprovalMode()).isEqualTo("auto-edit");
+        var approval = service.queryWebShellSessionApproval(tenant, "actor", extSession);
+        assertThat(approval.supported()).isTrue();
+        assertThat(approval.approvalMode()).isEqualTo("auto-edit");
+        assertThat(approval.availableApprovalModes()).containsExactly("default", "auto-edit", "yolo");
+        var changed = transaction().execute(status -> service.changeWebShellSessionApproval(
+                tenant, "actor", extSession, "ext-pin-yolo", "yolo", 0));
+        assertThat(changed.approvalMode()).isEqualTo("yolo");
+        assertThat(changed.approvalRevision()).isEqualTo(1L);
+        var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "hello"));
+        var turn = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN", "ext-pin-turn",
+                "ext-pin-turn-digest", extSession, input, SubmitHarnessTurn.computePayloadDigest(input)));
+        String prompt = store.findTurn(tenant, extSession, turn.turnId()).orElseThrow().promptId();
+        assertThat(store.findTurnApprovalSelection(tenant, extSession, prompt))
+                .isEqualTo(new WebShellApprovalSelection("yolo", 1));
+        assertThat(service.getWebShellSession(tenant, "actor", extSession).approvalMode()).isEqualTo("yolo");
+        assertThat(service.getWebShellSession(tenant, "actor", extSession).initialApprovalMode()).isEqualTo("auto-edit");
+        assertThat(service.queryWebShellSessionApproval(tenant, "actor", extSession).approvalMode()).isEqualTo("yolo");
+
+        var mcpDef = defineWithExtensions("hosted-workspace-mcp/1", "auto-edit");
+        assertUnsupportedMode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "mcp-pin-bad-yolo", mcpDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "yolo")), List.of("auto-edit"));
+        String mcpSession = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "mcp-pin-ok", mcpDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "auto-edit")).sessionId();
+        var mcpApproval = service.queryWebShellSessionApproval(tenant, "actor", mcpSession);
+        assertThat(mcpApproval.supported()).isFalse();
+        assertThat(mcpApproval.approvalMode()).isEqualTo("auto-edit");
+        assertThat(mcpApproval.availableApprovalModes()).containsExactly("auto-edit");
+        assertCode(() -> transaction().execute(status -> service.changeWebShellSessionApproval(
+                tenant, "actor", mcpSession, "mcp-pin-change", "yolo", 0)), "unsupported_feature");
+    }
+
+    private JdbcManagedAgentDefinitionStore.DefinitionRevision defineWithExtensions(
+            String profile, String mode) throws Exception {
+        String agent = "agent_" + UUID.randomUUID().toString().replace("-", "");
+        var content = Map.of(
+                "model", Map.of(),
+                "instructions", "Review the project",
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", profile)),
+                "permission_policy", Map.of("approval_mode", mode),
+                "skills", List.of(Map.of("name", "review", "description", "Review skill", "body", "Inspect changes.")),
+                "mcp_servers", List.of(Map.of("server_id", "mcp-ro", "server_revision", 1,
+                        "definition_digest", "a".repeat(64))));
+        String body = json.writeValueAsString(content);
+        String digest = new RequestDigests().digest(content);
+        return definitions.create(tenant, "definition-" + agent, digest, agent, digest.substring(7), body, 1).revision();
     }
 
     private JdbcManagedAgentDefinitionStore.DefinitionRevision define(String profile, String mode) throws Exception {
@@ -1091,5 +1216,12 @@ class ManagedApprovalChangeTest {
     private void assertCode(Runnable action, String code) {
         assertThatThrownBy(action::run).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo(code));
+    }
+
+    private void assertUnsupportedMode(Runnable action, List<String> expectedModes) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getCode()).isEqualTo("unsupported_approval_mode");
+            assertThat(error.getDetails()).containsEntry("availableApprovalModes", expectedModes);
+        });
     }
 }

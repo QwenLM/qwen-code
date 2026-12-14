@@ -129,6 +129,71 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
+  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width @smoke', async ({
+    page,
+  }, testInfo) => {
+    const symbols = ['✓', '⚠', '☺', '⛹'];
+    await openFixture(page, testInfo, {
+      markdown: `## Fullscreen table acceptance\n\n| A | B | C | D |\n| --- | --- | --- | --- |\n| ${symbols.map((s) => s.repeat(12)).join(' | ')} |`,
+    });
+    for (const [index, label] of ['A', 'B', 'C', 'D'].entries()) {
+      const cell = page.locator(`td[data-column-index="${index}"]`).first();
+      const rendered = await cell.evaluate((td) => {
+        const span = document.createElement('span');
+        span.style.cssText = 'position:absolute;white-space:nowrap';
+        span.textContent = td.textContent;
+        td.appendChild(span);
+        const width = span.getBoundingClientRect().width;
+        span.remove();
+        return width;
+      });
+      expect(rendered).toBeGreaterThan(0);
+      await page
+        .getByRole('separator', { name: `Resize ${label}`, exact: true })
+        .dblclick();
+      const fitted = await page
+        .locator('col')
+        .nth(index + 1)
+        .evaluate((col) => parseFloat(col.style.width));
+      expect(
+        Math.abs(fitted - (rendered + 24)),
+        symbols[index],
+      ).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test('resizes a flexible column wider than the manual cap without snapping back', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      markdown: `## Fullscreen table acceptance\n\n| A | B |\n| --- | --- |\n| x | ${'X'.repeat(200)} |`,
+    });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const handle = page.getByRole('separator', {
+      name: 'Resize B',
+      exact: true,
+    });
+    const header = page.locator('th').filter({ has: handle });
+    const width = () =>
+      header.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    const initial = await width();
+    expect(initial).toBeGreaterThan(640);
+    await expect(handle).toHaveAttribute('aria-valuenow', String(initial));
+    await expect(handle).toHaveAttribute('aria-valuemax', String(initial));
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 10, y);
+    await page.mouse.up();
+    expect(await width()).toBe(initial);
+    await handle.press('ArrowRight');
+    expect(await width()).toBe(initial);
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(initial - 16);
+  });
+
   test('keeps the sort button clickable while a cell tooltip is open @smoke', async ({
     page,
   }, testInfo) => {
@@ -234,7 +299,7 @@ test.describe('enhanced table fullscreen', () => {
     await fullscreen.scrollIntoViewIfNeeded();
     const chatTop = await chat.evaluate((element) => element.scrollTop);
     await scroller.evaluate((element) => {
-      element.scrollLeft = 240;
+      element.scrollLeft = 180;
       element.scrollTop = 300;
     });
     const before = await scroller.evaluate((element) => ({
@@ -271,18 +336,26 @@ test.describe('enhanced table fullscreen', () => {
         ),
       )
       .toBe(true);
-    await scroller.evaluate((element) => {
-      element.scrollLeft = 280;
+    // Measure the reachable extent explicitly so the assertion pins the
+    // table's real overflow rather than any maximum above the precondition.
+    const maxScrollLeft = await scroller.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    );
+    expect(maxScrollLeft).toBeGreaterThanOrEqual(before.left);
+    const after = await scroller.evaluate((element) => {
+      element.scrollLeft = Math.min(
+        280,
+        element.scrollWidth - element.clientWidth,
+      );
       element.scrollTop = 350;
+      return {
+        left: element.scrollLeft,
+        top: element.scrollTop,
+      };
     });
-    await expect
-      .poll(() =>
-        scroller.evaluate((element) => ({
-          left: element.scrollLeft,
-          top: element.scrollTop,
-        })),
-      )
-      .toEqual({ left: 280, top: 350 });
+    expect(after.left).toBe(Math.min(280, maxScrollLeft));
+    expect(after.left).toBeGreaterThan(before.left);
+    expect(after.top).toBe(350);
     await page.screenshot({
       path: testInfo.outputPath('table-fullscreen-light.png'),
     });
@@ -296,7 +369,7 @@ test.describe('enhanced table fullscreen', () => {
           top: element.scrollTop,
         })),
       )
-      .toEqual({ left: 280, top: 350 });
+      .toEqual(after);
     await expect
       .poll(() => chat.evaluate((element) => element.scrollTop))
       .toBe(chatTop);
@@ -1178,6 +1251,75 @@ test.describe('enhanced table fullscreen', () => {
       await probe.close();
     });
   }
+
+  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      markdown:
+        '## Fullscreen table acceptance\n\n| 这是一个用于展示自适应列宽冻结行为的超长中文表头 | 状态 | 编号 |\n| --- | --- | --- |\n| Alpha | Done | 001 |\n| Beta | Pending | 002 |',
+    });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    await page.getByRole('button', { name: 'Table density' }).click();
+    await page.getByRole('menuitemradio', { name: 'Comfortable' }).click();
+    const table = page.getByRole('table');
+    const first = table.locator('thead th').nth(1);
+    await first.click({ button: 'right' });
+    await page
+      .getByRole('menuitem', { name: 'Freeze first column', exact: true })
+      .click();
+    const scroller = table.locator('..');
+    await scroller.evaluate((el) => {
+      el.style.width = '320px';
+      el.scrollLeft = el.scrollWidth;
+    });
+    expect(await scroller.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await expect(first).toHaveCSS('position', 'sticky');
+    const pane = (await scroller.boundingBox())!;
+    expect((await first.boundingBox())!.x - pane.x).toBeCloseTo(40, 0);
+    const last = table.locator('td[data-column-index="2"]').first();
+    const box = (await last.boundingBox())!;
+    await page.mouse.click(pane.x + pane.width - 32, box.y + box.height / 2);
+    await expect(last).toHaveClass(/selectedCell/);
+    await scroller.evaluate((el) => {
+      el.style.width = '800px';
+    });
+    const width = async () => Math.round((await first.boundingBox())!.width);
+    await expect.poll(width).toBeGreaterThan(320);
+    const handle = first.getByRole('separator');
+    const manual = (await width()) - 16;
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(manual);
+    const resize = (px: number) =>
+      scroller.evaluate((el, value) => {
+        el.style.width = `${value}px`;
+      }, px);
+    await resize(320);
+    await expect(handle).toHaveAttribute('aria-valuemax', '200');
+    await handle.press('ArrowRight');
+    await resize(800);
+    await expect.poll(width).toBe(manual);
+    await resize(320);
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(184);
+    const grip = (await handle.boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      grip.x + grip.width / 2 - 24,
+      grip.y + grip.height / 2,
+    );
+    await page.mouse.up();
+    await expect.poll(width).toBe(160);
+    // Only the pane changes size: observing the header alone misses the new limit.
+    await expect(handle).toHaveAttribute('aria-valuemax', '200');
+    await resize(360);
+    await expect(handle).toHaveAttribute('aria-valuemax', '240');
+    expect(await width()).toBe(160);
+    await resize(180);
+    await expect.poll(width).toBe(80);
+    await expect(handle).toHaveAttribute('aria-valuemax', '80');
+  });
 
   for (const freeze of [false, true]) {
     test(`extends selection through the left action gutter while scrolling, frozen=${freeze}`, async ({
