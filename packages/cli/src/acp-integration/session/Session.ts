@@ -97,7 +97,6 @@ import {
   captureHookExecutionOwner,
   enterHookExecutionOwner,
   runWithHookExecutionOwner,
-  type HookExecutionOwner,
 } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
 
 import { shellResultText } from '@qwen-code/qwen-code-core/shellResult';
@@ -107,6 +106,7 @@ import {
   isUserPromptSubmitContextPartText,
 } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
   appendAsyncHookContextPart,
@@ -2486,6 +2486,7 @@ export class Session implements SessionContext {
   private unsubscribeRequestLifecycle?: () => void;
   private unsubscribeHookBusChange?: () => void;
   private unsubscribeHookProgress?: () => void;
+  private readonly unsubscribeTerminalSequence: () => void;
   private requestLifecycleSessionId: string;
   private readonly requestLifecycleExecutions = new Set<string>();
   /** The exact status-change callback this Session installed, so dispose can
@@ -2717,6 +2718,10 @@ export class Session implements SessionContext {
     this.planEmitter = new PlanEmitter(this);
     this.historyReplayer = new HistoryReplayer(this);
     this.messageEmitter = new MessageEmitter(this, (u) => this.#deliver(u));
+    this.unsubscribeTerminalSequence = setHookTerminalSequenceSink(
+      this.config,
+      (terminalSequence) => this.#sendTerminalSequence(terminalSequence),
+    );
     this.unsubscribeHookBusChange = this.config.onMessageBusChange?.((bus) => {
       this.unsubscribeHookProgress?.();
       const listener = (message: HookProgress) => {
@@ -5345,6 +5350,7 @@ export class Session implements SessionContext {
     this.unsubscribeWorkflowModeChange = undefined;
     this.unsubscribeApprovalModeChange?.();
     this.unsubscribeApprovalModeChange = undefined;
+    this.unsubscribeTerminalSequence();
     this.unsubscribeHookBusChange?.();
     this.unsubscribeHookBusChange = undefined;
     this.unsubscribeHookProgress?.();
@@ -16471,19 +16477,6 @@ export class Session implements SessionContext {
           if (succeeded) this.relatedAgentIds.add(agentId);
         };
       },
-      sendTerminalSequence: (terminalSequence) => {
-        void this.client
-          .extNotification('qwen/notify/session/terminal-sequence', {
-            v: 1,
-            sessionId: this.sessionId,
-            terminalSequence,
-          })
-          .catch((error: unknown) =>
-            debugLogger.debug(
-              `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
-            ),
-          );
-      },
       refuseToolCall: (request) => {
         const name = canonicalToolName(request.name);
         if (
@@ -19495,11 +19488,12 @@ export class Session implements SessionContext {
                   new PermissionNotificationTiming());
                 void runInToolContext(
                   () =>
-                    this.fireNotificationHookWithTerminalSequence(
+                    fireNotificationHook(
                       messageBus,
                       `Qwen Code needs your permission to use ${toolName}`,
                       NotificationType.PermissionPrompt,
                       'Permission needed',
+                      undefined,
                       hookOwner,
                     ),
                   notification,
@@ -21872,43 +21866,17 @@ export class Session implements SessionContext {
     }
   }
 
-  /**
-   * Fire a notification hook and forward any terminalSequence to the ACP
-   * client as an extNotification. Fire-and-forget — errors are logged at
-   * debug level.
-   */
-  private fireNotificationHookWithTerminalSequence(
-    messageBus: MessageBus,
-    message: string,
-    notificationType: NotificationType,
-    title?: string,
-    owner?: HookExecutionOwner,
-  ): Promise<void> {
-    return fireNotificationHook(
-      messageBus,
-      message,
-      notificationType,
-      title,
-      undefined,
-      owner,
-    )
-      .then((hookResult) => {
-        if (!hookResult.terminalSequence) return;
-        return this.client.extNotification(
-          'qwen/notify/session/terminal-sequence',
-          {
-            v: 1,
-            sessionId: this.sessionId,
-            terminalSequence: hookResult.terminalSequence,
-          },
-        );
+  #sendTerminalSequence(terminalSequence: string): void {
+    void this.client
+      .extNotification('qwen/notify/session/terminal-sequence', {
+        v: 1,
+        sessionId: this.sessionId,
+        terminalSequence,
       })
-      .catch((err: unknown) => {
+      .catch((error: unknown) =>
         debugLogger.debug(
-          `ACP terminalSequence notification dropped ` +
-            `(session=${this.sessionId}): ` +
-            `${err instanceof Error ? err.message : String(err)}`,
-        );
-      });
+          `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
+        ),
+      );
   }
 }

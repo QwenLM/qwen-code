@@ -190,6 +190,10 @@ vi.mock('../RemoteAccessSettingsCard', () => ({
   RemoteAccessSettingsCard: () => null,
 }));
 
+vi.mock('../OAuthSessionCard', () => ({
+  OAuthSessionCard: () => null,
+}));
+
 const { DaemonConnectionsSettings, DaemonStatusDialog } = await import(
   './DaemonStatusDialog'
 );
@@ -4845,6 +4849,24 @@ describe('DaemonStatusDialog', () => {
     expect(container!.textContent ?? '').toContain('640ms');
     expect(container!.textContent ?? '').toContain('succeeded');
     expect(container!.textContent ?? '').toContain('(210ms)');
+
+    act(() => root!.unmount());
+    summaryState = {
+      report: {
+        ...summaryReport,
+        security: {
+          ...summaryReport.security,
+          tokenConfigured: false,
+          requireAuth: false,
+          oauthEnabled: true,
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    expect(container!.textContent ?? '').toContain('OAuth login');
+    expect(container!.textContent ?? '').not.toContain('Auth optional');
   });
 
   // R1-2: both conjuncts of the toggle gate must be pinned by ABSENCE, not by
