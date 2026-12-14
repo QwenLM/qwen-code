@@ -14,6 +14,7 @@
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 
 type MessageValue =
@@ -7140,4 +7141,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
 };

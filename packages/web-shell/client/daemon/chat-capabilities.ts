@@ -244,3 +244,21 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   web_terminal: ['terminal'],
   session_search_stream: [],
 };
+
+/**
+ * Lossless transcript compaction for sessions whose history exceeds the
+ * daemon's indexing ceiling (`413 transcript_too_large`). Forward-declared here
+ * because the tag is not yet in the SDK `SERVE_CAPABILITY_REGISTRY` at this
+ * baseline; the exhaustive map above gains its `[]` entry when the backend
+ * registry lands. It gates an action, not a chat region, so no region flips.
+ */
+export const SESSION_TRANSCRIPT_COMPACT_FEATURE = 'session_transcript_compact';
+
+export function supportsSessionTranscriptCompact(
+  capabilities: { features?: readonly string[] } | undefined,
+): boolean {
+  return (
+    capabilities?.features?.includes(SESSION_TRANSCRIPT_COMPACT_FEATURE) ===
+    true
+  );
+}

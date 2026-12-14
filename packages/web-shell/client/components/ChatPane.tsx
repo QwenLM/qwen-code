@@ -164,6 +164,7 @@ import type {
   PendingQuestion,
 } from '../chat-core/contract';
 import { ChatSurface } from '../chat-core/ChatSurface';
+import { TranscriptTooLargeNotice } from './TranscriptTooLargeNotice';
 import { useDaemonChatControllerFromState } from '../daemon/useDaemonChatController';
 import type { MessageListHandle } from './MessageList';
 import { StreamingStatus } from './StreamingStatus';
@@ -2636,7 +2637,11 @@ export function ChatPane({
         </header>
       )}
 
-      {connection.error && (
+      {connection.transcriptTooLarge && (
+        <TranscriptTooLargeNotice connection={connection} />
+      )}
+
+      {connection.error && !connection.transcriptTooLarge && (
         <div className={styles.connectionError} role="alert">
           <span className={styles.connectionErrorText}>
             {t('splitView.paneConnectionError')}: {connection.error}

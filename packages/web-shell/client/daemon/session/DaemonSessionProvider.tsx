@@ -123,6 +123,7 @@ import {
   isSessionArchivedHttpError,
   isWorkspaceChangedHttpError,
 } from './httpErrors.js';
+import { parseTranscriptTooLargeError } from './transcript-too-large.js';
 import {
   McpAppToolsContext,
   McpAppGeneratedUiContext,
@@ -2693,6 +2694,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus: undefined,
                 missingSession: false,
                 sessionArchived: undefined,
+                transcriptTooLarge: undefined,
                 loadingTranscript: true,
               }));
             }
@@ -5065,6 +5067,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               errorStatus: undefined,
               missingSession: false,
               sessionArchived: undefined,
+              transcriptTooLarge: undefined,
             }));
             return;
           }
@@ -5437,6 +5440,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               missingSession:
                 missingLoadedSession || current.missingSession === true,
               sessionArchived: isSessionArchivedHttpError(error) || undefined,
+              transcriptTooLarge: parseTranscriptTooLargeError(error),
               capabilities: capabilities ?? current.capabilities,
               loadingTranscript: undefined,
               catchingUp: undefined,
@@ -5513,6 +5517,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ),
             missingSession: false,
             sessionArchived: undefined,
+            transcriptTooLarge: undefined,
             loadingTranscript: undefined,
           }));
         }

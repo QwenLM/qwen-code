@@ -73,6 +73,7 @@ import type {
   SessionMetadataResult,
   SetModelResult,
 } from '@qwen-code/sdk/daemon';
+import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -231,6 +232,12 @@ export interface DaemonConnectionState {
    * `session_archived` answer for the session it tried to load.
    */
   sessionArchived?: boolean;
+  /**
+   * Structured metadata for a terminal `413 transcript_too_large` answer, so
+   * the view can render a localized recovery card instead of the raw daemon
+   * string. Cleared when a session load/switch starts or the session clears.
+   */
+  transcriptTooLarge?: TranscriptTooLargeInfo;
 }
 
 export interface DaemonReasoningControls {

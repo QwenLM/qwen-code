@@ -1,0 +1,296 @@
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider, loadLanguage, type WebShellLanguage } from '../i18n';
+import type { DaemonConnectionState } from '../daemon/session/types';
+import { TranscriptTooLargeNotice } from './TranscriptTooLargeNotice';
+
+const state = vi.hoisted(() => ({
+  connection: {} as Record<string, unknown>,
+  loadSession: vi.fn(),
+  compactMock: vi.fn(),
+  workspace: {
+    baseUrl: 'https://daemon.example',
+    token: 'tok',
+    workspaceCwd: '/ws',
+    client: {},
+  } as Record<string, unknown> | undefined,
+}));
+
+vi.mock('../daemon/session/DaemonSessionProvider', () => ({
+  useOptionalDaemonActions: () => ({ loadSession: state.loadSession }),
+}));
+
+vi.mock('../daemon/workspace/DaemonWorkspaceProvider', () => ({
+  useOptionalDaemonWorkspace: () => state.workspace,
+}));
+
+vi.mock('../daemon/session/transcript-too-large', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../daemon/session/transcript-too-large')
+    >();
+  return { ...actual, compactAndReloadSession: state.compactMock };
+});
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const INFO = {
+  sessionId: 'big-1',
+  snapshotSize: 1358873327,
+  maxBytes: 1073741824,
+  dimension: 'snapshot',
+  message: 'Transcript snapshot ... too large to index',
+};
+
+const COMPACTED = {
+  v: 1,
+  sessionId: 'big-1',
+  status: 'compacted',
+  beforeBytes: 1358873327,
+  afterBytes: 160563200,
+  savedBytes: 1198310127,
+  removedRecords: { attributionSnapshots: 1, redundantReanchors: 1 },
+  rewiredParentUuids: 1,
+  migratedAttributionSidecar: false,
+};
+
+let container: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+beforeEach(() => {
+  state.connection = {
+    transcriptTooLarge: { ...INFO },
+    capabilities: { features: ['session_transcript_compact'] },
+    workspaceCwd: '/ws',
+    sessionContext: { kind: 'workspace', cwd: '/ws' },
+  };
+  state.workspace = {
+    baseUrl: 'https://daemon.example',
+    token: 'tok',
+    workspaceCwd: '/ws',
+    client: {},
+  };
+  state.loadSession.mockReset().mockResolvedValue(undefined);
+  state.compactMock.mockReset();
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+  });
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  container = null;
+  root = null;
+  vi.clearAllMocks();
+});
+
+async function mount(
+  language: WebShellLanguage = 'en',
+): Promise<HTMLDivElement> {
+  await loadLanguage(language);
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <I18nProvider language={language}>
+        <TranscriptTooLargeNotice
+          connection={state.connection as unknown as DaemonConnectionState}
+        />
+      </I18nProvider>,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  return container;
+}
+
+function query(testId: string): HTMLElement | null {
+  return container!.querySelector(`[data-testid="${testId}"]`);
+}
+
+async function click(testId: string): Promise<void> {
+  const el = query(testId);
+  expect(el).not.toBeNull();
+  await act(async () => {
+    el!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+}
+
+describe('TranscriptTooLargeNotice', () => {
+  it('renders nothing without transcript-too-large state', async () => {
+    state.connection = {};
+    const el = await mount();
+    expect(query('transcript-too-large-notice')).toBeNull();
+    expect(el.textContent).toBe('');
+  });
+
+  it('shows the title, size figure, and compact action when supported', async () => {
+    await mount();
+    expect(query('transcript-too-large-notice')).not.toBeNull();
+    expect(query('transcript-too-large-size')?.textContent).toBe(
+      '1.27 GiB / 1.00 GiB',
+    );
+    expect(query('transcript-too-large-compact')?.textContent).toContain(
+      'Compact losslessly & reopen',
+    );
+    expect(query('transcript-too-large-reopen')).not.toBeNull();
+  });
+
+  it('renders the diagnostic and actions in zh-CN', async () => {
+    await mount('zh-CN');
+    expect(query('transcript-too-large-notice')?.textContent).toContain(
+      '会话历史过大，无法打开',
+    );
+    expect(query('transcript-too-large-compact')?.textContent).toContain(
+      '无损压缩并重新打开',
+    );
+    expect(query('transcript-too-large-reopen')?.textContent).toContain(
+      '重新尝试打开',
+    );
+  });
+
+  it('falls back to the upgrade hint and offline command without the capability', async () => {
+    state.connection = {
+      ...state.connection,
+      capabilities: { features: [] },
+    };
+    await mount();
+    expect(query('transcript-too-large-compact')).toBeNull();
+    expect(query('transcript-too-large-command')?.textContent).toBe(
+      'qwen sessions compact big-1',
+    );
+    expect(query('transcript-too-large-copy')).not.toBeNull();
+    expect(query('transcript-too-large-reopen')).not.toBeNull();
+  });
+
+  it('copies the offline command and confirms', async () => {
+    state.connection = { ...state.connection, capabilities: { features: [] } };
+    await mount();
+    await click('transcript-too-large-copy');
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      'qwen sessions compact big-1',
+    );
+    expect(query('transcript-too-large-copy')?.textContent).toContain('Copied');
+  });
+
+  it('offers reopening instead of compaction for a retryable error', async () => {
+    state.connection = {
+      transcriptTooLarge: { ...INFO, retryable: true, dimension: 'index' },
+      capabilities: { features: ['session_transcript_compact'] },
+    };
+    await mount();
+    expect(query('transcript-too-large-compact')).toBeNull();
+    expect(query('transcript-too-large-transient')).not.toBeNull();
+    expect(query('transcript-too-large-reopen')).not.toBeNull();
+  });
+
+  it('offers reopening instead of compaction for the replay dimension', async () => {
+    state.connection = {
+      transcriptTooLarge: { ...INFO, dimension: 'replay' },
+      capabilities: { features: ['session_transcript_compact'] },
+    };
+    await mount();
+    expect(query('transcript-too-large-compact')).toBeNull();
+    expect(query('transcript-too-large-reopen')).not.toBeNull();
+  });
+
+  it('compacts, shows feedback, and reopens the session', async () => {
+    state.compactMock.mockImplementation(async (opts) => {
+      opts.onCompacted?.(COMPACTED);
+      await opts.reload();
+      return { kind: 'success', data: COMPACTED };
+    });
+    await mount();
+    await click('transcript-too-large-compact');
+    expect(state.compactMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        baseUrl: 'https://daemon.example',
+        sessionId: 'big-1',
+        workspaceCwd: '/ws',
+      }),
+    );
+    // The before/after feedback renders immediately; the reopen is held briefly
+    // so the result is readable before the card unmounts.
+    expect(query('transcript-too-large-compacted')?.textContent).toContain(
+      '1.27 GiB → 153.1 MiB',
+    );
+    expect(state.loadSession).not.toHaveBeenCalled();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    });
+    expect(state.loadSession).toHaveBeenCalledWith('big-1', {
+      workspaceCwd: '/ws',
+      sessionContext: { kind: 'workspace', cwd: '/ws' },
+    });
+  });
+
+  it('disables the compact action while compacting', async () => {
+    let resolveCompact: (value: unknown) => void = () => {};
+    state.compactMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCompact = resolve;
+        }),
+    );
+    await mount();
+    await click('transcript-too-large-compact');
+    const button = query('transcript-too-large-compact') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toContain('Compacting…');
+    await act(async () => {
+      resolveCompact({ kind: 'busy' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  });
+
+  it('explains already_compact and stops offering compaction', async () => {
+    state.compactMock.mockResolvedValue({
+      kind: 'success',
+      data: { ...COMPACTED, status: 'already_compact' },
+    });
+    await mount();
+    await click('transcript-too-large-compact');
+    expect(
+      query('transcript-too-large-already-compact')?.textContent,
+    ).toContain('no automatically reclaimable redundant snapshots');
+    expect(query('transcript-too-large-compact')).toBeNull();
+    expect(state.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('surfaces session_busy with a retry action', async () => {
+    state.compactMock.mockResolvedValue({ kind: 'busy' });
+    await mount();
+    await click('transcript-too-large-compact');
+    expect(query('transcript-too-large-busy')?.textContent).toContain(
+      'another client',
+    );
+    expect(query('transcript-too-large-compact')?.textContent).toContain(
+      'Retry',
+    );
+  });
+
+  it('surfaces a generic failure with the reason and a retry action', async () => {
+    state.compactMock.mockResolvedValue({ kind: 'error', message: 'boom' });
+    await mount();
+    await click('transcript-too-large-compact');
+    expect(query('transcript-too-large-error')?.textContent).toContain('boom');
+    expect(query('transcript-too-large-compact')?.textContent).toContain(
+      'Retry',
+    );
+  });
+
+  it('reopens the session from the reopen action', async () => {
+    await mount();
+    await click('transcript-too-large-reopen');
+    expect(state.loadSession).toHaveBeenCalledWith('big-1', {
+      workspaceCwd: '/ws',
+      sessionContext: { kind: 'workspace', cwd: '/ws' },
+    });
+  });
+});

@@ -19,6 +19,7 @@ import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive.js';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
+import { TRANSCRIPT_TOO_LARGE_MESSAGES_AR } from './components/transcript-too-large-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
 
 export const AR: Messages = {
@@ -43,4 +44,5 @@ export const AR: Messages = {
   ...DAEMON_STATUS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
+  ...TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
 };
