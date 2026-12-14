@@ -119,6 +119,11 @@ import {
 } from '../utils/touchCaret';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import {
+  BRANCH_SELECTION_DRAFT_PREFIX,
+  loadPersistedBranchSelection,
+  normalizeBranchSelectionDraft,
+} from '../utils/branch-selection-draft';
+import {
   createInputAnnotationsFromComposerTags,
   getComposerTagDisplay,
   getComposerTagIconUrl,
@@ -1061,6 +1066,7 @@ export interface UseComposerCoreOptions {
 
 const SESSION_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-session-draft:';
 const PENDING_TASK_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-pending-task-draft:';
+const branchSelectionDrafts = new WeakMap<ComposerDraftSession, string>();
 const COMPOSER_DRAFT_SAVE_DELAY_MS = 2000;
 const DEFER_CUSTOM_DRAFT_REFERENCES_LENGTH = 64 * 1024;
 
@@ -1219,8 +1225,11 @@ function loadComposerDraftData(
   try {
     const text = localStorage.getItem(storageKey);
     if (text === null) return null;
-    if (text.startsWith(REFERENCE_DRAFT_PREFIX)) {
-      const saved = JSON.parse(text.slice(REFERENCE_DRAFT_PREFIX.length));
+    const prefix = text.startsWith(BRANCH_SELECTION_DRAFT_PREFIX)
+      ? BRANCH_SELECTION_DRAFT_PREFIX
+      : REFERENCE_DRAFT_PREFIX;
+    if (text.startsWith(prefix)) {
+      const saved = JSON.parse(text.slice(prefix.length));
       if (
         typeof saved.text === 'string' &&
         Array.isArray(saved.inlineTags) &&
@@ -1257,18 +1266,35 @@ function saveComposerDraft(
   storageKey: string | undefined,
   text: string,
   references?: Omit<StoredComposerReferenceDraft, 'text'>,
+  seedBranchSelection = false,
 ): void {
   if (!storageKey) return;
+  const shared = findComposerDraftSession(storageKey);
+  const isSharedSeed = shared && branchSelectionDrafts.get(shared) === text;
+  if (shared && !isSharedSeed) branchSelectionDrafts.delete(shared);
+  const isBranchSelection =
+    text &&
+    (seedBranchSelection ||
+      isSharedSeed ||
+      loadPersistedBranchSelection(storageKey) === text);
   try {
     if (
-      references &&
-      (references.inlineTags.length ||
-        references.tags.length ||
-        (text && references.customInlineRanges))
+      isBranchSelection ||
+      (references &&
+        (references.inlineTags.length ||
+          references.tags.length ||
+          (text && references.customInlineRanges)))
     ) {
+      const prefix = isBranchSelection
+        ? BRANCH_SELECTION_DRAFT_PREFIX
+        : REFERENCE_DRAFT_PREFIX;
       localStorage.setItem(
         storageKey,
-        REFERENCE_DRAFT_PREFIX + JSON.stringify({ text, ...references }),
+        prefix +
+          JSON.stringify({
+            text,
+            ...(references ?? { inlineTags: [], tags: [] }),
+          }),
       );
     } else if (text) {
       localStorage.setItem(storageKey, text);
@@ -1278,6 +1304,34 @@ function saveComposerDraft(
   } catch {
     // Ignore storage failures in private browsing or restricted contexts.
   }
+}
+
+/** Initialize a new session's draft before its composer mounts. */
+export function seedSessionComposerDraft(
+  sessionId: string,
+  text: string,
+): void {
+  const key = getComposerDraftStorageKey(sessionId, undefined);
+  if (!key || !text || loadComposerDraftData(key) !== null) return;
+  const draftText = normalizeBranchSelectionDraft(text);
+  saveComposerDraft(key, draftText, undefined, true);
+  const shared = getComposerDraftSession(
+    key,
+    { text: draftText, inlineTags: [], tags: [], inputAnnotations: [] },
+    createComposerDraftAttachmentStore(),
+  );
+  branchSelectionDrafts.set(shared, draftText);
+}
+
+export function isUnchangedBranchSelectionDraft(
+  sessionId: string | undefined,
+  text: string,
+): boolean {
+  const key = getComposerDraftStorageKey(sessionId, undefined);
+  if (!key || !text) return false;
+  const shared = findComposerDraftSession(key);
+  if (shared && branchSelectionDrafts.get(shared) === text) return true;
+  return loadPersistedBranchSelection(key) === text;
 }
 
 export function captureComposerDraftGuard(storageKey: string | undefined) {

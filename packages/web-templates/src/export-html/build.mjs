@@ -164,7 +164,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // identically on local Node 26.12.1, container Node 22.23.5, and CI Node
 // 22.24.0 (run 49085853395), with identical third-party inputs and
 // FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_844;
+// Selection explain/branch (#19381) adds the streaming selection-action arms,
+// the AssistantMessage enable disjunction and their EN/ZH-CN catalog entries to
+// the transcript runtime. Merged with main 373e932e87 it measures 2,202,336 JS
+// bytes (component CSS 1,958,829) on Node 22.18.0, with the forbidden-input
+// guard passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_202_336;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

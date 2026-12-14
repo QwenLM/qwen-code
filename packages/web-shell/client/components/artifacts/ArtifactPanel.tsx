@@ -137,6 +137,11 @@ import {
 } from './TurnOutputs';
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
+import {
+  TabReviewIcon,
+  TabScheduledTaskIcon,
+  TabSubagentIcon,
+} from './ArtifactTabIcons';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
@@ -367,6 +372,7 @@ export type ArtifactPanelTab =
       sessionId?: string;
       sessionActions?: DaemonSessionActions;
     }
+  | { id: string; kind: 'explainer'; title: string }
   | {
       id: string;
       kind: 'side_task';
@@ -521,6 +527,7 @@ interface ArtifactPanelProps {
   ) => void;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  renderExplanation?: (tabId: string) => ReactNode;
   onOpenFilePreview: (
     change: TurnOutputFileChange | string,
     workspaceCwd?: string,
@@ -791,6 +798,7 @@ export function ArtifactPanel({
   onSelectTab,
   onSelectTurnCallsPrompt,
   onCloseTab,
+  renderExplanation,
   onOpenFilePreview,
   onOpenMemoryFile,
   latestReviewAvailable = false,
@@ -1002,6 +1010,8 @@ export function ArtifactPanel({
       <SquareTerminalIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : kind === 'side_task' ? (
       <MessageCirclePlusIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'explainer' ? (
+      <CircleHelpIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'web_preview' ? (
       <GlobeIcon className={styles.tabIconSvg} />
     ) : tab.kind === 'terminal' ? (
@@ -1434,7 +1444,9 @@ export function ArtifactPanel({
         ) : undefined
       }
       bodyClassName={
-        activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
+        activeTab?.kind === 'side_task' ||
+        activeTab?.kind === 'explainer' ||
+        activeTab?.kind === 'files'
           ? styles.bodySideTask
           : undefined
       }
@@ -1707,6 +1719,8 @@ export function ArtifactPanel({
             onError={onError}
             onImageIngestionNotice={onImageIngestionNotice}
           />
+        ) : activeTab.kind === 'explainer' ? (
+          renderExplanation?.(activeTab.id)
         ) : activeTab.kind === 'side_task' ? (
           <SideTaskPanel
             key={activeTab.id}
@@ -1875,87 +1889,6 @@ export function ArtifactPanel({
         )
       ) : null}
     </RightPanelShell>
-  );
-}
-
-function TabSubagentIcon() {
-  return (
-    <svg
-      className={styles.tabIconSvg}
-      viewBox="0 0 24 24"
-      fill="none"
-      focusable="false"
-      aria-hidden="true"
-    >
-      <circle cx="12" cy="8" r="3" stroke="currentColor" strokeWidth="1.6" />
-      <path
-        d="M6.5 19c.7-3.1 2.5-4.7 5.5-4.7s4.8 1.6 5.5 4.7"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function TabReviewIcon() {
-  return (
-    <svg
-      className={styles.tabIconSvg}
-      viewBox="0 0 24 24"
-      fill="none"
-      focusable="false"
-    >
-      <rect
-        x="3"
-        y="3"
-        width="18"
-        height="18"
-        rx="2"
-        stroke="currentColor"
-        strokeWidth="1.6"
-      />
-      <path
-        d="M9 9.5h6M12 6.5v6"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
-      <path
-        d="M9 16h6"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function TabScheduledTaskIcon() {
-  return (
-    <svg
-      className={styles.tabIconSvg}
-      viewBox="0 0 24 24"
-      fill="none"
-      focusable="false"
-    >
-      <rect
-        x="4"
-        y="4"
-        width="16"
-        height="16"
-        rx="3"
-        stroke="currentColor"
-        strokeWidth="1.8"
-      />
-      <path
-        d="M12 8v4l3 2"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
   );
 }
 

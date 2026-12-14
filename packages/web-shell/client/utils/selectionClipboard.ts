@@ -4,12 +4,20 @@ const IGNORED =
   '[data-selection-copy-ignore], [hidden], .markdown-chart-data-notice, [data-footnote-backref], [data-markdown-chart-loading], .markdown-chart-error, [aria-hidden="true"]:not(.katex-html), .katex-mathml, button, select, input, textarea, svg, style, script';
 const BLOCKS = /^(P|H[1-6]|DIV|SECTION|BLOCKQUOTE|UL|OL|LI|PRE|TR)$/;
 
-export function getReplySelectionRange(body: HTMLElement): Range | null {
+export function getReplySelectionRange(
+  body: HTMLElement,
+  { allowCollapsed = false } = {},
+): Range | null {
   const root = body.getRootNode() as Document | ShadowRoot;
   const selection =
     (root as Document).getSelection?.() ?? body.ownerDocument.getSelection();
-  if (!selection || selection.isCollapsed || selection.rangeCount !== 1)
+  if (
+    !selection ||
+    selection.rangeCount !== 1 ||
+    (!allowCollapsed && selection.isCollapsed)
+  ) {
     return null;
+  }
   let range = selection.getRangeAt(0);
   if (root instanceof ShadowRoot) {
     const composed = (
@@ -25,7 +33,7 @@ export function getReplySelectionRange(body: HTMLElement): Range | null {
       range.setEnd(composed.endContainer, composed.endOffset);
     }
   }
-  return !range.collapsed &&
+  return (allowCollapsed || !range.collapsed) &&
     body.contains(range.startContainer) &&
     body.contains(range.endContainer)
     ? range

@@ -26,6 +26,16 @@ export function useDelayedGlobalKeyDown(
     const listener = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (
+        event
+          .composedPath()
+          .some(
+            (node) =>
+              node instanceof Element &&
+              node.matches('[data-keyboard-scope="selection-explanation"]'),
+          )
+      )
+        return;
+      if (
         isEditableTarget(event.target) &&
         !isInsideKeyboardScope(event.target)
       )
