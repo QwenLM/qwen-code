@@ -719,6 +719,10 @@ if (sub === 'worker') {
       const release = acquireSessionScannerWorkerMode();
       try {
         const res = await scanPrCommandsWithRust(files);
+        // Pin that the worker actually served the request. A skipped worker
+        // arm also falls back to one-shot and yields the same prompts, so the
+        // result alone would stay green without ever reaching stream.invalid.
+        expect(getWorkerStats(bin)?.completedRequests).toBe(1);
         expect(res?.get(files[0]!)).toEqual({
           status: 'ok',
           prompts: ['/one-shot'],
