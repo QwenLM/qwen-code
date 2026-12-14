@@ -308,6 +308,8 @@ export type {
   DaemonChannelObservedContacts,
   /** Internal workspace context value (client + actions + status + error). */
   DaemonWorkspaceContextValue,
+  /** Synchronous, `baseUrl`-scoped bootstrap capabilities snapshot. */
+  DaemonInitialCapabilities,
   /** Props accepted by `<DaemonWorkspaceProvider>`. */
   DaemonWorkspaceProviderProps,
   /** Workspace connection lifecycle: `'idle' | 'connecting' | 'connected' | 'error'`. */
@@ -339,6 +341,8 @@ export type {
   DaemonGoalList,
   /** One `/autofix-pr` watch of a workspace's clone, as `status` lists it. */
   DaemonAutofixPrWatch,
+  /** Per-workspace outcome returned by `listAutofixPrWatchesBatch`. */
+  DaemonAutofixPrWatchBatchEntry,
   /** The `GET /autofix-pr/watches` payload. */
   DaemonAutofixPrWatchList,
   /** A durable scheduled task (cron) as returned by the daemon. */
@@ -360,10 +364,14 @@ export type {
 export type {
   /** Session list entry: id, title, timestamps, client count, active prompt flag. */
   DaemonSessionSummary,
+  /** Capabilities envelope returned by `GET /capabilities`. */
+  DaemonCapabilities,
   /** Daemon status report envelope from `GET /daemon/status`. */
   DaemonStatusReport,
   /** Status report detail level: `'summary' | 'full'`. */
   DaemonStatusReportDetail,
+  /** Request options for `GET /daemon/status`. */
+  DaemonStatusRequestOptions,
   /** One triage finding in the daemon status rollup. */
   DaemonStatusReportIssue,
   /** Overall daemon health rollup: `'ok' | 'warning' | 'error'`. */
@@ -374,6 +382,14 @@ export type {
   DaemonStatusReportSession,
   /** One time-bucketed sample in the Daemon Status metrics series (charts). */
   DaemonMetricsSeriesBucket,
+  /** One recent slow normalized HTTP route summary for overload diagnostics. */
+  DaemonSlowRouteSummary,
+  /** Disk-space severity level reported by the daemon disk monitor. */
+  DaemonDiskSpaceLevel,
+  /** Per-filesystem disk-space reading reported on `runtime.diskSpace.mounts`. */
+  DaemonDiskSpaceMountSnapshot,
+  /** Cached daemon disk-space health snapshot on `runtime.diskSpace`. */
+  DaemonDiskSpaceSnapshot,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */

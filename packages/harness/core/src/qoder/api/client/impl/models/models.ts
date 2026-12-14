@@ -22,6 +22,7 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 
 export interface QoderModelsApiOptions {
   readonly gatewayBaseUrl: string;
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 /** qcode model catalog adapter over the shared Qoder outbound pipeline. */
@@ -39,6 +40,7 @@ export class QoderModelsApiImpl implements QoderModelsApi {
       .path(MODEL_LIST_PATH)
       .query({ categories: 'qcode' })
       .origin(this.options.gatewayBaseUrl)
+      .headers(this.options.headers ?? {})
       .requireLogin()
       .signal(options.signal)
       .timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)

@@ -75,9 +75,11 @@ export {
   listHeldMessages,
   modeClassOf,
   reevaluateHeldMessages,
+  reportInboundDrop,
   resolveHeldMessage,
   setCrossSessionInboundResolver,
   setHeldMessageListener,
+  setInboundTelemetrySink,
   setPeerReceiptSink,
   setPermissionModeGetter,
   setReviewSurfaceAvailable,
@@ -88,6 +90,9 @@ export {
   type HeldApprovalRequest,
   type HeldPeerMessage,
   type HoldCause,
+  type HoldOutcome,
+  type InboundOutcome,
+  type InboundOutcomeReport,
   type InboundPolicyDecision,
   type PeerMessageStatus,
   type ResolvedCrossSessionInbound,
@@ -141,7 +146,9 @@ export {
   mentionableLabelFor,
   parsePeerMentions,
   resolvePeerMentions,
+  setPeerMentionTelemetrySink,
   type PeerMentionResolution,
+  type PeerMentionTelemetry,
 } from './peer-mention.js';
 
 export {

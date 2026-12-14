@@ -25,7 +25,7 @@ import type {
 } from '../../permissions/manager/decision/index.js';
 import type { PermissionPolicySnapshot } from '../../permissions/manager/policy.js';
 import type { ToolPermissionDenialKind } from '../../protocol/schemas/common.js';
-import type { AutoModeClassifierDetails } from '../../permissions/permission-modes/auto/classifier.js';
+import type { AutoModeClassifierTelemetry } from '../../permissions/permission-modes/auto/classifier.js';
 import { READ_FILE_TOOL_NAME } from '../tool-names.js';
 import {
   directoryPermissionPattern,
@@ -46,7 +46,7 @@ export const AUTO_MODE_BREAKER_DECISION_POINT =
 
 /**
  * What decided a permission check. Kept structured rather than folded into the
- * message so reports can group by cause and the prompt can cite the exact
+ * message so telemetry can group by cause and the prompt can cite the exact
  * rule.
  */
 export type PermissionAttribution =
@@ -93,11 +93,11 @@ export interface ToolPermissionReason {
   /** Prompt copy, or the denial text shown to the model. */
   message: string;
   attribution: PermissionAttribution;
-  /** Set on denials so summaries need not parse the message. */
+  /** Set on denials so summaries and telemetry need not parse the message. */
   denialKind?: ToolPermissionDenialKind;
   /**
    * Which branch of which check produced this, e.g. `fs_write.rule.deny`. An
-   * existing reason taxonomy — the counters group by it.
+   * existing telemetry taxonomy — the counters group by it.
    */
   decisionPoint?: string;
   /**
@@ -137,7 +137,7 @@ export interface ToolPermissionExtra {
     ruleId?: string;
   };
   /** Per-check classifier route, carried with the result through rechecks. */
-  autoClassifier?: AutoModeClassifierDetails;
+  autoClassifier?: AutoModeClassifierTelemetry;
   /** Host analysis of this invocation only; never derived from model input. */
   acceptEditsEligible?: boolean;
   denialReason?: ToolPermissionReason;

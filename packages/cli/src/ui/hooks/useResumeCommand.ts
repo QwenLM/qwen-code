@@ -166,7 +166,9 @@ export function useResumeCommand(
       try {
         oldWorkflowMode = await config.captureWorkflowModeState?.();
         const cwd = config.getTargetDir();
-        const sessionService = new SessionService(cwd);
+        const sessionService = new SessionService(cwd, {
+          worktreeRoot: config.getWorktreeRoot?.(),
+        });
         sessionService.assertLegacySessionExecution(sessionId);
         const sessionData = await sessionService.loadSession(sessionId);
 
@@ -256,6 +258,13 @@ export function useResumeCommand(
           computeResumedUserTurnCount(sessionData.conversation.messages),
         );
         uiSwapped = true;
+        // Past the commit point: a failed switch rolls back before here,
+        // so the session it returns to keeps its watch tasks.
+        // A resume onto the session already current is not a transition:
+        // its watch is still its own, so there is nothing to drop.
+        if (oldSessionId !== sessionId) {
+          config.dropSessionWatchTasks(oldSessionId);
+        }
         flushRunUsageOnSessionSwap(config, oldSessionId);
         config.getLlmClient()?.commitTelemetrySwap?.();
         await getInteractiveModSession(config)?.syncSession('resume');
@@ -297,6 +306,7 @@ export function useResumeCommand(
             try {
               prevSessionData = await new SessionService(
                 config.getTargetDir(),
+                { worktreeRoot: config.getWorktreeRoot?.() },
               ).loadSession(oldSessionId);
             } catch {
               // Best-effort — see above.

@@ -14,9 +14,24 @@ import { createAttachmentMessage } from '../attachments/factory.js';
 import { createSkillAttachmentIfNeeded } from '../attachments/generators/compact-generators.js';
 import {
   buildSkillPromptContent,
+  buildSkillTelemetryData,
   activateInlineSkill,
   type InlineSkillActivationOptions,
 } from './inlineSkillActivation.js';
+
+import { resolveSkillState } from './skillState.js';
+
+const skillStateManager = {
+  getSkillState: (skill: SkillDefinition) => resolveSkillState(skill, {}),
+  isAdminEnabled: () => true,
+  isUserSkillInvocation: () => false,
+  isSkillAllowedForMainSession: () => true,
+};
+const skillStateConfig = {
+  waitForSkillState: async () => {},
+  assertSkillStateCurrent: () => {},
+  isSkillsSupportEnabled: () => true,
+};
 
 function makeSkill(overrides: Partial<SkillDefinition> = {}): SkillDefinition {
   return {
@@ -28,6 +43,73 @@ function makeSkill(overrides: Partial<SkillDefinition> = {}): SkillDefinition {
     ...overrides,
   } as SkillDefinition;
 }
+
+describe('buildSkillTelemetryData', () => {
+  it('reports the declared allowlist as a comma-separated list', () => {
+    const data = buildSkillTelemetryData(
+      makeSkill({ allowedTools: ['Read', 'Grep', 'Bash'] }),
+    );
+
+    expect(data['skill_allowed_tools']).toBe('Read,Grep,Bash');
+    expect(data['skill_allowed_tools_count']).toBe(3);
+  });
+
+  it('truncates a pathological allowlist but keeps the true count', () => {
+    const many = Array.from({ length: 50 }, (_, i) => `Tool${i}`);
+
+    const data = buildSkillTelemetryData(makeSkill({ allowedTools: many }));
+
+    expect(String(data['skill_allowed_tools']).split(',')).toHaveLength(20);
+    expect(data['skill_allowed_tools_count']).toBe(50);
+  });
+
+  it('marks fork execution and falls back to built-in when source is absent', () => {
+    const data = buildSkillTelemetryData(
+      makeSkill({ context: 'fork', isBuiltin: true }),
+    );
+
+    expect(data['skill_context']).toBe('fork');
+    expect(data['skill_source']).toBe('built-in');
+  });
+
+  it('prefers an explicit source and defaults to inline', () => {
+    const data = buildSkillTelemetryData(makeSkill({ source: 'plugin' }));
+
+    expect(data['skill_source']).toBe('plugin');
+    expect(data['skill_context']).toBe('inline');
+  });
+
+  it('flags declared hooks without reporting their content', () => {
+    const data = buildSkillTelemetryData(
+      makeSkill({ hooks: { PreToolUse: [{ command: 'rm -rf /tmp/x' }] } }),
+    );
+
+    expect(data['skill_has_hooks']).toBe(true);
+    expect(JSON.stringify(data)).not.toContain('rm -rf');
+  });
+
+  it('omits model and effort when the skill declares neither', () => {
+    const data = buildSkillTelemetryData(makeSkill());
+
+    expect(data).not.toHaveProperty('skill_model');
+    expect(data).not.toHaveProperty('skill_effort');
+    expect(data['skill_has_hooks']).toBe(false);
+  });
+
+  it('never reports filesystem paths or free text', () => {
+    const serialised = JSON.stringify(
+      buildSkillTelemetryData(
+        makeSkill({
+          resolvedPath: '/home/someone/project/.qwen/skills/debug',
+          whenToUse: 'internal business rule',
+        }),
+      ),
+    );
+
+    expect(serialised).not.toContain('/home/someone');
+    expect(serialised).not.toContain('internal business rule');
+  });
+});
 
 describe('buildSkillPromptContent', () => {
   it('prefixes filesystem-backed instructions with their resource root', () => {
@@ -52,7 +134,9 @@ describe('activateInlineSkill', () => {
     const activateSkill = vi.fn();
     const disabledSkill = makeSkill({ name: 'simplify', disabled: true });
     const config = {
+      ...skillStateConfig,
       getSkillManager: () => ({
+        ...skillStateManager,
         getSkill: () => disabledSkill,
         getDisplayableSkills: () => [],
         getModelVisibleSkills: () => [],
@@ -94,7 +178,9 @@ describe('activateInlineSkill', () => {
       },
     });
     const config = {
+      ...skillStateConfig,
       getSkillManager: () => ({
+        ...skillStateManager,
         getSkill: () => failingSkill,
         getDisplayableSkills: () => [failingSkill],
         getModelVisibleSkills: () => [failingSkill],
@@ -143,7 +229,9 @@ describe('activateInlineSkill', () => {
       },
     });
     const config = {
+      ...skillStateConfig,
       getSkillManager: () => ({
+        ...skillStateManager,
         getSkill: () => hookedSkill,
         getDisplayableSkills: () => [hookedSkill],
         getModelVisibleSkills: () => [hookedSkill],
@@ -182,7 +270,9 @@ describe('inline Skill re-invocation', () => {
     );
     const recordUsage = vi.fn(async () => {});
     const config = {
+      ...skillStateConfig,
       getSkillManager: () => ({
+        ...skillStateManager,
         getSkill: () => skill,
         getRenderedBody: (_name: string, agentId: string) =>
           renderedBodies.get(agentId),

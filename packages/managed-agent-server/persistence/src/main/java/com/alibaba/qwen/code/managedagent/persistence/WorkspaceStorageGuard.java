@@ -544,7 +544,7 @@ public class WorkspaceStorageGuard {
         if (!enabled) {
             return;
         }
-        WorkspaceMigrationAdmission.requireOpen(jdbc, binding.getTenantId(), binding.getStorageId());
+        WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, binding.getTenantId(), binding.getStorageId());
         verifyProbe(binding.getTenantId(), binding.getStorageId(),
                 binding.getCwdRelative());
     }

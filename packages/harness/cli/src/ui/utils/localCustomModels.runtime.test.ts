@@ -168,29 +168,37 @@ async function infer(config: Config) {
 }
 
 describe('local Custom Provider save in the running session', () => {
-  it('adds the first BYOK and immediately selects and infers through the same manager', async () => {
-    const { config, wire, disk } = await setup();
-    const manager = config.getModelProviderManager();
-    expect(config.hasModelProviderManager()).toBe(false);
-    await expect(
-      createLocalProviderFromTui(config, { providerId: 'gateway', ...gateway }),
-    ).resolves.toEqual({
-      modelKey: 'gateway/main',
-      applied: true,
-    });
-    expect(wire).not.toHaveBeenCalled();
-    expect(disk().providers?.['gateway']).toBeDefined();
-    expect(config.getModelProviderManager()).toBe(manager);
-    expect(config.hasModelProviderManager()).toBe(true);
-    await config.setModel('gateway/main');
-    expect((await infer(config)).model.key).toBe('gateway/main');
-    expect(wire.mock.calls[0]?.[0].url).toBe(
-      'https://original.example/v1/chat/completions',
-    );
-    expect(wire.mock.calls[0]?.[0].headers['Authorization']).toBe(
-      'Bearer original-secret',
-    );
-  });
+  it.each([undefined, '0'])(
+    'adds the first BYOK and infers with QODER_BYOK_CHECK_ENABLED=%s',
+    async (value) => {
+      vi.stubEnv('QODER_BYOK_CHECK_ENABLED', value);
+      const { config, wire, disk } = await setup();
+      const manager = config.getModelProviderManager();
+      expect(config.hasModelProviderManager()).toBe(false);
+      await expect(
+        createLocalProviderFromTui(config, {
+          providerId: 'gateway',
+          ...gateway,
+        }),
+      ).resolves.toEqual({
+        modelKey: 'gateway/main',
+        applied: true,
+      });
+      expect(wire).toHaveBeenCalledTimes(value === '0' ? 0 : 1);
+      wire.mockClear();
+      expect(disk().providers?.['gateway']).toBeDefined();
+      expect(config.getModelProviderManager()).toBe(manager);
+      expect(config.hasModelProviderManager()).toBe(true);
+      await config.setModel('gateway/main');
+      expect((await infer(config)).model.key).toBe('gateway/main');
+      expect(wire.mock.calls[0]?.[0].url).toBe(
+        'https://original.example/v1/chat/completions',
+      );
+      expect(wire.mock.calls[0]?.[0].headers['Authorization']).toBe(
+        'Bearer original-secret',
+      );
+    },
+  );
 
   it('uses the edited endpoint, key and capacity on the next request while retaining session preferences', async () => {
     const { config, wire } = await setup({ providers: { gateway } });
@@ -286,18 +294,23 @@ describe('local Custom Provider save in the running session', () => {
       await rendered.waitUntilReady();
     };
     try {
-      await waitFor(() => expect(rendered.lastFrame()).toContain('Custom (2)'));
+      // The picker is a flat list (29473680dd): the cursor starts on the
+      // current model, and the model to delete is the next row.
+      await waitFor(() =>
+        expect(rendered.lastFrame()).toContain('[Remove] Vision model'),
+      );
       await rendered.waitUntilReady();
-      await press('\u001b[B');
       await press('\u001b[B');
       await press('d');
       await waitFor(() => expect(rendered.lastFrame()).toContain('Delete'));
       expect(rendered.lastFrame()).toContain('Vision model');
       await press('\u001b[B');
       await press('\r');
-      await waitFor(() => expect(rendered.lastFrame()).toContain('Custom (1)'));
+      await waitFor(() =>
+        expect(rendered.lastFrame()).not.toContain('Vision model'),
+      );
+      expect(rendered.lastFrame()).toContain('[Keep] main');
       expect(rendered.lastFrame()).toContain('Context: 128K');
-      expect(rendered.lastFrame()).not.toContain('Vision model');
       expect(disk().providers?.['remove']).toBeUndefined();
       expect(await manager.getModel(key)).toBeUndefined();
       expect(config.getModel()).toBe('keep/main');

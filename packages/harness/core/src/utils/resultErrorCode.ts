@@ -526,9 +526,18 @@ export function getResultErrorCode(
 ): ResultErrorCode | undefined {
   if (isAbortErrorDeep(error)) return undefined;
 
-  // Provider owns model error identity, including the absence of a code.
   const inferenceError = findModelInferenceError(error);
-  if (inferenceError) return inferenceError.code;
+  if (inferenceError) {
+    const { code, qoderApiError, status } = inferenceError;
+    if (qoderApiError && status !== undefined && status >= 400) {
+      // 使用正文业务码，解析不到时回退外层 HTTP 或 SSE 状态。
+      const bodyCode = qoderApiError.code;
+      return bodyCode && !isGenericErrorCode(bodyCode)
+        ? bodyCode
+        : String(status);
+    }
+    return code;
+  }
 
   return getErrorDisplayCode(error);
 }

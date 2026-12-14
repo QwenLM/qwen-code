@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 import {
   createSessionListDensityScenario,

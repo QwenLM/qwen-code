@@ -6,6 +6,8 @@ import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModel
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Registration;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Status;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ClientFilesRelay;
@@ -18,6 +20,7 @@ import jakarta.annotation.PreDestroy;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -34,6 +37,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -61,6 +66,14 @@ public class ClientFilesRelayService {
     private final ManagedAgentSettings settings;
     private final HarnessConnector harness;
     private final ObjectMapper json;
+    private final ExecutorService executor;
+    private final WriterCredentialPolicy credentials;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value;
+    }
 
     /**
      * Pending MCP waiters, settled by one shared poller instead of one
@@ -79,13 +92,16 @@ public class ClientFilesRelayService {
     public ClientFilesRelayService(ClientFilesRelay relay, ManagedAgentService agentService,
             ManagedWorkspaceRegistry workspaces, ManagedAgentSettings settings,
             HarnessConnector harness,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            @Qualifier("managedAgentExecutor") ExecutorService executor) {
         this.relay = relay;
         this.agentService = agentService;
         this.workspaces = workspaces;
         this.settings = settings;
         this.harness = harness;
         this.json = json;
+        this.executor = executor;
+        this.credentials = new WriterCredentialPolicy(settings);
         waiterPoller.scheduleWithFixedDelay(this::settleWaiters,
                 POLL_INTERVAL_MILLIS, POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
     }
@@ -100,11 +116,13 @@ public class ClientFilesRelayService {
     private static final class Waiter {
         private final long deadline;
         private final JsonNode id;
+        private final ManagedTracer.SpanHandle span;
         private final CompletableFuture<String> future = new CompletableFuture<>();
 
-        private Waiter(long deadline, JsonNode id) {
+        private Waiter(long deadline, JsonNode id, ManagedTracer.SpanHandle span) {
             this.deadline = deadline;
             this.id = id;
+            this.span = span;
         }
     }
 
@@ -115,9 +133,11 @@ public class ClientFilesRelayService {
         requireExecutionAuthority(tenant, actor, session);
         String relayUrl = requireRelayUrl();
         long now = System.currentTimeMillis();
-        byte[] secret = new byte[32];
+        // A refused registration rewinds the generation, so the token is bound to a fresh nonce instead.
+        byte[] secret = new byte[16];
         RANDOM.nextBytes(secret);
-        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        String token = credentials.clientFilesToken(tenant, session, SERVER_ID, nonce);
         long expiresAt = now + settings.getClientFiles().getBindingTtl().toMillis();
         // The compensation target must be the binding this attempt atomically
         // replaced, not one read here outside the store lock: a concurrent
@@ -128,15 +148,20 @@ public class ClientFilesRelayService {
         Binding previous = outcome.previous();
         int toolCount;
         try {
-            Map<String, Object> registered = harness.clientFilesOperation(tenant, session, Map.of(
-                    "action", "register",
-                    "serverId", binding.serverId(),
-                    "generation", binding.generation(),
-                    "url", relayEndpoint(relayUrl, session),
-                    "token", token));
+            // The pool connector waits for a claim of a released Session only on a virtual thread.
+            Map<String, Object> registered = executor.submit(() -> harness.clientFilesOperation(tenant, session,
+                    Map.of("action", "register",
+                            "serverId", binding.serverId(),
+                            "generation", binding.generation(),
+                            "url", relayEndpoint(relayUrl, session),
+                            "token", token,
+                            "tokenNonce", nonce))).get();
             toolCount = registered.get("toolCount") instanceof Number count
                     ? count.intValue() : 0;
-        } catch (RuntimeException cause) {
+        } catch (RuntimeException | ExecutionException | InterruptedException cause) {
+            if (cause instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             LOG.warn("Client files registration dispatch failed for session {}", session, cause);
             long compensationNow = System.currentTimeMillis();
             // The harness keeps its previous client and credential when the
@@ -380,10 +405,25 @@ public class ClientFilesRelayService {
         if (method == null || !method.isTextual() || method.asText().isBlank()) {
             throw error(400, "client_files_invalid");
         }
+        ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.client_files.relay")
+                .attribute("managed_agent.tenant_id", tenant)
+                .attribute("session.id", session)
+                .startDetached();
+        try {
+            return forward(binding, request.get("id"), body, span);
+        } catch (RuntimeException refused) {
+            span.setError(refused.getClass().getSimpleName(), null);
+            span.end();
+            throw refused;
+        }
+    }
+
+    private CompletableFuture<String> forward(Binding binding, JsonNode id, String body,
+            ManagedTracer.SpanHandle span) {
         long now = System.currentTimeMillis();
-        JsonNode id = request.get("id");
         if (id == null || id.isNull()) {
             enqueue(binding, "n-" + UUID.randomUUID(), body, now);
+            span.end();
             return CompletableFuture.completedFuture(null);
         }
         String requestId = id.asText();
@@ -397,11 +437,11 @@ public class ClientFilesRelayService {
             // waiter shares its answer (or its settled failure).
         }
         long deadline = now + settings.getClientFiles().getRequestTtl().toMillis();
-        Waiter waiter = new Waiter(deadline, id);
+        Waiter waiter = new Waiter(deadline, id, span);
         // Publish atomically: a separate computeIfAbsent + add lets a concurrent
         // settleWaiters removal detach the fresh list between the two calls,
         // stranding the waiter's future until the controller timeout.
-        waiters.compute(new WaiterKey(tenant, session, binding.generation(), requestId),
+        waiters.compute(new WaiterKey(binding.tenantId(), binding.sessionId(), binding.generation(), requestId),
                 (key, list) -> {
                     CopyOnWriteArrayList<Waiter> target =
                             list == null ? new CopyOnWriteArrayList<>() : list;
@@ -422,7 +462,7 @@ public class ClientFilesRelayService {
             for (Waiter waiter : list) {
                 String answer;
                 if (now >= waiter.deadline) {
-                    answer = offlineError(waiter.id);
+                    answer = null;
                 } else {
                     QueuedRequest row;
                     try {
@@ -437,10 +477,10 @@ public class ClientFilesRelayService {
                         continue;
                     }
                     answer = row != null && ClientFilesModels.REQUEST_ANSWERED.equals(row.state())
-                            ? row.responseJson() : offlineError(waiter.id);
+                            ? row.responseJson() : null;
                 }
                 list.remove(waiter);
-                waiter.future.complete(answer);
+                settle(waiter, answer);
             }
             // Remove only if still empty, atomically against a concurrent mcp()
             // compute that may have added a waiter to this same list.
@@ -453,10 +493,18 @@ public class ClientFilesRelayService {
         List<Waiter> list = waiters.remove(new WaiterKey(tenant, session, generation, requestId));
         if (list != null) {
             for (Waiter waiter : list) {
-                waiter.future.complete(responseJson != null
-                        ? responseJson : offlineError(waiter.id));
+                settle(waiter, responseJson);
             }
         }
+    }
+
+    /** Completes one waiter; a null response is the structured offline error. */
+    private void settle(Waiter waiter, String responseJson) {
+        if (responseJson == null) {
+            waiter.span.setError(ClientFilesModels.ERROR_OFFLINE, null);
+        }
+        waiter.span.end();
+        waiter.future.complete(responseJson != null ? responseJson : offlineError(waiter.id));
     }
 
     @Scheduled(fixedDelay = 30_000)

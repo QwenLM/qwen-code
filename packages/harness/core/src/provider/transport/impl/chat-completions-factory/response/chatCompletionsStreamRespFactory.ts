@@ -34,6 +34,8 @@ import type {
  *   prompt_tokens_details.cached_tokens→cacheReadInputTokens、
  *   completion_tokens_details.reasoning_tokens→reasoningTokens；取最后一次到达的值。
  * - 帧内 error 对象（兼容服务端在 SSE 中下发的错误）按迭代器失败抛出。
+ *   finish_reason=error_finish is also thrown as an error, not mapped to a
+ *   stop reason.
  */
 export async function* buildChatCompletionsStreamEvents(
   frames: AsyncIterable<ChatCompletionChunk>,
@@ -57,6 +59,7 @@ class ChatCompletionsStreamState {
   private usage: ModelStreamUsage | undefined;
   private openTextBlock: number | undefined;
   private openThinkingBlock: number | undefined;
+  private receivedText = '';
   private readonly toolBlocks = new Map<
     number,
     { blockIndex: number; closed: boolean }
@@ -64,6 +67,7 @@ class ChatCompletionsStreamState {
 
   consume(chunk: ChatCompletionChunk): ModelStreamEvent[] {
     throwIfErrorChunk(chunk);
+    throwIfErrorFinish(chunk, this.receivedText);
     const events: ModelStreamEvent[] = [];
     const usage = projectUsage(chunk.usage);
     if (usage) {
@@ -108,6 +112,7 @@ class ChatCompletionsStreamState {
     }
     const text = typeof delta.content === 'string' ? delta.content : undefined;
     if (text !== undefined && text.length > 0) {
+      this.receivedText += text;
       if (this.openThinkingBlock !== undefined) {
         events.push(...this.closeThinking());
       }
@@ -242,12 +247,28 @@ function throwIfErrorChunk(chunk: ChatCompletionChunk): void {
     ? error.message
     : JSON.stringify(error);
   const code = (error as Record<string, unknown>)['code'];
-  throw new ClientError(`Chat Completions 流内错误：${message}`, {
+  throw new ClientError(`Chat Completions stream error: ${message}`, {
     code:
       typeof code === 'string' || typeof code === 'number'
         ? String(code)
         : undefined,
     responseBody: JSON.stringify({ error }),
+  });
+}
+
+/**
+ * Some compatible servers (e.g. on TPM throttling) report errors in-stream with
+ * finish_reason=error_finish, putting the error text in delta.content of the
+ * same or an earlier chunk. Throw it as an error instead of treating it as the
+ * answer.
+ */
+function throwIfErrorFinish(chunk: ChatCompletionChunk, received: string): void {
+  const choice = chunk.choices?.[0];
+  if ((choice?.finish_reason as string | undefined) !== 'error_finish') return;
+  const message =
+    choice?.delta?.content?.trim() || received.trim() || 'Unknown stream error';
+  throw new ClientError(`Chat Completions stream error: ${message}`, {
+    responseBody: JSON.stringify({ error: { message } }),
   });
 }
 

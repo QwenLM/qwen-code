@@ -774,6 +774,7 @@ export class ChatCompressionService {
     // via `hookSpecificOutput.additionalContext`. The aggregator concatenates
     // additionalContext across all hooks with '\n' separators.
     let hookExtraInstructions = '';
+    let hookBlockReason: string | undefined;
     const hookSystem = config.getHookSystem();
     if (hookSystem) {
       const preCompactTrigger =
@@ -786,6 +787,9 @@ export class ChatCompressionService {
           opts.customInstructions ?? '',
           signal,
         );
+        if (result?.isBlockingDecision()) {
+          hookBlockReason = result.getEffectiveReason();
+        }
         // `getAdditionalContext()` sanitises (`<`/`>` → `&lt;`/`&gt;`) so a
         // hook can't inject XML structure into the summary prompt. Mirrors
         // every other call-site in this repo (toolHookTriggers, agent.ts,
@@ -803,6 +807,27 @@ export class ChatCompressionService {
         if (hookSystem.isManaged()) throw err;
         config.getDebugLogger().warn(`PreCompact hook failed: ${err}`);
       }
+    }
+    if (hookBlockReason !== undefined) {
+      // A manual compaction reports the hook's reason to whoever asked for
+      // it; an automatic one is skipped without counting as a failure.
+      if (compactTrigger === 'manual') {
+        throw new Error(
+          `Compaction was blocked by a PreCompact hook: ${hookBlockReason}`,
+        );
+      }
+      config
+        .getDebugLogger()
+        .warn(`PreCompact hook blocked compaction: ${hookBlockReason}`);
+      return {
+        newHistory: null,
+        info: {
+          originalTokenCount,
+          newTokenCount: originalTokenCount,
+          compressionStatus: CompressionStatus.NOOP,
+          hookBlockReason,
+        },
+      };
     }
 
     // A tool result is still pending when automatic compaction runs before
@@ -887,8 +912,10 @@ export class ChatCompressionService {
     const historyToSummarize = preserveTail
       ? curatedHistory.slice(0, candidateTailStart)
       : [...sideQueryBase, ...visiblePendingHistory];
-    const sideQueryHistory =
-      withoutCompactionTranscriptHint(historyToSummarize);
+    const sideQueryHistory = withoutCompactionTranscriptHint(
+      historyToSummarize,
+      { forSummarization: true },
+    );
     const summaryHistoryChanged = historyToSummarize !== sideQueryHistory;
     const pendingToolResultTokenCount = estimateContentTokens(
       visiblePendingHistory,
@@ -1221,7 +1248,7 @@ export class ChatCompressionService {
       providerSupportsCacheSharing &&
       hasProviderTokenCount &&
       sharedRequestFits &&
-      // Removing the previous hint also changes this request's warmed prefix.
+      // Removing runtime instructions changes this request's warmed prefix.
       !summaryHistoryChanged &&
       // The shared request is built from the UNSLIMMED history. A
       // payload-overflow compaction exists because that exact payload was
@@ -1244,7 +1271,7 @@ export class ChatCompressionService {
                 `effectiveLimit=${reactiveContextCeiling}, window=${contextLimit}, ` +
                 `ceiling=${opts.observedServerCeiling ?? 'none'}`
               : summaryHistoryChanged
-                ? 'removed a prior transcript hint from the warmed prefix'
+                ? 'removed runtime instructions from the warmed prefix'
                 : 'payload-overflow recovery ships the slimmed cold path only';
       debugLogger.debug(`[compaction] skipping cache sharing: ${reason}`);
     }
@@ -1922,8 +1949,8 @@ export class ChatCompressionService {
             compressionOutputTokenCount,
         );
         if (summaryHistoryChanged) {
-          // Provider usage excludes the old hint stripped from the side
-          // query. It still lived in the original prompt token count.
+          // Provider usage excludes runtime instructions stripped from the side
+          // query. They still lived in the original prompt token count.
           newTokenCount = Math.max(
             0,
             newTokenCount -

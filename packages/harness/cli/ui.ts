@@ -24,7 +24,21 @@ export {
 // UI surface for product code that renders inside the CLI's TUI providers.
 // Kept separate from the package root so importing `@qwen-code/cli` never
 // loads Ink or React.
-export { Box, Newline, Text, useInput, useStdin, useStdout } from 'ink';
+export {
+  AFTER_LAYOUT_PRIORITY,
+  AppContext,
+  Box,
+  inkInstances,
+  Newline,
+  Text,
+  useAfterLayout,
+  useApp,
+  useInput,
+  useStdin,
+  useStdout,
+  type AppProps,
+  type DOMElement,
+} from 'ink';
 export {
   BaseTabDialog,
   type TabItem,
@@ -74,6 +88,7 @@ export {
   type SelectionListItem,
 } from './src/ui/hooks/useSelectionList.js';
 export { figures } from './src/ui/utils/figures.js';
+export { calculateCenteredWindow } from './src/ui/utils/calculateCenteredWindow.js';
 export {
   getCachedStringWidth,
   sanitizeForDisplay,
@@ -173,10 +188,7 @@ export {
   runExitCleanupWithTimeout,
 } from './src/utils/cleanup.js';
 // Startup operations available to product-owned sessions.
-export {
-  runAfterAuthAttemptStartup,
-  runAfterConfigInitializedStartup,
-} from './src/startup/startupCoordinator.js';
+export { runAfterConfigInitializedStartup } from './src/startup/startupCoordinator.js';
 
 export { StreamingContext } from './src/ui/contexts/StreamingContext.js';
 export { useConversationContent } from './src/ui/hooks/useConversationContent.js';
@@ -208,7 +220,7 @@ export type { UIState } from './src/ui/contexts/UIStateContext.js';
 export {
   StatsSection,
   StatsIdentityRows,
-  StatsInteractionSnapshot,
+  StatsInteractionMetrics,
   StatsPerformanceSection,
   type StatsDisplayProps,
 } from './src/ui/components/StatsDisplay.js';

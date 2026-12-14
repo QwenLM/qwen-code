@@ -14,7 +14,7 @@ import {
   onTestFinished,
 } from 'vitest';
 import { cleanup } from 'ink-testing-library';
-import { HookEventName } from '@qwen-code/qwen-code-core';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HooksManagementDialog } from './HooksManagementDialog.js';
 import { renderWithProviders } from '../../../test-utils/render.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
@@ -141,19 +141,14 @@ vi.mock('../../semantic-colors.js', () => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: vi.fn(() => ({
-      log: vi.fn(),
-      debug: vi.fn(),
-      warn: vi.fn(),
-      error: vi.fn(),
-    })),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: vi.fn(() => ({
+    log: vi.fn(),
+    debug: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  })),
+}));
 
 function createKey(name: string, sequence = ''): Key {
   return {
@@ -254,7 +249,9 @@ describe('HooksManagementDialog', () => {
         );
 
         await vi.waitFor(() => {
-          expect(lastFrame()).toContain('This menu is read-only.');
+          expect(lastFrame()).toContain(
+            'To add or modify hooks, edit settings.json directly',
+          );
         });
         expect(lastFrame()).not.toContain('Reopen this menu');
       },
@@ -336,14 +333,14 @@ describe('HooksManagementDialog', () => {
     });
   });
 
-  it('marks an exec-form command hook as skipped alongside a runnable hook', async () => {
+  it('lists an exec-form command hook with its args and marks invalid args as skipped', async () => {
     mockSettingsHooks({
       PreToolUse: [
         {
           matcher: 'Bash',
           hooks: [
             { type: 'command', command: 'node', args: ['check.js'] },
-            { type: 'command', command: 'echo valid', args: [] },
+            { type: 'command', command: 'python3', args: 'check.py' },
           ],
         },
       ],
@@ -362,10 +359,15 @@ describe('HooksManagementDialog', () => {
     });
     pressKey('return');
     await vi.waitFor(() => {
+      expect(lastFrame()).toContain('[command] node check.js');
       expect(lastFrame()).toContain(
-        '[command] skipped (unsupported args) · node',
+        '[command] skipped (invalid args) · python3',
       );
-      expect(lastFrame()).toContain('[command] echo valid');
+    });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('Hook details');
+      expect(lastFrame()).toContain('node check.js');
     });
   });
 

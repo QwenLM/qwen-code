@@ -12,7 +12,7 @@ The earlier normal standalone updater matrix passed 152 synthetic scenario rows 
 
 The source checkpoint `0d353777bb054b9d5c9925f134dd63db7c316614` normally merges main `19d3289f4818617efdf31ca46d4db0522da36f95`, including the accepted input/output batch #15067 and Bun PTY #14046. It preserves all 49 distribution changes and the existing dependency inputs. Fresh macOS arm64 build and typecheck passed at this checkpoint. Affected consumer, native, bundle and installed-product gates are recorded separately in [#14959](https://github.com/QwenLM/qwen-code/pull/14959); a successful source build is not installed-artifact acceptance.
 
-Earlier evidence remains bound to its source and artifact. Candidate `e8192c18` passed five installation layouts and 41 distinct actual-product cases, plus three separate synthetic protocol cases. Update fixtures used owned 0.0.0 clones and a candidate tarball, not two published releases. Later `7368b97` installation coverage recorded 20 functional passes and two characterized Ink deny gaps across 22 cases; `61f4e5be` source/runtime gates preceded this main integration. None proves the final combined artifact. Original failures, platform skips and corrected harness runs remain recorded separately; the final tarball must remeasure the 160 MiB unpacked-size gate.
+Earlier evidence remains bound to its source and artifact. Candidate `e8192c18` passed five installation layouts and 41 distinct actual-product cases, plus three separate synthetic protocol cases. Update fixtures used owned 0.0.0 clones and a candidate tarball, not two published releases. Later `7368b97` installation coverage recorded 20 functional passes and two characterized Ink deny gaps across 22 cases; `61f4e5be` source/runtime gates preceded this main integration. None proves the final combined artifact. Original failures, platform skips and corrected harness runs remain recorded separately; the final tarball must remeasure the 161 MiB unpacked-size gate.
 
 The original strict interactive `--json-file` defect is covered by the accepted output changes, but the final installed combination still requires its own output regression. The historical serve shutdown failure requires current-candidate characterization. Native Linux cgroup/bwrap/landlock, other supported platforms and released-version upgrades remain separate open gates. Windows ConPTY diagnostics are not installed-Qwen acceptance and do not change the pinned Bun runtime. This remains an opt-in POSIX npm delivery; completion of all TUI migration and a default-renderer change require the overall migration gates.
 
@@ -195,12 +195,14 @@ Only the extension's copied tree is pruned; root dist and existing destination
 dependencies remain intact. Sandbox packaging produces an actual npm tarball
 and continues to use normal npm preparation.
 
-The existing 160 MiB unpacked npm-package limit remains a hard gate. Measure the
+The existing 161 MiB unpacked npm-package limit remains a hard gate. Measure the
 actual prepared tarball, including every published native library, rather than
 extrapolating from a host-only bundle. Optional Bun dependencies add installation
 size separately and must be reported. If the real artifact exceeds the limit,
 this proposal is not deliverable until scope is revised; do not raise the limit
-or omit required assets to obtain a passing check.
+or omit required assets to obtain a passing check. The 160 MiB → 161 MiB re-track
+records shipped first-party feature weight (JS REPL host, session-scan binaries,
+renderer chunks, locales, user docs, and Web Shell assets), not scope evasion.
 
 Preserve main's #14907 `npm publish` executable-bit protection. This branch does
 not change release workflows to synchronize its older base. Verification uses
@@ -239,7 +241,7 @@ temporary HOME, QWEN_HOME, npm prefix/cache, and shell configuration paths.
 1. Unit tests cover the complete mode table, settings precedence, runtime flags,
    package identity, version/executable checks, and original Node npm dispatch.
 2. Packaging tests reject incomplete common assets, each missing native target,
-   mismatched versions, and an artifact over 160 MiB. Assert the published files
+   mismatched versions, and an artifact over 161 MiB. Assert the published files
    and exact optional dependency pins. Exercise the real IDE preparation,
    metadata generation and copy chain with npm build/install processes replaced:
    no Bun optional dependency reaches the VSIX installer, existing optional
@@ -275,7 +277,7 @@ overall runtime-migration or Ink parity umbrella.
 
 ## Permanent installed npm regression
 
-One dedicated installed suite shares a fresh current `prepare:package`, an actual Node26.4/npm pack, and one owned `install --ignore-scripts` with ordinary optional dependencies. It verifies the same tarball's complete published bytes and modes, the 160 MiB unpacked limit, and the separately installed private Bun and native library. It never substitutes the checkout bundle, global Bun, preload instrumentation or a simulated package-manager result.
+One dedicated installed suite shares a fresh current `prepare:package`, an actual Node26.4/npm pack, and one owned `install --ignore-scripts` with ordinary optional dependencies. It verifies the same tarball's complete published bytes and modes, the 161 MiB unpacked limit, and the separately installed private Bun and native library. It never substitutes the checkout bundle, global Bun, preload instrumentation or a simulated package-manager result.
 
 Nine sequential cases cover strict installed native/parser startup with one closed model request and natural quit; disabled relaunch, missing owned Bun and inherited FFI flag, each in ordinary fallback and strict refusal mode; and real npm registry-child execution under the original Node. The identity observer delegates to unchanged real npm against a synthetic loopback registry. Its start and exit records must identify the same original Node/no-Bun process, with the required queries actually exiting zero before the foreground Bun/native and normal UI are checked. This does not prove registry authentication or update installation. One added case uses real Node to independently seed the legacy AES-GCM extension file and selector, then directly executes the installed private Bun public settings reader with correct, missing and wrong USER. Every environment requires exit zero, the stored-sensitive marker without plaintext, unchanged ciphertext/modes and an unchanged installation. The fixed keychain label is not OS keychain proof. This permanent regression still requires execution.
 

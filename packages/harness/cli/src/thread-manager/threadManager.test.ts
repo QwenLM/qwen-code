@@ -117,6 +117,7 @@ interface StubSession {
   retire(): Promise<void>;
   close(): Promise<void>;
   releaseResumeLease(): void;
+  getForkSourceRepository: ReturnType<typeof vi.fn>;
   /** 路由抽查用的能力桩。 */
   setGoal: ReturnType<typeof vi.fn>;
   interrupt: ReturnType<typeof vi.fn>;
@@ -180,6 +181,7 @@ function newStubSession(sessionId: string, sink: ThreadEvent[]): StubSession {
       await session.retire();
     },
     releaseResumeLease: vi.fn(),
+    getForkSourceRepository: vi.fn(),
     setGoal: vi.fn(async () => ({ ok: true })),
     interrupt: vi.fn(async () => {}),
     submitMessage: vi.fn(async () => ({
@@ -670,6 +672,18 @@ describe('open：resume / fork 是 Manager 的会话创建能力', () => {
         sessionId: 'sess-2',
       },
     });
+  });
+
+  it('fork 使用在世父会话的 repository 取得提交边界', async () => {
+    const h = makeHarness();
+    await h.manager.open({ sessionId: 'source-1', cwd: '/proj', cliArgs: STUB_CLI_ARGS });
+    const sourceRepository = new TranscriptRepository();
+    h.sessions[0].getForkSourceRepository.mockReturnValue(sourceRepository);
+    forkStub.create.mockResolvedValue(forkResult('sess-2'));
+    await h.manager.open({
+      sessionId: 'sess-2', cwd: '/proj', cliArgs: resumeArgs('source-1'), fork: forkRequest(),
+    });
+    expect(forkStub.create).toHaveBeenCalledWith(expect.objectContaining({ sourceRepository }));
   });
 
   it('fork 意图里的源 project / worktree / target root 原样交给 helper', async () => {

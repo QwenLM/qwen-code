@@ -20,8 +20,7 @@ import { SchemaValidator } from '../utils/schemaValidator.js';
 import { getBusinessInfoFromContext } from '../utils/sessionIdContext.js';
 import { endModelRequestScope } from '../model-request/request-scope.js';
 import { resolveBusinessIdentity } from '../core/agent-lifecycle-state.js';
-import { getVersion } from '../utils/version.js';
-import { getConfiguredBusinessVersion } from '../config/brand.js';
+import { getClientMetadata } from '../config/brand.js';
 import { randomUUID } from 'node:crypto';
 import type { GetModelPolicyCallback } from '../core/model-policy.js';
 import type { Message } from '../protocol/transcript/message.js';
@@ -233,15 +232,14 @@ export class SessionTitleService {
 
       const parentBusiness =
         options.businessInfo ?? getBusinessInfoFromContext();
-      const businessVersion =
-        parentBusiness?.version ??
-        getConfiguredBusinessVersion() ??
-        (await getVersion());
+      const businessVersion = parentBusiness
+        ? parentBusiness.version
+        : getClientMetadata().business_version;
       const business = applyBusinessSubTask(
         {
           ...(parentBusiness ?? {
             ...resolveBusinessIdentity(),
-            version: businessVersion,
+            ...(businessVersion !== undefined ? { version: businessVersion } : {}),
             id: randomUUID(),
             model_key: this.config.getModel(),
             name: 'title_generation',
@@ -267,8 +265,14 @@ export class SessionTitleService {
             sessionId,
             requestSetId,
           },
-          taskRouting: { taskId: TITLE_TASK_ID, policyTaskId: policy?.labels?.taskId },
-          ...(options.customContext !== undefined ? { customContext: options.customContext } : {}),
+          taskRouting: {
+            internalAuxiliary: true,
+            taskId: TITLE_TASK_ID,
+            policyTaskId: policy?.labels?.taskId,
+          },
+          ...(options.customContext !== undefined
+            ? { customContext: options.customContext }
+            : {}),
           business,
         },
       };

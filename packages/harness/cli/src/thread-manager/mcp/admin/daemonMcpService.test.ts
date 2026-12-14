@@ -118,7 +118,7 @@ describe('DaemonMcpService', () => {
       items: [{ op: 'create', configKey: 'a', config: { command: 'node' } }],
     });
 
-    expect(refresh).toHaveBeenCalledWith({ plugins: false, serverNames: ['a'], enterprise: { targets: [], assertCurrent: expect.any(Function) } });
+    expect(refresh).toHaveBeenCalledWith({ serverNames: ['a'], enterprise: { targets: [], assertCurrent: expect.any(Function) } });
     expect(order).toEqual(['write', 'sessions']);
     expect(result).not.toHaveProperty('sessions');
     expect(result).not.toHaveProperty('sessionsSettled');
@@ -173,18 +173,15 @@ describe('DaemonMcpService', () => {
     expect(result).not.toHaveProperty('sessions');
   });
 
-  it('reloads session plugins only when a plugin server changed', async () => {
+  it('syncs sessions without a plugin flag', async () => {
     const { service, refresh } = setup();
 
     fakes.diff = diff(['user:a']);
     await service.reload();
-    fakes.diff = diff(['plugin:demo%40market:srv']);
-    await service.reload();
+    fakes.diff = { added: [], removed: [], changed: [], unchanged: ['user:a'] };
+    await service.reload({ serverIds: ['user:a'] });
 
-    expect(refresh.mock.calls).toEqual([
-      [{ plugins: false }],
-      [{ plugins: true }],
-    ]);
+    expect(refresh.mock.calls).toEqual([[{}], [{ serverNames: ['a'] }]]);
   });
 
   it('reports the sessions when they settle in time', async () => {

@@ -58,6 +58,8 @@ import stripJsonComments from 'strip-json-comments'; // Will be mocked separatel
 import { isWorkspaceTrusted } from './trustedFolders.js';
 
 // These imports will get the versions from the vi.mock('./settings.js', ...) factory.
+import type {
+  LoadedSettings} from './settings.js';
 import {
   USER_SETTINGS_PATH, // This IS the mocked path.
   type Settings,
@@ -67,7 +69,6 @@ import {
   migrateDeprecatedSettings,
   saveModelChange,
   SettingScope,
-  LoadedSettings,
   sanitizeEnvVar,
   mergeSettings,
   resetSettingsCacheForTesting,
@@ -265,6 +266,43 @@ describe('Settings Loading and Merging', () => {
       { skills: { loadFromAgentsDirectory: true } },
     );
     expect(untrusted.skills?.loadFromAgentsDirectory).toBe(false);
+  });
+
+  it('preserves an unset PDF WASM setting and applies standard scope precedence and trust', () => {
+    expect(mergeSettings({}, {}, true).tools.pdfWasmEnabled).toBeUndefined();
+    expect(
+      mergeSettings({ tools: { pdfWasmEnabled: true } }, {}, true).tools
+        .pdfWasmEnabled,
+    ).toBe(true);
+    expect(
+      mergeSettings(
+        { tools: { pdfWasmEnabled: true } },
+        { tools: { pdfWasmEnabled: false } },
+        true,
+      ).tools.pdfWasmEnabled,
+    ).toBe(false);
+    expect(
+      mergeSettings(
+        { tools: { pdfWasmEnabled: false } },
+        { tools: { pdfWasmEnabled: true } },
+        true,
+        { tools: { pdfWasmEnabled: false } },
+      ).tools.pdfWasmEnabled,
+    ).toBe(false);
+    expect(
+      mergeSettings(
+        { tools: { pdfWasmEnabled: false } },
+        { tools: { pdfWasmEnabled: false } },
+        true,
+        { tools: { pdfWasmEnabled: false } },
+        { tools: { pdfWasmEnabled: true } },
+      ).tools.pdfWasmEnabled,
+    ).toBe(true);
+    expect(
+      mergeSettings({}, { tools: { pdfWasmEnabled: true } }, false, {
+        tools: { pdfWasmEnabled: true },
+      }).tools.pdfWasmEnabled,
+    ).toBeUndefined();
   });
 
   it('preserves an unset CodeMode mode for the remote default and explicit local choices', () => {
@@ -2706,6 +2744,7 @@ describe('Settings Loading and Merging', () => {
         'ignores host identity in %s .env (trusted=%s)',
         (scope, isTrusted) => {
           const keys = [
+            Core.ENV_INTEGRATION_ID,
             Core.ENV_AGENT_SDK_ENTRYPOINT,
             'CUSTOM_HOST_IDENTITY',
           ];
@@ -2746,6 +2785,7 @@ describe('Settings Loading and Merging', () => {
       it('ignores differently cased host identity in Windows .env', () => {
         vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
         const keys = [
+          Core.ENV_INTEGRATION_ID.toLowerCase(),
           Core.ENV_AGENT_SDK_ENTRYPOINT.toLowerCase(),
           'custom_host_identity',
         ];

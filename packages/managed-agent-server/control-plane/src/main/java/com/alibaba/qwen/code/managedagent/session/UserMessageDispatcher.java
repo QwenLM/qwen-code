@@ -10,8 +10,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class UserMessageDispatcher {
     private static final Logger LOG = LoggerFactory.getLogger(UserMessageDispatcher.class);
+    // Closing a Session withdraws its queued messages in the same transaction, so the retirement round only
+    // repairs what that missed and need not run on every tick.
+    private static final int RETIREMENT_TICKS = 10;
     private final ManagedUserMessageStore messages;
     private final ManagedAgentService sessions;
+    private int ticks;
 
     public UserMessageDispatcher(ManagedUserMessageStore messages, ManagedAgentService sessions) {
         this.messages = messages;
@@ -20,7 +24,9 @@ public class UserMessageDispatcher {
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelay = 1000)
     public void dispatch() {
-        messages.retireClosed();
+        if (ticks++ % RETIREMENT_TICKS == 0) {
+            messages.retireClosed();
+        }
         for (var session : messages.readySessions()) {
             try {
                 messages.startNext(session.get("tenant"), session.get("session"), sessions::submitTurn);

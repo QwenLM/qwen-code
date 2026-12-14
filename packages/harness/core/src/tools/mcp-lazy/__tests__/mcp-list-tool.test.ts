@@ -38,7 +38,7 @@ function fakeEntry(
 }
 
 function makeFakeConfig(entries: Array<ReturnType<typeof fakeEntry>>): {
-  getMcpClientManager: () => {
+  getSessionMcpManager: () => {
     getLazyDiscoveredMcpTools: () => unknown[];
     getLazyDiscoveredMcpToolByQualifiedName: (
       name: string,
@@ -47,7 +47,7 @@ function makeFakeConfig(entries: Array<ReturnType<typeof fakeEntry>>): {
   getSessionId: () => string;
 } {
   return {
-    getMcpClientManager: () => ({
+    getSessionMcpManager: () => ({
       getLazyDiscoveredMcpTools: () =>
         entries.filter((entry) => !entry.alwaysLoad),
       getLazyDiscoveredMcpToolByQualifiedName: (name: string) =>
@@ -168,7 +168,7 @@ describe('mcp_list tool', () => {
       getLazyDiscoveredMcpToolByQualifiedName: () => undefined,
     };
     const config = {
-      getMcpClientManager: () => manager,
+      getSessionMcpManager: () => manager,
       getSessionId: () => 'session-1',
     } as never;
     const search = vi.spyOn(ToolSearchIndex.prototype, 'search');
@@ -219,7 +219,7 @@ describe('mcp_list tool', () => {
 
   it('returns empty list when manager is missing', async () => {
     const config = {
-      getMcpClientManager: () => undefined,
+      getSessionMcpManager: () => undefined,
     } as never;
     const tool = new McpListTool(config);
     const result = await tool.build({}).execute(new AbortController().signal);

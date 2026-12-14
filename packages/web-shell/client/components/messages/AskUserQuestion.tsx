@@ -11,6 +11,7 @@ import type { PermissionRequest } from '../../adapters/types';
 import type { QuestionAnswer } from '../../chat-core/contract';
 import { useI18n } from '../../i18n';
 import { isEditableTarget } from '../../utils/dom';
+import { stripTrailingRecommendedMarkers } from '../../utils/recommendedLabel';
 import { Spinner } from '../ui/spinner';
 import { localizeToolDisplayName } from './toolFormatting';
 import styles from './AskUserQuestion.module.css';
@@ -20,12 +21,22 @@ interface Question {
   id?: string;
   question: string;
   header: string;
-  options: { id?: string; label: string; description: string }[];
+  options: {
+    id?: string;
+    label: string;
+    description: string;
+    recommended?: boolean;
+  }[];
   multiSelect?: boolean;
   required?: boolean;
   allowText?: boolean;
   maxTextLength?: number;
   multilineText?: boolean;
+}
+
+function displayOptionLabel(label: string, recommended?: boolean): string {
+  if (recommended !== true) return label;
+  return stripTrailingRecommendedMarkers(label);
 }
 
 function optionValue(index: number): string {
@@ -224,7 +235,7 @@ export function AskUserQuestion({
     /Mac|iPhone|iPad|iPod/i.test(navigator.platform ?? '')
       ? '⌘↵'
       : 'Ctrl↵';
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const questions = useMemo(
     () =>
       Array.isArray(request.rawInput?.questions)
@@ -915,12 +926,14 @@ export function AskUserQuestion({
       const isOptionTarget = (e.target as HTMLElement).closest(
         '[data-web-shell-ask-option]',
       );
+      const prevKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
+      const nextKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
       if (!isOptionTarget) {
         if (!current) return;
-        if (e.key === 'ArrowLeft') {
+        if (e.key === prevKey) {
           e.preventDefault();
           handlePrevious();
-        } else if (e.key === 'ArrowRight') {
+        } else if (e.key === nextKey) {
           e.preventDefault();
           handleNext();
         } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -931,10 +944,10 @@ export function AskUserQuestion({
       }
       if (!current) return;
       const total = questionRowCount(current);
-      if (e.key === 'ArrowLeft') {
+      if (e.key === prevKey) {
         e.preventDefault();
         handlePrevious();
-      } else if (e.key === 'ArrowRight') {
+      } else if (e.key === nextKey) {
         e.preventDefault();
         handleNext();
       } else if (e.key === 'ArrowDown' || e.key === 'j') {
@@ -1026,6 +1039,7 @@ export function AskUserQuestion({
       handlePrevious,
       handleSubmit,
       isMulti,
+      isRtl,
       moveSelection,
       selectedMulti,
       selectIndex,
@@ -1248,7 +1262,27 @@ export function AskUserQuestion({
                         {i + 1}
                       </span>
                       <span className={styles.optionContent}>
-                        <span className={styles.optionLabel}>{opt.label}</span>
+                        <span className={styles.optionLabelRow}>
+                          {(() => {
+                            const visibleLabel = displayOptionLabel(
+                              opt.label,
+                              opt.recommended,
+                            );
+                            return visibleLabel ? (
+                              <span className={styles.optionLabel}>
+                                {visibleLabel}
+                              </span>
+                            ) : null;
+                          })()}
+                          {opt.recommended === true && (
+                            <span
+                              className={styles.recommendedBadge}
+                              data-web-shell-recommended-badge
+                            >
+                              {t('askUser.recommended')}
+                            </span>
+                          )}
+                        </span>
                         {opt.description && (
                           <span className={styles.optionDesc}>
                             {opt.description}

@@ -33,9 +33,9 @@ export type PromptHostCapability =
   (typeof ALL_PROMPT_HOST_CAPABILITIES)[number];
 
 /**
- * 与 entry surface 是不同的轴，尽管 4 个成员同名：这里把 'tui' 记作 'local_tui'，
- * 且没有 'acp'——ACP 在 acpClient 里已归并成 'sdk'。改动任一侧时不要假设两者
- * 可以互换。
+ * 与 `EntrySurface` (config/entry-surface.ts) 是不同的轴，
+ * 尽管 4 个成员同名：这里把 'tui' 记作 'local_tui'，且没有 'acp'
+ * ——ACP 在 acpClient 里已归并成 'sdk'。改动任一侧时不要假设两者可以互换。
  */
 export const ALL_PROMPT_SURFACES = [
   'local_tui',
@@ -65,6 +65,12 @@ export type AssembledSystemPrompt = readonly [stable: string, dynamic: string];
 
 /** CLI-owned prompts report skill; full/lean remain valid for legacy and SDK metadata. */
 export type MemoryPromptVersion = 'full' | 'lean' | 'skill' | 'custom' | 'none';
+
+export interface PromptTelemetrySnapshot {
+  readonly systemPromptSource?: PromptSource;
+  readonly systemPromptBundle?: PromptBundle;
+  readonly memoryPromptVersion?: MemoryPromptVersion;
+}
 
 export type PromptBuildResult = {
   readonly memoryPromptVersion?: MemoryPromptVersion;

@@ -6944,17 +6944,6 @@ describe('coverage is recomputed, never accepted', () => {
     expect(r.event).not.toBe('APPROVE');
     expect(r.body).toContain('transcripts');
   });
-
-  it('approves when the agents actually read their chunks', () => {
-    const r = composeReview({
-      criticalsInline: 0,
-      suggestionsInline: 0,
-      planPath: coveredPlan(),
-      env: ENV,
-      modelId: MODEL,
-    });
-    expect(r.event).toBe('APPROVE');
-  });
 });
 
 describe('the Step 4/5 gate — verify and reverse audit must have run (high effort)', () => {

@@ -50,6 +50,15 @@ interface DaemonTraceContext {
   spanId: string;
 }
 
+export interface DaemonLogInfoOptions {
+  /**
+   * Marks the access log's routine per-request record. The emitter opts in
+   * explicitly, so the stderr mirror policy cannot be triggered by an
+   * unrelated caller that happens to log the same message text.
+   */
+  accessLog?: boolean;
+}
+
 const FIXED_CTX_ORDER = [
   'route',
   'sessionId',
@@ -234,7 +243,11 @@ function buildDaemonFileLogLine(
 }
 
 export interface DaemonLogger {
-  info(message: string, ctx?: DaemonLogContext): void;
+  info(
+    message: string,
+    ctx?: DaemonLogContext,
+    options?: DaemonLogInfoOptions,
+  ): void;
   warn(message: string, ctx?: DaemonLogContext): void;
   error(message: string, err?: Error | null, ctx?: DaemonLogContext): void;
   raw(line: string, level?: 'info' | 'warn' | 'error'): void;
@@ -1355,15 +1368,25 @@ function createConcreteLogger(input: {
     }
   };
 
-  const submitFileRecord = (record: string): void => {
+  const submitFileRecord = (record: string, onLost?: () => void): void => {
     if (!acceptingFileRecords) return;
     const bytes = Buffer.byteLength(record, 'utf8');
     if (!fileMutationAllowed()) {
       markDropped(bytes);
+      onLost?.();
       return;
     }
     enqueueDropSummary();
-    enqueueRecord(record, true);
+    const accepted = enqueueRecord(
+      record,
+      true,
+      onLost
+        ? (outcome) => {
+            if (outcome !== 'written') onLost();
+          }
+        : undefined,
+    );
+    if (!accepted) onLost?.();
   };
 
   const tee = (
@@ -1371,10 +1394,27 @@ function createConcreteLogger(input: {
     message: string,
     ctx?: DaemonLogContext,
     err?: Error,
+    options?: DaemonLogInfoOptions,
   ): void => {
     const timestamp = input.now();
     const traceContext = getActiveTraceContext();
-    input.stderr(
+    // Steady-state polling must not grow an external supervisor's unrotated
+    // stderr capture (launchd/systemd/shell redirection), so the access log's
+    // routine INFO record stays file-only while the stable sink is healthy
+    // and still accepting records. Only `info` accepts the `accessLog`
+    // opt-in, so WARN/ERROR records and every caller that does not pass it
+    // keep their stderr copy, as do fallback runs and a degraded stable run.
+    // Health at emit time is not enough: the file copy can still be refused
+    // or lost afterwards, so a suppressed record carries a drop-point
+    // fallback — a loss the daemon observes must not cost the record its only
+    // copy. A record still queued at process exit has no second copy, and
+    // neither does one whose stderr write itself fails.
+    const mirrorToStderr =
+      options?.accessLog !== true ||
+      input.family.mode !== 'stable' ||
+      input.issues.size > 0 ||
+      !acceptingFileRecords;
+    const stderrLine = () =>
       formatDaemonLogLine({
         level,
         message,
@@ -1384,8 +1424,10 @@ function createConcreteLogger(input: {
         traceContext,
         pid: input.identity.pid,
         port: input.identity.port,
-      }).trimEnd(),
-    );
+      }).trimEnd();
+    if (mirrorToStderr) {
+      input.stderr(stderrLine());
+    }
     submitFileRecord(
       capUtf8Record(
         buildDaemonFileLogLine(
@@ -1396,6 +1438,20 @@ function createConcreteLogger(input: {
         ),
         input.policy.maxRecordBytes,
       ),
+      // Only suppressed records get the fallback, so every other record keeps
+      // its synchronous stderr order; a recovered copy lands after the records
+      // queued behind it. It is best-effort: stderr is this record's last
+      // resort, and a dead supervisor pipe must not turn a logging call into
+      // an exception in the request path.
+      mirrorToStderr
+        ? undefined
+        : () => {
+            try {
+              input.stderr(stderrLine());
+            } catch {
+              // Both sinks are gone; there is nowhere left to report it.
+            }
+          },
     );
   };
 
@@ -1426,7 +1482,8 @@ function createConcreteLogger(input: {
   };
 
   const logger: DaemonLogger = {
-    info: (message, ctx) => tee('INFO', message, ctx),
+    info: (message, ctx, options) =>
+      tee('INFO', message, ctx, undefined, options),
     warn: (message, ctx) => tee('WARN', message, ctx),
     error: (message, err, ctx) => tee('ERROR', message, ctx, err ?? undefined),
     raw: (line, level = 'info') => {

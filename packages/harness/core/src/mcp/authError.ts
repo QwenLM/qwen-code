@@ -6,8 +6,32 @@
  */
 
 import { UnauthorizedError } from '@modelcontextprotocol/client';
-import { isAuthenticationError } from '../utils/errors.js';
+import {
+  isAuthenticationError,
+  UnauthorizedError as LocalUnauthorizedError,
+} from '../utils/errors.js';
 import { McpAuthorizationRequiredError } from './authorization.js';
+
+/** Only the legacy-credential migration uses this runtime auth signal. */
+export class McpOAuthMissingIssuerError extends LocalUnauthorizedError {}
+
+export function findMissingIssuerError(
+  error: unknown,
+  seen = new Set<unknown>(),
+): McpOAuthMissingIssuerError | undefined {
+  if (!error || typeof error !== 'object' || seen.has(error)) return undefined;
+  seen.add(error);
+  if (error instanceof McpOAuthMissingIssuerError) return error;
+  const nested = findMissingIssuerError(causeOf(error), seen);
+  if (nested) return nested;
+  if (error instanceof AggregateError) {
+    for (const item of error.errors) {
+      const found = findMissingIssuerError(item, seen);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
 
 /**
  * Finds an authorization failure even when it is wrapped. Era negotiation and

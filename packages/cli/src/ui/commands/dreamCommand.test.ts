@@ -6,7 +6,7 @@
 
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { dreamCommand } from './dreamCommand.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 
@@ -97,6 +97,8 @@ describe('dreamCommand', () => {
       projectRoot,
       context.services.config,
       'session-1',
+      undefined,
+      undefined,
     );
     expect(buildConsolidationPrompt).not.toHaveBeenCalled();
     expect(result).toEqual({
@@ -125,7 +127,12 @@ describe('dreamCommand', () => {
     });
 
     const result = await dreamCommand.action?.(context, '');
-    expect(writeDreamManualRun).toHaveBeenCalledWith(projectRoot, 'session-1');
+    expect(writeDreamManualRun).toHaveBeenCalledWith(
+      projectRoot,
+      'session-1',
+      undefined,
+      undefined,
+    );
     expect(result).toEqual({ type: 'submit_prompt', content: 'dream prompt' });
     expect(result).not.toHaveProperty('onComplete');
   });

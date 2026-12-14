@@ -246,6 +246,11 @@ export class CustomProviderManager {
         parsed.providerId,
         toCustomProviderSetting(parsed),
       );
+      signal?.throwIfAborted();
+      if (process.env['QODER_BYOK_CHECK_ENABLED'] === '0') {
+        log.context({ stage: 'upstream_check', skipped: true });
+        return;
+      }
       log.context({ stage: 'upstream_check', model: provider.defaultModel });
       await checkCustomProviderConnection(
         provider,

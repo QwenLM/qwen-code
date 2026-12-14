@@ -41,6 +41,11 @@ export class MainModelAnchor {
   private readonly projectPath?: string;
   private readonly settingsService?: SettingsService;
   private anchor?: MainModelRef;
+  private revision = 0;
+
+  getRevision(): number {
+    return this.revision;
+  }
 
   constructor(options: CreateMainModelAnchorOptions) {
     this.projectPath = options.projectPath;
@@ -54,11 +59,15 @@ export class MainModelAnchor {
   start(): void {
     // TODO: 初始化 ref 时还需消费 transcript（resume 快照盖回默认链），
     // 等具备 TranscriptManager 后补充。
-    this.anchor ??= this.resolveDefaultRef();
+    if (!this.anchor) {
+      this.anchor = this.resolveDefaultRef();
+      this.revision++;
+    }
   }
 
   /** 生命周期卸载：清空锚点与会话态，主模型选择不跨会话泄漏。 */
   stop(): void {
+    this.revision++;
     this.anchor = undefined;
   }
 
@@ -73,6 +82,9 @@ export class MainModelAnchor {
    * （全局默认主模型）；默认只改本会话内存态。
    */
   switchTo(ref: MainModelRef, persist?: boolean): boolean {
+    if (this.anchor?.providerId !== ref.providerId || this.anchor.modelKey !== ref.modelKey) {
+      this.revision++;
+    }
     this.anchor = ref;
     return !persist || this.persistModelName(ref.modelKey);
   }

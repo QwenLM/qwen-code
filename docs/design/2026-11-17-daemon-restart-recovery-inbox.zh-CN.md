@@ -91,12 +91,14 @@ code?, stopReason?, at }`）。两种形状都不包含 prompt 内容，见
 
 ### 扫描数据源
 
-对每个选中的 workspace runtime，枚举活跃 chats 目录，读取每个
-`<sessionId>.ledger.jsonl` 的 64 KiB 有界尾部。会话枚举复用已有的按项目列举逻辑，
-它通过受控的 transcript 记录读取确认项目归属，再读取有界创建 metadata 来识别来源；
+对每个选中的 workspace runtime，直接从活跃 chats 目录列出
+`<sessionId>.ledger.jsonl` 侧车文件（单次目录读取，无文件数上限，不读取任何
+transcript），按文件修改时间丢弃早于请求窗口的 ledger，仅对窗口内的近期 ledger
+读取 64 KiB 有界尾部。只有通过尾部归约的少数中断候选，才会读取有界 transcript
+与创建 metadata 以校验活跃普通文件存在性、首条记录会话 id、项目归属和来源归属；
 扫描从不回放 transcript 或加载会话。机器拥有的 `agent` 和 `agent-host` 来源类型会被省略，
 与普通会话列表的隐藏规则一致。ledger 很小（每个 prompt 约两条记录），且在准入和停机时
-已经写入，因此每个枚举会话在 metadata 扫描之外只需一次有界 ledger 读取。
+已经写入，因此没有近期 ledger 的历史会话不会产生任何 transcript 读取。
 扫描只能分类最新记录位于该有界尾部的 prompt；早于尾部的
 `in_flight` 记录不会被本次扫描恢复（失败关闭）。
 
@@ -131,9 +133,9 @@ prompt 仍为 `in_flight`，会话就算中断，即使另一个 prompt 的终�
 
 不可读的 ledger 跳过（失败关闭）。尾部截断只丢失不完整的行：更早的有效记录仍能
 决定结果，因此崩溃在写入中断前留下 `in_flight` 记录时仍会列出。被跳过的会话绝不
-用猜测替代。跳过归档目录，丢弃早于请求时间窗的条目。每个 workspace 最多保留 200 条，
-按时间倒序；超过时返回 `truncated: true`。枚举还沿用项目列表的 10,000 个会话文件上限：
-达到上限后遍历停止，因此 `truncated` 不能证明所有中断会话都已被枚举。
+用猜测替代。跳过归档目录，丢弃早于请求时间窗的条目。每个 workspace 最多保留 200 条可见条目，
+按时间倒序；超过 200 条过滤后的可见中断条目时返回 `truncated: true`。ledger 枚举直接扫描活跃
+chats 目录且不设文件数上限，因此 `truncated` 仅反映 200 条可见响应上限。
 
 扫描只报告 ledger 能证明的事实：某个 prompt 要么从未到达终态，要么到达了
 `interrupted` 终态，要么以 `daemon_shutdown`、`channel_closed` 等 daemon 生命周期错误
@@ -274,8 +276,24 @@ prompt 仍为 `in_flight`，会话就算中断，即使另一个 prompt 的终�
 `cancellation_confirmation` 或 `tool_turn`；`error` 携带 `workspace_not_found`、
 `untrusted_workspace`、`workspace_runtime_unavailable`、`session_not_found`、
 `daemon_draining`、`session_archiving`、`session_id_conflict`、
-`session_workspace_conflict`、`session_id_admission_unavailable` 或
-`continue_failed`。draining 和 archiving 是可重试的暂时冲突，不是永久续接失败。
+`session_workspace_conflict`、`session_id_admission_unavailable`、
+`restore_in_progress` 或 `continue_failed`。draining、archiving 与
+`restore_in_progress` 是可重试的暂时冲突，不是永久续接失败。`restore_in_progress`
+覆盖恢复核心抛出的围栏——进行中的恢复，或清理尚未落定的被弃注册——并携带与单会话
+映射器相同的 `reason` 判别字段、`retryable: true` 与 `retryAfterSeconds`。单会话
+`409` 把该提示放在 `Retry-After` 头里，正文另带 `activeAction`/`requestedAction`；
+批量成员把提示内联，因为一个响应覆盖多个会话。本路由的 `session_id_conflict`
+始终是 pending 的 caller-supplied-id create，由共享准入层在恢复核心围栏之前应答，
+create 结束后即清除——届时重试该成员即可。另一 runtime 的 live owner 报为
+`session_workspace_conflict`；同 id 的并发恢复是上文的 `restore_in_progress` 围栏，
+不是冲突。`retryable` 只在 `restore_in_progress` 上设置，客户端不能仅凭该字段决定重试。
+
+冷条目先按不分页加载，普通会话因此把整份回放预灌进不分页附着与 rewind 都读的内存态回放
+窗口，而不是只灌 100 条一页；该窗口本身仍受 `--compacted-replay-max-bytes` 字节上限约束，
+装不下时会在 `compactedReplay[0]` 带 `history_truncated` 标记，故这不是完整性保证。只有
+不分页信封拒绝的转录——全量回放上限，或信封自身的字节/条数预算（报为
+`transcript_page_too_large`）——才重试一次有界最近分页，为续跑期间附着的客户端预灌最近
+历史与分页锚点。
 
 单个失败不阻断其余条目。不保留客户端连接，也不建立 SSE 订阅；轮次在普通 prompt 准入
 下运行，之后任何打开该会话的客户端都能读取其事件。

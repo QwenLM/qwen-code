@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import type { HostedHarnessReleaseReceipt } from '@qwen-code/qwen-code-core/managed-runtime/hosted-harness-release.js';
 import type { ManagedSessionWakeStamp } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
+import { endInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
@@ -16,9 +18,14 @@ import {
   type HostedActionParkRegistration,
   hostedApprovalResumeShapeRefusal,
   hostedCommandStepResumeShapeRefusal,
+  setHostedActionParkListener,
 } from '../hosted-action-parking.js';
 import { findHostedApprovalContinuation } from '../hosted-approval-continuation.js';
-import { detachBackgroundPublishers } from '../hosted-background-delivery-recovery.js';
+import {
+  detachBackgroundPublishers,
+  resolveBackgroundRuntimeSessions,
+} from '../hosted-background-delivery-recovery.js';
+import { clearHostedEphemeralDeltas } from '../hosted-ephemeral-deltas.js';
 import type { HostedHarnessInstance } from '../hosted-harness-instance.js';
 import { wakeHasPriorAttempt } from '../hosted-monitor-wake.js';
 import {
@@ -39,12 +46,18 @@ import {
   hasHostedCleanupDebtExcluding,
 } from '../hosted-turn-cleanup.js';
 import { pendingSessionInputs } from '../hosted-wake-intake.js';
-import type { HostedWorkspaceBrokerOptions } from '../hosted-workspace-broker.js';
+import {
+  HostedWorkspaceBroker,
+  hostedRuntimeSessionId,
+  type HostedWorkspaceBrokerOptions,
+} from '../hosted-workspace-broker.js';
 import { isHostedWorkspacePublicShellProfile } from '../hosted-workspace-profiles.js';
 import { compressionBusy } from './lifecycle-routes.js';
 import {
   type HostedRuntimeOwnership,
+  releaseIsSatisfied,
   retryHostedCleanup,
+  sessionReloadStableOwnerIds,
 } from './runtime-ownership.js';
 import type {
   HostedHarnessSessionOptions,
@@ -134,6 +147,7 @@ export function createHostedSessionSuspension({
   })();
 
   const countedParkRefusals = new WeakSet<HostedActionParkRegistration>();
+  const evictions = new WeakMap<HostedSession, Promise<'evicted'>>();
 
   async function releaseIdleOwner(
     sessionId: string,
@@ -199,6 +213,7 @@ export function createHostedSessionSuspension({
       const receipt = await release.result;
       session.monitorWake?.close();
       for (const stop of session.streams) stop();
+      clearHostedEphemeralDeltas(session);
       await session.stores!.stopLocal();
       // Drop the client-files registration wherever the Session is dropped, so
       // a releasing instance does not leave a live relay client behind.
@@ -246,6 +261,24 @@ export function createHostedSessionSuspension({
     suspensions.delete(sessionId);
   };
 
+  const effectiveIdleMs = (session: HostedSession): number => {
+    const registration = hostedActionParkRegistration(session.managed);
+    if (
+      !registration ||
+      countedParkRefusals.has(registration) ||
+      session.stores?.supportsActionParking?.() !== true ||
+      session.stores?.supportsWakeDispatch?.() !== true
+    )
+      return idleSuspendMs;
+    const advertised = session.stores.actionParkIdleMs?.();
+    return advertised !== undefined &&
+      Number.isFinite(advertised) &&
+      advertised > 0 &&
+      advertised < idleSuspendMs
+      ? advertised
+      : idleSuspendMs;
+  };
+
   const armFor = (sessionId: string): void => {
     const session = sessions.get(sessionId);
     if (!session) return;
@@ -262,8 +295,25 @@ export function createHostedSessionSuspension({
         );
       });
     };
-    suspension.rearm = () =>
-      armIdleSuspension(suspension, { idleMs: idleSuspendMs, onTimeout });
+    let usingActionParkDelay = false;
+    suspension.rearm = () => {
+      const idleMs = effectiveIdleMs(session);
+      usingActionParkDelay = idleMs < idleSuspendMs;
+      armIdleSuspension(suspension, { idleMs, onTimeout });
+    };
+    setHostedActionParkListener(session.managed, () => {
+      if (
+        sessions.get(sessionId) !== session ||
+        suspensions.get(sessionId) !== suspension ||
+        suspension.gate !== 'open'
+      )
+        return;
+      const idleMs = effectiveIdleMs(session);
+      if (idleMs < idleSuspendMs || usingActionParkDelay) {
+        recordSuspensionActivity(suspension, Date.now());
+        suspension.rearm?.();
+      }
+    });
     suspension.rearm();
   };
 
@@ -454,6 +504,46 @@ export function createHostedSessionSuspension({
       isHostedWorkspacePublicShellProfile(session.toolProfile) &&
       session.lifecycleProtocolVersion !== 2);
 
+  const releaseSettledMonitorHold = async (
+    session: HostedSession,
+    broker: HostedWorkspaceBrokerOptions,
+    promptId: string,
+  ): Promise<void> => {
+    const separator = promptId.lastIndexOf(':notify:');
+    if (separator < 0 || session.heldRuntimeTurns.size === 0) return;
+    const monitorId = promptId.slice(0, separator);
+    const run = session.monitors?.record(monitorId)?.run;
+    if (run?.execution !== 'settled' || !run.runtime) return;
+    const runtimeIds = await resolveBackgroundRuntimeSessions(
+      session.managed,
+      new Set([monitorId]),
+    );
+    const stableOwners = sessionReloadStableOwnerIds(session);
+    const currentRuntimeId = hostedRuntimeSessionId(promptId);
+    for (const held of session.heldRuntimeTurns) {
+      const runtimeId = hostedRuntimeSessionId(held);
+      if (
+        runtimeId === currentRuntimeId ||
+        !runtimeIds.has(runtimeId) ||
+        stableOwners.has(runtimeId)
+      )
+        continue;
+      try {
+        await new HostedWorkspaceBroker(
+          broker,
+          session.managed.authority.sessionHeader.sessionKey,
+          runtimeId,
+        ).release({
+          bindingId: run.runtime.runtimeBindingId,
+          generation: run.runtime.generation,
+        });
+      } catch (cause) {
+        if (!releaseIsSatisfied(cause)) continue;
+      }
+      session.heldRuntimeTurns.delete(held);
+    }
+  };
+
   const attemptSuspend = async (sessionId: string): Promise<void> => {
     const session = sessions.get(sessionId);
     const suspension = suspensions.get(sessionId);
@@ -469,6 +559,8 @@ export function createHostedSessionSuspension({
       owners: false,
       lease: false,
       publishers: false,
+      quiesced: false,
+      sealed: false,
       writer: false,
     };
     // The background certificate is re-derived on every eligibility pass,
@@ -537,6 +629,17 @@ export function createHostedSessionSuspension({
             hostedActionParkRegistration(session.managed) !==
               park.registration ||
             pending.some((input) => input.turnId !== park.promptId);
+          // A Monitor may exit after emitting this wake. Its terminal no longer
+          // certifies a background hold, but the originating Runtime still needs
+          // a confirmed release before the wake's approval can park.
+          if (
+            !marked &&
+            !blocked &&
+            !backgroundCertified &&
+            broker &&
+            pending.some((input) => input.source === 'monitor')
+          )
+            await releaseSettledMonitorHold(session, broker, park.promptId);
           if (!marked && blocked) suspensionStats.eligibilityFailures += 1;
           return blocked;
         }
@@ -584,6 +687,8 @@ export function createHostedSessionSuspension({
           !park.registration.freeze()
         )
           return false;
+        // The frozen Turn's promise never settles to end its own span.
+        endInteractionSpan('ok', { promptId: park.promptId });
         if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
         session.deadlineTimer = undefined;
         return true;
@@ -655,7 +760,17 @@ export function createHostedSessionSuspension({
             await session.backgroundLane?.publisher?.close();
             done.publishers = true;
           }
-          if (!done.writer) {
+          const placement =
+            session.stores?.supportsSuspensionPlacementRelease?.() === true
+              ? session.placement
+              : undefined;
+          if (!done.sealed) {
+            // A pusher's live-writer request would race the seal; a parked
+            // Turn's pusher posts its marker after the seal instead.
+            for (const ingest of session.eventIngests?.values() ?? [])
+              await ingest.pause();
+            if (actionPark)
+              await session.eventIngests?.get(actionPark.promptId)?.flush();
             // The writer lease's own renewal timer lives in the Store client,
             // not in the activation renewal below. End it before the release
             // and seal so a failure here leaves a lease that lapses instead of
@@ -664,6 +779,11 @@ export function createHostedSessionSuspension({
             // Outside the authority serial queue: the renewal runs inside
             // it, so waiting from within would deadlock.
             await session.managed.stopRenewal();
+            if (placement !== undefined && !done.quiesced) {
+              session.ownershipRelease ??= { operationId: randomUUID() };
+              await session.stores!.quiesceOwnership(placement);
+              done.quiesced = true;
+            }
             await session.managed.releaseActivation();
             // The memoized seal: a retry reconciles this same seal. The wake
             // stamp is what the pump would pick from the prefix this seal
@@ -704,12 +824,35 @@ export function createHostedSessionSuspension({
                     };
             }
             await session.managed.authority.close(wake);
-            done.writer = true;
+            done.sealed = true;
           }
+          // The park marker rides the sealed incarnation, which the
+          // placement release below fences.
+          if (actionPark)
+            await session.eventIngests?.get(actionPark.promptId)?.park();
+          if (placement !== undefined) {
+            const release = session.ownershipRelease!;
+            release.proof ??= session.managed.authority.commitProof;
+            try {
+              release.result ??= session.stores!.releaseOwnership({
+                ...placement,
+                operationId: release.operationId,
+                commitProof: release.proof,
+              });
+              await release.result;
+            } catch (cause) {
+              release.result = undefined;
+              throw cause;
+            }
+          }
+          // A confirmed seal makes placement release independently retryable;
+          // activation release and the seal must not run again for its retry.
+          done.writer = true;
           // Only after every step confirmed: stopLocal fences the seal
           // reconciliation requests too, so it must come last.
           await session.stores!.stopLocal();
           for (const stop of session.streams) stop();
+          clearHostedEphemeralDeltas(session);
         } catch (cause) {
           lastTeardownError = cause;
           throw cause;
@@ -748,6 +891,7 @@ export function createHostedSessionSuspension({
       // stopLocal stays uncalled — the original client still owes the
       // seal reconciliation.
       for (const stop of session.streams) stop();
+      clearHostedEphemeralDeltas(session);
       void session.managed.stopRenewal().catch(() => undefined);
       // A teardown that failed before the writer step never reached its
       // stopWriterRenewal, and the removed resident's Store client would keep
@@ -768,11 +912,14 @@ export function createHostedSessionSuspension({
       // which surfaces as the load's own transient Store failure. The gate
       // stays blocked (refusing loads) during the wait.
       // Derived from this Session's own lease: it is client-supplied up to
-      // 300s, so a constant tuned for the 60s default would clear the gate
-      // while a configured lease is still live.
+      // 300s, and a boot lease lets the client take 300s, so a constant tuned
+      // for the 60s default would clear the gate while a lease is still live.
       const reconcileMs =
         options?.suspendReconcileMs ??
-        suspensionReconcileMs(session.storeDescriptor.leaseDurationMs);
+        suspensionReconcileMs(
+          session.stores?.longestWriterLeaseMs() ??
+            session.storeDescriptor.leaseDurationMs,
+        );
       writeStderrLineSafe(
         `qwen serve: Hosted Session ${sessionId} teardown uncertain` +
           ` afterMs=${Date.now() - attemptStart} attempts=${suspension.teardownAttempts}` +
@@ -791,9 +938,89 @@ export function createHostedSessionSuspension({
       reconcileTimer.unref?.();
     }
   };
+  async function evictSupersededResident(
+    sessionId: string,
+    resident: HostedSession,
+    trigger: string,
+  ): Promise<'evicted' | 'closing' | 'busy'> {
+    const existing = evictions.get(resident);
+    if (existing) return existing;
+    if (sessions.get(sessionId) !== resident) return 'evicted';
+    const gated = suspensions.get(sessionId);
+    // Lifecycle-attached residents hold `mcpClosing = true` for their entire
+    // lifetime while idle; only an in-flight close, lifecycle mutation,
+    // ownership release, or non-open suspension gate counts as closing here.
+    if (
+      resident.mcpBusy ||
+      resident.hooksBusy ||
+      (resident.mcpClosing && resident.lifecycle === undefined) ||
+      resident.ownershipRelease !== undefined ||
+      (gated !== undefined && gated.gate !== 'open')
+    )
+      return 'closing';
+    if (openings.inFlight.has(sessionId)) return 'busy';
+    let failed = false;
+    const promise = (async (): Promise<'evicted'> => {
+      try {
+        openings.inFlight.add(sessionId);
+        resident.mcpClosing = true;
+        // Clear before aborting the Turn so its finalizer never fires a remote
+        // Runtime release on a Broker owner a successor may already hold.
+        resident.runtimeLeaseOwedByTerminalRoute = false;
+        if (!gated || gated === resident.suspension) dropSuspension(sessionId);
+        resident.suspension = undefined;
+        if (resident.deadlineTimer) clearTimeout(resident.deadlineTimer);
+        resident.deadlineTimer = undefined;
+        for (const timer of resident.replyPlanRetries?.values() ?? [])
+          clearTimeout(timer);
+        resident.replyPlanRetries?.clear();
+        resident.monitorWake?.close();
+        for (const loop of resident.shell?.monitorLoops?.values() ?? [])
+          loop.abandonLocal();
+        for (const loop of resident.backgroundLane?.monitorLoops?.values() ??
+          [])
+          loop.abandonLocal();
+        try {
+          resident.stores?.stopWriterRenewal();
+        } catch {
+          // A client already closed or fenced has no renewal timer left to stop.
+        }
+        // Fence local Store writes before aborting the Turn so its catch/finally
+        // settlement and file-history drop cannot race the successor's cold open.
+        const localStop = resident.stores?.stopLocal().catch(() => undefined);
+        resident.active?.abort.abort();
+        for (const stop of resident.streams) stop();
+        clearHostedEphemeralDeltas(resident);
+        await resident.managed.stopRenewal().catch(() => undefined);
+        await localStop;
+        await resident.shell?.publisher?.close().catch(() => undefined);
+        await resident.backgroundLane?.publisher
+          ?.close()
+          .catch(() => undefined);
+        await resident.clientFiles?.close().catch(() => undefined);
+        resident.clientFiles = undefined;
+        if (sessions.get(sessionId) === resident) sessions.delete(sessionId);
+        openings.unresolved.delete(sessionId);
+        writeStderrLineSafe(
+          `qwen serve: evicted superseded Hosted Session ${sessionId} (epoch=${resident.placement?.placementEpoch ?? 'none'}, trigger=${trigger}).`,
+        );
+        return 'evicted';
+      } catch (cause) {
+        failed = true;
+        evictions.delete(resident);
+        throw cause;
+      } finally {
+        openings.inFlight.delete(sessionId);
+      }
+    })();
+    if (!failed) evictions.set(resident, promise);
+    return promise;
+  }
+
   return {
     suspensions,
     releaseIdleOwner,
+    evictSupersededResident,
     dropSuspension,
     armFor,
     noteActivity,

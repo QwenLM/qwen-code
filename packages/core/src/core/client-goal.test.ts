@@ -28,6 +28,7 @@ import {
   type GoalTurnPermit,
 } from '../goals/goal-protocol.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { CommitAttributionService } from '../services/commitAttribution.js';
 import { ApprovalMode } from '../config/config.js';
 import type { PendingGoalProposal } from '../goals/goal-tools.js';
 
@@ -259,6 +260,7 @@ function setupGoalClient() {
       },
     ),
   } as unknown as GoalRuntime;
+  const commitAttributionService = new CommitAttributionService();
   const config = {
     assertCanStartTurn: vi.fn(async () => undefined),
     getGoalRuntimeReady: vi.fn(async () => runtime),
@@ -272,7 +274,6 @@ function setupGoalClient() {
     getArenaAgentClient: vi.fn(() => null),
     getModel: vi.fn(() => 'test-model'),
     getSkipNextSpeakerCheck: vi.fn(() => false),
-    getSkipLoopDetection: vi.fn(() => false),
     getMaxToolCallsPerTurn: vi.fn(() => Number.POSITIVE_INFINITY),
     getToolRegistry: vi.fn(() => ({
       getAllToolNames: () => [],
@@ -313,6 +314,7 @@ function setupGoalClient() {
       makeSnapshot: vi.fn(async () => undefined),
       getSnapshots: vi.fn(() => []),
     })),
+    getCommitAttributionService: vi.fn(() => commitAttributionService),
   } as unknown as Config;
   const client = new LlmClient(config);
   client['chat'] = {
@@ -1385,10 +1387,7 @@ describe('LlmClient Goal admission', () => {
 
   it('passes loop detection failures to the host pause-reason resolver', async () => {
     const { client, runtime } = setupGoalClient();
-    vi.spyOn(
-      client['loopDetector'],
-      'checkAlwaysOnSafeties',
-    ).mockReturnValueOnce(true);
+    vi.spyOn(client['toolCallCap'], 'check').mockReturnValueOnce(true);
     turnMocks.run.mockReturnValueOnce(
       streamOf({
         type: LlmEventType.ToolCallRequest,
@@ -1512,9 +1511,9 @@ describe('LlmClient Goal admission', () => {
     expect(runtime.finishTurn).toHaveBeenCalledOnce();
   });
 
-  it('resets the loop detector before each Goal-owned Hook continuation', async () => {
+  it('resets the tool-call cap before each Goal-owned Hook continuation', async () => {
     const { client, config } = setupGoalClient();
-    const reset = vi.spyOn(client['loopDetector'], 'reset');
+    const reset = vi.spyOn(client['toolCallCap'], 'reset');
     const messageBus = blockStopHook(config, 'continue checking', 5);
 
     await drain(

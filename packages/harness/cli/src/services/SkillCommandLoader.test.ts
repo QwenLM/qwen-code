@@ -7,11 +7,13 @@
 
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { SkillCommandLoader } from './SkillCommandLoader.js';
+import { SlashCommandResolver } from './SlashCommandResolver.js';
 import { CommandKind } from '../ui/commands/types.js';
 import {
   activateInlineSkill,
   executeForkedSkillDirect,
   SkillCallLifecycle,
+  withSkillInputProvenance,
 } from '@qwen-code/core';
 
 // Mock activateInlineSkill and executeForkedSkillDirect
@@ -39,11 +41,16 @@ describe('SkillCommandLoader', () => {
   beforeEach(() => {
     mockSkillManager = {
       getDisplayableSkills: vi.fn(),
+      getSkillState: () => ({ state: 'on' }),
+      isSkillAllowedForMainSession: () => true,
+      isUserSkillInvocation: () => false,
       isAdminEnabled: vi.fn().mockReturnValue(true),
       getSkill: vi.fn().mockReturnValue(undefined),
     };
 
     mockConfig = {
+      waitForSkillState: async () => {},
+      assertSkillStateCurrent: () => {},
       isSkillsSupportEnabled: vi.fn().mockReturnValue(true),
       getSkillManager: vi.fn().mockReturnValue(mockSkillManager),
     };
@@ -105,6 +112,75 @@ describe('SkillCommandLoader', () => {
       autoExecute: true,
     });
   });
+
+  it.each(['human', 'synthetic', 'rewritten'] as const)(
+    'requires the real renamed slash invocation for a user-only Skill (%s)',
+    async (origin) => {
+      const core = await vi.importActual<typeof import('@qwen-code/core')>(
+        '@qwen-code/core',
+      );
+      const skill = {
+        name: 'help',
+        description: 'Help Skill',
+        context: 'fork',
+        body: 'Help instructions',
+        location: '/skills/help/SKILL.md',
+        skillRoot: '/skills/help',
+      };
+      mockSkillManager.getDisplayableSkills.mockReturnValue([skill]);
+      mockSkillManager.getSkill.mockReturnValue(skill);
+      mockSkillManager.getSkillState = () => ({ state: 'user-invocable-only' });
+      const recordUsage = vi.fn(async () => {
+        throw new Error('fork body prepared');
+      });
+      mockSkillManager.recordUsage = recordUsage;
+      mockConfig.isSkillShellExecutionDisabled = () => true;
+      mockExecuteForked.mockImplementation(core.executeForkedSkillDirect);
+      const commands = await new SkillCommandLoader(mockConfig).loadCommands(
+        new AbortController().signal,
+      );
+      const { finalCommands } = SlashCommandResolver.resolve([
+        {
+          name: 'help',
+          description: 'Built-in help',
+          kind: CommandKind.BUILT_IN,
+        },
+        ...commands,
+      ]);
+      const command = finalCommands.find(
+        (item) => item.kind === CommandKind.SKILL,
+      )!;
+      expect(command.name).toBe('help1');
+
+      const typedSlashName = origin === 'rewritten' ? 'other' : command.name;
+      const result = withSkillInputProvenance(
+        {
+          isUser: origin !== 'synthetic',
+          typedSlashName,
+          names: [typedSlashName],
+        },
+        () =>
+          command.action!(
+            {
+              ...mockContext,
+              invocation: {
+                raw: `/${command.name}`,
+                name: command.name,
+                args: '',
+              },
+            },
+            '',
+          ),
+      );
+      if (origin === 'human') {
+        await expect(result).rejects.toThrow('fork body prepared');
+        expect(recordUsage).toHaveBeenCalledWith('help');
+      } else {
+        await expect(result).rejects.toThrow('explicit user invocation');
+        expect(recordUsage).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('should execute fork skills directly and return local_command_result', async () => {
     const forkSkillDef = { context: 'fork', name: 'test-skill' };
