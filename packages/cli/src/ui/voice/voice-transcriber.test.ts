@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { AuthType, type Config } from '@qwen-code/qwen-code-core';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
   assertVoiceBaseUrlNetworkAllowed,
@@ -46,6 +47,61 @@ function createSettings(
 
 async function lookupPublicHost(): Promise<{ address: string }> {
   return { address: '8.8.8.8' };
+}
+
+/** Minimal 44-byte RIFF/WAVE header with the given sample rate. */
+function wavAudio(sampleRate: number): { data: Uint8Array; mimeType: string } {
+  const buffer = Buffer.alloc(44);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36, 4);
+  buffer.write('WAVE', 8);
+  buffer.write('fmt ', 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(0, 40);
+  return { data: new Uint8Array(buffer), mimeType: 'audio/wav' };
+}
+
+/** RIFF/WAVE whose `fmt ` chunk sits after a JUNK chunk (odd sizes are padded). */
+function wavAudioWithJunk(sampleRate: number, junkBody: Buffer) {
+  const junkSize = junkBody.length + (junkBody.length % 2);
+  const buffer = Buffer.alloc(44 + 8 + junkSize);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(buffer.length - 8, 4);
+  buffer.write('WAVE', 8);
+  buffer.write('JUNK', 12);
+  buffer.writeUInt32LE(junkBody.length, 16);
+  junkBody.copy(buffer, 20);
+  const fmt = 20 + junkSize;
+  buffer.write('fmt ', fmt);
+  buffer.writeUInt32LE(16, fmt + 4);
+  buffer.writeUInt16LE(1, fmt + 8);
+  buffer.writeUInt16LE(1, fmt + 10);
+  buffer.writeUInt32LE(sampleRate, fmt + 12);
+  buffer.writeUInt32LE(sampleRate * 2, fmt + 16);
+  buffer.writeUInt16LE(2, fmt + 20);
+  buffer.writeUInt16LE(16, fmt + 22);
+  buffer.write('data', fmt + 24);
+  buffer.writeUInt32LE(0, fmt + 28);
+  return { data: new Uint8Array(buffer), mimeType: 'audio/wav' };
+}
+
+function qwenAudioAsrConfig() {
+  return createConfig([
+    {
+      id: 'qwen-audio-3.0-asr-flash',
+      label: 'Qwen Audio ASR',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://dashscope.example/compatible-mode/v1',
+      envKey: 'DASHSCOPE_API_KEY',
+    },
+  ]);
 }
 
 describe('voice-transcriber', () => {
@@ -157,6 +213,34 @@ describe('voice-transcriber', () => {
     expect(resolveVoiceTransport('qwen3-asr-flash-filetrans')).toBe(
       'unsupported',
     );
+    expect(resolveVoiceTransport('qwen-audio-3.0-asr-flash')).toBe(
+      'dashscope-multimodal-asr',
+    );
+    expect(resolveVoiceTransport('qwen-audio-3.0-asr-flash-2026-06-15')).toBe(
+      'dashscope-multimodal-asr',
+    );
+    expect(resolveVoiceTransport('QWEN-Audio-3.0-ASR-Flash')).toBe(
+      'dashscope-multimodal-asr',
+    );
+    // Siblings of the family use different APIs, so they stay unroutable.
+    expect(resolveVoiceTransport('qwen-audio-3.0-asr-flash-streaming')).toBe(
+      'unsupported',
+    );
+    expect(resolveVoiceTransport('qwen-audio-3.0-asr-flash-filetrans')).toBe(
+      'unsupported',
+    );
+    expect(resolveVoiceTransport('qwen-audio-asr-flash')).toBe('unsupported');
+  });
+
+  it('keeps the qwen-audio asr family on a batch, not streaming, transport', () => {
+    expect(isStreamingVoiceModel('qwen-audio-3.0-asr-flash')).toBe(false);
+    expect(() =>
+      resolveVoiceStreamConfig({
+        config: qwenAudioAsrConfig(),
+        settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+        voiceModel: 'qwen-audio-3.0-asr-flash',
+      }),
+    ).toThrow(/does not support streaming/);
   });
 
   it('does not rewrite qwen3-asr-flash to a realtime model', () => {
@@ -1840,5 +1924,400 @@ describe('voice-transcriber', () => {
     );
 
     expect(text).toBe('');
+  });
+
+  it('posts qwen-audio asr audio to the multimodal-generation endpoint', async () => {
+    const onEgress = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        output: {
+          text: 'привет, это проверка. ',
+          sentence: { text: 'привет' },
+        },
+      }),
+    });
+
+    const text = await transcribeVoiceAudio(wavAudio(48000), {
+      config: qwenAudioAsrConfig(),
+      settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+      voiceModel: 'qwen-audio-3.0-asr-flash',
+      lookupHost: lookupPublicHost,
+      fetchFn,
+      onEgress,
+    });
+
+    expect(text).toBe('привет, это проверка.');
+    expect(onEgress).toHaveBeenCalledOnce();
+    const [url, init] = fetchFn.mock.calls[0] as [string, RequestInit];
+    // Native DashScope route: the baseUrl path is replaced, only the origin is kept.
+    expect(url).toBe(
+      'https://dashscope.example/api/v1/services/aigc/multimodal-generation/generation',
+    );
+    expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('manual');
+    const headers = init.headers as Record<string, string>;
+    expect(headers['Content-Type']).toBe('application/json');
+    expect(headers['X-DashScope-SSE']).toBe('disable');
+    expect(headers['Authorization']).toBe('Bearer sk-test');
+    const body = JSON.parse(init.body as string);
+    expect(body.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(body.parameters).toEqual({ format: 'wav', sample_rate: '48000' });
+    expect(body.messages).toBeUndefined();
+    expect(body.input.messages[0].role).toBe('user');
+    const part = body.input.messages[0].content[0];
+    expect(part.type).toBe('input_audio');
+    expect(part.input_audio.data).toMatch(/^data:audio\/wav;base64,/);
+    expect(part.input_audio.format).toBeUndefined();
+  });
+
+  it('reads the WAV sample rate and defaults to 16 kHz for other formats', async () => {
+    async function sampleRateOf(audio: {
+      data: Uint8Array;
+      mimeType: string;
+    }): Promise<unknown> {
+      const fetchFn = vi.fn().mockResolvedValue({
+        ok: true,
+        json: vi.fn().mockResolvedValue({ text: 'hi' }),
+      });
+      await transcribeVoiceAudio(audio, {
+        config: qwenAudioAsrConfig(),
+        settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+        voiceModel: 'qwen-audio-3.0-asr-flash',
+        lookupHost: lookupPublicHost,
+        fetchFn,
+      });
+      const [, init] = fetchFn.mock.calls[0] as [string, RequestInit];
+      return JSON.parse(init.body as string).parameters;
+    }
+
+    expect(await sampleRateOf(wavAudio(16000))).toEqual({
+      format: 'wav',
+      sample_rate: '16000',
+    });
+    expect(await sampleRateOf(wavAudio(48000))).toEqual({
+      format: 'wav',
+      sample_rate: '48000',
+    });
+    // Browser recorders hand us WebM, which carries no WAV header.
+    expect(
+      await sampleRateOf({
+        data: new Uint8Array([1, 2, 3]),
+        mimeType: 'audio/webm;codecs=opus',
+      }),
+    ).toEqual({ format: 'webm', sample_rate: '16000' });
+  });
+
+  it('finds the sample rate when a JUNK chunk precedes fmt', async () => {
+    async function rateOf(audio: { data: Uint8Array; mimeType: string }) {
+      const fetchFn = vi.fn().mockResolvedValue({
+        ok: true,
+        json: vi.fn().mockResolvedValue({ output: { text: 'hi' } }),
+      });
+      await transcribeVoiceAudio(audio, {
+        config: qwenAudioAsrConfig(),
+        settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+        voiceModel: 'qwen-audio-3.0-asr-flash',
+        lookupHost: lookupPublicHost,
+        fetchFn,
+      });
+      const [, init] = fetchFn.mock.calls[0] as [string, RequestInit];
+      return JSON.parse(init.body as string).parameters.sample_rate;
+    }
+
+    // Even-sized JUNK: fmt starts at 40, so a fixed offset 24 reads JUNK bytes.
+    expect(await rateOf(wavAudioWithJunk(44100, Buffer.alloc(20, 0x6b)))).toBe(
+      '44100',
+    );
+    // Odd-sized JUNK adds a pad byte, so fmt starts at 37.
+    expect(await rateOf(wavAudioWithJunk(8000, Buffer.alloc(9, 0x6b)))).toBe(
+      '8000',
+    );
+    // No fmt chunk at all: the default rate is sent instead of garbage.
+    const noFmt = Buffer.alloc(44);
+    noFmt.write('RIFF', 0);
+    noFmt.writeUInt32LE(36, 4);
+    noFmt.write('WAVE', 8);
+    noFmt.write('JUNK', 12);
+    noFmt.writeUInt32LE(16, 16);
+    noFmt.writeUInt32LE(544501094, 24);
+    noFmt.write('data', 36);
+    noFmt.writeUInt32LE(0, 40);
+    expect(
+      await rateOf({ data: new Uint8Array(noFmt), mimeType: 'audio/wav' }),
+    ).toBe('16000');
+  });
+
+  it('falls back to the default sample rate for malformed WAV headers', async () => {
+    async function rateOf(data: Buffer) {
+      const fetchFn = vi.fn().mockResolvedValue({
+        ok: true,
+        json: vi.fn().mockResolvedValue({ output: { text: 'hi' } }),
+      });
+      await transcribeVoiceAudio(
+        { data: new Uint8Array(data), mimeType: 'audio/wav' },
+        {
+          config: qwenAudioAsrConfig(),
+          settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+          voiceModel: 'qwen-audio-3.0-asr-flash',
+          lookupHost: lookupPublicHost,
+          fetchFn,
+        },
+      );
+      const [, init] = fetchFn.mock.calls[0] as [string, RequestInit];
+      return JSON.parse(init.body as string).parameters.sample_rate;
+    }
+
+    // Shorter than the 12-byte RIFF/WAVE header.
+    const tooShort = Buffer.alloc(10);
+    tooShort.write('RIFF', 0);
+    expect(await rateOf(tooShort)).toBe('16000');
+
+    // RIFF container that is not a WAVE file.
+    const notWave = wavAudio(44100).data;
+    const brokenMagic = Buffer.from(notWave);
+    brokenMagic.write('XAVE', 8);
+    expect(await rateOf(brokenMagic)).toBe('16000');
+
+    // WAVE container without the RIFF magic at offset 0.
+    const noRiff = Buffer.from(notWave);
+    noRiff.write('RIFX', 0);
+    expect(await rateOf(noRiff)).toBe('16000');
+
+    // fmt declared at the tail with its body cut off.
+    const truncatedFmt = Buffer.alloc(20);
+    truncatedFmt.write('RIFF', 0);
+    truncatedFmt.writeUInt32LE(12, 4);
+    truncatedFmt.write('WAVE', 8);
+    truncatedFmt.write('fmt ', 12);
+    truncatedFmt.writeUInt32LE(16, 16);
+    expect(await rateOf(truncatedFmt)).toBe('16000');
+
+    // fmt too small to hold a PCM sample rate.
+    const tinyFmt = Buffer.alloc(28);
+    tinyFmt.write('RIFF', 0);
+    tinyFmt.writeUInt32LE(20, 4);
+    tinyFmt.write('WAVE', 8);
+    tinyFmt.write('fmt ', 12);
+    tinyFmt.writeUInt32LE(8, 16);
+    tinyFmt.writeUInt32LE(44100, 20);
+    expect(await rateOf(tinyFmt)).toBe('16000');
+
+    // A fmt size that walks the cursor past the end of the buffer.
+    const runawaySize = Buffer.alloc(28);
+    runawaySize.write('RIFF', 0);
+    runawaySize.writeUInt32LE(20, 4);
+    runawaySize.write('WAVE', 8);
+    runawaySize.write('JUNK', 12);
+    runawaySize.writeUInt32LE(1_000_000, 16);
+    expect(await rateOf(runawaySize)).toBe('16000');
+  });
+
+  it('accepts a top-level text response from a gateway that unwraps the envelope', async () => {
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ text: 'plain top-level. ' }),
+    });
+
+    const text = await transcribeVoiceAudio(wavAudio(16000), {
+      config: qwenAudioAsrConfig(),
+      settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+      voiceModel: 'qwen-audio-3.0-asr-flash',
+      lookupHost: lookupPublicHost,
+      fetchFn,
+    });
+
+    expect(text).toBe('plain top-level.');
+  });
+
+  it('prefers output.text over a top-level text in the same response', async () => {
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        output: { text: 'from the envelope' },
+        text: 'from the top level',
+      }),
+    });
+
+    const text = await transcribeVoiceAudio(wavAudio(16000), {
+      config: qwenAudioAsrConfig(),
+      settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+      voiceModel: 'qwen-audio-3.0-asr-flash',
+      lookupHost: lookupPublicHost,
+      fetchFn,
+    });
+
+    expect(text).toBe('from the envelope');
+  });
+
+  it('rejects a multimodal ASR response without a text string', async () => {
+    for (const payload of [
+      { sentence: { text: 'hi' } },
+      { text: 42 },
+      {},
+      { output: {} },
+      { output: { sentence: { text: 'hi' } } },
+      { output: { text: 42 } },
+    ]) {
+      await expect(
+        transcribeVoiceAudio(wavAudio(16000), {
+          config: qwenAudioAsrConfig(),
+          settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+          voiceModel: 'qwen-audio-3.0-asr-flash',
+          lookupHost: lookupPublicHost,
+          fetchFn: vi.fn().mockResolvedValue({
+            ok: true,
+            json: vi.fn().mockResolvedValue(payload),
+          }),
+        }),
+      ).rejects.toThrow('Voice transcription response did not include text.');
+    }
+  });
+
+  it('reports an upstream multimodal ASR failure verbatim when the body contains no secret', async () => {
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      statusText: 'Bad Request',
+      text: vi.fn().mockResolvedValue('{"code":"InvalidParameter"}'),
+    });
+
+    await expect(
+      transcribeVoiceAudio(wavAudio(16000), {
+        config: qwenAudioAsrConfig(),
+        settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+        voiceModel: 'qwen-audio-3.0-asr-flash',
+        lookupHost: lookupPublicHost,
+        fetchFn,
+      }),
+    ).rejects.toThrow(
+      'Voice transcription request failed (400 Bad Request): {"code":"InvalidParameter"}',
+    );
+  });
+
+  it('redacts the API key when a multimodal ASR error body echoes it back', async () => {
+    const apiKey = 'sk-test-0f8e2c9a4b7d';
+
+    async function messageFor(body: string): Promise<string> {
+      const fetchFn = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        statusText: 'Bad Request',
+        text: vi.fn().mockResolvedValue(body),
+      });
+      const error = await transcribeVoiceAudio(wavAudio(16000), {
+        config: qwenAudioAsrConfig(),
+        settings: createSettings({ DASHSCOPE_API_KEY: apiKey }),
+        voiceModel: 'qwen-audio-3.0-asr-flash',
+        lookupHost: lookupPublicHost,
+        fetchFn,
+      }).catch((cause: unknown) => cause as Error);
+      expect(error).toBeInstanceOf(Error);
+      return error.message;
+    }
+
+    for (const body of [
+      `{"code":"InvalidParameter","message":"signed url https://dashscope.example/audio?Expires=1777000000&Signature=abc&api_key=${apiKey}"}`,
+      `{"code":"InvalidParameter","message":"rejected header Authorization: Bearer ${apiKey}"}`,
+    ]) {
+      const message = await messageFor(body);
+      expect(message).toContain(
+        'Voice transcription request failed (400 Bad Request)',
+      );
+      expect(message).not.toContain(apiKey);
+      expect(message).toContain('[REDACTED]');
+    }
+  });
+
+  it('rejects oversized qwen-audio asr recordings without calling the API', async () => {
+    const fetchFn = vi.fn();
+    await expect(
+      transcribeVoiceAudio(
+        { data: new Uint8Array(10 * 1024 * 1024 + 1), mimeType: 'audio/wav' },
+        {
+          config: qwenAudioAsrConfig(),
+          settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+          voiceModel: 'qwen-audio-3.0-asr-flash',
+          lookupHost: lookupPublicHost,
+          fetchFn,
+        },
+      ),
+    ).rejects.toThrow(/too long/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('sends an inference timeout signal for qwen-audio asr and reports timeout clearly', async () => {
+    let signal: AbortSignal | undefined;
+    const fetchFn = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      return Promise.reject(new DOMException('TimeoutError', 'TimeoutError'));
+    });
+
+    await expect(
+      transcribeVoiceAudio(wavAudio(16000), {
+        config: qwenAudioAsrConfig(),
+        settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+        voiceModel: 'qwen-audio-3.0-asr-flash',
+        lookupHost: lookupPublicHost,
+        fetchFn,
+      }),
+    ).rejects.toThrow(
+      'Voice transcription timed out after 60s. Check ASR service health and retry.',
+    );
+
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('keeps a subscription qwen-audio asr model on the chat/completions route', () => {
+    // docs/design/subscription-image-asr.md:57-63: the subscription gateway
+    // serves both advertised ASR families over chat/completions, so a
+    // subscription qwen-audio model resolves to the chat transport.
+    vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
+      true,
+    );
+    const config = createConfig([
+      {
+        id: 'qwen-audio-3.0-asr-flash',
+        label: 'Qwen Audio ASR',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        baseUrl: 'https://gateway.example/v1',
+        subscriptionScenes: ['voice'],
+      },
+    ]);
+
+    expect(
+      resolveVoiceTranscriptionConfig({
+        config,
+        settings: createSettings(),
+        voiceModel: 'qwen-subscription:qwen-audio-3.0-asr-flash',
+      }),
+    ).toMatchObject({
+      model: 'qwen-audio-3.0-asr-flash',
+      subscription: true,
+    });
+  });
+
+  it('rejects redirected qwen-audio asr responses without following them', async () => {
+    const response = {
+      ok: false,
+      status: 307,
+      statusText: 'Temporary Redirect',
+      text: vi.fn(),
+    };
+    const fetchFn = vi.fn().mockResolvedValue(response);
+
+    await expect(
+      transcribeVoiceAudio(wavAudio(16000), {
+        config: qwenAudioAsrConfig(),
+        settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+        voiceModel: 'qwen-audio-3.0-asr-flash',
+        lookupHost: lookupPublicHost,
+        fetchFn,
+      }),
+    ).rejects.toThrow('Voice transcription request redirected.');
+
+    const [, init] = fetchFn.mock.calls[0] as [string, RequestInit];
+    expect(init.redirect).toBe('manual');
+    expect(response.text).not.toHaveBeenCalled();
   });
 });

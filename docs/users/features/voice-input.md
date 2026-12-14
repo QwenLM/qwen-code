@@ -27,6 +27,12 @@ prompt. For a realtime spoken conversation with the agent, see
     generic OpenAI-compatible HTTP gateway cannot serve them. Audio is captured
     at 16 kHz, so 8 kHz-only models (such as `fun-asr-flash-8k-realtime`) do not
     match the capture rate.
+  - `qwen-audio-<version>-asr-flash` (for example `qwen-audio-3.0-asr-flash`,
+    with optional dated snapshots) — batch transcription over the
+    DashScope-native multimodal-generation endpoint, built from the origin of
+    the route's `baseUrl` (its path is ignored). Under a Qwen subscription
+    login this family is transcribed on the subscription's Chat Completions
+    route instead.
 - Voice dictation enabled with `general.voice.enabled: true`.
 - A [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts):
   open the Web Shell via `localhost` / `127.0.0.1` or over HTTPS. Browsers block
@@ -61,10 +67,13 @@ Then select the transcription model by any of these paths:
 
 For DashScope, the voice route's `baseUrl` is the OpenAI-compatible root
 `https://dashscope.aliyuncs.com/compatible-mode/v1`: the batch model calls
-Chat Completions there, and the streaming models derive their WebSocket from
-the same host. The image generation API root (`.../api/v1`, taught by the
-[Image Generation](./image-generation.md) guide) is **not** a voice base URL
-and breaks both transports.
+Chat Completions there, the streaming models derive their WebSocket from the
+same host, and `qwen-audio-*` uses only that host's origin, ignoring the path.
+The image generation API root (`.../api/v1`, taught by the
+[Image Generation](./image-generation.md) guide) is **not** a voice base URL:
+it breaks the Chat Completions and WebSocket transports; only
+`qwen-audio-*` still resolves its endpoint from it, because it uses just the
+origin.
 
 The route's `baseUrl` must be HTTPS. Loopback endpoints (`http://localhost`,
 `http://127.0.0.1`, `http://[::1]`) are allowed, and a trusted managed HTTP or
