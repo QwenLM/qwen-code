@@ -92,12 +92,14 @@ Shell and the daemon status endpoint:
 
 - Add `packages/web-shell/client/utils/taskDisplay.ts`:
   - `formatTaskDisplayLabel(task)`: For `shell`, prefer `description.trim()`
-    when non-empty and distinct from `command.trim()`; otherwise strip leading
-    shell environment boilerplate lines and chained leading clauses
-    (`export ...`, `set -e` / `set -o ...`, `unset ...`, `shopt ...`) using a
-    quote-aware splitter and return the first substantive command (falling back
-    to the raw first line if the entire command is boilerplate). Preserve
-    existing semantics for `monitor`, `workflow`, and `agent`.
+    when non-empty and distinct from `command.trim()`; otherwise return the
+    first logical line of the command with whitespace collapsed, joining
+    physical line continuations (a trailing unescaped backslash) and skipping
+    leading blank or comment lines. No shell lexing is attempted: `$(...)`
+    substitutions, subshells, quotes, and `;`/`&&` chains are returned
+    verbatim, so a label can never surface a fragment of a command it failed to
+    lex; the full raw command stays in the row tooltip. Preserve existing
+    semantics for `monitor`, `workflow`, and `agent`.
   - `partitionAndSortPanelTasks(tasks)`: Sort by priority
     `running/pausing -> failed -> paused -> completed/cancelled` (newest
     `startTime` first within the same priority, stable by input index), split
@@ -151,8 +153,8 @@ Shell and the daemon status endpoint:
    (`taskActivityKey === ''`) but whose `hasRunningBackgroundTasks` is `true`
    immediately polls `/session/:id/tasks` and renders running tasks; transitioning
    `hasRunningBackgroundTasks` from `false` to `true` wakes polling immediately.
-4. `EnvironmentPanel` renders clear shell titles (preferring `description` or
-   boilerplate-stripped commands), pins running/failed tasks above completed
-   history, shows section count badges and compact secondary metrics, and
-   provides accessible collapse/expand controls for completed items in all five
-   locales.
+4. `EnvironmentPanel` renders clear shell titles (preferring `description`, or
+   the whitespace-collapsed first logical line verbatim otherwise), pins
+   running/failed tasks above completed history, shows section count badges and
+   compact secondary metrics, and provides accessible collapse/expand controls
+   for completed items in all five locales.

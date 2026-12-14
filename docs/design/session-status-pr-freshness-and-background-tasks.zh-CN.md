@@ -73,10 +73,11 @@
 
 - 新增共享工具模块 `packages/web-shell/client/utils/taskDisplay.ts`：
   - `formatTaskDisplayLabel(task)`：对 `shell` 优先使用非空且不同于 `command.trim()`
-    的 `description.trim()`；否则使用引号感知切分器剥离前置纯环境样板行及前导连接
-    子句（`export ...`、`set -e` / `set -o ...`、`unset ...`、`shopt ...`）并取首条
-    实质命令（若整条命令均为样板则回退到原始首行）；对 `monitor`、`workflow`、
-    `agent` 保留既有语义。
+    的 `description.trim()`；否则返回命令的首个逻辑行并折叠空白——仅拼接物理续行
+    （行尾未转义的反斜杠）并跳过前置空行与注释行，**不做任何 shell 词法解析**：
+    `$(...)` 替换、子壳、引号以及 `;`/`&&` 链一律原样保留，确保标题绝不会显示
+    解析失败产生的命令片段；完整原始命令仍保留在行 tooltip 中。对 `monitor`、
+    `workflow`、`agent` 保留既有语义。
   - `partitionAndSortPanelTasks(tasks)`：按 `running/pausing -> failed -> paused ->
 completed/cancelled` 排序（同组内按 `startTime` 降序并按输入索引保持稳定），将
     `completed`/`cancelled` 划入 `settled` 分组，计算 `runningCount` 与 `totalCount`，
@@ -120,6 +121,6 @@ completed/cancelled` 排序（同组内按 `startTime` 降序并按输入索引�
    `hasRunningBackgroundTasks === true` 的会话时，立即拉取 `/session/:id/tasks` 并
    渲染运行中任务；`hasRunningBackgroundTasks` 从 `false` 跳变为 `true` 时立即唤醒
    拉取。
-4. `EnvironmentPanel` 在全部 5 套语言下均展示清晰的 Shell 标题（优先 `description`
-   或剥离样板后的实质命令），将运行中/失败任务置顶于已完成历史之前，展示区块计数
-   徽标与紧凑副指标，并为已完成条目提供可键盘操作的折叠/展开开关。
+4. `EnvironmentPanel` 在全部 5 套语言下均展示清晰的 Shell 标题（优先 `description`，
+   否则按折叠空白的首个逻辑行原样展示），将运行中/失败任务置顶于已完成历史之前，
+   展示区块计数徽标与紧凑副指标，并为已完成条目提供可键盘操作的折叠/展开开关。

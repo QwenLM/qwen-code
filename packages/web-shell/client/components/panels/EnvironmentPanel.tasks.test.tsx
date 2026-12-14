@@ -141,9 +141,12 @@ describe('EnvironmentPanel task prioritization, labels, badges, metrics, and fol
     );
     expect(visibleButtons[0]?.textContent).toContain('3m 5s');
     expect(visibleButtons[0]?.getAttribute('data-running')).toBe('true');
-    expect(visibleButtons[1]?.textContent).toContain('npm run typecheck');
+    // With no description the row keeps the first shell line verbatim: no
+    // hand-written lexing means no broken fragment can surface as a title.
+    expect(visibleButtons[1]?.textContent).toContain(
+      'export PATH="/home/user/opt/node-v22/bin:$PATH" && set -euo pipefail && npm run typecheck',
+    );
     expect(visibleButtons[1]?.textContent).toContain('12s · exit 1');
-    expect(visibleButtons[1]?.textContent).not.toContain('export PATH=');
 
     // Completed/cancelled tasks are collapsed behind a keyboard-accessible native button.
     const toggle = view.querySelector<HTMLButtonElement>(

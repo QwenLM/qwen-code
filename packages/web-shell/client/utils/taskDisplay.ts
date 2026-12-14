@@ -14,100 +14,46 @@ export type TaskTranslator = (
 
 export const DEFAULT_VISIBLE_SETTLED_LIMIT = 3;
 
-const EXPORT_CLAUSE_RE =
-  /^export(?:\s+-[a-zA-Z]+)*\s+[A-Za-z_][A-Za-z0-9_]*(?:=.*)?$/;
-const SET_CLAUSE_RE = /^set(?:\s+(?:[-+][a-zA-Z]*o\s+\S+|[-+][a-zA-Z]+))+$/;
-const UNSET_CLAUSE_RE =
-  /^unset(?:\s+-[fv])*\s+[A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*)*$/;
-const SHOPT_CLAUSE_RE = /^shopt\s+-[suq]+\s+\S+(?:\s+\S+)*$/;
-
 function collapseWhitespace(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-function isShellBoilerplateClause(clause: string): boolean {
-  const trimmed = clause.trim();
-  if (!trimmed) return true;
-  return (
-    EXPORT_CLAUSE_RE.test(trimmed) ||
-    SET_CLAUSE_RE.test(trimmed) ||
-    UNSET_CLAUSE_RE.test(trimmed) ||
-    SHOPT_CLAUSE_RE.test(trimmed)
-  );
+function endsWithUnescapedBackslash(line: string): boolean {
+  let count = 0;
+  for (let i = line.length - 1; i >= 0 && line[i] === '\\'; i--) count += 1;
+  return count % 2 === 1;
 }
 
 /**
- * Splits a single shell line on top-level `&&` and `;` operators while
- * preserving quoted segments so semicolons or `&&` inside quotes stay intact.
+ * Returns the first logical line of a shell command with whitespace
+ * collapsed, joining physical line continuations (a trailing unescaped
+ * backslash).
+ *
+ * It deliberately performs no shell parsing: `$(...)` substitutions,
+ * subshells, quotes, and `;`/`&&` chains are returned verbatim, so a label
+ * can never surface a fragment of a command it failed to lex. The full raw
+ * command is always available in the row tooltip.
  */
-function splitTopLevelShellClauses(line: string): string[] {
-  const clauses: string[] = [];
-  let start = 0;
-  let quote: '"' | "'" | null = null;
-  let escaped = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
-    if (escaped) {
-      escaped = false;
+export function firstShellLine(command: string): string {
+  const lines = command.split(/\r?\n/);
+  const collected: string[] = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) {
+      if (collected.length > 0) break;
       continue;
     }
-    if (ch === '\\' && quote !== "'") {
-      escaped = true;
+    if (endsWithUnescapedBackslash(line)) {
+      collected.push(line.slice(0, -1).trimEnd());
       continue;
     }
-    if (quote) {
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === ';') {
-      clauses.push(line.slice(start, i));
-      start = i + 1;
-      continue;
-    }
-    if (ch === '&' && line[i + 1] === '&') {
-      clauses.push(line.slice(start, i));
-      start = i + 2;
-      i += 1;
-    }
+    collected.push(line);
+    break;
   }
-  clauses.push(line.slice(start));
-  return clauses;
-}
-
-function stripLeadingBoilerplateClauses(line: string): string {
-  const clauses = splitTopLevelShellClauses(line);
-  let index = 0;
-  while (index < clauses.length && isShellBoilerplateClause(clauses[index]!)) {
-    index += 1;
+  if (collected.length === 0) {
+    return collapseWhitespace((lines[0] ?? command).trim());
   }
-  if (index >= clauses.length) return '';
-  return collapseWhitespace(clauses[index]!);
-}
-
-/**
- * Strips leading pure shell environment boilerplate lines and chained leading
- * clauses (`export ...`, `set -e` / `set -o ...`, `unset ...`, `shopt ...`)
- * and returns the first substantive command. Falls back to the raw first
- * non-empty line if every clause is boilerplate.
- */
-export function stripShellBoilerplate(command: string): string {
-  const lines = command
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('#'));
-
-  for (const line of lines) {
-    const substantive = stripLeadingBoilerplateClauses(line);
-    if (substantive) return substantive;
-  }
-
-  const fallbackLine = lines[0] ?? command.trim();
-  return collapseWhitespace(fallbackLine);
+  return collapseWhitespace(collected.join(' '));
 }
 
 export function formatTaskDisplayLabel(
@@ -121,7 +67,7 @@ export function formatTaskDisplayLabel(
         return description;
       }
       if (command) {
-        return stripShellBoilerplate(command);
+        return firstShellLine(command);
       }
       return task.label?.trim() || task.id;
     }
@@ -131,7 +77,7 @@ export function formatTaskDisplayLabel(
       const label = task.label?.trim() ?? '';
       if (label) return label;
       const command = task.command?.trim() ?? '';
-      return command ? stripShellBoilerplate(command) : task.id;
+      return command ? firstShellLine(command) : task.id;
     }
     case 'workflow':
       return task.label?.trim() || task.description?.trim() || task.id;

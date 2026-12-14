@@ -17,7 +17,7 @@ import {
   formatTaskSecondaryMeta,
   formatTaskTooltip,
   partitionAndSortPanelTasks,
-  stripShellBoilerplate,
+  firstShellLine,
 } from './taskDisplay';
 
 function shellTask(
@@ -97,38 +97,66 @@ function workflowTask(
   };
 }
 
-describe('stripShellBoilerplate', () => {
-  it('strips chained export and set clauses with quotes intact', () => {
+describe('firstShellLine', () => {
+  it('returns the first line verbatim, keeping chained clauses and quotes intact', () => {
     expect(
-      stripShellBoilerplate(
+      firstShellLine(
         'export PATH="/home/user/opt/node-v22/bin:$PATH" && set -euo pipefail && node ~/.qwen/scripts/gh-pr-watch.mjs 20427',
       ),
-    ).toBe('node ~/.qwen/scripts/gh-pr-watch.mjs 20427');
+    ).toBe(
+      'export PATH="/home/user/opt/node-v22/bin:$PATH" && set -euo pipefail && node ~/.qwen/scripts/gh-pr-watch.mjs 20427',
+    );
   });
 
-  it('strips multiline boilerplate lines and leading comments', () => {
+  it('skips leading comments and blank lines to reach the first command line', () => {
     expect(
-      stripShellBoilerplate(
+      firstShellLine(
         [
           '# setup env',
+          '',
           'set -o pipefail',
           'export PATH="/opt/node/bin:$PATH"; export NODE_ENV="test"',
-          'unset HTTP_PROXY HTTPS_PROXY',
-          'shopt -s globstar',
           'npx vitest run src/foo.test.ts',
         ].join('\n'),
       ),
-    ).toBe('npx vitest run src/foo.test.ts');
+    ).toBe('set -o pipefail');
   });
 
-  it('does not split on semicolons or && inside quoted export values', () => {
+  it('never splits a substitution carrying a semicolon', () => {
+    const command = 'export A=$(echo a; echo b) && npm test';
+    expect(firstShellLine(command)).toBe(command);
+  });
+
+  it('never splits a substitution carrying &&', () => {
+    const command = 'export X=$(a && b) && npm test';
+    expect(firstShellLine(command)).toBe(command);
+  });
+
+  it('keeps a subshell intact instead of returning a fragment', () => {
+    const command = '(cd /repo && npm test)';
+    expect(firstShellLine(command)).toBe(command);
+  });
+
+  it('joins a physical line continuation instead of returning a bare backslash', () => {
     expect(
-      stripShellBoilerplate('export FOO="a; b && c" && npm run typecheck'),
-    ).toBe('npm run typecheck');
+      firstShellLine(
+        'export PATH="/opt/node/bin:$PATH" && \\\n  node scripts/watch.mjs',
+      ),
+    ).toBe('export PATH="/opt/node/bin:$PATH" && node scripts/watch.mjs');
   });
 
-  it('falls back to the first line when the whole command is boilerplate', () => {
-    expect(stripShellBoilerplate('export FOO=bar')).toBe('export FOO=bar');
+  it('keeps quoted semicolons and && verbatim', () => {
+    expect(firstShellLine('export FOO="a; b && c" && npm run typecheck')).toBe(
+      'export FOO="a; b && c" && npm run typecheck',
+    );
+  });
+
+  it('collapses whitespace within the line', () => {
+    expect(firstShellLine('npm   run\tbuild')).toBe('npm run build');
+  });
+
+  it('falls back to the first line when the command is comment-only', () => {
+    expect(firstShellLine('# only a comment')).toBe('# only a comment');
   });
 });
 
@@ -146,15 +174,15 @@ describe('formatTaskDisplayLabel & formatTaskTooltip', () => {
     );
   });
 
-  it('strips shell boilerplate when description is missing or identical to command', () => {
+  it('keeps the first shell line verbatim when description is missing or identical to command', () => {
     const cmd =
       'export PATH="/opt/node/bin:$PATH" && npx vitest run src/index.test.ts';
     expect(
       formatTaskDisplayLabel(shellTask({ description: '', command: cmd })),
-    ).toBe('npx vitest run src/index.test.ts');
+    ).toBe(cmd);
     expect(
       formatTaskDisplayLabel(shellTask({ description: cmd, command: cmd })),
-    ).toBe('npx vitest run src/index.test.ts');
+    ).toBe(cmd);
   });
 
   it('preserves monitor, workflow, and agent label precedence', () => {
@@ -167,7 +195,7 @@ describe('formatTaskDisplayLabel & formatTaskTooltip', () => {
           command: 'export FOO=1 && tail -f app.log',
         }),
       ),
-    ).toBe('tail -f app.log');
+    ).toBe('export FOO=1 && tail -f app.log');
     expect(formatTaskDisplayLabel(workflowTask())).toBe('Review and fix');
     expect(formatTaskDisplayLabel(agentTask())).toBe('Explore codebase');
   });
