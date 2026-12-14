@@ -92,13 +92,7 @@ vi.mock('./worktree.js', async (importOriginal) => {
   };
 });
 
-import { REVIEW_IDENTITY_ENV } from '../review/lib/gh.js';
-import {
-  eligibilityError,
-  pushUrl,
-  runPrepare,
-  type PrView,
-} from './prepare.js';
+import { eligibilityError, pushUrl, runPrepare } from './prepare.js';
 import { runCleanup } from './cleanup.js';
 import { runSchedule } from './schedule.js';
 import {
@@ -115,33 +109,18 @@ import {
 } from './state.js';
 import { requireWorktree } from './worktree.js';
 import { refusalOf, type RefusalCode } from './refusal.js';
+import {
+  createPrepareClone,
+  graphqlPrepare,
+  isGraphql,
+  neutralizePrepareEnv,
+  prView,
+  writable,
+} from './prepare.test-helpers.js';
 
 /** A refusal with its code: what the skill acts on. */
 const refused = (code: RefusalCode, message: RegExp) =>
   expect.objectContaining({ code, message: expect.stringMatching(message) });
-
-function prView(overrides: Partial<PrView> = {}): PrView {
-  return {
-    number: 7,
-    state: 'OPEN',
-    url: 'https://github.com/o/r/pull/7',
-    isDraft: false,
-    headRefName: 'feat',
-    headRefOid: 'x',
-    baseRefName: 'main',
-    isCrossRepository: false,
-    maintainerCanModify: false,
-    headRepository: { name: 'r' },
-    headRepositoryOwner: { login: 'o' },
-    author: { login: 'me' },
-    ...overrides,
-  };
-}
-
-const writable = {
-  viewerPermission: 'WRITE',
-  defaultBranchRef: { name: 'main' },
-};
 
 describe('eligibilityError', () => {
   it('accepts an open same-repository PR the viewer can push to', () => {
@@ -240,32 +219,7 @@ describe('runPrepare (real git)', () => {
   let clone: string;
   let headSha: string;
   let savedCwd: string;
-  let savedSession: string | undefined;
-  let savedHost: string | undefined;
-  let savedServe: string | undefined;
-  let savedIdentity: string | undefined;
-
-  const graphqlPrepare = (
-    pr: PrView | null,
-    repo: {
-      viewerPermission: string | null;
-      defaultBranchRef: { name: string } | null;
-    } = writable,
-    viewer = 'me',
-  ) =>
-    JSON.stringify({
-      data: {
-        viewer: { login: viewer },
-        repository: {
-          viewerPermission: repo.viewerPermission,
-          defaultBranchRef: repo.defaultBranchRef,
-          pullRequest: pr,
-        },
-      },
-    });
-
-  const isGraphql = (args: string[]) =>
-    args[0] === 'api' && args[1] === 'graphql';
+  let restoreEnv: () => void;
 
   // The runner may have no git identity of its own: a commit the test
   // makes in a repository it configures none for (a submodule's checkout)
@@ -284,20 +238,12 @@ describe('runPrepare (real git)', () => {
     JSON.parse(mocks.stdout.mock.calls.at(-1)![0]) as Record<string, unknown>;
 
   beforeEach(() => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-prepare-')));
-    const src = join(dir, 'src');
-    run(dir, 'init', '-q', '-b', 'main', src);
-    run(src, 'config', 'user.email', 't@example.com');
-    run(src, 'config', 'user.name', 't');
-    run(src, 'commit', '-q', '--allow-empty', '-m', 'base');
-    run(src, 'checkout', '-q', '-b', 'feat');
-    run(src, 'commit', '-q', '--allow-empty', '-m', 'feature');
-    headSha = run(src, 'rev-parse', 'HEAD');
-    const bare = join(dir, 'bare.git');
-    run(dir, 'clone', '-q', '--bare', src, bare);
-    run(bare, 'update-ref', 'refs/pull/7/head', headSha);
-    clone = join(dir, 'clone');
-    run(dir, 'clone', '-q', bare, clone);
+    // Shared with prepare.graphql.test.ts; this suite keeps its own git
+    // identity because later cases commit in repositories of their own.
+    const fx = createPrepareClone('autofix-prepare-', false, run);
+    dir = fx.dir;
+    clone = fx.clone;
+    headSha = fx.headSha;
 
     mocks.gh.mockImplementation((...args: string[]) => {
       if (isGraphql(args))
@@ -315,32 +261,14 @@ describe('runPrepare (real git)', () => {
     );
     mocks.stdout.mockClear();
     savedCwd = process.cwd();
-    savedSession = process.env['QWEN_CODE_SESSION_ID'];
-    process.env['QWEN_CODE_SESSION_ID'] = 'session-a';
-    // `runPrepare` without a host falls back to an exported GH_HOST.
-    savedHost = process.env['GH_HOST'];
-    delete process.env['GH_HOST'];
-    // `watchRoot` roots a daemon session's watch at its own worktree, so a
-    // runner that itself runs under `qwen serve` must not leak that into the
-    // non-daemon tests: each daemon test sets it explicitly.
-    savedServe = process.env['QWEN_CODE_SERVE'];
-    delete process.env['QWEN_CODE_SERVE'];
-    savedIdentity = process.env[REVIEW_IDENTITY_ENV];
-    delete process.env[REVIEW_IDENTITY_ENV];
+    restoreEnv = neutralizePrepareEnv();
     process.chdir(clone);
   });
 
   afterEach(() => {
     mocks.afterFetch = null;
     process.chdir(savedCwd);
-    if (savedSession === undefined) delete process.env['QWEN_CODE_SESSION_ID'];
-    else process.env['QWEN_CODE_SESSION_ID'] = savedSession;
-    if (savedHost === undefined) delete process.env['GH_HOST'];
-    else process.env['GH_HOST'] = savedHost;
-    if (savedServe === undefined) delete process.env['QWEN_CODE_SERVE'];
-    else process.env['QWEN_CODE_SERVE'] = savedServe;
-    if (savedIdentity === undefined) delete process.env[REVIEW_IDENTITY_ENV];
-    else process.env[REVIEW_IDENTITY_ENV] = savedIdentity;
+    restoreEnv();
     rmSync(dir, { recursive: true, force: true });
   });
 

@@ -30,6 +30,7 @@ import {
   PREPARED_AT,
   createWatchFixture,
   gitIn,
+  statusJsonIn,
   watchConfigFor,
   writeWatchAnchorIn,
   writeWatchStateIn,
@@ -103,6 +104,18 @@ function writeWatchAnchor(
   return writeWatchAnchorIn(fixture(), overrides);
 }
 
+/** The CLI's `status` JSON the fake CLI echoes through FAKE_STATUS. */
+function status(watch: Record<string, unknown> = {}): string {
+  return statusJsonIn(
+    {
+      get worktree() {
+        return worktree;
+      },
+    },
+    watch,
+  );
+}
+
 function makeConfig(overrides: Partial<Record<string, unknown>> = {}): Config {
   // A live view, not a snapshot: `it.each` builds its Configs at collection
   // time, before any beforeEach has created this test's clone.
@@ -114,26 +127,6 @@ function makeConfig(overrides: Partial<Record<string, unknown>> = {}): Config {
     },
     overrides,
   );
-}
-
-function status(watch: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    now: new Date().toISOString(),
-    watches: [
-      {
-        pr: 12,
-        repo: 'o/r',
-        host: 'github.com',
-        preparedAt: PREPARED_AT,
-        thisSession: true,
-        ended: null,
-        worktreePath: worktree,
-        worktreeExists: true,
-        gitTrusted: true,
-        ...watch,
-      },
-    ],
-  });
 }
 
 function invocation(params: AutofixPrParams, config = makeConfig()) {
@@ -566,10 +559,17 @@ describe('permission rules', () => {
     // Zero `qwen autofix-pr status` subprocess cold starts during permission checks.
     expect(fs.existsSync(log)).toBe(false);
     for (const mode of [ApprovalMode.YOLO, ApprovalMode.PLAN]) {
-      await presented(
-        { command: 'push', pr: 12 },
-        makeConfig({ getApprovalMode: () => mode }),
-      );
+      // The mode arm skips the in-process check entirely, so it must not
+      // report a confirmed watch either — asserting only "no spawn" would
+      // stay green if the guard were deleted.
+      expect(
+        (
+          await presented(
+            { command: 'push', pr: 12 },
+            makeConfig({ getApprovalMode: () => mode }),
+          )
+        )['watch'],
+      ).toBe('unconfirmed');
     }
     expect(fs.existsSync(log)).toBe(false);
   });

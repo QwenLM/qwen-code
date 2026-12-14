@@ -129,8 +129,8 @@ export function writeWatchAnchorIn(
       .replace(/\.$/, '')
       .replace(/^www\.github\.com$/, 'github.com')
       .replace(/:/g, '@'),
-    owner.toLowerCase(),
-    repo.toLowerCase(),
+    normalizeSegment(owner),
+    normalizeSegment(repo),
   ]
     .join('+')
     .replace(/[^a-z0-9._@+-]/g, '_');
@@ -145,6 +145,41 @@ export function writeWatchAnchorIn(
     `${JSON.stringify({ host, owner, repo, trustRoot })}\n`,
   );
   return file;
+}
+
+/** Same segment rule the reader and the CLI writer use: lower-case, no `.git`. */
+function normalizeSegment(value: string): string {
+  const lower = value.toLowerCase();
+  return lower.endsWith('.git') ? lower.slice(0, -4) : lower;
+}
+
+/**
+ * The JSON `qwen autofix-pr status` prints, which the fake CLI echoes back
+ * verbatim for `command: 'status'`. Not the state-file payload: the tool
+ * annotates `watches[]`, so a state-shaped fixture leaves the assertions
+ * without a row to read.
+ */
+export function statusJsonIn(
+  fx: Pick<WatchFixture, 'worktree'>,
+  watch: Record<string, unknown> = {},
+): string {
+  return JSON.stringify({
+    now: new Date().toISOString(),
+    watches: [
+      {
+        pr: 12,
+        repo: 'o/r',
+        host: 'github.com',
+        preparedAt: PREPARED_AT,
+        thisSession: true,
+        ended: null,
+        worktreePath: fx.worktree,
+        worktreeExists: true,
+        gitTrusted: true,
+        ...watch,
+      },
+    ],
+  });
 }
 
 export function watchConfigFor(

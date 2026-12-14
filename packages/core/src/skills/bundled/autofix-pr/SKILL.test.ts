@@ -847,7 +847,12 @@ describe('bundled autofix-pr skill', () => {
     // Both entry points share the direct-fetch cap and its listing fallback.
     expect(body).toContain('the run has at most 100 distinct such ids');
     expect(body).toContain(
-      'at most 100 distinct ids: with more, omit `--job-ids` and let the listing read the run',
+      'With more ids, or with any event of the run lacking one, omit `--job-ids` and let the listing read the run',
+    );
+    // `--job-ids` replaces the whole listing: one id-less failure would lose
+    // that check's log, so completeness is a condition, not a preference.
+    expect(body).toContain(
+      'only when **every** `ci_failed` event of that run carries a `jobId`',
     );
   });
 });

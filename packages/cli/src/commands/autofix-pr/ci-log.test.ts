@@ -291,17 +291,36 @@ describe('runCiLog', () => {
   });
 
   it('bounds every in-flight fetch by the remaining budget, not just the gaps between fetches', async () => {
-    mocks.log.mockResolvedValue('boom');
-    await runCiLog(7, 456, 200, undefined, [401, 402]);
-    expect(mocks.log.mock.calls.length).toBe(2);
-    for (const call of mocks.log.mock.calls) {
-      const options = call[1] as { timeoutMs?: number } | undefined;
-      // Without a per-fetch timeout a stalled download runs until the
-      // helper's own ten-minute kill, and no log file is ever written.
-      expect(typeof options?.timeoutMs).toBe('number');
-      expect(options!.timeoutMs!).toBeGreaterThan(0);
-      expect(options!.timeoutMs!).toBeLessThanOrEqual(8 * 60_000);
+    // The clock advances inside the first wave, so a later wave's bound must
+    // be strictly smaller than the whole budget. Pinning the ceiling at the
+    // full budget would pass for a constant too.
+    const now = vi.spyOn(Date, 'now');
+    let clock = 1_000_000;
+    const start = clock;
+    const advanced = 5 * 60_000;
+    now.mockImplementation(() => clock);
+    const ids = [401, 402, 403, 404, 405];
+    mocks.log.mockImplementation(async (args: string[]) => {
+      const id = Number(args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1]);
+      if (id === 401) clock = start + advanced;
+      return 'boom';
+    });
+    try {
+      await runCiLog(7, 456, 200, undefined, ids);
+    } finally {
+      now.mockRestore();
     }
+    expect(mocks.log.mock.calls.length).toBe(ids.length);
+    const bounds = mocks.log.mock.calls.map(
+      (call) => (call[1] as { timeoutMs?: number } | undefined)?.timeoutMs,
+    );
+    for (const bound of bounds) {
+      expect(typeof bound).toBe('number');
+      expect(bound!).toBeGreaterThan(0);
+      expect(bound!).toBeLessThanOrEqual(8 * 60_000);
+    }
+    // The second wave (id 405) starts after the clock moved.
+    expect(bounds.at(-1)!).toBeLessThanOrEqual(8 * 60_000 - advanced);
   });
 
   it('still writes the log with job-<id> names when the snapshot cannot be read', async () => {
@@ -398,15 +417,28 @@ describe('runCiLog', () => {
 
   it('falls back for a gh without --allow-escape-sequences', async () => {
     mocks.gh.mockReturnValue('{"id":2,"name":"Test","conclusion":"failure"}');
+    // The first attempt burns part of the budget, so the retry's bound must
+    // be strictly smaller than the whole budget — a constant would pass a
+    // ceiling pinned at the full budget.
+    const now = vi.spyOn(Date, 'now');
+    let clock = 1_000_000;
+    const start = clock;
+    const burned = 3 * 60_000;
+    now.mockImplementation(() => clock);
     mocks.log.mockImplementation(async (args: string[]) => {
       if (args.includes('--allow-escape-sequences')) {
+        clock = start + burned;
         throw Object.assign(new Error('gh failed'), {
           stderr: 'unknown flag: --allow-escape-sequences',
         });
       }
       return 'boom';
     });
-    await runCiLog(7, 456, 200);
+    try {
+      await runCiLog(7, 456, 200);
+    } finally {
+      now.mockRestore();
+    }
     expect(mocks.log.mock.calls.at(-1)?.[0]).toEqual([
       'api',
       'repos/o/r/actions/jobs/2/logs',
@@ -420,6 +452,10 @@ describe('runCiLog', () => {
       expect(options!.timeoutMs!).toBeGreaterThan(0);
       expect(options!.timeoutMs!).toBeLessThanOrEqual(8 * 60_000);
     }
+    const retryBound = (
+      mocks.log.mock.calls.at(-1)![1] as { timeoutMs: number }
+    ).timeoutMs;
+    expect(retryBound).toBeLessThanOrEqual(8 * 60_000 - burned);
     const { path } = JSON.parse(mocks.stdout.mock.calls[0][0]);
     expect(readFileSync(path, 'utf8')).toBe('Test\tboom\n');
   });

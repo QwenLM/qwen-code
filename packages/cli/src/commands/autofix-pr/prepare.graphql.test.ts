@@ -6,27 +6,11 @@
 
 // The batched prepare query: one GraphQL call instead of three sequential
 // `gh` reads, the fields it must select, and how a GraphQL failure reaches
-// the user. Split out of `prepare.test.ts` so neither crosses the size gate.
+// the user. Split out of `prepare.test.ts` so neither crosses the size gate;
+// the clone fixture and env neutralisation are shared with it.
 
-import {
-  describe,
-  it,
-  expect,
-  beforeEach,
-  afterEach,
-  afterAll,
-  vi,
-} from 'vitest';
-import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { existsSync } from 'node:fs';
 
 const mocks = vi.hoisted(() => ({
   gh: vi.fn((..._args: string[]): string => ''),
@@ -70,53 +54,17 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
 }));
 
 import { REVIEW_IDENTITY_ENV } from '../review/lib/gh.js';
-import { eligibilityError, runPrepare, type PrView } from './prepare.js';
+import { eligibilityError, runPrepare } from './prepare.js';
 import { autofixPrPaths } from './state.js';
-
-function prView(overrides: Partial<PrView> = {}): PrView {
-  return {
-    number: 7,
-    state: 'OPEN',
-    url: 'https://github.com/o/r/pull/7',
-    isDraft: false,
-    headRefName: 'feat',
-    headRefOid: 'x',
-    baseRefName: 'main',
-    isCrossRepository: false,
-    maintainerCanModify: false,
-    headRepository: { name: 'r' },
-    headRepositoryOwner: { login: 'o' },
-    author: { login: 'me' },
-    ...overrides,
-  };
-}
-
-const writable = {
-  viewerPermission: 'WRITE',
-  defaultBranchRef: { name: 'main' },
-};
-
-const isGraphql = (args: string[]) =>
-  args[0] === 'api' && args[1] === 'graphql';
-
-const graphqlPrepare = (
-  pr: PrView | null,
-  repo: {
-    viewerPermission: string | null;
-    defaultBranchRef: { name: string } | null;
-  } = writable,
-  viewer = 'me',
-) =>
-  JSON.stringify({
-    data: {
-      viewer: { login: viewer },
-      repository: {
-        viewerPermission: repo.viewerPermission,
-        defaultBranchRef: repo.defaultBranchRef,
-        pullRequest: pr,
-      },
-    },
-  });
+import {
+  createPrepareClone,
+  graphqlPrepare,
+  isGraphql,
+  neutralizePrepareEnv,
+  prView,
+  writable,
+  type PrepareClone,
+} from './prepare.test-helpers.js';
 
 /** The `query=` argument of the last GraphQL call. */
 const lastQuery = () =>
@@ -126,43 +74,20 @@ const lastQuery = () =>
     .find((a) => a.startsWith('query=')) ?? '';
 
 describe('batched GraphQL prepare queries (real git)', () => {
-  let dir: string;
+  let fx: PrepareClone;
   let clone: string;
   let headSha: string;
   let savedCwd: string;
-  let savedSession: string | undefined;
-  let savedHost: string | undefined;
-  let savedServe: string | undefined;
-  let savedIdentity: string | undefined;
+  let restoreEnv: () => void;
 
-  const gitHome = mkdtempSync(join(tmpdir(), 'autofix-gql-git-'));
-  const gitConfig = join(gitHome, 'config');
-  writeFileSync(gitConfig, '[user]\n\tname = t\n\temail = t@example.com\n');
-  afterAll(() => rmSync(gitHome, { recursive: true, force: true }));
-  const run = (cwd: string, ...args: string[]) =>
-    execFileSync('git', args, {
-      cwd,
-      encoding: 'utf8',
-      env: { ...process.env, GIT_CONFIG_GLOBAL: gitConfig },
-    }).trim();
   const lastReport = () =>
     JSON.parse(mocks.stdout.mock.calls.at(-1)![0]) as Record<string, unknown>;
 
   beforeEach(() => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-graphql-')));
-    const src = join(dir, 'src');
-    run(dir, 'init', '-q', '-b', 'main', src);
-    run(src, 'config', 'user.email', 't@example.com');
-    run(src, 'config', 'user.name', 't');
-    run(src, 'commit', '-q', '--allow-empty', '-m', 'base');
-    run(src, 'checkout', '-q', '-b', 'feat');
-    run(src, 'commit', '-q', '--allow-empty', '-m', 'feature');
-    headSha = run(src, 'rev-parse', 'HEAD');
-    const bare = join(dir, 'bare.git');
-    run(dir, 'clone', '-q', '--bare', src, bare);
-    run(bare, 'update-ref', 'refs/pull/7/head', headSha);
-    clone = join(dir, 'clone');
-    run(dir, 'clone', '-q', bare, clone);
+    // The in-place case needs the clone already on the PR head branch.
+    fx = createPrepareClone('autofix-graphql-', false);
+    clone = fx.clone;
+    headSha = fx.headSha;
 
     mocks.gh.mockReset();
     mocks.gh.mockImplementation((...args: string[]) => {
@@ -178,28 +103,14 @@ describe('batched GraphQL prepare queries (real git)', () => {
     );
     mocks.stdout.mockClear();
     savedCwd = process.cwd();
-    savedSession = process.env['QWEN_CODE_SESSION_ID'];
-    process.env['QWEN_CODE_SESSION_ID'] = 'session-a';
-    savedHost = process.env['GH_HOST'];
-    delete process.env['GH_HOST'];
-    savedServe = process.env['QWEN_CODE_SERVE'];
-    delete process.env['QWEN_CODE_SERVE'];
-    savedIdentity = process.env[REVIEW_IDENTITY_ENV];
-    delete process.env[REVIEW_IDENTITY_ENV];
+    restoreEnv = neutralizePrepareEnv();
     process.chdir(clone);
   });
 
   afterEach(() => {
     process.chdir(savedCwd);
-    if (savedSession === undefined) delete process.env['QWEN_CODE_SESSION_ID'];
-    else process.env['QWEN_CODE_SESSION_ID'] = savedSession;
-    if (savedHost === undefined) delete process.env['GH_HOST'];
-    else process.env['GH_HOST'] = savedHost;
-    if (savedServe === undefined) delete process.env['QWEN_CODE_SERVE'];
-    else process.env['QWEN_CODE_SERVE'] = savedServe;
-    if (savedIdentity === undefined) delete process.env[REVIEW_IDENTITY_ENV];
-    else process.env[REVIEW_IDENTITY_ENV] = savedIdentity;
-    rmSync(dir, { recursive: true, force: true });
+    restoreEnv();
+    fx.dispose();
   });
 
   it('completes fresh worktree prepare for the viewer own PR with a single gh GraphQL call', () => {
@@ -299,7 +210,6 @@ describe('batched GraphQL prepare queries (real git)', () => {
       'viewer { login }',
       'viewerPermission',
       'defaultBranchRef',
-      'number',
       'state',
       'url',
       'isDraft',
@@ -312,10 +222,12 @@ describe('batched GraphQL prepare queries (real git)', () => {
     ]) {
       expect(full).toContain(field);
     }
-    // `headRepository` is a prefix of `headRepositoryOwner`, so a substring
-    // loop cannot see the first one being dropped. Match the selections.
+    // Substring matching cannot see these being dropped: `headRepository` is a
+    // prefix of `headRepositoryOwner`, and `number` already appears in the
+    // argument list `pullRequest(number: $number)`. Match the selections.
     expect(full).toMatch(/headRepository\s*\{/);
     expect(full).toMatch(/headRepositoryOwner\s*\{/);
+    expect(full).toMatch(/pullRequest\(number: \$number\) \{\s*number\s/);
 
     // A resume of the same watch asks only for what it re-checks.
     mocks.gh.mockClear();

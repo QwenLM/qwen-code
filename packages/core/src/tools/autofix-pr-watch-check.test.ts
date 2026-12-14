@@ -160,6 +160,23 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
     ).toBe(false);
   });
 
+  it('confirms a watch whose repository is spelled with a trailing .git', async () => {
+    // Clone URLs spell the repo `r.git`; the writer and the reader both strip
+    // it, so the fixture must too or the anchor lands under a key nothing reads.
+    // Drop the default anchor first, so a mis-keyed `.git` anchor cannot be
+    // masked by the one beforeEach already wrote under the stripped key.
+    fs.rmSync(writeWatchAnchor());
+    writeWatchState({ repo: 'r.git' });
+    writeWatchAnchor({ repo: 'r.git' });
+    expect(
+      await inspectConfirmedWatch(
+        makeConfig(),
+        { ...preparedBase(), repo: 'o/r.git' },
+        signal(),
+      ),
+    ).toEqual({ ok: true });
+  });
+
   it('fails closed when the trust anchor is missing or symlinked, naming the remedy rather than a compromise', async () => {
     const anchorFile = writeWatchAnchor();
     const copy = path.join(fx.tmpRoot, 'anchor-copy.json');
@@ -693,6 +710,75 @@ describe('hooksMayRunPrCode cache and fail-closed invalidation', () => {
     // The config now names an in-tree hooks dir, so the next call must re-probe
     // rather than replay the cached "no hooks" for the rest of the TTL.
     expect(await hooksMayRunPrCode(fx.worktree, signal())).toBe(true);
+    expect(gitCalls()).toBeGreaterThan(afterFirst);
+  });
+
+  it('watches a relative GIT_CONFIG_GLOBAL where git resolves it, not at the process cwd', async () => {
+    if (process.platform === 'win32') return;
+    // `git -C <worktree>` resolves a relative override against the worktree.
+    // Signing the cwd spelling would watch a file git never read, so a later
+    // write to the real one would replay a stale "no hooks" answer.
+    const rel = 'rel-global.cfg';
+    fs.writeFileSync(path.join(fx.worktree, rel), '[core]\n');
+    // A same-named file at the process cwd must not be the one watched.
+    const cwdCopy = path.join(process.cwd(), rel);
+    const cwdCopyExisted = fs.existsSync(cwdCopy);
+    if (!cwdCopyExisted) fs.writeFileSync(cwdCopy, '[core]\n');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', rel);
+    resetHooksConfigCacheForTests();
+    try {
+      expect(await hooksMayRunPrCode(fx.worktree, signal())).toBe(false);
+      // Write the file git actually reads: the answer must be re-derived.
+      fs.writeFileSync(
+        path.join(fx.worktree, rel),
+        '[core]\n\thooksPath = .githooks\n',
+      );
+      const inTree = path.join(fx.worktree, '.githooks');
+      fs.mkdirSync(inTree, { recursive: true });
+      fs.writeFileSync(path.join(inTree, 'pre-push'), '#!/bin/sh\n', {
+        mode: 0o755,
+      });
+      expect(await hooksMayRunPrCode(fx.worktree, signal())).toBe(true);
+    } finally {
+      delete process.env['GIT_CONFIG_GLOBAL'];
+      if (!cwdCopyExisted) fs.rmSync(cwdCopy, { force: true });
+    }
+  });
+
+  it('does not cache a config whose hooksPath arrives through [includeIf]', async () => {
+    if (process.platform === 'win32') return;
+    // A branch-conditional include can name a different hooks dir after a
+    // checkout, so its answer must never be replayed from cache.
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    const shimDir = path.join(fx.tmpRoot, 'includeif-shim');
+    const countFile = path.join(fx.tmpRoot, 'includeif-calls.log');
+    fs.mkdirSync(shimDir);
+    fs.writeFileSync(
+      path.join(shimDir, 'git'),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${countFile}"\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const gitCalls = () =>
+      fs.existsSync(countFile)
+        ? fs.readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean)
+            .length
+        : 0;
+    vi.stubEnv('PATH', `${shimDir}:${process.env['PATH'] ?? ''}`);
+
+    const conditional = path.join(fx.tmpRoot, 'conditional.gitconfig');
+    fs.writeFileSync(conditional, '[core]\n\thooksPath = .githooks\n');
+    execFileSync(
+      realGit,
+      ['-C', fx.worktree, 'config', 'includeIf.gitdir:/x.path', conditional],
+      { env: cleanGitEnv() },
+    );
+    resetHooksConfigCacheForTests();
+    await hooksMayRunPrCode(fx.worktree, signal());
+    const afterFirst = gitCalls();
+    await hooksMayRunPrCode(fx.worktree, signal());
+    // Re-probes instead of replaying: the include arm disabled caching.
     expect(gitCalls()).toBeGreaterThan(afterFirst);
   });
 });

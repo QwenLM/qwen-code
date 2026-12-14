@@ -65,27 +65,26 @@ export function tailJob(name: string, log: string, limit: number): string[] {
  * `Number.isInteger`, so an oversized token would round to a different id
  * (or to exponent form in the URL) here while `autofix_pr` refuses it.
  */
-function assertJobId(value: number, shown: string, what = '--job-ids'): void {
+function assertJobId(value: number, shown: string, what: string): void {
   assertPositiveInteger(value, what);
   if (!Number.isSafeInteger(value)) {
     throw new TypeError(`${what} must be positive integers, got ${shown}`);
   }
 }
 
-/** Parse `--job-ids` (comma-separated or repeated positive integers), deduping
- * in input order. Throws TypeError on any malformed or non-positive entry. */
+/**
+ * Tokenize `--job-ids` (comma-separated or repeated) into numbers, then let
+ * `normalizeJobIds` be the single authority for validation, order-preserving
+ * dedupe and the cap — so the flag path and the tool's `job_ids` path cannot
+ * drift apart.
+ */
 export function parseJobIdsOption(raw: unknown): number[] | undefined {
   if (raw === undefined) return undefined;
   const items = Array.isArray(raw) ? raw : [raw];
-  const seen = new Set<number>();
-  const parsed: number[] = [];
+  const values: number[] = [];
   for (const entry of items) {
     if (typeof entry === 'number') {
-      assertJobId(entry, String(entry));
-      if (!seen.has(entry)) {
-        seen.add(entry);
-        parsed.push(entry);
-      }
+      values.push(entry);
       continue;
     }
     if (typeof entry !== 'string') {
@@ -97,30 +96,25 @@ export function parseJobIdsOption(raw: unknown): number[] | undefined {
     // the flag: fall back to the run listing rather than refuse the round.
     // A blank token INSIDE a non-blank list is still a malformed list.
     if (entry.trim() === '') continue;
-    const tokens = entry.split(',');
-    for (const rawToken of tokens) {
+    for (const rawToken of entry.split(',')) {
       const token = rawToken.trim();
       if (!POSITIVE_INT_RE.test(token)) {
         throw new TypeError(
           `--job-ids must be positive integers, got ${JSON.stringify(entry)}`,
         );
       }
-      const value = Number(token);
-      assertJobId(value, JSON.stringify(entry));
-      if (!seen.has(value)) {
-        seen.add(value);
-        parsed.push(value);
-      }
+      values.push(Number(token));
     }
   }
-  if (parsed.length > MAX_DIRECT_JOB_IDS) {
-    throw new TypeError(
-      `--job-ids accepts at most ${MAX_DIRECT_JOB_IDS} job ids, got ${parsed.length}`,
-    );
-  }
-  return parsed.length > 0 ? parsed : undefined;
+  const normalized = normalizeJobIds(values);
+  return normalized.length > 0 ? normalized : undefined;
 }
 
+/**
+ * The one validation pipeline for job ids, reached by both `--job-ids` and the
+ * tool's `job_ids`. The message names no flag: a programmatic caller never
+ * passed one.
+ */
 function normalizeJobIds(jobIds: readonly number[] | undefined): number[] {
   if (!jobIds || jobIds.length === 0) return [];
   const seen = new Set<number>();
@@ -134,7 +128,7 @@ function normalizeJobIds(jobIds: readonly number[] | undefined): number[] {
   }
   if (result.length > MAX_DIRECT_JOB_IDS) {
     throw new TypeError(
-      `--job-ids accepts at most ${MAX_DIRECT_JOB_IDS} job ids, got ${result.length}`,
+      `job ids accepts at most ${MAX_DIRECT_JOB_IDS} job ids, got ${result.length}`,
     );
   }
   return result;
