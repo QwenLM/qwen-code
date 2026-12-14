@@ -209,6 +209,21 @@ beforeAll(async () => {
           return respond(400, 'application/json', GATEWAY_REJECTION);
         }
       } else if (
+        hasInlineMedia &&
+        serializedBody.includes('ECHO_CUSTOM_HEADER_MARKER')
+      ) {
+        const proxyAuth = req.headers['x-proxy-auth'] ?? '';
+        return respond(
+          400,
+          'application/json',
+          JSON.stringify({
+            error: {
+              message: `invalid image; X-Proxy-Auth: ${String(proxyAuth)}`,
+              type: 'invalid_request_error',
+            },
+          }),
+        );
+      } else if (
         hasInlineMedia ||
         serializedBody.includes('REJECT_ALWAYS_MARKER')
       ) {
@@ -252,7 +267,10 @@ afterAll(async () => {
   });
 });
 
-function createGenerator(modalities?: InputModalities): OpenAIContentGenerator {
+function createGenerator(
+  modalities?: InputModalities,
+  customHeaders?: Record<string, string>,
+): OpenAIContentGenerator {
   const contentGeneratorConfig: ContentGeneratorConfig = {
     model: MODEL,
     apiKey: 'test-key',
@@ -260,6 +278,7 @@ function createGenerator(modalities?: InputModalities): OpenAIContentGenerator {
     authType: AuthType.USE_OPENAI,
     maxRetries: 0,
     ...(modalities ? { modalities } : {}),
+    ...(customHeaders ? { customHeaders } : {}),
   };
   const cliConfig = {
     getCliVersion: () => '0.0.0-test',
@@ -660,5 +679,31 @@ describe('issue #20115: targeted 400-media retry preserves valid images and surf
         ),
       ),
     ).toEqual({ width: 100, height: 100 });
+  });
+
+  it('redacts echoed customHeaders values from generator config in degraded retry placeholders', async () => {
+    const customSecret = 'tok_TESTMARKER123456';
+    receivedBodies.length = 0;
+    const generator = createGenerator(
+      { image: true },
+      { 'X-Proxy-Auth': customSecret },
+    );
+
+    const response = await generator.generateContent(
+      {
+        model: MODEL,
+        contents: mediaBearingContents(
+          MEDIA_CASES[0]!,
+          'ECHO_CUSTOM_HEADER_MARKER',
+        ),
+      },
+      'prompt-20115-custom-header-redaction',
+    );
+
+    expect(hasOkText(response)).toBe(true);
+    expect(receivedBodies).toHaveLength(2);
+    const retryBody = JSON.stringify(receivedBodies[1]!);
+    expect(retryBody).toContain('X-Proxy-Auth: <redacted>');
+    expect(retryBody).not.toContain(customSecret);
   });
 });

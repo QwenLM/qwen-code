@@ -47,6 +47,23 @@ export interface ImageDimensions {
 interface EdgePixelLimit {
   limit: number;
   axis: 'width' | 'height' | 'both';
+  mimeTypes?: ReadonlySet<string>;
+}
+
+interface AreaPixelLimit {
+  limit: number;
+  mimeTypes?: ReadonlySet<string>;
+}
+
+interface ScopedImageDimensions extends ImageDimensions {
+  mimeTypes?: ReadonlySet<string>;
+}
+
+interface FallbackAreaLimit {
+  limit: number;
+  mimeTypes?: ReadonlySet<string>;
+  matchedAsEdge: boolean;
+  areaCandidates: Set<Part>;
 }
 
 /**
@@ -427,79 +444,6 @@ export function selectRejectedMediaParts(
     return undefined;
   }
 
-  const areaPixelLimits: number[] = [];
-  const edgePixelLimits: EdgePixelLimit[] = [];
-  let fallbackAreaLimit = Infinity;
-  const limitMatchesByNumEnd = new Map<
-    number,
-    { start: number; end: number; limit: number }
-  >();
-  for (const regex of [
-    /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;]*?\b(\d[\d,_]*)\s*(?:pixels?|px)\b/gi,
-    /\b(\d[\d,_]*)\s*(?:pixels?|px)\b[^.\n;]*?\b(?:limit|max(?:imum)?)\b/gi,
-    /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;,]*?\b(?:width|height)\b(?:\s*(?:of|is|:|<=?))?\s*(\d[\d,_]*)\b(?!\s*(?:[x×]|bytes?|kb|mb|gb|kib|mib|gib|%|ms|sec|seconds?)\b)/gi,
-    /\b(?:width|height)\b[^.\n;,]*?\b(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b(?:\s*(?:of|is|:|<=?))?\s*(\d[\d,_]*)\b(?!\s*(?:[x×]|bytes?|kb|mb|gb|kib|mib|gib|%|ms|sec|seconds?)\b)/gi,
-  ]) {
-    for (const match of errorText.matchAll(regex)) {
-      const limit = parsePositiveInt(match[1]!);
-      if (limit <= 0) continue;
-      const start = match.index ?? 0;
-      const end = start + match[0].length;
-      const numOffset = match[0].lastIndexOf(match[1]!);
-      const numEnd = start + numOffset + match[1]!.length;
-      if (!limitMatchesByNumEnd.has(numEnd)) {
-        limitMatchesByNumEnd.set(numEnd, { start, end, limit });
-      }
-    }
-  }
-  const orderedLimitMatches = Array.from(limitMatchesByNumEnd.values()).sort(
-    (a, b) => a.start - b.start,
-  );
-  let prevLimitEnd = 0;
-  for (const { start, end, limit } of orderedLimitMatches) {
-    const clauseStart = Math.max(
-      errorText.lastIndexOf('.', start),
-      errorText.lastIndexOf(';', start),
-      errorText.lastIndexOf('\n', start),
-    );
-    const windowStart = Math.max(clauseStart + 1, prevLimitEnd);
-    const segment = errorText.slice(windowStart, end);
-    prevLimitEnd = Math.max(prevLimitEnd, end);
-    const area = /\b(?:area|total)\b/i.test(segment);
-    // An explicit axis word pins the cap to a side and outranks area wording
-    // ("total width 2048 pixels"); a bare "dimensions" is generic and yields to
-    // it, so "dimensions exceed maximum total 40000 pixels" is an area cap.
-    const edge =
-      /\b(?:width|height|edge|side)\b/i.test(segment) ||
-      (!area && /\bdimensions?\b/i.test(segment));
-    if (edge || (!area && limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT)) {
-      if (!edge) fallbackAreaLimit = Math.min(fallbackAreaLimit, limit);
-      const byWidth = /\bwidth\b/i.test(segment);
-      const byHeight = /\bheight\b/i.test(segment);
-      edgePixelLimits.push({
-        limit,
-        axis: byWidth === byHeight ? 'both' : byWidth ? 'width' : 'height',
-      });
-      // A single maximum can govern both axes ("max width … and height …").
-      if (byWidth !== byHeight) {
-        const next = errorText
-          .slice(end)
-          .match(
-            /^\s*(?:and|,)\s*(width|height)\s+(\d[\d,_]*)\s*(?:pixels?|px)\b/i,
-          );
-        if (next) {
-          const axis = next[1]!.toLowerCase() === 'width' ? 'width' : 'height';
-          const cap = parsePositiveInt(next[2]!);
-          if (cap > 0 && (axis === 'width') !== byWidth) {
-            edgePixelLimits.push({ limit: cap, axis });
-          }
-        }
-      }
-    } else {
-      areaPixelLimits.push(limit);
-    }
-  }
-
   const rejectedMimes = new Set<string>();
   const invalidMimes = new Set<string>();
   const rejectedTopTypes = new Set<string>();
@@ -576,9 +520,115 @@ export function selectRejectedMediaParts(
     }
   }
 
+  const extractClauseMimeTypes = (
+    index: number,
+  ): ReadonlySet<string> | undefined => {
+    const mimeClause = sliceAround(errorText, index, /[.;()\n]/);
+    const clauseMimes = new Set<string>();
+    for (const mimeMatch of mimeClause.matchAll(
+      /\b(?:image|audio|video|application)\/[a-z0-9.+-]+\b/gi,
+    )) {
+      const normalized =
+        normalizeMediaMimeType(mimeMatch[0]) ?? mimeMatch[0].toLowerCase();
+      const topType = normalized.split('/')[0]!;
+      const isOnlyAllowListed =
+        allowedMimesByType.get(topType)?.has(normalized) &&
+        !rejectedMimes.has(normalized) &&
+        !invalidMimes.has(normalized);
+      if (!isOnlyAllowListed) {
+        clauseMimes.add(normalized);
+      }
+    }
+    return clauseMimes.size > 0 ? clauseMimes : undefined;
+  };
+
+  const areaPixelLimits: AreaPixelLimit[] = [];
+  const edgePixelLimits: EdgePixelLimit[] = [];
+  const fallbackAreaLimits: FallbackAreaLimit[] = [];
+  const limitMatchesByNumEnd = new Map<
+    number,
+    { start: number; end: number; limit: number }
+  >();
+  for (const regex of [
+    /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;]*?\b(\d[\d,_]*)\s*(?:pixels?|px)\b/gi,
+    /\b(\d[\d,_]*)\s*(?:pixels?|px)\b[^.\n;]*?\b(?:limit|max(?:imum)?)\b/gi,
+    /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;,]*?\b(?:width|height)\b(?:\s*(?:of|is|:|<=?))?\s*(\d[\d,_]*)\b(?!\s*(?:[x×]|bytes?|kb|mb|gb|kib|mib|gib|%|ms|sec|seconds?)\b)/gi,
+    /\b(?:width|height)\b[^.\n;,]*?\b(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b(?:\s*(?:of|is|:|<=?))?\s*(\d[\d,_]*)\b(?!\s*(?:[x×]|bytes?|kb|mb|gb|kib|mib|gib|%|ms|sec|seconds?)\b)/gi,
+  ]) {
+    for (const match of errorText.matchAll(regex)) {
+      const limit = parsePositiveInt(match[1]!);
+      if (limit <= 0) continue;
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      const numOffset = match[0].lastIndexOf(match[1]!);
+      const numEnd = start + numOffset + match[1]!.length;
+      if (!limitMatchesByNumEnd.has(numEnd)) {
+        limitMatchesByNumEnd.set(numEnd, { start, end, limit });
+      }
+    }
+  }
+  const orderedLimitMatches = Array.from(limitMatchesByNumEnd.values()).sort(
+    (a, b) => a.start - b.start,
+  );
+  let prevLimitEnd = 0;
+  for (const { start, end, limit } of orderedLimitMatches) {
+    const clauseStart = Math.max(
+      errorText.lastIndexOf('.', start),
+      errorText.lastIndexOf(';', start),
+      errorText.lastIndexOf('\n', start),
+    );
+    const windowStart = Math.max(clauseStart + 1, prevLimitEnd);
+    const segment = errorText.slice(windowStart, end);
+    prevLimitEnd = Math.max(prevLimitEnd, end);
+    const mimeTypes = extractClauseMimeTypes(start);
+    const area = /\b(?:area|total)\b/i.test(segment);
+    // An explicit axis word pins the cap to a side and outranks area wording
+    // ("total width 2048 pixels"); a bare "dimensions" is generic and only
+    // implies an edge cap when the magnitude fits a single edge.
+    const edge =
+      /\b(?:width|height|edge|side)\b/i.test(segment) ||
+      (!area &&
+        limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT &&
+        /\bdimensions?\b/i.test(segment));
+    if (edge || (!area && limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT)) {
+      if (!edge) {
+        fallbackAreaLimits.push({
+          limit,
+          mimeTypes,
+          matchedAsEdge: false,
+          areaCandidates: new Set(),
+        });
+      }
+      const byWidth = /\bwidth\b/i.test(segment);
+      const byHeight = /\bheight\b/i.test(segment);
+      edgePixelLimits.push({
+        limit,
+        axis: byWidth === byHeight ? 'both' : byWidth ? 'width' : 'height',
+        mimeTypes,
+      });
+      // A single maximum can govern both axes ("max width … and height …").
+      if (byWidth !== byHeight) {
+        const next = errorText
+          .slice(end)
+          .match(
+            /^\s*(?:and|,)\s*(width|height)\s+(\d[\d,_]*)\s*(?:pixels?|px)\b/i,
+          );
+        if (next) {
+          const axis = next[1]!.toLowerCase() === 'width' ? 'width' : 'height';
+          const cap = parsePositiveInt(next[2]!);
+          if (cap > 0 && (axis === 'width') !== byWidth) {
+            edgePixelLimits.push({ limit: cap, axis, mimeTypes });
+          }
+        }
+      }
+    } else {
+      areaPixelLimits.push({ limit, mimeTypes });
+    }
+  }
+
   const reportedDims: ReportedDimensions[] = [];
-  const maxDimLimits: ImageDimensions[] = [];
-  const minDimLimits: ImageDimensions[] = [];
+  const maxDimLimits: ScopedImageDimensions[] = [];
+  const minDimLimits: ScopedImageDimensions[] = [];
   for (const match of errorText.matchAll(
     /\b(\d{1,6})\s*[x×]\s*(\d{1,6})\b/gi,
   )) {
@@ -586,37 +636,25 @@ export function selectRejectedMediaParts(
     const height = parsePositiveInt(match[2]!);
     if (width <= 0 || height <= 0) continue;
     const matchIndex = match.index ?? 0;
-    const prefixStart = Math.max(0, matchIndex - 32);
+    let prefixStart = matchIndex;
+    while (prefixStart > 0 && !/[.;()\n]/.test(errorText[prefixStart - 1]!)) {
+      prefixStart--;
+    }
     const prefix = errorText.slice(prefixStart, matchIndex);
+    const mimeTypes = extractClauseMimeTypes(matchIndex);
     if (
       /(?:(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b|<=?)[^.\n;,]*$/i.test(
         prefix,
       )
     ) {
-      maxDimLimits.push({ width, height });
+      maxDimLimits.push({ width, height, mimeTypes });
     } else if (/(?:(?:min(?:imum)?|at least)\b|>=?)[^.\n;,]*$/i.test(prefix)) {
-      minDimLimits.push({ width, height });
+      minDimLimits.push({ width, height, mimeTypes });
     } else {
-      const mimeClause = sliceAround(errorText, matchIndex, /[.;()\n]/);
-      const clauseMimes = new Set<string>();
-      for (const mimeMatch of mimeClause.matchAll(
-        /\b(?:image|audio|video|application)\/[a-z0-9.+-]+\b/gi,
-      )) {
-        const normalized =
-          normalizeMediaMimeType(mimeMatch[0]) ?? mimeMatch[0].toLowerCase();
-        const topType = normalized.split('/')[0]!;
-        const isOnlyAllowListed =
-          allowedMimesByType.get(topType)?.has(normalized) &&
-          !rejectedMimes.has(normalized) &&
-          !invalidMimes.has(normalized);
-        if (!isOnlyAllowListed) {
-          clauseMimes.add(normalized);
-        }
-      }
       reportedDims.push({
         width,
         height,
-        mimeTypes: clauseMimes.size > 0 ? clauseMimes : undefined,
+        mimeTypes,
         filenameClause: sliceSentence(errorText, matchIndex),
       });
     }
@@ -667,8 +705,10 @@ export function selectRejectedMediaParts(
     edgePixelLimits.length > 0 ||
     areaPixelLimits.length > 0;
   const matched = new Set<Part>();
-  const areaFallback = new Set<Part>();
-  let fallbackMatchedAsEdge = false;
+  const matchesMimeScope = (
+    mimeTypes: ReadonlySet<string> | undefined,
+    mimeType: string,
+  ): boolean => !mimeTypes || mimeTypes.has(mimeType);
 
   for (const candidate of candidates) {
     const topType = candidate.mimeType.split('/')[0]!;
@@ -694,26 +734,32 @@ export function selectRejectedMediaParts(
     if (
       needsImageDims &&
       candidate.inlineImageData &&
-      (!alreadyMatched || fallbackAreaLimit < Infinity)
+      (!alreadyMatched || fallbackAreaLimits.length > 0)
     ) {
       const dims = parseBase64ImageDimensions(candidate.inlineImageData);
       if (dims) {
         // Record edge violations even for candidates already matched by name
         // or MIME; otherwise an ambiguous small cap is re-read as an area cap
         // and condemns valid siblings too.
-        if (
-          fallbackAreaLimit < Infinity &&
-          (dims.width > fallbackAreaLimit || dims.height > fallbackAreaLimit)
-        ) {
-          fallbackMatchedAsEdge = true;
+        for (const fallback of fallbackAreaLimits) {
+          if (!matchesMimeScope(fallback.mimeTypes, candidate.mimeType)) {
+            continue;
+          }
+          if (dims.width > fallback.limit || dims.height > fallback.limit) {
+            fallback.matchedAsEdge = true;
+          } else if (
+            !alreadyMatched &&
+            dims.width * dims.height > fallback.limit
+          ) {
+            fallback.areaCandidates.add(candidate.part);
+          }
         }
         if (alreadyMatched) {
           continue;
         }
         const matchesReported = unattributedDims.some(
           (reported) =>
-            (!reported.mimeTypes ||
-              reported.mimeTypes.has(candidate.mimeType)) &&
+            matchesMimeScope(reported.mimeTypes, candidate.mimeType) &&
             ((dims.width === reported.width &&
               dims.height === reported.height) ||
               (!orientationPinned &&
@@ -721,22 +767,26 @@ export function selectRejectedMediaParts(
                 dims.height === reported.width)),
         );
         const exceedsDimLimit = maxDimLimits.some(
-          (limit) => dims.width > limit.width || dims.height > limit.height,
+          (limit) =>
+            matchesMimeScope(limit.mimeTypes, candidate.mimeType) &&
+            (dims.width > limit.width || dims.height > limit.height),
         );
         const belowMinDimLimit = minDimLimits.some(
-          (limit) => dims.width < limit.width || dims.height < limit.height,
+          (limit) =>
+            matchesMimeScope(limit.mimeTypes, candidate.mimeType) &&
+            (dims.width < limit.width || dims.height < limit.height),
         );
         const exceedsEdgeLimit = edgePixelLimits.some(
-          ({ limit, axis }) =>
-            (axis !== 'height' && dims.width > limit) ||
-            (axis !== 'width' && dims.height > limit),
+          ({ limit, axis, mimeTypes }) =>
+            matchesMimeScope(mimeTypes, candidate.mimeType) &&
+            ((axis !== 'height' && dims.width > limit) ||
+              (axis !== 'width' && dims.height > limit)),
         );
         const exceedsAreaLimit = areaPixelLimits.some(
-          (limit) => dims.width * dims.height > limit,
+          ({ limit, mimeTypes }) =>
+            matchesMimeScope(mimeTypes, candidate.mimeType) &&
+            dims.width * dims.height > limit,
         );
-        if (dims.width * dims.height > fallbackAreaLimit) {
-          areaFallback.add(candidate.part);
-        }
         if (
           matchesReported ||
           exceedsDimLimit ||
@@ -753,9 +803,11 @@ export function selectRejectedMediaParts(
   // Only treat an unqualified small pixel cap as an area limit when no image
   // violated it as an edge limit; when that holds, union any area offenders
   // with explicit matches so they do not stay on the wire.
-  if (!fallbackMatchedAsEdge && areaFallback.size > 0) {
-    for (const part of areaFallback) {
-      matched.add(part);
+  for (const fallback of fallbackAreaLimits) {
+    if (!fallback.matchedAsEdge) {
+      for (const part of fallback.areaCandidates) {
+        matched.add(part);
+      }
     }
   }
 

@@ -760,4 +760,58 @@ describe('selectRejectedMediaParts', () => {
       ),
     ).toEqual(new Set([ossGif]));
   });
+
+  it('classifies a policy WxH cap far from its limit word as a limit rather than a reported measurement', async () => {
+    const huge = await makeImagePart(4096, 4096, 'png', 'huge.png');
+    const ok = await makeImagePart(1024, 1024, 'png', 'ok.png');
+    const small = await makeImagePart(300, 300, 'png', 'small.png');
+
+    const selected = selectRejectedMediaParts(
+      [{ role: 'user', parts: [huge, ok, small] }],
+      { image: true },
+      new Error(
+        '400 Could not process huge.png. The maximum permitted resolution for this model is 1024x1024.',
+      ),
+    );
+    expect(selected?.has(huge)).toBe(true);
+    expect(selected?.has(ok) ?? false).toBe(false);
+    expect(selected?.has(small) ?? false).toBe(false);
+  });
+
+  it('treats a large pixel cap beside bare "dimensions" as an area limit rather than a single-edge cap', async () => {
+    const jpeg1 = await makeImagePart(1512, 794, 'jpeg', 'IMG_1170.jpg');
+    const jpeg2 = await makeImagePart(1307, 924, 'jpeg', 'g1kphss6k.jpg');
+    const gif = await makeImagePart(4618, 3268, 'gif', 'HY3020e-1.gif');
+
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [jpeg1, jpeg2, gif] }],
+        { image: true },
+        new Error('400 image dimensions exceed limit of 14745600 pixels'),
+      ),
+    ).toEqual(new Set([gif]));
+  });
+
+  it('scopes pixel and dimension caps to the MIME type named in their own clause', async () => {
+    const okGif = await makeImagePart(1000, 100, 'gif', 'a.gif');
+    const okJpeg = await makeImagePart(3000, 100, 'jpeg', 'b.jpg');
+    const wideGif = await makeImagePart(2500, 100, 'gif', 'wide.gif');
+    const msg =
+      '400 image/gif maximum width 2048 pixels; image/jpeg maximum width 4096 pixels';
+
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [okGif, okJpeg] }],
+        { image: true },
+        new Error(msg),
+      ),
+    ).toBeUndefined();
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [wideGif, okJpeg] }],
+        { image: true },
+        new Error(msg),
+      ),
+    ).toEqual(new Set([wideGif]));
+  });
 });
