@@ -36,6 +36,14 @@ export interface SessionCatalogSubscriptionOptions {
   autoLoad?: boolean;
   maxAgeMs?: number;
   pollIntervalMs?: number;
+  /**
+   * Keep a landed page out of workspace-wide staged re-reads. A cursor chain
+   * grows one page per reconcile, and every new page subscribes with an
+   * interactive refresh request; without this, each stage re-fetches every
+   * page the chain already landed, so reaching page N costs N(N+1)/2 reads.
+   * Invalidation still re-reads the page.
+   */
+  excludeFromStagedRefresh?: boolean;
 }
 
 type RequestPriority = 'interactive' | 'initial' | 'poll';
@@ -44,6 +52,7 @@ interface Subscriber {
   listener: () => void;
   autoLoad: boolean;
   pollIntervalMs?: number;
+  excludeFromStagedRefresh: boolean;
 }
 
 interface Waiter {
@@ -139,6 +148,26 @@ export function getSessionCatalogQueryKey(query: SessionCatalogQuery): string {
 function hasAutoLoadSubscriber(entry: CatalogEntry): boolean {
   return Array.from(entry.subscribers).some(
     (subscriber) => subscriber.autoLoad,
+  );
+}
+
+/**
+ * A landed page every subscriber agreed to retain. Skipping it leaves the
+ * snapshot untouched rather than marking it stale, which would otherwise arm
+ * an autoLoad re-read on the next subscribe and reintroduce the same storm.
+ * `stale` alone covers invalidation: every path that sets `invalidated` also
+ * marks the snapshot stale, and both clears happen together on commit.
+ */
+function retainsLandedStagedPage(entry: CatalogEntry): boolean {
+  return (
+    entry.snapshot.page !== undefined &&
+    !entry.snapshot.stale &&
+    !entry.snapshot.loading &&
+    entry.waiters.length === 0 &&
+    entry.subscribers.size > 0 &&
+    Array.from(entry.subscribers).every(
+      (subscriber) => subscriber.excludeFromStagedRefresh,
+    )
   );
 }
 
@@ -703,6 +732,7 @@ export class SessionCatalogStore {
     const subscriber: Subscriber = {
       listener,
       autoLoad: options.autoLoad === true,
+      excludeFromStagedRefresh: options.excludeFromStagedRefresh === true,
       ...(options.pollIntervalMs !== undefined
         ? { pollIntervalMs: options.pollIntervalMs }
         : {}),
@@ -1367,6 +1397,7 @@ export class SessionCatalogStore {
     }
     const targets: Array<{ entry: CatalogEntry; revision: number }> = [];
     for (const entry of workspaceEntries) {
+      if (retainsLandedStagedPage(entry)) continue;
       if (
         entry.subscribers.size > 0 ||
         entry.snapshot.loading ||

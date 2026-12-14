@@ -234,5 +234,20 @@ describe('WebShellSidebar closed-Activity freshness boundary at a hidden mount',
     renderSidebar(false);
     await flushSidebar();
     expect(dotPresent()).toBe(true);
+
+    // Ordering alone does not pin the pins' participation: both arms above
+    // resolve the same identity from the polled root, so deleting the pinned
+    // terms entirely would keep them green. A waiting session the root does
+    // not carry must still light the bell from the pins.
+    fallbackState.pinned = [
+      makeSession('pinned-only-waiting', {
+        workspaceCwd: '/tmp/project',
+        isWaitingForPermission: true,
+      }),
+    ];
+    fallbackState.compat = [];
+    renderSidebar(false);
+    await flushSidebar();
+    expect(dotPresent()).toBe(true);
   });
 });

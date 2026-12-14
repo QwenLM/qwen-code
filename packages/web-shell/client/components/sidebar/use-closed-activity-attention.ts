@@ -99,6 +99,16 @@ function buildCompatibilityChain(
   return chain;
 }
 
+/**
+ * Only cursor pages are retained across staged refreshes. The root stays the
+ * freshness anchor: it is the page a newly waiting session lands on, so
+ * retaining it would leave a re-armed chain walking deeper forever instead of
+ * re-reading the window that now carries the session.
+ */
+function retainsCompatibilityPage(query: SessionCatalogQuery): boolean {
+  return query.options?.cursor !== undefined;
+}
+
 export function useClosedActivityAttention({
   client,
   workspaceCwds,
@@ -227,6 +237,9 @@ export function useClosedActivityAttention({
   const snapshots = useSessionCatalogQueries(client, queries, {
     enabled: active,
     autoLoad: active,
+    // Each landed cursor page is read once for its own cursor. Re-reading the
+    // whole chain on every reconcile made reaching page N cost N(N+1)/2 reads.
+    retainStagedPage: retainsCompatibilityPage,
     ...(!liveStateEnabled && active ? { pollIntervalMs: 30_000 } : {}),
   });
 

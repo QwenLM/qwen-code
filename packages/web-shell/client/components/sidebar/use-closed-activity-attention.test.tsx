@@ -422,6 +422,164 @@ describe('useClosedActivityAttention', () => {
     unsubscribe();
   });
 
+  it('R10-1: reaches a deep attention session with one read per cursor page, not a triangular re-read storm', async () => {
+    const depth = 12;
+    const deepWaiting: DaemonSessionSummary = {
+      sessionId: 'deep-waiting',
+      workspaceCwd: '/work/collapsed',
+      isWaitingForPermission: true,
+    };
+    const store = getSessionCatalogStore(client);
+    const activeQuery: SessionCatalogQuery = {
+      routeKind: 'qualified',
+      workspaceCwd: '/work/collapsed',
+      options: {
+        pageSize: 1000,
+        archiveState: 'active',
+        sortBy: 'recencyAt',
+        view: 'organized',
+        group: 'all',
+        sourceType: 'default',
+      },
+    };
+    const unsubscribe = store.subscribe(activeQuery, () => undefined);
+    const release = store.retainWorkspaceLiveState('/work/collapsed');
+    store.applyLiveState('/work/collapsed', [
+      {
+        sessionId: deepWaiting.sessionId,
+        clientCount: 0,
+        hasActivePrompt: false,
+        isWaitingForPermission: true,
+        isWaitingForUserQuestion: false,
+      },
+    ]);
+    const rootRows: { current?: DaemonSessionSummary[] } = {};
+    listSessionsByCwd.mockImplementation(
+      async (
+        _cwd: string,
+        options: { sourceType?: string; cursor?: string },
+      ) => {
+        if (options?.sourceType === 'default') return { sessions: [] };
+        const page = options?.cursor
+          ? Number(String(options.cursor).replace('page', ''))
+          : 1;
+        if (page === 1 && rootRows.current) {
+          return { sessions: rootRows.current, nextCursor: 'page2' };
+        }
+        return {
+          sessions:
+            page === depth
+              ? [deepWaiting]
+              : [
+                  {
+                    sessionId: `filler-${page}`,
+                    workspaceCwd: '/work/collapsed',
+                  },
+                ],
+          nextCursor: `page${page + 1}`,
+        };
+      },
+    );
+
+    await act(async () => {
+      root.render(<Probe liveStateEnabled />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    const poll = async () => {
+      await act(async () => {
+        store.commitWorkspaceRefresh(
+          await store.stageWorkspaceRefresh('/work/collapsed'),
+        );
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+    };
+    const surfaced = () =>
+      sessions.some((session) => session.sessionId === deepWaiting.sessionId);
+    let polls = 0;
+    while (!surfaced() && polls < 40) {
+      await poll();
+      polls += 1;
+    }
+    expect(surfaced()).toBe(true);
+
+    // Every landed chain page is re-read by a workspace-wide stage unless the
+    // subscription opts out, so reaching page N used to cost N(N+1)/2 reads
+    // (78 for 12 pages). Count per cursor, not just the total: a storm that
+    // re-reads only the root would still pass a total-only bound.
+    const readsPerCursor = new Map<string, number>();
+    for (const [, options] of listSessionsByCwd.mock.calls) {
+      const { sourceType, cursor } = options as {
+        sourceType?: string;
+        cursor?: string;
+      };
+      if (sourceType === 'default') continue;
+      const key = cursor ?? 'root';
+      readsPerCursor.set(key, (readsPerCursor.get(key) ?? 0) + 1);
+    }
+    expect(readsPerCursor.size).toBe(depth);
+    // Every landed cursor page must be read exactly once. The root is the
+    // freshness anchor and is legitimately re-read, so bound the total rather
+    // than pin it: the triangular storm read 78 pages for this 12-page chain.
+    const cursorReads = [...readsPerCursor.entries()].filter(
+      ([cursor]) => cursor !== 'root',
+    );
+    expect(cursorReads).toHaveLength(depth - 1);
+    expect(cursorReads.map(([, reads]) => reads)).toEqual(
+      Array(depth - 1).fill(1),
+    );
+    const totalCompatReads = [...readsPerCursor.values()].reduce(
+      (sum, reads) => sum + reads,
+      0,
+    );
+    expect(totalCompatReads).toBeLessThanOrEqual(2 * depth);
+
+    // The opt-out is scoped to steady state: a real invalidation must still
+    // re-read a retained cursor page, or the chain would freeze on stale rows.
+    // Assert this while the chain still spans the cursor pages — surfacing a
+    // root-row session below shortens the chain and unsubscribes them.
+    const page2Before = readsPerCursor.get('page2') ?? 0;
+    await act(async () => {
+      store.invalidateWorkspace('/work/collapsed');
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    });
+    await poll();
+    const page2After = listSessionsByCwd.mock.calls.filter(
+      ([, options]) => (options as { cursor?: string }).cursor === 'page2',
+    ).length;
+    expect(page2After).toBeGreaterThan(page2Before);
+
+    // The root must stay re-readable. A session that starts waiting later lands
+    // on the newest window, so retaining the root too would leave the chain
+    // parked on its old rows and never surface that session.
+    const laterWaiting: DaemonSessionSummary = {
+      sessionId: 'later-waiting',
+      workspaceCwd: '/work/collapsed',
+      isWaitingForPermission: true,
+    };
+    rootRows.current = [laterWaiting];
+    const waitingLive = (sessionId: string) => ({
+      sessionId,
+      clientCount: 0,
+      hasActivePrompt: false,
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: false,
+    });
+    await act(async () => {
+      store.applyLiveState('/work/collapsed', [
+        waitingLive(deepWaiting.sessionId),
+        waitingLive(laterWaiting.sessionId),
+      ]);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    });
+    const surfacesLater = () =>
+      sessions.some((session) => session.sessionId === laterWaiting.sessionId);
+    for (let i = 0; i < 6 && !surfacesLater(); i += 1) await poll();
+    expect(surfacesLater()).toBe(true);
+
+    release();
+    unsubscribe();
+  });
+
   it.each([
     [
       'user question',
