@@ -10,15 +10,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import {
-  getTokenUsageFilePath,
-  SessionService,
-  Storage,
-  type TokenUsageDailyByModel,
-  type TokenUsageRecord,
-  type UsageDashboardSources,
-  type UsageSummaryRecord,
+import type {
+  TokenUsageDailyByModel,
+  TokenUsageRecord,
+  UsageDashboardSources,
+  UsageSummaryRecord,
 } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { getTokenUsageFilePath } from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
 import { registerUsageStatsRoutes } from './usage-stats.js';
 
 const DAY = 86_400_000;

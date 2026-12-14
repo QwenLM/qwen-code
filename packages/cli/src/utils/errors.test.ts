@@ -6,11 +6,9 @@
 
 import { vi, type Mock, type MockInstance } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  OutputFormat,
-  FatalInputError,
-  ToolErrorType,
-} from '@qwen-code/qwen-code-core';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
+import { FatalInputError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 import {
   AlreadyReportedError,
