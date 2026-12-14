@@ -28,14 +28,36 @@ export const ToolDetailsContext = createContext<ToolDetailsLoader | undefined>(
   undefined,
 );
 
+type CachedToolDetails = {
+  status: ACPToolCall['status'];
+  revision?: number;
+  details: LoadedToolDetails;
+};
+
+const detailCache = new WeakMap<
+  ToolDetailsLoader,
+  Map<string, CachedToolDetails>
+>();
+
+function cachedDetails(
+  load: ToolDetailsLoader | undefined,
+  callId: string,
+  status: ACPToolCall['status'],
+  revision?: number,
+): CachedToolDetails | undefined {
+  const entry = load ? detailCache.get(load)?.get(callId) : undefined;
+  return entry && entry.status === status && entry.revision === revision
+    ? entry
+    : undefined;
+}
+
 export function useToolDetails(tool: ACPToolCall, expanded: boolean) {
   const load = useContext(ToolDetailsContext);
-  const [loaded, setLoaded] = useState<{
+  const [settled, setSettled] = useState<{
     load: ToolDetailsLoader;
     callId: string;
     status: ACPToolCall['status'];
     revision?: number;
-    details?: LoadedToolDetails;
   }>();
   const {
     callId,
@@ -44,50 +66,58 @@ export function useToolDetails(tool: ACPToolCall, expanded: boolean) {
     rawOutput,
     toolDetailsRevision: revision,
   } = tool;
+  const cached = cachedDetails(load, callId, status, revision);
+  const details = cached?.details;
   const needed =
     Boolean(load) &&
     expanded &&
     !isActiveToolStatus(status) &&
     (args === undefined || rawOutput === undefined);
   useEffect(() => {
+    if (!expanded) {
+      setSettled(undefined);
+      return;
+    }
     if (
       !load ||
-      !expanded ||
-      isActiveToolStatus(status) ||
-      (args !== undefined && rawOutput !== undefined)
+      !needed ||
+      cachedDetails(load, callId, status, revision) !== undefined
     )
       return;
     const abort = new AbortController();
     const identity = { load, callId, status, revision };
     void load(callId, abort.signal)
-      .then((details) => {
-        if (!abort.signal.aborted) setLoaded({ ...identity, details });
+      .then((result) => {
+        if (abort.signal.aborted) return;
+        let entries = detailCache.get(load);
+        if (!entries) detailCache.set(load, (entries = new Map()));
+        entries.set(callId, { status, revision, details: result });
+        setSettled(identity);
       })
       .catch(() => {
-        if (!abort.signal.aborted) setLoaded({ ...identity });
+        if (!abort.signal.aborted) setSettled(identity);
       });
     return () => abort.abort();
-  }, [load, expanded, callId, status, args, rawOutput, revision]);
-  const current =
-    loaded &&
-    loaded.load === load &&
-    loaded.callId === callId &&
-    loaded.status === status &&
-    loaded.revision === revision
-      ? loaded
-      : undefined;
+  }, [load, expanded, needed, callId, status, revision]);
+  const isSettled =
+    cached !== undefined ||
+    (settled !== undefined &&
+      settled.load === load &&
+      settled.callId === callId &&
+      settled.status === status &&
+      settled.revision === revision);
   return {
-    tool: current?.details
+    tool: details
       ? {
           ...tool,
-          args: args ?? current.details.args,
-          rawOutput: isShellResultDisplay(current.details.rawOutput)
-            ? current.details.rawOutput
-            : (rawOutput ?? current.details.rawOutput),
+          args: args ?? details.args,
+          rawOutput: isShellResultDisplay(details.rawOutput)
+            ? details.rawOutput
+            : (rawOutput ?? details.rawOutput),
         }
       : tool,
-    notes: current?.details?.notes ?? [],
-    loading: needed && current === undefined,
+    notes: details?.notes ?? [],
+    loading: needed && !isSettled,
   };
 }
 
