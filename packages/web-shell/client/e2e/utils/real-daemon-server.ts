@@ -119,6 +119,29 @@ export function buildDaemonEnv(
   return env;
 }
 
+export const DAEMON_READY_PROBE_TIMEOUT_MS = 2_000;
+
+export function capabilitiesBelongToWorkspace(
+  payload: unknown,
+  workspace: string,
+): boolean {
+  if (typeof payload !== 'object' || payload === null) return false;
+  const cwd = (payload as { workspaceCwd?: unknown }).workspaceCwd;
+  return typeof cwd === 'string' && resolve(cwd) === resolve(workspace);
+}
+
+export async function probeDaemonWorkspace(
+  baseUrl: string,
+  workspace: string,
+  timeoutMs: number = DAEMON_READY_PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  const res = await globalThis.fetch(`${baseUrl}/capabilities`, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) return false;
+  return capabilitiesBelongToWorkspace(await res.json(), workspace);
+}
+
 export async function startRealDaemon({
   markdown,
   port,
@@ -126,87 +149,96 @@ export async function startRealDaemon({
   markdown: string;
   port: number;
 }): Promise<RealDaemon> {
-  const root = mkdtempSync(join(tmpdir(), 'qwen-table-real-'));
-  const home = join(root, 'home');
-  const workspace = join(root, 'ws');
-  mkdirSync(join(home, '.qwen'), { recursive: true });
-  mkdirSync(workspace, { recursive: true });
   const stubPort = port + 1000;
-  const stub = await startStubModel(markdown, stubPort);
-  writeFileSync(
-    join(home, '.qwen', 'settings.json'),
-    JSON.stringify(
-      {
-        modelProviders: {
-          openai: [
-            {
-              id: 'stub-table',
-              name: 'stub-table (local wire stub)',
-              baseUrl: `http://127.0.0.1:${stubPort}/v1`,
-              envKey: 'STUB_TABLE_KEY',
-            },
-          ],
-        },
-        env: { STUB_TABLE_KEY: 'sk-stub' },
-        security: { auth: { selectedType: 'openai' } },
-        model: { name: 'stub-table' },
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-
-  const env = buildDaemonEnv(process.env, home);
-
-  const child: ChildProcess = spawn(
-    process.execPath,
-    [
-      join(repoRoot, 'packages/cli/dist/index.js'),
-      'serve',
-      '--hostname',
-      '127.0.0.1',
-      '--port',
-      String(port),
-      '--workspace',
-      workspace,
-    ],
-    { env, stdio: ['ignore', 'pipe', 'pipe'] },
-  );
-  let stderr = '';
-  child.stderr?.on('data', (d) => (stderr += String(d)));
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 60000;
-  let ready = false;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) break;
-    try {
-      const res = await globalThis.fetch(`${baseUrl}/capabilities`);
-      if (res.ok) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // not listening yet
-    }
-    await new Promise((r) => setTimeout(r, 500));
+  let stub: Server;
+  try {
+    stub = await startStubModel(markdown, stubPort);
+  } catch (error) {
+    throw new Error(
+      `wire stub could not bind 127.0.0.1:${stubPort} (stale stub process?): ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      { cause: error },
+    );
   }
-  if (!ready) {
-    child.kill('SIGKILL');
-    stub.close();
-    rmSync(root, { recursive: true, force: true });
-    throw new Error(`real daemon did not become ready: ${stderr.slice(-2000)}`);
-  }
-  // Create the session and run one real turn through the daemon's REST API so
-  // the daemon itself writes the transcript and streams SSE; the browser then
-  // only renders. Avoids composer/contenteditable input variability.
-  const sessionId = randomUUID();
+  const root = mkdtempSync(join(tmpdir(), 'qwen-table-real-'));
+  let child: ChildProcess | undefined;
   const cleanup = () => {
-    child.kill('SIGKILL');
+    child?.kill('SIGKILL');
     stub.close();
     rmSync(root, { recursive: true, force: true });
   };
   try {
+    const home = join(root, 'home');
+    const workspace = join(root, 'ws');
+    mkdirSync(join(home, '.qwen'), { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(
+      join(home, '.qwen', 'settings.json'),
+      JSON.stringify(
+        {
+          modelProviders: {
+            openai: [
+              {
+                id: 'stub-table',
+                name: 'stub-table (local wire stub)',
+                baseUrl: `http://127.0.0.1:${stubPort}/v1`,
+                envKey: 'STUB_TABLE_KEY',
+              },
+            ],
+          },
+          env: { STUB_TABLE_KEY: 'sk-stub' },
+          security: { auth: { selectedType: 'openai' } },
+          model: { name: 'stub-table' },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const env = buildDaemonEnv(process.env, home);
+
+    child = spawn(
+      process.execPath,
+      [
+        join(repoRoot, 'packages/cli/dist/index.js'),
+        'serve',
+        '--hostname',
+        '127.0.0.1',
+        '--port',
+        String(port),
+        '--workspace',
+        workspace,
+      ],
+      { env, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stderr = '';
+    child.stderr?.on('data', (d) => (stderr += String(d)));
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const deadline = Date.now() + 60000;
+    let ready = false;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) break;
+      try {
+        if (await probeDaemonWorkspace(baseUrl, workspace)) {
+          ready = true;
+          break;
+        }
+      } catch {
+        // not listening yet or probe timed out
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (!ready) {
+      throw new Error(
+        `real daemon did not become ready: ${stderr.slice(-2000)}`,
+      );
+    }
+    // Create the session and run one real turn through the daemon's REST API
+    // so the daemon itself writes the transcript and streams SSE; the browser
+    // then only renders. Avoids composer/contenteditable input variability.
+    const sessionId = randomUUID();
     const createRes = await globalThis.fetch(`${baseUrl}/session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -236,20 +268,21 @@ export async function startRealDaemon({
     if (!promptRes.ok) {
       throw new Error(`prompt failed: ${promptRes.status}`);
     }
+    const spawnedChild = child;
+    return {
+      baseUrl,
+      sessionId,
+      workspace,
+      async stop() {
+        spawnedChild.kill('SIGTERM');
+        await new Promise((r) => setTimeout(r, 500));
+        if (spawnedChild.exitCode === null) spawnedChild.kill('SIGKILL');
+        stub.close();
+        rmSync(root, { recursive: true, force: true });
+      },
+    };
   } catch (error) {
     cleanup();
     throw error;
   }
-  return {
-    baseUrl,
-    sessionId,
-    workspace,
-    async stop() {
-      child.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 500));
-      if (child.exitCode === null) child.kill('SIGKILL');
-      stub.close();
-      rmSync(root, { recursive: true, force: true });
-    },
-  };
 }

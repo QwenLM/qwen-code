@@ -38,7 +38,7 @@
 - 在 `!longTextExpanded` 状态下，所有非空数据单元格与行详情值均应用柔和折叠样式并挂载 `data-overflow-tooltip="cell"` / `"detail-value"`。`TableOverflowTooltip` 本身已通过 `isElementOverflowing` 判定真实 DOM 溢出，因此未溢出的短单元格不会渲染任何 tooltip DOM 或产生裁剪副作用，而在窄列中实际溢出的短单元格（即使 <= 60 字符）悬停时可直接弹出完整内容。
 - 工具栏「展开文本 / 收起文本」按钮的可见性由三部分共同决定：
   1. 静态文本估算（`value.length > 60 || lineCount > DENSITY_MAX_LINES[density]`），保证在无真实布局引擎的 jsdom 环境下与既有单测契约完全兼容；
-  2. 真实 DOM 溢出测量（`hasMeasuredOverflow`），复用到既有的表头 `ResizeObserver` 回调中（零新增 `ResizeObserver` 实例、列宽拖拽帧零拆建）并配合 `useLayoutEffect` 在结构/密度/列宽变化时重测；
+  2. 真实 DOM 溢出测量（`hasMeasuredOverflow`），复用到既有的表头 `ResizeObserver` 回调中（零新增 `ResizeObserver` 实例、列宽拖拽帧零拆建）并配合 `useLayoutEffect` 在结构/密度/列宽以及稳定的 `detailColumns` 集合（打开的行详情切换展示列时重测新挂载的详情值）变化时重测；
   3. 展开态（`longTextExpanded === true`）且表格非空时保持「收起文本」按钮可见。
      静态字符启发式仅在无布局环境（如 jsdom）驱动该 affordance；真实浏览器中 affordance 只跟随实测溢出，故适配列宽的长单行单元格不提供 Expand。展开时复位实测溢出标志，使空过滤表不再残留 Collapse。
 
@@ -50,7 +50,7 @@
   - 弹窗标题通过独立前缀键 `markdownTable.readability.cellDialogTitle` 补齐全部 5 个语言目录（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`，其中非核心转录语言放交互式目录），在保留基础标题前缀的同时展示所属列名（如 `当前字段值 · 耗时` / `Current field value · Latency`）。
 - **全触屏双轻点：**
   - `endTouchSelection` 去掉 `isLandscapeRotated` 限制，凡是有效行上的单指快速轻点均纳入 350 ms 同单元格（`row.key` + `columnIndex`）双轻点检测，覆盖竖屏内联表、竖屏全屏表与旋转横屏全屏表。
-  - 在全部中断入口清除 `lastTapRef`：`tableShell` 根节点的 `onTouchStart`（覆盖内联与全屏下的工具栏/表头/空白区点击）、滚动（`onScroll`）、滑动超 `TOUCH_SCROLL_SLOP_PX`（8 px）、多指触控、300 ms 长按拖拽、`touchcancel`、排序/筛选/行详情操作、全屏与旋转切换以及表结构变化；`onMouseDown` 刻意**不**清除 `lastTapRef`，避免触屏浏览器在首次轻点 `touchend` 后紧接着派发的兼容 `mousedown` 抹掉首次轻点记录。
+  - 在全部中断入口清除 `lastTapRef`：`tableShell` 根节点的 `onTouchStart`（覆盖内联与全屏下的工具栏/表头/空白区以及任意其他触控点）、滚动（`onScroll`）、滑动超 `TOUCH_SCROLL_SLOP_PX`（8 px）、多指触控、`touchcancel`、排序/筛选/行详情操作、全屏与旋转切换以及表结构变化；`onMouseDown` 刻意**不**清除 `lastTapRef`，避免触屏浏览器在首次轻点 `touchend` 后紧接着派发的兼容 `mousedown` 抹掉首次轻点记录。
   - 触屏双轻点触发打开弹窗时执行 `event.preventDefault()` 并设置 500 ms 的 `suppressSyntheticDoubleClickUntilRef` 窗口，`onDoubleClick` 处于该窗口内直接忽略，防止触屏浏览器后续派发的兼容 `dblclick` 重复打开或重置弹窗状态，同时不影响桌面端双击。
 
 ### 3.3 量纲感知数值模块、等宽数字与自动右对齐
@@ -64,10 +64,10 @@
   - `bytes-base`（`B`）、`bytes-dec`（`KB`、`kB`、`MB`、`GB`、`TB`，1000 进制）与 `bytes-bin`（`KiB`、`MiB`、`GiB`、`TiB`，1024 进制），换算至字节。
   - `multiplier`：`x`、`X`、`×`，全选 `×` 时保留 `×` 符号。
 - **严格防误伤守卫：** 所有解析正则均整串锚定且区分大小写。非数值或歧义文本（`v2.0`、`#123`、`2026-12-14`、`10a`、`foo12ms`、单独 `s`/`B`、`10b`、`10kb`、`10Mb`、`10S`、`10m`、`10h`、`1.2.3`、`1,2`、`12 34`、`$$10`、`-$-10`、`1e5` 等）统一返回 `null`。
-- **scalar 可加性与 percent 过滤：** scalar 族内仅当选区全为同一种（全纯数、全 percent、或同一货币符号）才发布总和/均值；`$10` 混 `€20`、`50%` 混 `42` 只报计数不给聚合。percent 单元格沿用legacy归一化分数过滤刻度（`0.75` 匹配 `75%`）；与列自身量纲不可比较的数字过滤视为未生效，而非把表滤空。
+- **scalar 可加性与 percent 过滤：** scalar 族内仅当选区全为同一种（全纯数、全 percent、或同一货币符号）才发布总和/均值；`$10` 混 `€20`、`50%` 混 `42` 只报计数不给聚合。percent 单元格上的纯数字过滤同时接受界面显示的百分比量级（`50` 匹配 `75%`、`1` 视为 1%）与 legacy 归一化分数刻度（`0.75` 匹配 `75%`，`between` 上下界同样适用）；仅当过滤量纲能与列中至少一个可解析选项量纲比较时才生效（混合纯量/单位列可应用单位过滤，全单位列忽略纯数字过滤，全部选项均不可解析时按不生效失败关闭），而非把表滤空。
 - **排序、筛选与统计的量纲隔离：**
   - `compareCellText` 为字典式全序：数值单元格排在文本单元格之前，数值单元格按量纲族秩（`scalar`、`duration`、`bytes`、`multiplier`）再按换算后量值排序，locale 仅作同值 tie-break。若跨族逐对混用数值与 locale 比较会使比较器非传递（如 `900 ms < 1.2 s < 2 KB < 900 ms`），导致 `Array.sort` 顺序依赖引擎；全序保证混族列排序确定。`matchesNumberFilter` 仅在同比较族内按换算后基准值比较。
-  - `getSelectionStatistics` 输出 `canAggregate`：同族选区自动聚合与自适应单位格式化（如 `900 ms + 1.2 s` → `2.1 s`、`120 KB + 1.5 MB` → `1.62 MB`、`512 KiB + 1.5 MiB` → `2 MiB`，`B` 可自然融入纯十进制或纯二进制字节选区）；不同量纲混选（如耗时 + 字节、十进制字节 + 二进制字节、耗时 + 纯数字）保留 `Selected`、`Non-empty`、`Numeric` 计数，同时置 `canAggregate = false` 安全隐藏 `Sum`/`Average`/`Min`/`Max`，避免跨量纲乱加总。
+  - `getSelectionStatistics` 输出 `canAggregate`：同族选区自动聚合与自适应单位格式化（如 `900 ms + 1.2 s` → `2.1 s`、`120 KB + 1.5 MB` → `1.62 MB`、`512 KiB + 1.5 MiB` → `2 MiB`，`B` 可自然融入纯十进制或纯二进制字节选区）；不同量纲混选（如耗时 + 字节、十进制字节 + 二进制字节、耗时 + 纯数字）保留 `Selected`、`Non-empty`、`Numeric` 计数，同时置 `canAggregate = false` 安全隐藏 `Sum`/`Average`/`Min`/`Max`，避免跨量纲乱加总。负值聚合直接以带符号数值交给 `Intl.NumberFormat` 格式化（货币符号环绕 locale 符号段放置），使 RTL 语言保留双向隔离符而非手工拼接 ASCII 连字符。
 - **排版与对齐：**
   - `.cell` 开启 `font-variant-numeric: tabular-nums`。
   - 对 `isMostlyNumericColumn` 为真的列，当 Markdown 未显式指定 `header.textAlign` / `cell.textAlign` 时，分别添加 `.numericHeaderCell` 与 `.numericCell`（`text-align: end`，表头文本配 `flex: 1 1 auto; text-align: end`），遵守 LTR/RTL 逻辑对齐且不影响行详情面板。

@@ -785,7 +785,7 @@ describe('double-tap window cancel points and overflow affordance root cause', (
     });
   }
 
-  it('clears the pending tap on sort, filter confirm, touchcancel and the hold timer', () => {
+  it('clears the pending tap on sort, filter confirm, touchcancel and another touch target', () => {
     vi.useFakeTimers();
     const { container, portalRoot } = renderTable(bench);
     const cell = dataCell(container, 0, 1);
@@ -819,12 +819,15 @@ describe('double-tap window cancel points and overflow affordance root cause', (
     expect(dialogOpen()).toBe(false);
 
     vi.advanceTimersByTime(400);
+    tap(cell);
+    const toolbarTarget = container.querySelector(
+      'button[aria-label^="Sort by Latency"]',
+    )!;
     act(() => {
-      cell.dispatchEvent(
+      toolbarTarget.dispatchEvent(
         touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
       );
-      vi.advanceTimersByTime(320);
-      cell.dispatchEvent(touchEvent('touchend', []));
+      toolbarTarget.dispatchEvent(touchEvent('touchend', []));
     });
     vi.advanceTimersByTime(120);
     tap(cell);
@@ -924,6 +927,45 @@ describe('double-tap window cancel points and overflow affordance root cause', (
     )?.set;
     act(() => {
       setter?.call(numberInput, '500');
+      numberInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    click(textButton(portalRoot, 'Confirm'));
+    expect(rowTexts(container)).toEqual(['cold|1.2 s', 'warm|900 ms']);
+  });
+
+  it('accepts a unit filter on a mixed scalar/duration column when any option matches its dimension', () => {
+    const { container, portalRoot } = renderTable([
+      <thead key="h">
+        <tr>
+          <th>Case</th>
+          <th>Latency</th>
+        </tr>
+      </thead>,
+      <tbody key="b">
+        <tr>
+          <td>zero</td>
+          <td>0</td>
+        </tr>
+        <tr>
+          <td>cold</td>
+          <td>1.2 s</td>
+        </tr>
+        <tr>
+          <td>warm</td>
+          <td>900 ms</td>
+        </tr>
+      </tbody>,
+    ]);
+    click(container.querySelector('button[aria-label="Filter Latency"]')!);
+    const numberInput = portalRoot.querySelector<HTMLInputElement>(
+      'input[name="markdown-table-number-filter-1"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    act(() => {
+      setter?.call(numberInput, '500 ms');
       numberInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     click(textButton(portalRoot, 'Confirm'));

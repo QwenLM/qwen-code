@@ -258,6 +258,20 @@ export function compareCellText(a: string, b: string): number {
   });
 }
 
+function scalePercentFilterValue(
+  cell: ParsedNumericValue,
+  filter: ParsedNumericValue,
+): number {
+  if (cell.dimension !== 'percent' || filter.dimension !== 'number') {
+    return filter.value;
+  }
+  // Bare numbers on a percent column accept both the displayed percentage
+  // magnitude (`50` = 50%) and the legacy normalized-fraction scale (`0.75` =
+  // 75%); values at or above 1 are percentage points, smaller magnitudes stay
+  // fractions.
+  return Math.abs(filter.value) >= 1 ? filter.value / 100 : filter.value;
+}
+
 export function matchesNumberFilter(
   value: string,
   filter: NumberFilterSpec | undefined,
@@ -272,18 +286,16 @@ export function matchesNumberFilter(
   ) {
     return false;
   }
-  // Percent cells keep the legacy normalized-fraction filter scale: a filter
-  // of `0.75` matches `75%`. Cross-dimension filters are rejected upstream by
-  // normalizeFilter so they cannot blank the table.
+  const comparisonValue = scalePercentFilterValue(cellParsed, filterParsed);
   switch (filter.operator) {
     case 'gt':
-      return cellParsed.value > filterParsed.value;
+      return cellParsed.value > comparisonValue;
     case 'gte':
-      return cellParsed.value >= filterParsed.value;
+      return cellParsed.value >= comparisonValue;
     case 'lt':
-      return cellParsed.value < filterParsed.value;
+      return cellParsed.value < comparisonValue;
     case 'lte':
-      return cellParsed.value <= filterParsed.value;
+      return cellParsed.value <= comparisonValue;
     case 'between': {
       const filterToParsed = parseNumericValue(filter.valueTo ?? '');
       if (
@@ -292,8 +304,9 @@ export function matchesNumberFilter(
       ) {
         return false;
       }
-      const min = Math.min(filterParsed.value, filterToParsed.value);
-      const max = Math.max(filterParsed.value, filterToParsed.value);
+      const comparisonTo = scalePercentFilterValue(cellParsed, filterToParsed);
+      const min = Math.min(comparisonValue, comparisonTo);
+      const max = Math.max(comparisonValue, comparisonTo);
       return cellParsed.value >= min && cellParsed.value <= max;
     }
     default:
@@ -497,9 +510,8 @@ function formatScaledUnit(
   const normalized = Object.is(value, -0) || Math.abs(value) < 5e-4 ? 0 : value;
   const formatted = new Intl.NumberFormat(locale, {
     maximumFractionDigits: 3,
-  }).format(Math.abs(normalized));
-  const prefix = normalized < 0 ? '-' : '';
-  return `${prefix}${formatted}${space}${unit}`;
+  }).format(normalized);
+  return `${formatted}${space}${unit}`;
 }
 
 function formatBytesStatistic(
@@ -577,12 +589,27 @@ export function formatSelectionStatistic(
   }
 
   const roundedScalar = Math.abs(normalizedValue) < 5e-7 ? 0 : normalizedValue;
-  const formatted = new Intl.NumberFormat(locale, {
+  const numberFormatter = new Intl.NumberFormat(locale, {
     maximumFractionDigits: 6,
-  }).format(Math.abs(roundedScalar));
-  const prefix = roundedScalar < 0 ? '-' : '';
+  });
   if (statistics.format === 'currency' && statistics.currencySymbol) {
-    return `${prefix}${statistics.currencySymbol}${formatted}`;
+    const parts = numberFormatter.formatToParts(roundedScalar);
+    const firstDigit = parts.findIndex(
+      (part) =>
+        part.type === 'integer' ||
+        part.type === 'group' ||
+        part.type === 'decimal',
+    );
+    if (firstDigit === -1) return parts.map((part) => part.value).join('');
+    const sign = parts
+      .slice(0, firstDigit)
+      .map((part) => part.value)
+      .join('');
+    const magnitude = parts
+      .slice(firstDigit)
+      .map((part) => part.value)
+      .join('');
+    return `${sign}${statistics.currencySymbol}${magnitude}`;
   }
-  return `${prefix}${formatted}`;
+  return numberFormatter.format(roundedScalar);
 }

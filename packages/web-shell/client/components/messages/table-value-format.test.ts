@@ -106,7 +106,7 @@ describe('parseNumericValue', () => {
     ).toBe(false);
   });
 
-  it('filters percent cells on the normalized fraction scale', () => {
+  it('filters percent cells on both the fraction and percentage-magnitude scales', () => {
     expect(matchesNumberFilter('75%', { operator: 'gte', value: '0.75' })).toBe(
       true,
     );
@@ -123,6 +123,29 @@ describe('parseNumericValue', () => {
     expect(matchesNumberFilter('40%', { operator: 'gte', value: '0.5' })).toBe(
       false,
     );
+    expect(matchesNumberFilter('75%', { operator: 'gt', value: '50' })).toBe(
+      true,
+    );
+    expect(matchesNumberFilter('40%', { operator: 'gte', value: '50' })).toBe(
+      false,
+    );
+    expect(matchesNumberFilter('5%', { operator: 'gt', value: '1' })).toBe(
+      true,
+    );
+    expect(
+      matchesNumberFilter('75%', {
+        operator: 'between',
+        value: '80',
+        valueTo: '50',
+      }),
+    ).toBe(true);
+    expect(
+      matchesNumberFilter('40%', {
+        operator: 'between',
+        value: '50',
+        valueTo: '80',
+      }),
+    ).toBe(false);
   });
 
   it('normalizes signed zero to positive zero at parse time', () => {
@@ -390,6 +413,34 @@ describe('compareCellText and matchesNumberFilter', () => {
     expect(
       matchesNumberFilter('1.5 MB', { operator: 'gte', value: '500 KB' }),
     ).toBe(true);
+    expect(
+      matchesNumberFilter('1.2 s', {
+        operator: 'between',
+        value: '2 s',
+        valueTo: '500 ms',
+      }),
+    ).toBe(true);
+    expect(
+      matchesNumberFilter('1 s', {
+        operator: 'between',
+        value: '1 s',
+        valueTo: '2 s',
+      }),
+    ).toBe(true);
+    expect(
+      matchesNumberFilter('2 s', {
+        operator: 'between',
+        value: '1 s',
+        valueTo: '2 s',
+      }),
+    ).toBe(true);
+    expect(
+      matchesNumberFilter('300 ms', {
+        operator: 'between',
+        value: '2 s',
+        valueTo: '500 ms',
+      }),
+    ).toBe(false);
   });
 
   it('keeps compareCellText a consistent total order across mixed families', () => {
@@ -652,5 +703,40 @@ describe('getSelectionStatistics and formatSelectionStatistic', () => {
       0,
     ])!;
     expect(formatSelectionStatistic(-1e-4, multStats, 'ar')).not.toMatch(/^-/);
+  });
+
+  it('keeps Intl bidi isolation when formatting negative aggregates for RTL', () => {
+    const durationStats = getSelectionStatistics(
+      fullRange(2),
+      rowsOf([['-120 ms'], ['-30 ms']]),
+      [0],
+    )!;
+    expect(
+      formatSelectionStatistic(durationStats.sum, durationStats, 'en'),
+    ).toBe('-150 ms');
+    expect(
+      formatSelectionStatistic(durationStats.sum, durationStats, 'ar'),
+    ).toBe('\u200E-150 ms');
+
+    const currencyStats = getSelectionStatistics(
+      fullRange(2),
+      rowsOf([['-$10'], ['-$20']]),
+      [0],
+    )!;
+    expect(
+      formatSelectionStatistic(currencyStats.sum, currencyStats, 'en'),
+    ).toBe('-$30');
+    expect(
+      formatSelectionStatistic(currencyStats.sum, currencyStats, 'ar'),
+    ).toBe('\u200E-$30');
+
+    const multiplierStats = getSelectionStatistics(
+      fullRange(2),
+      rowsOf([['-1x'], ['-2x']]),
+      [0],
+    )!;
+    expect(
+      formatSelectionStatistic(multiplierStats.sum, multiplierStats, 'ar'),
+    ).toBe('\u200E-3x');
   });
 });

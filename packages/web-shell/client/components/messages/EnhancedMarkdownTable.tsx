@@ -119,6 +119,7 @@ import {
   matchesNumberFilter,
   parseNumericValue,
   type NumberFilterOperator,
+  type NumericValueDimension,
   type SelectionRange,
 } from './table-value-format';
 
@@ -871,15 +872,19 @@ function normalizeFilter(
       filter.numberFilter.operator === 'between'
         ? parseNumericValue(valueTo ?? '')
         : null;
-    // A number filter that cannot compare against the column's own dimension
-    // would blank the table with no message; treat it as inactive instead.
-    const columnFamily = allOptionValues
-      .map((option) => parseNumericValue(option))
-      .find((parsed) => parsed !== null)?.dimension;
+    // A number filter that cannot compare against any of the column's own
+    // dimensions would blank the table with no message; treat it as inactive
+    // instead, and fail closed when no option parses as numeric.
+    const optionDimensions: NumericValueDimension[] = [];
+    for (const option of allOptionValues) {
+      const parsed = parseNumericValue(option);
+      if (parsed) optionDimensions.push(parsed.dimension);
+    }
     const comparable =
       parsedValue !== null &&
-      (columnFamily === undefined ||
-        areDimensionsComparable(parsedValue.dimension, columnFamily));
+      optionDimensions.some((dimension) =>
+        areDimensionsComparable(parsedValue.dimension, dimension),
+      );
     if (
       comparable &&
       (filter.numberFilter.operator !== 'between' ||
@@ -3520,7 +3525,6 @@ export function EnhancedTable({
       passive: true,
     });
     const timer = setTimeout(() => {
-      lastTapRef.current = null;
       cancelPendingTouchSelection();
       if (!mountedRef.current) return;
       attachTouchDragMoveListener();
@@ -3725,6 +3729,7 @@ export function EnhancedTable({
   }, [
     columnWidths,
     density,
+    detailColumns,
     detailRowKey,
     fullscreen,
     isLandscapeRotated,
