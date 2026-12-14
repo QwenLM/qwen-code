@@ -514,8 +514,6 @@ export async function firePostToolBatchHook(
 export interface NotificationHookResult {
   /** Additional context from the hook */
   additionalContext?: string;
-  /** Terminal escape sequence requested by the hook */
-  terminalSequence?: string;
 }
 
 /**
@@ -565,9 +563,6 @@ export async function fireNotificationHook(
     const additionalContext = notificationOutput.getAdditionalContext();
     if (additionalContext !== undefined) {
       result.additionalContext = additionalContext;
-    }
-    if (notificationOutput.terminalSequence !== undefined) {
-      result.terminalSequence = notificationOutput.terminalSequence;
     }
 
     return result;

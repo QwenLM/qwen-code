@@ -653,7 +653,8 @@ const deferred = () => {
 /**
  * Captures the 5-min stream idle-timeout callback through a setTimeout spy so
  * a test can fire it by hand: fake timers interact poorly with
- * async-generator iteration.
+ * async-generator iteration. The callback rechecks the time since the last
+ * chunk, so firing it also moves performance.now() 5 minutes ahead.
  */
 const captureIdleTimeout = () => {
   const realSetTimeout = global.setTimeout;
@@ -663,7 +664,15 @@ const captureIdleTimeout = () => {
   ) => {
     const [cb, ms] = args;
     if (ms === 5 * 60_000) {
-      idle.callback = cb as () => void;
+      idle.callback = () => {
+        const later = performance.now() + 5 * 60_000;
+        const now = vi.spyOn(performance, 'now').mockReturnValue(later);
+        try {
+          (cb as () => void)();
+        } finally {
+          now.mockRestore();
+        }
+      };
       return { unref: () => {} } as unknown as ReturnType<typeof setTimeout>;
     }
     return realSetTimeout(...args);

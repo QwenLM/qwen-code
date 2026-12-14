@@ -1226,6 +1226,27 @@ describe('ContentGenerationPipeline', () => {
       });
     });
 
+    it('flattens configured effort to top-level reasoning_effort for qwen4-35b-a3b on local endpoints', async () => {
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          model: 'qwen4-35b-a3b',
+          samplingParams: undefined,
+          reasoning: { effort: 'low' },
+        },
+        userRequest('qwen4-35b-a3b', {
+          thinkingConfig: { includeThoughts: true },
+        }),
+        'prompt-id',
+        DefaultOpenAICompatibleProvider,
+      );
+
+      expectFields(apiCall, {
+        reasoning_effort: 'low',
+        reasoning: undefined,
+      });
+    });
+
     const gpt55Capability = {
       model: 'gpt-5.5',
       capability: {
