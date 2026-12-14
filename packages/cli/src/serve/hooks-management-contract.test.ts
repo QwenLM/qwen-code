@@ -258,6 +258,25 @@ describe('checkHookHealth (read-only static)', () => {
     expect(health.code).toBe('missing_script');
   });
 
+  it('follows core health through shell interpreter options', () => {
+    const missing = path.join(dir, 'gone-audit.sh');
+    // `-e` (errexit) is a known shell no-arg flag, so the script behind it
+    // is still probed — core reports missing_script for the same hook.
+    expect(
+      checkHookHealth({ type: 'command', command: `bash -e ${missing}` }, dir),
+    ).toMatchObject({ status: 'broken', code: 'missing_script' });
+  });
+
+  it('follows core health through an env wrapper', () => {
+    const missing = path.join(dir, 'gone-tool');
+    expect(
+      checkHookHealth(
+        { type: 'command', command: `env FOO=1 ${missing}` },
+        dir,
+      ),
+    ).toMatchObject({ status: 'broken', code: 'missing_executable' });
+  });
+
   it('accepts a shell-form command whose script exists', () => {
     const script = path.join(dir, 'here.sh');
     fs.writeFileSync(script, 'echo ok\n');

@@ -125,6 +125,8 @@ interface HookIdentityIndex {
   nameOwners: Map<string, Set<string>>;
   /** Every v1 key minted by any scanned hook. */
   keys: Set<string>;
+  /** How many scanned hooks mint each key. */
+  keyCounts: Map<string, number>;
 }
 
 /**
@@ -137,6 +139,7 @@ function indexHookIdentities(settings: LoadedSettings): HookIdentityIndex {
   const byKey = new Map<string, { names: Set<string>; project: boolean }>();
   const nameOwners = new Map<string, Set<string>>();
   const keys = new Set<string>();
+  const keyCounts = new Map<string, number>();
   for (const scope of DISABLED_SCOPES) {
     if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
     const resolvedHooks = settings.forScope(scope).settings.hooks as
@@ -159,6 +162,7 @@ function indexHookIdentities(settings: LoadedSettings): HookIdentityIndex {
           if (!isKeyableHook(config)) continue;
           const key = computeHookKey(event, matcher, config);
           keys.add(key);
+          keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1);
           const entry = byKey.get(key) ?? {
             names: new Set<string>(),
             project: false,
@@ -175,27 +179,69 @@ function indexHookIdentities(settings: LoadedSettings): HookIdentityIndex {
       }
     }
   }
-  return { byKey, nameOwners, keys };
+  return { byKey, nameOwners, keys, keyCounts };
 }
 
 /**
- * Entries an `enable` may remove for one key: the key itself, plus a name held
- * by a hook with that key only when no other hook claims it (as a name or as a
- * key). Removing a shared name would re-enable a hook the caller never named —
- * the same rule the CLI toggle applies.
+ * Names a write may remove for one key: a name held by a hook with that key
+ * only when no other hook claims it (as a name or as a key) and no runtime
+ * hook outside the settings scopes claims it. Removing a shared name would
+ * re-enable a hook the caller never named — the same rule the CLI toggle
+ * applies.
+ */
+export interface RuntimeHookClaims {
+  /** Names runtime hooks outside the settings scopes claim. */
+  names: ReadonlySet<string>;
+  /** Keys runtime hooks outside the settings scopes mint. */
+  keys: ReadonlySet<string>;
+}
+
+function prunableHookNames(
+  index: HookIdentityIndex,
+  key: string,
+  runtimeClaims?: RuntimeHookClaims,
+): Set<string> {
+  const names = new Set<string>();
+  const candidates = index.byKey.get(key)?.names;
+  if (!candidates) return names;
+  for (const name of candidates) {
+    const owners = index.nameOwners.get(name) ?? new Set<string>();
+    const shared = [...owners].some((owner) => owner !== key);
+    if (shared || (index.keys.has(name) && name !== key)) continue;
+    if (runtimeClaims?.names.has(name)) continue;
+    names.add(name);
+  }
+  return names;
+}
+
+/**
+ * Entries an `enable` may remove for one key: the key itself, plus every
+ * prunable name that addresses the same hook.
  */
 function removableIdentities(
   index: HookIdentityIndex,
   key: string,
+  runtimeClaims?: RuntimeHookClaims,
 ): Set<string> {
   const identities = new Set<string>([key]);
-  const names = index.byKey.get(key)?.names;
-  if (!names) return identities;
-  for (const name of names) {
-    const owners = index.nameOwners.get(name) ?? new Set<string>();
-    const shared = [...owners].some((owner) => owner !== key);
-    if (shared || (index.keys.has(name) && name !== key)) continue;
+  for (const name of prunableHookNames(index, key, runtimeClaims)) {
     identities.add(name);
+  }
+  return identities;
+}
+
+/**
+ * Entries left orphaned by deleting one hook: its key only when no other hook
+ * keeps minting it, plus every name only it claimed.
+ */
+function orphanedIdentities(
+  index: HookIdentityIndex,
+  key: string,
+  runtimeClaims?: RuntimeHookClaims,
+): Set<string> {
+  const identities = prunableHookNames(index, key, runtimeClaims);
+  if ((index.keyCounts.get(key) ?? 0) <= 1 && !runtimeClaims?.keys.has(key)) {
+    identities.add(key);
   }
   return identities;
 }
@@ -209,6 +255,7 @@ function removableIdentities(
 export function buildHooksStateWrites(
   settings: LoadedSettings,
   change: HooksStateChange,
+  runtimeClaims?: RuntimeHookClaims,
 ): WorkspaceSettingsWrite[] {
   const writes: WorkspaceSettingsWrite[] = [];
   if (typeof change.disableAllHooks === 'boolean') {
@@ -227,7 +274,10 @@ export function buildHooksStateWrites(
     if (enable.length > 0) {
       const index = indexHookIdentities(settings);
       const removable = new Map(
-        enable.map((key) => [key, removableIdentities(index, key)]),
+        enable.map((key) => [
+          key,
+          removableIdentities(index, key, runtimeClaims),
+        ]),
       );
       // A scope's list only reaches the hooks the runtime lets it reach, so an
       // enable another scope still holds refuses rather than reporting success.
@@ -362,6 +412,7 @@ export function buildHookDeleteWrites(
   scope: SettingScope,
   hookKey: string,
   eventName?: string,
+  runtimeClaims?: RuntimeHookClaims,
 ): WorkspaceSettingsWrite[] {
   const resolvedHooks = settings.forScope(scope).settings.hooks as
     | Record<string, unknown>
@@ -415,11 +466,31 @@ export function buildHookDeleteWrites(
   } else {
     definitions[definitionIndex] = { ...def, hooks };
   }
-  return [
+  const writes: WorkspaceSettingsWrite[] = [
     {
       scope,
       key: `hooks.${event}`,
       value: definitions.length === 0 ? undefined : definitions,
     },
   ];
+  // Deleting one hook must not leave its disable entry behind: the key is a
+  // content hash, so a re-added identical hook would be born disabled, and a
+  // stale name entry would reach hooks added later.
+  const orphaned = orphanedIdentities(
+    indexHookIdentities(settings),
+    hookKey,
+    runtimeClaims,
+  );
+  const disabled = readDisabledEntries(settings, scope);
+  const kept = disabled.filter(
+    (entry) => !orphaned.has(entry.raw) && !orphaned.has(entry.resolved),
+  );
+  if (kept.length !== disabled.length) {
+    writes.push({
+      scope,
+      key: 'hooks.disabled',
+      value: kept.length > 0 ? kept.map((entry) => entry.raw) : undefined,
+    });
+  }
+  return writes;
 }

@@ -71,6 +71,7 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 命令键优先使用 `commandForDisplay` 和 `argsForDisplay`，避免环境变量轮换后
 改变身份。执行和健康检查仍使用解析值。删除时按位置映射回原始条目。
 重载时记录已装载的项目块及其环境的审批哈希，只接受针对该版本的审批。
+删除时按位置映射回原始条目，并清掉它遗留的孤儿禁用项。
 
 共享契约有两条刻意保留、并在本 PR 内收口的性质：
 
@@ -102,9 +103,15 @@ core 的 `HookRegistry`：workspace 列表只作用于 `project` hook，user/sys
 `enable` 还会清除以 hook 非空 `name` 写下的禁用项——那是 core 匹配的另一种
 身份。名字取自 daemon 可见的设置作用域，若该名字被别的 hook 以名字或键占用，
 则保持不动，因此写入不会重新启用调用方没有点名的 hook（与 CLI 开关同一规则）。
-这种共享名字的情形下列表不变，响应仍是普通的 200，只是无可写入。处在本次写入
-可见作用域之外的 hook——扩展与 session hook，以及另一个已注册 runtime 的
-project hook——不在此身份集合内，它们的 name 形式禁用项不会被 `enable` 清除。
+活 runtime 上报的、本次设置写入看不到的 hook 身份——目标 runtime 的扩展与
+session hook，以及 user 作用域写入时兄弟 runtime 的任意 hook——同样视为被占用，
+相应条目保持不动（best-effort：冷或失败的 child 不报告任何内容）。这种共享
+名字的情形下列表不变，响应仍是普通的 200，只是无可写入；仅由这些作用域之外的
+hook 拥有的 name 条目不会被 `enable` 清除。
+
+删除 hook 时会在同一批写入里清掉它留下的孤儿条目：没有其他 hook 继续铸造的
+key，以及只有它声明的 name（沿用同一套共享归属与活 runtime 守卫），因此重新
+添加完全相同的 hook 不会一出生就是禁用状态。
 
 ### 只读静态健康
 
@@ -122,16 +129,18 @@ project hook——不在此身份集合内，它们的 name 形式禁用项不�
 `packages/serve/src/support/runtime/hooks-key.ts` 实现 `hookKey`。
 `packages/cli/src/serve/hooks-management-contract.ts` 重导出它并负责静态健康检查：
 
-- command exec 形态（有 `args`）：可执行文件路径必须存在且可执行，否则
-  `broken / missing_executable`；
-- command shell 形态：POSIX 上出现 Windows 风格路径（或 Windows 上出现 POSIX
-  路径）→ `broken / platform_path_mismatch`；引用的脚本路径不存在 →
-  `broken / missing_script`。脚本探针跳过布尔解释器旗标（`python3 -u x.py`），
-  也会检查 `node --inspect x.js`，遇到内联代码、stdin、未知或带值旗标
-  （`bash -c '…'`、`sh -s x`、`bash -O extglob x`）即停止探测。展开项目
-  目录占位符，但不猜测动态 shell 路径，也不在已脱敏的 PATH 上查找裸名；
-- command 超时达到遗留毫秒阈值（按子路径导入 core 的
-  `isLegacyMillisecondHookTimeout`）→ `warning / legacy_ms_timeout`；
+core 的 `inspectHookHealth` 是 TUI 渲染的权威口径：serve 先运行它，`broken`
+判定原样返回（线上脱敏后的 exec 形态以无 args 的方式交给 core），因此 core
+认识的解释器旗标（例如 `bash -e`）在这里得到相同的探测结果。serve 只在 core
+返回 `ok` 时追加 core 没有工作区上下文就无法做的探针：
+
+- exec 形态：按 daemon 的 PATH/工作区展开项目目录占位符后可执行文件必须存在
+  且可执行，否则 `broken / missing_executable`；
+- shell 形态：POSIX 上出现 Windows 风格路径（或 Windows 上出现 POSIX 路径）→
+  `broken / platform_path_mismatch`；按工作区 cwd 与 PATH 解析的相对或裸脚本名
+  不存在 → `broken / missing_script`；
+- 遗留毫秒超时即 core 的 `legacy_ms_timeout` 警告，serve 自身探针未发现 broken
+  时把它作为结论返回；
 - 其他类型：`ok`（无静态检查）。
 
 检查只读（`fs` 存在性/可访问性探针），相对路径按工作区 cwd 解析，绝不执行

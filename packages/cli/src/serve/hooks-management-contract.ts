@@ -15,7 +15,11 @@
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import * as path from 'node:path';
 import { EXEC_FORM_PROJECT_DIR_PLACEHOLDER } from '@qwen-code/qwen-code-core/utils/exec-hook-config.js';
-import { isLegacyMillisecondHookTimeout } from '@qwen-code/qwen-code-core/hooks/hook-timeout.js';
+import { inspectHookHealth } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
+import {
+  HookType,
+  type CommandHookConfig,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ServeHookHealthStatus } from '@qwen-code/acp-bridge/status';
 import {
   computeHookKey,
@@ -216,15 +220,28 @@ export function checkHookHealth(
 ): ServeHookHealthStatus {
   if (config.type !== 'command') return { status: 'ok' };
   const command = typeof config.command === 'string' ? config.command : '';
-  const legacyWarning: ServeHookHealthStatus | undefined =
-    typeof config.timeout === 'number' &&
-    isLegacyMillisecondHookTimeout(config.timeout)
+  // Core owns the static health contract — the TUI renders the same verdict.
+  // The wire redacts exec-form args, so an exec hook whose args were withheld
+  // is handed to core as an interpreter-less invocation of its executable.
+  const exec = Array.isArray(config.args) || config.commandText !== undefined;
+  const coreConfig: CommandHookConfig = {
+    type: HookType.Command,
+    command,
+    ...(exec
       ? {
-          status: 'warning',
-          code: 'legacy_ms_timeout',
-          message: `timeout ${config.timeout} is read as legacy milliseconds; hook timeouts are seconds`,
+          args: Array.isArray(config.args)
+            ? config.args.filter(
+                (arg): arg is string => typeof arg === 'string',
+              )
+            : [],
         }
-      : undefined;
+      : {}),
+    ...(typeof config.timeout === 'number' ? { timeout: config.timeout } : {}),
+  };
+  const coreHealth = inspectHookHealth(coreConfig);
+  if (coreHealth.status === 'broken') return coreHealth;
+  const coreWarning: ServeHookHealthStatus | undefined =
+    coreHealth.status === 'warning' ? coreHealth : undefined;
 
   if (platformPathMismatch(command)) {
     return {
@@ -237,7 +254,6 @@ export function checkHookHealth(
   // The serve wire redacts exec-form args, so commandText (emitted only for
   // exec form) marks it there; settings-side callers still pass args.
   const searchPath = envPath ?? process.env['PATH'] ?? '';
-  const exec = Array.isArray(config.args) || config.commandText !== undefined;
   let script: string | undefined;
   let searchScriptOnPath = false;
   if (exec) {
@@ -297,5 +313,5 @@ export function checkHookHealth(
       };
     }
   }
-  return legacyWarning ?? { status: 'ok' };
+  return coreWarning ?? { status: 'ok' };
 }

@@ -81,7 +81,7 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 Command keys use `commandForDisplay` and `argsForDisplay` when present, so
 rotating an environment variable does not change the identity. Execution and
 health still use the resolved values. Deletion maps the key to the raw entry
-positionally. Reload snapshots the approval hash for the loaded project block
+positionally and drops the disable entries it leaves orphaned. Reload snapshots the approval hash for the loaded project block
 and its environment, so only a decision for that exact replacement applies.
 
 Two properties of the shared contract are deliberate and bounded here:
@@ -121,11 +121,18 @@ holds, rather than reporting a re-enable that cannot take effect.
 other identity core matches. Names are resolved from the settings scopes the
 daemon can see, and a name another hook claims (as a name or as a key) is left
 alone, so the write never re-enables a hook the caller did not name — the same
-rule the CLI toggle applies. In that shared-name case the list is unchanged and
-the response is an ordinary 200 with nothing to write. Hooks outside the
-scopes this write can see — extension and session hooks, and another registered
-runtime's project hooks — are outside this identity set, so their name-form
-entries are never pruned by an `enable`.
+rule the CLI toggle applies. Names and keys the live runtimes report for hooks
+this settings write cannot see — extension and session hooks on the target
+runtime, and any hook of a sibling runtime on a user-scope write — are also
+treated as shared, so the entry stays (best-effort: a cold or failing child
+reports nothing). In that shared-name case the list is unchanged and the
+response is an ordinary 200 with nothing to write; a name entry that only a
+hook outside these scopes owns is never pruned by an `enable`.
+
+Deleting a hook clears the entries it orphaned in the same write batch: its
+key when no other hook keeps minting it, and a name only it claimed (the same
+shared-ownership and live-runtime guards apply), so re-adding an identical
+hook does not leave it born disabled.
 
 ### Read-only static health
 
@@ -142,20 +149,22 @@ entries are never pruned by an `enable`.
 
 `packages/serve/src/support/runtime/hooks-key.ts` implements `hookKey`.
 `packages/cli/src/serve/hooks-management-contract.ts` re-exports it and
-checks health without executing hooks:
+checks health without executing hooks. Core's `inspectHookHealth` is the
+authority the TUI renders: the serve check runs it first and returns a
+`broken` verdict verbatim (the wire's redacted exec form is handed to core as
+an args-less invocation), so a shell interpreter flag core understands (for
+example `bash -e`) is probed identically here. Serve only adds the probes core
+cannot make without a workspace, re-checked when core reports `ok`:
 
-- command, exec form (`args` present): the executable path must exist and be
-  executable → otherwise `broken / missing_executable`;
-- command, shell form: a Windows-style path on POSIX (or a POSIX path on
-  Windows) → `broken / platform_path_mismatch`; a referenced script path that
-  does not exist → `broken / missing_script`. The script probe skips boolean
-  interpreter flags (`python3 -u x.py`, `node --inspect x.js`) and stops at
-  inline-code, stdin, unknown or value-taking flags (`bash -c '…'`, `sh -s x`,
-  `bash -O extglob x`). It expands project-directory placeholders, but does
-  not guess dynamic shell paths or look up bare names on a redacted PATH;
-- command timeout at or above the legacy millisecond threshold (core's
-  `isLegacyMillisecondHookTimeout`, imported by subpath) →
-  `warning / legacy_ms_timeout`;
+- exec form: the executable must exist and be executable for the daemon's
+  PATH/workspace resolution, expanding project-directory placeholders →
+  otherwise `broken / missing_executable`;
+- shell form: a Windows-style path on POSIX (or a POSIX path on Windows) →
+  `broken / platform_path_mismatch`; a relative or bare script name resolved
+  against the workspace cwd and PATH that does not exist →
+  `broken / missing_script`;
+- legacy millisecond timeouts are core's `legacy_ms_timeout` warning, which
+  serve keeps as the fallback verdict when its own probes find nothing broken;
 - other types: `ok` (no static check).
 
 Checks are read-only (`fs` existence/access probes), resolve relative paths

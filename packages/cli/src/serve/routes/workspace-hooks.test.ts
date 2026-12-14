@@ -401,6 +401,33 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
       expect(primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps a name entry the live runtime reports for an extension hook', async () => {
+    writeUserSettings({
+      hooks: {
+        disabled: ['tgt', targetKey],
+        PreToolUse: [{ matcher: 'Bash', hooks: [target] }],
+      },
+    });
+    const { app, primaryBridge } = makeApp();
+    (
+      primaryBridge as unknown as {
+        queryWorkspaceStatus: ReturnType<typeof vi.fn>;
+      }
+    ).queryWorkspaceStatus = vi.fn(async () => ({
+      hooks: [
+        { source: 'extensions', config: { name: 'tgt' } },
+        { source: 'extensions', config: { name: 'other' } },
+      ],
+    }));
+    const res = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'user', enable: [targetKey] });
+    expect(res.status).toBe(200);
+    expect(
+      (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual(['tgt']);
+  });
 });
 
 describe('hooks write boundaries', () => {

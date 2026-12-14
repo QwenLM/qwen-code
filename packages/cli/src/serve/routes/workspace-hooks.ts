@@ -15,7 +15,10 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
-import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import {
+  SERVE_CONTROL_EXT_METHODS,
+  SERVE_STATUS_EXT_METHODS,
+} from '@qwen-code/acp-bridge/status';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
@@ -48,6 +51,7 @@ import {
   indexHookPositions,
   WorkspaceHookConflictError,
   WorkspaceHookNotFoundError,
+  type RuntimeHookClaims,
 } from '../workspace-hooks-management.js';
 
 export interface WorkspaceHooksManagementRouteDeps {
@@ -330,6 +334,59 @@ function expandUserScopeKeysAcrossRuntimes(
   return out;
 }
 
+/**
+ * Hook identities the live runtimes report that a settings write cannot see.
+ * An extension or session hook is addressed only by its name, and a sibling
+ * runtime's project hook by either form, so a name/key entry shared with one
+ * of them must stay in `hooks.disabled`. Best-effort: a cold or failing child
+ * reports nothing.
+ */
+async function runtimeHookClaims(
+  targetBridge: AcpSessionBridge,
+  siblingBridges: readonly AcpSessionBridge[],
+): Promise<RuntimeHookClaims> {
+  const names = new Set<string>();
+  const keys = new Set<string>();
+  const collect = async (
+    bridge: AcpSessionBridge,
+    runtimeOnlySources: boolean,
+  ): Promise<void> => {
+    if (typeof bridge.queryWorkspaceStatus !== 'function') return;
+    try {
+      const status = await bridge.queryWorkspaceStatus<{
+        hooks?: ReadonlyArray<{
+          source?: string;
+          hookKey?: string;
+          config?: unknown;
+        }>;
+      }>(SERVE_STATUS_EXT_METHODS.workspaceHooks, () => ({ hooks: [] }), {});
+      for (const hook of status?.hooks ?? []) {
+        if (
+          runtimeOnlySources &&
+          hook.source !== 'extensions' &&
+          hook.source !== 'session'
+        ) {
+          continue;
+        }
+        if (typeof hook.hookKey === 'string' && hook.hookKey !== '') {
+          keys.add(hook.hookKey);
+        }
+        const config = hook.config;
+        if (!config || typeof config !== 'object') continue;
+        const name = (config as Record<string, unknown>)['name'];
+        if (typeof name === 'string' && name !== '') names.add(name);
+      }
+    } catch {
+      // keep whatever was collected from the other bridges
+    }
+  };
+  await collect(targetBridge, true);
+  for (const bridge of siblingBridges) {
+    await collect(bridge, false);
+  }
+  return { names, keys };
+}
+
 async function reloadAndPublish(
   target: HooksWriteTarget,
   scope: SettingScope,
@@ -508,6 +565,14 @@ export function registerWorkspaceHooksRoutes(
     if (clientId === null) return;
     const allRuntimes =
       scope === SettingScope.User ? workspaceRegistry.listAll() : [];
+    const claims = enable?.length
+      ? await runtimeHookClaims(
+          target.bridge,
+          allRuntimes
+            .map((runtime) => runtime.bridge)
+            .filter((bridge) => bridge !== target.bridge),
+        )
+      : undefined;
     const ok = await persistOrRespond(res, target, () =>
       persistSettings(
         target.workspace,
@@ -520,12 +585,16 @@ export function registerWorkspaceHooksRoutes(
             scope === SettingScope.User
               ? expandUserScopeKeysAcrossRuntimes(fresh, enable, allRuntimes)
               : enable;
-          return buildHooksStateWrites(fresh, {
-            scope,
-            ...(disableAllHooks !== undefined ? { disableAllHooks } : {}),
-            ...(effectiveDisable ? { disable: effectiveDisable } : {}),
-            ...(effectiveEnable ? { enable: effectiveEnable } : {}),
-          });
+          return buildHooksStateWrites(
+            fresh,
+            {
+              scope,
+              ...(disableAllHooks !== undefined ? { disableAllHooks } : {}),
+              ...(effectiveDisable ? { disable: effectiveDisable } : {}),
+              ...(effectiveEnable ? { enable: effectiveEnable } : {}),
+            },
+            claims,
+          );
         },
         target.assertGenerationOpen,
         snapshotEnvironment,
@@ -595,10 +664,20 @@ export function registerWorkspaceHooksRoutes(
         : target.bridge,
     );
     if (clientId === null) return;
+    const claims = await runtimeHookClaims(
+      target.bridge,
+      scope === SettingScope.User
+        ? workspaceRegistry
+            .listAll()
+            .map((runtime) => runtime.bridge)
+            .filter((bridge) => bridge !== target.bridge)
+        : [],
+    );
     const ok = await persistOrRespond(res, target, () =>
       persistSettings(
         target.workspace,
-        (fresh) => buildHookDeleteWrites(fresh, scope, hookKey, eventName),
+        (fresh) =>
+          buildHookDeleteWrites(fresh, scope, hookKey, eventName, claims),
         target.assertGenerationOpen,
         snapshotEnvironment,
       ),

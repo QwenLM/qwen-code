@@ -183,6 +183,29 @@ describe('buildHooksStateWrites', () => {
     ).toEqual([]);
   });
 
+  it('keeps a name entry a runtime hook outside settings claims', () => {
+    const hook = { type: 'command', command: './lint.sh', name: 'lint-guard' };
+    const key = computeHookKey('PreToolUse', 'Bash', hook);
+    writeWorkspaceSettings({
+      hooks: {
+        disabled: ['lint-guard', key],
+        PreToolUse: [{ matcher: 'Bash', hooks: [hook] }],
+      },
+    });
+    const writes = buildHooksStateWrites(
+      load(),
+      { scope: SettingScope.Workspace, enable: [key] },
+      { names: new Set(['lint-guard']), keys: new Set<string>() },
+    );
+    expect(writes).toEqual([
+      {
+        scope: SettingScope.Workspace,
+        key: 'hooks.disabled',
+        value: ['lint-guard'],
+      },
+    ]);
+  });
+
   it('ignores a workspace name entry when enabling a user-tier hook', () => {
     const hook = { type: 'command', command: './lint.sh', name: 'lint-guard' };
     const key = computeHookKey('PreToolUse', 'Bash', hook);
@@ -654,5 +677,78 @@ describe('buildHookDeleteWrites', () => {
     expect(() =>
       buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
     ).toThrow(WorkspaceHookNotFoundError);
+  });
+
+  it('clears the deleted hook disable entry in the same batch', () => {
+    writeWorkspaceSettings({
+      hooks: {
+        disabled: [targetKey],
+        PreToolUse: [{ matcher: 'Bash', hooks: [target, sibling] }],
+      },
+    });
+    const fresh = load();
+    fresh.setValues(
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    );
+    const hooks = readWorkspaceSettings()['hooks'] as Record<string, unknown>;
+    expect(hooks['disabled']).toBeUndefined();
+    expect(hooks['PreToolUse']).toEqual([
+      { matcher: 'Bash', hooks: [sibling] },
+    ]);
+  });
+
+  it('clears a disable entry written as the deleted hook name', () => {
+    writeWorkspaceSettings({
+      hooks: {
+        disabled: ['tgt'],
+        PreToolUse: [{ matcher: 'Bash', hooks: [target, sibling] }],
+      },
+    });
+    const fresh = load();
+    fresh.setValues(
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    );
+    const hooks = readWorkspaceSettings()['hooks'] as Record<string, unknown>;
+    expect(hooks['disabled']).toBeUndefined();
+  });
+
+  it('keeps a disable entry a remaining hook still claims', () => {
+    const named = { type: 'command', command: 'echo other', name: 'tgt' };
+    writeWorkspaceSettings({
+      hooks: {
+        disabled: ['tgt', targetKey],
+        PreToolUse: [{ matcher: 'Bash', hooks: [target, sibling, named] }],
+      },
+    });
+    const fresh = load();
+    fresh.setValues(
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    );
+    const hooks = readWorkspaceSettings()['hooks'] as Record<string, unknown>;
+    expect(hooks['disabled']).toEqual(['tgt']);
+  });
+
+  it('keeps a disable entry a runtime hook outside settings claims', () => {
+    writeWorkspaceSettings({
+      hooks: {
+        disabled: ['tgt', targetKey],
+        PreToolUse: [{ matcher: 'Bash', hooks: [target, sibling] }],
+      },
+    });
+    const fresh = load();
+    fresh.setValues(
+      buildHookDeleteWrites(
+        fresh,
+        SettingScope.Workspace,
+        targetKey,
+        undefined,
+        {
+          names: new Set(['tgt']),
+          keys: new Set([targetKey]),
+        },
+      ),
+    );
+    const hooks = readWorkspaceSettings()['hooks'] as Record<string, unknown>;
+    expect(hooks['disabled']).toEqual(['tgt', targetKey]);
   });
 });
