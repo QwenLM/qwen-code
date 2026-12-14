@@ -526,6 +526,64 @@ describe('WebShellSidebar session menu P1', () => {
     expect(sheet.querySelector('[role="menu"]')).toBeNull();
   });
 
+  it('carries the stack chain into the desktop Session details dialog', async () => {
+    const member = (
+      id: string,
+      title: string,
+      number: number,
+      base: string,
+    ): DaemonSessionSummary =>
+      makeSession(id, {
+        displayName: title,
+        workspaceCwd: '/tmp/project',
+        worktree: {
+          slug: id,
+          path: `/tmp/project/.qwen/worktrees/${id}`,
+          branch: `feat/${id}`,
+          baseBranch: base,
+        },
+        prs: [
+          {
+            number,
+            url: `https://github.com/o/r/pull/${number}`,
+            state: 'open',
+            headRefName: `feat/${id}`,
+            baseRefName: base,
+          },
+        ],
+      });
+    active.sessions = [
+      member('stack-up', 'Stack upstream', 101, 'main'),
+      member('stack-down', 'Stack child', 102, 'feat/stack-up'),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await act(async () => flushSidebar());
+
+    const menu = await openDesktopMenu('Stack child');
+    await act(async () => {
+      click(
+        Array.from(
+          menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.trim() === 'Session details')!,
+      );
+      await flushSidebar();
+    });
+
+    // The hover card and the touch sheet already show the chain; the desktop
+    // dialog is the same details surface.
+    const row = portalRoot.querySelector(
+      '[data-web-shell-session-details-dialog] [data-web-shell-session-details-stack]',
+    );
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain('Stack 2/2');
+    expect(
+      row?.querySelectorAll(
+        'button[data-web-shell-session-details-stack-member]',
+      ),
+    ).toHaveLength(1);
+  });
+
   it('opens a desktop Session details dialog that tracks live updates and closes on workspace removal without adding a trigger for details-only rows', async () => {
     active.sessions = [
       makeSession('detail-primary', {

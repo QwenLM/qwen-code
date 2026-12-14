@@ -142,9 +142,12 @@ function baseBranch(session: StackSession): string | undefined {
 }
 
 function baseCommit(session: StackSession): string | undefined {
+  // The top-level field is the plain-session shape (no branch/worktree meta).
+  // It comes last so it can never override a meta value.
   return (
     nonEmpty(session.worktree?.baseCommit) ??
-    nonEmpty(session.branch?.baseCommit)
+    nonEmpty(session.branch?.baseCommit) ??
+    nonEmpty(session.baseCommit)
   );
 }
 
@@ -494,6 +497,15 @@ function refToken(value: string | undefined): string {
   return token.length <= MAX_PROMPT_TOKEN && SAFE_REF.test(token) ? token : '';
 }
 
+/**
+ * A recorded base or checkout can be remote-qualified (`origin/main`), and the
+ * prompt adds `origin/` itself. Strip the prefix here so the instruction never
+ * reads `origin/origin/main`.
+ */
+function branchRefToken(value: string | undefined): string {
+  return value === undefined ? '' : refToken(shortBranchName(value));
+}
+
 function shortId(sessionId: string): string {
   return sessionId.slice(0, 8);
 }
@@ -524,8 +536,12 @@ export function buildStackSyncFollowUpPrompt(
   }
   const headSha = lifecycle.upstreamHeadSha;
   if (state === 'upstream-updated-stale' && !headSha) return undefined;
+  // A matched binding owns the instruction. When its head is unusable in a
+  // command position, drop the branch clause instead of naming the upstream's
+  // current checkout, which may have moved off the branch this edge depends on.
   const upstreamRef =
-    refToken(upstreamPr?.headRefName) || refToken(ownBranch(upstream));
+    refToken(upstreamPr?.headRefName) ||
+    (upstreamPr ? '' : branchRefToken(ownBranch(upstream)));
   const upstreamPrLabel = upstreamPr ? `PR #${upstreamPr.number}` : 'no PR';
   const targetBase = refToken(baseBranch(target));
   const targetCommit = lifecycle.targetBaseCommit;
@@ -540,7 +556,7 @@ export function buildStackSyncFollowUpPrompt(
   let step: string;
   if (state === 'upstream-merged-retarget') {
     const mergedBase =
-      refToken(upstreamPr?.baseRefName) || refToken(baseBranch(upstream));
+      refToken(upstreamPr?.baseRefName) || branchRefToken(baseBranch(upstream));
     lines.push(
       `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,
     );

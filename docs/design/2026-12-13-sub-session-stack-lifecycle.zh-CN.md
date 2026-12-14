@@ -114,9 +114,11 @@ target 自身。按顺序应用三档证据：
   警告或又一次同步邀约，只保留非动作态判定（`up-to-date` 或 `unknown`）。
   同理，下游 PR 一旦改以别的分支为基线，换基请求即视为已完成。
 
-基线取下游的**创建**提交，只有工作树创建或 reset 会重写它。确认后的同步会
-rebase 检出，但不重写该 sidecar，因此 `upstream-updated-stale` 是相对创建基线
-的，可能在一次成功 rebase 之后仍然存在。发送即清除会在 agent 的 rebase 失败时
+基线取下游的**创建**提交：先 `worktree.baseCommit`，再 `branch.baseCommit`，
+最后是普通会话发布的顶层 `baseCommit`。顶层字段排在最后，永远不会覆盖元数据
+值。只有工作树创建或 reset 会重写基线。确认后的同步会 rebase 检出，但不重写该
+sidecar，因此 `upstream-updated-stale` 是相对创建基线的，可能在一次成功 rebase
+之后仍然存在。发送即清除会在 agent 的 rebase 失败时
 掩盖真正落后的基线，所以该信号保留到记录的基线前进为止。
 
 ## 同步 Prompt
@@ -141,6 +143,12 @@ ref 多一条规则。Git 允许 ref 名里出现 `$`、`;`、`(` 等字符，�
 放在命令位置。凡超出 `[A-Za-z0-9._/+-]` 的 ref 一律丢弃而非转义，指令退回到
 「读上游 PR #N 的目标分支」。超长 ref 同样丢弃：截断它会指向另一个错误的 ref。
 
+head ref 被丢弃时只去掉分支从句，绝不改用上游**当前**的检出——它可能已经离开
+这条边所依赖的分支。此时落后步骤读作「Rebase this branch so it includes
+upstream commit `<sha>`」，sha 仍来自命名该边的绑定。记录的基线或检出可能带
+远端前缀，因此 prompt 先剥掉前导 `origin/` 再补自己的，绝不会写成
+`origin/origin/main`。
+
 ## 界面
 
 ### 锚点语义
@@ -152,7 +160,9 @@ ref 多一条规则。Git 允许 ref 名里出现 `$`、`;`、`(` 等字符，�
 ### 信息密度
 
 没有可行动的下游时，`SessionStackSyncCard` 什么都不渲染。它只为优先级最高的
-下游渲染一个 chip，还有待处理项时带 `+N` 后缀。队列在每次同步后前进。
+下游渲染一个 chip，还有待处理项时带 `+N` 后缀。队列在每次同步后前进，`+N`
+只计待处理成员。全部发送完毕后卡片停在**最后发送**的那一项，结果因此保留、
+确认按钮不再出现；回落到第一项会把同一段指令再投递一次。
 `unknown` 与 `up-to-date` 的子会话不占任何空间。
 
 chip 使用 `GitCompareArrowsIcon`，这个图标已在 bundle 中。严重度由图标与边框

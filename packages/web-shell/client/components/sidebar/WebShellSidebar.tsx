@@ -2309,6 +2309,7 @@ export function WebShellSidebar({
     | 'standalone'
     | 'workspaceLabel'
     | 'childSessionCount'
+    | 'stack'
   > | null>(null);
   const [actionSheetGroupsLoading, setActionSheetGroupsLoading] =
     useState(false);
@@ -7804,6 +7805,7 @@ export function WebShellSidebar({
                                                 : undefined,
                                               childSessionCount:
                                                 tree?.childCount || undefined,
+                                              stack: tree?.stack,
                                             });
                                           },
                                         },
@@ -9320,9 +9322,21 @@ export function WebShellSidebar({
     };
   })();
 
-  const detailsDialogModel = detailsDialogTarget
-    ? resolveSessionDetailsModel(detailsDialogTarget)
-    : null;
+  const detailsDialogModel = (() => {
+    if (!detailsDialogTarget) return null;
+    const resolved = resolveSessionDetailsModel(detailsDialogTarget);
+    // The hover card and the touch sheet both carry the chain; the desktop
+    // dialog is the same details surface and must not drop it.
+    return {
+      ...resolved,
+      stack: getSessionStackDetails(
+        resolved.rawSession,
+        detailsDialogTarget.stack,
+        resolved.session.workspaceCwd,
+        resolved.readOnly,
+      ),
+    };
+  })();
 
   const statusBadge = collapsedSessionStatus ? (
     <span
@@ -9561,6 +9575,7 @@ export function WebShellSidebar({
                 workspaceLabel={detailsDialogModel.workspaceLabel}
                 parentSession={detailsDialogModel.parentSession}
                 childSessionCount={detailsDialogModel.childSessionCount}
+                stack={detailsDialogModel.stack}
                 readOnly={detailsDialogModel.readOnly}
                 onRefreshPr={detailsDialogModel.onRefreshPr}
                 variant="sheet"

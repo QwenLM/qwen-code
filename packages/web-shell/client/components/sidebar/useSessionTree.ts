@@ -28,6 +28,13 @@ export interface UseSessionTreeOptions {
   activeSessionId?: string;
   /** Reports whether a child session has an unread completed turn. */
   isSessionUnread?: (session: DaemonSessionSummary) => boolean;
+  /**
+   * The unfiltered page to derive stacks from, when the rendered rows are a
+   * subset of it. `deriveSessionStacks` refuses an edge whose counterpart is
+   * absent, so deriving from filtered rows would renumber a chain and truncate
+   * it while the chat header still reads the full page.
+   */
+  stackPageSessions?: readonly DaemonSessionSummary[];
 }
 
 /**
@@ -43,7 +50,7 @@ export function useSessionTree(
   searchActive: boolean,
   options: UseSessionTreeOptions = {},
 ): SessionTreeControllers {
-  const { activeSessionId, isSessionUnread } = options;
+  const { activeSessionId, isSessionUnread, stackPageSessions } = options;
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
     readSessionTreeExpanded(storageId),
   );
@@ -140,8 +147,8 @@ export function useSessionTree(
   // One derivation for the whole page, shared by every group section: a chain
   // must not break because a surface renders a subset of the rows.
   const stacks = useMemo(
-    () => deriveSessionStacks(searchedSessions),
-    [searchedSessions],
+    () => deriveSessionStacks(stackPageSessions ?? searchedSessions),
+    [searchedSessions, stackPageSessions],
   );
 
   const buildRows = useCallback(

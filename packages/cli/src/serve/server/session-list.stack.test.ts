@@ -328,6 +328,10 @@ describe('session-list stack metadata and PR branch refs', () => {
       );
       const row = result.sessions.find((s) => s.sessionId === sessionId);
       expect(row?.dependsOnSessionIds).toEqual([upstreamId]);
+      // Both surfaces are published wire fields. Leaving the live copy on the
+      // nested one would let a consumer render a stack link the durable
+      // sidecar says was cleared.
+      expect(row?.worktree?.dependsOnSessionIds).toEqual([upstreamId]);
     });
 
     it('carries a live-only dependency list for a session with no sidecar yet', async () => {
