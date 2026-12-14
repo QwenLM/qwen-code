@@ -46,6 +46,7 @@ const LIST_SUMMARY_FIELD_SET: Record<keyof BridgeSessionSummary, true> = {
   groupId: true,
   color: true,
   worktree: true,
+  dependsOnSessionIds: true,
   branch: true,
   baseCommit: true,
   prs: true,
