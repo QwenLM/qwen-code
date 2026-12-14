@@ -16,6 +16,7 @@ import java.util.Objects;
 public final class WakeBootstrapLanes {
     public static final int DEFAULT_SHARDS = 16;
     public static final int MAX_SHARDS = 256;
+    static final int MAX_LITE_TOPIC_LENGTH = 64;
 
     private WakeBootstrapLanes() {
     }
@@ -30,6 +31,14 @@ public final class WakeBootstrapLanes {
             throw new IllegalStateException(
                     "qwen.managed-agent.event-transport.wake-bootstrap-shards must be between 1 and "
                             + MAX_SHARDS + " (got " + shards + ")");
+        }
+        String base = baseLiteTopic.trim();
+        String longest = shards == 1 ? base : base + "-" + (shards - 1);
+        if (longest.length() > MAX_LITE_TOPIC_LENGTH) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.event-transport.wake-bootstrap-lite-topic " + longest
+                            + " exceeds the " + MAX_LITE_TOPIC_LENGTH
+                            + "-character lite-topic limit; shorten the base name or reduce wake-bootstrap-shards");
         }
     }
 

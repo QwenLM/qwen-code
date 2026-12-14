@@ -421,6 +421,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
     [
+      './client/components/overview/overview-messages.ts',
+      './client/components/overview/overview-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/monitor/monitor-messages.ts',
       './client/components/monitor/monitor-messages.transcript-stub.ts',
     ],
