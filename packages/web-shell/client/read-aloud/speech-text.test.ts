@@ -125,6 +125,68 @@ describe('extractSpeechText', () => {
     expect(extractSpeechText('> ```bash\n> echo hi\n> ```')).toBe('echo hi');
   });
 
+  it('keeps trailing prose around list-item fences and inline triple-backtick spans', () => {
+    for (const marker of ['- ', '* ', '1. ']) {
+      const columnZeroCloser = [
+        'Intro.',
+        '',
+        `${marker}\`\`\`js`,
+        '  const x = 1;',
+        '```',
+        '',
+        'Outro.',
+      ].join('\n');
+      expect(extractSpeechText(columnZeroCloser)).toBe('Intro.\n\nOutro.');
+
+      const indentedCloser = [
+        'Intro.',
+        '',
+        `${marker}\`\`\`js`,
+        '  const x = 1;',
+        '  ```',
+        '',
+        'Outro.',
+      ].join('\n');
+      expect(extractSpeechText(indentedCloser)).toBe('Intro.\n\nOutro.');
+    }
+
+    const inlineTriple = [
+      'Intro.',
+      '',
+      '```npm install``` is the command',
+      '',
+      'Outro.',
+    ].join('\n');
+    expect(extractSpeechText(inlineTriple)).toBe(
+      'Intro.\n\nnpm install is the command\n\nOutro.',
+    );
+
+    const twoBackticks = [
+      'Before.',
+      '',
+      '``not a fence',
+      'body',
+      '``',
+      '',
+      'After.',
+    ].join('\n');
+    expect(extractSpeechText(twoBackticks)).toBe(
+      'Before.\n\nnot a fence\nbody\n\nAfter.',
+    );
+  });
+
+  it('preserves angle-bracket identifiers inside inline code while stripping raw HTML tags', () => {
+    expect(extractSpeechText('Use `<Button>` and `</div>` tags here.')).toBe(
+      'Use <Button> and </div> tags here.',
+    );
+    expect(
+      extractSpeechText('Call `useState<Foo>()` before the effect runs.'),
+    ).toBe('Call useState<Foo>() before the effect runs.');
+    expect(extractSpeechText('Keep <span>visible</span> text only.')).toBe(
+      'Keep visible text only.',
+    );
+  });
+
   it('stays linear on long runs of fence characters', () => {
     // The backtracking patterns this replaced took over ten seconds on 64K
     // backticks and froze the Read aloud click handler; this bound still fails
@@ -192,6 +254,13 @@ describe('splitSpeechChunks', () => {
     const cjkChunks = splitSpeechChunks(cjk, 40);
     expect(cjkChunks.length).toBeGreaterThan(1);
     expect(cjkChunks.join('')).toBe(cjk);
+
+    // Put `v1.2.3` right across the 40-char chunk boundary so breaking on a
+    // non-whitespace dot would split `v1.` and `2.3` into different chunks.
+    const boundary = 'Release candidate for build package v1.2.3 is ready.';
+    const boundaryChunks = splitSpeechChunks(boundary, 40);
+    expect(boundaryChunks.some((chunk) => chunk.includes('v1.2.3'))).toBe(true);
+    expect(boundaryChunks.join(' ')).toBe(boundary);
   });
 
   it('splits an oversized single sentence without dropping characters', () => {

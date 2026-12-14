@@ -24,12 +24,16 @@ function stripBlockquotePrefix(line: string): { text: string; depth: number } {
 }
 
 function openingFence(line: string): { char: string; length: number } | null {
-  const stripped = line.replace(/^[ \t]+/, '');
+  const stripped = line
+    .replace(/^[ \t]+/, '')
+    .replace(/^(?:[-*+]|\d{1,9}[.)])[ \t]+/, '');
   const char = stripped[0];
   if (char !== '`' && char !== '~') return null;
   let length = 0;
   while (length < stripped.length && stripped[length] === char) length += 1;
-  return length >= MIN_FENCE_LENGTH ? { char, length } : null;
+  if (length < MIN_FENCE_LENGTH) return null;
+  if (char === '`' && stripped.indexOf('`', length) >= 0) return null;
+  return { char, length };
 }
 
 function closingFenceLength(line: string, char: string): number {
@@ -148,6 +152,85 @@ function stripHtmlTags(line: string): string {
   return i < line.length ? out + line.slice(i) : out;
 }
 
+/**
+ * Strips HTML tags outside CommonMark inline code spans and unwraps backticks
+ * in O(n) time so code identifiers like `<Button>` or `useState<Foo>()` survive
+ * tag removal while real HTML tags outside code are still blanked.
+ */
+function stripHtmlTagsAndBackticks(line: string): string {
+  if (!line.includes('`')) return stripHtmlTags(line);
+
+  const runStartsByLen = new Map<number, number[]>();
+  const runEndAt = new Map<number, number>();
+  for (let i = 0; i < line.length; ) {
+    if (line[i] !== '`') {
+      i += 1;
+      continue;
+    }
+    let end = i + 1;
+    while (end < line.length && line[end] === '`') end += 1;
+    const len = end - i;
+    runEndAt.set(i, end);
+    let list = runStartsByLen.get(len);
+    if (!list) {
+      list = [];
+      runStartsByLen.set(len, list);
+    }
+    list.push(i);
+    i = end;
+  }
+
+  const cursorByLen = new Map<number, number>();
+  let out = '';
+  let plainStart = 0;
+  let i = 0;
+
+  while (i < line.length) {
+    const end = runEndAt.get(i);
+    if (end === undefined) {
+      i += 1;
+      continue;
+    }
+    const len = end - i;
+    const list = runStartsByLen.get(len)!;
+    let cursor = cursorByLen.get(len) ?? 0;
+    while (cursor < list.length && list[cursor]! <= i) cursor += 1;
+    cursorByLen.set(len, cursor);
+
+    if (cursor < list.length) {
+      const closeStart = list[cursor]!;
+      const closeEnd = runEndAt.get(closeStart)!;
+      if (i > plainStart) {
+        out += stripHtmlTags(line.slice(plainStart, i));
+      }
+      let code = line.slice(end, closeStart);
+      if (
+        code.length >= 2 &&
+        code[0] === ' ' &&
+        code[code.length - 1] === ' ' &&
+        code.trim().length > 0
+      ) {
+        code = code.slice(1, -1);
+      }
+      out += code;
+      cursorByLen.set(len, cursor + 1);
+      plainStart = closeEnd;
+      i = closeEnd;
+    } else {
+      if (i > plainStart) {
+        out += stripHtmlTags(line.slice(plainStart, i));
+      }
+      plainStart = end;
+      i = end;
+    }
+  }
+
+  if (plainStart < line.length) {
+    out += stripHtmlTags(line.slice(plainStart));
+  }
+  return out;
+}
+
 function cleanMarkdownLines(raw: string): string {
   const lines = raw.split('\n');
   const out: string[] = [];
@@ -184,9 +267,9 @@ function cleanMarkdownLines(raw: string): string {
     // Convert images and links to their readable text.
     line = stripLinkMarkup(stripLinkMarkup(line, true), false);
 
-    // Remove inline code backticks, HTML tags, and markdown emphasis markers.
-    // Two `+` quantifiers over one long backtick run backtrack quadratically.
-    line = stripHtmlTags(line.replace(/`+/g, ''))
+    // Remove HTML tags outside inline code spans, unwrap backticks, and strip
+    // markdown emphasis markers in linear time.
+    line = stripHtmlTagsAndBackticks(line)
       .replace(/(\*\*|__|~~)([\s\S]+?)\1/g, '$2')
       .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?;:])/g, '$1$2')
       .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,!?;:])/g, '$1$2')
