@@ -50,8 +50,12 @@ describe('session-scan split audit semantic ownership', () => {
       expect(findings(baseline, baseline)).toEqual([]);
       const actual = findings(baseline, swapCfg(baseline));
       expect(actual).toHaveLength(2);
-      for (const finding of actual)
-        expect(finding).toContain('different attribute stack');
+      for (const finding of actual) {
+        expect(finding).toMatch(
+          /^attribute-stack: (?:const|static|type) FLAG/i,
+        );
+        expect(finding).toContain('binds the attributes');
+      }
     }
 
     const baseline = [
@@ -580,7 +584,76 @@ fn two() {}`;
       findings(program(['pub(crate) delegated']), program(['delegated'])),
     ).toEqual([
       'line-multiset: missing 1x string content "pub(crate) delegated"',
+      'attribute-stack: static TEXT @ s.rs:1 binds the attributes to a different enclosing scope or ordinal',
     ]);
+  });
+
+  it('binds swapped literal values to their owning scalar declarations', () => {
+    const sources = (left, right) =>
+      `const LEFT: &str = "BEGIN\n${left}\nEND";\nconst RIGHT: &str = "BEGIN\n${right}\nEND";\nfn main() { print!("{}|{}", LEFT, RIGHT); }`;
+    const baseline = sources('left-secret\n', 'right-secret\t');
+    const changed = sources('right-secret\t', 'left-secret\n');
+    for (const reverse of [false, true]) {
+      expect(
+        audit({
+          monolithLines: baseline.split('\n'),
+          moduleMap: new Map([['json.rs', changed.split('\n')]]),
+          ...(reverse
+            ? {
+                monolithModuleMap: new Map([['json.rs', baseline.split('\n')]]),
+              }
+            : {}),
+          stats: {},
+        }),
+      ).toEqual([
+        expect.stringContaining('attribute-stack: const LEFT'),
+        expect.stringContaining('attribute-stack: const RIGHT'),
+      ]);
+    }
+
+    const scoped = (left, right) =>
+      `mod left {\n#[cfg(unix)]\npub const TEXT: &str = "${left}";\n}\nmod right {\n#[cfg(unix)]\npub const TEXT: &str = "${right}";\n}`;
+    const scopedBaseline = scoped('left-value', 'right-value');
+    const scopedChanged = scoped('right-value', 'left-value');
+    expect(findings(scopedBaseline, scopedBaseline, 'json.rs')).toEqual([]);
+    expect(findings(scopedBaseline, scopedChanged, 'json.rs')).toEqual([
+      expect.stringContaining('attribute-stack: const TEXT @ json.rs:3'),
+      expect.stringContaining('attribute-stack: const TEXT @ json.rs:7'),
+    ]);
+  });
+
+  it('does not bind signatures inside macro replacement bodies as real functions', () => {
+    const program = (type) =>
+      `macro_rules! token_only {\n($name:ident) => {\nfn macroed(&self) -> ${type};\n};\n}\ntrait Real {\n#[cfg(unix)]\nfn real(&self) -> u8;\n}`;
+    const check = (baseline, changed) => {
+      const stats = {};
+      expect(
+        audit({
+          monolithLines: baseline.split('\n'),
+          moduleMap: new Map([['json.rs', changed.split('\n')]]),
+          monolithModuleMap: new Map([['json.rs', baseline.split('\n')]]),
+          stats,
+        }),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(
+            'line-multiset: missing 1x "fn macroed(&self) -> u8;"',
+          ),
+          expect.stringContaining('order: macro token_only body'),
+        ]),
+      );
+      expect(
+        stats.records.filter((record) => record.key === 'fn macroed'),
+      ).toEqual([]);
+      expect(findings(baseline, baseline, 'json.rs')).toEqual([]);
+    };
+    check(program('u8'), program('u16'));
+    const nested = (type) =>
+      program(type).replace(
+        'fn macroed',
+        'macro_rules! nested { () => { 1 }; }\nfn macroed',
+      );
+    check(nested('u8'), nested('u16'));
   });
 
   it('does not duplicate a module binding for a body-bearing sibling', () => {

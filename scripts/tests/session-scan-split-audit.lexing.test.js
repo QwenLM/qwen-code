@@ -777,7 +777,12 @@ describe('session-scan split audit lexing', () => {
     expect(
       actual.filter((finding) => finding.startsWith('order: macro m body ')),
     ).toHaveLength(2);
-    expect(actual).toHaveLength(5);
+    expect(actual).toHaveLength(6);
+    expect(actual).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('attribute-stack: const X'),
+      ]),
+    );
     expect(actual.some((finding) => finding.startsWith('fn-body:'))).toBe(
       false,
     );

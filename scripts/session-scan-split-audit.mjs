@@ -326,7 +326,28 @@ function lexicalMasks(lines) {
     const documentation = [];
     const literals = [];
     const code = maskComments(lines, documentation, literals);
-    cached = { code, decl: code.map(maskGenerics), documentation, literals };
+    let braceDepth = 0;
+    let macroDepth = null;
+    const macroBodies = new Set();
+    code.forEach((line, index) => {
+      const before = braceDepth;
+      const macroDefinition = /^\s*macro_rules\s*!/.test(
+        stripLeadingAttributes(line),
+      );
+      if (macroDepth !== null || macroDefinition) macroBodies.add(index);
+      braceDepth += scanCodeLine(line).braces;
+      // A nested replacement must not clear the outer macro's body ownership.
+      if (macroDefinition && macroDepth === null) macroDepth = before + 1;
+      else if (macroDepth !== null && braceDepth < macroDepth)
+        macroDepth = null;
+    });
+    cached = {
+      code,
+      decl: code.map(maskGenerics),
+      documentation,
+      literals,
+      macroBodies,
+    };
     lexicalMaskCache.set(lines, cached);
   }
   return cached;
@@ -488,6 +509,8 @@ function declarationSpan(lines, code, start, firstCode, firstRaw, mode) {
 // Macro matcher/replacement tokens and const blocks remain owned by the other
 // scanners rather than being reclassified as trait functions.
 function fnSignatureText(lines, code, start, firstCode, firstRaw) {
+  const { macroBodies } = lexicalMasks(lines);
+  if (macroBodies.has(sourceLineAt(lines, start + 1) - 1)) return undefined;
   let base;
   for (let i = start; i < lines.length; i++) {
     const line = i === start ? firstCode : code[i];
@@ -1925,8 +1948,9 @@ export function audit({
       );
     }
     const hasValueBinding =
-      key.startsWith('fn ') &&
-      [...bindingUp, ...bindingMine].every((entry) => !entry.hasBody);
+      /^(?:const|static|type) /.test(key) ||
+      (key.startsWith('fn ') &&
+        [...bindingUp, ...bindingMine].every((entry) => !entry.hasBody));
     if (
       (/^(?:doc|use|field|variant) /.test(key) || hasValueBinding) &&
       (attrSignature(bindingUp) === attrSignature(bindingMine) ||
@@ -1936,7 +1960,9 @@ export function audit({
       const binding = (e) =>
         JSON.stringify([
           e.attrs.slice().sort(),
-          e.scope ?? '',
+          /^(?:const|static|type) /.test(key)
+            ? (e.moduleScope ?? '')
+            : (e.scope ?? ''),
           e.ordinal ?? null,
           ...(hasValueBinding ? [norm(e.value ?? '')] : []),
         ]);
@@ -2073,6 +2099,7 @@ export function audit({
     if (
       !mine ||
       key.startsWith('fn ') ||
+      /^(?:const|static|type) /.test(key) ||
       rows.length < 2 ||
       mine.length < 2 ||
       !mine.some((row) => row.attrs.length > 0) ||
