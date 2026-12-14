@@ -11,6 +11,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type ComponentRef,
   type ReactElement,
 } from 'react';
@@ -19,6 +20,7 @@ import type {
   WebShellUnavailableModelTooltipHandle,
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
+import { useI18n } from '../i18n';
 import {
   Popover,
   PopoverAnchor,
@@ -36,14 +38,18 @@ export function UnavailableModelTooltip({
   model,
   mount,
   enabled = true,
+  side = 'right',
   children,
 }: {
   model: WebShellUnavailableModel;
   mount?: WebShellUnavailableModelTooltipMount;
   enabled?: boolean;
+  side?: ComponentProps<typeof PopoverContent>['side'];
   children: ReactElement;
 }) {
   const canOpen = enabled && Boolean(mount || model.tooltip);
+  const { isRtl, t } = useI18n();
+  const rtlSide = side === 'left' ? 'right' : side === 'right' ? 'left' : side;
   const [open, setOpen] = useState(false);
   const isOpen = open && canOpen;
   const id = useId();
@@ -185,6 +191,12 @@ export function UnavailableModelTooltip({
           }, OPEN_DELAY_MS);
         }}
         onPointerLeave={closeAfterDelay}
+        onClickCapture={() => {
+          if (!canOpen) return;
+          cancelOpen();
+          cancelClose();
+          setOpen(true);
+        }}
         onFocus={() => {
           if (!canOpen) return;
           cancelOpen();
@@ -200,15 +212,20 @@ export function UnavailableModelTooltip({
       <PopoverContent
         id={id}
         ref={contentRef}
-        side="right"
+        side={isRtl ? rtlSide : side}
         align="start"
-        sideOffset={10}
+        sideOffset={12}
         collisionPadding={8}
         className={styles.card}
         data-web-shell-unavailable-model-tooltip=""
         data-web-shell-toolbar-popover=""
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
+        onFocusOutside={(event) => {
+          // A PopoverAnchor has no trigger for Radix to exempt, so WebKit
+          // re-focusing the tapped row would dismiss the hint as focus-outside.
+          if (containsFocus(event.target)) event.preventDefault();
+        }}
         onPointerEnter={cancelClose}
         onPointerLeave={closeAfterDelay}
         onFocus={cancelClose}
@@ -219,9 +236,12 @@ export function UnavailableModelTooltip({
         onPointerDown={(event) => event.stopPropagation()}
       >
         <PopoverHeader className={styles.header}>
-          <PopoverTitle data-web-shell-unavailable-model-title="">
-            {model.label ?? model.id}
-          </PopoverTitle>
+          <div className={styles.titleRow}>
+            <PopoverTitle data-web-shell-unavailable-model-title="">
+              {model.label ?? model.id}
+            </PopoverTitle>
+            <span>{t('common.disabled')}</span>
+          </div>
           {showFallback ? (
             <PopoverDescription>{fallbackText}</PopoverDescription>
           ) : null}

@@ -4,7 +4,7 @@ import type {
   ChannelPlugin,
   SessionScope,
 } from '@qwen-code/channel-base';
-import { CHANNEL_OUTPUT_MODE_FIELD } from '@qwen-code/channel-base';
+import { CHANNEL_OUTPUT_MODE_FIELD } from '@qwen-code/channel-base/output-mode';
 import { MAX_CHANNEL_DELIVERY_TARGET_ID_LENGTH } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 
 export interface ChannelTypeDescriptor {
@@ -425,12 +425,22 @@ function ensureBuiltins(): Promise<void> {
             ({ callbackPlugin }) => ({ plugin: callbackPlugin }),
           ),
         },
+        {
+          name: 'wecom-webhook',
+          promise: import('@qwen-code/channel-wecom').then(
+            ({ webhookPlugin }) => ({ plugin: webhookPlugin }),
+          ),
+        },
         { name: 'feishu', promise: import('@qwen-code/channel-feishu') },
         {
           name: 'feishu-webhook',
           promise: import('@qwen-code/channel-feishu').then(
             ({ webhookPlugin }) => ({ plugin: webhookPlugin }),
           ),
+        },
+        {
+          name: 'generic-webhook',
+          promise: import('@qwen-code/channel-generic-webhook'),
         },
         { name: 'qqbot', promise: import('@qwen-code/channel-qqbot') },
         { name: 'github', promise: import('@qwen-code/channel-github') },

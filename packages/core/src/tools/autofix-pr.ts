@@ -13,7 +13,6 @@
  */
 
 import { accessSync, constants, statSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
@@ -29,7 +28,6 @@ import {
 } from '../services/shellExecutionService.js';
 import { resolveInteractionMode } from '../core/prompts.js';
 import { getErrorMessage } from '../utils/errors.js';
-import { execCommand } from '../utils/shell-utils.js';
 import { getJsInterpreterCommand } from '../utils/runtime-info.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
@@ -48,10 +46,14 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import {
   backgroundFixOf,
   canonicalWorktreePath,
+  confirmedPrsForTargetDir,
+  consumeInitialSchedule,
   settleBackgroundFix,
   confirmedWatch,
   forgetConfirmedWatch,
+  grantInitialSchedule,
   grantUnattendedFixes,
+  hasInitialSchedule,
   recordConfirmedWatch,
   recordWatchTask,
   revokeUnattendedFixes,
@@ -59,6 +61,12 @@ import {
   type BackgroundFix,
   type ConfirmedWatch,
 } from './autofix-pr-grants.js';
+import {
+  hooksMayRunPrCode,
+  inspectConfirmedWatch,
+  probeRoundBeginSkip,
+  resetHooksConfigCacheForTests,
+} from './autofix-pr-watch-check.js';
 
 export const AUTOFIX_PR_COMMANDS = [
   'prepare',
@@ -68,6 +76,8 @@ export const AUTOFIX_PR_COMMANDS = [
   'sync',
   'reply',
   'rerun',
+  'round-begin',
+  'round-finish',
   'schedule',
   'fix-end',
   'status',
@@ -85,31 +95,46 @@ export interface AutofixPrParams {
   host?: string;
   take_over?: boolean;
   in_place?: boolean;
+  watch?: boolean;
   task?: string;
   run_id?: string;
+  job_ids?: number[];
   lines?: number;
   plan?: string;
   no_post?: boolean;
+  no_resolve?: boolean;
   discard?: boolean;
+  skip_push?: boolean;
   every?: number;
   no_reply?: boolean;
   instructions?: boolean;
   again?: boolean;
   attempt?: string;
+  snapshot_round?: string;
 }
 
 type OptionName = Exclude<keyof AutofixPrParams, 'command' | 'pr'>;
 
 /** The options each command takes; any other is a refusal. */
 const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
-  prepare: ['repo', 'host', 'take_over', 'in_place'],
+  prepare: ['repo', 'host', 'take_over', 'in_place', 'watch'],
   snapshot: ['repo', 'host', 'task'],
-  'ci-log': ['run_id', 'lines', 'task'],
-  push: ['task'],
+  'ci-log': ['run_id', 'job_ids', 'lines', 'task'],
+  push: ['task', 'snapshot_round'],
   sync: ['discard', 'task'],
-  reply: ['plan', 'no_post', 'task'],
+  reply: ['plan', 'no_post', 'no_resolve', 'task'],
   rerun: ['run_id', 'task'],
-  schedule: ['every', 'no_reply', 'instructions', 'again'],
+  'round-begin': ['discard', 'lines', 'task'],
+  'round-finish': [
+    'plan',
+    'task',
+    'snapshot_round',
+    'skip_push',
+    'discard',
+    'no_post',
+    'no_resolve',
+  ],
+  schedule: ['every', 'no_reply', 'no_resolve', 'instructions', 'again'],
   'fix-end': ['attempt', 'task'],
   status: [],
   cleanup: ['take_over'],
@@ -117,19 +142,26 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
   attended: [],
 };
 
+/** Shared with `ci-log --job-ids`; a test pins the two to the same value. */
+export const MAX_JOB_IDS = 100;
+
 const REQUIRED: Partial<Record<AutofixPrCommand, readonly OptionName[]>> = {
   prepare: ['repo'],
   'ci-log': ['run_id'],
   reply: ['plan'],
   rerun: ['run_id'],
+  'round-finish': ['plan'],
   'fix-end': ['attempt'],
 };
 
 const BOOLEAN_OPTIONS = new Set<OptionName>([
   'take_over',
   'in_place',
+  'watch',
   'no_post',
+  'no_resolve',
   'discard',
+  'skip_push',
   'no_reply',
   'instructions',
   'again',
@@ -147,6 +179,8 @@ const STRING_SHAPES: Readonly<Partial<Record<OptionName, RegExp>>> = {
   run_id: /^\d{1,15}$/,
   // The id the session opened a background fix's attempt with.
   attempt: /^[0-9a-f]{12}$/,
+  // The roundId printed by the initiating snapshot / fix-end.
+  snapshot_round: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/,
 };
 
 /** Every helper finishes well within this; `push` gives hooks nine minutes. */
@@ -205,6 +239,20 @@ export function validateAutofixPrParams(
       if (!Number.isSafeInteger(value) || (value as number) < 1) {
         return `"${key}" must be a positive integer.`;
       }
+    } else if (option === 'job_ids') {
+      if (!Array.isArray(value)) {
+        return '"job_ids" must be an array of positive integers.';
+      }
+      for (const item of value) {
+        if (!Number.isSafeInteger(item) || item < 1) {
+          return '"job_ids" entries must be positive integers.';
+        }
+      }
+      // Count distinct ids, as `ci-log --job-ids` does: 60 failed checks over
+      // 55 jobs are 101 entries but one fetch set the CLI accepts.
+      if (new Set(value).size > MAX_JOB_IDS) {
+        return `"job_ids" accepts at most ${MAX_JOB_IDS} job ids.`;
+      }
     } else {
       if (typeof value !== 'string' || value === '') {
         return `"${key}" must be a non-empty string.`;
@@ -222,6 +270,20 @@ export function validateAutofixPrParams(
     if (params[option] === undefined) {
       return `"${command}" needs "${option}".`;
     }
+  }
+  if (
+    command === 'prepare' &&
+    params.watch === true &&
+    params.in_place !== true
+  ) {
+    return '"watch" needs "in_place".';
+  }
+  if (
+    command === 'round-finish' &&
+    params.discard === true &&
+    params.skip_push !== true
+  ) {
+    return '"discard" needs "skip_push" on "round-finish".';
   }
   return null;
 }
@@ -253,15 +315,28 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   };
   value('repo', params.repo);
   value('host', params.host);
+  if (params.job_ids && params.job_ids.length > 0) {
+    for (const id of params.job_ids) {
+      if (!Number.isSafeInteger(id) || id < 1) {
+        throw new TypeError(`autofix-pr: invalid job_id ${JSON.stringify(id)}`);
+      }
+    }
+    const unique = [...new Set(params.job_ids)];
+    value('job-ids', unique.join(','));
+  }
   value('lines', params.lines);
   value('every', params.every);
   value('task', params.task);
   value('attempt', params.attempt);
+  value('snapshot-round', params.snapshot_round);
   flag('take-over', params.take_over);
   flag('in-place', params.in_place);
+  flag('watch', params.watch);
   flag('no-post', params.no_post);
   flag('discard', params.discard);
+  flag('skip-push', params.skip_push);
   flag('no-reply', params.no_reply);
+  flag('no-resolve', params.no_resolve);
   flag('instructions', params.instructions);
   flag('again', params.again);
   return args;
@@ -275,32 +350,59 @@ const WATCH_COMMANDS = new Set<AutofixPrCommand>([
   'push',
   'reply',
   'rerun',
+  'round-begin',
+  'round-finish',
   'schedule',
   'fix-end',
   'cleanup',
 ]);
 
+/**
+ * Helpers that consume the one-shot initial-schedule eligibility right before
+ * running: `schedule` itself (at most once) and every round helper that may
+ * surface untrusted PR content into the session.
+ */
+export const INITIAL_SCHEDULE_REVOKE_COMMANDS = new Set<AutofixPrCommand>([
+  'schedule',
+  'round-begin',
+  'round-finish',
+  'snapshot',
+  'ci-log',
+  'sync',
+  'push',
+  'reply',
+  'rerun',
+  'fix-end',
+]);
+
 export type AutofixPrWatchMatch =
   | 'take-over'
+  | 'initial'
   | 'confirmed'
   | 'unconfirmed'
   | 'none';
 
 /**
  * The `watch` rules match besides `command`, derived, never the model's: a
- * take-over is `take-over`; a helper of a watch this session prepared
- * through the tool, from this clone, and `status` still lists as that one
- * is `confirmed`, of any other `unconfirmed`. The skill's rules name
- * `watch:confirmed`, so they let through only the watches the user started
- * or resumed here, while a rule naming `command` alone — a deny rule above
- * all — covers every call of that helper.
+ * take-over is `take-over`; the single initial `schedule` right after
+ * `prepare` (before any round helper has read untrusted PR content) is
+ * `initial`; a helper of a watch this session prepared through the tool, from
+ * this clone, and `status` still lists as that one is `confirmed`, of any
+ * other `unconfirmed`. The skill's rules name `watch:confirmed` (and
+ * `watch:initial` for that one-shot `schedule`), so they let through only the
+ * watches the user started or resumed here, while a rule naming `command`
+ * alone — a deny rule above all — covers every call of that helper.
  */
 export function autofixPrWatchMatch(
   params: AutofixPrParams,
   watchConfirmed: boolean,
+  initialSchedule = false,
 ): AutofixPrWatchMatch {
   if (params.take_over === true) return 'take-over';
   if (!WATCH_COMMANDS.has(params.command)) return 'none';
+  if (params.command === 'schedule' && watchConfirmed && initialSchedule) {
+    return 'initial';
+  }
   return watchConfirmed ? 'confirmed' : 'unconfirmed';
 }
 
@@ -364,6 +466,7 @@ function autofixPrLaunch(): { executable: string; args: string[] } {
 /** Test-only: finds the CLI again on the next call. */
 export function resetAutofixPrLaunchForTests(): void {
   launch = undefined;
+  resetHooksConfigCacheForTests();
 }
 
 export interface AutofixPrRun {
@@ -533,12 +636,7 @@ interface WatchStatusLike {
   repo?: unknown;
   host?: unknown;
   preparedAt?: unknown;
-  thisSession?: unknown;
-  ended?: unknown;
   worktreePath?: unknown;
-  worktreeExists?: unknown;
-  gitTrusted?: unknown;
-  inPlace?: unknown;
 }
 
 /** Whether `status` lists `watch` as the one `prepared` recorded. */
@@ -559,34 +657,12 @@ function listsPrepared(
   );
 }
 
-async function listedWatches(
-  config: Config,
-  pr: number,
-  signal: AbortSignal,
-): Promise<WatchStatusLike[] | { refused: string }> {
-  // Ownership only: `--no-work` skips the git scan of the worktree.
-  const run = await runAutofixPrHelper(
-    config,
-    ['status', String(pr), '--no-work'],
-    signal,
-  );
-  if (run.failure || run.exitCode !== 0) {
-    return {
-      refused: `\`autofix-pr status ${pr}\` failed: ${run.failure ?? (run.stderr.trim() || `exit ${run.exitCode}`)}`,
-    };
-  }
-  const parsed = lastJsonLine(run.stdout) as { watches?: unknown } | undefined;
-  if (!parsed || !Array.isArray(parsed.watches)) {
-    return { refused: `\`autofix-pr status ${pr}\` printed no status` };
-  }
-  return parsed.watches as WatchStatusLike[];
-}
-
 /**
  * Whether a helper call acts on the watch this session prepared: the state
  * file the helper reads sits in reach of a round's code, so it must still
  * name that watch — the repository, `preparedAt`, the worktree — and this
- * session, not ended.
+ * session, not ended, with a trusted git directory anchored to this clone.
+ * Checked in-process without spawning a second `qwen autofix-pr status` CLI.
  */
 async function stillPrepared(
   config: Config,
@@ -596,20 +672,8 @@ async function stillPrepared(
 ): Promise<'confirmed' | 'unconfirmed' | 'hooks'> {
   const prepared = preparedWatch(config, pr);
   if (!prepared) return 'unconfirmed';
-  const watches = await listedWatches(config, pr, signal);
-  if (!Array.isArray(watches)) return 'unconfirmed';
-  const watch = watches.find((w) => w.pr === pr);
-  if (
-    watch === undefined ||
-    !listsPrepared(prepared, watch) ||
-    watch.thisSession !== true ||
-    watch.ended !== null ||
-    // A git directory the tree can write — a submodule's embedded one, say
-    // — hands the helper's git commands a config the PR controls.
-    watch.gitTrusted !== true
-  ) {
-    return 'unconfirmed';
-  }
+  const inspected = await inspectConfirmedWatch(config, prepared, signal);
+  if (!inspected.ok) return 'unconfirmed';
   // These run git hooks in the worktree. When a hook may run what the PR's
   // tree holds, a watch whose fixes ask must ask for them too. A grant of
   // unattended fixes answers for the hooks as well: its fix agent already
@@ -623,78 +687,18 @@ async function stillPrepared(
 }
 
 /** The helpers that run git commands with hooks in the worktree. */
-const HOOK_COMMANDS = new Set<AutofixPrCommand>(['sync', 'push']);
-
-/** The hooks a `push` or a `sync` (fetch, merge, switch) makes git run. */
-const PUSH_SYNC_HOOKS = [
-  'pre-push',
-  'post-checkout',
-  'post-merge',
-  'reference-transaction',
-];
-
-/**
- * Whether a `push` or `sync` may run code the PR's tree controls through a
- * git hook. A relative `core.hooksPath` (husky's `.husky`) resolves inside
- * the worktree, so the tree supplies the hooks; and a hook installed in the
- * clone's own hooks directory may be a dispatcher (pre-commit, lefthook,
- * husky 4) that runs what a config file in the tree says. So any such hook
- * counts, wherever it lives. Unknown counts as yes.
- */
-async function hooksMayRunPrCode(
-  worktree: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  const git = (...args: string[]) =>
-    execCommand('git', ['-C', worktree, ...args], {
-      preserveOutputOnError: true,
-      signal,
-      timeout: 10_000,
-      windowsHide: true,
-    });
-  try {
-    const configured = await git('config', '--get', 'core.hooksPath');
-    let dir: string;
-    if (configured.code === 1 && configured.stdout.trim() === '') {
-      const common = await git('rev-parse', '--git-common-dir');
-      if (common.code !== 0) return true;
-      dir = path.join(path.resolve(worktree, common.stdout.trim()), 'hooks');
-    } else if (configured.code === 0) {
-      const value = configured.stdout.trim();
-      const expanded =
-        value === '~' || value.startsWith('~/')
-          ? path.join(os.homedir(), value.slice(1))
-          : value;
-      dir = path.resolve(worktree, expanded);
-      const inside = path.relative(worktree, canonicalWorktreePath(dir));
-      if (
-        inside !== '..' &&
-        !inside.startsWith(`..${path.sep}`) &&
-        !path.isAbsolute(inside)
-      ) {
-        return true;
-      }
-    } else {
-      return true;
-    }
-    return PUSH_SYNC_HOOKS.some((hook) => {
-      try {
-        return statSync(path.join(dir, hook)).isFile();
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return true;
-  }
-}
+const HOOK_COMMANDS = new Set<AutofixPrCommand>([
+  'sync',
+  'push',
+  'round-begin',
+  'round-finish',
+]);
 
 /**
  * Whether the fixes of a watch may run unattended: this session prepared
- * it through the tool, GitHub then said its author can push, and `status`
- * still lists it as this session's, not ended, with that worktree. The
- * state file `status` reads is in reach of a round's code, so it only ever
- * narrows what the confirmed watch allows.
+ * it through the tool, GitHub then said its author can push, and the on-disk
+ * watch state and git trust anchor still confirm it as this session's, not
+ * ended, with that worktree. Checked in-process without spawning `status`.
  */
 export async function checkUnattendedWatch(
   config: Config,
@@ -712,48 +716,11 @@ export async function checkUnattendedWatch(
       refused: `the author of PR #${pr} cannot push to the repository, so its code is never run unattended`,
     };
   }
-  const watches = await listedWatches(config, pr, signal);
-  if (!Array.isArray(watches)) return watches;
-  const watch = watches.find(
-    (w) =>
-      w.pr === pr &&
-      typeof w.repo === 'string' &&
-      w.repo.toLowerCase() === prepared.repo.toLowerCase(),
-  );
-  if (!watch) {
-    return {
-      refused: `PR #${pr} of ${prepared.repo} has no watch in this clone`,
-    };
-  }
-  if (
-    prepared.host !== null &&
-    (typeof watch.host !== 'string' ||
-      watch.host.toLowerCase() !== prepared.host.toLowerCase())
-  ) {
-    return { refused: `PR #${pr} here is a watch of another host` };
-  }
-  if (watch.thisSession !== true) {
-    return { refused: `PR #${pr} is watched by another session` };
-  }
-  if ((watch.preparedAt ?? null) !== prepared.preparedAt) {
-    return {
-      refused: `the watch of PR #${pr} was prepared again elsewhere since`,
-    };
-  }
-  if (watch.ended !== null) {
-    return { refused: `the watch of PR #${pr} was ended` };
-  }
-  if (watch.inPlace === true) {
-    return {
-      refused: `PR #${pr} is an in-place watch: its fixes run in the user's own checkout, always attended`,
-    };
-  }
-  if (
-    watch.worktreeExists !== true ||
-    typeof watch.worktreePath !== 'string' ||
-    canonicalWorktreePath(watch.worktreePath) !== prepared.worktree
-  ) {
-    return { refused: `the worktree of PR #${pr} is not the one prepared` };
+  const inspected = await inspectConfirmedWatch(config, prepared, signal, {
+    forUnattended: true,
+  });
+  if (!inspected.ok) {
+    return { refused: inspected.reason };
   }
   return { watch: prepared };
 }
@@ -765,6 +732,7 @@ interface PreparedLike {
   authorCanPush?: unknown;
   tookOver?: unknown;
   inPlace?: unknown;
+  inPlaceWatch?: unknown;
 }
 
 /** How long `cleanup` waits for a stopped fix agent to end. */
@@ -774,6 +742,18 @@ const FIX_STOP_WAIT_MS = 15_000;
  * frames `--trace-warnings` adds. The helpers this tool runs print none
  * (`NODE_NO_WARNINGS`); this covers one started otherwise. */
 const NODE_WARNING = /^\(node:\d+\) |^\(Use `node --trace-|^at /;
+
+/**
+ * Refusal codes that prove a watch this session previously confirmed is no
+ * longer owned here (stopped elsewhere, taken over, or missing). Does not
+ * include `pr_closed` (the round still needs `cleanup` to run confirmed) or
+ * `task_replaced` (a reschedule within this session keeps ownership).
+ */
+const WATCH_LOST_REFUSAL_CODES = new Set([
+  'not_prepared',
+  'watch_stopped',
+  'watched_elsewhere',
+]);
 
 /**
  * A helper's coded refusal: the JSON line it prints last on stderr —
@@ -845,6 +825,10 @@ class AutofixPrInvocation extends BaseToolInvocation<
   private shownWatch: ConfirmedWatch | undefined;
   /** Found when the permission was: the call acts on a watch prepared here. */
   private watchConfirmed = false;
+  /** Found when the permission was: one-shot initial schedule after prepare. */
+  private initialSchedule = false;
+  /** Read-only short-circuit payload for stale/busy `round-begin` calls. */
+  private roundBeginSkip: Record<string, unknown> | null = null;
   /** Found when the permission was: the shell route's rules deny it. */
   private shellDenial: string | null = null;
   /** Found when the permission was: an ask rule of the shell route names it. */
@@ -910,6 +894,59 @@ class AutofixPrInvocation extends BaseToolInvocation<
   }
 
   /**
+   * The shell routes this call runs: its own, and for a composite every
+   * helper it runs in-process. A rule naming `push` names work `round-finish`
+   * does, so matching the top-level command alone would let it through.
+   */
+  private shellCommands(): string[] {
+    const p = this.params;
+    const inner: AutofixPrParams[] = [];
+    if (p.command === 'round-begin') {
+      // `syncForRoundBegin` runs plain `sync` and, outside in-place, escalates
+      // leftovers to `sync --discard`; with `discard: true`, the automatic
+      // resync retry still runs plain `sync`. `asShell` does not read disk or
+      // trust an in-memory `inPlace` flag that could be stale, so both
+      // variants are always matched.
+      inner.push(
+        { command: 'sync', pr: p.pr, task: p.task },
+        { command: 'sync', pr: p.pr, task: p.task, discard: true },
+        { command: 'snapshot', pr: p.pr, task: p.task },
+        { command: 'ci-log', pr: p.pr, task: p.task, lines: p.lines },
+      );
+    } else if (p.command === 'round-finish') {
+      if (p.skip_push !== true) {
+        inner.push(
+          { command: 'sync', pr: p.pr, task: p.task },
+          {
+            command: 'push',
+            pr: p.pr,
+            task: p.task,
+            snapshot_round: p.snapshot_round,
+          },
+        );
+      } else if (p.discard === true) {
+        inner.push({
+          command: 'sync',
+          pr: p.pr,
+          task: p.task,
+          discard: true,
+        });
+      }
+      inner.push({
+        command: 'reply',
+        pr: p.pr,
+        task: p.task,
+        plan: p.plan,
+        no_post: p.no_post,
+        no_resolve: p.no_resolve,
+      });
+    }
+    return [p, ...inner].map(
+      (params) => `qwen autofix-pr ${autofixPrArgs(params).join(' ')}`,
+    );
+  }
+
+  /**
    * A rule that denies the shell route of this helper — `Bash`, or one
    * naming `qwen autofix-pr` — denies this call too: it runs the same
    * program, with the repository's git hooks.
@@ -917,25 +954,28 @@ class AutofixPrInvocation extends BaseToolInvocation<
   private async asShell(): Promise<{ denial: string | null; asks: boolean }> {
     const pm = this.config.getPermissionManager?.();
     if (!pm) return { denial: null, asks: false };
-    const command = `qwen ${this.getDescription()}`;
-    const ctx = buildPermissionCheckContext(
-      ToolNames.SHELL,
-      { command },
-      this.config.getTargetDir(),
-    );
-    const { finalPermission, pmForcedAsk } = await evaluatePermissionRules(
-      pm,
-      'ask',
-      ctx,
-    );
-    return {
-      denial:
-        finalPermission === 'deny'
-          ? `a permission rule denies \`${command}\` as a shell command, so the tool does not run it either`
-          : null,
+    let asks = false;
+    for (const command of this.shellCommands()) {
+      const ctx = buildPermissionCheckContext(
+        ToolNames.SHELL,
+        { command },
+        this.config.getTargetDir(),
+      );
+      const { finalPermission, pmForcedAsk } = await evaluatePermissionRules(
+        pm,
+        'ask',
+        ctx,
+      );
+      if (finalPermission === 'deny') {
+        return {
+          denial: `a permission rule denies \`${command}\` as a shell command, so the tool does not run it either`,
+          asks,
+        };
+      }
       // An ask rule for it there asks here too: no skill rule overrides it.
-      asks: pmForcedAsk,
-    };
+      asks = asks || pmForcedAsk;
+    }
+    return { denial: null, asks };
   }
 
   override async getDefaultPermission(
@@ -963,14 +1003,31 @@ class AutofixPrInvocation extends BaseToolInvocation<
       mode !== ApprovalMode.YOLO &&
       mode !== ApprovalMode.PLAN
     ) {
+      const checkSignal = signal ?? new AbortController().signal;
+      if (this.params.command === 'round-begin') {
+        const skip = await probeRoundBeginSkip(
+          this.config,
+          this.params.pr!,
+          this.params.task,
+          checkSignal,
+        );
+        if (skip !== null) {
+          this.roundBeginSkip = skip;
+          return 'allow';
+        }
+      }
       const found = await stillPrepared(
         this.config,
         this.params.command,
         this.params.pr!,
-        signal ?? new AbortController().signal,
+        checkSignal,
       );
       this.watchConfirmed = found === 'confirmed';
       this.prHooks = found === 'hooks';
+      this.initialSchedule =
+        this.params.command === 'schedule' &&
+        this.watchConfirmed &&
+        hasInitialSchedule(this.config.getSessionId(), this.params.pr!);
     }
     return 'ask';
   }
@@ -1000,7 +1057,11 @@ class AutofixPrInvocation extends BaseToolInvocation<
   getPermissionMatchParams(): Record<string, unknown> {
     return {
       ...this.params,
-      watch: autofixPrWatchMatch(this.params, this.watchConfirmed),
+      watch: autofixPrWatchMatch(
+        this.params,
+        this.watchConfirmed,
+        this.initialSchedule,
+      ),
     };
   }
 
@@ -1030,7 +1091,11 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
       return details;
     }
-    const watch = autofixPrWatchMatch(this.params, this.watchConfirmed);
+    const watch = autofixPrWatchMatch(
+      this.params,
+      this.watchConfirmed,
+      this.initialSchedule,
+    );
     // A start, a new schedule, a take-over and a helper of a watch not
     // started here are asked each time: a saved rule would let any later
     // one through.
@@ -1066,16 +1131,21 @@ class AutofixPrInvocation extends BaseToolInvocation<
     }
     if (this.params.command === 'prepare') {
       if (this.params.in_place) {
-        return `Starts an in-place watch of PR #${pr}: the fix agent works in your own checkout of the PR branch, in the foreground; the round pushes what the branch holds — your commits included — and replies on the PR.`;
+        return this.params.take_over
+          ? `Takes the in-place watch of PR #${pr} over from any other session that holds it: the fix agent works in your own checkout of the PR branch, in the foreground; rounds push what the branch holds — your commits included — and reply on the PR (resolving fixed review threads unless --no-resolve).`
+          : `Starts an in-place watch of PR #${pr}: the fix agent works in your own checkout of the PR branch, in the foreground; rounds push what the branch holds — your commits included — and reply on the PR (resolving fixed review threads unless --no-resolve).`;
       }
       return this.params.take_over
-        ? `Takes the watch of PR #${pr} over from any other session that holds it: from now on its rounds push to the PR branch and reply on the PR without asking.`
-        : `Starts or resumes this session's watch of PR #${pr}: from now on its rounds push to the PR branch and reply on the PR without asking.`;
+        ? `Takes the watch of PR #${pr} over from any other session that holds it: from now on its rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`
+        : `Starts or resumes this session's watch of PR #${pr}: from now on its rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`;
     }
     if (this.params.command === 'cleanup' && this.params.take_over) {
       return `Stops the watch of PR #${pr}, taking it from any other session that holds it.`;
     }
-    if (this.params.command === 'schedule' && watch === 'confirmed') {
+    if (
+      this.params.command === 'schedule' &&
+      (watch === 'confirmed' || watch === 'initial')
+    ) {
       return `Records the scheduled task of the watch of PR #${pr}, replacing any it has.`;
     }
     if (this.prHooks) {
@@ -1091,21 +1161,79 @@ class AutofixPrInvocation extends BaseToolInvocation<
    * its fixes run without asking too, and so in the background.
    */
   private annotateStatus(out: string): string {
-    const parsed = lastJsonLine(out) as { watches?: unknown } | undefined;
+    const parsed = lastJsonLine(out) as
+      | { watches?: unknown; unreadable?: unknown }
+      | undefined;
     if (!parsed || !Array.isArray(parsed.watches)) return out;
+    const sessionId = this.config.getSessionId();
+    const seenPrs = new Set<number>();
     for (const watch of parsed.watches as Array<Record<string, unknown>>) {
       if (watch === null || typeof watch !== 'object') continue;
+      const pr = typeof watch['pr'] === 'number' ? watch['pr'] : undefined;
+      if (pr !== undefined) seenPrs.add(pr);
       const prepared =
-        typeof watch['pr'] === 'number'
-          ? preparedWatch(this.config, watch['pr'])
-          : undefined;
+        pr !== undefined ? preparedWatch(this.config, pr) : undefined;
       const here = prepared !== undefined && listsPrepared(prepared, watch);
-      watch['preparedHere'] = here;
+      const ended = watch['ended'] !== undefined && watch['ended'] !== null;
+      const lost =
+        prepared !== undefined &&
+        (!here || watch['thisSession'] === false || ended);
+      if (lost) {
+        forgetConfirmedWatch(sessionId, pr!);
+      }
+      const activeHere = here && !lost;
+      watch['preparedHere'] = activeHere;
       // Its fix agent runs without asking, so in the background.
       watch['unattended'] =
-        here &&
-        unattendedFixGranted(this.config.getSessionId(), prepared.worktree);
+        activeHere &&
+        prepared !== undefined &&
+        unattendedFixGranted(sessionId, prepared.worktree);
     }
+    const unreadable = Array.isArray(parsed.unreadable)
+      ? parsed.unreadable
+      : [];
+    if (unreadable.length === 0) {
+      for (const pr of confirmedPrsForTargetDir(
+        sessionId,
+        this.config.getTargetDir(),
+      )) {
+        if (
+          (this.params.pr === undefined || this.params.pr === pr) &&
+          !seenPrs.has(pr)
+        ) {
+          forgetConfirmedWatch(sessionId, pr);
+        }
+      }
+    }
+    return JSON.stringify(parsed);
+  }
+
+  /**
+   * Adds `preparedHere` and `unattended` to `round-begin`'s JSON summary so a
+   * round does not need a separate `status` call beforehand.
+   */
+  private annotateRoundBegin(out: string): string {
+    const parsed = lastJsonLine(out) as Record<string, unknown> | undefined;
+    if (!parsed || typeof parsed !== 'object') return out;
+    const pr = typeof parsed['pr'] === 'number' ? parsed['pr'] : this.params.pr;
+    const watch = parsed['watch'] as Record<string, unknown> | undefined;
+    const prepared =
+      pr !== undefined ? preparedWatch(this.config, pr) : undefined;
+    const here =
+      prepared !== undefined &&
+      watch !== undefined &&
+      typeof watch === 'object' &&
+      listsPrepared(prepared, {
+        pr,
+        repo: parsed['repo'],
+        host: parsed['host'],
+        preparedAt: watch['preparedAt'],
+        worktreePath: watch['worktreePath'],
+      });
+    parsed['preparedHere'] = here;
+    parsed['unattended'] =
+      here &&
+      unattendedFixGranted(this.config.getSessionId(), prepared.worktree);
     return JSON.stringify(parsed);
   }
 
@@ -1138,6 +1266,20 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     }
     const sessionId = this.config.getSessionId();
+    if (
+      this.params.pr !== undefined &&
+      INITIAL_SCHEDULE_REVOKE_COMMANDS.has(this.params.command)
+    ) {
+      consumeInitialSchedule(sessionId, this.params.pr);
+    }
+    // The skip stands in for the helper, so it burns the one-shot grant the
+    // same way and in the same place: its payload is workspace-derived text
+    // the model reads with no prompt, and a round that surfaced it must not
+    // leave `watch:initial` armed for a later `schedule`.
+    if (this.roundBeginSkip) {
+      const out = JSON.stringify(this.roundBeginSkip);
+      return { llmContent: out, returnDisplay: out };
+    }
     if (this.params.pr !== undefined && this.params.command !== 'status') {
       await settleBackgroundFix({ pr: this.params.pr });
     }
@@ -1187,6 +1329,16 @@ class AutofixPrInvocation extends BaseToolInvocation<
       // signal is reported as it was.
       const coded =
         !run.failure && run.exitCode === 1 ? codedRefusal(run.stderr) : null;
+      if (
+        coded &&
+        this.params.pr !== undefined &&
+        preparedWatch(this.config, this.params.pr) !== undefined
+      ) {
+        const code = (JSON.parse(coded.line) as { refused: string }).refused;
+        if (WATCH_LOST_REFUSAL_CODES.has(code)) {
+          forgetConfirmedWatch(sessionId, this.params.pr);
+        }
+      }
       const message = [
         coded
           ? `autofix-pr ${this.params.command} refused: ${coded.line}`
@@ -1206,6 +1358,10 @@ class AutofixPrInvocation extends BaseToolInvocation<
     if (this.params.command === 'schedule') this.recordTask(sessionId, out);
     if (this.params.command === 'status' && !run.truncated) {
       const annotated = this.annotateStatus(out);
+      return { llmContent: annotated, returnDisplay: annotated };
+    }
+    if (this.params.command === 'round-begin' && !run.truncated) {
+      const annotated = this.annotateRoundBegin(out);
       return { llmContent: annotated, returnDisplay: annotated };
     }
     if (this.params.command === 'cleanup') {
@@ -1246,7 +1402,12 @@ class AutofixPrInvocation extends BaseToolInvocation<
     // Under the task this session scheduled, whatever the turn copied.
     const run = await runAutofixPrHelper(
       this.config,
-      autofixPrArgs({ ...this.params, task: fix.task.task }),
+      [
+        ...autofixPrArgs({ ...this.params, task: fix.task.task }),
+        ...(['completed', 'failed', 'cancelled'].includes(ended.status)
+          ? [`--outcome=${ended.status}`]
+          : []),
+      ],
       signal,
     );
     // A refusal leaves the attempt to claim again (a helper busy with the
@@ -1270,11 +1431,11 @@ class AutofixPrInvocation extends BaseToolInvocation<
     fix.claim();
     // The watch's options as this session's `schedule` printed them: the
     // turn goes on with these, whatever the follow-up it read said.
-    const { task, reply, instructions } = fix.task;
+    const { task, reply, resolve, instructions } = fix.task;
     const out = JSON.stringify({
       ...(printed !== null && typeof printed === 'object' ? printed : {}),
       agent: ended,
-      watch: { task, reply, instructions },
+      watch: { task, reply, resolve: resolve ?? true, instructions },
     });
     return { llmContent: out, returnDisplay: out };
   }
@@ -1333,7 +1494,12 @@ class AutofixPrInvocation extends BaseToolInvocation<
    * goes on with these options, whatever the state file says later. */
   private recordTask(sessionId: string, out: string): void {
     const printed = lastJsonLine(out) as
-      | { task?: unknown; reply?: unknown; instructions?: unknown }
+      | {
+          task?: unknown;
+          reply?: unknown;
+          resolve?: unknown;
+          instructions?: unknown;
+        }
       | undefined;
     if (
       typeof printed?.task === 'string' &&
@@ -1343,6 +1509,9 @@ class AutofixPrInvocation extends BaseToolInvocation<
       recordWatchTask(sessionId, this.params.pr!, {
         task: printed.task,
         reply: printed.reply,
+        ...(typeof printed.resolve === 'boolean'
+          ? { resolve: printed.resolve }
+          : {}),
         instructions: printed.instructions,
       });
     }
@@ -1408,6 +1577,16 @@ class AutofixPrInvocation extends BaseToolInvocation<
       inPlace: reported.inPlace === true,
       authorCanPush: reported.authorCanPush === true,
     });
+    const allowInitialSchedule =
+      reported.authorCanPush === true &&
+      (reported.inPlace !== true ||
+        this.params.watch === true ||
+        reported.inPlaceWatch === true);
+    if (allowInitialSchedule) {
+      grantInitialSchedule(sessionId, pr);
+    } else {
+      consumeInitialSchedule(sessionId, pr);
+    }
   }
 
   private async grant(signal: AbortSignal): Promise<ToolResult> {
@@ -1515,32 +1694,52 @@ export class AutofixPrTool extends BaseDeclarativeTool<
           in_place: {
             type: 'boolean',
             description:
-              "--in-place (prepare): fix in the user's own checkout of the PR head branch — attended, one round per start, nothing ever discarded.",
+              "--in-place (prepare): fix in the user's own checkout of the PR head branch — attended, never unattended or background, nothing ever discarded.",
+          },
+          watch: {
+            type: 'boolean',
+            description:
+              '--watch (prepare, with --in-place): record consent for scheduled in-place rounds.',
           },
           task: {
             type: 'string',
             description:
-              "The round's task id (snapshot, ci-log, push, sync, reply, rerun): --task.",
+              "The round's task id (snapshot, ci-log, push, sync, reply, rerun, round-begin, round-finish): --task.",
           },
           run_id: {
             type: 'string',
             description: 'The workflow run id (ci-log, rerun).',
           },
+          job_ids: {
+            type: 'array',
+            items: { type: 'integer' },
+            description:
+              'Failed Actions job ids from `ci_failed.jobId` (ci-log --job-ids) to fetch directly without listing every job of the run.',
+          },
           lines: {
             type: 'integer',
-            description: 'ci-log --lines.',
+            description: 'ci-log / round-begin --lines.',
           },
           plan: {
             type: 'string',
-            description: 'Path of the reply plan (reply).',
+            description: 'Path of the reply plan (reply, round-finish).',
           },
           no_post: {
             type: 'boolean',
-            description: 'reply --no-post.',
+            description: 'reply / round-finish --no-post.',
+          },
+          no_resolve: {
+            type: 'boolean',
+            description: 'reply / round-finish / schedule --no-resolve.',
           },
           discard: {
             type: 'boolean',
-            description: 'sync --discard.',
+            description:
+              'sync / round-begin / round-finish (with skip_push) --discard.',
+          },
+          skip_push: {
+            type: 'boolean',
+            description: 'round-finish --skip-push.',
           },
           every: {
             type: 'integer',
@@ -1562,6 +1761,11 @@ export class AutofixPrTool extends BaseDeclarativeTool<
             type: 'string',
             description:
               "The background fix's attempt, from its completion notification (fix-end): --attempt.",
+          },
+          snapshot_round: {
+            type: 'string',
+            description:
+              'push / round-finish --snapshot-round (the roundId from the initiating snapshot, round-begin, or fix-end).',
           },
         },
         required: ['command'],

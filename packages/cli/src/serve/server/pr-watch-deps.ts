@@ -4,9 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { BoundPromptLanguage } from '@qwen-code/channel-base';
+import { fetchGitHubPullRequestCommentActivity } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  changeLink,
+  lifecyclePrKey,
+  linkedTasks,
+} from '../routes/pr-link-lifecycle.js';
+import { resolvePrRecipients } from './pr-watch-drain.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
-import { defaultPrWatchDir } from './pr-watch-store.js';
+import { defaultPrWatchDir, defaultPrWatchUiDir } from './pr-watch-store.js';
 import { readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
 import {
   normalizeWatchHost,
@@ -18,6 +27,10 @@ import type {
   PrWatchRecipient,
   PrWatchWakeOutcome,
 } from './pr-watch-drain.js';
+import type {
+  HostedGithubChannel,
+  PrWatchSubscription,
+} from './pr-watch-config.js';
 import {
   scanWorkspaceBindings,
   type SessionPrBindingSummary,
@@ -26,6 +39,10 @@ import {
   admitSessionPrompt,
   type SessionPromptAdmissionDeps,
 } from '../routes/session-prompt-admission.js';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
 import { cloneWorktreesOf } from '../routes/autofix-pr-watches.js';
 import {
   autofixPrPaths,
@@ -66,6 +83,20 @@ type PrWatchRestore = (input: {
 
 export interface PrWatchDepsSources {
   workspaceRegistry: WorkspaceRegistry;
+  /**
+   * The effective subscription (master §6): the operator's explicit setting,
+   * or the deprecated per-host channel alias when none was set. `anyEvents`
+   * gates prompt drain only; UI observation also runs with an empty set.
+   */
+  subscription: PrWatchSubscription;
+  /** Applies to both the setting and the alias. */
+  wakeDormant: boolean;
+  /**
+   * The prompt language for both seams, resolved once at boot. One value for
+   * both so the observation and the drain cannot disagree about the locale
+   * within one boot. Absent means English.
+   */
+  language?: BoundPromptLanguage;
   /** Late-bound: the serve app is built after the refresh timer starts. */
   archiveCoordinator: () => SessionArchiveCoordinator | undefined;
   /**
@@ -78,11 +109,12 @@ export interface PrWatchDepsSources {
     | undefined;
   restore: PrWatchRestore;
   /**
-   * Base URLs of the GitHub channels this daemon hosts, already filtered to
-   * trusted workspaces by the caller. An untrusted workspace's settings must
-   * never widen the allowed set.
+   * The GitHub channels this daemon hosts, already filtered to trusted
+   * workspaces by the caller. Their hosts join the allowed set — an untrusted
+   * workspace's settings must never widen it — and the alias reads their
+   * events and actions from the same list.
    */
-  hostedChannelBaseUrls: () => readonly unknown[];
+  hostedGithubChannels: () => readonly HostedGithubChannel[];
   daemonLog?: DaemonLogger;
   log?: (message: string) => void;
   /**
@@ -103,6 +135,8 @@ export interface PrWatchDepsSources {
 export interface PrWatchDeps {
   watch: PrWatchObservationTickDeps;
   drain: PrWatchDrainDeps;
+  /** UI observation is always on; prompt drain still requires a subscription. */
+  drainEnabled: boolean;
 }
 
 /**
@@ -122,6 +156,27 @@ function isGone(error: unknown): boolean {
 }
 
 /**
+ * The watch identity of a hosted channel's base URL: bare hostname, no port,
+ * no `www.`. The channel's REST root and the PR's web host differ (an API
+ * root for one host, a data-residency tenant for another), so this is the one
+ * mapping both the allowed set and the alias key on.
+ */
+export function resolveGithubChannelWatchHost(
+  baseUrl: unknown,
+): string | undefined {
+  try {
+    // resolveGithubWebOrigin returns a web ORIGIN ("https://host"), not a bare
+    // host, and normalizeWatchHost does not strip the scheme. The watch
+    // identity carries a bare hostname with no port, so take hostname.
+    return normalizeWatchHost(
+      new URL(resolveGithubWebOrigin(baseUrl)).hostname,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Builds both seams over one watch directory and one lock registry, so the
  * owner's in-process locks are authoritative for every file (master §2).
  *
@@ -131,23 +186,21 @@ function isGone(error: unknown): boolean {
  */
 export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
   const log = sources.log ?? (() => {});
-  const watchDir = defaultPrWatchDir();
+  const allWorkspaces = sources.workspaceRegistry.listAll();
+  const primaryWorkspaceKey =
+    allWorkspaces.find((runtime) => runtime.primary)?.workspaceCwd ??
+    allWorkspaces[0]?.workspaceCwd ??
+    'default';
+  const watchDir = sources.subscription.anyEvents
+    ? defaultPrWatchDir()
+    : defaultPrWatchUiDir(primaryWorkspaceKey);
   const locks = sources.locks ?? new PathMutexRegistry();
   const allowedHosts = new Set<string>(['github.com']);
   for (const host of readGhConfiguredHosts(process.env, log)) {
     allowedHosts.add(host);
   }
-  for (const baseUrl of sources.hostedChannelBaseUrls()) {
-    // resolveGithubWebOrigin returns a web ORIGIN ("https://host"), not a bare
-    // host, and normalizeWatchHost does not strip the scheme. The watch identity
-    // carries a bare hostname with no port, so take hostname — not host.
-    let hostname: string;
-    try {
-      hostname = new URL(resolveGithubWebOrigin(baseUrl)).hostname;
-    } catch {
-      continue;
-    }
-    allowedHosts.add(normalizeWatchHost(hostname));
+  for (const channel of sources.hostedGithubChannels()) {
+    allowedHosts.add(channel.host);
   }
 
   // Trust can be revoked while the drain still retains the workspace's rows —
@@ -204,12 +257,131 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     watchDir,
     locks,
     allowedHosts,
+    drainEnabled: sources.subscription.anyEvents,
+    lifecycle: async (runtime, bindings, coveragePartial) => {
+      const links = await linkedTasks(runtime);
+      if (!links.length) return;
+      const rows = new Map(bindings.map((row) => [row.sessionId, row]));
+      return {
+        urls: new Set(links.map((link) => link.url)),
+        keys: new Set(
+          links
+            .map((link) => lifecyclePrKey(link.url))
+            .filter((key): key is string => key !== undefined),
+        ),
+        async apply(
+          view,
+          startedAt,
+          commentsStable,
+          pending,
+          commentsChangedAt,
+        ) {
+          const identity = prWatchIdentityFromUrl(view.url);
+          if (!identity) return;
+          const bound = new Map(
+            bindings
+              .filter(
+                (row) =>
+                  row.workspaceCwd === runtime.workspaceCwd &&
+                  row.sourceType !== 'channel',
+              )
+              .map((row) => [
+                row.sessionId,
+                row.prs.find(
+                  (pr) =>
+                    pr.number === identity.number &&
+                    pr.url.toLowerCase() === view.url.toLowerCase(),
+                ),
+              ]),
+          );
+          const { subscription, workspaceRegistry } = sources;
+          const events = subscription.eventsForHost(identity.host);
+          await Storage.runWithResolvedRuntimeBaseDir(
+            runtime.sessionRuntimeBaseDir,
+            () =>
+              changeLink(
+                runtime,
+                (id) => workspaceRegistry.resolveLiveSessionOwner(id),
+                {
+                  view,
+                  startedAt,
+                  commentsStable,
+                  commentsChangedAt,
+                  bound: (sessionId, role) => {
+                    const pr = bound.get(sessionId);
+                    return Boolean(
+                      pr &&
+                        (role === 'fix'
+                          ? pr.role === undefined || pr.role === 'fix'
+                          : pr.role === role),
+                    );
+                  },
+                  covered(sessionId, role) {
+                    const pr = bound.get(sessionId);
+                    if (
+                      !pr ||
+                      (role === 'fix'
+                        ? pr.role !== undefined && pr.role !== 'fix'
+                        : pr.role !== role) ||
+                      coveragePartial ||
+                      pending ||
+                      !subscription.anyEvents ||
+                      !sources.archiveCoordinator() ||
+                      workspaceRegistry.listAll().length !== 1
+                    )
+                      return false;
+                    const required =
+                      role === 'fix'
+                        ? ([
+                            'head_change',
+                            'state_change',
+                            'ci_failure',
+                            'merge_conflict',
+                          ] as const)
+                        : (['head_change', 'state_change'] as const);
+                    return required.every((type) => {
+                      if (!events.has(type)) return false;
+                      const actions = subscription.actionsForEvent(
+                        type,
+                        identity.host,
+                      );
+                      const { recipients } = resolvePrRecipients(
+                        rows,
+                        identity,
+                        actions,
+                        type,
+                      );
+                      const winner = recipients.find(
+                        (r) => !actions || r.role === pr.role,
+                      );
+                      return (
+                        winner?.sessionId === sessionId &&
+                        winner.workspaceCwd === runtime.workspaceCwd
+                      );
+                    });
+                  },
+                },
+              ),
+          );
+        },
+      };
+    },
+    eventsForHost: sources.subscription.eventsForHost,
+    viewCommentActivity: fetchGitHubPullRequestCommentActivity,
+    ...(sources.language ? { language: sources.language } : {}),
     log,
   };
 
   const drain: PrWatchDrainDeps = {
     watchDir,
     locks,
+    // The explicit setting keeps the legacy single winner when it carries no
+    // template; the alias returns a per-type map, possibly empty, to stay
+    // role-aware. Both were declared-and-read seams with no setter until the
+    // operator setting existed.
+    actionsForEvent: sources.subscription.actionsForEvent,
+    wakeDormant: sources.wakeDormant,
+    ...(sources.language ? { language: sources.language } : {}),
     scanBindings: async (runtime) => {
       const bindings: SessionPrBindingSummary[] = [];
       const partial = await scanWorkspaceBindings(runtime, bindings);
@@ -264,21 +436,31 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
       // reaches the drain only through runSharedMany.
       return runRuntimeActivity(runtime, () =>
         deps.archiveCoordinator.runSharedMany([sessionId], async () => {
+          const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+            runtime.bridge,
+            sessionId,
+          );
           runtime.generationGuard?.assertOpen();
           // Synchronous, so no await separates the assert from the call.
-          const admission = admitSessionPrompt(deps, {
-            runtime,
+          const admission = withPrimedTranscriptTailUuid(
+            runtime.bridge,
             sessionId,
-            prompt: [{ type: 'text', text: promptText }],
-            request: {},
-            // Both flags: relayed text is an external sender's message, so no
-            // PR-binding backfill may run on it (master §4).
-            classification: {
-              channelPrompt: true,
-              requestedChannelPrompt: true,
-            },
-            idempotencyKey,
-          });
+            primedTailUuid,
+            () =>
+              admitSessionPrompt(deps, {
+                runtime,
+                sessionId,
+                prompt: [{ type: 'text', text: promptText }],
+                request: {},
+                // Both flags: relayed text is an external sender's message, so no
+                // PR-binding backfill may run on it (master §4).
+                classification: {
+                  channelPrompt: true,
+                  requestedChannelPrompt: true,
+                },
+                idempotencyKey,
+              }),
+          );
           return { deduplicated: admission.deduplicated };
         }),
       );
@@ -356,5 +538,9 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     log,
   };
 
-  return { watch, drain };
+  return {
+    watch,
+    drain,
+    drainEnabled: sources.subscription.anyEvents,
+  };
 }

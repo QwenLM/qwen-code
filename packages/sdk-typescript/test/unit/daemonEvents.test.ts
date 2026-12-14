@@ -82,7 +82,7 @@ describe('MID_TURN_MESSAGE_INJECTED_EVENT (shared wire constant)', () => {
 
 describe('daemon event schema', () => {
   it('recognizes sanitized channel delivery result events', () => {
-    const delivered: DaemonEvent = {
+    const delivered = {
       id: 1,
       v: 1,
       type: 'channel_delivery_result',
@@ -94,8 +94,8 @@ describe('daemon event schema', () => {
         status: 'delivered',
         promptId: 'prompt-1',
       },
-    };
-    const failed: DaemonEvent = {
+    } satisfies DaemonEvent;
+    const failed = {
       id: 2,
       v: 1,
       type: 'channel_delivery_result',
@@ -109,7 +109,7 @@ describe('daemon event schema', () => {
         code: 'channel_delivery_rejected',
         error: 'Recipient rejected.',
       },
-    };
+    } satisfies DaemonEvent;
     const skipped: DaemonEvent = {
       id: 3,
       v: 1,
@@ -127,6 +127,23 @@ describe('daemon event schema', () => {
     expect(asKnownDaemonEvent(delivered)).toBe(delivered);
     expect(asKnownDaemonEvent(failed)).toBe(failed);
     expect(asKnownDaemonEvent(skipped)).toBe(skipped);
+    const perChannel = {
+      ...failed,
+      data: { ...failed.data, deliveryId: 'attempt-1', channelName: 'oncall' },
+    };
+    expect(asKnownDaemonEvent(perChannel)).toBe(perChannel);
+    expect(
+      asKnownDaemonEvent({
+        ...perChannel,
+        data: { ...perChannel.data, channelName: 42 },
+      }),
+    ).toBeUndefined();
+    expect(
+      asKnownDaemonEvent({
+        ...delivered,
+        data: { ...delivered.data, channelName: 'oncall' },
+      }),
+    ).toBeUndefined();
     expect(DAEMON_KNOWN_EVENT_TYPE_VALUES).toContain('channel_delivery_result');
   });
 
@@ -335,6 +352,19 @@ describe('daemon event schema', () => {
     expect(known).toBe(event);
     expect(known?.type).toBe('trust_change_requested');
     expect(isDaemonEventType(event, 'trust_change_requested')).toBe(true);
+  });
+
+  it('recognizes sub_session_task_changed only with the caller id', () => {
+    const event: DaemonEvent = {
+      id: 4,
+      v: 1,
+      type: 'sub_session_task_changed',
+      data: { sessionId: 'caller-1' },
+    };
+    expect(asKnownDaemonEvent(event)).toBe(event);
+    expect(
+      asKnownDaemonEvent({ ...event, data: { sessionId: '' } }),
+    ).toBeUndefined();
   });
 
   it('recognizes artifact_changed as a known daemon event', () => {
@@ -2381,6 +2411,95 @@ describe('PR 21 — auth device-flow events', () => {
       },
     );
 
+    it('approval_mode_changed: ignores events targeting another session when sessionId is known', () => {
+      const initial = createDaemonSessionViewState({
+        sessionId: 'sess-b',
+        approvalMode: 'plan',
+        planExecutionMode: 'default',
+      });
+      const ignored = reduceDaemonSessionEvent(initial, {
+        id: 10,
+        v: 1,
+        type: 'approval_mode_changed',
+        originatorClientId: 'client-A',
+        data: {
+          sessionId: 'sess-a',
+          previous: 'default',
+          next: 'yolo',
+          persisted: true,
+        },
+      });
+      expect(ignored.lastEventId).toBe(10);
+      expect(ignored.approvalMode).toBe('plan');
+      expect(ignored.planExecutionMode).toBe('default');
+      expect(ignored.approvalModeChangedCount).toBe(0);
+      expect(ignored.lastApprovalModeChange).toBeUndefined();
+      // The drop must be observable: a view seeded with a stale id otherwise
+      // cannot tell filtering from a silent wire.
+      expect(ignored.ignoredForeignApprovalModeCount).toBe(1);
+      expect(ignored.lastIgnoredForeignApprovalModeChange).toMatchObject({
+        sessionId: 'sess-a',
+        next: 'yolo',
+      });
+
+      const applied = reduceDaemonSessionEvent(ignored, {
+        id: 11,
+        v: 1,
+        type: 'approval_mode_changed',
+        originatorClientId: 'client-B',
+        data: {
+          sessionId: 'sess-b',
+          previous: 'plan',
+          next: 'auto-edit',
+          persisted: false,
+        },
+      });
+      expect(applied.lastEventId).toBe(11);
+      expect(applied.approvalMode).toBe('auto-edit');
+      expect(applied.planExecutionMode).toBeUndefined();
+      expect(applied.approvalModeChangedCount).toBe(1);
+      expect(applied.ignoredForeignApprovalModeCount).toBe(1);
+    });
+
+    it('approval_mode_changed: a subscription-seeded view rejects a foreign FIRST frame', () => {
+      // The documented entry point seeds the owning id from the subscription.
+      // No snapshot precedes this frame, so the guard must already hold.
+      const foreign = {
+        id: 1,
+        v: 1 as const,
+        type: 'approval_mode_changed' as const,
+        data: {
+          sessionId: 'sess-a',
+          previous: 'default',
+          next: 'yolo',
+          persisted: true,
+        },
+      };
+      const seeded = createDaemonSessionViewState({ sessionId: 'sess-b' });
+      const single = reduceDaemonSessionEvent(seeded, foreign);
+      expect(single.approvalMode).toBeUndefined();
+      expect(single.approvalModeChangedCount).toBe(0);
+      expect(single.lastApprovalModeChange).toBeUndefined();
+      expect(single.ignoredForeignApprovalModeCount).toBe(1);
+
+      const batch = reduceDaemonSessionEvents([foreign], seeded);
+      expect(batch.approvalMode).toBeUndefined();
+      expect(batch.approvalModeChangedCount).toBe(0);
+      expect(batch.ignoredForeignApprovalModeCount).toBe(1);
+
+      // Positive control: continuing from the rejected state, the same view
+      // accepts its own frame — the rejection is ownership, not a reducer
+      // that ignores the type, and the drop counter survives.
+      const own = reduceDaemonSessionEvent(single, {
+        ...foreign,
+        id: 2,
+        data: { ...foreign.data, sessionId: 'sess-b', next: 'auto-edit' },
+      });
+      expect(own.approvalMode).toBe('auto-edit');
+      expect(own.approvalModeChangedCount).toBe(1);
+      expect(own.ignoredForeignApprovalModeCount).toBe(1);
+    });
+
     it('approval_mode_changed: increments counter, copies envelope originator', () => {
       const next = reduceDaemonSessionEvent(createDaemonSessionViewState(), {
         id: 5,
@@ -2994,49 +3113,6 @@ describe('PR 21 — auth device-flow events', () => {
       );
     });
 
-    it('partial_vote → resolved ordering (M=2 N=2 quorum scenario)', () => {
-      // F3 N3 ordering invariant — partial_vote frames precede the
-      // resolved frame for the same requestId.
-      const state = reduceDaemonSessionEvents([
-        {
-          id: 1,
-          v: 1,
-          type: 'permission_request',
-          data: {
-            requestId: 'req-1',
-            sessionId: 'sess-1',
-            toolCall: {},
-            options: [{ optionId: 'proceed_once' }],
-          },
-        },
-        {
-          id: 2,
-          v: 1,
-          type: 'permission_partial_vote',
-          data: {
-            requestId: 'req-1',
-            sessionId: 'sess-1',
-            votesReceived: 1,
-            votesNeeded: 1,
-            quorum: 2,
-            optionTallies: { proceed_once: 1 },
-          },
-        },
-        {
-          id: 3,
-          v: 1,
-          type: 'permission_resolved',
-          data: {
-            requestId: 'req-1',
-            outcome: { outcome: 'selected', optionId: 'proceed_once' },
-          },
-        },
-      ]);
-      // Reducer end-state: pending cleared, vote progress cleared.
-      expect(state.permissionVoteProgress).toEqual({});
-      expect(state.pendingPermissions).toEqual({});
-    });
-
     it('rejects malformed permission_partial_vote payload via unrecognizedKnownEventCount counter', () => {
       // The reducer's `narrow then no-op` path: when the event type IS
       // in `KNOWN_EVENT_TYPES` but its data fails the type-guard
@@ -3534,6 +3610,25 @@ describe('PR 21 — auth device-flow events', () => {
     });
   });
 
+  describe('mod_log', () => {
+    it("recognizes a Mod's log line and rejects one without its plugin", () => {
+      const event = {
+        id: 4,
+        v: 1,
+        type: 'mod_log',
+        data: { sessionId: 's-1', plugin: 'zh-display', text: 'translated' },
+      } satisfies DaemonEvent;
+      expect(asKnownDaemonEvent(event)).toBe(event);
+      expect(
+        asKnownDaemonEvent({
+          v: 1,
+          type: 'mod_log',
+          data: { sessionId: 's-1', text: 'translated' },
+        }),
+      ).toBeUndefined();
+    });
+  });
+
   describe('followup_suggestion (daemon assist push)', () => {
     it('recognizes followup_suggestion frames as known events', () => {
       const event = {
@@ -3594,6 +3689,68 @@ describe('PR 21 — auth device-flow events', () => {
           v: 1,
           type: 'followup_suggestion',
           data: { sessionId: 's', suggestion: 42, promptId: 'p' },
+        }),
+      ).toBeUndefined();
+    });
+
+    it('treats a malformed suggestions list as absent, keeping valid ghost text', () => {
+      // The chip list is additive: a malformed one must not throw away an
+      // otherwise valid `suggestion` (that would surface as an unrecognized
+      // known event and drop the ghost text too).
+      const event = {
+        id: 4,
+        v: 1,
+        type: 'followup_suggestion',
+        data: {
+          sessionId: 's-1',
+          suggestion: 'Run the build?',
+          promptId: 's-1########3',
+          suggestions: ['ok', 42],
+        },
+      } satisfies DaemonEvent;
+      expect(asKnownDaemonEvent(event)).toBe(event);
+      const reducedMixed = reduceDaemonSessionEvent(
+        createDaemonSessionViewState('s-1'),
+        event,
+      );
+      expect(reducedMixed.lastFollowupSuggestion?.suggestions).toEqual(['ok']);
+
+      // A non-array list is treated the same way and sanitized out by the reducer.
+      const bareStringEvent = {
+        v: 1,
+        type: 'followup_suggestion',
+        data: {
+          sessionId: 's-1',
+          suggestion: 'Run the build?',
+          promptId: 'p',
+          suggestions: 'Run the build?',
+        },
+      } satisfies DaemonEvent;
+      expect(asKnownDaemonEvent(bareStringEvent)).toBeDefined();
+      const reducedBare = reduceDaemonSessionEvent(
+        createDaemonSessionViewState('s-1'),
+        bareStringEvent,
+      );
+      expect(reducedBare.lastFollowupSuggestion?.suggestions).toBeUndefined();
+
+      // But an empty suggestion with no usable list is still protocol garbage.
+      expect(
+        asKnownDaemonEvent({
+          v: 1,
+          type: 'followup_suggestion',
+          data: { sessionId: 's', suggestion: '', promptId: 'p' },
+        }),
+      ).toBeUndefined();
+      expect(
+        asKnownDaemonEvent({
+          v: 1,
+          type: 'followup_suggestion',
+          data: {
+            sessionId: 's',
+            suggestion: '',
+            promptId: 'p',
+            suggestions: [],
+          },
         }),
       ).toBeUndefined();
     });

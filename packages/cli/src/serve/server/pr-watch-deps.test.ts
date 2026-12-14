@@ -14,6 +14,20 @@ const scanWorkspaceBindingsMock = vi.hoisted(() => vi.fn());
 const admitSessionPromptMock = vi.hoisted(() => vi.fn());
 const cloneWorktreesOfMock = vi.hoisted(() => vi.fn());
 const vouchedScanRootsMock = vi.hoisted(() => vi.fn());
+const linkedTasksMock = vi.hoisted(() =>
+  vi.fn(async () => [] as Array<{ url: string }>),
+);
+const changeLinkMock = vi.hoisted(() =>
+  vi.fn(
+    async (
+      _rt: unknown,
+      _res: unknown,
+      _req: {
+        covered?: (sessionId: string, role: 'fix' | 'verify') => boolean;
+      },
+    ) => false,
+  ),
+);
 
 vi.mock('./pr-watch-gh-hosts.js', () => ({
   readGhConfiguredHosts: readGhConfiguredHostsMock,
@@ -27,6 +41,11 @@ vi.mock('../routes/session-prompt-admission.js', () => ({
 vi.mock('../routes/autofix-pr-watches.js', () => ({
   cloneWorktreesOf: cloneWorktreesOfMock,
 }));
+vi.mock('../routes/pr-link-lifecycle.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  linkedTasks: linkedTasksMock,
+  changeLink: changeLinkMock,
+}));
 // Only the vouching is isolated; autofixPrPaths and readState stay real so the
 // ledger cases still read genuine state files. Vouching needs a real git
 // worktree anchor and otherwise keeps just the first root, which would hide the
@@ -36,7 +55,15 @@ vi.mock('../../commands/autofix-pr/state.js', async (importOriginal) => ({
   vouchedScanRoots: vouchedScanRootsMock,
 }));
 
-import { createPrWatchDeps } from './pr-watch-deps.js';
+import {
+  createPrWatchDeps,
+  resolveGithubChannelWatchHost,
+} from './pr-watch-deps.js';
+import {
+  resolvePrWatchSubscription,
+  type HostedGithubChannel,
+  type SessionPrWatchConfig,
+} from './pr-watch-config.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
   autofixPrPaths,
@@ -141,29 +168,150 @@ describe('createPrWatchDeps', () => {
   function build(
     overrides: {
       runtimes?: WorkspaceRuntime[];
-      hosted?: readonly unknown[];
+      hosted?: readonly HostedGithubChannel[];
       withCoordinator?: boolean;
       activity?: ConversationRuntimeActivityGate;
       deadline?: number;
+      config?: SessionPrWatchConfig;
+      language?: 'en' | 'zh';
     } = {},
   ) {
     const runtimes = overrides.runtimes ?? [runtime()];
-    return createPrWatchDeps({
+    const config = overrides.config ?? {
+      events: new Set(['head_change']),
+      explicit: true,
+      wakeDormant: true,
+      actions: undefined,
+    };
+    const deps = createPrWatchDeps({
       workspaceRegistry: { listAll: () => runtimes } as never,
+      subscription: resolvePrWatchSubscription(config, overrides.hosted ?? []),
+      wakeDormant: config.wakeDormant,
       archiveCoordinator: () =>
         overrides.withCoordinator === false ? undefined : coordinator,
       conversationRuntimeActivity: () => overrides.activity,
       restore: restore as never,
-      hostedChannelBaseUrls: () => overrides.hosted ?? [],
+      hostedGithubChannels: () => overrides.hosted ?? [],
+      ...(overrides.language ? { language: overrides.language } : {}),
       ...(overrides.deadline !== undefined
         ? { promptDeadlineMs: overrides.deadline }
         : {}),
     });
+    if (!deps) throw new Error('expected watch deps for this fixture');
+    return deps;
   }
+
+  it('keeps UI observation available while disabling drain with no subscription', () => {
+    const deps = createPrWatchDeps({
+      workspaceRegistry: { listAll: () => [runtime()] } as never,
+      subscription: resolvePrWatchSubscription(
+        {
+          events: new Set(),
+          explicit: true,
+          wakeDormant: true,
+          actions: undefined,
+        },
+        [],
+      ),
+      wakeDormant: true,
+      archiveCoordinator: () => coordinator,
+      restore: restore as never,
+      hostedGithubChannels: () => [],
+    });
+    expect(deps.drainEnabled).toBe(false);
+    expect(deps.watch.drainEnabled).toBe(false);
+    expect(deps.watch.viewCommentActivity).toBeDefined();
+    expect(deps.watch.watchDir).toContain('pr-watch-ui');
+  });
+
+  it('isolates observation-only watch directories per primary workspace so two unsubscribed daemons do not block each other (R2-1)', () => {
+    const emptySub = resolvePrWatchSubscription(
+      {
+        events: new Set(),
+        explicit: true,
+        wakeDormant: true,
+        actions: undefined,
+      },
+      [],
+    );
+    const depsA = createPrWatchDeps({
+      workspaceRegistry: {
+        listAll: () => [
+          runtime({ workspaceCwd: '/work/alpha', primary: true }),
+        ],
+      } as never,
+      subscription: emptySub,
+      wakeDormant: true,
+      archiveCoordinator: () => coordinator,
+      restore: restore as never,
+      hostedGithubChannels: () => [],
+    });
+    const depsB = createPrWatchDeps({
+      workspaceRegistry: {
+        listAll: () => [runtime({ workspaceCwd: '/work/beta', primary: true })],
+      } as never,
+      subscription: emptySub,
+      wakeDormant: true,
+      archiveCoordinator: () => coordinator,
+      restore: restore as never,
+      hostedGithubChannels: () => [],
+    });
+    const subscribed = createPrWatchDeps({
+      workspaceRegistry: {
+        listAll: () => [
+          runtime({ workspaceCwd: '/work/alpha', primary: true }),
+        ],
+      } as never,
+      subscription: resolvePrWatchSubscription(
+        {
+          events: new Set(['ci_failure']),
+          explicit: true,
+          wakeDormant: true,
+          actions: undefined,
+        },
+        [],
+      ),
+      wakeDormant: true,
+      archiveCoordinator: () => coordinator,
+      restore: restore as never,
+      hostedGithubChannels: () => [],
+    });
+    expect(depsA.watch.watchDir).not.toBe(depsB.watch.watchDir);
+    expect(depsA.watch.watchDir).not.toBe(subscribed.watch.watchDir);
+    expect(depsB.watch.watchDir).not.toBe(subscribed.watch.watchDir);
+  });
+
+  it('maps a channel base URL to the bare web host', () => {
+    // The channel's REST root is not the host its PRs live on: github.com's is
+    // api.github.com, and a data-residency tenant splits the two as well. The
+    // alias must key on the same notion as the allowed set.
+    expect(resolveGithubChannelWatchHost('https://api.github.com')).toBe(
+      'github.com',
+    );
+    expect(resolveGithubChannelWatchHost('https://api.acme.ghe.com')).toBe(
+      'acme.ghe.com',
+    );
+    expect(resolveGithubChannelWatchHost('https://www.ghe.example.com')).toBe(
+      'ghe.example.com',
+    );
+    // The watch identity deliberately drops the port; two channels on one
+    // hostname share one entry.
+    expect(resolveGithubChannelWatchHost('https://ghe.example.com:8443')).toBe(
+      'ghe.example.com',
+    );
+    expect(resolveGithubChannelWatchHost(undefined)).toBe('github.com');
+  });
 
   it('always allows github.com and adds the gh hosts and hosted origins', () => {
     readGhConfiguredHostsMock.mockReturnValue(new Set(['ghe.example.com']));
-    const { watch } = build({ hosted: ['https://api.acme.ghe.com'] });
+    const { watch } = build({
+      hosted: [
+        {
+          name: 'acme',
+          host: resolveGithubChannelWatchHost('https://api.acme.ghe.com')!,
+        },
+      ],
+    });
     // The bare hostname, not the origin URL: the watch identity carries no
     // scheme and no port, so an origin-shaped entry would never match.
     expect(watch.allowedHosts.has('https://acme.ghe.com')).toBe(false);
@@ -180,18 +328,78 @@ describe('createPrWatchDeps', () => {
     expect(drain.locks).toBe(watch.locks);
   });
 
+  it('carries the subscription to the observation seam', () => {
+    const { watch } = build({
+      config: {
+        events: new Set(['state_change']),
+        explicit: true,
+        wakeDormant: true,
+        actions: undefined,
+      },
+    });
+    expect([...watch.eventsForHost!('github.com')]).toEqual(['state_change']);
+  });
+
+  it('carries actions and wakeDormant to the drain', () => {
+    // Both were declared-and-read seams with no setter until the operator
+    // setting existed; a drain that never receives them silently stays on
+    // the legacy single winner and always wakes dormant sessions.
+    const actions = new Map([['review:head_change', 'Attribute it.']]);
+    const { drain } = build({
+      config: {
+        events: new Set(['head_change']),
+        explicit: true,
+        wakeDormant: false,
+        actions,
+      },
+    });
+    expect(drain.actionsForEvent!('head_change', 'github.com')).toBe(actions);
+    expect(drain.wakeDormant).toBe(false);
+  });
+
+  it('carries the language to both seams', () => {
+    // The wiring this feature exists for: one value reaches the observation
+    // and the drain together, so they cannot disagree about the locale within
+    // one boot.
+    const { watch, drain } = build({ language: 'zh' });
+    expect(watch.language).toBe('zh');
+    expect(drain.language).toBe('zh');
+  });
+
+  it('leaves the language absent so both seams stay English', () => {
+    const { watch, drain } = build();
+    expect(watch.language).toBeUndefined();
+    expect(drain.language).toBeUndefined();
+  });
+
+  it('leaves actions absent so the drain keeps the legacy single winner', () => {
+    const { drain } = build();
+    expect(drain.actionsForEvent!('head_change', 'github.com')).toBeUndefined();
+    expect(drain.wakeDormant).toBe(true);
+  });
+
   it('reuses an injected lock registry across both seams', () => {
     // A rebuild after the hosted channels change must keep the registry, or a
     // channel committing between the observation's and the drain's read hands
     // them different in-process locks for the same files.
     const locks = new PathMutexRegistry();
-    const { watch, drain } = createPrWatchDeps({
+    const config: SessionPrWatchConfig = {
+      events: new Set(['head_change']),
+      explicit: true,
+      wakeDormant: true,
+      actions: undefined,
+    };
+    const deps = createPrWatchDeps({
       workspaceRegistry: { listAll: () => [runtime()] } as never,
+      subscription: resolvePrWatchSubscription(config, []),
+      wakeDormant: config.wakeDormant,
       archiveCoordinator: () => coordinator,
       restore: restore as never,
-      hostedChannelBaseUrls: () => [],
+      hostedGithubChannels: () => [],
       locks,
     });
+    if (!deps) throw new Error('expected watch deps for this fixture');
+    const { watch, drain } = deps;
     expect(watch.locks).toBe(locks);
     expect(drain.locks).toBe(locks);
   });
@@ -633,6 +841,180 @@ describe('createPrWatchDeps', () => {
       expect(await drain.readPushedHeads(recipient)).toEqual(
         new Set(['b'.repeat(40)]),
       );
+    });
+  });
+
+  describe('lifecycle coverage for untyped Autofix bindings under role-aware actions', () => {
+    const view = {
+      url: URL,
+      state: 'open' as const,
+      headSha: 'a'.repeat(40),
+      checks: 'passing' as const,
+      failingChecks: [],
+      title: 'PR',
+    };
+
+    async function runCoverage(
+      actions: ReadonlyMap<string, string>,
+      bindings: Array<{
+        sessionId: string;
+        workspaceCwd: string;
+        updatedAt?: string;
+        prs: Array<{
+          number: number;
+          url: string;
+          role?: 'fix' | 'verify' | 'review';
+        }>;
+      }>,
+      coveragePartial = false,
+    ): Promise<boolean> {
+      linkedTasksMock.mockResolvedValueOnce([{ url: URL.toLowerCase() }]);
+      let coveredResult = false;
+      changeLinkMock.mockImplementationOnce(async (_rt, _res, req) => {
+        if (req.covered) {
+          coveredResult = req.covered(SESSION, 'fix');
+        }
+        return false;
+      });
+      const target = runtime({
+        primary: true,
+        trusted: true,
+        sessionRuntimeBaseDir: dir,
+      });
+      const { watch } = build({
+        config: {
+          events: new Set([
+            'head_change',
+            'state_change',
+            'ci_failure',
+            'merge_conflict',
+          ]),
+          explicit: true,
+          wakeDormant: true,
+          actions,
+        },
+        runtimes: [target],
+      });
+      const hook = await watch.lifecycle?.(target, bindings, coveragePartial);
+      expect(hook).toBeDefined();
+      await hook!.apply(view, Date.now(), true, false, undefined);
+      return coveredResult;
+    }
+
+    it('grants coverage when bare action templates cover the untyped Autofix winner', async () => {
+      const bareActions = new Map<string, string>([
+        ['head_change', 'Handle head'],
+        ['state_change', 'Handle state'],
+        ['ci_failure', 'Handle CI'],
+        ['merge_conflict', 'Handle conflict'],
+      ]);
+      expect(
+        await runCoverage(bareActions, [
+          {
+            sessionId: SESSION,
+            workspaceCwd: CWD,
+            prs: [{ number: 42, url: URL }],
+          },
+        ]),
+      ).toBe(true);
+      // A newer untyped session (even placed second in insertion order) wins
+      // delivery over SESSION by summary.updatedAt, not array order (R1-12).
+      expect(
+        await runCoverage(bareActions, [
+          {
+            sessionId: SESSION,
+            workspaceCwd: CWD,
+            updatedAt: '2026-12-13T00:00:01.000Z',
+            prs: [{ number: 42, url: URL }],
+          },
+          {
+            sessionId: 'newer-untyped',
+            workspaceCwd: CWD,
+            updatedAt: '2026-12-13T00:00:02.000Z',
+            prs: [{ number: 42, url: URL }],
+          },
+        ]),
+      ).toBe(false);
+      // Reversing the timestamps makes SESSION the recency winner even when second.
+      expect(
+        await runCoverage(bareActions, [
+          {
+            sessionId: 'older-untyped',
+            workspaceCwd: CWD,
+            updatedAt: '2026-12-13T00:00:01.000Z',
+            prs: [{ number: 42, url: URL }],
+          },
+          {
+            sessionId: SESSION,
+            workspaceCwd: CWD,
+            updatedAt: '2026-12-13T00:00:02.000Z',
+            prs: [{ number: 42, url: URL }],
+          },
+        ]),
+      ).toBe(true);
+      // Role-scoped fix:* actions without bare templates do not deliver to untyped bindings.
+      expect(
+        await runCoverage(
+          new Map<string, string>([
+            ['fix:head_change', 'Fix head'],
+            ['fix:state_change', 'Fix state'],
+            ['fix:ci_failure', 'Fix CI'],
+            ['fix:merge_conflict', 'Fix conflict'],
+          ]),
+          [
+            {
+              sessionId: SESSION,
+              workspaceCwd: CWD,
+              prs: [{ number: 42, url: URL }],
+            },
+          ],
+        ),
+      ).toBe(false);
+      // coveragePartial still blocks lease renewal.
+      expect(
+        await runCoverage(
+          bareActions,
+          [
+            {
+              sessionId: SESSION,
+              workspaceCwd: CWD,
+              prs: [{ number: 42, url: URL }],
+            },
+          ],
+          true,
+        ),
+      ).toBe(false);
+    });
+
+    it('keys the linked set by lifecycle identity, folding the link URL spelling', async () => {
+      const target = runtime({
+        primary: true,
+        trusted: true,
+        sessionRuntimeBaseDir: dir,
+      });
+      const { watch } = build({
+        config: {
+          events: new Set(['head_change']),
+          explicit: true,
+          wakeDormant: true,
+          actions: new Map([['head_change', 'Handle head']]),
+        },
+        runtimes: [target],
+      });
+      for (const linkUrl of [
+        'https://github.com/o/r/pull/42',
+        'https://www.github.com/o/r/pull/42',
+        'https://github.com:443/o/r/pull/42',
+      ]) {
+        linkedTasksMock.mockResolvedValueOnce([{ url: linkUrl }]);
+        const hook = await watch.lifecycle?.(target, [], false);
+        expect(hook).toBeDefined();
+        // Golden constants, not values derived through lifecyclePrKey: a
+        // regression to an empty or raw-URL set would otherwise agree with
+        // itself and revive the www.github.com miss this set exists to fix.
+        expect([...hook!.keys]).toEqual(['github.com/o/r#42']);
+        expect([...hook!.urls]).toEqual([linkUrl]);
+      }
     });
   });
 });

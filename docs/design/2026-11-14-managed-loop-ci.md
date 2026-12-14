@@ -15,12 +15,14 @@ Both modes explicitly enable the shared loop. `shared` disables the event-bus sw
 
 ## CI integration
 
-The independent `managed-agent-loop.yml` workflow runs on relevant pull requests, main pushes, nightly and manual dispatch. Its two matrix jobs run both scenarios, serially, without retries, using the packaged CLI built from that checkout. It does not depend on the Java gate's `none`/`fast`/`full` selection. Only read permission is granted, no service secrets are needed, and PR code uses disposable runners (or the hosted fallback).
+The independent `managed-agent-loop.yml` workflow runs on relevant pull requests, main pushes, nightly and manual dispatch. It does not depend on the Java gate's `none`/`fast`/`full` selection. Only read permission is granted and no service secrets are needed. Trusted repository triggers (`push`, `schedule`, `workflow_dispatch`) plus pull requests whose head lives in this repository or whose author association is owner, member or collaborator run on the persistent x64 fleet (`ecs-qwen`). Other pull requests use the disposable pool (`ecs-qwen-ephemeral`). Both self-hosted pools are credential-free. Setting `MAINTAINER_ECS_RUNNER_DISABLED=true` selects `ubuntu-latest`. The job runs only in the upstream repository.
 
-Each job requires exactly two passing tests and no skipped tests, plus a passing evidence file for each surface. Protocol requests, process output and executed-loop logs are uploaded even on failure. A missing package, failed setup, Legacy fallback, absent loop witness or skipped test cannot become a successful verification result.
+The loop switches are read at runtime, so one job installs dependencies and builds and bundles the CLI once. Separate Vitest processes run `shared` then `kernel`, each executing both scenarios serially without retries. After a successful build, a failure in `shared` still allows `kernel` to run unless the job is cancelled. This saves one build per run at the cost of serial test execution and rerunning both modes together.
+
+Each mode requires exactly two passing tests, no skips and a passing evidence file for each surface. Either mode can fail the job. Separate `managed-loop-<mode>-<attempt>` artifacts retain each mode's protocol requests, process output and executed-loop logs even on failure. A missing package, failed setup, Legacy fallback, absent loop witness or skipped test cannot become a successful verification result.
 
 ## Boundaries and acceptance
 
 The model is a controlled local OpenAI-compatible server. The Hosted HTTP store fixture uses the real local journal implementation; it does not prove Spring/MySQL behavior. These scenarios prove routing, a tool round and completion. They do not replace cancellation/recovery, writer-lease fault tests, cross-platform acceptance or real-provider testing, and they do not make the Managed Java gate eligible as a required check.
 
-Acceptance requires both mode jobs to execute both paths successfully with their evidence artifacts. The default switches remain owned by block B; no default changes here. Test failures must be classified from their first failing assertion or process log before changing rollout decisions.
+Acceptance requires one build, both modes passing both paths and two mode-specific evidence artifacts. Block B retains ownership of the default switches. Test failures must be classified from their first failing assertion or process log before changing rollout decisions.

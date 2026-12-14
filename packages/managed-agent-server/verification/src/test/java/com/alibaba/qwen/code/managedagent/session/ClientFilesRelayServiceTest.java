@@ -1,10 +1,12 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.QueuedRequest;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Registration;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Status;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.ClientFilesRelayStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
@@ -17,6 +19,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Duration;
@@ -24,6 +27,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,6 +40,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -48,6 +54,7 @@ class ClientFilesRelayServiceTest {
     private ManagedAgentService agentService;
     private ManagedWorkspaceRegistry workspaces;
     private HarnessConnector harness;
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private ClientFilesRelayService service;
     private String tenant;
     private final String session = "session";
@@ -77,8 +84,9 @@ class ClientFilesRelayServiceTest {
         when(workspaces.accessOf(anyString(), anyString(), anyString())).thenReturn(WorkspaceAccess.OPERATOR);
         when(harness.clientFilesOperation(anyString(), anyString(), any()))
                 .thenReturn(Map.of("registered", true, "toolCount", 1));
-        service = new ClientFilesRelayService(store, agentService, workspaces, properties, harness, new ObjectMapper());
-        tenant = "tenant-" + UUID.randomUUID();
+        service = new ClientFilesRelayService(store, agentService, workspaces, properties, harness, new ObjectMapper(),
+                executor);
+        tenant = UUID.randomUUID().toString();
     }
 
     @org.junit.jupiter.api.AfterEach
@@ -86,6 +94,7 @@ class ClientFilesRelayServiceTest {
         // The constructor starts the waiter poller; stop it so each test does
         // not leak a scheduled executor thread.
         service.shutdown();
+        executor.shutdownNow();
     }
 
     @Test
@@ -133,9 +142,55 @@ class ClientFilesRelayServiceTest {
         // rename on either side of the dispatch turns one suite red.
         Map<String, Object> expected = new ObjectMapper().readValue(
                 getClass().getResourceAsStream("/clientfiles/dispatch-register.json"), Map.class);
+        var dispatched = ArgumentCaptor.forClass(Map.class);
+        verify(harness).clientFilesOperation(eq(tenant), eq(session), dispatched.capture());
+        assertThat((String) dispatched.getValue().get("tokenNonce")).matches("[A-Za-z0-9_-]{22}");
         expected.put("generation", ((Number) expected.get("generation")).longValue());
         expected.put("token", registration.token());
-        verify(harness).clientFilesOperation(eq(tenant), eq(session), eq(expected));
+        expected.put("tokenNonce", dispatched.getValue().get("tokenNonce"));
+        assertThat(dispatched.getValue()).isEqualTo(expected);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRefusedRegistrationsTokenStaysInvalidWhenTheNextReusesItsGeneration() {
+        properties.getSessionStore().setBindingKey("binding-key-".repeat(4));
+        var bound = new ClientFilesRelayService(store, agentService, workspaces, properties, harness,
+                new ObjectMapper(), executor);
+        try {
+            Registration first = bound.register(tenant, ACTOR, session, CONNECTION);
+            when(harness.clientFilesOperation(anyString(), anyString(), any()))
+                    .thenThrow(new UnsupportedOperationException("hosted_turn_active"))
+                    .thenReturn(Map.of("registered", true, "toolCount", 1));
+            assertThatThrownBy(() -> bound.register(tenant, ACTOR, session, CONNECTION))
+                    .hasFieldOrPropertyWithValue("code", "client_files_relay_unavailable");
+            Registration next = bound.register(tenant, ACTOR, session, CONNECTION);
+
+            var dispatched = ArgumentCaptor.forClass(Map.class);
+            verify(harness, times(3)).clientFilesOperation(eq(tenant), eq(session), dispatched.capture());
+            Map<String, Object> refused = dispatched.getAllValues().get(1);
+            Map<String, Object> accepted = dispatched.getAllValues().get(2);
+            // The compensation rewound the binding, so the next registration reused the refused generation.
+            assertThat(refused.get("generation")).isEqualTo(next.generation()).isEqualTo(first.generation() + 1);
+            assertThat(next.token()).isNotEqualTo(refused.get("token")).isEqualTo(new WriterCredentialPolicy(properties)
+                    .clientFilesToken(tenant, session, "local-files", (String) accepted.get("tokenNonce")));
+            assertThatThrownBy(() -> bound.mcp(tenant, session, (String) refused.get("token"), request("1")))
+                    .hasFieldOrPropertyWithValue("code", "client_files_credential_invalid");
+            assertThat(bound.mcp(tenant, session, next.token(), request("2"))).isNotDone();
+        } finally {
+            bound.shutdown();
+        }
+    }
+
+    @Test
+    void registrationDispatchesOnTheExecutorsVirtualThread() {
+        var dispatchedOn = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        when(harness.clientFilesOperation(anyString(), anyString(), any())).thenAnswer(call -> {
+            dispatchedOn.set(Thread.currentThread());
+            return Map.of("registered", true, "toolCount", 1);
+        });
+        service.register(tenant, ACTOR, session, CONNECTION);
+        assertThat(dispatchedOn.get().isVirtual()).isTrue();
     }
 
     @Test
@@ -258,6 +313,29 @@ class ClientFilesRelayServiceTest {
         String answer = service.mcp(tenant, session, registration.token(), request("9"))
                 .get(5, TimeUnit.SECONDS);
         assertThat(answer).contains("client_files_offline").contains("\"id\":\"9\"");
+    }
+
+    @Test
+    void everyRelayedRequestEndsOneSpanWithItsOutcome() throws Exception {
+        SpanRecorder recorder = new SpanRecorder();
+        service.configureTracer(recorder.tracer);
+        properties.getClientFiles().setQueueDepth(1);
+        Registration registration = service.register(tenant, ACTOR, session, CONNECTION);
+        CompletableFuture<String> answered = service.mcp(tenant, session, registration.token(), request("1"));
+        assertThat(recorder.spans("managed_agent.client_files.relay")).isEmpty();
+        assertThatThrownBy(() -> service.mcp(tenant, session, registration.token(), request("2")))
+                .hasFieldOrPropertyWithValue("code", "client_files_queue_full");
+        service.respond(tenant, ACTOR, session, registration.generation(), CONNECTION, "1",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{}}", null);
+        answered.get(5, TimeUnit.SECONDS);
+        CompletableFuture<String> offline = service.mcp(tenant, session, registration.token(), request("3"));
+        service.respond(tenant, ACTOR, session, registration.generation(), CONNECTION, "3", null, "denied");
+        offline.get(5, TimeUnit.SECONDS);
+        service.mcp(tenant, session, registration.token(),
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").get(5, TimeUnit.SECONDS);
+        assertThat(recorder.spans("managed_agent.client_files.relay"))
+                .extracting(span -> SpanRecorder.attribute(span, "error.type"))
+                .containsExactly("ManagedAgentException", null, "client_files_offline", null);
     }
 
     @Test
@@ -657,7 +735,7 @@ class ClientFilesRelayServiceTest {
         }).when(spyStore).registerCapturingPrevious(anyString(), anyString(), anyString(),
                 anyString(), anyString(), anyLong(), anyLong(), anyString());
         ClientFilesRelayService svc = new ClientFilesRelayService(spyStore, agentService,
-                workspaces, properties, harness, new ObjectMapper());
+                workspaces, properties, harness, new ObjectMapper(), executor);
         svc.register(tenant, ACTOR, session, CONNECTION);
         when(harness.clientFilesOperation(anyString(), anyString(), any()))
                 .thenThrow(new UnsupportedOperationException("hosted_turn_active"));

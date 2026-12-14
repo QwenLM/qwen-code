@@ -20,6 +20,7 @@ import express from 'express';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
+  AgentHostReplacementProgramError,
   authenticateAgentHost,
   enrollAgentHost,
   heartbeatAgentHost,
@@ -354,10 +355,24 @@ export function readHostEvent(value: unknown): AgentAdapterEvent | undefined {
   const { type, text, nativeSessionId, step, prompt, requestId, totalTokens } =
     value as Record<string, unknown>;
   switch (type) {
-    case 'native_session':
-      return isId(nativeSessionId)
-        ? { type: 'native_session', nativeSessionId }
-        : undefined;
+    case 'native_session': {
+      if (!isId(nativeSessionId)) return undefined;
+      const { hostWorkspace } = value as Record<string, unknown>;
+      if (typeof hostWorkspace === 'object' && hostWorkspace !== null) {
+        const { workspaceId, workspaceGeneration } = hostWorkspace as Record<
+          string,
+          unknown
+        >;
+        if (isId(workspaceId) && isId(workspaceGeneration)) {
+          return {
+            type,
+            nativeSessionId,
+            hostWorkspace: { workspaceId, workspaceGeneration },
+          };
+        }
+      }
+      return { type, nativeSessionId };
+    }
     case 'text_delta':
       return boundedString(text, MAX_EVENT_TEXT)
         ? { type: 'text_delta', text }
@@ -695,6 +710,17 @@ export function registerAgentHostTransportRoutes(
       });
       res.status(201).json(enrolled);
     } catch (error) {
+      if (error instanceof AgentHostReplacementProgramError) {
+        if (error.enrollmentRefused) {
+          res.status(401).json({
+            error: AGENT_HOST_ENROLLMENT_REFUSED,
+            detail: error.message,
+          });
+        } else {
+          res.status(409).json({ error: error.message });
+        }
+        return;
+      }
       // The Host makes a new secret and sends its Replace again.
       if (
         (error as Error | undefined)?.message === AGENT_HOST_ALREADY_ENROLLED

@@ -59,6 +59,8 @@ interface Section {
   label: string;
   /** Plain text, rendered as JSON when it parses and copied as shown. */
   text?: string;
+  /** Fence language for text that is code rather than a recorded value. */
+  language?: string;
   diff?: string;
   /** Collapsed until opened: identifiers and lifecycle. */
   collapsed?: boolean;
@@ -121,10 +123,18 @@ function rowContent(
 ): { status?: Status; facts: Fact[]; sections: Section[] } {
   if (row.kind === 'request') {
     const { durationMs, startedAt, ttftMs } = row.timing;
-    const validTtft =
+    const firstToken =
       ttftMs !== undefined && ttftMs >= 0 && ttftMs <= durationMs
-        ? ttftMs
+        ? {
+            text: formatDuration(ttftMs),
+            offsetMs: row.timing.firstVisibleOffsetMs ?? ttftMs,
+          }
         : undefined;
+    const generating =
+      firstToken &&
+      t('trajectory.detail.generating', {
+        duration: formatDuration(durationMs - firstToken.offsetMs),
+      });
     const usage = row.usage;
     return {
       ...(row.status === 'error' ? { status: 'failed' as const } : {}),
@@ -136,31 +146,23 @@ function rowContent(
         {
           label: t('trajectory.inspector.ttft'),
           value:
-            ttftMs === undefined ? undefined : validTtft === undefined ? (
+            ttftMs === undefined ? undefined : firstToken === undefined ? (
               t('trajectory.inspector.invalidTtft')
             ) : (
               <>
-                {formatDuration(validTtft)}{' '}
-                <span className={styles.sub}>
-                  ·{' '}
-                  {t('trajectory.detail.generating', {
-                    duration: formatDuration(durationMs - validTtft),
-                  })}
-                </span>
+                {firstToken.text}{' '}
+                <span className={styles.sub}>· {generating}</span>
                 <span className={styles.ttftBar} aria-hidden="true">
                   <i
                     style={{
-                      width: `${durationMs > 0 ? (validTtft / durationMs) * 100 : 0}%`,
+                      width: `${durationMs > 0 ? (firstToken.offsetMs / durationMs) * 100 : 0}%`,
                     }}
                   />
                   <i />
                 </span>
               </>
             ),
-          text:
-            validTtft === undefined
-              ? undefined
-              : `${formatDuration(validTtft)} · ${t('trajectory.detail.generating', { duration: formatDuration(durationMs - validTtft) })}`,
+          text: firstToken && `${firstToken.text} · ${generating}`,
         },
         {
           label: t('trajectory.detail.tokens'),
@@ -218,9 +220,11 @@ function rowContent(
       block.rawOutput === undefined ? block.content : block.rawOutput,
       t,
     );
-    const input = content.shell
-      ? content.argumentsText || formatRaw(block.rawInput, t)
-      : formatRaw(block.rawInput, t);
+    const input = content.argumentsLanguage
+      ? content.argumentsText
+      : content.shell
+        ? content.argumentsText || formatRaw(block.rawInput, t)
+        : formatRaw(block.rawInput, t);
     const output = content.shell
       ? content.resultText || recordedOutput
       : recordedOutput;
@@ -260,7 +264,16 @@ function rowContent(
       ],
       sections: [
         ...(input !== undefined
-          ? [{ key: 'input', label: t('trajectory.detail.input'), text: input }]
+          ? [
+              {
+                key: 'input',
+                label: t('trajectory.detail.input'),
+                text: input,
+                ...(content.argumentsLanguage
+                  ? { language: content.argumentsLanguage }
+                  : {}),
+              },
+            ]
           : []),
         content.diff
           ? {
@@ -421,13 +434,26 @@ function rowContent(
   }
 }
 
-function turnFacts(turn: TrajectoryTurn, t: Translate): Fact[] {
+function turnFacts(
+  turn: TrajectoryTurn,
+  t: Translate,
+  requestRecordsAvailable?: boolean,
+): Fact[] {
   return [
-    { label: t('trajectory.detail.steps'), value: String(turn.requestCount) },
+    {
+      label: t('trajectory.detail.steps'),
+      value:
+        requestRecordsAvailable === false ? '—' : String(turn.requestCount),
+    },
     { label: t('trajectory.detail.tools'), value: String(turn.toolCount) },
     {
       label: t('trajectory.detail.modelTime'),
-      value: turn.requestMs > 0 ? formatDuration(turn.requestMs) : undefined,
+      value:
+        requestRecordsAvailable === false
+          ? undefined
+          : turn.requestMs > 0
+            ? formatDuration(turn.requestMs)
+            : undefined,
     },
   ];
 }
@@ -533,6 +559,7 @@ export function TrajectoryDetail({
   hiddenByRange = false,
   hiddenByCollapse = false,
   hiddenByFilter = false,
+  requestRecordsAvailable,
   onClearFilter,
   onReveal,
   onClearRange,
@@ -556,6 +583,8 @@ export function TrajectoryDetail({
   onReveal?: () => void;
   onClearRange?: () => void;
   onClose: () => void;
+  /** False when the backend never records per-request rows (Managed). */
+  requestRecordsAvailable?: boolean;
   /** Steps to the previous or next record in the list; absent for executions. */
   onStep?: (direction: 1 | -1) => void;
   onFocusedUnmount?: () => void;
@@ -606,10 +635,13 @@ export function TrajectoryDetail({
     const recorded = row ? rowContent(row, lifecycle, t, language) : undefined;
     if (!turn) return recorded;
     return {
-      facts: [...turnFacts(turn, t), ...(recorded?.facts ?? [])],
+      facts: [
+        ...turnFacts(turn, t, requestRecordsAvailable),
+        ...(recorded?.facts ?? []),
+      ],
       sections: recorded?.sections ?? [],
     };
-  }, [execution, row, turn, lifecycle, t, language]);
+  }, [execution, row, turn, lifecycle, t, language, requestRecordsAvailable]);
   const limit = expanded ? EXPANDED_LENGTH : MAX_DETAIL_LENGTH;
   const canExpand = !!content?.sections.some(
     (section) =>
@@ -665,7 +697,11 @@ export function TrajectoryDetail({
         {section.diff !== undefined ? (
           <DiffView diff={shown} />
         ) : (
-          <ToolCallDetail text={shown} limit={limit} />
+          <ToolCallDetail
+            text={shown}
+            limit={limit}
+            language={section.language}
+          />
         )}
         {full.length > limit && (
           <p className={styles.empty}>{t('trajectory.inspector.truncated')}</p>
@@ -701,7 +737,11 @@ export function TrajectoryDetail({
             aria-label={t('trajectory.detail.back')}
             title={t('trajectory.detail.back')}
           >
-            <ChevronLeftIcon size={16} aria-hidden="true" />
+            <ChevronLeftIcon
+              size={16}
+              className="rtl:-scale-x-100"
+              aria-hidden="true"
+            />
           </button>
         )}
         <h3 ref={headingRef} tabIndex={-1} title={title}>

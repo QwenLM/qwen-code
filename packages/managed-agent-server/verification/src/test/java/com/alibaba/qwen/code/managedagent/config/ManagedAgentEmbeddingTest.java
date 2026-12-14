@@ -33,7 +33,7 @@ class ManagedAgentEmbeddingTest {
     }
 
     @Test
-    void coreRejectsRemotePlaintextHarnessBeforeCreatingTheConnector() {
+    void coreRejectsHarnessWithoutSessionStoreBindingKeyBeforeCreatingTheConnector() {
         var connectorsCreated = new java.util.concurrent.atomic.AtomicInteger();
         runner().withInitializer(context -> context.getBeanFactory().addBeanPostProcessor(
                 new org.springframework.beans.factory.config.BeanPostProcessor() {
@@ -46,16 +46,14 @@ class ManagedAgentEmbeddingTest {
                     }
                 })).withPropertyValues("qwen.managed-agent.datasource.url=" + url(),
                         "qwen.managed-agent.harness.enabled=true",
-                        "qwen.managed-agent.harness.base-url=http://192.0.2.1:9",
                         "qwen.managed-agent.harness.token=test-harness-token",
                         "qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                         "qwen.managed-agent.session-store.enabled=true",
-                        "qwen.managed-agent.session-store.base-url=https://callbacks.example.invalid",
-                        "qwen.managed-agent.session-store.binding-key=" + "k".repeat(32))
+                        "qwen.managed-agent.session-store.base-url=https://callbacks.example.invalid")
                 .run(context -> {
                     assertThat(context).hasFailed();
                     assertThat(context.getStartupFailure()).hasStackTraceContaining(
-                            "qwen.managed-agent.harness.base-url uses plaintext http on a non-loopback host");
+                            "Hosted Harness requires an enabled Session Store and binding key");
                     assertThat(connectorsCreated).hasValue(0);
                 });
     }
@@ -119,6 +117,42 @@ class ManagedAgentEmbeddingTest {
             assertThat(managed).contains("managedAgentScheduler", "sessionWorktreeScheduler",
                     "childRelayScheduler", "messageRelayScheduler", "messageMaterializerScheduler");
         });
+    }
+
+    @Test
+    void declaredManagedSchedulerAndExecutorBeansAreNotDefaultCandidates() {
+        var imported = ManagedAgentConfiguration.class.getAnnotation(org.springframework.context.annotation.Import.class);
+        assertThat(imported).isNotNull();
+        var checked = new java.util.ArrayList<String>();
+        for (Class<?> config : imported.value()) {
+            Class<?> target = config == ManagedAgentConfiguration.PersistenceImport.class
+                    ? ManagedAgentPersistenceConfiguration.class : config;
+            for (var method : target.getDeclaredMethods()) {
+                var bean = method.getAnnotation(Bean.class);
+                if (bean == null) {
+                    continue;
+                }
+                Class<?> returnType = method.getReturnType();
+                if (org.springframework.scheduling.TaskScheduler.class.isAssignableFrom(returnType)
+                        || org.springframework.core.task.TaskExecutor.class.isAssignableFrom(returnType)
+                        || ExecutorService.class.isAssignableFrom(returnType)) {
+                    assertThat(bean.defaultCandidate())
+                            .as("@Bean %s.%s must declare defaultCandidate = false",
+                                    target.getSimpleName(), method.getName())
+                            .isFalse();
+                    checked.add(method.getName());
+                }
+            }
+        }
+        assertThat(checked).contains(
+                "managedAgentExecutor",
+                "automationScannerExecutor",
+                "managedToolOutputScheduler",
+                "managedToolVerificationScheduler",
+                "eventTransportScheduler",
+                "runtimeRetentionScheduler",
+                "runtimeRecoveryScheduler",
+                "sessionWorktreeScheduler");
     }
 
     @Test

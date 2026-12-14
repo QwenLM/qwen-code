@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn, spawnSync } from 'node:child_process';
+import type { DaemonStatusResponse } from '../serve/daemon-status.js';
+import { commandMetadata } from './command-metadata.js';
+import { daemonLinkCommand } from './daemon-link.js';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -42,6 +45,15 @@ const START_TIMEOUT_MS = 30_000;
 const START_POLL_MS = 100;
 const START_READY_TIMEOUT_MS = 30_000;
 const START_READY_POLL_MS = 250;
+// How long a published record must stay live and keep answering
+// /daemon/status before `daemon start` reports success. The record is written
+// from the listener callback, before the deferred runtime graph is built, so a
+// startup failure can arrive shortly after it. The window covers that gap, not
+// the whole runtime boot that `--wait` owns: a healthy start waits it out
+// while the runtime is still booting, and a failure that surfaces after it is
+// not observed without `--wait`.
+const START_SETTLE_TIMEOUT_MS = 3_000;
+const START_SETTLE_POLL_MS = 100;
 
 type DaemonHealth = 'running' | 'unreachable' | 'stale';
 
@@ -56,7 +68,15 @@ interface StatusArgs {
   detail?: boolean;
 }
 
-interface DaemonDetailSummary {
+type PartialMemory<T> = T extends object
+  ? { [K in keyof T]?: PartialMemory<T[K]> }
+  : T;
+type DaemonMemoryDetail = PartialMemory<{
+  runtime: Pick<DaemonStatusResponse['runtime'], 'process' | 'memory'>;
+  limits: Pick<DaemonStatusResponse['limits'], 'memory'>;
+}>;
+
+interface DaemonDetailSummary extends DaemonMemoryDetail {
   status: string;
   version?: string;
   uptimeMs?: number;
@@ -332,6 +352,17 @@ export async function probeHealth(
   }
 }
 
+function nonemptyStatusObject(
+  value: unknown,
+): Record<string, unknown> | undefined {
+  return value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).length > 0
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 export function summarizeDaemonStatus(
   value: unknown,
 ): DaemonDetailSummary | undefined {
@@ -365,11 +396,32 @@ export function summarizeDaemonStatus(
   const starting = issueRecords.some(
     (issue) => issue['code'] === 'daemon_runtime_starting',
   );
+  // Preserve only the endpoint's established memory subtrees, not the rest
+  // of the runtime/limits diagnostics. Older daemons may omit any of them.
+  const process = nonemptyStatusObject(runtime?.['process']);
+  const memory = nonemptyStatusObject(runtime?.['memory']);
+  const limits = nonemptyStatusObject(response['limits']);
+  const memoryLimits =
+    limits?.['memory'] === null
+      ? null
+      : nonemptyStatusObject(limits?.['memory']);
+  const memoryDetail = {
+    ...(process || memory
+      ? {
+          runtime: {
+            ...(process ? { process } : {}),
+            ...(memory ? { memory } : {}),
+          },
+        }
+      : {}),
+    ...(memoryLimits !== undefined ? { limits: { memory: memoryLimits } } : {}),
+  } as DaemonMemoryDetail;
   const version = daemon?.['qwenCodeVersion'];
   const uptimeMs = daemon?.['uptimeMs'];
   const active = sessions?.['active'];
   const admissionInFlight = sessions?.['admissionInFlight'];
   return {
+    ...memoryDetail,
     status: response['status'],
     ...(typeof version === 'string' ? { version } : {}),
     ...(typeof uptimeMs === 'number' ? { uptimeMs } : {}),
@@ -457,6 +509,68 @@ export async function waitForDaemonReady(
         : 'daemon process exited before readiness';
     }
     if (Date.now() >= deadline) return result;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
+/**
+ * Whether a published record belongs to a daemon that is still coming up:
+ * - `exited`: the child is gone, or its runtime reported an error;
+ * - `starting`: the daemon answers that its runtime is still coming up, so
+ *   `start` keeps its published-record contract and reports success;
+ * - `serving`: the runtime is mounted.
+ */
+export type DaemonStartupSettlement = 'serving' | 'starting' | 'exited';
+
+export function classifyDaemonStartupSettlement(
+  detail: DaemonDetailSummary | string,
+  exited: boolean,
+): DaemonStartupSettlement {
+  if (exited) return 'exited';
+  // A status summary means the listener answered. An `error` summary is the
+  // runtime reporting that it failed, which is the failure `start` must not
+  // hide; any other summary keeps the published-record contract unless the
+  // runtime had already mounted.
+  if (typeof detail !== 'string' && detail.status === 'error') return 'exited';
+  return isDaemonReady(detail) ? 'serving' : 'starting';
+}
+
+/**
+ * Watch a published record for the short grace window: the process must stay
+ * up and keep answering /daemon/status. A dead pid or a runtime error summary
+ * fails immediately; a runtime that is still booting when the window closes is
+ * reported as `starting` rather than as a failure. A probe that cannot read the
+ * summary (including a bearer record without a verified token) also counts as
+ * still starting, so only process liveness applies there.
+ */
+export async function awaitDaemonStartupSettled(
+  record: DaemonDiscoveryRecord,
+  child: Pick<ChildProcess, 'exitCode' | 'signalCode'>,
+  timeoutMs: number = START_SETTLE_TIMEOUT_MS,
+  pollMs: number = START_SETTLE_POLL_MS,
+  probe: (
+    record: DaemonDiscoveryRecord,
+  ) => Promise<DaemonDetailSummary | string> = (candidate) =>
+    fetchDaemonDetail(candidate, false),
+  alive: (pid: number) => boolean = isProcessAlive,
+): Promise<DaemonStartupSettlement> {
+  const died = (): boolean =>
+    child.exitCode !== null || child.signalCode !== null || !alive(record.pid);
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    if (died()) return 'exited';
+    const settlement = classifyDaemonStartupSettlement(
+      await probe(record),
+      died(),
+    );
+    if (settlement !== 'starting') {
+      return died() ? 'exited' : settlement;
+    }
+    if (Date.now() >= deadline) {
+      // Out of window: an answering daemon keeps the published-record contract
+      // `start` has without `--wait`.
+      return 'starting';
+    }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 }
@@ -613,6 +727,9 @@ const START_ENV_DROP = [
   'QWEN_CODE_PROMPT_ID',
   'QWEN_CODE_PROJECT_DIR',
   'QWEN_CODE_SERVE',
+  // A daemon started from inside a Managed session is a new independent
+  // daemon, not a Hosted Harness worker; it must not inherit the attribution.
+  'QWEN_CODE_MANAGED_RUNTIME',
   'QWEN_CODE_AGENT_ID',
   'QWEN_DAEMON_TOKEN',
   'QWEN_CODE_MESSAGING_TOKEN',
@@ -883,6 +1000,16 @@ async function handleStart(argv: StartArgs): Promise<void> {
     const ready =
       argv.wait === true ? await waitForDaemonReady(record, token) : undefined;
     const readyFailed = ready !== undefined && !isDaemonReady(ready);
+    // The record is published from the listener callback, before the daemon
+    // starts its runtime graph, so a record alone does not mean the daemon
+    // will serve. Without --wait, give it a short grace window to either
+    // survive it or fail it, instead of reporting a start that cannot be
+    // stopped because the process is already gone.
+    const settled: DaemonStartupSettlement | undefined =
+      ready !== undefined
+        ? undefined
+        : await awaitDaemonStartupSettled(record, child);
+    const startupFailed = readyFailed || settled === 'exited';
 
     if (argv.json === true) {
       writeStdoutLine(
@@ -895,20 +1022,38 @@ async function handleStart(argv: StartArgs): Promise<void> {
           logPath: logPathFor(record),
         }),
       );
-    } else {
+    } else if (!startupFailed) {
       writeStdoutLine(formatDaemonStartSummary(record));
     }
 
-    if (readyFailed) {
-      writeStderrLine(
-        `qwen daemon: daemon pid ${record.pid} is running but did not report ready within ${
-          START_READY_TIMEOUT_MS / 1000
-        }s.`,
-      );
-      if (typeof ready === 'string') {
-        writeStderrLine(`qwen daemon: ${ready}`);
+    if (startupFailed) {
+      const gone =
+        child.exitCode !== null ||
+        child.signalCode !== null ||
+        !isProcessAlive(record.pid);
+      if (gone) {
+        writeStderrLine(
+          `qwen daemon: daemon pid ${record.pid} exited during runtime startup; the daemon did not start.`,
+        );
+      } else if (readyFailed) {
+        writeStderrLine(
+          `qwen daemon: daemon pid ${record.pid} is running but did not report ready within ${
+            START_READY_TIMEOUT_MS / 1000
+          }s.`,
+        );
+        if (typeof ready === 'string') {
+          writeStderrLine(`qwen daemon: ${ready}`);
+        }
+      } else {
+        writeStderrLine(
+          `qwen daemon: daemon pid ${record.pid} reported a runtime startup error; the daemon did not serve.`,
+        );
       }
+    }
+
+    if (startupFailed) {
       writeStderrLine(`qwen daemon: startup log: ${startLog}`);
+      await printStartLogTail(startLog);
       process.exitCode = 1;
       return;
     }
@@ -1902,8 +2047,7 @@ const tokenCommand: CommandModule<unknown, TokenArgs> = {
 };
 
 export const daemonCommand: CommandModule = {
-  command: 'daemon',
-  describe: 'Inspect and control local qwen serve daemons',
+  ...commandMetadata.daemon,
   builder: (yargs: Argv) =>
     yargs
       .command(startCommand)
@@ -1912,6 +2056,7 @@ export const daemonCommand: CommandModule = {
       .command(stopCommand)
       .command(restartCommand)
       .command(tokenCommand)
+      .command(daemonLinkCommand)
       .demandCommand(1, 'You need at least one command before continuing.')
       .version(false),
   handler: () => {},

@@ -24,8 +24,12 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 let root: Root;
 let container: HTMLDivElement;
 let state: ReturnType<typeof useModelRefresh>;
-function Host() {
-  state = useModelRefresh();
+function Host({
+  beforeRefresh,
+}: {
+  beforeRefresh?: Parameters<typeof useModelRefresh>[0];
+}) {
+  state = useModelRefresh(beforeRefresh);
   return null;
 }
 beforeEach(async () => {
@@ -41,6 +45,22 @@ afterEach(async () => {
 });
 
 describe('model refresh controls', () => {
+  it('passes the configured host sync into the workspace reload', async () => {
+    const beforeRefresh = vi.fn().mockResolvedValue(undefined);
+    await act(async () => root.render(<Host beforeRefresh={beforeRefresh} />));
+    mock.actions.refreshModels.mockImplementation(
+      async (callback?: typeof beforeRefresh) => {
+        await callback?.({ workspaceCwd: '/a', sessionId: 'a' });
+      },
+    );
+
+    await act(async () => {
+      await state.refresh!();
+    });
+    expect(beforeRefresh).toHaveBeenCalledOnce();
+    expect(mock.actions.refreshModels).toHaveBeenLastCalledWith(beforeRefresh);
+  });
+
   it('keeps composer props stable across unrelated parent renders', async () => {
     const before = state;
     await act(async () => root.render(<Host />));

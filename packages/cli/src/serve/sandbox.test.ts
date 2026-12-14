@@ -9,11 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
-import {
-  FatalSandboxError,
-  PRIVATE_ACP_CAPABILITY_ENV,
-  QWEN_DIR,
-} from '@qwen-code/qwen-code-core';
+import { FatalSandboxError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { PRIVATE_ACP_CAPABILITY_ENV } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -33,15 +31,15 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-import { isContainerPathWithinWorkdir } from '../utils/sandbox-path.js';
+import { isContainerPathWithinWorkdir } from '@qwen-code/serve/support/utils/sandbox-path.js';
 import {
   BUILTIN_SEATBELT_PROFILES,
   getSandboxPassthroughEnvArgs,
   resolveSeatbeltProfileFile,
   start_sandbox,
 } from './sandbox.js';
-import { parseSandboxImageName } from '../utils/sandboxImageName.js';
-import { parseSandboxMountSpec } from '../utils/sandboxMounts.js';
+import { parseSandboxImageName } from '@qwen-code/serve/support/utils/sandboxImageName.js';
+import { parseSandboxMountSpec } from '@qwen-code/serve/support/utils/sandboxMounts.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -196,6 +194,19 @@ describe('start_sandbox', () => {
     const entrypoint = args.at(-1) ?? '';
     expect(entrypoint).toContain('npm rebuild && npm run start --');
     expect(entrypoint).not.toContain('npm run debug --');
+  });
+
+  it('forwards OPENAI_WIRE_API and QWEN_MODEL into a container sandbox', async () => {
+    const args = await runContainerSandbox({
+      OPENAI_WIRE_API: 'responses',
+      QWEN_MODEL: 'qwen3.8-omni-flash',
+    });
+    const wireIndex = args.indexOf('OPENAI_WIRE_API=responses');
+    expect(wireIndex).toBeGreaterThan(0);
+    expect(args[wireIndex - 1]).toBe('--env');
+    const modelIndex = args.indexOf('QWEN_MODEL=qwen3.8-omni-flash');
+    expect(modelIndex).toBeGreaterThan(0);
+    expect(args[modelIndex - 1]).toBe('--env');
   });
 
   it('lets the runtime choose a hostname for image-ID containers', async () => {
@@ -665,8 +676,11 @@ describe('getSandboxPassthroughEnvArgs', () => {
         QWEN_CODE_HOST_UPDATE_RELAUNCH: 'false',
         QWEN_CODE_SERVE: '1',
         QWEN_CODE_DESKTOP: '1',
+        QWEN_CODE_MANAGED_RUNTIME: '1',
         QWEN_CODE_ENABLE_WORKFLOWS: '1',
         QWEN_CODE_DISABLE_WORKFLOWS: '1',
+        QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '0',
+        QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: '0',
       }),
     ).toEqual([
       '--env',
@@ -686,9 +700,15 @@ describe('getSandboxPassthroughEnvArgs', () => {
       '--env',
       'QWEN_CODE_DESKTOP=1',
       '--env',
+      'QWEN_CODE_MANAGED_RUNTIME=1',
+      '--env',
       'QWEN_CODE_ENABLE_WORKFLOWS=1',
       '--env',
       'QWEN_CODE_DISABLE_WORKFLOWS=1',
+      '--env',
+      'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP=0',
+      '--env',
+      'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP=0',
     ]);
   });
 });

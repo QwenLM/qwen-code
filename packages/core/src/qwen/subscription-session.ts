@@ -28,12 +28,14 @@ import {
 import { fetchWithPolicy } from '../utils/fetch.js';
 import { subscriptionHttpError } from './subscription-errors.js';
 import {
-  subscriptionModelIdsSchema,
-  subscriptionModelMetadataSchema,
+  subscriptionCatalogFields,
+  synchronizeSubscriptionThinkingStrength,
   subscriptionModelsResponseSchema,
+  subscriptionScenesResponseSchema,
   SUBSCRIPTION_MODELS_UNAVAILABLE,
   type SubscriptionModelCatalog,
   type SubscriptionModelMetadata,
+  type SubscriptionSceneCatalog,
 } from './subscription-models.js';
 import {
   QwenSubscriptionOAuthClient,
@@ -49,8 +51,7 @@ const credentialSchema = z.object({
   signInAttempt: z.string().min(1).optional(),
   baseUrl: z.string(),
   clientId: z.string(),
-  models: subscriptionModelIdsSchema.optional(),
-  modelMetadata: subscriptionModelMetadataSchema,
+  ...subscriptionCatalogFields,
   tokens: z
     .object({
       access_token: z.string().min(1),
@@ -73,6 +74,7 @@ type Credentials = z.infer<typeof credentialSchema>;
 const CREDENTIAL_CHECK_INTERVAL_MS = 500;
 
 export class QwenSubscriptionSession {
+  private static readonly catalogRequests = new Map<string, symbol>();
   private readonly config = getQwenOAuthConfig();
   private readonly client = new QwenSubscriptionOAuthClient();
   private readonly filePath = path.join(
@@ -355,8 +357,6 @@ export class QwenSubscriptionSession {
       ) {
         if (credentials.signInAttempt) {
           delete credentials.tokens;
-          delete credentials.models;
-          delete credentials.modelMetadata;
           await this.write(credentials, assertCanCommit);
         } else {
           assertCanCommit();
@@ -417,111 +417,200 @@ export class QwenSubscriptionSession {
     signal?: AbortSignal,
     cliVersion?: string,
   ): Promise<SubscriptionModelCatalog & { cached: boolean }> {
-    const snapshot = await this.locked(async (assertCanCommit) => {
-      const credentials = await this.read();
-      if (!credentials?.tokens || !this.matches(credentials))
-        throw new SubscriptionOAuthError('session_changed');
-      if (credentials.tokens.expiresAt <= Date.now() + 30_000)
-        await this.refresh(credentials, assertCanCommit, signal);
-      return {
-        revision: credentials.revision,
-        token: credentials.tokens!.access_token,
-      };
-    }, signal);
-    const current = async () => {
-      const credentials = await this.read();
-      if (
-        !credentials?.tokens ||
-        !this.matches(credentials) ||
-        credentials.revision !== snapshot.revision
-      )
-        throw new SubscriptionOAuthError('session_changed');
-      return credentials;
+    const result = await this.getCatalog(
+      '/models',
+      (value): SubscriptionModelCatalog => {
+        const { data } = subscriptionModelsResponseSchema.parse(value);
+        const ids = new Set<string>();
+        const modelMetadata: SubscriptionModelMetadata[] = [];
+        for (const model of data) {
+          if (ids.has(model.id)) continue;
+          ids.add(model.id);
+          const entry: SubscriptionModelMetadata = { id: model.id };
+          if (model.input_modalities !== undefined) {
+            entry.modalities = {};
+            for (const modality of model.input_modalities) {
+              if (modality !== 'text') entry.modalities[modality] = true;
+            }
+          }
+          if (model.context_window_tokens !== undefined)
+            entry.contextWindowSize = model.context_window_tokens;
+          if (model.display_name !== undefined) entry.name = model.display_name;
+          if (model.description !== undefined)
+            entry.description = model.description;
+          if (model.thinking_strength !== undefined)
+            entry.thinkingStrength = model.thinking_strength;
+          if (Object.keys(entry).length > 1) modelMetadata.push(entry);
+        }
+        return {
+          models: [...ids],
+          ...(modelMetadata.length ? { modelMetadata } : {}),
+        };
+      },
+      (credentials) =>
+        credentials.models === undefined
+          ? undefined
+          : {
+              models: credentials.models,
+              modelMetadata: credentials.modelMetadata,
+            },
+      (credentials, catalog) => {
+        Object.assign(
+          credentials,
+          synchronizeSubscriptionThinkingStrength(
+            { ...catalog, scenes: credentials.scenes },
+            'models',
+          ),
+        );
+      },
+      signal,
+      cliVersion,
+    );
+    return { ...result.catalog, cached: result.cached };
+  }
+
+  async getScenes(
+    signal?: AbortSignal,
+    cliVersion?: string,
+  ): Promise<{ scenes: SubscriptionSceneCatalog; cached: boolean }> {
+    const result = await this.getCatalog(
+      '/models/scenes',
+      (value) => subscriptionScenesResponseSchema.parse(value).data,
+      (credentials) => credentials.scenes,
+      (credentials, scenes) => {
+        const catalog = synchronizeSubscriptionThinkingStrength(
+          {
+            models: credentials.models ?? [],
+            modelMetadata: credentials.modelMetadata,
+            scenes,
+          },
+          'scenes',
+        );
+        credentials.modelMetadata = catalog.modelMetadata;
+        credentials.scenes = catalog.scenes;
+      },
+      signal,
+      cliVersion,
+    );
+    return { scenes: result.catalog, cached: result.cached };
+  }
+
+  private async getCatalog<T>(
+    endpoint: '/models' | '/models/scenes',
+    parse: (value: unknown) => T,
+    readCatalog: (credentials: Credentials) => T | undefined,
+    saveCatalog: (credentials: Credentials, catalog: T) => void,
+    signal?: AbortSignal,
+    cliVersion?: string,
+  ): Promise<{ catalog: T; cached: boolean }> {
+    const key = `${this.filePath}\0${endpoint}`;
+    const revision = Symbol();
+    QwenSubscriptionSession.catalogRequests.set(key, revision);
+    const assertLatest = () => {
+      if (QwenSubscriptionSession.catalogRequests.get(key) !== revision)
+        throw new DOMException(
+          'Model catalog request was superseded.',
+          'AbortError',
+        );
     };
     try {
-      const request = (token: string) =>
-        fetchWithPolicy(`${QWEN_SUBSCRIPTION_BASE_URL}/models`, {
-          timeoutMs: 5000,
-          maxBytes: 1024 * 1024,
-          maxRedirects: 0,
-          retryTransient: false,
-          readErrorBody: true,
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${token}`,
-            'User-Agent': `QwenCode/${cliVersion || 'unknown'} (${process.platform}; ${process.arch})`,
-          },
-          signal,
-        });
-      let response = await request(snapshot.token);
-      if (response.kind === 'response' && response.status === 401) {
-        const token = await this.locked(async (assertCanCommit) => {
-          const credentials = await current();
-          if (credentials.tokens!.access_token === snapshot.token)
-            await this.refresh(credentials, assertCanCommit, signal);
-          return credentials.tokens!.access_token;
-        }, signal);
-        response = await request(token);
-      }
-      signal?.throwIfAborted();
-      if (response.kind !== 'response')
-        throw new Error(SUBSCRIPTION_MODELS_UNAVAILABLE);
-      if (response.status !== 200) {
-        let body: unknown;
-        try {
-          body = JSON.parse(response.body.toString('utf8'));
-        } catch {
-          /* No business message in a non-JSON response. */
-        }
-        throw subscriptionHttpError(response.status, body, response.retryAfter);
-      }
-      const { data } = subscriptionModelsResponseSchema.parse(
-        JSON.parse(response.body.toString('utf8')),
-      );
-      const ids = new Set<string>();
-      const metadata: SubscriptionModelMetadata[] = [];
-      for (const { id, input_modalities, context_window_tokens } of data) {
-        if (ids.has(id)) continue;
-        ids.add(id);
-        const entry: SubscriptionModelMetadata = { id };
-        if (input_modalities !== undefined) {
-          entry.modalities = {};
-          for (const modality of input_modalities) {
-            if (modality !== 'text') entry.modalities[modality] = true;
-          }
-        }
-        if (context_window_tokens !== undefined) {
-          entry.contextWindowSize = context_window_tokens;
-        }
-        if (
-          entry.modalities !== undefined ||
-          entry.contextWindowSize !== undefined
-        ) {
-          metadata.push(entry);
-        }
-      }
-      const models = [...ids];
-      const modelMetadata = metadata.length ? metadata : undefined;
-      await this.locked(async (assertCanCommit) => {
-        const credentials = await current();
-        credentials.models = models;
-        credentials.modelMetadata = modelMetadata;
-        await this.write(credentials, assertCanCommit);
+      const snapshot = await this.locked(async (assertCanCommit) => {
+        const credentials = await this.read();
+        if (!credentials?.tokens || !this.matches(credentials))
+          throw new SubscriptionOAuthError('session_changed');
+        if (credentials.tokens.expiresAt <= Date.now() + 30_000)
+          await this.refresh(credentials, assertCanCommit, signal);
+        return {
+          revision: credentials.revision,
+          token: credentials.tokens!.access_token,
+        };
       }, signal);
-      return { models, cached: false, ...(modelMetadata && { modelMetadata }) };
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (
-        error instanceof SubscriptionOAuthError &&
-        (error.stage || !error.status || error.status < 500)
-      )
-        throw error;
-      const { models, modelMetadata } = await this.locked(current, signal);
-      if (!models?.length)
+      const current = async () => {
+        const credentials = await this.read();
+        if (
+          !credentials?.tokens ||
+          !this.matches(credentials) ||
+          credentials.revision !== snapshot.revision
+        )
+          throw new SubscriptionOAuthError('session_changed');
+        return credentials;
+      };
+      try {
+        const request = (token: string) =>
+          fetchWithPolicy(`${QWEN_SUBSCRIPTION_BASE_URL}${endpoint}`, {
+            timeoutMs: 5000,
+            maxBytes: 1024 * 1024,
+            maxRedirects: 0,
+            retryTransient: false,
+            readErrorBody: true,
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${token}`,
+              'User-Agent': `QwenCode/${cliVersion || 'unknown'} (${process.platform}; ${process.arch})`,
+            },
+            signal,
+          });
+        let response = await request(snapshot.token);
+        if (response.kind === 'response' && response.status === 401) {
+          const token = await this.locked(async (assertCanCommit) => {
+            const credentials = await current();
+            if (credentials.tokens!.access_token === snapshot.token)
+              await this.refresh(credentials, assertCanCommit, signal);
+            return credentials.tokens!.access_token;
+          }, signal);
+          response = await request(token);
+        }
+        signal?.throwIfAborted();
+        if (response.kind !== 'response')
+          throw new Error(SUBSCRIPTION_MODELS_UNAVAILABLE);
+        if (response.status !== 200) {
+          let body: unknown;
+          try {
+            body = JSON.parse(response.body.toString('utf8'));
+          } catch {
+            /* No business message in a non-JSON response. */
+          }
+          throw subscriptionHttpError(
+            response.status,
+            body,
+            response.retryAfter,
+          );
+        }
+        const catalog = parse(JSON.parse(response.body.toString('utf8')));
+        await this.locked(async (assertCanCommit) => {
+          const credentials = await current();
+          if (QwenSubscriptionSession.catalogRequests.get(key) !== revision)
+            return;
+          const previous = JSON.stringify(credentials);
+          saveCatalog(credentials, catalog);
+          const updated = credentialSchema.parse(credentials);
+          if (JSON.stringify(updated) !== previous)
+            await this.write(updated, () => {
+              assertCanCommit();
+              assertLatest();
+            });
+        }, signal).catch(async (error: unknown) => {
+          if (QwenSubscriptionSession.catalogRequests.get(key) === revision)
+            throw error;
+          await this.locked(current, signal);
+        });
+        return { catalog, cached: false };
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (
+          error instanceof SubscriptionOAuthError &&
+          (error.stage || !error.status || error.status < 500)
+        )
+          throw error;
+        const cached = readCatalog(await this.locked(current, signal));
+        if (cached !== undefined) return { catalog: cached, cached: true };
         throw error instanceof SubscriptionOAuthError
           ? error
           : new Error(SUBSCRIPTION_MODELS_UNAVAILABLE);
-      return { models, cached: true, ...(modelMetadata && { modelMetadata }) };
+      }
+    } finally {
+      if (QwenSubscriptionSession.catalogRequests.get(key) === revision)
+        QwenSubscriptionSession.catalogRequests.delete(key);
     }
   }
 }

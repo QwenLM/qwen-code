@@ -16,6 +16,7 @@ import semver from 'semver';
 
 const CHECK_CACHE_MS = 15 * 60_000;
 const ERROR_CACHE_MS = 60_000;
+const SETTINGS_CACHE_MS = CHECK_CACHE_MS;
 
 async function managedNpmLauncher(
   bootstrap: string | undefined,
@@ -93,22 +94,50 @@ function createUpdateController(deps: UpdateRouteDeps) {
   const launcherStamp = process.env['QWEN_CODE_MANAGED_NPM_PIN'];
   let currentVersion = deps.currentVersion;
   let status: DaemonUpdateStatus | undefined;
-  let checkedAt = 0;
+  let checkedAt = Number.NEGATIVE_INFINITY;
   let checking: Promise<DaemonUpdateStatus> | undefined;
+  let checkingEpoch = 0;
   let prepare: (() => Promise<PreparedUpdate>) | undefined;
   let prepared: PreparedUpdate | undefined;
+  let autoUpdateEnabled: boolean | undefined;
+  let autoUpdateCheckedAt = 0;
+  let settingsEpoch = 0;
+  let loadSettingsFn:
+    | typeof import('../../config/settings.js').loadSettings
+    | undefined;
   let closed = false;
   let restartStarted = false;
 
-  const enabled = async () => {
+  const enabled = async (force = false): Promise<boolean> => {
     if (!deps.restartForUpdate || closed) return false;
-    const { loadSettings } = await import('../../config/settings.js');
-    return (
-      loadSettings(startupDirectory, {
-        skipLoadEnvironment: true,
-        skipWorkspaceSettings: true,
-      }).merged.general?.enableAutoUpdate !== false && !closed
-    );
+    const age = Date.now() - autoUpdateCheckedAt;
+    if (
+      !force &&
+      autoUpdateEnabled !== undefined &&
+      age >= 0 &&
+      age < SETTINGS_CACHE_MS
+    ) {
+      return autoUpdateEnabled;
+    }
+    try {
+      const loadSettings =
+        loadSettingsFn ??
+        (loadSettingsFn = (await import('../../config/settings.js'))
+          .loadSettings);
+      if (closed) return false;
+      const allowed =
+        loadSettings(startupDirectory, {
+          skipLoadEnvironment: true,
+          skipWorkspaceSettings: true,
+        }).merged.general?.enableAutoUpdate !== false;
+      autoUpdateEnabled = allowed;
+      autoUpdateCheckedAt = Date.now();
+      return allowed;
+    } catch (error) {
+      autoUpdateEnabled = undefined;
+      autoUpdateCheckedAt = 0;
+      throw error;
+    }
   };
   const unavailable = (): DaemonUpdateStatus => ({
     state: 'unavailable',
@@ -118,8 +147,10 @@ function createUpdateController(deps: UpdateRouteDeps) {
   const disable = async (): Promise<DaemonUpdateStatus> => {
     const candidate = prepared;
     prepared = undefined;
+    checkedAt = Date.now();
+    const next = (status = unavailable());
     await candidate?.cleanup();
-    return (status = unavailable());
+    return next;
   };
   const fail = (error: unknown): DaemonUpdateStatus => {
     checkedAt = Date.now();
@@ -193,42 +224,62 @@ function createUpdateController(deps: UpdateRouteDeps) {
           instructions: formatUpdateInstructions(installation, latestVersion),
         };
   };
-  const check = async (refresh = false): Promise<DaemonUpdateStatus> => {
-    if (closed) return unavailable();
-    const current = status;
-    if (current?.state === 'ready') {
+  // Shutdown can land while a check awaits the registry. A second prepare can
+  // also arrive while the first one reads the operator setting, so the staging
+  // decision re-reads the state it is about to replace.
+  const closedStatus = (): DaemonUpdateStatus | undefined =>
+    closed ? unavailable() : undefined;
+  // A settings write can land while a check awaits the registry. That answer
+  // was computed under the previous operator setting, so it must not be
+  // committed over the state the write just invalidated.
+  const abortedStatus = (epoch: number): DaemonUpdateStatus | undefined =>
+    closedStatus() ??
+    (settingsEpoch !== epoch ? (status ?? unavailable()) : undefined);
+  const stagingStatus = (): DaemonUpdateStatus | undefined =>
+    closedStatus() ??
+    (status?.state === 'installing' ||
+    status?.state === 'ready' ||
+    status?.state === 'restarting'
+      ? status
+      : undefined);
+  const isFresh = (current: DaemonUpdateStatus): boolean => {
+    const age = Date.now() - checkedAt;
+    return (
+      age >= 0 &&
+      age < (current.state === 'error' ? ERROR_CACHE_MS : CHECK_CACHE_MS)
+    );
+  };
+  // A check started before a settings write is doomed to be discarded, so a
+  // caller asking for a fresh answer must not join it.
+  const activeCheck = (): Promise<DaemonUpdateStatus> | undefined =>
+    checkingEpoch === settingsEpoch ? checking : undefined;
+  const startCheck = (): Promise<DaemonUpdateStatus> => {
+    const pending = activeCheck();
+    if (pending) return pending;
+    const epoch = settingsEpoch;
+    const promise = (async (): Promise<DaemonUpdateStatus> => {
       try {
-        const allowed = await enabled();
-        if (status?.state === 'restarting') return status;
-        return allowed ? (status ?? current) : await disable();
-      } catch (error) {
-        if (status?.state === 'restarting') return status;
-        await disable();
-        return fail(error);
-      }
-    }
-    if (status?.state === 'installing' || status?.state === 'restarting')
-      return status;
-    if (checking) return checking;
-    if (
-      status &&
-      !refresh &&
-      Date.now() - checkedAt <
-        (status.state === 'error' ? ERROR_CACHE_MS : CHECK_CACHE_MS)
-    )
-      return status;
-    checking = (async () => {
-      prepare = undefined;
-      try {
-        if (!(await enabled())) return (status = unavailable());
+        const allowed = await enabled(true);
+        const afterEnabled = abortedStatus(epoch);
+        if (afterEnabled) return afterEnabled;
+        if (!allowed) {
+          prepare = undefined;
+          checkedAt = Date.now();
+          status = unavailable();
+          return status;
+        }
         const { checkForUpdatesDetailed, describeUpdateCheckFailure } =
           await import('../../ui/utils/updateCheck.js');
         const result = await checkForUpdatesDetailed();
+        const afterCheck = abortedStatus(epoch);
+        if (afterCheck) return afterCheck;
         currentVersion ??=
           result.status === 'update'
             ? result.info.update.current
             : result.currentVersion;
         if (result.status !== 'update') {
+          prepare = undefined;
+          checkedAt = Date.now();
           status = {
             state: result.status === 'skipped' ? 'unavailable' : result.status,
             currentVersion,
@@ -243,7 +294,10 @@ function createUpdateController(deps: UpdateRouteDeps) {
         }
         const latestVersion = result.info.update.latest;
         const target = await resolveInstallTarget(latestVersion);
+        const afterResolve = abortedStatus(epoch);
+        if (afterResolve) return afterResolve;
         prepare = target.prepare;
+        checkedAt = Date.now();
         status = {
           state: 'available',
           currentVersion,
@@ -251,16 +305,50 @@ function createUpdateController(deps: UpdateRouteDeps) {
           canInstall: prepare !== undefined,
           ...(target.instructions ? { instructions: target.instructions } : {}),
         };
+        return status;
       } catch (error) {
+        const locked = abortedStatus(epoch);
+        if (locked) return locked;
+        prepare = undefined;
         return fail(error);
-      } finally {
-        checkedAt = Date.now();
       }
-      return status;
     })().finally(() => {
-      checking = undefined;
+      if (checking === promise) checking = undefined;
     });
-    return checking;
+    checking = promise;
+    checkingEpoch = epoch;
+    return promise;
+  };
+  const check = async (
+    refresh = false,
+    allowStale = true,
+  ): Promise<DaemonUpdateStatus> => {
+    if (closed) return unavailable();
+    const current = status;
+    if (current?.state === 'ready') {
+      try {
+        const allowed = await enabled(refresh || !allowStale);
+        if (status?.state === 'restarting') return status;
+        return allowed ? (status ?? current) : await disable();
+      } catch (error) {
+        if (closed) return unavailable();
+        if (status?.state === 'restarting') return status;
+        await disable();
+        return fail(error);
+      }
+    }
+    if (current?.state === 'installing' || current?.state === 'restarting')
+      return current;
+    if (refresh) return startCheck();
+    if (current) {
+      if (isFresh(current)) {
+        const pending = activeCheck();
+        return allowStale || !pending ? current : pending;
+      }
+      const pending = startCheck();
+      return allowStale ? current : pending;
+    }
+    return startCheck();
   };
   // `ready` pins the check so polling never re-downloads, which leaves a
   // long-lived daemon restarting into whatever was latest when it first
@@ -317,23 +405,40 @@ function createUpdateController(deps: UpdateRouteDeps) {
 
   return {
     check,
+    invalidateSettings(): void {
+      const wasEnabled = autoUpdateEnabled === true;
+      const wasDisabled = autoUpdateEnabled === false;
+      autoUpdateEnabled = undefined;
+      autoUpdateCheckedAt = 0;
+      settingsEpoch += 1;
+      // Either direction of the switch has to reach the next poll: re-enabling
+      // must clear a cached "unavailable", and disabling forces a revalidation
+      // so the offer is withdrawn after one background refresh. That poll may
+      // still serve the stale offer, so a browser can see one transitional 409.
+      if (
+        status &&
+        ((wasDisabled && status.state === 'unavailable') ||
+          (wasEnabled && status.state !== 'unavailable'))
+      ) {
+        checkedAt = Number.NEGATIVE_INFINITY;
+      }
+    },
     async prepare(): Promise<DaemonUpdateStatus> {
-      const current = await check();
+      const current = await check(false, false);
       if (current.state !== 'available' || !prepare) return current;
       try {
-        if (!(await enabled())) return await disable();
+        const allowed = await enabled(true);
+        const locked = stagingStatus();
+        if (locked) return locked;
+        if (!allowed) return await disable();
       } catch (error) {
+        const locked = stagingStatus();
+        if (locked) return locked;
         return fail(error);
       }
-      if (
-        status?.state === 'installing' ||
-        status?.state === 'ready' ||
-        status?.state === 'restarting'
-      )
-        return status;
-      if (current.state !== 'available' || !prepare) return current;
+      if (status?.state !== 'available' || !prepare) return status ?? current;
       const installer = prepare;
-      status = { ...current, state: 'installing', canInstall: false };
+      status = { ...status, state: 'installing', canInstall: false };
       const installing = status;
       void installer()
         .then(async (result) => {
@@ -348,19 +453,14 @@ function createUpdateController(deps: UpdateRouteDeps) {
       return installing;
     },
     async reserveRestart() {
-      const current = await check();
-      if (current.state !== 'ready') return { status: current };
-      try {
-        const allowed = await enabled();
-        if (status?.state === 'restarting') return { status };
-        if (!allowed) return { status: await disable() };
-      } catch (error) {
-        if (status?.state === 'restarting') return { status };
-        await disable();
-        return { status: fail(error) };
-      }
-      if (current.state !== 'ready' || !prepared || !deps.restartForUpdate)
-        return { status: current };
+      const current = await check(false, false);
+      if (
+        current.state !== 'ready' ||
+        status?.state !== 'ready' ||
+        !prepared ||
+        !deps.restartForUpdate
+      )
+        return { status: status?.state === 'restarting' ? status : current };
       const candidate = prepared;
       const restart = deps.restartForUpdate;
       status = { ...current, state: 'restarting' };
@@ -404,6 +504,10 @@ function createUpdateController(deps: UpdateRouteDeps) {
 
 // Runtime reloads rebuild the Express app without replacing the daemon process.
 let processUpdate: ReturnType<typeof createUpdateController> | undefined;
+
+export function invalidateDaemonUpdateSettingsCache(): void {
+  processUpdate?.invalidateSettings();
+}
 
 export function registerDaemonUpdateRoutes(
   app: Application,
