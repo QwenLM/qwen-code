@@ -171,6 +171,7 @@ export function makeState(
   settings: DaemonSettingDescriptor[],
   setValue: SettingsMessageSettingsState['setValue'],
   setup?: UseLiveVoiceSetupResult,
+  unsetValue?: SettingsMessageSettingsState['unsetValue'],
 ): SettingsMessageSettingsState {
   const status: DaemonWorkspaceSettingsStatus = { v: 1, settings };
   return {
@@ -180,6 +181,7 @@ export function makeState(
     error: undefined,
     reload: vi.fn(async () => status),
     setValue,
+    ...(unsetValue ? { unsetValue } : {}),
     ...(setup ? { liveSetup: setup } : {}),
   };
 }
@@ -240,13 +242,14 @@ export function renderPanel(
     workspaceDirectoriesSection: ReactNode;
     desktopConversationsSection: ReactNode;
     workspaceSettingsWritable: boolean;
+    embedded: boolean;
   }> = {},
 ): HTMLElement {
   return render(
     <I18nProvider language="en">
       <SettingsMessage
         settingsState={state}
-        embedded
+        embedded={overrides.embedded ?? true}
         initialCategory={overrides.initialCategory}
         initialScope={overrides.initialScope}
         onNavigationChange={overrides.onNavigationChange}
@@ -282,6 +285,17 @@ export function clickUserTab(container: HTMLElement): void {
     userTab.click();
   });
   expect(userTab.getAttribute('aria-selected')).toBe('true');
+}
+
+export function clickWorkspaceTab(container: HTMLElement): void {
+  const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  const workspaceTab = tabs[0];
+  if (!workspaceTab) throw new Error('Workspace scope tab not found');
+  act(() => {
+    workspaceTab.focus();
+    workspaceTab.click();
+  });
+  expect(workspaceTab.getAttribute('aria-selected')).toBe('true');
 }
 
 /** The boolean control is a radix Switch (button[role="switch"]). */

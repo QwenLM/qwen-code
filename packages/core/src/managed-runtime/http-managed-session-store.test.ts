@@ -1445,49 +1445,51 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
-  it('reacquires a compact renewal lease that expires while the request is in flight', async () => {
-    const server = new FakeManagedSessionStore();
-    server.activationLeaseRenewal = true;
-    let now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
-    let lapse = true;
-    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
-      if (
-        lapse &&
-        requestUrl(input).endsWith('/writers:renew') &&
-        JSON.parse(String(init?.body)).activation
-      ) {
-        lapse = false;
-        now += 300_001;
-        return jsonResponse(
-          {
-            error: {
-              code: 'managed_session_writer_conflict',
-              message: 'Lease expired in flight.',
-            },
-          },
-          409,
-        );
+  // A boot lapse spends the grant the same way, without the clock moving.
+  it.each([
+    ['managed_session_writer_conflict', 300_001],
+    ['managed_session_writer_boot_lapsed', 0],
+  ])(
+    'reacquires a compact renewal lease refused with %s while the request is in flight',
+    async (code, elapsed) => {
+      const server = new FakeManagedSessionStore();
+      server.activationLeaseRenewal = true;
+      let now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      let lapse = true;
+      const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+        if (
+          lapse &&
+          requestUrl(input).endsWith('/writers:renew') &&
+          JSON.parse(String(init?.body)).activation
+        ) {
+          lapse = false;
+          now += elapsed;
+          return jsonResponse(
+            { error: { code, message: 'Lease expired in flight.' } },
+            409,
+          );
+        }
+        return server.fetch(input, init);
+      });
+      const { stores, authority } = await bootOriginalCsiAuthority(
+        server,
+        fetchFn,
+      );
+      try {
+        await expect(
+          authority.renewActivation({ leaseDurationMs: 120_000 }),
+        ).rejects.toBeInstanceOf(ManagedSessionAppendUnsettledError);
+        expect(authority.writesStopped).toBe(false);
+        await authority.renewActivation({ leaseDurationMs: 120_000 });
+        expect(authority.currentActivation!.renewalSeq).toBe(1);
+        expect(server.commits).toHaveLength(2);
+        expect(server.sealCount).toBe(0);
+      } finally {
+        await stores.stopLocal();
       }
-      return server.fetch(input, init);
-    });
-    const { stores, authority } = await bootOriginalCsiAuthority(
-      server,
-      fetchFn,
-    );
-    try {
-      await expect(
-        authority.renewActivation({ leaseDurationMs: 120_000 }),
-      ).rejects.toBeInstanceOf(ManagedSessionAppendUnsettledError);
-      expect(authority.writesStopped).toBe(false);
-      await authority.renewActivation({ leaseDurationMs: 120_000 });
-      expect(authority.currentActivation!.renewalSeq).toBe(1);
-      expect(server.commits).toHaveLength(2);
-      expect(server.sealCount).toBe(0);
-    } finally {
-      await stores.stopLocal();
-    }
-  });
+    },
+  );
 
   // reacquireWriter clears the grant for the whole /writers:acquire round
   // trip. A seal that starts inside that window must wait for the acquire
@@ -3263,8 +3265,10 @@ describe('HTTP Managed Session store', () => {
     const server = new FakeManagedSessionStore();
     server.wakeDispatch = true;
     server.actionParking = true;
+    server.actionParkIdleMs = 30_000;
     const { stores, session } = await bootStoresAndSession(server);
     expect(stores.supportsActionParking()).toBe(true);
+    expect(stores.actionParkIdleMs?.()).toBe(30_000);
     await session.authority.close({
       pending: false,
       dueAt: 0,
@@ -3346,16 +3350,21 @@ describe('HTTP Managed Session store', () => {
     try {
       expect(stores.supportsWakeDispatch()).toBe(false);
       expect(stores.supportsActionParking()).toBe(false);
+      expect(stores.actionParkIdleMs?.()).toBeUndefined();
       server.wakeDispatch = true;
       server.actionParking = true;
+      server.actionParkIdleMs = 45_000;
       await stores.assertWritable();
       expect(stores.supportsWakeDispatch()).toBe(true);
       expect(stores.supportsActionParking()).toBe(true);
+      expect(stores.actionParkIdleMs?.()).toBe(45_000);
       server.wakeDispatch = false;
       server.actionParking = false;
+      server.actionParkIdleMs = undefined;
       await stores.assertWritable();
       expect(stores.supportsWakeDispatch()).toBe(false);
       expect(stores.supportsActionParking()).toBe(false);
+      expect(stores.actionParkIdleMs?.()).toBeUndefined();
     } finally {
       await session.close().catch(() => undefined);
     }
@@ -10778,6 +10787,7 @@ class FakeManagedSessionStore {
   activationLeaseRenewal = false;
   wakeDispatch = false;
   actionParking = false;
+  actionParkIdleMs?: number;
   backgroundActionParking = false;
   wakeActionParking = false;
   suspensionPlacementRelease = false;
@@ -11239,6 +11249,9 @@ class FakeManagedSessionStore {
       activationLeaseRenewal: this.activationLeaseRenewal,
       ...(this.wakeDispatch ? { wakeDispatch: true } : {}),
       ...(this.actionParking ? { actionParking: true } : {}),
+      ...(this.actionParkIdleMs !== undefined
+        ? { actionParkIdleMs: this.actionParkIdleMs }
+        : {}),
       ...(this.backgroundActionParking
         ? { backgroundActionParking: true }
         : {}),

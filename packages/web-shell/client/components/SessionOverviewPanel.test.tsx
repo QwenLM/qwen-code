@@ -2253,7 +2253,9 @@ describe('SessionOverviewPanel', () => {
     expect(rowActionButton(row, 'Archive')).not.toBeNull();
     expect(rowActionButton(row, 'Delete')).not.toBeNull();
     expect(rowActionButton(row, 'Rename').textContent).toBe('');
-    expect(rowActionButton(row, 'Rename').querySelector('svg')).not.toBeNull();
+    expect(
+      rowActionButton(row, 'Rename').querySelector('svg.lucide-pencil'),
+    ).not.toBeNull();
     expect(rowActionButton(row, 'Rename').className).toContain(
       'text-muted-foreground',
     );

@@ -19,7 +19,7 @@ import {
   QWEN_DAEMON_WORKSPACE_ENV,
   QWEN_SERVER_TOKEN_ENV,
 } from './channel-worker-env.js';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type { ChannelWebhookTask } from '@qwen-code/channel-base';
 import {
   CHANNEL_WORKER_KILL_GRACE_MS,

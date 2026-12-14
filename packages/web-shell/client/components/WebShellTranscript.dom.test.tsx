@@ -93,10 +93,7 @@ describe('WebShellTranscript DOM integration', () => {
     const { container } = render(<WebShellTranscript {...props} />);
 
     expect(container.textContent).toContain('Share report.html');
-    expect(
-      container.querySelector<HTMLButtonElement>('button:disabled')
-        ?.textContent,
-    ).toBe('Preview');
+    expect(container.querySelector('button:disabled')).toBeNull();
     expect(
       container.querySelector('a[href="https://example.com/docs"]')
         ?.textContent,
@@ -109,6 +106,8 @@ describe('WebShellTranscript DOM integration', () => {
         canOpen: false,
         open: undefined,
         openBlockedReason: undefined,
+        isPreview: true,
+        defaultOpenAction: null,
         canDownload: false,
       }),
     );
@@ -128,6 +127,85 @@ describe('WebShellTranscript DOM integration', () => {
     expect(documentContainer.textContent).not.toContain('report.html');
     expect(renderActions).not.toHaveBeenCalled();
   });
+
+  function statusBlocks(servers: unknown[], tasks: unknown[]) {
+    return [
+      block({
+        id: 'mcp',
+        kind: 'status',
+        text:
+          'web-shell:mcp-status:v1:' + JSON.stringify({ status: { servers } }),
+      }),
+      block(
+        {
+          id: 'tasks',
+          kind: 'status',
+          text:
+            'web-shell:tasks-status:v1:' +
+            JSON.stringify({ snapshot: { tasks } }),
+        },
+        2,
+      ),
+    ];
+  }
+
+  it.each(['readonly', 'document'] as const)(
+    'shows saved status without daemon providers in %s mode',
+    (renderMode) => {
+      const { container } = render(
+        <WebShellTranscript
+          blocks={statusBlocks(
+            [
+              { name: 'example-server', mcpStatus: 'connected' },
+              { name: 'booting-server', mcpStatus: 'connecting' },
+            ],
+            // Payload order differs from panel order on purpose: the saved
+            // list must render active-first, like the live panel.
+            [
+              {
+                id: 'done',
+                kind: 'agent',
+                label: 'Finished job',
+                status: 'completed',
+              },
+              {
+                id: 'job',
+                kind: 'agent',
+                label: 'Review docs',
+                status: 'running',
+              },
+            ],
+          )}
+          renderMode={renderMode}
+          language="en"
+        />,
+      );
+      expect(
+        Array.from(container.querySelectorAll('li'), (row) => row.textContent),
+      ).toEqual([
+        'example-server — connected',
+        'booting-server — Starting... (first startup may take longer)',
+        'Review docs — Running',
+        'Finished job — Completed',
+      ]);
+    },
+  );
+
+  it.each(['readonly', 'document'] as const)(
+    'shows empty saved status lists without daemon providers in %s mode',
+    (renderMode) => {
+      const { container } = render(
+        <WebShellTranscript
+          blocks={statusBlocks([], [])}
+          renderMode={renderMode}
+          language="en"
+        />,
+      );
+      expect(container.querySelector('ul')).toBeNull();
+      expect(container.textContent).toContain('No MCP servers configured.');
+      expect(container.textContent).toContain('No tasks currently running');
+    },
+  );
 
   it('renders representative transcript blocks without daemon providers', () => {
     const blocks: DaemonTranscriptBlock[] = [

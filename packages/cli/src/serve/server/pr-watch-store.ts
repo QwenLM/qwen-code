@@ -8,11 +8,18 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, promises as fsPromises } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
+import {
+  isPrCiFailure,
+  type PrCiFailure,
+} from '@qwen-code/channel-github/pr-ci-failure';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isValidSessionPrMergeStateStatus,
+  SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+  SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  SESSION_PR_REF_NAME_MAX_LENGTH,
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
@@ -46,6 +53,7 @@ export interface PrWatchIdentity {
 }
 
 export interface PrWatchPendingEntry {
+  ciFailure?: PrCiFailure & { endpoint?: string };
   type: PrTransitionType;
   key: string;
   summary: string;
@@ -65,9 +73,13 @@ export interface PrWatchState {
   observedAt?: string;
   detailObservedAt?: string;
   commentsObservedAt?: string;
+  commentsChangedAt?: string;
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
+  /** The PR's head and base branches; the base names a stacked PR's upstream. */
+  headRefName?: string;
+  baseRefName?: string;
   isDraft?: boolean;
   checks?: 'passing' | 'failing' | 'pending' | 'none';
   failingChecks?: string[];
@@ -75,6 +87,13 @@ export interface PrWatchState {
   pendingChecks?: string[];
   pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
+  /**
+   * Undefined means this snapshot never learned approvers (the comment query
+   * did not run, failed, or pre-dates the field); `[]` means a comment read
+   * observed no active approval and clears stored approvers.
+   */
+  approvedBy?: string[];
+  approvedByTotal?: number;
   mergeable?: 'mergeable' | 'conflicting';
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: SessionPrMergeStateStatus;
@@ -262,6 +281,23 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
   }
   return {
     type: entry.type as PrTransitionType,
+    ...(entry.type === 'ci_failure' &&
+    isPrCiFailure(entry.ciFailure) &&
+    (!entry.headSha || entry.headSha === entry.ciFailure.headSha)
+      ? {
+          ciFailure: {
+            endpoint:
+              typeof entry.ciFailure.endpoint === 'string'
+                ? entry.ciFailure.endpoint
+                : undefined,
+            headSha: entry.ciFailure.headSha,
+            runId: entry.ciFailure.runId,
+            runAttempt: entry.ciFailure.runAttempt,
+            workflowName: entry.ciFailure.workflowName,
+            checkName: entry.ciFailure.checkName,
+          },
+        }
+      : {}),
     key: entry.key,
     summary: entry.summary,
     detectedAt: entry.detectedAt,
@@ -293,8 +329,10 @@ export function parsePrWatchState(
     return null;
   }
   if (
-    state.commentsObservedAt !== undefined &&
-    !isTimestamp(state.commentsObservedAt)
+    (state.commentsObservedAt !== undefined &&
+      !isTimestamp(state.commentsObservedAt)) ||
+    (state.commentsChangedAt !== undefined &&
+      !isTimestamp(state.commentsChangedAt))
   ) {
     return null;
   }
@@ -308,6 +346,18 @@ export function parsePrWatchState(
   }
   if (state.title !== undefined && typeof state.title !== 'string') return null;
   if (state.headSha !== undefined && !isNonEmptyString(state.headSha)) {
+    return null;
+  }
+  if (
+    state.headRefName !== undefined &&
+    !isSafeText(state.headRefName, SESSION_PR_REF_NAME_MAX_LENGTH)
+  ) {
+    return null;
+  }
+  if (
+    state.baseRefName !== undefined &&
+    !isSafeText(state.baseRefName, SESSION_PR_REF_NAME_MAX_LENGTH)
+  ) {
     return null;
   }
   if (state.isDraft !== undefined && typeof state.isDraft !== 'boolean') {
@@ -390,6 +440,25 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.approvedBy !== undefined &&
+    (!Array.isArray(state.approvedBy) ||
+      state.approvedBy.length > SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT ||
+      !state.approvedBy.every((login) =>
+        isSafeText(login, SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.approvedByTotal !== undefined &&
+    (typeof state.approvedByTotal !== 'number' ||
+      !Number.isInteger(state.approvedByTotal) ||
+      state.approvedByTotal <= 0 ||
+      state.approvedByTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
     state.latestComment !== undefined &&
     !isCommentActivity(state.latestComment)
   ) {
@@ -454,9 +523,18 @@ export function parsePrWatchState(
     ...(state.commentsObservedAt !== undefined
       ? { commentsObservedAt: state.commentsObservedAt }
       : {}),
+    ...(state.commentsChangedAt !== undefined
+      ? { commentsChangedAt: state.commentsChangedAt }
+      : {}),
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
+    ...(state.headRefName !== undefined
+      ? { headRefName: state.headRefName }
+      : {}),
+    ...(state.baseRefName !== undefined
+      ? { baseRefName: state.baseRefName }
+      : {}),
     ...(state.isDraft !== undefined ? { isDraft: state.isDraft } : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
     ...(state.failingChecks !== undefined
@@ -473,6 +551,12 @@ export function parsePrWatchState(
       : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
+      : {}),
+    ...(state.approvedBy !== undefined
+      ? { approvedBy: [...state.approvedBy] }
+      : {}),
+    ...(state.approvedByTotal !== undefined
+      ? { approvedByTotal: state.approvedByTotal }
       : {}),
     ...(state.mergeable !== undefined ? { mergeable: state.mergeable } : {}),
     ...(state.mergeableObserved !== undefined

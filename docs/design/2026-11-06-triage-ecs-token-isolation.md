@@ -276,6 +276,47 @@ openai --approval-mode yolo --prompt '/triage …' --output-format stream-json`.
   toolchain step installs `util-linux` for `runuser`, as the sibling lanes
   do.
 
+### D. Agent settings and denylist scope
+
+The agent runs under `--approval-mode yolo`, so every permission resolves to
+auto-approve except a `permissions.deny` match, which the scheduler errors out
+before approval mode is consulted. `tools.core` additionally filters which
+tools register at all (fail-safe: an unlisted tool such as `web_fetch`,
+`web_search`, or `save_memory` never loads). No `sandbox` key is set because
+the job itself runs inside the container.
+
+A command denylist is **not** a security boundary under `yolo` and is not
+treated as one here. It is defense-in-depth against the normal failure (the
+agent running `npm test`, `npx`, or a build because a prompt implied it) and
+low-effort injection; it does not stop a determined prompt-injection (`$(...)`
+substitution is not reliably deny-matchable, and execution can hide in
+`sed s///e`, env-var interpreters, and similar). Backtick and `<(` remain
+hard-blocked in the denylist.
+
+The real controls, in order of strength:
+
+1. No PR code is ever executed (skill Rules; the agent reads the PR only
+   through the API and the base checkout).
+2. Token isolation: the agent's `GH_TOKEN` is the job's read-only
+   `GITHUB_TOKEN`; every write is a draft executed by `publish-triage` with
+   the PAT, and the model key sits behind the loopback proxy started in the
+   run step.
+3. The job container plus per-run workspace sanitization bound persistence on
+   the reusable pool (`Clean stale agent state` and the ownership restores).
+
+A steered agent can still draft malicious content within triage's intended
+capability (a wrong review or misleading comment); that surface is inherent
+to the product and reviewed by humans. The publisher validates shape, not
+semantics.
+
+The deny list backs the skill's no-PR-code rule as a speed bump:
+interpreters/build tools, shells, exec wrappers (including the container's
+`qwen-apt-retry` and `/usr/local/bin/qwen-apt-retry` wrapper alongside `apt` /
+`apt-get`), network binaries, path execution, and the `git`/`gh` subcommands
+that execute configured commands or materialize PR code. Prefix match is
+word-boundary (`"npm"` blocks `npm test`, not `npmx`). Blocking `node`
+structurally prevents the agent from running the publisher itself in CI mode.
+
 ## Key design decisions
 
 | Decision                                                                 | Rationale                                                                                                                                                                 |

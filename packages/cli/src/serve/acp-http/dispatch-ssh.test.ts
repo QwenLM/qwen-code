@@ -169,15 +169,24 @@ describe('SSH ACP HTTP dispatch', () => {
         >[0],
         { jsonrpc: '2.0', id: 1, method },
       );
-      if (method === '_qwen/workspace/tools')
+      if (method === '_qwen/workspace/tools') {
         expect(service).toHaveBeenCalledWith();
-      else
+      } else if (method === '_qwen/workspace/voice') {
+        expect(service).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: '/local/anchor',
+            originatorClientId: 'client',
+          }),
+          undefined,
+        );
+      } else {
         expect(service).toHaveBeenCalledWith(
           expect.objectContaining({
             workspaceCwd: '/local/anchor',
             originatorClientId: 'client',
           }),
         );
+      }
       expect(sendConn).toHaveBeenCalledWith(
         expect.objectContaining({
           id: 1,

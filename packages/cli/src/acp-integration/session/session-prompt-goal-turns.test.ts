@@ -1938,7 +1938,6 @@ describe('Session', () => {
         it.each([false, true])(
           'ends a Goal turn without another model request (recording fails: %s)',
           async (recordingFails) => {
-            pinLegacyLoop();
             // The proposal only reaches the verifier at a turn boundary, so a
             // continuation that keeps the turn alive parks it indefinitely:
             // the objective is already met, and the runtime refuses every
@@ -2034,7 +2033,6 @@ describe('Session', () => {
         );
 
         it('does not record a clean boundary when cancellation arrives while the tool results are kept', async () => {
-          pinLegacyLoop();
           const permit: core.GoalTurnPermit = {
             goalId: 'goal-1',
             revision: 1,
@@ -2089,7 +2087,6 @@ describe('Session', () => {
         });
 
         it('does not record a clean boundary when cancellation arrives during settlement flush', async () => {
-          pinLegacyLoop();
           const permit: core.GoalTurnPermit = {
             goalId: 'goal-1',
             revision: 1,
@@ -2354,7 +2351,6 @@ describe('Session', () => {
         });
 
         it('ends a Goal turn on the last call of a multi-call batch', async () => {
-          pinLegacyLoop();
           const permit: core.GoalTurnPermit = {
             goalId: 'goal-1',
             revision: 1,
@@ -2410,7 +2406,6 @@ describe('Session', () => {
         });
 
         it('ends a Goal turn from inside a Stop hook continuation', async () => {
-          pinLegacyLoop();
           // A blocking Stop hook runs its continuation on a second loop that
           // executes tools of its own, so the Goal tools are reachable from
           // there too -- and a turn parked there is parked just as hard.
@@ -2685,7 +2680,6 @@ describe('Session', () => {
         );
 
         it('honours the flag outside a Goal turn too', async () => {
-          pinLegacyLoop();
           // It was Goal-only when only `update_goal` set it. The workspace-Agent
           // closing tools set it as well now, and a hand-off makes later work in
           // the same physical turn stale for the same reason a Goal checkpoint

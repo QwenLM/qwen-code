@@ -34,6 +34,13 @@ public final class RocketMqMessages {
     static void publishAsync(Producer producer, ClientServiceProvider provider, String topic,
             String liteTopic, ManagedEventEnvelope envelope, ManagedTracer tracer,
             Consumer<Throwable> onBuildFailure, Consumer<Throwable> onSendFailure) {
+        publishAsync(producer, provider, topic, liteTopic, envelope, tracer,
+                () -> {}, onBuildFailure, onSendFailure);
+    }
+
+    static void publishAsync(Producer producer, ClientServiceProvider provider, String topic,
+            String liteTopic, ManagedEventEnvelope envelope, ManagedTracer tracer,
+            Runnable onSuccess, Consumer<Throwable> onBuildFailure, Consumer<Throwable> onSendFailure) {
         ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.event_transport.publish")
                 .kind(ManagedTracer.SpanKind.PRODUCER)
                 .attribute("messaging.system", SYSTEM)
@@ -74,17 +81,25 @@ public final class RocketMqMessages {
             return;
         }
         future.whenComplete((receipt, failure) -> {
+            boolean succeeded = false;
             try {
                 if (failure != null) {
                     Throwable cause = failure instanceof CompletionException wrapped
                             && wrapped.getCause() != null ? wrapped.getCause() : failure;
                     span.setError(cause.getClass().getSimpleName(), null);
-                    onSendFailure.accept(failure);
-                } else if (receipt != null && receipt.getMessageId() != null) {
-                    span.setAttribute("messaging.message.id", receipt.getMessageId().toString());
+                } else {
+                    if (receipt != null && receipt.getMessageId() != null) {
+                        span.setAttribute("messaging.message.id", receipt.getMessageId().toString());
+                    }
+                    succeeded = true;
                 }
             } finally {
                 span.end();
+            }
+            if (succeeded) {
+                onSuccess.run();
+            } else {
+                onSendFailure.accept(failure);
             }
         });
     }

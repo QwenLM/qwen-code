@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -61,6 +62,12 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     private final TransactionTemplate transactions;
     private final long stagedBytesWatermark;
     private final long stagedBytesHardCap;
+    private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
+
+    @Autowired(required = false)
+    public void configureActionParkingMetrics(ActionParkingMetrics value) {
+        this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
+    }
 
     @Autowired
     public JdbcRuntimeStageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -358,7 +365,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         nowMs,
                         request.tenantId(),
                         request.harnessSessionId());
-                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(), nowMs);
+                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(),
+                        nowMs, "background_stage", actionParkingMetrics);
             }
             return new StageOutcome(true, stagedThrough, terminalSettled, batchWakeWorthy, hardCapReached);
         });
@@ -457,8 +465,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                 && "ACTIVE".equals(head.state())
                 && writerId.equals(head.writerId())
                 && writerGeneration == head.writerGeneration()
-                && head.writerLeaseUntil() != null
-                && head.writerLeaseUntil() > nowMs;
+                && HeadLiveness.live(head.writerLeaseUntil(), head.writerBootEpoch(), head.writerBootLeaseUntil(), nowMs);
         if (!valid) {
             throw new RuntimeBrokerException(
                     409,
@@ -504,10 +511,11 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                 tenantId,
                 sessionId);
         if (!sessionRetired.isEmpty() && Boolean.TRUE.equals(sessionRetired.getFirst())) {
-            return new SessionHeadState(false, true, null, null, 0L, null);
+            return new SessionHeadState(false, true, null, null, 0L, null, null, null);
         }
         List<SessionHeadState> heads = jdbc.query(
-                "SELECT state, writer_id, writer_generation, writer_lease_until FROM ma_session_head"
+                "SELECT state, writer_id, writer_generation, writer_lease_until, writer_boot_epoch, "
+                        + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head"
                         + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
                         + lock,
                 (rs, index) -> {
@@ -519,12 +527,13 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                     long leaseUntil = rs.getLong("writer_lease_until");
                     Long lease = rs.wasNull() ? null : leaseUntil;
                     return new SessionHeadState(true, "DELETED".equals(headState),
-                            headState, currentWriter, currentGen, lease);
+                            headState, currentWriter, currentGen, lease, rs.getObject("writer_boot_epoch", Long.class),
+                            rs.getObject(HeadLiveness.BOOT_LEASE_UNTIL, Long.class));
                 },
                 tenantId,
                 sessionId);
         if (heads.isEmpty()) {
-            return new SessionHeadState(false, !sessionRetired.isEmpty(), null, null, 0L, null);
+            return new SessionHeadState(false, !sessionRetired.isEmpty(), null, null, 0L, null, null, null);
         }
         return heads.getFirst();
     }
@@ -771,6 +780,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
             String state,
             String writerId,
             long writerGeneration,
-            Long writerLeaseUntil) {
+            Long writerLeaseUntil,
+            Long writerBootEpoch,
+            Long writerBootLeaseUntil) {
     }
 }

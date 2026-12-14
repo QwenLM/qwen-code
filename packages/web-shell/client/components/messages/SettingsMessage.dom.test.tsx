@@ -13,6 +13,7 @@ import {
 } from '../../settings';
 import { I18nProvider } from '../../i18n';
 import { SettingsMessage } from './SettingsMessage';
+import type { SettingsMessageSettingsState } from './SettingsMessage';
 import {
   cleanupMounted,
   mounted,
@@ -675,6 +676,24 @@ describe('SettingsMessage user-scope editing', () => {
     });
 
     expect(setValue).toHaveBeenCalledWith('user', 'general.testFlag', true);
+  });
+
+  it('allows only user-scope recap edits when workspace settings are unavailable', async () => {
+    const setValue = vi.fn().mockResolvedValue({ requiresRestart: false });
+    const setting = { ...boolSetting(), key: 'general.showSessionRecap' };
+    const container = renderPanel({
+      ...makeState([setting], setValue),
+      workspaceRecapWritable: false,
+    });
+
+    expect(switchButton(container).disabled).toBe(true);
+    clickUserTab(container);
+    expect(switchButton(container).disabled).toBe(false);
+    await act(async () => {
+      switchButton(container).click();
+    });
+    expect(setValue).toHaveBeenCalledOnce();
+    expect(setValue).toHaveBeenCalledWith('user', setting.key, true);
   });
 
   it('describes an unset boolean switch with its visible badge', () => {
@@ -1350,12 +1369,12 @@ describe('SettingsMessage user-scope editing', () => {
 
     clickUserTab(container);
 
-    // The fastModel sub-dialog Button is the only control button outside the
-    // scope tabs and the category nav.
-    const nav = container.querySelector('nav');
+    // The fastModel sub-dialog Button is the control button inside the
+    // settings content section.
+    const section = container.querySelector('section');
     const modelButton = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.getAttribute('role') !== 'tab' && !nav?.contains(b));
+      section?.querySelectorAll<HTMLButtonElement>('button') ?? [],
+    ).find((b) => !b.hasAttribute('data-reset-setting'));
     if (!modelButton) throw new Error('sub-dialog button not found');
     act(() => modelButton.click());
 
@@ -1452,11 +1471,24 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Fast Model');
     const block = container.querySelector('[data-testid="model-management"]');
     expect(block?.textContent).toContain('GPT-4o');
-    const modelButton = Array.from(block!.querySelectorAll('button')).find(
-      (b) => b.getAttribute('aria-label')?.includes('Set current'),
+    const actions = block!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Model actions · GPT-4o"]',
     );
-    expect(modelButton).toBeTruthy();
-    act(() => modelButton!.click());
+    expect(actions).toBeTruthy();
+    act(() => {
+      actions!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const setCurrent = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'Set current');
+    expect(setCurrent).toBeTruthy();
+    act(() => {
+      setCurrent!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, button: 0 }),
+      );
+    });
     expect(modelManagementSectionProps.onSelectModel).toHaveBeenCalledWith(
       'gpt-4o(openai)',
     );

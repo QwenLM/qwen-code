@@ -68,6 +68,7 @@ import type {
   HostedShellTurnOptions,
   HostedWorkspaceToolProfile,
 } from '../hosted-workspace-tool-turn.js';
+import type { HostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import type { HostedEventIngest } from './event-ingest.js';
 
 export interface HostedSession {
@@ -115,6 +116,8 @@ export interface HostedSession {
   streams: Set<() => void>;
   /** Event-ingest pushers by prompt; each also stops through `streams`. */
   eventIngests?: Map<string, HostedEventIngest>;
+  /** Bounded in-memory coalesced text deltas by prompt for ephemeral ingest. */
+  ephemeralDeltas?: Map<string, HostedPromptDeltaBuffer>;
   /**
    * `settling` is set once the Turn's result exists, and resolves when the
    * run releases the Session.
@@ -204,6 +207,8 @@ export interface HostedSession {
   replyPlanRetries?: Map<string, ReturnType<typeof setTimeout>>;
   /** One-shot flag: the first MCP readiness of this load was measured. */
   mcpReadyMeasured?: boolean;
+  /** Records recovery-driver setup latency for a resumed approval batch. */
+  onApprovalRecoveryStart?: (durationMs: number) => void;
   hooksBusy?: boolean;
   mcpBusy?: boolean;
   mcpClosing?: boolean;
@@ -292,6 +297,20 @@ export interface HostedSessionOpenings {
   reconciliations: number;
 }
 
+export interface HostedSuspensionPollReport {
+  readonly cleanSuspensions: number;
+  readonly revertedAttempts: number;
+  readonly eligibilityFailures: number;
+  readonly blockedTeardowns: number;
+  readonly reconciledGates: number;
+  readonly openBusyRefusals: number;
+  readonly coldOpens: number;
+  readonly parkRefusals: Partial<Record<HostedActionParkRefusal, number>>;
+  readonly approvalColdOpenStoreSamplesMs: readonly number[];
+  readonly approvalColdOpenTotalSamplesMs: readonly number[];
+  readonly approvalRecoveryStartSamplesMs: readonly number[];
+}
+
 export interface HostedSuspensionStats {
   cleanSuspensions: number;
   revertedAttempts: number;
@@ -303,6 +322,11 @@ export interface HostedSuspensionStats {
   coldOpenTotalMs: number;
   coldOpenStoreMs: number;
   mcpReadyMs: number;
+  approvalColdOpens: number;
+  approvalColdOpenTotalMs: number;
+  approvalColdOpenStoreMs: number;
+  approvalRecoveryStarts: number;
+  approvalRecoveryStartMs: number;
   /** Per suspension attempt over a waiting Turn that could not park. */
   parkRefusals: Partial<Record<HostedActionParkRefusal, number>>;
 }

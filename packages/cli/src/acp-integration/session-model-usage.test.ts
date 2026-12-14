@@ -13,6 +13,7 @@ import {
   type UiEvent,
 } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
+  handleSessionLiveTranscript,
   parseSessionModelUsage,
   recordSessionModelUsage,
 } from './session-model-usage.js';
@@ -56,6 +57,104 @@ describe('parseSessionModelUsage', () => {
     { durationMs: 86_400_001 },
   ])('rejects %j', (override) => {
     expect(parseSessionModelUsage({ ...valid, ...override })).toBeUndefined();
+  });
+});
+
+describe('handleSessionLiveTranscript', () => {
+  it('validates and persists one entry with the exact model and transcript', async () => {
+    const append = vi.fn();
+    const transcript = [
+      { role: 'user' as const, text: '你好' },
+      { role: 'assistant' as const, text: '你好！' },
+    ];
+    await expect(
+      handleSessionLiveTranscript(
+        { sessionId: 'session-live', entries: transcript, model: 'qwen-omni' },
+        append,
+      ),
+    ).resolves.toEqual({ sessionId: 'session-live', persisted: 2 });
+    expect(append).toHaveBeenCalledWith(
+      'session-live',
+      transcript,
+      'qwen-omni',
+    );
+  });
+
+  it.each([
+    [{ entries: [], model: 'qwen' }, 'Invalid or missing sessionId'],
+    [{ sessionId: 's', entries: [] }, 'Invalid or missing realtime model'],
+    [{ sessionId: 's', model: 'qwen' }, 'Invalid realtime transcript entries'],
+  ])('rejects missing metadata %j before saving', async (params, message) => {
+    const append = vi.fn();
+    await expect(handleSessionLiveTranscript(params, append)).rejects.toThrow(
+      message,
+    );
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed entries and more than 128 entries', async () => {
+    for (const { entries, message } of [
+      { entries: [null], message: 'Invalid realtime transcript entry' },
+      {
+        entries: Array.from({ length: 129 }, () => ({
+          role: 'user',
+          text: 'x',
+        })),
+        message: 'Invalid realtime transcript entries',
+      },
+    ]) {
+      const append = vi.fn();
+      await expect(
+        handleSessionLiveTranscript(
+          { sessionId: 's', model: 'qwen', entries },
+          append,
+        ),
+      ).rejects.toThrow(message);
+      expect(append).not.toHaveBeenCalled();
+    }
+  });
+
+  it('rejects invalid entry text and oversize text without saving', async () => {
+    for (const entry of [
+      { role: 'system', text: 'x' },
+      { role: 'user', text: '' },
+      { role: 'user', text: 'x'.repeat(32_769) },
+    ]) {
+      const append = vi.fn();
+      await expect(
+        handleSessionLiveTranscript(
+          { sessionId: 's', model: 'qwen', entries: [entry] },
+          append,
+        ),
+      ).rejects.toThrow('Invalid realtime transcript entry');
+      expect(append).not.toHaveBeenCalled();
+    }
+  });
+
+  it('accepts exactly 131072 text bytes and rejects one more', async () => {
+    const appendAtLimit = vi.fn();
+    const entries = Array.from({ length: 4 }, () => ({
+      role: 'assistant' as const,
+      text: 'x'.repeat(32_768),
+    }));
+    await expect(
+      handleSessionLiveTranscript(
+        { sessionId: 's', model: 'qwen', entries },
+        appendAtLimit,
+      ),
+    ).resolves.toEqual({ sessionId: 's', persisted: 4 });
+    const appendOverLimit = vi.fn();
+    await expect(
+      handleSessionLiveTranscript(
+        {
+          sessionId: 's',
+          model: 'qwen',
+          entries: [...entries, { role: 'user', text: 'x' }],
+        },
+        appendOverLimit,
+      ),
+    ).rejects.toThrow('Realtime transcript is too large');
+    expect(appendOverLimit).not.toHaveBeenCalled();
   });
 });
 
