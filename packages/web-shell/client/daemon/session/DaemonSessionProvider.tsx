@@ -2027,6 +2027,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         ...current,
         status: 'error',
         error: sessionContextResolutionError,
+        transcriptTooLarge: undefined,
       }));
       return undefined;
     }
@@ -5340,6 +5341,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus,
                 current.errorStatus,
               ),
+              transcriptTooLarge: parseTranscriptTooLargeError(error),
               standaloneSession:
                 activeSessionContextRef.current?.kind === 'standalone'
                   ? {
@@ -5398,6 +5400,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   errorStatus,
                   current.errorStatus,
                 ),
+                transcriptTooLarge: undefined,
                 missingSession: false,
                 capabilities: capabilities ?? current.capabilities,
                 loadingTranscript: undefined,
@@ -5467,6 +5470,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus,
                 current.errorStatus,
               ),
+              transcriptTooLarge: undefined,
               missingSession: false,
               loadingTranscript: undefined,
               catchingUp: undefined,
@@ -5502,6 +5506,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus,
                 current.errorStatus,
               ),
+              transcriptTooLarge: parseTranscriptTooLargeError(error),
               missingSession: false,
             }));
             return;
@@ -5815,6 +5820,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     errorStatus,
                     current.errorStatus,
                   ),
+                  transcriptTooLarge: undefined,
                   missingSession,
                   ...(authFailure || missingSession
                     ? {

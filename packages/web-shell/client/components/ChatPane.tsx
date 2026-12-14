@@ -2641,31 +2641,32 @@ export function ChatPane({
         <TranscriptTooLargeNotice connection={connection} />
       )}
 
-      {connection.error && !connection.transcriptTooLarge && (
-        <div className={styles.connectionError} role="alert">
-          <span className={styles.connectionErrorText}>
-            {t('splitView.paneConnectionError')}: {connection.error}
-          </span>
-          {reportedSessionId && (
-            <button
-              type="button"
-              className={styles.connectionRetryButton}
-              onClick={handleReconnect}
-              disabled={reconnecting || connection.status === 'connecting'}
-              data-testid="pane-reconnect"
-            >
-              <RefreshCwIcon size={12} aria-hidden="true" />
-              <span>
-                {t(
-                  reconnecting || connection.status === 'connecting'
-                    ? 'splitView.paneReconnecting'
-                    : 'splitView.paneReconnect',
-                )}
-              </span>
-            </button>
-          )}
-        </div>
-      )}
+      {connection.error &&
+        (!connection.transcriptTooLarge || connection.errorStatus !== 413) && (
+          <div className={styles.connectionError} role="alert">
+            <span className={styles.connectionErrorText}>
+              {t('splitView.paneConnectionError')}: {connection.error}
+            </span>
+            {reportedSessionId && (
+              <button
+                type="button"
+                className={styles.connectionRetryButton}
+                onClick={handleReconnect}
+                disabled={reconnecting || connection.status === 'connecting'}
+                data-testid="pane-reconnect"
+              >
+                <RefreshCwIcon size={12} aria-hidden="true" />
+                <span>
+                  {t(
+                    reconnecting || connection.status === 'connecting'
+                      ? 'splitView.paneReconnecting'
+                      : 'splitView.paneReconnect',
+                  )}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
 
       <OptionalMonitorDetailsProvider
         enabled={monitorDetailsSupported}

@@ -3,8 +3,9 @@
 [English](web-shell-transcript-too-large-recovery.md) | [简体中文](web-shell-transcript-too-large-recovery.zh-CN.md)
 
 - Status: implemented (this PR), pending review
-- Date: 2026-12-14
-- Scope: `packages/web-shell/**` only (plus this design pair). No backend change.
+- Date: 2026-12-15
+- Scope: `packages/web-shell/**`, this design pair, and the web-shell visuals
+  base-capture allowlist entry. No backend change.
 
 ## Problem
 
@@ -38,9 +39,9 @@ is effectively bricked from the UI.
 - Turn the terminal 413 into a structured, localized diagnostic card with a
   one-click recovery path, readable on desktop and at a 390px mobile width.
 - Offer lossless compaction + reopen when the daemon advertises
-  `session_transcript_compact`; degrade gracefully to an upgrade hint + copyable
-  offline command on older daemons.
-- Keep the change minimal and inside the file-size ratchet.
+  `session_transcript_compact`; degrade gracefully to an upgrade hint plus a
+  working download/export action and reopen on older daemons.
+- Keep the change minimal and within the diff-scoped file-size ratchets.
 
 ## Non-goals / scope boundaries
 
@@ -66,7 +67,9 @@ is effectively bricked from the UI.
 - `200 OK` body:
   `{ v: 1, sessionId, status: 'compacted' | 'already_compact' | 'dry_run', beforeBytes, afterBytes, savedBytes, removedRecords: { attributionSnapshots, redundantReanchors }, rewiredParentUuids, migratedAttributionSidecar }`.
 - `409 Conflict`: `{ error, code: 'session_busy', sessionId }`.
-- `404 Not Found`: `{ error, code: 'session_not_found', sessionId }`.
+- `404 Not Found`: `{ error, code: 'session_not_found', sessionId }`. Only this
+  code is terminal for the card; other 404 bodies (e.g. a proxy that does not
+  route the new endpoint, or a draining workspace) remain retryable errors.
 
 ## Proposed solution
 
@@ -82,9 +85,13 @@ is effectively bricked from the UI.
   `1.00 GiB`).
 - `requestSessionTranscriptCompact(opts)` reuses `createDaemonRestRequest`
   (auth/availability/base-path guards), builds the workspace-qualified route when
-  a workspace cwd is known and the primary route otherwise, and returns a typed
-  discriminated outcome: `success` (the 200 body), `busy` (409 `session_busy`),
-  `not_found` (404), or `error` (other HTTP / network failure with a message).
+  a workspace cwd is known and the primary route otherwise, validates the 200 body
+  against the declared contract (`v === 1`, known `status`, finite byte/counter
+  fields, boolean sidecar) and returns a typed discriminated outcome: `success`
+  (the validated 200 body), `busy` (only 409 `session_busy`), `not_found` (only
+  404 `session_not_found`), or `error` (everything else, including a generic 404,
+  an unrecognised 2xx body, other HTTP failures, and network failures, with a
+  message).
 - `compactAndReloadSession(opts)` orchestrates compact-then-reopen: on
   `compacted` it invokes the supplied reload callback; other outcomes are returned
   to the caller untouched.
@@ -92,12 +99,15 @@ is effectively bricked from the UI.
 ### Provider wiring (minimal)
 
 `DaemonConnectionState` gains `transcriptTooLarge?: TranscriptTooLargeInfo`.
-`DaemonSessionProvider.tsx` sets it in the existing terminal-413 `setConnection`
-and clears it where the analogous `sessionArchived` flag is cleared (session
-load/switch start, session clear, retriable disconnect). The provider stays within
-its `scripts/ts-file-size-ratchet.json` ceiling (7647 lines). The recovery action is
-exposed to the view through the module + the notice component rather than a new
-method on the already-near-threshold `actions.ts`, to respect the ratchet.
+`DaemonSessionProvider.tsx` sets it in the existing terminal-413 `setConnection`.
+It is cleared at session load/switch start, session clear, new session, workspace
+session creation, the retriable-disconnect site, and every later error branch
+recomputes or clears it so the flag always describes the current error. The
+provider mirrors the `sessionArchived` lifecycle and stays within the diff-scoped
+production ratchet (an existing file above 5,000 lines may grow by at most +30 net
+lines); the recovery action lives in the new module/component rather than growing
+the already-near-ceiling `actions.ts`, and the two added clears there keep it
+below 5,000 lines.
 
 ### Recovery component
 
@@ -107,21 +117,35 @@ is React 18/19 compatible, and keeps touch targets >= 44px. It renders only when
 `connection.transcriptTooLarge` is present. Behavior:
 
 1. Title + description showing current size vs the ceiling (`1.27 GiB / 1.00 GiB`).
+   For non-`snapshot` dimensions the figure prefers `measuredBytes` (the axis
+   measurement `maxBytes` caps) and uses a measured-size caption.
 2. When the daemon supports `session_transcript_compact` and the error is not
    `retryable` and the dimension is not `replay`:
+   - A standalone/Live connection never borrows the provider workspace cwd, so
+     reopen does not pass a workspace cwd alongside its `sessionContext` and
+     compact uses the primary route; workspace-scoped sessions still use the
+     workspace-qualified route.
    - Primary action "Compact losslessly & reopen" with an in-flight spinner and
      disabled state to prevent double submits.
    - `compacted`: show `before -> after` feedback and automatically reload the
-     session.
+     session. A failed reopen surfaces a reopen-failure message instead of
+     swallowing the rejection.
    - `already_compact`: explain that no automatically reclaimable redundant
      snapshots exist and the session still exceeds the ceiling; stop offering
      compaction.
    - `409 session_busy`: explain another client is writing; offer retry.
    - other errors: show the failure reason and keep a retry button.
-3. When the daemon does not support the capability: upgrade hint + a one-click
-   copyable offline command `qwen sessions compact <sessionId>` + a "Try reopening"
-   button.
-4. Retryable / `replay`-dimension cases offer reopening rather than compaction.
+3. When the daemon does not support the capability: upgrade hint + a
+   "Download transcript" action (the existing session export returns the active
+   transcript as an HTML attachment with no active-session size cap, so it works
+   against today's daemon) + a "Try reopening" button. Export failures surface
+   inline. No non-existent offline CLI command is printed.
+4. Retryable / `replay`-dimension cases offer reopening (and the download action
+   when available) rather than compaction.
+
+The pane banner suppression is narrowed to the 413 error itself: a later
+unrelated connection error on the same pane still renders the banner and its
+reconnect action.
 
 ### i18n
 
@@ -134,13 +158,20 @@ non-English (zh-CN) locale.
 
 ## Design decisions and rationale
 
-- **Structured state on the connection, action in the module.** `actions.ts` is
-  within a few lines of the 5000-line pin threshold and the provider has only a
-  few lines of ratchet headroom, so the recovery action is composed in the new
-  module/component instead of growing either hot file.
+- **Structured state on the connection, action in the module.** `actions.ts` sits
+  just below the 5000-line hard ceiling and the provider is already over it, so the
+  recovery action is composed in the new module/component instead of growing
+  either hot file; the actions clear edits stay under the ceiling.
 - **Mirror `sessionArchived`.** It is the existing terminal-error flag with the
-  same lifecycle; clearing `transcriptTooLarge` at the same sites keeps the state
-  machine consistent without new clearing logic.
+  same lifecycle; clearing `transcriptTooLarge` at the same sites (plus session
+  create/clear) keeps the state machine consistent, and the pane banner condition
+  only hides the 413 itself.
+- **Working fallback over a future command.** The sibling backend PR owns the CLI
+  subcommand, so the no-capability branch offers export/download that exists today
+  instead of telling users to run an unregistered command.
+- **Validate the wire at the boundary.** The compact 2xx body and 404 code are
+  checked before driving UI phases so an unforeseen response cannot park the card
+  on a spinner or permanently hide the retry action.
 - **Forward-declared capability constant.** `session_transcript_compact` is not yet
   in the SDK `SERVE_CAPABILITY_REGISTRY` at this baseline, so it cannot be added to
   the exhaustive `DAEMON_CHAT_CAPABILITY_MAP` without breaking independent
@@ -149,29 +180,38 @@ non-English (zh-CN) locale.
 
 ## Constraints
 
-- File-size ratchet: `DaemonSessionProvider.tsx` <= 7647 lines; new production
-  modules stay below the 5000-line pin threshold.
+- Diff-scoped production ratchet: the provider stays within its allowed small net
+  growth; new production modules stay below the 5000-line hard ceiling; `actions.ts`
+  remains below 5000 lines.
 - Diff-scoped test-size gate: new tests go in new `.test.ts(x)` files, not into the
   oversized existing suites.
 - Web Shell UI conventions: shared `ui` primitives, semantic tokens, React 18/19
   ref compatibility, >= 44px touch targets, 390px readability.
+- New screenshot spec registered in the visuals base-capture allowlist.
 
 ## Risks
 
 - The compact route/capability ship in PR 1; until then the notice exercises the
-  no-capability fallback. The contract is pinned here to stay verbatim-aligned.
-- A successful compact followed by a failed reopen re-surfaces the notice; the
-  reload path clears the state only when a load actually starts.
+  no-capability download/reopen fallback. The contract is pinned here to stay
+  verbatim-aligned.
+- A successful compact followed by a failed reopen re-surfaces the notice with a
+  reopen-failure message; the reload path clears the state only when a load
+  actually starts.
+- An export route that is unavailable (older daemon/proxy) surfaces an inline
+  failure while leaving reopen available.
 
 ## Validation plan
 
 - `npm run build && npm run typecheck`; targeted web-shell unit/component tests;
-  file-size ratchet, lint, and format checks.
+  file-size ratchets, lint, and format checks.
+- Unit/component coverage for standalone/Live reopen context, generic 404 and
+  invalid 2xx handling, measured-size rendering, export fallback and failure,
+  provider population and clearing lifecycle, and the pane banner split.
 - Real-browser (Playwright Chromium) visual verification at 1280px and 390px with
   the production theme root attributes: before (raw English 413) vs after
   (localized diagnostic card, compacting, compacted auto-reopen), plus the
-  no-capability, `already_compact`, and `409 session_busy` states. Before/after
-  screenshots are attached to the PR.
+  no-capability download path, `already_compact`, and `409 session_busy` states.
+  Before/after screenshots are attached to the PR.
 
 ## Acceptance criteria
 
@@ -179,9 +219,12 @@ non-English (zh-CN) locale.
   desktop and mobile, instead of the raw English string.
 - With the capability present and a non-retryable, non-replay error, the primary
   action compacts and reopens; `already_compact`, `session_busy`, and generic
-  failures each render their distinct copy and do not loop.
-- Without the capability, the upgrade hint + copyable offline command + reopen
-  action render.
+  failures each render their distinct copy and do not loop or stick on a spinner.
+- Without the capability, the upgrade hint + working download/export action +
+  reopen action render.
+- Standalone/Live sessions keep `workspaceCwd` unset on reopen/compact; a generic
+  404 keeps the retry action; later unrelated connection errors remain visible; and
+  the flag is cleared on session clear/new/switch.
 - All new strings exist in every locale catalog with per-locale parity and a
   non-English component rendering case; the provider stays within the ratchet.
 

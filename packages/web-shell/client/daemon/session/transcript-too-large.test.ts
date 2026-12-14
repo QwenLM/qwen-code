@@ -226,6 +226,50 @@ describe('requestSessionTranscriptCompact', () => {
     expect(outcome).toEqual({ kind: 'not_found' });
   });
 
+  it('treats a 404 without session_not_found as a retryable error', async () => {
+    restMock.mockResolvedValue(
+      Response.json({ error: 'Not Found' }, { status: 404 }),
+    );
+    const outcome = await requestSessionTranscriptCompact({
+      baseUrl: 'https://daemon.example',
+      sessionId: 's1',
+    });
+    expect(outcome).toEqual({ kind: 'error', message: 'Not Found' });
+  });
+
+  it('treats a body-less 404 as a retryable error', async () => {
+    restMock.mockResolvedValue(new Response(null, { status: 404 }));
+    const outcome = await requestSessionTranscriptCompact({
+      baseUrl: 'https://daemon.example',
+      sessionId: 's1',
+    });
+    expect(outcome).toEqual({
+      kind: 'error',
+      message: 'Compact request failed (404)',
+    });
+  });
+
+  it.each([
+    ['empty body', {}],
+    ['wrong version', { ...successBody, v: 2 }],
+    ['unknown status', { ...successBody, status: 'weird' }],
+    ['missing counters', { ...successBody, beforeBytes: undefined }],
+    [
+      'missing removed records',
+      { ...successBody, removedRecords: { attributionSnapshots: 1 } },
+    ],
+  ])('rejects an invalid 2xx body (%s)', async (_label, body) => {
+    restMock.mockResolvedValue(Response.json(body));
+    const outcome = await requestSessionTranscriptCompact({
+      baseUrl: 'https://daemon.example',
+      sessionId: 's1',
+    });
+    expect(outcome).toEqual({
+      kind: 'error',
+      message: 'Unexpected compact response',
+    });
+  });
+
   it('maps other non-OK statuses to an error carrying the body message', async () => {
     restMock.mockResolvedValue(
       Response.json({ error: 'server exploded' }, { status: 500 }),

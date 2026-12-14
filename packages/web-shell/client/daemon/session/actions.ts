@@ -496,6 +496,7 @@ export function getConnectionAfterSessionClear(
     catchingUp: undefined,
     error: undefined,
     errorStatus: undefined,
+    transcriptTooLarge: undefined,
     missingSession: false,
   };
 }
@@ -1225,6 +1226,7 @@ export function createDaemonSessionActions({
           goalState: undefined,
           error: undefined,
           errorStatus: undefined,
+          transcriptTooLarge: undefined,
           missingSession: false,
           loadingTranscript: true,
           catchingUp: undefined,
@@ -3319,6 +3321,7 @@ export function createDaemonSessionActions({
                 : undefined,
             error: undefined,
             errorStatus: undefined,
+            transcriptTooLarge: undefined,
             missingSession: false,
           };
         });
@@ -3457,6 +3460,7 @@ export function createDaemonSessionActions({
         missingSession: false,
         error: undefined,
         errorStatus: undefined,
+        transcriptTooLarge: undefined,
       }));
       setNewSessionNonce((nonce) => nonce + 1);
     },

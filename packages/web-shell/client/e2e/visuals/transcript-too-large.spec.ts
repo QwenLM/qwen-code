@@ -74,12 +74,11 @@ async function setup413(
   });
   await installScenario(page, scenario, baseURL);
 
+  // The mock daemon answers `/events` in-page from its init-script fetch shim,
+  // so only the network `/load` route can produce the 413 these captures drive.
   const tooLarge = (route: Route) =>
     route.fulfill({ status: 413, json: TOO_LARGE_BODY });
-  await page.route(/\/session\/[^/]+\/load\/?$/, tooLarge);
-  await page.route(/\/workspaces\/[^/]+\/session\/[^/]+\/load\/?$/, tooLarge);
-  await page.route(/\/session\/[^/]+\/events\/?$/, tooLarge);
-  await page.route(/\/workspaces\/[^/]+\/session\/[^/]+\/events\/?$/, tooLarge);
+  await page.route(/\/session\/[^/]+\/load(?:\?|$)/, tooLarge);
 
   const compact = async (route: Route) => {
     if (options.compactDelayMs) {
@@ -161,14 +160,17 @@ test('desktop dark zh-CN localizes the card', async ({ page }, testInfo) => {
   await captureScreenshot(page, 'transcript-too-large-after-dark-zh');
 });
 
-test('no capability falls back to the offline command', async ({
+test('no capability falls back to the download path', async ({
   page,
 }, testInfo) => {
   await setup413(page, resolveBaseURL(testInfo), { capability: false });
   await goto413(page, 'dark');
   await expect(
-    page.locator('[data-testid="transcript-too-large-command"]'),
-  ).toContainText(`qwen sessions compact ${SESSION_ID}`);
+    page.locator('[data-testid="transcript-too-large-download"]'),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-testid="transcript-too-large-compact"]'),
+  ).toHaveCount(0);
   await captureScreenshot(page, 'transcript-too-large-no-capability');
 });
 

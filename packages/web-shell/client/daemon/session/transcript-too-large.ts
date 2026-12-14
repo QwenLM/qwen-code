@@ -132,6 +132,35 @@ export interface RequestSessionTranscriptCompactOptions {
   signal?: AbortSignal;
 }
 
+function isCompactSuccessBody(
+  data: unknown,
+): data is SessionTranscriptCompactSuccess {
+  if (!isRecord(data)) return false;
+  if (data['v'] !== 1 || typeof data['sessionId'] !== 'string') return false;
+  if (
+    data['status'] !== 'compacted' &&
+    data['status'] !== 'already_compact' &&
+    data['status'] !== 'dry_run'
+  ) {
+    return false;
+  }
+  if (
+    asFiniteNumber(data['beforeBytes']) === undefined ||
+    asFiniteNumber(data['afterBytes']) === undefined ||
+    asFiniteNumber(data['savedBytes']) === undefined ||
+    asFiniteNumber(data['rewiredParentUuids']) === undefined ||
+    typeof data['migratedAttributionSidecar'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const removed = data['removedRecords'];
+  return (
+    isRecord(removed) &&
+    asFiniteNumber(removed['attributionSnapshots']) !== undefined &&
+    asFiniteNumber(removed['redundantReanchors']) !== undefined
+  );
+}
+
 function errorMessageFromBody(body: unknown, status: number): string {
   if (isRecord(body)) {
     if (typeof body['error'] === 'string' && body['error']) {
@@ -185,13 +214,20 @@ export async function requestSessionTranscriptCompact(
     return { kind: 'error', message: errorMessageFromBody(body, 409) };
   }
   if (response.status === 404) {
-    return { kind: 'not_found' };
+    const body = await response.json().catch(() => undefined);
+    if (isRecord(body) && body['code'] === 'session_not_found') {
+      return { kind: 'not_found' };
+    }
+    return { kind: 'error', message: errorMessageFromBody(body, 404) };
   }
   if (!response.ok) {
     return { kind: 'error', message: await readErrorBody(response) };
   }
   try {
-    const data = (await response.json()) as SessionTranscriptCompactSuccess;
+    const data: unknown = await response.json();
+    if (!isCompactSuccessBody(data)) {
+      return { kind: 'error', message: 'Unexpected compact response' };
+    }
     return { kind: 'success', data };
   } catch (error) {
     return {

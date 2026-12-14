@@ -25,6 +25,8 @@ const KEYS = Object.keys(TRANSCRIPT_TOO_LARGE_MESSAGES_EN);
 const VARS: Record<string, Record<string, string | number> | undefined> = {
   'transcriptTooLarge.compacted': { before: '1.27 GiB', after: '153.1 MiB' },
   'transcriptTooLarge.failed': { reason: 'boom' },
+  'transcriptTooLarge.reopenFailed': { reason: 'boom' },
+  'transcriptTooLarge.downloadFailed': { reason: 'boom' },
 };
 
 describe('transcript-too-large catalog parity', () => {
@@ -104,5 +106,21 @@ describe('transcript-too-large catalog parity', () => {
     expect(
       getTranslator('en')('transcriptTooLarge.failed', { reason: 'boom' }),
     ).toBe('Compaction failed: boom');
+    expect(
+      getTranslator('zh-CN')('transcriptTooLarge.measuredSizeCaption'),
+    ).toBe('度量体积 / 上限');
+    expect(getTranslator('zh-CN')('transcriptTooLarge.download')).toBe(
+      '下载会话记录',
+    );
+    expect(
+      getTranslator('zh-CN')('transcriptTooLarge.reopenFailed', {
+        reason: 'boom',
+      }),
+    ).toBe('重新打开失败：boom');
+    expect(
+      getTranslator('en')('transcriptTooLarge.downloadFailed', {
+        reason: 'boom',
+      }),
+    ).toBe('Download failed: boom');
   });
 });

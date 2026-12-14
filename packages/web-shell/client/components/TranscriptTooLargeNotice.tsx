@@ -8,8 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircleIcon,
   ArchiveIcon,
-  CheckIcon,
-  CopyIcon,
+  DownloadIcon,
   RefreshCwIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -54,12 +53,26 @@ export function TranscriptTooLargeNotice({
   const info = connection.transcriptTooLarge;
 
   const [phase, setPhase] = useState<RecoveryPhase>('idle');
+  const [failureKind, setFailureKind] = useState<'compact' | 'reopen'>(
+    'compact',
+  );
   const [feedback, setFeedback] = useState<{ before: string; after: string }>();
   const [errorMessage, setErrorMessage] = useState<string>();
-  const [copied, setCopied] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string>();
 
   const sessionId = info?.sessionId;
-  const workspaceCwd = connection.workspaceCwd ?? workspace?.workspaceCwd;
+  // A standalone/Live session has no workspace cwd by contract, and passing
+  // one alongside its sessionContext makes resolveProviderSessionContext
+  // throw. Only borrow the provider cwd for a genuinely workspace-scoped
+  // session.
+  const nonWorkspaceContext =
+    connection.standaloneSession !== undefined ||
+    (connection.sessionContext !== undefined &&
+      connection.sessionContext.kind !== 'workspace');
+  const workspaceCwd = nonWorkspaceContext
+    ? undefined
+    : (connection.workspaceCwd ?? workspace?.workspaceCwd);
   const baseUrl = workspace?.baseUrl;
   const compactSupported = supportsSessionTranscriptCompact(
     connection.capabilities,
@@ -73,6 +86,12 @@ export function TranscriptTooLargeNotice({
     info?.dimension !== 'replay' &&
     Boolean(sessionId) &&
     Boolean(baseUrl);
+
+  const fail = useCallback((error: unknown, kind: 'compact' | 'reopen') => {
+    setErrorMessage(error instanceof Error ? error.message : String(error));
+    setFailureKind(kind);
+    setPhase('error');
+  }, []);
 
   const reload = useCallback(() => {
     if (!sessionId || !actions) return Promise.resolve();
@@ -113,59 +132,127 @@ export function TranscriptTooLargeNotice({
     if (!sessionId || !baseUrl || phase === 'compacting') return;
     setPhase('compacting');
     setErrorMessage(undefined);
-    const outcome = await compactAndReloadSession({
-      baseUrl,
-      token: workspace?.token,
-      client: workspace?.client,
-      sessionId,
-      workspaceCwd,
-      onCompacted: (data) => {
-        setFeedback({
-          before: formatTranscriptBytes(data.beforeBytes),
-          after: formatTranscriptBytes(data.afterBytes),
-        });
-        setPhase('compacted');
-      },
-      reload: reloadAfterFeedback,
-    });
-    if (outcome.kind === 'success') {
-      if (outcome.data.status === 'already_compact') {
-        setPhase('already_compact');
-      } else if (outcome.data.status === 'dry_run') {
-        // This surface never requests a dry run; if a daemon answers with one,
-        // re-enable the action instead of parking the card in "compacting".
-        setPhase('idle');
+    let feedbackShown = false;
+    try {
+      const outcome = await compactAndReloadSession({
+        baseUrl,
+        token: workspace?.token,
+        client: workspace?.client,
+        sessionId,
+        workspaceCwd,
+        onCompacted: (data) => {
+          feedbackShown = true;
+          setFeedback({
+            before: formatTranscriptBytes(data.beforeBytes),
+            after: formatTranscriptBytes(data.afterBytes),
+          });
+          setPhase('compacted');
+        },
+        reload: reloadAfterFeedback,
+      });
+      if (outcome.kind === 'success') {
+        if (outcome.data.status === 'already_compact') {
+          setPhase('already_compact');
+        } else if (outcome.data.status === 'dry_run') {
+          // This surface never requests a dry run; if a daemon answers with
+          // one, re-enable the action instead of parking the card in
+          // "compacting".
+          setPhase('idle');
+        }
+        // 'compacted' already advanced the phase via onCompacted and reloaded.
+      } else if (outcome.kind === 'busy') {
+        setPhase('busy');
+      } else if (outcome.kind === 'not_found') {
+        setPhase('not_found');
+      } else {
+        fail(outcome.message, 'compact');
       }
-      // 'compacted' already advanced the phase via onCompacted and reloaded.
-    } else if (outcome.kind === 'busy') {
-      setPhase('busy');
-    } else if (outcome.kind === 'not_found') {
-      setPhase('not_found');
-    } else {
-      setErrorMessage(outcome.message);
-      setPhase('error');
+    } catch (error) {
+      fail(error, feedbackShown ? 'reopen' : 'compact');
     }
-  }, [sessionId, baseUrl, phase, workspace, workspaceCwd, reloadAfterFeedback]);
+  }, [
+    sessionId,
+    baseUrl,
+    phase,
+    workspace,
+    workspaceCwd,
+    reloadAfterFeedback,
+    fail,
+  ]);
 
   const handleReopen = useCallback(() => {
-    void reload();
-  }, [reload]);
+    void reload().catch((error: unknown) => fail(error, 'reopen'));
+  }, [reload, fail]);
 
-  const offlineCommand = sessionId ? `qwen sessions compact ${sessionId}` : '';
-
-  const handleCopy = useCallback(async () => {
-    if (!offlineCommand) return;
+  const exportAction = workspace?.actions?.exportSession;
+  const isStandalone =
+    connection.standaloneSession !== undefined ||
+    connection.sessionContext?.kind === 'standalone';
+  const usesWorkspaceExport = Boolean(
+    workspaceCwd && workspaceCwd !== workspace?.workspaceCwd,
+  );
+  const canExport = Boolean(
+    sessionId &&
+      workspace &&
+      (isStandalone
+        ? typeof workspace.client?.exportStandaloneSession === 'function'
+        : usesWorkspaceExport
+          ? typeof workspace.client?.workspaceByCwd === 'function'
+          : typeof exportAction === 'function'),
+  );
+  const handleExport = useCallback(async () => {
+    if (!sessionId || !workspace || exporting) return;
+    setExporting(true);
+    setExportError(undefined);
     try {
-      await navigator.clipboard.writeText(offlineCommand);
-      setCopied(true);
-    } catch {
-      setCopied(false);
+      const result = isStandalone
+        ? await workspace.client.exportStandaloneSession(sessionId, {
+            format: 'html',
+          })
+        : usesWorkspaceExport && workspaceCwd
+          ? await workspace.client
+              .workspaceByCwd(workspaceCwd)
+              .exportSession(sessionId, { format: 'html' })
+          : exportAction
+            ? await exportAction(sessionId, 'html')
+            : undefined;
+      if (!result) return;
+      const blob = new Blob([result.content], {
+        type: result.mimeType || 'text/html',
+      });
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = result.filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
     }
-  }, [offlineCommand]);
+  }, [
+    sessionId,
+    workspace,
+    exporting,
+    isStandalone,
+    usesWorkspaceExport,
+    workspaceCwd,
+    exportAction,
+  ]);
 
   if (!info) return null;
 
-  const sizeBytes = info.snapshotSize ?? info.measuredBytes;
+  const axisMeasured =
+    info.dimension !== undefined && info.dimension !== 'snapshot';
+  const sizeBytes = axisMeasured
+    ? (info.measuredBytes ?? info.snapshotSize)
+    : info.snapshotSize;
   const hasFigure = sizeBytes !== undefined || info.maxBytes !== undefined;
   const figure =
     sizeBytes !== undefined && info.maxBytes !== undefined
@@ -191,7 +278,11 @@ export function TranscriptTooLargeNotice({
         {hasFigure && (
           <span className="flex flex-col gap-0.5">
             <span className="text-xs text-muted-foreground">
-              {t('transcriptTooLarge.sizeCaption')}
+              {t(
+                axisMeasured
+                  ? 'transcriptTooLarge.measuredSizeCaption'
+                  : 'transcriptTooLarge.sizeCaption',
+              )}
             </span>
             <span
               className="font-mono text-base font-semibold text-foreground"
@@ -230,7 +321,12 @@ export function TranscriptTooLargeNotice({
         )}
         {phase === 'error' && (
           <span data-testid="transcript-too-large-error">
-            {t('transcriptTooLarge.failed', { reason: errorMessage ?? '' })}
+            {t(
+              failureKind === 'reopen'
+                ? 'transcriptTooLarge.reopenFailed'
+                : 'transcriptTooLarge.failed',
+              { reason: errorMessage ?? '' },
+            )}
           </span>
         )}
         {(info.retryable === true || info.dimension === 'replay') &&
@@ -256,7 +352,8 @@ export function TranscriptTooLargeNotice({
                   <span>
                     {busy
                       ? t('transcriptTooLarge.compacting')
-                      : phase === 'busy' || phase === 'error'
+                      : phase === 'busy' ||
+                          (phase === 'error' && failureKind === 'compact')
                         ? t('transcriptTooLarge.retry')
                         : t('transcriptTooLarge.compact')}
                   </span>
@@ -277,47 +374,47 @@ export function TranscriptTooLargeNotice({
         ) : (
           <span className="flex flex-col gap-2">
             {!compactSupported && (
-              <span className="flex flex-col gap-1.5">
-                <span>{t('transcriptTooLarge.upgradeHint')}</span>
-                {offlineCommand && (
-                  <span className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
-                    <code
-                      className="break-all rounded bg-muted px-2 py-1 font-mono text-xs text-foreground"
-                      data-testid="transcript-too-large-command"
-                    >
-                      {offlineCommand}
-                    </code>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="h-11 min-h-11 px-4"
-                      onClick={() => void handleCopy()}
-                      data-testid="transcript-too-large-copy"
-                    >
-                      {copied ? (
-                        <CheckIcon aria-hidden="true" />
-                      ) : (
-                        <CopyIcon aria-hidden="true" />
-                      )}
-                      <span>
-                        {copied
-                          ? t('transcriptTooLarge.copied')
-                          : t('transcriptTooLarge.copyCommand')}
-                      </span>
-                    </Button>
+              <span>{t('transcriptTooLarge.upgradeHint')}</span>
+            )}
+            <span className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+              {canExport && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 min-h-11 px-4"
+                  disabled={exporting}
+                  onClick={() => void handleExport()}
+                  data-testid="transcript-too-large-download"
+                >
+                  {exporting ? (
+                    <Spinner />
+                  ) : (
+                    <DownloadIcon aria-hidden="true" />
+                  )}
+                  <span>
+                    {exporting
+                      ? t('transcriptTooLarge.downloading')
+                      : t('transcriptTooLarge.download')}
                   </span>
-                )}
+                </Button>
+              )}
+              <Button
+                type="button"
+                className="h-11 min-h-11 px-4"
+                onClick={handleReopen}
+                data-testid="transcript-too-large-reopen"
+              >
+                <RefreshCwIcon aria-hidden="true" />
+                <span>{t('transcriptTooLarge.reopen')}</span>
+              </Button>
+            </span>
+            {exportError && (
+              <span data-testid="transcript-too-large-export-error">
+                {t('transcriptTooLarge.downloadFailed', {
+                  reason: exportError,
+                })}
               </span>
             )}
-            <Button
-              type="button"
-              className="h-11 min-h-11 px-4"
-              onClick={handleReopen}
-              data-testid="transcript-too-large-reopen"
-            >
-              <RefreshCwIcon aria-hidden="true" />
-              <span>{t('transcriptTooLarge.reopen')}</span>
-            </Button>
           </span>
         )}
       </AlertDescription>
