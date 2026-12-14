@@ -167,13 +167,31 @@ async function assertPublicTarget(
   return { hostname: host, addresses: records };
 }
 
+type PinnedLookupCallback = (
+  error: NodeJS.ErrnoException | null,
+  address: string | Array<{ address: string; family: number }>,
+  family?: number,
+) => void;
+
 // Mirrors packages/network-policy's resolveNetworkTarget pinned lookup: the
 // connect-time lookup only ever yields addresses validated for this hop, so a
 // second DNS answer (a TTL-0 rebinding responder) cannot steer the socket
 // elsewhere. The `options.all` branch yields the full validated set so
 // happy-eyeballs fallback to a later reachable answer still works.
 export function createPinnedLookup(pin: PinnedTarget): LookupFunction {
-  return (requestedHostname, options, callback) => {
+  const lookup = (
+    requestedHostname: string,
+    // dns.lookup-compatible: callers may omit options and pass the callback
+    // second, as the two-argument overload does.
+    optionsOrCallback: { all?: boolean } | PinnedLookupCallback,
+    maybeCallback?: PinnedLookupCallback,
+  ): void => {
+    const callback =
+      typeof optionsOrCallback === 'function'
+        ? optionsOrCallback
+        : maybeCallback!;
+    const options =
+      typeof optionsOrCallback === 'function' ? {} : optionsOrCallback;
     if (requestedHostname.replace(/^\[|\]$/g, '') !== pin.hostname) {
       const error = Object.assign(
         new Error('pinned lookup hostname mismatch'),
@@ -191,6 +209,7 @@ export function createPinnedLookup(pin: PinnedTarget): LookupFunction {
       callback(null, selected.address, selected.family);
     }
   };
+  return lookup as LookupFunction;
 }
 
 /**

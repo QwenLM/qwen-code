@@ -36,6 +36,12 @@ vi.mock('node:dns/promises', () => ({
         { address: '93.184.216.35', family: 4 },
       ];
     }
+    if (host === 'mixed.example') {
+      return [
+        { address: '93.184.216.34', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ];
+    }
     return [{ address: '93.184.216.34', family: 4 }];
   }),
 }));
@@ -712,6 +718,17 @@ describe('GET /image-proxy', () => {
       { address: '93.184.216.35', family: 4 },
     ]);
   });
+
+  it('rejects a hostname when any resolved record is private', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(PNG, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+    expect((await get('https://mixed.example/a.png')).status).toBe(400);
+    expect(spy).not.toHaveBeenCalled();
+  });
 });
 
 describe('createPinnedLookup', () => {
@@ -734,6 +751,24 @@ describe('createPinnedLookup', () => {
     expect(
       await lookupAll(lookupFn as unknown as PinnedLookup, pin.hostname),
     ).toEqual([{ address: '93.184.216.34', family: 4 }]);
+  });
+
+  it('honours the two-argument lookup overload', async () => {
+    const lookupFn = createPinnedLookup(pin) as unknown as (
+      hostname: string,
+      callback: (
+        error: NodeJS.ErrnoException | null,
+        address: string,
+        family: number,
+      ) => void,
+    ) => void;
+    const answer = await new Promise<{ address: string; family: number }>(
+      (resolve, reject) =>
+        lookupFn(pin.hostname, (error, address, family) =>
+          error ? reject(error) : resolve({ address, family }),
+        ),
+    );
+    expect(answer).toEqual({ address: '93.184.216.34', family: 4 });
   });
 
   it('yields the full validated set in the multi-address branch', async () => {
