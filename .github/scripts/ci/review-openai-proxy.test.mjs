@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -240,6 +241,9 @@ test('refuses wildcard and public OPENAI_PROXY_BIND_HOST values', () => {
   for (const unsafeHost of ['0.0.0.0', '::', '8.8.8.8', 'example.com']) {
     const result = spawnSync(process.execPath, [proxy], {
       encoding: 'utf8',
+      // Without a timeout a proxy that wrongly accepts the host binds and
+      // stays up, so this assertion blocks until the CI job timeout.
+      timeout: 5_000,
       env: {
         ...process.env,
         PROXY_TOKEN: 'short-run-token',
@@ -271,11 +275,21 @@ test('run-with-openai-proxy.sh strips upstream secrets and proxies child calls',
   });
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
+  // Dedicated TMPDIR so the child can inspect the wrapper's state dir without
+  // racing other runs.
+  const stateRoot = mkdtempSync(join(tmpdir(), 'proxy-state-'));
   try {
     const childScript = [
       'const assert = require("node:assert/strict");',
+      'const { existsSync, readdirSync } = require("node:fs");',
+      'const { join } = require("node:path");',
       'assert.equal(process.env.UPSTREAM_OPENAI_API_KEY, undefined);',
       'assert.equal(process.env.UPSTREAM_OPENAI_BASE_URL, undefined);',
+      'const stateDirs = readdirSync(process.env.TMPDIR).filter((n) =>',
+      '  n.startsWith("qwen-openai-proxy."));',
+      'assert.equal(stateDirs.length, 1, "expected one wrapper state dir");',
+      'assert.equal(existsSync(join(process.env.TMPDIR, stateDirs[0], "key")), false,',
+      '  "the upstream key file must be gone before the child runs");',
       'assert.notEqual(process.env.OPENAI_API_KEY, "real-upstream-secret");',
       'assert.ok(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.length >= 32);',
       'assert.match(process.env.OPENAI_BASE_URL, /^http:\\/\\/127\\.0\\.0\\.1:\\d+$/);',
@@ -304,6 +318,7 @@ test('run-with-openai-proxy.sh strips upstream secrets and proxies child calls',
           HTTP_PROXY: '',
           https_proxy: '',
           http_proxy: '',
+          TMPDIR: stateRoot,
           OPENAI_PROXY_SCRIPT: proxy,
           OPENAI_PROXY_MODE: 'loopback',
           UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
@@ -330,5 +345,50 @@ test('run-with-openai-proxy.sh strips upstream secrets and proxies child calls',
     ]);
   } finally {
     upstream.close();
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('run-with-openai-proxy.sh fails closed when the health check is not ok', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'proxy-unhealthy-'));
+  try {
+    // Stands in for a proxy that publishes a port but never serves /__health
+    // as `ok`, so the wrapper must refuse to run the child.
+    const stubProxy = join(dir, 'stub-proxy.cjs');
+    writeFileSync(
+      stubProxy,
+      'require("node:fs").writeFileSync(process.env.OPENAI_PROXY_PORT_FILE, "1");\n',
+    );
+    const marker = join(dir, 'child-ran');
+    const childScript = join(dir, 'child.cjs');
+    writeFileSync(
+      childScript,
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, 'ran');\n`,
+    );
+    const result = spawnSync(
+      'bash',
+      [proxyWrapper, process.execPath, childScript],
+      {
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          TMPDIR: dir,
+          OPENAI_PROXY_SCRIPT: stubProxy,
+          OPENAI_PROXY_MODE: 'loopback',
+          UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
+          UPSTREAM_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+        },
+      },
+    );
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /health check failed/);
+    assert.equal(
+      existsSync(marker),
+      false,
+      'the child must not run when the health check fails',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

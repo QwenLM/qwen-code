@@ -355,6 +355,15 @@ describe('repo-hygiene workflow structure', () => {
     expect(publish).toContain(
       'https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git',
     );
+    // The resolved branch tip must equal the recorded head, and that refusal
+    // must precede the push: this equality is the publisher's main integrity
+    // check, so dropping or reordering it would publish unverified content.
+    expect(publish).toContain(
+      'ACTUAL_HEAD="$(git -C "${PUSH_DIR}" rev-parse "refs/heads/${BRANCH}")"',
+    );
+    expect(publish).toMatch(
+      /if \[\[ "\$\{ACTUAL_HEAD\}" != "\$\{EXPECTED_HEAD_SHA\}" \]\]; then[\s\S]*?exit 1[\s\S]*?push --no-verify/,
+    );
   });
 
   it('keeps the push step gated by the credential check', () => {
