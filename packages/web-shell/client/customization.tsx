@@ -498,8 +498,8 @@ export interface ArtifactActionsRenderInfo {
   download?: () => Promise<void>;
   /** Built-in download button node, or null when the artifact cannot be downloaded. */
   defaultDownloadAction: ReactNode | null;
-  /** Built-in open/preview action node (anchor for external URLs, button otherwise). */
-  defaultOpenAction: ReactNode;
+  /** Built-in open/preview action node (anchor for external URLs, button otherwise), or null when no open action is rendered. */
+  defaultOpenAction: ReactNode | null;
   /** Combined built-in actions node (defaultDownloadAction + defaultOpenAction). */
   defaultActions: ReactNode;
 }
