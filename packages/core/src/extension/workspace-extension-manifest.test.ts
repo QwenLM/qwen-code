@@ -971,10 +971,12 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     store: ExtensionStore,
     workspace: string,
     afterCommit?: (snapshot: ExtensionStoreSnapshot) => Promise<void>,
+    beforeCommit?: () => Promise<void>,
   ) {
     const commit = store.commitArtifact.bind(store);
     vi.spyOn(store, 'commitArtifact').mockImplementationOnce(
       async (...args) => {
+        await beforeCommit?.();
         const snapshot = await commit(...args);
         await afterCommit?.(snapshot);
         // Block the manifest only after preflight and the real store commit.
@@ -1037,6 +1039,47 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     const incoming = Object.keys(extensions).find((id) => id !== old.id)!;
     expect(extensions[incoming]!.workspaceOverrides).toEqual({});
     expect(extensions[incoming]!.declarationOwned).toBeUndefined();
+  });
+
+  it('keeps the incoming binding when a later update owns the slot', async () => {
+    const { manager, store, old, v2, wsMain } = await setupSiblingInstall();
+    failDeclarationWrite(store, wsMain, async (snapshot) => {
+      const id = store.getWorkspaceExtensionId(snapshot, 'foo', wsMain)!;
+      expect(id).not.toBe(old.id);
+      const incoming = { id, name: 'foo' };
+      const policy = snapshot.extensions[id]!;
+      await store.commitArtifact({
+        operation: 'update',
+        identity: incoming,
+        stagingDirectory: await store.createStagingDirectory(),
+        destinationDirectory: store.resolveArtifactDirectory(policy),
+        expectedArtifactGeneration: policy.artifactGeneration,
+      });
+      await store.setWorkspaceActivation(incoming, wsMain, 'enabled');
+    });
+
+    await expect(install(manager, wsMain, v2)).rejects.toThrow(/Cannot update/);
+    const { extensions } = await store.readSnapshot();
+    const incoming = Object.keys(extensions).find((id) => id !== old.id)!;
+    expect(
+      extensions[incoming]!.workspaceOverrides[
+        canonicalizeWorkspacePath(wsMain)
+      ],
+    ).toBe('enabled');
+    expect(extensions[old.id]!.workspaceOverrides).toEqual({});
+  });
+
+  it('restores a disable that landed just before the artifact commit', async () => {
+    const { manager, store, old, v2, wsMain } = await setupSiblingInstall();
+    failDeclarationWrite(store, wsMain, undefined, async () => {
+      await store.setWorkspaceActivation(old, wsMain, 'disabled');
+    });
+
+    await expect(install(manager, wsMain, v2)).rejects.toThrow(/Cannot update/);
+    const { extensions } = await store.readSnapshot();
+    expect(
+      extensions[old.id]!.workspaceOverrides[canonicalizeWorkspacePath(wsMain)],
+    ).toBe('disabled');
   });
 
   it.each(['pruned', 'replaced'])(
