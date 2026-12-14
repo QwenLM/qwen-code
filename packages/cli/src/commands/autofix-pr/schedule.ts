@@ -218,15 +218,32 @@ export function runSchedule(
     // Checked before anything is recorded: a task that cannot be made is
     // not one to start again.
     const task = scheduledTask(state, watch, inDaemonSession());
-    const { lastWatch: _replaced, ...restState } = state;
+    const {
+      lastWatch: _replaced,
+      auditOnStart: _prevAudit,
+      maxPushes: _prevMax,
+      ...restState
+    } = state;
+    const keepPrior = args.again
+      ? {
+          ...(state.auditOnStart !== undefined
+            ? { auditOnStart: state.auditOnStart }
+            : {}),
+          ...(state.maxPushes !== undefined
+            ? { maxPushes: state.maxPushes }
+            : {}),
+        }
+      : {};
+    // Environment overrides are per-invocation: never freeze them into state.
+    const persistAudit =
+      profile?.configured.auditOnStart && !profile.envOverrides.auditOnStart;
+    const persistMax =
+      profile?.configured.maxPushes && !profile.envOverrides.maxPushes;
     writeState(paths.statePath, {
       ...restState,
-      ...(profile?.configured.auditOnStart
-        ? { auditOnStart: profile.auditOnStart }
-        : {}),
-      ...(profile?.configured.maxPushes
-        ? { maxPushes: profile.maxPushes }
-        : {}),
+      ...keepPrior,
+      ...(persistAudit ? { auditOnStart: profile.auditOnStart } : {}),
+      ...(persistMax ? { maxPushes: profile.maxPushes } : {}),
       watch,
       activity: appendActivity(
         state.activity,

@@ -58,18 +58,31 @@ const SUBSTANTIVE_BODY_RE =
 const RUNNING_PLACEHOLDER_BODY_RE =
   /\b(?:verification|verify|review|check|analysis|report)\b[^\n.!?]{0,40}\b(?:is\s+)?(?:running|in\s+progress|queued|pending|starting|started)\b|(?:⏳|🔬)\s*(?:sandboxed\s+verification\s+is\s+running|running|in\s+progress|queued)|(?:正在运行|运行中|排队中|报告会发布在这里|稍后更新|\bplaceholder\b)/i;
 
+const FENCE_OPENER_RE = /^[ \t]*(?:`{3,}|~{3,})/;
+const FENCE_CLOSER_RE = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/;
+
 /**
  * Strip fenced code blocks and inline code spans so quoted markers inside prose
- * cannot spoof or suppress real bot markers.
+ * cannot spoof or suppress real bot markers. Scans line-by-line in linear time
+ * (a lazy regex rescans to EOF for every unterminated opener).
  */
 function stripCodeForMarkerScan(body: string): string {
-  return body
-    .replace(/\r\n/g, '\n')
-    .replace(
-      /^[ \t]*(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*(?:`{3,}|~{3,})[ \t]*$/gm,
-      '',
-    )
-    .replace(/`[^`\n]+`/g, '');
+  const lines = body.replace(/\r\n/g, '\n').split('\n');
+  const nextClose = new Array<number>(lines.length).fill(-1);
+  let closest = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    nextClose[i] = closest;
+    if (FENCE_CLOSER_RE.test(lines[i]!)) closest = i;
+  }
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (FENCE_OPENER_RE.test(lines[i]!) && nextClose[i] !== -1) {
+      i = nextClose[i]!;
+      continue;
+    }
+    kept.push(lines[i]!);
+  }
+  return kept.join('\n').replace(/`[^`\n]+`/g, '');
 }
 
 /**
@@ -219,12 +232,14 @@ export function hasUnseenBotReportRevision(
   ...revisionMaps: ReadonlyArray<Readonly<Record<string, string>> | undefined>
 ): boolean {
   const current = computeCommentRevision(node);
+  let hasRecorded = false;
   for (const map of revisionMaps) {
-    if (isSameCommentRevision(map?.[node.id], current)) {
-      return false;
-    }
+    const recorded = map?.[node.id];
+    if (typeof recorded !== 'string') continue;
+    hasRecorded = true;
+    if (isSameCommentRevision(recorded, current)) return false;
   }
-  return true;
+  return hasRecorded;
 }
 
 /**

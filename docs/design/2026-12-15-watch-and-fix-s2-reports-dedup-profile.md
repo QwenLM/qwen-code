@@ -35,8 +35,8 @@ Field telemetry from the local 4170 daemon running long-lived `/autofix-pr` watc
 
 1. **GraphQL query & probe coverage:**
    - Extend `CommentNode` with optional `updatedAt?: string`.
-   - Select `updatedAt` on `comments(last: 100).nodes` in `PR_QUERY`, `PR_REPLY_QUERY` (with `PR_REPLY_QUERY_LEGACY` fallback on older GHES hosts that reject `updatedAt`), and `comments(last: 1).nodes` in `GATE_PROBE_QUERY`.
-   - Include `lastComment?.updatedAt ?? null` in `buildProbeFingerprint()` so in-place edits of the latest comment invalidate Stage 1 probes even when `pullRequest.updatedAt` is unchanged, while keeping fingerprint equivalence when `updatedAt` is absent in legacy fixtures.
+   - Select `updatedAt` on `comments(last: 100).nodes` in `PR_QUERY`, `PR_REPLY_QUERY` (with `PR_REPLY_QUERY_LEGACY` fallback on older GHES hosts that reject `updatedAt`), and `comments(last: 100).nodes` (with `pageInfo { hasPreviousPage }`) in `GATE_PROBE_QUERY`.
+   - Fold every returned comment's sorted `id:updatedAt` digest into `buildProbeFingerprint()` so in-place edits of any on-page comment (not only the latest one, and independent of `pullRequest.updatedAt`) invalidate Stage 1 probes; return `undefined` (fail closed) when the comments page is truncated, while keeping fingerprint equivalence when `updatedAt` is absent in legacy fixtures.
    - Include `commentRevisions` digest in `gateStateSig()` so local revision updates reset idle backoff cleanly.
 2. **Classification & trust boundary:**
    - `classify()` continues to evaluate non-bot authors with unchanged association rules — an untrusted external `User` pasting `<!-- qwen-verify-pr -->` remains `'untrusted'` and is never promoted.
@@ -49,10 +49,10 @@ Field telemetry from the local 4170 daemon running long-lived `/autofix-pr` watc
 3. **Revision watermark (`commentRevisions?: Record<string, string>`):**
    - `computeCommentRevision(node)` computes `${node.updatedAt ?? ''}:${sha256(normalizeNewlines(node.body)).slice(0, 16)}`.
    - `isSameCommentRevision(recorded, current)` treats two revisions as equal when their hashes match and either timestamps match or one side omitted `updatedAt` (older GHES fallback); if both sides carry timestamps and the timestamp advanced (e.g., a fresh verify run producing the same failure text), it treats the revision as new.
-   - Both `AutofixPrState` and `AutofixPrGateCursor` store optional `commentRevisions?: Record<string, string>`, bounded via `pruneCommentRevisions()` (keeping all on-page IDs plus newest off-page entries up to cap).
+   - Both `AutofixPrState` and `AutofixPrGateCursor` store optional `commentRevisions?: Record<string, string>`, bounded via `pruneCommentRevisions()` (keeping all on-page IDs plus newest off-page entries up to cap). `AutofixPrHistory` carries them across cleanup/`prepare` relocation and re-prepare; a seen handled report with no recorded watermark stays silent instead of being answered again.
    - In `buildGateSnapshot()` and `buildSnapshot()`, an actionable trusted report comment wakes whenever its current revision differs from the recorded revision even if its `id` is already in `reportedCommentIds` / `handledCommentIds`, and stays quiet once that revision is recorded.
    - `buildSnapshot()` defaults to the built-in marker constant (with `buildGateSnapshot()` likewise) so direct calls are independent of host user settings; real runtime entrypoints (`takeSnapshot`, gate `runSnapshot`, `replyLocked`) load the watch profile once and pass configured markers explicitly.
-   - In `reply.ts`, actionable comments in `offer.comments` are allowed to be re-handled at their new revision without duplicating IDs in `handledCommentIds`, and `state.commentRevisions` advances atomically with handled state.
+   - In `reply.ts`, actionable comments in `offer.comments` are allowed to be re-handled at their new revision without duplicating IDs in `handledCommentIds`, and `state.commentRevisions` advances atomically with handled state using the revision recorded in the round snapshot (`takeSnapshot` writes per-comment revisions to the snapshot file). If the bot edited again before `reply` fetched the PR, the round-read revision is recorded instead of the live revision so the next poll wakes on the new edit.
 
 ### 3.2 `needsHuman` Stable-Key Deduplication & Auto-Pruning (`needs-human-dedup.ts`)
 
@@ -65,28 +65,28 @@ Field telemetry from the local 4170 daemon running long-lived `/autofix-pr` watc
 2. **Upsert merge (`mergeNeedsHuman`):**
    - Deduplicates any pre-existing bloated entries in `state.needsHuman` first (self-healing legacy state files such as PR `#19862`).
    - Exact `(sha, text)` matches are preserved as no-ops (preserving `at` and avoiding duplicate `needsHuman` activity events).
-   - Matching keys with a newer `sha` or updated `text` replace the existing entry instead of appending a duplicate, keeping the list bounded by `MAX_NEEDS_HUMAN`.
+   - Matching keys with a newer `sha` or updated `text` remove the existing entry and re-append the refreshed one at the newest position (rather than appending a duplicate), keeping the list bounded by `MAX_NEEDS_HUMAN`; the trim evicts the oldest untouched entry.
 3. **Auto-pruning (`pruneNeedsHuman`):**
    - Builds live context from `pr` and `state` in `takeSnapshot()` (`snapshot.ts`) and `replyLocked()` (`reply.ts`, including newly resolved threads right after `resolveReviewThread` succeeds):
-     - Prunes entries linked to resolved review threads (`thread.isResolved === true` or resolved in the current `reply` run, matching `PRRT_` thread IDs, `PRRC_` comment IDs, and `#discussion_r<n>` links).
-     - Prunes check-linked entries when the referenced check is green on `pr.headRefOid` and has no failing or pending attempt (only when live checks are loaded and not lagging/truncated).
+     - Prunes entries linked to resolved review threads (`thread.isResolved === true` or resolved in the current `reply` run, matching `PRRT_` thread IDs, `PRRC_` comment IDs, and `#discussion_r<n>` links); when `reviewThreads` page 1 is truncated (`hasNextPage`), entries pinning an unseen thread/comment are preserved rather than misclassified as removed.
+     - Prunes check-linked entries when the referenced check is green on `pr.headRefOid` and has no failing or pending attempt (only when live checks were fetched for the watch's known head, not lagging/truncated/stale-headed, and aligning with snapshot's pass/fail/pending tri-state so completed neutral conclusions such as `CANCELLED` fall through instead of pinning forever); `reply` without fetched checks keeps check-linked entries. Without a recorded status, an already-handled report stays silent rather than re-offering.
      - Prunes merge-conflict entries when `pr.mergeable === 'MERGEABLE'`.
      - Prunes older-head entries (`item.sha !== headSha` when `pushedShas.includes(headSha)`) that are not pinned to a still-unresolved review thread or still-failing/pending check.
 
 ### 3.3 Watch Profile, Push Budget, CI Noise Hints & Auto-Compress Signal (`watch-profile.ts`)
 
 1. **Safe operator-scoped loading:**
-   - Reads only user-level `settings.json` (`join(getGlobalQwenDirLite(env), 'settings.json')`) using `readRegularFile()` (non-blocking, `O_NOFOLLOW`, regular-file verified) and `stripJsonComments`, overlaid by `QWEN_AUTOFIX_PR_*` environment variables.
+   - Reads only user-level `settings.json` (`join(getGlobalQwenDirLite(env), 'settings.json')`) using `readRegularFile(..., { followSymlinks: true })` (non-blocking, regular-file verified, allowing dotfiles/stow symlinks) and `stripJsonComments`, overlaid by `QWEN_AUTOFIX_PR_*` environment variables.
    - Never reads untrusted PR repository `.qwen/settings.json` so fork PRs cannot inject `defaultInstructions` or `trustedBotReportMarkers`.
    - Fields and bounds:
-     - `defaultInstructions` (`QWEN_AUTOFIX_PR_DEFAULT_INSTRUCTIONS`): sanitized identically to `schedule.ts` (control/format characters stripped, single-line, `<= MAX_INSTRUCTIONS_CHARS`).
+     - `defaultInstructions` (`QWEN_AUTOFIX_PR_DEFAULT_INSTRUCTIONS`): control/format characters stripped, collapsed to a single line, and silently truncated to `<= MAX_INSTRUCTIONS_CHARS` (unlike the explicit instructions-file path in `schedule.ts`, which throws on over-length input).
      - `auditOnStart` (`QWEN_AUTOFIX_PR_AUDIT_ON_START`): boolean, default `false`.
      - `maxPushes` (`QWEN_AUTOFIX_PR_MAX_PUSHES`): integer in `[1, 100]` (`> 100` clamped to `100`, invalid/`<= 0` falls back to `MAX_PUSHES = 20`).
      - `autoCompressContextRatio` (`QWEN_AUTOFIX_PR_AUTO_COMPRESS_CONTEXT_RATIO`): float in `[0.2, 0.95]` (`(0, 0.2)` clamped to `0.2`, `(0.95, 1)` clamped to `0.95`, invalid/`<= 0`/`>= 1` falls back to `0.65`).
      - `trustedBotReportMarkers` (`QWEN_AUTOFIX_PR_TRUSTED_BOT_REPORT_MARKERS`): up to 32 trimmed strings (`4..200` chars each).
 2. **State and command wiring:**
    - `state.ts`: adds validated optional fields `commentRevisions?: Record<string, string>`, `auditOnStart?: boolean`, and `maxPushes?: number` on `AutofixPrState` (and `commentRevisions` on `AutofixPrGateCursor`).
-   - `schedule.ts`: applies `defaultInstructions` when no explicit instructions file is requested and records explicitly configured `auditOnStart` / `maxPushes` on watch state.
+   - `schedule.ts`: applies `defaultInstructions` when no explicit instructions file is requested and records file-configured `auditOnStart` / `maxPushes` on watch state; environment overrides (`QWEN_AUTOFIX_PR_*`) are per-invocation and never frozen into durable state.
    - `push.ts`, `round.ts`, `status.ts`: enforce and report `resolveEffectiveMaxPushes(state, profile)` (`env > state.maxPushes > settings.json > 20`).
    - `round.ts` (`round-begin`):
      - Emits `proactiveAuditDue: true` when `auditOnStart` is enabled on a fresh first round (`pushCount === 0`, no prior summary/handled items, `action === 'wait'`, not lagging).

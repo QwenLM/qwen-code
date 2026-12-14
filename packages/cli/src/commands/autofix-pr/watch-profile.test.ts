@@ -78,7 +78,8 @@ describe('loadWatchProfile & bounds validation', () => {
       MAX_PUSHES,
     );
 
-    // Symlinked settings.json is rejected safely by readRegularFile.
+    // Symlinked settings.json is followed (common dotfiles/stow setups) while
+    // retaining non-blocking open + regular-file verification.
     const symHome = makeTmp('qwen-profile-sym-');
     const target = join(symHome, 'target.json');
     writeFileSync(
@@ -87,7 +88,7 @@ describe('loadWatchProfile & bounds validation', () => {
       'utf8',
     );
     symlinkSync(target, join(symHome, 'settings.json'));
-    expect(loadWatchProfile({ QWEN_HOME: symHome }).maxPushes).toBe(MAX_PUSHES);
+    expect(loadWatchProfile({ QWEN_HOME: symHome }).maxPushes).toBe(50);
   });
 
   it('parses JSONC settings.json autofixPr block and overlays QWEN_AUTOFIX_PR_* env vars', () => {
@@ -310,6 +311,31 @@ describe('proactiveAuditDue, classifyKnownCiNoise & buildAutoCompressSignal', ()
     );
     expect(multiHints.map((h) => [h.check, h.kind])).toEqual([
       ['Unit Tests (shard 1)', 'host_load_gate'],
+    ]);
+
+    // Per-job byte budgeting: a noisy first job must still be scanned when
+    // later jobs fill more than the 64 KB global window.
+    const bigMultiLog = join(dir, '201.log');
+    const laterJobLines = Array.from(
+      { length: 1_600 },
+      (_, i) => `Unit Tests (shard 2)\tlog line ${i} ${'x'.repeat(40)}`,
+    );
+    writeFileSync(
+      bigMultiLog,
+      ['Unit Tests (shard 1)\tNo space left on device', ...laterJobLines].join(
+        '\n',
+      ),
+      'utf8',
+    );
+    const bigHints = classifyKnownCiNoise(
+      [
+        { type: 'ci_failed', check: 'Unit Tests (shard 1)', runId: 201 },
+        { type: 'ci_failed', check: 'Unit Tests (shard 2)', runId: 201 },
+      ],
+      { '201': { status: 'ok', path: bigMultiLog } },
+    );
+    expect(bigHints.map((h) => [h.check, h.kind])).toEqual([
+      ['Unit Tests (shard 1)', 'runner_infra'],
     ]);
   });
 

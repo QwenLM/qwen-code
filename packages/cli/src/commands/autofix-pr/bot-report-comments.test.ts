@@ -261,6 +261,27 @@ describe('classifyBotIssueComment', () => {
     // Markers shorter than 4 chars are ignored so "-" cannot trust every bot.
     expect(classifyBotIssueComment('Codecov - 80%', ['-'])).toBe('ignore');
   });
+
+  it('strips fences linearly even for 64 KiB of unterminated openers, preserving unclosed-opener semantics', () => {
+    const filler = Array.from({ length: 10_900 }, () => '```js').join('\n');
+    const body = `<!-- qwen-verify-pr -->\n${filler}\n## Findings\n- FAIL: visible`;
+    const start = performance.now();
+    expect(classifyBotIssueComment(body)).toBe('actionable');
+    expect(performance.now() - start).toBeLessThan(750);
+    expect(body.length).toBeGreaterThan(60_000);
+
+    // Closed fences still hide markers; an unclosed opener stays visible.
+    expect(
+      classifyBotIssueComment(
+        '```js\n<!-- qwen-verify-pr -->\n## Findings\n- FAIL: quoted\n```\nplain',
+      ),
+    ).toBe('ignore');
+    expect(
+      classifyBotIssueComment(
+        '```js\n<!-- qwen-verify-pr -->\n## Findings\n- FAIL: visible',
+      ),
+    ).toBe('actionable');
+  });
 });
 
 describe('comment revision watermarks & pruning', () => {
@@ -300,8 +321,19 @@ describe('comment revision watermarks & pruning', () => {
       '2026-12-15T01:00:00Z',
     );
     const rev1 = computeCommentRevision(node);
-    expect(hasUnseenBotReportRevision(node, undefined)).toBe(true);
+    expect(hasUnseenBotReportRevision(node, undefined)).toBe(false);
+    expect(hasUnseenBotReportRevision(node, {})).toBe(false);
     expect(hasUnseenBotReportRevision(node, { IC_1: rev1 })).toBe(false);
+    // Seen id without any recorded watermark (legacy state/re-prepare) is silent.
+    expect(
+      isNewOrUpdatedComment(node, new Set(['IC_1']), true, undefined),
+    ).toBe(false);
+    expect(
+      hasUnseenBotReportRevision(
+        { ...node, body: '<!-- qwen-verify-pr -->\nFAIL: edited' },
+        { IC_1: rev1 },
+      ),
+    ).toBe(true);
     expect(
       isNewOrUpdatedComment(node, new Set(['IC_1']), true, { IC_1: rev1 }),
     ).toBe(false);
@@ -393,6 +425,51 @@ describe('snapshot & gate-probe integration for trusted bot in-place edits', () 
         trust: 'bot',
       }),
     ]);
+  });
+
+  it('uses configured trusted bot report markers in buildGateSnapshot', () => {
+    const customComment = botComment(
+      'IC_acme_gate',
+      '<!-- acme-verify -->\n## Findings\n- FAIL: gate custom marker',
+      '2026-12-15T01:00:00Z',
+    );
+    const withoutMarkers = buildGateSnapshot(
+      minimalPr([customComment]),
+      minimalCursor(),
+      { knownHeads: [HEAD], seenCommentIds: [] },
+    );
+    expect(withoutMarkers.snapshot).toBeNull();
+    const withMarkers = buildGateSnapshot(
+      minimalPr([customComment]),
+      minimalCursor(),
+      {
+        knownHeads: [HEAD],
+        seenCommentIds: [],
+        trustedBotReportMarkers: ['<!-- acme-verify'],
+      },
+    );
+    expect(withMarkers.snapshot?.action).toBe('fix');
+    expect(withMarkers.snapshot?.events).toEqual([
+      expect.objectContaining({
+        type: 'issue_comment',
+        id: 'IC_acme_gate',
+        trust: 'bot',
+      }),
+    ]);
+  });
+
+  it('keeps an already-handled trusted bot report silent when no watermark was persisted', () => {
+    const report = botComment(
+      'IC_verify',
+      '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-substantive -->\n<!-- qwen-triage:verify-verdict=failed:findings -->\n\n## Findings\n- FAIL: old report',
+      '2026-12-15T01:05:00Z',
+    );
+    const snap = buildSnapshot(
+      minimalPr([report]),
+      minimalState({ handledCommentIds: ['IC_verify'] }),
+    );
+    expect(snap.action).toBe('wait');
+    expect(snap.events).toEqual([]);
   });
   it('never promotes an untrusted external user who pastes a trusted bot marker', () => {
     const spoofed: CommentNode = {

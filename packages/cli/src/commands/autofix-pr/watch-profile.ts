@@ -194,13 +194,19 @@ export function sanitizeTrustedBotReportMarkers(value: unknown): string[] {
   return out;
 }
 
+export function userWatchProfileSettingsPath(
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): string {
+  return join(getGlobalQwenDirLite(env), 'settings.json');
+}
+
 function readUserAutofixPrSettings(
   env: Readonly<NodeJS.ProcessEnv>,
 ): Record<string, unknown> {
-  const settingsPath = join(getGlobalQwenDirLite(env), 'settings.json');
+  const settingsPath = userWatchProfileSettingsPath(env);
   let raw: string | null;
   try {
-    raw = readRegularFile(settingsPath);
+    raw = readRegularFile(settingsPath, { followSymlinks: true });
   } catch {
     return {};
   }
@@ -415,16 +421,18 @@ const KNOWN_CI_NOISE_RULES: ReadonlyArray<{
   },
 ];
 
-function readBoundedLogTail(path: string): string {
+function readLogText(path: string): string {
   try {
-    const text = readRegularFile(path);
-    if (text === null) return '';
-    return text.length > MAX_CI_LOG_SCAN_BYTES
-      ? text.slice(-MAX_CI_LOG_SCAN_BYTES)
-      : text;
+    return readRegularFile(path) ?? '';
   } catch {
     return '';
   }
+}
+
+function boundLogScan(text: string): string {
+  return text.length > MAX_CI_LOG_SCAN_BYTES
+    ? text.slice(-MAX_CI_LOG_SCAN_BYTES)
+    : text;
 }
 
 function scopeLogToCheck(fullLog: string, checkName: string): string {
@@ -441,10 +449,11 @@ function scopeLogToCheck(fullLog: string, checkName: string): string {
       sawAnyJobPrefix = true;
     }
   }
-  if (matched.length > 0) return matched.join('\n');
+  // Bound each job's own segment, not the tail of the whole concatenated log.
+  if (matched.length > 0) return boundLogScan(matched.join('\n'));
   // If every line belongs to other named jobs in a multi-job ci-log file, do
   // not cross-contaminate this check with another job's failure lines.
-  return sawAnyJobPrefix ? '' : fullLog;
+  return sawAnyJobPrefix ? '' : boundLogScan(fullLog);
 }
 
 export function classifyKnownCiNoise(
@@ -462,7 +471,7 @@ export function classifyKnownCiNoise(
     const entry = ciLogs[key];
     const text =
       entry?.status === 'ok' && typeof entry.path === 'string'
-        ? readBoundedLogTail(entry.path)
+        ? readLogText(entry.path)
         : (entry?.reason ?? '');
     logCache.set(key, text);
     return text;

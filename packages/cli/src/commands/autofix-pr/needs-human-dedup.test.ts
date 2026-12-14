@@ -55,6 +55,14 @@ describe('needsHumanKey & extractNeedsHumanCheckName', () => {
         `Unit Tests (Linux, shard 1/2)@${SHA1}@#42: failed after 3 pushes`,
       ),
     ).toBe('check-attempt:unit tests (linux, shard 1/2)@#42');
+
+    // Prose before the key must not swallow the prefix into the check name.
+    expect(needsHumanKey(`Re-run requested: build@${SHA1}@2 still red`)).toBe(
+      needsHumanKey(`build@${SHA2}@2: job failed`),
+    );
+    expect(
+      extractNeedsHumanCheckName(`Re-run requested: build@${SHA1}@2 still red`),
+    ).toBe('build');
   });
 
   it('normalizes volatile 40-hex SHAs and whitespace in fallback text keys while keeping distinct items separate', () => {
@@ -366,5 +374,90 @@ describe('pruneNeedsHuman & pruneNeedsHumanIfChanged', () => {
     expect(pruneNeedsHuman(items, ctx).map((i) => i.text)).toEqual([
       'IC_10: current head blocker stays',
     ]);
+  });
+
+  it('keeps a PRRT_ item whose thread is absent because reviewThreads page 1 is truncated', () => {
+    const truncatedPr = basePr({
+      reviewThreads: { pageInfo: { hasNextPage: true }, nodes: [] },
+    });
+    const ctx = buildNeedsHumanPruneContext(truncatedPr, {
+      lastKnownHeadSha: SHA2,
+      pushedShas: [SHA2],
+    });
+    expect(ctx.threadsLoaded).toBe(false);
+    const items: NeedsHumanItem[] = [
+      { sha: SHA1, at: 't1', text: 'PRRT_offpage: still awaiting owner call' },
+    ];
+    expect(pruneNeedsHuman(items, ctx)).toEqual(items);
+  });
+
+  it('prunes completed-but-neutral checks (CANCELLED/ACTION_REQUIRED/STALE) on a superseded head', () => {
+    for (const conclusion of ['CANCELLED', 'ACTION_REQUIRED', 'STALE']) {
+      const pr = basePr({
+        commits: {
+          nodes: [
+            {
+              commit: {
+                oid: SHA2,
+                statusCheckRollup: {
+                  contexts: {
+                    pageInfo: { hasNextPage: false },
+                    nodes: [
+                      {
+                        __typename: 'CheckRun',
+                        name: 'build',
+                        status: 'COMPLETED',
+                        conclusion,
+                        databaseId: 500,
+                      },
+                    ],
+                  },
+                },
+                status: null,
+              },
+            },
+          ],
+        },
+      });
+      const ctx = buildNeedsHumanPruneContext(pr, {
+        lastKnownHeadSha: SHA2,
+        pushedShas: [SHA2],
+      });
+      const items: NeedsHumanItem[] = [
+        { sha: SHA1, at: 't1', text: `build@${SHA1}@#123: failed` },
+      ];
+      expect(pruneNeedsHuman(items, ctx)).toEqual([]);
+    }
+  });
+
+  it('keeps check-linked items at reply time when checks were not fetched', () => {
+    const pr = basePr({ commits: { nodes: [] } });
+    const ctx = buildNeedsHumanPruneContext(pr, {
+      lastKnownHeadSha: SHA2,
+      pushedShas: [SHA2],
+    });
+    expect(ctx.checksLoaded).toBe(false);
+    const items: NeedsHumanItem[] = [
+      { sha: SHA1, at: 't1', text: `e2e@${SHA1}@#100: flaky, needs a human` },
+      { sha: SHA1, at: 't2', text: 'IC_9: unlinked old head item' },
+    ];
+    expect(pruneNeedsHuman(items, ctx).map((i) => i.text)).toEqual([
+      `e2e@${SHA1}@#100: flaky, needs a human`,
+    ]);
+  });
+
+  it('matches hyphenated merge-conflict phrases when PR is mergeable', () => {
+    const ctx = buildNeedsHumanPruneContext(
+      basePr({ mergeable: 'MERGEABLE' }),
+      { lastKnownHeadSha: SHA2, pushedShas: [] },
+    );
+    const items: NeedsHumanItem[] = [
+      {
+        sha: SHA2,
+        at: 't1',
+        text: 'Merge-conflict markers left in src/a.ts',
+      },
+    ];
+    expect(pruneNeedsHuman(items, ctx)).toEqual([]);
   });
 });

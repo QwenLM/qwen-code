@@ -17,15 +17,15 @@ const ISSUE_COMMENT_ID_RE = /\b(IC_[A-Za-z0-9_-]+)\b/;
 const REVIEW_ID_RE = /\b(PRR_[A-Za-z0-9_-]+)\b/;
 const DISCUSSION_ID_RE = /#discussion_r(\d+)\b/;
 const CHECK_ATTEMPT_KEY_RE =
-  /^\s*`?([^@\r\n`]+?)@([0-9a-f]{40,64})@([^\s:;,)`"']+)/i;
-const INLINE_CHECK_ATTEMPT_KEY_RE =
   /(?:^|[\s`(["'])([^@\r\n`"'[\]:]+?)@([0-9a-f]{40,64})@([^\s:;,)`"']+)/i;
-const CONFLICT_RE = /^(?:merge\s+)?conflict\b|\bmerge\s+conflict\b/i;
+const CONFLICT_RE = /(?:^|\b)(?:merge[\s-]+)?conflict\b/i;
 
 export interface NeedsHumanPruneContext {
   headSha: string;
   pushedShas: readonly string[];
   mergeable?: string;
+  /** False when reviewThreads page 1 did not contain every thread. */
+  threadsLoaded: boolean;
   resolvedThreadIds: ReadonlySet<string>;
   unresolvedThreadIds: ReadonlySet<string>;
   resolvedCommentIds: ReadonlySet<string>;
@@ -85,6 +85,7 @@ export interface PrLikeForNeedsHuman {
     }>;
   };
   reviewThreads?: {
+    pageInfo?: { hasNextPage?: boolean };
     nodes: Array<{
       id: string;
       isResolved: boolean;
@@ -108,9 +109,7 @@ function normalizeFallbackText(text: string): string {
 }
 
 function matchCheckAttemptKey(text: string): RegExpExecArray | null {
-  return (
-    CHECK_ATTEMPT_KEY_RE.exec(text) ?? INLINE_CHECK_ATTEMPT_KEY_RE.exec(text)
-  );
+  return CHECK_ATTEMPT_KEY_RE.exec(text);
 }
 
 /**
@@ -244,7 +243,14 @@ export function mergeNeedsHuman(
   return { items: bounded, changed, added, updated };
 }
 
-const GREEN_CHECK_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
+const GREEN_CHECK_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL']);
+const FAILED_CHECK_CONCLUSIONS = new Set([
+  'FAILURE',
+  'TIMED_OUT',
+  'STARTUP_FAILURE',
+]);
+const PENDING_STATUS_STATES = new Set(['PENDING', 'EXPECTED']);
+const FAILED_STATUS_STATES = new Set(['FAILURE', 'ERROR']);
 
 export function buildNeedsHumanPruneContext(
   pr: PrLikeForNeedsHuman,
@@ -338,19 +344,28 @@ export function buildNeedsHumanPruneContext(
     for (const { node } of latestRollup.values()) {
       if (node.__typename === 'CheckRun' && node.name) {
         const norm = normalizeCheckName(node.name);
+        const conclusion = node.conclusion ?? '';
         if (
           node.status === 'COMPLETED' &&
-          node.conclusion != null &&
-          GREEN_CHECK_CONCLUSIONS.has(node.conclusion)
+          GREEN_CHECK_CONCLUSIONS.has(conclusion)
         ) {
           greenCheckNames.add(norm);
-        } else {
+        } else if (
+          node.status !== 'COMPLETED' ||
+          FAILED_CHECK_CONCLUSIONS.has(conclusion)
+        ) {
           activeCheckNames.add(norm);
         }
       } else if (node.__typename === 'StatusContext' && node.context) {
         const norm = normalizeCheckName(node.context);
-        if (node.state === 'SUCCESS') greenCheckNames.add(norm);
-        else activeCheckNames.add(norm);
+        const state = node.state ?? '';
+        if (state === 'SUCCESS') greenCheckNames.add(norm);
+        else if (
+          PENDING_STATUS_STATES.has(state) ||
+          FAILED_STATUS_STATES.has(state)
+        ) {
+          activeCheckNames.add(norm);
+        }
       }
     }
 
@@ -371,7 +386,12 @@ export function buildNeedsHumanPruneContext(
     }
     for (const [norm, entry] of latestCommitStatus) {
       if (entry.state === 'SUCCESS') greenCheckNames.add(norm);
-      else activeCheckNames.add(norm);
+      else if (
+        PENDING_STATUS_STATES.has(entry.state) ||
+        FAILED_STATUS_STATES.has(entry.state)
+      ) {
+        activeCheckNames.add(norm);
+      }
     }
 
     for (const active of activeCheckNames) {
@@ -383,6 +403,7 @@ export function buildNeedsHumanPruneContext(
     headSha: state.lastKnownHeadSha,
     pushedShas: state.pushedShas,
     mergeable: options?.lagging ? undefined : pr.mergeable,
+    threadsLoaded: pr.reviewThreads?.pageInfo?.hasNextPage !== true,
     resolvedThreadIds,
     unresolvedThreadIds,
     resolvedCommentIds,
@@ -430,6 +451,9 @@ export function pruneNeedsHuman(
       if (ctx.resolvedDiscussionIds.has(discMatch[1])) return false;
       if (ctx.unresolvedDiscussionIds.has(discMatch[1])) return true;
     }
+    if (!ctx.threadsLoaded && (threadMatch || rcMatch || discMatch)) {
+      return true;
+    }
 
     // 2. Check-linked entry: prune once green; keep while actively failing/pending.
     const checkName = extractNeedsHumanCheckName(item.text, knownChecks);
@@ -450,8 +474,14 @@ export function pruneNeedsHuman(
     }
 
     // 4. Superseded by a newer pushed fix head (not pinned to an open thread or
-    //    active check above).
-    if (item.sha !== ctx.headSha && pushedCurrentHead) {
+    //    active check above). Without check data a check-linked entry is kept:
+    //    its failure is not disproved.
+    const checkLinked = matchCheckAttemptKey(item.text) !== null;
+    if (
+      item.sha !== ctx.headSha &&
+      pushedCurrentHead &&
+      (!checkLinked || ctx.checksLoaded)
+    ) {
       return false;
     }
 

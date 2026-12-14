@@ -298,31 +298,50 @@ function roundSnapshot(path: string): {
   checks: Set<string>;
   headSha: string | null;
   roundId: string | null;
+  commentRevisions: Map<string, string>;
 } {
+  const empty = {
+    checks: new Set<string>(),
+    headSha: null,
+    roundId: null,
+    commentRevisions: new Map<string, string>(),
+  };
   // A FIFO in its place would block, the lock held.
-  if (!isRegularFile(path)) {
-    return { checks: new Set(), headSha: null, roundId: null };
-  }
+  if (!isRegularFile(path)) return empty;
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    return { checks: new Set(), headSha: null, roundId: null };
+    return empty;
   }
   const obj = parsed as {
     events?: unknown;
     headSha?: unknown;
     roundId?: unknown;
+    commentRevisions?: unknown;
   } | null;
   const headSha =
     typeof obj?.headSha === 'string' && obj.headSha !== '' ? obj.headSha : null;
   const roundId =
     typeof obj?.roundId === 'string' && obj.roundId !== '' ? obj.roundId : null;
+  const commentRevisions = new Map<string, string>();
+  if (
+    obj?.commentRevisions &&
+    typeof obj.commentRevisions === 'object' &&
+    !Array.isArray(obj.commentRevisions)
+  ) {
+    for (const [id, rev] of Object.entries(obj.commentRevisions)) {
+      if (typeof rev === 'string') commentRevisions.set(id, rev);
+    }
+  }
   const events = obj?.events;
-  if (!Array.isArray(events)) return { checks: new Set(), headSha, roundId };
+  if (!Array.isArray(events)) {
+    return { checks: new Set(), headSha, roundId, commentRevisions };
+  }
   return {
     headSha,
     roundId,
+    commentRevisions,
     checks: new Set(
       events.flatMap((event: unknown) => {
         const { type, key } = (event ?? {}) as {
@@ -899,6 +918,7 @@ function replyLocked(
   };
 
   const trustedBotReportMarkers = loadWatchProfile().trustedBotReportMarkers;
+  const roundSnap = roundSnapshot(roundSnapshotPath(paths, args.pr));
   const liveReportRevisions = new Map<string, string>();
   for (const node of pr.comments.nodes) {
     if (
@@ -912,7 +932,10 @@ function replyLocked(
     let changed = false;
     const next: Record<string, string> = { ...(state.commentRevisions ?? {}) };
     for (const id of ids) {
-      const rev = liveReportRevisions.get(id);
+      // The watermark is the revision the round actually read; if the bot
+      // edited again mid-round, recording the live revision would swallow it.
+      const rev =
+        roundSnap.commentRevisions.get(id) ?? liveReportRevisions.get(id);
       if (rev !== undefined && !isSameCommentRevision(next[id], rev)) {
         next[id] = rev;
         changed = true;
@@ -1041,7 +1064,6 @@ function replyLocked(
   // current head, so it is not recorded.
   // The round of a background fix claimed its snapshot under another
   // name, and no round prepared one since.
-  const roundSnap = roundSnapshot(roundSnapshotPath(paths, args.pr));
   const roundChecks = roundSnap.checks;
   const held = needsChecks ? heldKeys(pr, state) : new Set<string>();
   const currentChecks: string[] = [];

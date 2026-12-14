@@ -3111,6 +3111,11 @@ export function takeSnapshot(
   // With the task whose round took it: only that round's fix may run in
   // the background (`fix-start`).
   const roundId = randomUUID();
+  const roundCommentRevisions = Object.fromEntries(
+    pr.comments.nodes
+      .filter((c) => isActionableTrustedBotReportComment(c.body, markers))
+      .map((c) => [c.id, computeCommentRevision(c)]),
+  );
   atomicWriteFileSync(
     paths.snapshotPath,
     `${JSON.stringify(
@@ -3118,6 +3123,9 @@ export function takeSnapshot(
         ...snapshot,
         roundId,
         readAt,
+        ...(Object.keys(roundCommentRevisions).length > 0
+          ? { commentRevisions: roundCommentRevisions }
+          : {}),
         ...(args.task === undefined ? {} : { task: args.task }),
       },
       (key, value: unknown) =>

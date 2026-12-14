@@ -630,6 +630,79 @@ describe.skipIf(process.platform === 'win32')(
       ]);
     });
 
+    it('does not freeze environment-derived policy overrides into durable state', async () => {
+      process.env['QWEN_AUTOFIX_PR_MAX_PUSHES'] = '100';
+      process.env['QWEN_AUTOFIX_PR_AUDIT_ON_START'] = 'true';
+      await cli('prepare', '7', '--repo', 'o/r', '--host', 'ghe.example.com');
+      const [sched] = await cli('schedule', '7', '--every', '5');
+      const paths = autofixPrPaths(clone, 7);
+      const state = readState(paths.statePath)!;
+      expect(state.maxPushes).toBeUndefined();
+      expect(state.auditOnStart).toBeUndefined();
+      const [begin] = await cli(
+        'round-begin',
+        '7',
+        '--task',
+        String(sched['task']),
+      );
+      expect(begin).toMatchObject({
+        proactiveAuditDue: true,
+        watch: expect.objectContaining({ maxPushes: 100, auditOnStart: true }),
+      });
+    });
+
+    it('records the round snapshot revision when a bot edits again before reply', async () => {
+      await cli('prepare', '7', '--repo', 'o/r', '--host', 'ghe.example.com');
+      updateWorld((w) => {
+        w['comments'] = [
+          {
+            id: 'IC_verify',
+            databaseId: 102,
+            author: 'qwen-code-bot[bot]',
+            authorType: 'Bot',
+            authorAssociation: 'NONE',
+            body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-substantive -->\n<!-- qwen-triage:verify-verdict=failed:findings -->\n\n## Findings\n- FAIL: round read R1',
+            updatedAt: '2026-12-15T01:05:00Z',
+          },
+        ];
+        (w['pr'] as Record<string, unknown>)['updatedAt'] =
+          '2026-12-15T01:05:00Z';
+      });
+      const [roundSnap] = await cli('snapshot', '7');
+      expect(roundSnap).toMatchObject({ action: 'fix' });
+      const paths = autofixPrPaths(clone, 7);
+      const snapshotFile = JSON.parse(
+        readFileSync(paths.snapshotPath, 'utf8'),
+      ) as { commentRevisions?: Record<string, string> };
+      expect(snapshotFile.commentRevisions?.['IC_verify']).toMatch(
+        /^2026-12-15T01:05:00Z:[0-9a-f]{16}$/,
+      );
+
+      // Bot edits in place again before reply fetches the PR (R2).
+      updateWorld((w) => {
+        const comments = w['comments'] as Array<Record<string, unknown>>;
+        comments[0]['body'] =
+          '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-substantive -->\n<!-- qwen-triage:verify-verdict=failed:findings -->\n\n## Findings\n- FAIL: live edit R2';
+        comments[0]['updatedAt'] = '2026-12-15T01:10:00Z';
+        (w['pr'] as Record<string, unknown>)['updatedAt'] =
+          '2026-12-15T01:10:00Z';
+      });
+      const plan = join(dir, 'plan-round-rev.json');
+      writeFileSync(plan, JSON.stringify({ handled: ['IC_verify'] }));
+      await cli('reply', '7', plan, '--no-post');
+      const state = readState(paths.statePath)!;
+      // Watermark stays at the round's R1 revision, so R2 wakes the next poll.
+      expect(state.commentRevisions?.['IC_verify']).toMatch(
+        /^2026-12-15T01:05:00Z:[0-9a-f]{16}$/,
+      );
+      const [after] = await cli('snapshot', '7');
+      expect(after).toMatchObject({
+        action: 'fix',
+        events: 1,
+        eventTypes: ['issue_comment'],
+      });
+    });
+
     it('degrades cleanly on older GHES hosts rejecting comment updatedAt in gate and reply queries', async () => {
       await cli('prepare', '7', '--repo', 'o/r', '--host', 'ghe.example.com');
       updateWorld((w) => {

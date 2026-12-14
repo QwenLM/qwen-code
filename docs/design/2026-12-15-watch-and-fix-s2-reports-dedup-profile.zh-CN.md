@@ -35,8 +35,8 @@
 
 1. **GraphQL 查询与门控探针覆盖：**
    - 为 `CommentNode` 增加可选字段 `updatedAt?: string`。
-   - 在 `PR_QUERY`、`PR_REPLY_QUERY`（配合旧版 GHES 回退 `PR_REPLY_QUERY_LEGACY`）的 `comments(last: 100).nodes` 与 `GATE_PROBE_QUERY` 的 `comments(last: 1).nodes` 中读取 `updatedAt`。
-   - 将 `lastComment?.updatedAt ?? null` 纳入 `buildProbeFingerprint()`，确保最新评论被原地编辑时即使 `pullRequest.updatedAt` 未变也能使 Stage 1 探针立即失效，同时对缺省 `updatedAt` 的既有夹具保持指纹等价。
+   - 在 `PR_QUERY`、`PR_REPLY_QUERY`（配合旧版 GHES 回退 `PR_REPLY_QUERY_LEGACY`）的 `comments(last: 100).nodes` 与 `GATE_PROBE_QUERY` 的 `comments(last: 100).nodes`（含 `pageInfo { hasPreviousPage }`）中读取 `updatedAt`。
+   - 将返回的所有评论按 `id:updatedAt` 排序摘要纳入 `buildProbeFingerprint()`，确保任意在页评论（不限最新评论，也不依赖 `pullRequest.updatedAt`）被原地编辑都能使 Stage 1 探针立即失效；评论分页截断时返回 `undefined`（fail closed），同时对缺省 `updatedAt` 的既有夹具保持指纹等价。
    - 将 `commentRevisions` 摘要纳入 `gateStateSig()`，确保本地记录新修订后立即重置空闲退避。
 2. **分类规则与信任边界：**
    - 非机器人作者继续沿用既有 `classify()` 关联度判定：不可信外部 `User` 粘贴 `<!-- qwen-verify-pr -->` 仍为 `'untrusted'`，绝不提权。
@@ -49,10 +49,10 @@
 3. **评论修订水位（`commentRevisions?: Record<string, string>`）：**
    - `computeCommentRevision(node)` 生成 `${node.updatedAt ?? ''}:${sha256(normalizeNewlines(node.body)).slice(0, 16)}`。
    - `isSameCommentRevision(recorded, current)` 在正文哈希一致且时间戳相等（或单侧因旧 GHES 缺省时间戳）时判等；当双侧均有时间戳且时间戳前进（例如重跑验证后产出相同失败正文）时判为新修订。
-   - `AutofixPrState` 与 `AutofixPrGateCursor` 均增加可选字段 `commentRevisions?: Record<string, string>`，并通过 `pruneCommentRevisions()` 保留全部在页 ID 并有界截断离页历史。
+   - `AutofixPrState` 与 `AutofixPrGateCursor` 均增加可选字段 `commentRevisions?: Record<string, string>`，并通过 `pruneCommentRevisions()` 保留全部在页 ID 并有界截断离页历史。`AutofixPrHistory` 会在 cleanup/`prepare` 迁移与重新 prepare 时携带修订水位；已见过且处理过的报告在无水位时保持静默而不会重复处理。
    - 在 `buildGateSnapshot()` 与 `buildSnapshot()` 中，受识别的可操作报告评论只要修订水位变化，即使其 `id` 已在 `reportedCommentIds` / `handledCommentIds` 中仍会触发新事件；写入新水位后未再编辑则恢复静默，绝不死循环。
    - `buildSnapshot()` 默认使用内置标记常量（`buildGateSnapshot()` 同理），保证直接调用不受宿主用户配置影响；真实运行入口（`takeSnapshot`、门控 `runSnapshot`、`replyLocked`）各读取一次 watch profile 并显式传入配置标记。
-   - 在 `reply.ts` 中，允许对 `offer.comments` 里的新修订评论重新记录处理，同时对 `handledCommentIds` 去重并同步推进 `state.commentRevisions`。
+   - 在 `reply.ts` 中，允许对 `offer.comments` 里的新修订评论重新记录处理，同时对 `handledCommentIds` 去重并同步推进 `state.commentRevisions`；水位以本轮快照记录的修订为准（`takeSnapshot` 会把每评论修订写入快照文件）。若机器人在 `reply` 拉取 PR 前又原地编辑了一次，仍记录本轮读到的旧修订，从而让下一次轮询在新编辑上唤醒。
 
 ### 3.2 `needsHuman` 稳定键去重与自动清出（`needs-human-dedup.ts`）
 
@@ -65,28 +65,28 @@
 2. **原地覆盖合并（`mergeNeedsHuman`）：**
    - 合并前先对既有的 `state.needsHuman` 自愈去重（立刻消解如 PR `#19862` 留下的历史重复条目）。
    - 若 `(sha, text)` 完全未变则保持原条目（保留原 `at` 时间戳且不追加重复 activity，保持既有幂等契约）。
-   - 同键但 `sha` 或 `text` 变化时覆盖旧条目并保持在最新位置，总量受 `MAX_NEEDS_HUMAN` 约束。
+   - 同键但 `sha` 或 `text` 变化时删除旧条目并把刷新后的条目追加到最新位置（而不是重复追加），总量受 `MAX_NEEDS_HUMAN` 约束，裁剪时淘汰最久未变动的旧条目。
 3. **自动清出过期项（`pruneNeedsHuman`）：**
    - 在 `takeSnapshot()`（`snapshot.ts`）与 `replyLocked()`（`reply.ts`，含 `resolveReviewThread` 刚成功后）基于实时 `pr` 与 `state` 自动清出：
-     - 关联 review thread 已 resolved（`thread.isResolved === true` 或本轮 `reply` 刚解决，覆盖 `PRRT_`、`PRRC_`、`#discussion_r<n>`）。
-     - 关联 check 在 `pr.headRefOid` 已转绿且无失败/运行中 attempt（仅在已拉取实时 checks 且非滞后/截断时执行）。
+     - 关联 review thread 已 resolved（`thread.isResolved === true` 或本轮 `reply` 刚解决，覆盖 `PRRT_`、`PRRC_`、`#discussion_r<n>`）；当 `reviewThreads` 第 1 页被截断（`hasNextPage`）时，绑定到未见线程/评论的条目会被保留而非误判为已删除。
+     - 关联 check 在 `pr.headRefOid` 已转绿且无失败/运行中 attempt（仅在已为 watch 已知 head 拉取实时 checks 且非滞后/截断/旧 head 时执行，并与 snapshot 的通过/失败/运行中三态对齐，使 `CANCELLED` 等中性完成结论不会被永久钉住）；`reply` 未拉取 checks 时保留 check 关联条目。无记录状态时，已处理过的报告保持静默而不会重复提出。
      - 合并冲突类条目在 `pr.mergeable === 'MERGEABLE'` 时清出。
      - 归属旧 head（`item.sha !== headSha` 且 `pushedShas.includes(headSha)`）且未绑定仍在打开的 thread 或仍在失败/运行中 check 的条目，随新 head 推送修复自动清出。
 
 ### 3.3 Watch 策略配置、推送预算、CI 噪声提示与自动压缩信号（`watch-profile.ts`）
 
 1. **操作员作用域安全读取：**
-   - 仅读取用户级 `settings.json`（`join(getGlobalQwenDirLite(env), 'settings.json')`），使用无阻塞防软链 `readRegularFile()` 与 `stripJsonComments` 解析，并允许 `QWEN_AUTOFIX_PR_*` 环境变量覆盖。
+   - 仅读取用户级 `settings.json`（`join(getGlobalQwenDirLite(env), 'settings.json')`），使用无阻塞且校验常规文件的 `readRegularFile(..., { followSymlinks: true })`（支持 dotfiles/stow 软链）与 `stripJsonComments` 解析，并允许 `QWEN_AUTOFIX_PR_*` 环境变量覆盖。
    - 绝不读取 PR 仓库工作树内的 `.qwen/settings.json`，防止外部 fork PR 注入 `defaultInstructions` 或 `trustedBotReportMarkers`。
    - 字段与边界校验：
-     - `defaultInstructions`（`QWEN_AUTOFIX_PR_DEFAULT_INSTRUCTIONS`）：按 `schedule.ts` 同样规则剔除控制/格式字符并截断至 `MAX_INSTRUCTIONS_CHARS`。
+     - `defaultInstructions`（`QWEN_AUTOFIX_PR_DEFAULT_INSTRUCTIONS`）：剔除控制/格式字符、压成单行并静默截断至 `<= MAX_INSTRUCTIONS_CHARS`（与 `schedule.ts` 显式指令文件路径超长抛错不同）。
      - `auditOnStart`（`QWEN_AUTOFIX_PR_AUDIT_ON_START`）：布尔值，默认 `false`。
      - `maxPushes`（`QWEN_AUTOFIX_PR_MAX_PUSHES`）：整数，合法区间 `[1, 100]`（`> 100` 钳位至 `100`，非法或 `<= 0` 回退至 `MAX_PUSHES = 20`）。
      - `autoCompressContextRatio`（`QWEN_AUTOFIX_PR_AUTO_COMPRESS_CONTEXT_RATIO`）：浮点阈值，合法区间 `[0.2, 0.95]`（`(0, 0.2)` 钳位至 `0.2`，`(0.95, 1)` 钳位至 `0.95`，非法或越界回退至 `0.65`）。
      - `trustedBotReportMarkers`（`QWEN_AUTOFIX_PR_TRUSTED_BOT_REPORT_MARKERS`）：最多 32 条去空白字符串（单条长度 `4..200`）。
 2. **状态与子命令接线：**
    - `state.ts`：`AutofixPrState` 仅新增经校验的可选字段 `commentRevisions?: Record<string, string>`、`auditOnStart?: boolean`、`maxPushes?: number`（`AutofixPrGateCursor` 同步新增可选 `commentRevisions`）。
-   - `schedule.ts`：未显式传入指令文件时回退采用 `defaultInstructions`，并在配置生效时写入 `auditOnStart` / `maxPushes`。
+   - `schedule.ts`：未显式传入指令文件时回退采用 `defaultInstructions`，并把文件配置的 `auditOnStart` / `maxPushes` 写入 watch 状态；`QWEN_AUTOFIX_PR_*` 环境变量覆盖按次生效，绝不固化进持久状态。
    - `push.ts`、`round.ts`、`status.ts`：统一使用 `resolveEffectiveMaxPushes(state, profile)`（优先级：`环境变量 > state.maxPushes > settings.json > 20`）。
    - `round.ts`（`round-begin`）：
      - `auditOnStart` 开启且首轮无外部红灯/评论（`pushCount === 0`、无历史 summary/已处理项、`action === 'wait'` 且非滞后）时输出 `proactiveAuditDue: true`。
