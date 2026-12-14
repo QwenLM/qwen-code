@@ -16,7 +16,7 @@ import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
 import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
 import { loadSettings, SETTINGS_VERSION } from '../../config/settings.js';
-import { getOperatorSettingsPaths } from '../../config/execution-sandbox-settings.js';
+import * as operatorSettings from '../../config/execution-sandbox-settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
 import * as statCacheUtils from '../stat-cache-utils.js';
 import {
@@ -507,20 +507,22 @@ describe('GET /capabilities caching and ETag / 304', () => {
     resetHomeEnvBootstrapForTesting();
 
     try {
-      const loaderSpy = vi.fn(loadSettings);
-      const readCollab = createAgentCollaborationSettingsReader(loaderSpy);
+      const operatorPolicy = path.join(tmp, 'operator-policy.json');
+      vi.spyOn(operatorSettings, 'getOperatorSettingsPaths').mockReturnValue([
+        operatorPolicy,
+      ]);
+      globalLayersCapture.calls = 0;
+      const readCollab = createAgentCollaborationSettingsReader();
       expect(readCollab(ws)).toBe(true);
-      expect(loaderSpy).toHaveBeenCalledTimes(1);
+      expect(globalLayersCapture.calls).toBe(1);
       expect(readCollab(ws)).toBe(true);
-      expect(loaderSpy).toHaveBeenCalledTimes(1);
+      expect(globalLayersCapture.calls).toBe(1);
 
-      // This arm pins INVALIDATION only: the injected loader is not the real
-      // `loadSettings`, so the reader skips its snapshot path here. The reuse
-      // half is pinned by the default-loader test below. Every file the
-      // operator reader consults must invalidate the global fingerprint — even
-      // when the edit touches only sandbox policy and no collaboration flag.
-      const operatorPaths = getOperatorSettingsPaths();
-      expect(operatorPaths.length).toBe(3);
+      // Use a distinct operator path so this does not merely restat the
+      // ordinary global layer. The real capture must also accept the policy;
+      // a last-known collaboration answer cannot mask a reload failure.
+      const operatorPaths = operatorSettings.getOperatorSettingsPaths();
+      expect(operatorPaths).toEqual([operatorPolicy]);
       let expectedCalls = 1;
       for (const file of operatorPaths) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -528,14 +530,26 @@ describe('GET /capabilities caching and ETag / 304', () => {
           file,
           JSON.stringify({
             $version: SETTINGS_VERSION,
-            tools: { executionSandbox: { enabled: true } },
+            tools: {
+              executionSandbox: {
+                filesystem: 'workspace-write',
+                network: 'closed',
+              },
+            },
           }),
         );
         const future = new Date(Date.now() + 2_000 + expectedCalls * 1_000);
         fs.utimesSync(file, future, future);
         expectedCalls += 1;
         expect(readCollab(ws)).toBe(true);
-        expect(loaderSpy).toHaveBeenCalledTimes(expectedCalls);
+        expect(globalLayersCapture.calls).toBe(expectedCalls);
+        expect(
+          (
+            globalLayersCapture.snapshots.at(-1) as
+              | { errors: unknown[] }
+              | undefined
+          )?.errors,
+        ).toEqual([]);
       }
     } finally {
       for (const [key, value] of [
@@ -598,10 +612,14 @@ describe('GET /capabilities caching and ETag / 304', () => {
           : undefined,
       ).toBe(globalLayersCapture.snapshots[0]);
 
-      // A second workspace reuses the capture instead of re-reading the global
-      // files; re-capturing per workspace is the regression this pins.
       expect(readCollab(wsB)).toBe(false);
       expect(globalLayersCapture.calls).toBe(1);
+      expect(loaderSpy).toHaveBeenLastCalledWith(
+        wsB,
+        expect.objectContaining({
+          globalLayersSnapshot: globalLayersCapture.snapshots[0],
+        }),
+      );
 
       writeCollab(true);
       expect(readCollab(wsA)).toBe(true);
@@ -686,9 +704,10 @@ describe('GET /capabilities caching and ETag / 304', () => {
       }
       expect(globalLayersCapture.calls).toBe(1);
 
-      // Warm cache-hit pass across 3 workspaces: still 1 global stat, 0 loads.
+      // Warm pass: one global stat plus only the per-workspace checks.
       statSpy.mockClear();
       realpathSpy.mockClear();
+      vi.mocked(loadSettings).mockClear();
       const pass2 = readCollab.forPass();
       expect(wsDirs.map((d) => pass2(d))).toEqual([false, false, false]);
       expect(countStat(userSettings)).toBe(1);
@@ -700,6 +719,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
         ),
       ).toBe(true);
       expect(globalLayersCapture.calls).toBe(1);
+      expect(vi.mocked(loadSettings)).not.toHaveBeenCalled();
 
       // Per-workspace edit is observed on the very next pass (same tick).
       writeJson(path.join(wsDirs[1]!, '.qwen', 'settings.json'), {

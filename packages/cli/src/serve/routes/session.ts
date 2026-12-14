@@ -3330,8 +3330,6 @@ export function registerSessionRoutes(
           });
           return;
         }
-        await runtime.waitForBranchWorktreeRecovery?.();
-        assertRuntimeGenerationOpen?.();
         const wtReq = rawWorktree as Record<string, unknown>;
         try {
           worktreeRootParsed = readRuntimeWorktreeRootForRoute(runtime);
@@ -3394,6 +3392,8 @@ export function registerSessionRoutes(
             .json({ error: slugError, code: 'worktree_invalid_slug' });
           return;
         }
+        await runtime.waitForBranchWorktreeRecovery?.();
+        assertRuntimeGenerationOpen?.();
         const baseBranch = await wtService
           .getCurrentBranch()
           .catch(() => undefined);
@@ -7542,6 +7542,7 @@ export function registerSessionRoutes(
         }
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        await runtime.waitForBranchWorktreeRecovery?.();
         runtime.generationGuard?.assertOpen();
         const result = await runtime.bridge.changeSessionCwd(
           sessionId,

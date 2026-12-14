@@ -437,6 +437,58 @@ describe('Settings global layers snapshot', () => {
       ).toThrow(FatalConfigError);
     });
 
+    it('keeps malformed-workspace backup and reset when the operator does not enforce executionSandbox', () => {
+      const userPath = getUserSettingsPath();
+      const wsPath = path.join(
+        MOCK_WORKSPACE_DIR,
+        SETTINGS_DIRECTORY_NAME,
+        'settings.json',
+      );
+      (mockFsExistsSync as Mock).mockImplementation((p: fs.PathLike) =>
+        [userPath, wsPath].includes(String(p)),
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          if (typeof p === 'number') {
+            return Buffer.from('{ broken workspace json');
+          }
+          if (String(p) === userPath) {
+            return JSON.stringify({ [SETTINGS_VERSION_KEY]: SETTINGS_VERSION });
+          }
+          if (String(p) === wsPath) return '{ broken workspace json';
+          throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+        },
+      );
+
+      const snapshot = readGlobalSettingsLayersSnapshot();
+      expect(
+        snapshot.operatorSandboxSettings.tools?.executionSandbox,
+      ).toBeUndefined();
+      expect(() =>
+        loadSettings(MOCK_WORKSPACE_DIR, {
+          skipLoadEnvironment: true,
+          workspaceTrusted: true,
+          globalLayersSnapshot: snapshot,
+        }),
+      ).not.toThrow();
+      expect(
+        vi
+          .mocked(fs.openSync)
+          .mock.calls.some(
+            ([file, flags]) => file === wsPath && flags === 'wx',
+          ),
+      ).toBe(false);
+      expect(
+        vi
+          .mocked(fs.openSync)
+          .mock.calls.some(
+            ([file, flags]) => file === `${wsPath}.corrupted` && flags === 'wx',
+          ),
+      ).toBe(true);
+      expect(fs.ftruncateSync).toHaveBeenCalledWith(102, 0);
+      expect(fs.writeFileSync).toHaveBeenCalledWith(102, '{}', 'utf-8');
+    });
+
     it('carries capture-time migration and rawJson through reuse without re-migrating', () => {
       const userPath = getUserSettingsPath();
       const systemPath = getSystemSettingsPath();

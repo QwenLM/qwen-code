@@ -139,8 +139,8 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
   const { runtime, sessionId, archiveCoordinator } = options;
   if (runtime.waitForBranchWorktreeRecovery) {
     await runtime.waitForBranchWorktreeRecovery();
-    options.assertRuntimeGenerationOpen?.();
   }
+  options.assertRuntimeGenerationOpen?.();
   if (!runtime.primary && options.explicitWorkspaceCwd !== true) {
     throw new WorktreeRestoreUnavailableError(
       'Non-primary snapshot restore requires an explicit registered workspace owner',

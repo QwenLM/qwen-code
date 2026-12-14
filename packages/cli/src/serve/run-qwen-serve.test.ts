@@ -64,6 +64,10 @@ import * as localPathOpen from './local-path-open.js';
 import * as gitAvailability from './git-availability.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
 import {
+  BASE_BRIDGE_SNAPSHOT,
+  makeRuntimeBridge,
+} from './runtime-bridge-test-fixture.js';
+import {
   loadServeFastPathEnvironment,
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
@@ -86,10 +90,7 @@ import {
   DEFAULT_MAX_JOURNAL_EVENTS,
   JOURNAL_GROWTH_HARD_CAP_BYTES,
 } from '@qwen-code/acp-bridge/replayWindowLimits';
-import type {
-  BridgeDaemonStatusSnapshot,
-  HttpAcpBridge,
-} from '@qwen-code/acp-bridge/bridgeTypes';
+import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   ServeWorkspaceSkillsStatus,
   ServeWorkspaceSkillStatus,
@@ -178,27 +179,6 @@ afterAll(() => {
   }
   fs.rmSync(isolatedTestRuntimeDir, { recursive: true, force: true });
 });
-
-const BASE_BRIDGE_SNAPSHOT: BridgeDaemonStatusSnapshot = {
-  limits: {
-    maxSessions: 20,
-    maxPendingPromptsPerSession: 5,
-    eventRingSize: 8_000,
-    eventRingMaxBytes: 8 * 1024 * 1024,
-    compactedReplayMaxBytes: 4 * 1024 * 1024,
-    maxJournalEvents: 10_000,
-    maxJournalBytes: 8 * 1024 * 1024,
-    journalGrowth: null,
-    channelIdleTimeoutMs: 0,
-    sessionIdleTimeoutMs: 1_800_000,
-    sessionPromptSettledCloseGraceMs: 0,
-  },
-  sessionCount: 0,
-  pendingPermissionCount: 0,
-  channelLive: true,
-  permissionPolicy: 'first-responder',
-  sessions: [],
-};
 
 describe('createBoundChannelDeliveryHandler', () => {
   const info = {
@@ -794,37 +774,6 @@ describe('createBoundChannelDeliveryHandler', () => {
     });
   });
 });
-
-function makeRuntimeBridge(): HttpAcpBridge {
-  return {
-    // The fake stands in for production bridges built through
-    // `createSpawnChannelFactory`, which carry the forwarding attestation.
-    mandatoryLeaseAttested: true,
-    spawnOrAttach: vi.fn(),
-    shutdown: vi.fn().mockResolvedValue(undefined),
-    killAllSync: vi.fn(),
-    getSession: vi.fn(),
-    getAllSessions: vi.fn().mockReturnValue([]),
-    publishWorkspaceEvent: vi.fn(),
-    getEventRing: vi.fn().mockReturnValue({ getAll: () => [] }),
-    resume: vi.fn(),
-    preheat: vi.fn().mockResolvedValue(undefined),
-    invokeWorkspaceCommand: vi.fn().mockResolvedValue({ configsFailed: 0 }),
-    sessionCount: 0,
-    pendingPermissionCount: 0,
-    activePromptCount: 0,
-    activeWork: false,
-    activeWorkCoverage: {
-      total: 0,
-      covered: 0,
-      onNegotiatedChannel: 0,
-      oldestCoveredReportAt: null,
-    },
-    lastActivityAt: null,
-    getDaemonStatusSnapshot: vi.fn().mockReturnValue(BASE_BRIDGE_SNAPSHOT),
-    isChannelLive: vi.fn().mockReturnValue(true),
-  } as unknown as HttpAcpBridge;
-}
 
 function makeLifecycleRuntimeBridge(): HttpAcpBridge {
   return {

@@ -290,6 +290,49 @@ describe('createBranchWorktreeRecoveryTracker', () => {
   });
 });
 
+describe('recovery pass asynchronous generation checks', () => {
+  it.each(['session-service', 'none'] as const)(
+    'checks the generation at the service await boundary (%s)',
+    async (boundary) => {
+      const guard = createWorkspaceGenerationGuard();
+      const recovery = vi
+        .spyOn(branchPreparation, 'recoverBranchWorktreePreparations')
+        .mockImplementation(async () => {});
+      const createSessionService = vi.fn(async () => {
+        if (boundary === 'session-service') guard.close();
+        return { sessionRoot: '/tmp/no-worktrees' };
+      });
+      try {
+        const promise = runBranchWorktreeRecoveryPass({
+          runtime: {
+            workspaceCwd: '/tmp/recovery-check',
+            sessionRuntimeBaseDir: '/tmp/recovery-runtime',
+            primary: true,
+            trusted: true,
+            env: {},
+          } as never,
+          bridge: {
+            listWorkspaceSessions: () => [],
+            getSessionExecutionSnapshot: () => ({ effectiveCwd: '/' }),
+          } as never,
+          createSessionService: createSessionService as never,
+          assertOpen: () => guard.assertOpen(),
+          warn: vi.fn(),
+        });
+        if (boundary === 'none') {
+          await promise;
+          expect(recovery).toHaveBeenCalledTimes(1);
+        } else {
+          await expect(promise).rejects.toThrow(WorkspaceGenerationClosedError);
+          expect(recovery).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+});
+
 describe('running recovery drain with an open generation guard', () => {
   const exists = async (filePath: string): Promise<boolean> => {
     try {
@@ -429,7 +472,7 @@ describe('running recovery drain with an open generation guard', () => {
         const observedDrain = draining.then(() => {
           drainSettled = true;
         });
-        await Promise.resolve();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
         const drainSettledBeforeRelease = drainSettled;
         releaseSessionCheck.resolve();
         await Promise.all([observedDrain, barrier]);
@@ -483,14 +526,23 @@ describe('runBranchWorktreeRecoveryPass', () => {
       observedOccupied = args.isWorktreeOccupied;
       observedWorkspaceCwd = args.workspaceCwd;
     });
+    const worktreeTemp = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'recovery-occupied-'),
+    );
+    const busyWorktree = path.join(worktreeTemp, 'wt-busy');
+    const freeWorktree = path.join(worktreeTemp, 'wt-free');
+    const outsideCwd = path.join(worktreeTemp, 'wt-other');
+    await fs.mkdir(path.join(busyWorktree, 'subdir'), { recursive: true });
+    await fs.mkdir(freeWorktree);
+    await fs.mkdir(outsideCwd);
 
     const sessions = [
       { sessionId: 'sess-inside' },
       { sessionId: 'sess-outside' },
     ];
     const effectiveCwds: Record<string, string> = {
-      'sess-inside': '/tmp/worktrees/wt-busy/subdir',
-      'sess-outside': '/tmp/worktrees/wt-other',
+      'sess-inside': path.join(busyWorktree, 'subdir'),
+      'sess-outside': outsideCwd,
     };
     const bridge = {
       // Only this runtime's own workspace has sessions: a pass that queried
@@ -516,25 +568,83 @@ describe('runBranchWorktreeRecoveryPass', () => {
     };
     const fakeSessionService = {} as never;
 
-    await runBranchWorktreeRecoveryPass({
-      runtime: runtime as never,
-      bridge: bridge as never,
-      assertOpen: () => {},
-      createSessionService: vi.fn(async () => fakeSessionService),
-      warn: vi.fn(),
-    });
+    try {
+      await runBranchWorktreeRecoveryPass({
+        runtime: runtime as never,
+        bridge: bridge as never,
+        assertOpen: () => {},
+        createSessionService: vi.fn(async () => fakeSessionService),
+        warn: vi.fn(),
+      });
 
-    expect(observedOccupied).toBeDefined();
-    expect(observedWorkspaceCwd).toBe('/tmp/repo-main');
-    expect(observedOccupied!('/tmp/worktrees/wt-busy')).toBe(true);
-    expect(observedOccupied!('/tmp/worktrees/wt-free')).toBe(false);
-    expect(bridge.listWorkspaceSessions).toHaveBeenCalledWith('/tmp/repo-main');
+      expect(observedOccupied).toBeDefined();
+      expect(observedWorkspaceCwd).toBe('/tmp/repo-main');
+      expect(observedOccupied!(busyWorktree)).toBe(true);
+      expect(observedOccupied!(freeWorktree)).toBe(false);
+      expect(
+        observedOccupied!(path.join(worktreeTemp, 'missing-worktree')),
+      ).toBe(false);
+      expect(
+        observedOccupied!(path.join(worktreeTemp, 'missing\0candidate')),
+      ).toBe(true);
+      expect(bridge.listWorkspaceSessions).toHaveBeenCalledWith(
+        '/tmp/repo-main',
+      );
 
-    // Fail-closed: if getSessionExecutionSnapshot throws for a live session,
-    // treat the candidate worktree as occupied so it is never deleted.
-    sessions.push({ sessionId: 'sess-throws' });
-    expect(observedOccupied!('/tmp/worktrees/wt-free')).toBe(true);
+      sessions.push({ sessionId: 'sess-throws' });
+      expect(observedOccupied!(freeWorktree)).toBe(true);
+    } finally {
+      await fs.rm(worktreeTemp, { recursive: true, force: true });
+    }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'treats a symlinked live-session cwd as inside the same real worktree',
+    async () => {
+      const temp = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'recovery-live-alias-'),
+      );
+      try {
+        const workspaceCwd = path.join(temp, 'repo');
+        const worktreePath = path.join(
+          workspaceCwd,
+          '.qwen',
+          'worktrees',
+          'live-alias',
+        );
+        const alias = path.join(temp, 'live-alias');
+        await fs.mkdir(worktreePath, { recursive: true });
+        await fs.symlink(worktreePath, alias, 'dir');
+        expect(await fs.realpath(alias)).toBe(await fs.realpath(worktreePath));
+        let occupied: boolean | undefined;
+        vi.spyOn(
+          branchPreparation,
+          'recoverBranchWorktreePreparations',
+        ).mockImplementation(async (args) => {
+          occupied = args.isWorktreeOccupied?.(worktreePath);
+        });
+        await runBranchWorktreeRecoveryPass({
+          runtime: {
+            workspaceCwd,
+            sessionRuntimeBaseDir: path.join(temp, 'runtime'),
+            primary: true,
+            trusted: true,
+            env: {},
+          } as never,
+          bridge: {
+            listWorkspaceSessions: () => [{ sessionId: 'live-other-session' }],
+            getSessionExecutionSnapshot: () => ({ effectiveCwd: alias }),
+          } as never,
+          createSessionService: vi.fn(async () => ({}) as never),
+          assertOpen: () => {},
+          warn: vi.fn(),
+        });
+        expect(occupied).toBe(true);
+      } finally {
+        await fs.rm(temp, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('aborts before invoking recoverBranchWorktreePreparations when assertOpen throws', async () => {
     const recoverSpy = vi
@@ -610,8 +720,13 @@ describe('runBranchWorktreeRecoveryPass', () => {
       listWorkspaceSessions: vi.fn(() => [{ sessionId: 's' }]),
       getSessionExecutionSnapshot: vi.fn(() => ({ effectiveCwd: cwd })),
     });
-    const bridgeOne = mkBridge('/tmp/wt-one');
-    const bridgeTwo = mkBridge('/tmp/wt-two');
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'recovery-bridges-'));
+    const one = path.join(temp, 'wt-one');
+    const two = path.join(temp, 'wt-two');
+    await fs.mkdir(one);
+    await fs.mkdir(two);
+    const bridgeOne = mkBridge(one);
+    const bridgeTwo = mkBridge(two);
     const runtime = {
       workspaceId: 'ws-primary',
       workspaceCwd: '/tmp/repo-main',
@@ -620,22 +735,26 @@ describe('runBranchWorktreeRecoveryPass', () => {
       trusted: true,
       env: {},
     };
-    for (const bridge of [bridgeOne, bridgeTwo]) {
-      await runBranchWorktreeRecoveryPass({
-        runtime: runtime as never,
-        bridge: bridge as never,
-        assertOpen: () => {},
-        createSessionService: vi.fn(async () => ({}) as never),
-        warn: vi.fn(),
-      });
+    try {
+      for (const bridge of [bridgeOne, bridgeTwo]) {
+        await runBranchWorktreeRecoveryPass({
+          runtime: runtime as never,
+          bridge: bridge as never,
+          assertOpen: () => {},
+          createSessionService: vi.fn(async () => ({}) as never),
+          warn: vi.fn(),
+        });
+      }
+      expect(predicates).toHaveLength(2);
+      // Each predicate must consult its own call's bridge, not a captured one.
+      expect(predicates[0]!(one)).toBe(true);
+      expect(predicates[0]!(two)).toBe(false);
+      expect(predicates[1]!(two)).toBe(true);
+      expect(predicates[1]!(one)).toBe(false);
+      expect(bridgeOne.getSessionExecutionSnapshot).toHaveBeenCalled();
+      expect(bridgeTwo.getSessionExecutionSnapshot).toHaveBeenCalled();
+    } finally {
+      await fs.rm(temp, { recursive: true, force: true });
     }
-    expect(predicates).toHaveLength(2);
-    // Each predicate must consult its own call's bridge, not a captured one.
-    expect(predicates[0]!('/tmp/wt-one')).toBe(true);
-    expect(predicates[0]!('/tmp/wt-two')).toBe(false);
-    expect(predicates[1]!('/tmp/wt-two')).toBe(true);
-    expect(predicates[1]!('/tmp/wt-one')).toBe(false);
-    expect(bridgeOne.getSessionExecutionSnapshot).toHaveBeenCalled();
-    expect(bridgeTwo.getSessionExecutionSnapshot).toHaveBeenCalled();
   });
 });

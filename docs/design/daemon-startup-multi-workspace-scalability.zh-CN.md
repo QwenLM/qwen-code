@@ -24,7 +24,7 @@
 ## 目标
 
 - 通过显式传入的启动快照，将 `N` 个工作区在启动期的 `system`、`system-defaults` 与用户 settings 文件重复读盘从 `O(3N)` 降为 `O(1)`；未显式传入全局 snapshot 的普通调用，保持这两种 loader 默认的实时热读行为。
-- 只允许协作能力计算按 stat 指纹校验并复用跨调用全局层快照；workspace settings 仍实时读取。`loadSettings()` / `loadServeFastPathSettings()` 的两个 home `.env` 也保持实时读取，不属于 `O(1)` 目标；协作专用读取器刻意跳过 `loadEnvironment`。
+- 只允许协作能力计算按 stat 指纹校验并复用跨调用全局层快照；workspace settings 仍实时读取。普通 `loadSettings()` 的 home `.env` 在每次加载时热读；启动期 `loadServeFastPathSettings()` 的启动快照则刻意只捕获一次并供该次扫描复用，不属于 O(1) 实时热读目标；协作专用读取器刻意跳过 `loadEnvironment`。
 - 彻底消除空载工作区的 session reaper 定时器与启动日志刷屏（空载时 0 个定时器、0 条 reaper 启动日志；任意数量工作区存在活跃会话时，整个 Daemon 最多维护 1 个共享定时器）。
 - 实现副工作区零副作用轻量化构造，并将重组件（status/providers/skills providers 及 `.gitignore`/`.qwenignore` 规则加载）延迟至首次实际访问时按需初始化，同时完全保留 `WorkspaceRegistry` 的既有同步只读契约。
 - 为 `worktree-retention-scheduler.ts` 增加可配置的首次 sweep 启动退避（生产 `runQwenServe` 默认 30s；直接调用 `startWorktreeRetention` 的测试、手动触发与运行期动态注册保持 0ms 立即触发），且不改动既有 sweep 清理逻辑。这是**退避，不是按工作区错峰**：启动期每个注册拿到的都是同一个延迟，但各自从注册时刻起算。共享定时器跟踪最近的截止时间，并不保证同一周期全部到期。per-registration 期限的作用是把**动态**新增（延迟 0）与启动窗口隔离开，而不是把启动工作区彼此错开。
@@ -67,7 +67,7 @@
     - 未传 `sharedSessionReaper`（独立调用或单测）时，bridge 刻意保留上游原有的私有 reaper，包括构造时即启动定时器的行为；零空载定时器只适用于 Daemon 显式注入共享 reaper 的路径，不适用于这个兼容回退。私有调用方的 `sessionReaper.start()` 仍保持幂等。
 - **副工作区懒 providers 与懒 filesystem ignore 规则：**
   - 新增 `packages/cli/src/serve/lazy-workspace-providers.ts`，为 `DaemonStatusProvider`、`WorkspaceProvidersStatusProvider` 与 `WorkspaceSkillsStatusProvider` 提供懒初始化包装（未实例化时 `invalidate` 与 `dispose` 均为零开销空操作）。`buildRuntime()` 构造副工作区时使用该包装，使未访问的副工作区不分配 status/skills 管理器映射表与监听器状态。
-  - 更新 `packages/cli/src/serve/fs/workspace-file-system.ts`：`createWorkspaceFileSystemFactory` 仍在构造期同步完成 `canonicalizeWorkspaces` 与 `assertNoNestedWorkspaces` 安全校验，但将 `loadIgnoreRules()`（`.gitignore`/`.qwenignore` 读盘与规则编译）推迟到首次 `forRequest()` 调用时执行并冻结缓存。
+  - 更新 `packages/cli/src/serve/fs/workspace-file-system.ts`：`createWorkspaceFileSystemFactory` 仍在构造期同步完成 `canonicalizeWorkspaces` 与 `assertNoNestedWorkspaces` 安全校验，但将 `loadIgnoreRules()`（`.gitignore`/`.qwenignore` 读盘与规则编译）推迟到首次实际 WorkspaceTable 使用时执行并缓存，底层 `Ignore` 实例刻意不做冻结。
 
 #### 设计权衡：轻量化 `AcpSessionBridge` / `DaemonWorkspaceService` vs 完整懒代理
 
@@ -112,7 +112,7 @@
 
 ## 风险与缓解
 
-- **全局快照过期风险：** `loadSettings()` 本身绝不做跨调用缓存；启动批量循环（`resolveStartupChannelSelection`、`resolveChannelWorkspaceGroupsAtListen`、`buildRuntime`、运行期 channel 分组）在单次同步循环结束后即丢弃快照；`agent-collaboration-settings.ts` 持有与其既有 per-workspace stat 缓存同构的 stat 指纹校验缓存 `cachedGlobal`（覆盖 `system`、`systemDefaults`、`user`、`~/.env` 与 `<qwenHome>/.env`），任一 stat 变更立即失效、出错清空不锁死。所有热重载与持久化路径仍不传快照、实时读盘。
+- **全局快照过期风险：** `loadSettings()` 本身绝不做跨调用缓存；启动批量循环（`resolveStartupChannelSelection`、`resolveChannelWorkspaceGroupsAtListen`、`buildRuntime`、运行期 channel 分组）在单次同步循环结束后即丢弃快照；`agent-collaboration-settings.ts` 持有与其既有 per-workspace stat 缓存同构的 stat 指纹校验缓存 `cachedGlobal`（覆盖 `system`、`systemDefaults`、`user`、`~/.env` 与 `<qwenHome>/.env`，以及 `getOperatorSettingsPaths()` 的 operator 配置路径），任一 stat 变更立即失效、出错清空不锁死。所有热重载与持久化路径仍不传快照、实时读盘。
 - **`LoadedSettings` 跨工作区可变对象串扰：** `readSettingsLayers` 为每个工作区通过 `structuredClone` 克隆预解析全局对象，彻底隔离修改。
 - **后台恢复与并发请求竞态：** 消费 preparation 的创建、重置、恢复与 retention 入口在操作前均等待 `runtime.waitForBranchWorktreeRecovery?.()`；若请求早于 `startPending()` 到达，屏障会立即惰性触发恢复并等待结清。worktree handoff 则在现有 session 的 ownership operation 内生成新的 auto slug，不消费 prepared journal，不能笼统说这条独立路径也需要同一恢复屏障。
 - **文件行数棘轮回归：** 新建内聚小模块（`shared-session-reaper.ts`、`lazy-workspace-providers.ts`、`branch-worktree-recovery-tracker.ts`、`retention-stop-tracker.ts`），确保 `run-qwen-serve.ts`、`server.ts` 与 `session-control-plane.ts` 均满足棘轮上限。
@@ -256,6 +256,17 @@ serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同�
 - 五轮 A/B 计数保持确定：N=23 时三份全局设置合计 **771→102**，全部设置文件 **939→200**，home `.env` **260→176**（并非 O(1)）。真实零 mock、配置驱动的 23 工作区 capabilities 对拍，全局设置 stat 与 home realpath **46→2**，工作区 stat 保持 **46**；修改全局配置后紧接着的一次请求将全部 23 个工作区启用且 ETag 改变。另一个不传任何工作区开启配置、仅显式环境覆盖的真实场景也启用了全部 23 个受信任工作区。完整零 mock daemon 场景 **14/14** 通过（启动退避 **30.029 秒 / 33.109 秒**，动态注册 **44.7 毫秒**）。
 - CI 中一次 bun+ink 对话框布局失败，在本机用锁定的 Bun 1.4.4 未复现：精确 base **3/3**、head **4/4** 通过。没有修改无关 UI 或放宽断言；这是已记录的复现边界，不声称 CI 已经转绿。
 - preflight 元测试失败是独立于本 PR 的继承问题。精确 main 基线 run `49011588846` / job `150759876608` 的 annotations 与本 PR 分片及重试中的字面调用断言完全相同，不隐藏、不弱化这条继承红。旧 broker 评审阻塞项已由上游 #20056 修复，本 head 对应门禁最新 **10/10** 通过。
+
+### 恢复归属与 drain 不变量
+
+- live bridge 中的任何会话都能保护其所在的 worktree，不限于 journal 指向的目标会话。对会话当前 `effectiveCwd` 和存在候选的 journal `worktreePath` 分别做路径解析与真实路径规范化后，再应用 `isWithinRoot`；词法比较不能覆盖符号链接别名。候选返回 `ENOENT` 说明 worktree 已不存在，必须进入既有下游 Git 注册态检查与 journal/branch 终止收尾，不能因无关 live 会话永久留滞。session 路径失败及其他规范化失败仍保守视为 occupied。
+- restore 在动态导入之后、session service 构造完成之后分别重新断言 generation；即使未提供可选恢复屏障，这些断言也不能省略。带 worktree 的 `POST /session` 在等待恢复前校验原始 slug，同时保持既有 trust 与 Git 前置条件。主 workspace 的 `POST /session/:id/cd` 也要先等待既有恢复屏障并重新断言 generation，再迁移 live bridge 会话，避免迁移落入已通过占用检查、正在删除的 worktree。
+- drain 必须等待已经开始执行的 recovery promise，包括运行中已观察到 aborted 状态的条目。生命周期取消与 drain 是各自独立的义务：测试须观察到真实 worktree、branch 和 journal 在恢复闸口释放前均保留，而不能只观察 promise 计数。
+- daemon 启动已结清后才构造的主 runtime 仍接入共享 recovery tracker，并在 runtime ready 后启动其待执行恢复；不得给它分配孤立 tracker 或让延迟恢复永久不启动。
+
+### 精确 head `f7af636b86a8a16b76176eec4bf9db54000598de` 的验证
+
+此处是晚于下文旧 head 快照、且在精确 base `2b4c3bed86b65f1c7af82bef6d38ca1a7e94992d` 上执行的结果，不重标旧数据。全仓 build、全 workspace typecheck、bundle 通过；CLI **20 文件 2477 用例**，ACP **10 文件 152 用例**。五个新生产变异都真正进入目标并由断言检出，均有正对照与工作 diff 逐字节还原。真实 daemon **14/14** 通过；保持 journal 期间单个 HTTP 请求未结清，释放后创建真实 worktree 和 ACP 子进程，35 个旧 journal/checkout 全清且 daemon 以 0 退出。五轮精确 A/B 计数以及 home `.env` 和 workspace settings 明确非 O(1) 的边界见公开 R20 评论。trusted-folder 序列化指纹作为值使用而不再被当文件 stat，真实文件系统 drain 用例也证明 generation guard 尚未关闭时 worktree、branch、journal 均保留。上述数字不构成启动提速或原生 macOS/Windows 实测声明。
 
 ### 同步合流验证（`f8aa4f0a9a1e` 历史快照）
 

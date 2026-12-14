@@ -360,8 +360,8 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
 
       const tracker = factory.mock.results[0]!.value;
       const scheduled = vi.mocked(tracker.schedule).mock.calls[0]![0];
-      // Ignore the pre-build cleanup; only observe the shutdown sequence.
-      vi.mocked(tracker.drainAll).mockClear();
+      expect(tracker.drainAll).toHaveBeenCalledOnce();
+      const drainAllBeforeClose = tracker.drainAll.mock.calls.length;
       let closeResolved = false;
       const closePromise = handle.close().then(() => {
         closeResolved = true;
@@ -376,15 +376,18 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       expect(vi.mocked(tracker.drainWorkspace).mock.calls[0]![1]).toBe(
         scheduled.generationGuard,
       );
-      expect(tracker.drainAll).not.toHaveBeenCalled();
+      expect(tracker.drainAll.mock.calls).toHaveLength(drainAllBeforeClose);
       expect(closeResolved).toBe(false);
 
+      const drainAllBeforeRelease = tracker.drainAll.mock.calls.length;
       recoveryRelease.resolve();
       await closePromise;
       expect(closeResolved).toBe(true);
       expect(recoveryFinished).toBe(false);
       expect(() => observedAssertGenerationOpen?.()).toThrow();
-      expect(factory.mock.results[0]!.value.drainAll).toHaveBeenCalledOnce();
+      expect(tracker.drainAll.mock.calls.length).toBeGreaterThan(
+        drainAllBeforeRelease,
+      );
     } catch (err) {
       recoveryRelease.resolve();
       await handle.close().catch(() => {});
@@ -629,6 +632,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       mkWs('chan-ws-3', false),
       mkWs('chan-ws-4', false),
       mkWs('chan-ws-5', false),
+      ...Array.from({ length: 20 }, (_, i) => mkWs(`chan-ws-${i + 6}`, false)),
     ];
     const trusted: Record<string, string> = {};
     for (const ws of many) trusted[ws] = 'TRUST_FOLDER';
@@ -675,13 +679,16 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     const countReads = () =>
       readFilePaths.filter((p) => p === userSettingsPath).length;
 
+    const smallGroup = many.slice(0, 6);
+    expect(many).toHaveLength(26);
+    expect(smallGroup).toHaveLength(6);
     readFilePaths.length = 0;
     const h1 = await runQwenServe(
       {
         port: 0,
         hostname: '127.0.0.1',
         mode: 'http-bridge',
-        workspace: [one],
+        workspace: smallGroup,
         serveWebShell: false,
         channelSelection: { mode: 'names', names: ['telegram'] },
       },
@@ -725,13 +732,11 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     expect(readsOne).toBeGreaterThan(0);
     expect(readsMany).toBeGreaterThan(0);
 
-    // With channels present both the pre-listen grouping and the runtime
-    // channel-grouping loop must reuse one snapshot instead of re-reading per
-    // workspace. The bound is a CONSTANT, not `many.length`: a regression in
-    // either loop alone adds one read per extra workspace (5 at this fixture
-    // size), which a scaling bound of `< many.length` would absorb. Measured
-    // overhead is 3 at both 4 and 6 workspaces, so it is boot-path constant;
-    // dropping one loop's snapshot reports 15 here, not 6.
+    // Both arms execute multi-workspace channel validation. Its global
+    // snapshot must be shared across workspaces, rather than reread per
+    // workspace. A single-workspace baseline would bypass that path and
+    // change more than the workspace count under test. Removing the
+    // validation snapshot restores N-linear global reads and fails this bound.
     expect(readsMany - readsOne).toBeLessThanOrEqual(3);
   });
 

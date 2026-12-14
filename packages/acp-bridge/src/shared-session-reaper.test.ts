@@ -123,6 +123,41 @@ describe('createSharedSessionReaper', () => {
     reaper.dispose();
   });
 
+  it('preserves elapsed time when an active bridge is notified again', async () => {
+    vi.useFakeTimers();
+    const reaper = createSharedSessionReaper({ writeLine: () => {} });
+    const fastReap = vi.fn();
+    const slowReap = vi.fn();
+    const fast: SessionReaperParticipant = {
+      intervalMs: 100,
+      idleTimeoutMs: 30_000,
+      hasSessions: () => true,
+      reap: fastReap,
+    };
+    const slow: SessionReaperParticipant = {
+      intervalMs: 300,
+      idleTimeoutMs: 30_000,
+      hasSessions: () => true,
+      reap: slowReap,
+    };
+    reaper.register(fast);
+    reaper.register(slow);
+    reaper.notifyActive(fast);
+    reaper.notifyActive(slow);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fastReap).toHaveBeenCalledTimes(1);
+    expect(slowReap).not.toHaveBeenCalled();
+    for (let i = 0; i < 5; i++) {
+      reaper.notifyActive(fast);
+      reaper.notifyActive(slow);
+    }
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fastReap).toHaveBeenCalledTimes(3);
+    expect(slowReap).toHaveBeenCalledTimes(1);
+    reaper.dispose();
+  });
+
   it('respects heterogeneous per-bridge intervals, logs and isolates participant exceptions', async () => {
     vi.useFakeTimers();
     const logs: string[] = [];
@@ -679,7 +714,7 @@ describe('createSharedSessionReaper', () => {
     try {
       const reaper = createSharedSessionReaper({ writeLine: () => {} });
       const participant: SessionReaperParticipant = {
-        intervalMs: 1_000,
+        intervalMs: 3_000,
         idleTimeoutMs: 5_000,
         hasSessions: () => true,
         reap: vi.fn(),
@@ -688,10 +723,24 @@ describe('createSharedSessionReaper', () => {
       reaper.notifyActive(participant);
       expect(si).toHaveBeenCalledTimes(1);
       expect(unref).toHaveBeenCalledTimes(1);
+      const secondUnref = vi.fn();
+      si.mockReturnValue({ unref: secondUnref } as unknown as NodeJS.Timeout);
+      expect(si).toHaveBeenCalledTimes(1);
+      const rescaled: SessionReaperParticipant = {
+        intervalMs: 100,
+        idleTimeoutMs: 5_000,
+        hasSessions: () => true,
+        reap: vi.fn(),
+      };
+      reaper.register(rescaled);
+      reaper.notifyActive(rescaled);
+      expect(si).toHaveBeenCalledTimes(2);
+      expect(secondUnref).toHaveBeenCalledTimes(1);
       reaper.dispose();
 
       unref.mockClear();
       si.mockClear();
+      si.mockReturnValue(handle as unknown as ReturnType<typeof setInterval>);
       const privateReaper = createIdleSessionReaper({
         sessionReapIntervalMs: 1_000,
         sessionIdleTimeoutMs: 5_000,

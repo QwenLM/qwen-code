@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -196,13 +197,29 @@ function bridgeHasLiveSessionWithin(
   workspaceCwd: string,
   worktreePath: string,
 ): boolean {
-  return bridge.listWorkspaceSessions(workspaceCwd).some((session) => {
+  const sessions = bridge.listWorkspaceSessions(workspaceCwd);
+  let canonicalWorktreePath: string;
+  try {
+    canonicalWorktreePath = realpathSync.native(path.resolve(worktreePath));
+  } catch (error) {
+    // Missing candidates still need the downstream Git/journal finalization.
+    if (
+      error instanceof Error &&
+      (error as NodeJS.ErrnoException).code === 'ENOENT'
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return sessions.some((session) => {
     try {
       return isWithinRoot(
-        path.resolve(
-          bridge.getSessionExecutionSnapshot(session.sessionId).effectiveCwd,
+        realpathSync.native(
+          path.resolve(
+            bridge.getSessionExecutionSnapshot(session.sessionId).effectiveCwd,
+          ),
         ),
-        path.resolve(worktreePath),
+        canonicalWorktreePath,
       );
     } catch {
       return true;

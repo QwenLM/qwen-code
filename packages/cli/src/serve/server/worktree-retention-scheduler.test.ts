@@ -748,7 +748,8 @@ describe('worktree retention startup initialDelayMs backoff', () => {
   it('clears startup backoff without a duplicate firing on manual trigger and isolates per-registration backoff on dynamic delay-0 adds', async () => {
     vi.useFakeTimers();
     const runtimeA = makeFakeRuntime('/tmp/backoff-trigger-a', true);
-    const registry = createWorkspaceRegistry([runtimeA]);
+    const runtimeA2 = makeFakeRuntime('/tmp/backoff-trigger-a2', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeA2]);
     const coordinator = new SessionArchiveCoordinator();
     const discoverScopes = vi.fn(async () => ({
       scopes: [],
@@ -776,6 +777,27 @@ describe('worktree retention startup initialDelayMs backoff', () => {
       { discoverScopes, snapshotPruneIntervalMs: 60_000 },
       { initialDelayMs: 500 },
     );
+    const runSweepA2 = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const regA2 = registerWorkspaceRetention(
+      registry,
+      {
+        runtime: runtimeA2,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep: runSweepA2,
+      },
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
 
     try {
       expect(discoverScopes).not.toHaveBeenCalled();
@@ -783,14 +805,16 @@ describe('worktree retention startup initialDelayMs backoff', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(discoverScopes).toHaveBeenCalledTimes(1);
       expect(runSweepA).toHaveBeenCalledTimes(1);
+      expect(runSweepA2).toHaveBeenCalledTimes(1);
 
-      // Advancing past the canceled 500ms initialDelayMs must NOT trigger a
-      // stray second sweep before the 60s recurring interval.
+      // Advancing beyond canceled startup delays must not duplicate sweeps.
       await vi.advanceTimersByTimeAsync(1_000);
       expect(discoverScopes).toHaveBeenCalledTimes(1);
       expect(runSweepA).toHaveBeenCalledTimes(1);
+      expect(runSweepA2).toHaveBeenCalledTimes(1);
     } finally {
       await regA.stop();
+      await regA2.stop();
     }
 
     // Dynamic registration with initialDelayMs: 0 runs immediately for itself

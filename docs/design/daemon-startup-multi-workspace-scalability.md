@@ -183,8 +183,8 @@ retention PRs (`#19834` / `#19873`), this change intentionally does **not**:
     `createWorkspaceFileSystemFactory` still performs `canonicalizeWorkspaces`
     and `assertNoNestedWorkspaces` synchronously at construction, while
     deferring `loadIgnoreRules()` (`.gitignore` / `.qwenignore` disk reads)
-    until the first `forRequest()` call (and freezing/caching the loaded rules
-    thereafter).
+    until the first actual `WorkspaceTable` use, and caching the loaded rules
+    thereafter; the cached `Ignore` instance is deliberately not frozen.
 
 #### Design Trade-off: Lightweight `AcpSessionBridge` & `DaemonWorkspaceService` vs Full Proxy Laziness
 
@@ -467,7 +467,7 @@ scopes. Every deterministic counter below was **identical in all 5 rounds**.
 | Startup `session reaper started` log lines | 1 → 0                      | 23 → 0                       | **-100%**                                          |
 | Worktree retention scope sweeps (first 5s) | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%**                                          |
 | `git` subprocess spawns (first 5s)         | 2 → 1                      | 24 → 1                       | **-95.8%** (-23)                                   |
-| Post-ready 5s process-tree CPU             | 100 ms → 90 ms             | 100 ms → 100 ms              | -10 ms / 0 ms (no saving claimed)                  |
+| Post-ready 3s stabilization-window CPU     | 100 ms → 90 ms             | 100 ms → 100 ms              | -10 ms / 0 ms (no saving claimed)                  |
 | `processToListenMs` (5-round median)       | 470 ms → 467 ms            | 486 ms → 447 ms              | -39 ms (within host variance)                      |
 | `runQwenServeToListenMs` (5-round median)  | 76 ms → 97 ms              | 96 ms → 103 ms               | +7 ms (within host variance)                       |
 | `listenToReadyMs` (5-round median)         | 1413 ms → 1524 ms          | 1686 ms → 1417 ms            | -269 ms (within host variance)                     |
@@ -546,7 +546,7 @@ temporary `HOME` / `QWEN_HOME` environments (zero mocks):
 
 Every load-bearing predicate was witnessed by deleting or neutralising it and
 re-running its own suite, restoring the file byte-exactly (sha256-checked)
-after each run. The initial baseline matrix was **11/14 killed**, followed by the three witness additions below: snapshot reuse ignored,
+after each run. The initial baseline matrix was **11/14 killed**. After the three witnesses below, the completed matrix was **14/14 killed**: snapshot reuse ignored,
 home `.env` fallback frozen, trust seed not recomputed, each of the three
 channel/boot snapshot spreads dropped, shared reaper ignored, idle participant
 not evicted on tick, retention backoff ignored, manual trigger keeping the
@@ -614,6 +614,17 @@ At executable head `e42f3a8e39bf2fd631abbf2d662dc8ca9b3d2f2c` (the same exact `c
 - Five-run A/B grids remained deterministic: the three global settings layers totaled **771→102** at N=23, all settings files **939→200**, and home `.env` **260→176** (not O(1)). A real zero-mock 23-workspace, configuration-driven capabilities run reduced global setting stats and home realpaths **46→2**, retained **46** workspace stats, and observed the next request enable all 23 workspaces with a changed ETag. With no workspace opt-in, the explicit environment override independently enabled all 23 trusted workspaces. All **14/14** zero-mock daemon scenarios passed (startup backoff **30.029 s / 33.109 s**, dynamic registration **44.7 ms**).
 - The one observed CI-only bun+ink dialog-layout failure was not reproduced locally with Bun 1.4.4: exact base passed **3/3**, head passed **4/4**. No unrelated UI code or assertions were weakened; this is a recorded reproduction boundary, not a claim that CI has gone green.
 - The preflight metadata failure is inherited independently of this PR. Exact main base run `49011588846`, job `150759876608`, has the same repeated literal-call assertion as the PR's shard and its retry. Neither the base assertion nor its history is hidden or weakened here. The old broker-review blocker is covered by upstream #20056 and a fresh **10/10** execution of its gate in this head.
+
+### Recovery ownership and drain invariants
+
+- A live bridge session protects a worktree even when it is not the journal's target session. Compare both its current `effectiveCwd` and the journal's `worktreePath` by resolving and canonically reading each existing path, then applying `isWithinRoot`; a lexical match is insufficient for symlink aliases. An `ENOENT` candidate is already absent and must reach the existing downstream Git-registration check and terminal journal/branch cleanup, not be held forever by an unrelated live session. Session-path failures and all other canonicalization failures remain conservatively occupied.
+- Restore reasserts its generation after the dynamic imports and again after session-service construction, including when the optional recovery barrier is absent. `POST /session` with a worktree validates the raw slug before awaiting recovery, while preserving the existing trust and Git preconditions. Primary `POST /session/:id/cd` also awaits the existing recovery barrier and reasserts its generation before relocating the live bridge session, so it cannot land a session inside a worktree whose in-flight cleanup has already passed the occupancy check.
+- Draining waits for already-running recovery promises, including entries whose running callback observes an aborted state. Lifecycle cancellation and drain are separate obligations: tests observe that the real worktree, branch, and journal survive until the recovery gate is released, rather than merely observing promise counts.
+- A primary runtime constructed after daemon startup has settled uses the shared recovery tracker and starts its pending recovery after the runtime is ready. It must not receive an isolated tracker or leave deferred recovery unstarted.
+
+### Head-scoped verification at `f7af636b86a8a16b76176eec4bf9db54000598de`
+
+This later verification supersedes the older-head snapshots below without relabelling their measurements. At exact base `2b4c3bed86b65f1c7af82bef6d38ca1a7e94992d`, full build, all-workspace typecheck and bundle passed. The CLI matrix was **20 files, 2477 tests**, ACP **10 files, 152 tests**. Five new production mutations were genuinely reached, killed by assertions, paired with positive controls, and followed by byte-for-byte restoration. Real daemon scenarios passed **14/14**; a held recovery journal blocked one HTTP request, whose release created a real worktree and ACP child and cleaned all 35 older journals/checkouts with daemon exit 0. Five actual A/B repetitions per grid are recorded in the public R20 comment, including the explicit non-O(1) home-`.env` and workspace-settings boundaries. The trusted serialized fingerprint is used as a value rather than statted as a filename, and real-FS drain tests preserve worktree, branch and journal before guard closure. None of these figures is a speed-up or native macOS/Windows claim.
 
 ### Synchronized-Merge Verification at `f8aa4f0a9a1e` (historical snapshot)
 

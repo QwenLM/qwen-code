@@ -18,6 +18,25 @@ import { SessionNotFoundError } from './acp-session-bridge.js';
 import { registerSessionRoutes } from './routes/session.js';
 import { sendBridgeError } from './server/error-response.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
+const sessionServiceBarrier = vi.hoisted(() => ({
+  phases: [] as Array<'before' | 'waiting' | 'released'>,
+  phase: 'before' as 'before' | 'waiting' | 'released',
+}));
+
+vi.mock('./workspace-runtime-storage.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./workspace-runtime-storage.js')>();
+  return {
+    ...actual,
+    createWorkspaceRuntimeSessionService: (
+      ...args: Parameters<typeof actual.createWorkspaceRuntimeSessionService>
+    ) => {
+      sessionServiceBarrier.phases.push(sessionServiceBarrier.phase);
+      return actual.createWorkspaceRuntimeSessionService(...args);
+    },
+  };
+});
+
 import { restoreWorktreeFromSessionSnapshot } from './server/session-worktree-restore.js';
 import { sweepWorktreeRetentionOnce } from './server/worktree-retention.js';
 import {
@@ -54,6 +73,8 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
   function makeRouteFixture(
     waitForBranchWorktreeRecovery: () => Promise<void>,
   ) {
+    sessionServiceBarrier.phases = [];
+    sessionServiceBarrier.phase = 'before';
     const workspaceDir = path.join(tmpRoot, `ws-${randomUUID()}`);
     const runtimeBaseDir = path.join(tmpRoot, `rt-${randomUUID()}`);
     fs.mkdirSync(workspaceDir, { recursive: true });
@@ -262,19 +283,66 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
     const gate2 = createDeferred<void>();
     const waitSpy2 = vi.fn(() => gate2.promise);
     const open = makeRouteFixture(waitSpy2);
+    waitSpy2.mockImplementation(async () => {
+      sessionServiceBarrier.phase = 'waiting';
+      await gate2.promise;
+      sessionServiceBarrier.phase = 'released';
+    });
     const req2 = request(open.app)
       .post(`/session/${sessionId}/worktree-reset`)
       .send({})
       .then((r) => r);
     await vi.waitFor(() => expect(waitSpy2).toHaveBeenCalledTimes(1));
+    expect(sessionServiceBarrier.phases).not.toContain('waiting');
     gate2.resolve();
     const openRes = await req2;
-    // Pin the session's OWN outcome, like the sibling branch arm: a broken
-    // post-barrier path returning 500 would satisfy a mere `not.toBe(503)`.
-    expect(open.getSessionSummary).toHaveBeenCalledWith(sessionId);
+    expect(
+      sessionServiceBarrier.phases.filter((phase) => phase === 'released'),
+    ).toHaveLength(1);
     expect(openRes.status).toBe(404);
     expect(openRes.body?.code).not.toBe('workspace_runtime_unavailable');
     expect(openRes.body?.code).not.toBe('workspace_generation_closed');
+  });
+
+  it('rejects an invalid worktree slug before waiting for recovery', async () => {
+    const gate = createDeferred<void>();
+    const waitSpy = vi.fn(() => gate.promise);
+    const { app, runtime } = makeRouteFixture(waitSpy);
+    execFileSync('git', ['init', '-q'], { cwd: runtime.workspaceCwd });
+    let outcome: { status: number; code?: string } | undefined;
+    const pending = request(app)
+      .post('/session')
+      .send({ worktree: { slug: '' } })
+      .then((res) => {
+        outcome = { status: res.status, code: res.body?.code };
+        return res;
+      });
+    try {
+      await vi.waitFor(() => expect(outcome).toBeDefined());
+      expect(outcome).toEqual({ status: 400, code: 'worktree_invalid_slug' });
+      expect(waitSpy).not.toHaveBeenCalled();
+    } finally {
+      gate.resolve();
+      await pending;
+    }
+  });
+
+  it('checks generation when restore has no optional recovery barrier', async () => {
+    const { runtime } = makeRouteFixture(vi.fn(async () => {}));
+    runtime.waitForBranchWorktreeRecovery = undefined;
+    const assertOpen = vi.fn(() => {
+      throw new WorkspaceGenerationClosedError();
+    });
+    await expect(
+      restoreWorktreeFromSessionSnapshot({
+        runtime,
+        sessionId: randomUUID(),
+        archiveCoordinator: new SessionArchiveCoordinator(),
+        assertRuntimeGenerationOpen: assertOpen,
+        explicitWorkspaceCwd: true,
+      }),
+    ).rejects.toThrow(WorkspaceGenerationClosedError);
+    expect(assertOpen).toHaveBeenCalledTimes(1);
   });
 
   it('holds restoreWorktreeFromSessionSnapshot behind waitForBranchWorktreeRecovery and re-checks assertRuntimeGenerationOpen', async () => {
@@ -354,4 +422,74 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
     expect(canContinue).toHaveBeenCalled();
     expect(report.skipped).toContain('runtime is not active');
   });
+
+  it.each([false, true])(
+    'waits for branch-worktree recovery before relocating a primary session (closed=%s)',
+    async (closed) => {
+      const gate = createDeferred<void>();
+      const waitForRecovery = vi.fn(() => gate.promise);
+      const { app, runtime } = makeRouteFixture(waitForRecovery);
+      const sessionId = randomUUID();
+      const summary = {
+        sessionId,
+        workspaceCwd: runtime.workspaceCwd,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        displayName: sessionId,
+        clientCount: 1,
+        hasActivePrompt: false,
+      };
+      runtime.bridge.getSessionSummary = vi.fn(() => summary);
+      runtime.bridge.listWorkspaceSessions = vi.fn((workspaceCwd: string) =>
+        workspaceCwd === runtime.workspaceCwd ? [summary] : [],
+      );
+      runtime.bridge.getSessionExecutionSnapshot = vi.fn(() => ({
+        workspaceCwd: runtime.workspaceCwd,
+        effectiveCwd: runtime.workspaceCwd,
+      }));
+      const targetPath = path.join(tmpRoot, 'recovery-cd-target');
+      fs.mkdirSync(targetPath);
+      const changeCwd = vi.fn(async (id: string, req: { path: string }) => ({
+        sessionId: id,
+        previousCwd: runtime.workspaceCwd,
+        newCwd: req.path,
+        warnings: [],
+      }));
+      runtime.bridge.changeSessionCwd = changeCwd;
+      let earlyOutcome: { status: number; newCwd?: unknown } | undefined;
+      const pending = request(app)
+        .post(`/session/${sessionId}/cd`)
+        .send({ path: targetPath })
+        .then((response) => {
+          earlyOutcome = {
+            status: response.status,
+            newCwd: response.body.newCwd,
+          };
+          return response;
+        });
+      await vi.waitFor(() =>
+        expect(
+          waitForRecovery.mock.calls.length > 0 || earlyOutcome !== undefined,
+        ).toBe(true),
+      );
+      expect(earlyOutcome).toBeUndefined();
+      expect(changeCwd).not.toHaveBeenCalled();
+      if (closed) runtime.generationGuard!.close();
+      gate.resolve();
+      const response = await pending;
+      if (closed) {
+        expect(response.status).toBe(503);
+        expect(response.body.code).toBe('workspace_runtime_unavailable');
+        expect(changeCwd).not.toHaveBeenCalled();
+        return;
+      }
+      expect(response.status).toBe(200);
+      expect(response.body.newCwd).toBe(targetPath);
+      expect(changeCwd).toHaveBeenCalledExactlyOnceWith(
+        sessionId,
+        { path: targetPath },
+        undefined,
+      );
+    },
+  );
 });
