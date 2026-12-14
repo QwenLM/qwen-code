@@ -233,6 +233,10 @@ describe('runQwenServe retention close wiring', () => {
     // from moving in lockstep with the code it polices.
     await expect(handle.close()).rejects.toBe(error);
     expect(drainRuns).toBe(1);
+    // First signal = graceful drain: the abort must leave the process alive.
+    // Without this, a handler that force-exits immediately stays invisible —
+    // the later signal force-exits anyway, so every case here would pass.
+    expect(exitSpy).not.toHaveBeenCalled();
     expect(sigterm).toBeDefined();
     return {
       exitSpy,
