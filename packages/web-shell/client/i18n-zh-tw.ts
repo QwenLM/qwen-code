@@ -141,6 +141,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'remoteAccess.copied': '已複製。',
   'remoteAccess.copyFailed': '複製失敗，請顯示並選中內容後手動複製。',
 
+  'oauthSession.title': 'OAuth 登入會話',
+  'oauthSession.description': '透過第三方 OAuth 簽發的瀏覽器登入會話。',
+  'oauthSession.signedInAs': '目前登入身分',
+  'oauthSession.viaBearer':
+    '目前分頁透過 Bearer Token 認證，下方列出活躍的 OAuth 瀏覽器會話。',
+  'oauthSession.currentDevice': '目前會話',
+  'oauthSession.signOut': '登出',
+  'oauthSession.signOutOthers': '登出其他會話',
+  'oauthSession.revoke': '撤銷',
+  'oauthSession.noSessions': '目前沒有活躍的 OAuth 瀏覽器會話。',
+  'oauthSession.actionFailed': '無法更新 OAuth 會話。',
+  'oauthSession.provider': '身分提供者',
+  'oauthSession.expiresAt': '過期時間',
+
   'capacityChoice.persistenceUnconfirmed':
     '無法確認最後一輪被中斷內容是否已儲存。',
   'capacityChoice.title': '選擇要停止的工作區',
