@@ -252,6 +252,7 @@ import {
   tryReadPageWithRustSelect,
   tryReadRestoreProjectionWithRustSelect,
 } from './session-transcript-native-select.js';
+import { readRestoredPageRecords } from './transcript-page-restored-budget.js';
 
 export {
   findBoundaryAtOrBefore,
@@ -2428,7 +2429,7 @@ function forEachAggregatedRecordFromSegments(
 async function forEachAggregatedRecord(
   index: TranscriptIndex,
   uuids: string[],
-  onRecord: (record: ChatRecord) => void | Promise<void>,
+  onRecord: (record: ChatRecord) => boolean | void | Promise<boolean | void>,
   context?: AggregatedRecordReadContext,
 ): Promise<void> {
   if (!context) {
@@ -2443,7 +2444,7 @@ async function forEachAggregatedRecord(
     const preloadedRecord = context.preloadedRecords?.get(uuid);
     if (preloadedRecord) {
       context.preloadedRecords?.delete(uuid);
-      await onRecord(preloadedRecord);
+      if ((await onRecord(preloadedRecord)) === false) return;
       continue;
     }
     const physicalRecords: ChatRecord[] = [];
@@ -2459,7 +2460,13 @@ async function forEachAggregatedRecord(
       );
     }
     if (physicalRecords.length > 0) {
-      await onRecord(aggregateTranscriptRecordFragments(physicalRecords));
+      if (
+        (await onRecord(
+          aggregateTranscriptRecordFragments(physicalRecords),
+        )) === false
+      ) {
+        return;
+      }
     }
     await context.scheduler.afterUnit(
       entry.segments.reduce((total, segment) => total + segment.length, 0),
@@ -2818,7 +2825,9 @@ async function buildIndex(params: {
     ) => {
       if (text.length === 0) return;
       let fragmentIndex = 0;
-      for (const { record } of acc.executionEngine.parseLine(text, filePath)) {
+      for (const { record } of acc.executionEngine.parseLine(text, filePath, {
+        restoreToolResultDisplay: false,
+      })) {
         if (!record) {
           acc.sourceReadComplete = false;
           continue;
@@ -7077,10 +7086,23 @@ export class SessionTranscriptReader {
       backwardPage?.uuids ??
       anchoredPage?.uuids ??
       selectPageUuids(index, position, limit, maxBytes);
-    const pageStartPosition = anchoredPage?.startPosition ?? position;
-    const nextPosition =
+    let pageStartPosition = anchoredPage?.startPosition ?? position;
+    let nextPosition =
       backwardPage?.nextPosition ?? pageStartPosition + pageUuids.length;
-    const records = await readAggregatedRecords(index, pageUuids);
+    const restoredPage = await readRestoredPageRecords({
+      pageUuids,
+      direction,
+      maxBytes,
+      expandedPageBytes: getExpandedPageBytes(),
+      anchorUuid: options.atRecordId,
+      pageStartPosition,
+      nextPosition,
+      backwardStartPosition: backwardPage?.nextPosition,
+      forEachRecord: (uuids, onRecord) =>
+        forEachAggregatedRecord(index, [...uuids], onRecord),
+    });
+    ({ pageStartPosition, nextPosition } = restoredPage);
+    const records = restoredPage.records;
     const pageBranchPoints = branchPointsForRecords(index, records);
     const backwardGoalState =
       direction === 'backward' || options.atRecordId !== undefined

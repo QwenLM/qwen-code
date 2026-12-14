@@ -22,8 +22,12 @@ full `originalContent` and `newContent` alongside the unified `fileDiff`:
 `shell_result` display additionally stores both `text` and `output`, which are
 frequently identical. Once the attribution/telemetry snapshots are stripped
 (PR 3), this display payload becomes the largest remaining single contributor
-to the transcript size that drives the 256 MiB index ceiling and the 413
-`transcript_too_large` failure.
+to the transcript size that drives the 1 GiB snapshot-size refusal
+(`SESSION_TRANSCRIPT_MAX_INDEX_BYTES`) and the 256 MiB all-replay budget
+(`SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES`) behind `transcript_too_large`
+413s. It does not move the index-cache admission ceiling
+(`INDEX_CACHE_OVERSIZED_MAX_BYTES`), whose estimate is entry-count based and
+whose oversized transcripts keep serving uncached.
 
 ## Current state (consumer audit)
 
@@ -57,15 +61,18 @@ reader at replay time.
 
 Display-content consumers that receive records through the validated/reconstructed
 paths above include the Web Shell artifact panel via `transcript-replay.ts`,
-export `collect.ts`, and `live-task-service.ts`. Two CLI readers bypass
+export `collect.ts`, and `live-task-service.ts`. Three CLI readers bypass
 validation and parse raw JSONL while interpreting `resultDisplay`, so they
 restore explicitly at their read sites: insight `DataProcessor.ts` (file/line
-metrics from `FileDiff` displays) and `serve/virtual-subagent-sessions.ts`
-(`findToolCallMetrics`, reading `task_execution.executionSummary`). The
-remaining `sessionService.ts` raw `jsonl.read*` sites are structural (titles,
-chain walking, fork byte-copy, file-history extraction) and do not interpret
-display content; a fork copies the envelope verbatim and it restores on the
-fork's read.
+metrics from `FileDiff` displays), `serve/virtual-subagent-sessions.ts`
+(`findToolCallMetrics`, reading `task_execution.executionSummary`), and the
+OpenTUI resume adapter (`ui/opentui/transcript-adapter.ts`, unreachable from
+production today but restored so wiring it later cannot render envelopes as
+blobs). The remaining `sessionService.ts` raw `jsonl.read*` sites are
+structural (titles, chain walking, file-history extraction) and do not
+interpret display content. A fork rebuilds its active branch from validated
+records and re-applies `slimToolResultDisplay` on write, so the envelope (and
+the size benefit) survives the copy.
 
 ## Goals
 
@@ -95,12 +102,14 @@ doing so shrinks it. The envelope lives inside the existing JSONL record.
 
 The codec (envelope format, `slimToolResultDisplay`,
 `restoreToolResultDisplayEnvelope`, size constants) lives in
-`utils/tool-result-display-envelope.ts`, a utils leaf module. The public owner
-module `services/tool-result-display-storage.ts` re-exports that API, and the
-recorder wires through it. The codec is placed in utils because the universal
-restoration choke point `validateTranscriptRecord` is itself a utils module, and
-the architecture lint rule `no-core-utils-upward-import` forbids utils from
-importing runtime values upward from services. The codec is isomorphic (node +
+`utils/tool-result-display-envelope.ts`, a utils leaf module. It is the
+canonical API: the recorder, validator, CLI raw-JSONL readers and the page
+budget helper import it from that defining module, and its tests live beside it
+(`utils/tool-result-display-envelope.test.ts`); no services re-export shim is
+kept. The codec is placed in utils because the universal restoration choke
+point `validateTranscriptRecord` is itself a utils module, and the architecture
+lint rule `no-core-utils-upward-import` forbids utils from importing runtime
+values upward from services. The codec is isomorphic (node +
 browser): `validateTranscriptRecord` is bundled into the browser daemon SDK
 (`sdk-typescript` `daemon/transcript`, platform `browser`), so the codec avoids
 node-only runtime dependencies. Its only import is `fflate` (raw DEFLATE,
@@ -149,16 +158,30 @@ input unchanged when:
 
 `restoreToolResultDisplayEnvelope(record)` is called on the record returned by
 `validateTranscriptRecord`, the single TS validation choke point, and explicitly
-by the two raw-JSONL display consumers (`DataProcessor.ts` and
-`findToolCallMetrics`). It inflates and `JSON.parse`s the payload back to the
-exact original display. It returns the same record reference when there is no
-envelope (zero allocation on the hot path). Each envelope object is inflated at
-most once: the restored display is memoized in a module-level `WeakMap` keyed
-by the envelope object, because structural passes (message-group listing and
-deletion run `prepareTranscriptRecords` several times over the same raw record
-objects) never read the display. A corrupt envelope degrades silently to an
-absent display rather than leaking the envelope object to a renderer (the
-isomorphic codec avoids Node-only `debugLogger`).
+by the three raw-JSONL display consumers (`DataProcessor.ts`,
+`findToolCallMetrics` and the OpenTUI adapter). It inflates and `JSON.parse`s
+the payload back to the exact original display. It returns the same record
+reference when there is no envelope (zero allocation on the hot path). Each
+envelope object is inflated at most once: the restored display is memoized in a
+module-level `WeakMap` keyed by the envelope object, because structural passes
+(message-group listing and deletion run `prepareTranscriptRecords` several
+times over the same raw record objects) never read the display. Inflation is
+bounded by the write-side 4 MiB ceiling through a shared capped output buffer (`inflateSync` with an
+`out` buffer of ceiling + 1 bytes) and a pre-decode `data` length cap, so a forged or damaged payload
+cannot allocate unbounded memory. A corrupt envelope degrades to an absent
+display and reports a non-fatal `corrupt_tool_result_display` diagnostic
+(warning, `affectsCompleteness: false`) through `validateTranscriptRecord`'s
+diagnostics channel rather than leaking the envelope object to a renderer (the
+isomorphic codec avoids Node-only `debugLogger` and stays callback-injected).
+
+Page selection budgets physical segment bytes, while restoring envelopes
+returns much larger records. The reader therefore tracks restored serialized
+bytes when a page contains a restored envelope
+(`services/transcript-page-restored-budget.ts`): a backward page keeps its
+newest suffix, a forward page its oldest prefix, and an anchored page keeps the
+target record, so a physically small page cannot serialize past the workspace
+response cap and dead-end at 413. Pages without envelopes keep the legacy
+behavior unchanged.
 
 ### Lossless guarantee
 
@@ -183,7 +206,7 @@ byte-exact with respect to everything the disk ever stored.
   eliminated by DEFLATE itself.
 - **Restore at `validateTranscriptRecord`.** It is the universal TS choke point
   for full-record materialization (reader segments, `prepareTranscriptRecords`,
-  `loadSession`, Managed projection). The two raw-JSONL consumers that interpret
+  `loadSession`, Managed projection). The raw-JSONL consumers that interpret
   `resultDisplay` restore explicitly at their read sites; structural raw reads
   are left untouched.
 - **Size floor + savings bail-out.** Keeps small displays verbatim (no read CPU)
@@ -195,10 +218,11 @@ byte-exact with respect to everything the disk ever stored.
   import plus the Managed-sink guard at the assignment), far below the
   diff-scoped hard limit. `transcript-records.ts` is well under the hard
   ceiling. All new logic lives in the new codec module
-  (`utils/tool-result-display-envelope.ts`) and its services re-export
-  (`services/tool-result-display-storage.ts`).
-- Architecture: utils stays a leaf layer; the codec is a utils sibling and the
-  services module only re-exports it, satisfying `no-core-utils-upward-import`.
+  (`utils/tool-result-display-envelope.ts`) and the page-budget helper
+  (`services/transcript-page-restored-budget.ts`).
+- Architecture: utils stays a leaf layer; the codec is a utils sibling (the
+  validator lives in utils), so utils never imports services and no services
+  re-export is needed; this satisfies `no-core-utils-upward-import`.
 - Browser SDK bundle: `validateTranscriptRecord` is bundled into the
   `sdk-typescript` browser daemon transcript bundle, which asserts no node-only
   builtins. The codec is therefore isomorphic and adds `fflate` (`^0.8.2`,
@@ -216,18 +240,21 @@ byte-exact with respect to everything the disk ever stored.
 ## Risks
 
 - A display-content consumer that reads raw JSONL without validation would see
-  the envelope. The audit found two (insight metrics and virtual-subagent task
-  metrics); both restore explicitly at their read sites and are covered by
-  regression tests. Managed sessions stay verbatim. Remaining raw reads are
-  structural and never interpret the display.
+  the envelope. The audit found three (insight metrics, virtual-subagent task
+  metrics and the OpenTUI resume adapter); all restore explicitly at their read
+  sites and are covered by regression tests. Managed sessions stay verbatim.
+  Remaining raw reads are structural and never interpret the display.
 - Read CPU: each envelope object inflates at most once thanks to the `WeakMap`
-  memo, so structural passes reuse the restored value. The index path uses
-  pruned text (no display) and never inflates.
-- Unbounded inflate output: restore applies no hard cap to the inflated payload
-  size (the write side caps input at `TOOL_RESULT_DISPLAY_ENVELOPE_MAX_BYTES`,
-  4 MiB). Session transcripts live under the user's own config directory rather
-  than crossing an untrusted network boundary, so a crafted deflate bomb is a
-  local-trust-boundary concern only.
+  memo, so structural passes reuse the restored value. The raw-line JS index
+  build opts out of restoration (`parseLine` option) and the Rust feeder prunes
+  the display, so index construction never inflates. Structural
+  materializations that validate records (e.g. message-group listing) still
+  restore once per materialization; the memo does not cross re-materializations.
+- Inflate bomb / corrupt envelope: restore enforces the write-side 4 MiB ceiling
+  via a shared capped inflate output buffer and a pre-decode base64 length ceiling; an
+  oversized or corrupt payload degrades to an absent display with a diagnostic.
+  Managed bodies are still restored before body-size accounting, so the cap is
+  load-bearing there, not just for local `chats/*.jsonl`.
 
 ## Validation plan
 
@@ -249,9 +276,19 @@ byte-exact with respect to everything the disk ever stored.
   (−57.4%); 1 517 / 4 230 records enveloped; all 1 517 round-trip losslessly.
 - Real session `dc315aa3` (926 MiB): `tool_result` lines 47.42 → 23.07 MiB
   (−51.4%); 1 135 / 4 516 records enveloped; all 1 135 round-trip losslessly.
-- Unit: 20 new-module tests, recorder, reader, replay, insight and
-  virtual-subagent suites — all pass.
-- Lifecycle: all six stages pass; delete leaves zero new display sidecars.
+- Unit: 26 codec tests, 3 restored-page-budget tests, the fork re-slim and
+  OpenTUI restore tests, plus recorder, reader, native-select, replay, insight
+  and virtual-subagent suites — all pass. Mutations removing the inflate cap,
+  breaking the multi-chunk base64 loop, removing restored-byte page budgeting,
+  and removing fork re-slimming all fail their tests (4/4 killed).
+- Verify-shape page probe (600 CJK cap-sized diffs, limit 250, maxBytes 4 MiB):
+  12 backward pages, max 52 records / 8.35 MiB serialized per page (route cap
+  32 MiB), all 601 records restored hash-exact.
+- Inflate-bomb probe (86,984-char payload expanding to ~67 MB JSON): rejected
+  at the 4 MiB ceiling with a `corrupt_tool_result_display` warning; isolated
+  RSS delta ~15.7 MB.
+- Lifecycle: all six stages pass; fork re-slims and keeps the envelope;
+  delete leaves zero new display sidecars.
 - Rust `prune-transcript` parses the new-format file and drops `toolCallResult`
   as before; segment offsets point at the original full lines.
 

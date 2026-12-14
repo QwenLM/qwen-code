@@ -1278,9 +1278,7 @@ None captured`;
       }
 
       try {
-        const records = (await readJsonlFile<ChatRecord>(fileInfo.path)).map(
-          (record) => restoreToolResultDisplayEnvelope(record),
-        );
+        const records = await readJsonlFile<ChatRecord>(fileInfo.path);
         if (!this.hasUserAndAssistantRecords(records)) {
           continue;
         }

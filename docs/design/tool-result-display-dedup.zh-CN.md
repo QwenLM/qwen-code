@@ -18,8 +18,12 @@
 `FileDiff` 展示：它在统一 diff `fileDiff` 之外还携带完整的 `originalContent`
 与 `newContent`——33.6 MiB 的全文，而真正的 diff 只有 1.98 MiB。`shell_result`
 展示还同时存 `text` 与 `output`，二者经常完全相同。一旦剥离
-attribution/telemetry 快照（PR 3），这份展示载荷就成为驱动 256 MiB 索引上限与
-413 `transcript_too_large` 失败的转录体积中最大的剩余单一来源。
+attribution/telemetry 快照（PR 3），这份展示载荷就成为驱动 1 GiB 快照尺寸拒绝
+（`SESSION_TRANSCRIPT_MAX_INDEX_BYTES`）与 256 MiB 全量回放预算
+（`SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES`）所致 `transcript_too_large`
+413 的转录体积中最大的剩余单一来源。它不移动索引缓存准入上限
+（`INDEX_CACHE_OVERSIZED_MAX_BYTES`）——索引估算按条目数计算，超限转录仍以
+未缓存方式继续服务。
 
 ## 现状（消费者审计）
 
@@ -50,13 +54,16 @@ Rust 索引 pass（`prune-transcript`）在裁剪时整体丢弃 `toolCallResult
 原始物理行重新读出。
 
 经上述已校验/重建路径拿到记录的展示内容消费者包括 Web Shell 工件面板（经
-`transcript-replay.ts`）、导出 `collect.ts` 与 `live-task-service.ts`。有两个
+`transcript-replay.ts`）、导出 `collect.ts` 与 `live-task-service.ts`。有三个
 CLI 读取方绕过校验直接解析裸 JSONL 并解读 `resultDisplay`，因此它们在读取点
-显式还原：洞察 `DataProcessor.ts`（从 `FileDiff` 展示统计文件/行数）与
+显式还原：洞察 `DataProcessor.ts`（从 `FileDiff` 展示统计文件/行数）、
 `serve/virtual-subagent-sessions.ts`（`findToolCallMetrics` 读取
-`task_execution.executionSummary`）。`sessionService.ts` 其余的裸
-`jsonl.read*` 站点都是结构性的（标题、链行走、fork 字节拷贝、file-history
-提取），不解释展示内容；fork 逐字拷贝信封，并在 fork 的读取时还原。
+`task_execution.executionSummary`）与 OpenTUI 恢复适配器
+（`ui/opentui/transcript-adapter.ts`，目前没有生产调用方，但已还原，避免将来
+接线时把信封渲染成 blob）。`sessionService.ts` 其余的裸 `jsonl.read*` 站点
+都是结构性的（标题、链行走、file-history 提取），不解释展示内容。fork 从已
+校验记录重建活跃分支并在写回时重新施加 `slimToolResultDisplay`，因此信封（与
+体积收益）在副本中保留。
 
 ## 目标
 
@@ -84,11 +91,12 @@ JSONL 记录内部。
 
 编解码器（信封格式、`slimToolResultDisplay`、
 `restoreToolResultDisplayEnvelope`、尺寸常量）位于
-`utils/tool-result-display-envelope.ts`，一个 utils 叶子模块。公开属主模块
-`services/tool-result-display-storage.ts` 重导出该 API，记录器经它接线。编解码
-器放在 utils，是因为通用还原咽喉点 `validateTranscriptRecord` 本身是 utils
-模块，而架构 lint 规则 `no-core-utils-upward-import` 禁止 utils 从 services
-向上导入运行时值。编解码器是同构的（node + 浏览器）：`validateTranscriptRecord`
+`utils/tool-result-display-envelope.ts`，一个 utils 叶子模块。它是唯一规范
+API：记录器、校验器、CLI 裸 JSONL 读取方与分页预算辅助模块都从定义模块导入，
+其测试位于源码旁（`utils/tool-result-display-envelope.test.ts`），不再保留
+services 再导出壳。编解码器放在 utils，是因为通用还原咽喉点
+`validateTranscriptRecord` 本身是 utils 模块，而架构 lint 规则
+`no-core-utils-upward-import` 禁止 utils 从 services 向上导入运行时值。编解码器是同构的（node + 浏览器）：`validateTranscriptRecord`
 会被打进浏览器 daemon SDK（`sdk-typescript` 的 `daemon/transcript`，platform
 `browser`），因此编解码器避免 node 专属运行时依赖。其唯一导入是
 `fflate`（raw DEFLATE，monorepo 他处已用）；UTF-8 与 base64 用标准
@@ -157,7 +165,7 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
   `text`/`output`）由 DEFLATE 自身消除。
 - **在 `validateTranscriptRecord` 还原。** 它是完整记录物化的通用 TS 咽喉点
   （读取器分片、`prepareTranscriptRecords`、`loadSession`、Managed 投影）。
-  两个解读 `resultDisplay` 的裸 JSONL 消费者在读取点显式还原；结构性裸读保持
+  解读 `resultDisplay` 的裸 JSONL 消费者在读取点显式还原；结构性裸读保持
   不动。
 - **尺寸下限 + 收益兜底。** 让小展示保持原样（无读 CPU），且绝不增大不可压缩
   载荷。
@@ -167,10 +175,11 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
 - TS 行数棘轮：`chatRecordingService.ts` 保持极简委托（一行 import 加上赋值
   处的 Managed-sink 守卫），远低于 diff-scoped 硬门禁。`transcript-records.ts`
   远低于硬上限。所有新逻辑都在新编解码器模块
-  （`utils/tool-result-display-envelope.ts`）及其 services 重导出
-  （`services/tool-result-display-storage.ts`）。
-- 架构：utils 保持叶子层；编解码器是 utils 同级模块，services 模块仅重导出，
-  满足 `no-core-utils-upward-import`。
+  （`utils/tool-result-display-envelope.ts`）与分页预算辅助模块
+  （`services/transcript-page-restored-budget.ts`）。
+- 架构：utils 保持叶子层；编解码器是 utils 同级模块（校验器也在 utils），
+  故 utils 不导入 services、也不需要 services 再导出壳，满足
+  `no-core-utils-upward-import`。
 - 浏览器 SDK bundle：`validateTranscriptRecord` 会被打进 `sdk-typescript`
   浏览器 daemon transcript bundle，该 bundle 断言不含 node 专属内置模块。因此
   编解码器同构，并向 `packages/core` 依赖新增 `fflate`（`^0.8.2`，monorepo
@@ -184,15 +193,17 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
 
 ## 风险
 
-- 某个不经校验直接读裸 JSONL 的展示内容消费者会看到信封。审计发现两个（洞察
-  指标与虚拟子代理任务指标）；两者已在读取点显式还原并有回归测试覆盖。
-  Managed 会话保持原样。其余裸读都是结构性的，从不解读展示。
+- 某个不经校验直接读裸 JSONL 的展示内容消费者会看到信封。审计发现三个（洞察
+  指标、虚拟子代理任务指标与 OpenTUI 恢复适配器）；三者已在读取点显式还原并
+  有回归测试覆盖。Managed 会话保持原样。其余裸读都是结构性的，从不解读展示。
 - 读 CPU：借助 `WeakMap` 记忆化，每个信封对象最多解压一次，结构性流程复用
-  还原结果。索引路径用裁剪文本（无展示），从不解压。
-- 解压输出无硬上限：还原侧未对解压后的载荷体积设硬上限（写侧以
-  `TOOL_RESULT_DISPLAY_ENVELOPE_MAX_BYTES` 限制输入为 4 MiB）。会话转录位于
-  用户自有配置目录，不跨越不可信网络边界，因此构造的 deflate 炸弹仅属本地信
-  任边界内的理论风险。
+  还原结果。JS 原始行索引构建通过 `parseLine` 选项跳过还原，Rust feeder 则
+  裁剪展示，因此索引构建从不解压。会校验记录的结构性物化（如消息组列表）仍
+  每次物化还原一次；记忆化不跨物化。
+- 解压炸弹 / 损坏信封：还原侧通过共享的有界解压输出缓冲区与解码前的 base64 长度
+  上限执行写侧 4 MiB 上限；超限或损坏载荷降级为缺失展示并产生诊断。Managed
+  正文仍会在正文尺寸核算之前还原，因此该上限在那一处同样承重，而不只是本地
+  `chats/*.jsonl` 的信任问题。
 
 ## 验证计划
 
@@ -211,8 +222,17 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
   （−57.4%）；1 517 / 4 230 条记录被信封化；全部 1 517 条无损往返。
 - 真实会话 `dc315aa3`（926 MiB）：`tool_result` 行 47.42 → 23.07 MiB
   （−51.4%）；1 135 / 4 516 条记录被信封化；全部 1 135 条无损往返。
-- 单元：20 个新模块测试、记录器/读取器/回放/洞察/虚拟子代理套件——全部通过。
-- 生命周期：六个阶段全过；删除后零新增展示 sidecar。
+- 单元：26 个编解码器测试、3 个还原分页预算测试、fork 再瘦身与 OpenTUI
+  还原测试，加上记录器、读取器、native-select、回放、洞察、虚拟子代理套件
+  ——全部通过。移除解压上限、破坏 base64 多分块循环、移除分页还原字节预算、
+  移除 fork 再瘦身四组变异均被测试杀死（4/4）。
+- 按 verify 形态的页面探针（600 条中文 sanitizer 上限 diff，limit 250，
+  maxBytes 4 MiB）：向后 12 页，单页最多 52 条 / 序列化 8.35 MiB（路由上限
+  32 MiB），全部 601 条记录还原哈希精确。
+- 解压炸弹探针（86,984 字符载荷膨胀为约 67 MB JSON）：在 4 MiB 上限处被拒绝
+  并给出 `corrupt_tool_result_display` warning；隔离进程 RSS 增量约 15.7 MB。
+- 生命周期：六个阶段全过；fork 重新瘦身并保留信封；删除后零新增展示
+  sidecar。
 - Rust `prune-transcript` 解析新格式文件并照旧丢弃 `toolCallResult`；分片
   偏移指向原始完整行。
 

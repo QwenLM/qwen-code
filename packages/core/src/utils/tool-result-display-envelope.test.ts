@@ -5,17 +5,18 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { inflateRawSync } from 'node:zlib';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import {
+  isToolResultDisplayEnvelope,
   slimToolResultDisplay,
   restoreToolResultDisplayEnvelope,
   TOOL_RESULT_DISPLAY_ENVELOPE_MIN_BYTES,
   TOOL_RESULT_DISPLAY_ENVELOPE_MAX_BYTES,
-} from './tool-result-display-storage.js';
-import { validateTranscriptRecord } from '../utils/transcript-records.js';
+} from './tool-result-display-envelope.js';
+import { validateTranscriptRecord } from './transcript-records.js';
 import type { FileDiff } from '../tools/tools.js';
-import type { ShellResultDisplay } from '../utils/shell-result.js';
+import type { ShellResultDisplay } from './shell-result.js';
 
 function largeFileDiff(): FileDiff {
   const line = (n: number) =>
@@ -213,6 +214,87 @@ describe('restoreToolResultDisplayEnvelope', () => {
     expect(restored.toolCallResult.status).toBe('success');
   });
 
+  it('bounds inflation of an envelope that expands past the write ceiling', () => {
+    const huge = JSON.stringify('x'.repeat(8 * 1024 * 1024));
+    const bomb = deflateRawSync(Buffer.from(huge, 'utf8'));
+    expect(bomb.length).toBeLessThan(64 * 1024);
+    const errors: string[] = [];
+    const record = {
+      toolCallResult: {
+        status: 'success',
+        resultDisplay: {
+          $qwenDisplayEnvelope: 1,
+          enc: 'deflate',
+          data: bomb.toString('base64'),
+        },
+      },
+    };
+    const restored = restoreToolResultDisplayEnvelope(record, {
+      onCorruptEnvelope: (error) => errors.push(error),
+    });
+    expect(restored.toolCallResult.resultDisplay).toBeUndefined();
+    expect(errors).toEqual([
+      'inflated display payload exceeds the size ceiling',
+    ]);
+  });
+
+  it('rejects an oversized encoded payload before decoding it', () => {
+    const errors: string[] = [];
+    const restored = restoreToolResultDisplayEnvelope(
+      {
+        toolCallResult: {
+          status: 'success',
+          resultDisplay: {
+            $qwenDisplayEnvelope: 1,
+            enc: 'deflate',
+            data: 'A'.repeat(6 * 1024 * 1024),
+          },
+        },
+      },
+      { onCorruptEnvelope: (error) => errors.push(error) },
+    );
+    expect(restored.toolCallResult.resultDisplay).toBeUndefined();
+    expect(errors[0]).toContain('size ceiling');
+  });
+
+  it('reports a cached corrupt envelope on repeated passes without retrying', () => {
+    const errors: string[] = [];
+    const record = {
+      toolCallResult: {
+        status: 'success',
+        resultDisplay: {
+          $qwenDisplayEnvelope: 1,
+          enc: 'deflate',
+          data: 'not-valid-base64-deflate!!!',
+        },
+      },
+    };
+    restoreToolResultDisplayEnvelope(record, {
+      onCorruptEnvelope: (error) => errors.push(error),
+    });
+    restoreToolResultDisplayEnvelope(record, {
+      onCorruptEnvelope: (error) => errors.push(error),
+    });
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toBe(errors[1]);
+  });
+
+  it('round-trips a display whose deflate output exceeds one base64 chunk', () => {
+    // High-entropy text deflates to >32 KiB, exercising the multi-chunk
+    // bytesToBase64 loop; the original stays below the 4 MiB ceiling.
+    const text = highEntropyString(90000) + 'padding '.repeat(15000);
+    const tcr = { status: 'success' as const, resultDisplay: text };
+    const slimmed = slimToolResultDisplay(tcr);
+    expect(isToolResultDisplayEnvelope(slimmed.resultDisplay)).toBe(true);
+    const envelope = slimmed.resultDisplay as unknown as { data: string };
+    const compressed = Buffer.from(envelope.data, 'base64');
+    expect(compressed.length).toBeGreaterThan(0x8000);
+    const restored = restoreToolResultDisplayEnvelope({
+      toolCallResult: slimmed,
+    });
+    expect(restored.toolCallResult.resultDisplay).toBe(text);
+  });
+
   it('ignores an object that merely resembles an envelope', () => {
     const record = {
       toolCallResult: {
@@ -313,6 +395,58 @@ describe('validateTranscriptRecord restoration wiring', () => {
       status: 'success',
       resultDisplay: JSON.parse(JSON.stringify(display)),
     });
+  });
+
+  it('reports a corrupt envelope through validation diagnostics', () => {
+    const { record, diagnostics } = validateTranscriptRecord({
+      ...base,
+      toolCallResult: {
+        status: 'success',
+        resultDisplay: {
+          $qwenDisplayEnvelope: 1,
+          enc: 'deflate',
+          data: 'not-valid-base64-deflate!!!',
+        },
+      },
+      message: { role: 'user', parts: [] },
+    });
+    expect(
+      (record?.toolCallResult as { resultDisplay?: unknown } | undefined)
+        ?.resultDisplay,
+    ).toBeUndefined();
+    const diagnostic = diagnostics.find(
+      (item) => item.code === 'corrupt_tool_result_display',
+    );
+    expect(diagnostic).toMatchObject({
+      severity: 'warning',
+      affectsCompleteness: false,
+      recordId: 'u1',
+      path: 'toolCallResult.resultDisplay',
+    });
+    expect(diagnostic?.message).toContain('display payload');
+  });
+
+  it('leaves the envelope verbatim when restoration is opted out', () => {
+    const display = largeFileDiff();
+    const slimmed = slimToolResultDisplay({
+      status: 'success' as const,
+      resultDisplay: display,
+    });
+    const { record } = validateTranscriptRecord(
+      {
+        ...base,
+        toolCallResult: slimmed,
+        message: { role: 'user', parts: [] },
+      },
+      undefined,
+      { restoreToolResultDisplay: false },
+    );
+    expect(
+      isToolResultDisplayEnvelope(
+        (record?.toolCallResult as { resultDisplay?: unknown } | undefined)
+          ?.resultDisplay,
+      ),
+    ).toBe(true);
   });
 
   it('passes a legacy verbatim display through unchanged', () => {

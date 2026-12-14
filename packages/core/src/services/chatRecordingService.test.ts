@@ -30,7 +30,7 @@ import {
   type SessionModelRecordPayload,
   type TurnResultRecordPayload,
 } from './chatRecordingService.js';
-import { restoreToolResultDisplayEnvelope } from './tool-result-display-storage.js';
+import { restoreToolResultDisplayEnvelope } from '../utils/tool-result-display-envelope.js';
 import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '../utils/toolResultDisplayCompaction.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import * as storageUtils from '../utils/sessionStorageUtils.js';
