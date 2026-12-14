@@ -239,11 +239,16 @@ function VerificationTabPanel({
     : undefined;
   const reportShortSha = formatShortSha(report.headSha);
   const prShortSha = formatShortSha(discussion.headSha);
-  const metricLines = [
-    report.assertionsSummary,
-    report.targetedGatesSummary,
-    report.flakinessGateSummary,
-  ].filter((line): line is string => Boolean(line));
+  const metricLines: Array<readonly [string, string]> = [];
+  if (report.assertionsSummary) {
+    metricLines.push(['assertions', report.assertionsSummary]);
+  }
+  if (report.targetedGatesSummary) {
+    metricLines.push(['gates', report.targetedGatesSummary]);
+  }
+  if (report.flakinessGateSummary) {
+    metricLines.push(['flakiness', report.flakinessGateSummary]);
+  }
 
   return (
     <div
@@ -312,8 +317,8 @@ function VerificationTabPanel({
 
         {metricLines.length > 0 ? (
           <ul className="mt-2.5 space-y-1 rounded-md bg-muted/50 px-2.5 py-2 text-xs text-foreground/90">
-            {metricLines.map((line) => (
-              <li key={line} className="[overflow-wrap:anywhere]">
+            {metricLines.map(([key, line]) => (
+              <li key={key} className="[overflow-wrap:anywhere]">
                 {line}
               </li>
             ))}
@@ -874,6 +879,7 @@ export function PrDiscussionSheet({
               </div>
             ) : null}
             <Description
+              title={effectiveTitle || undefined}
               className={
                 effectiveTitle
                   ? 'truncate text-xs text-muted-foreground'
@@ -980,6 +986,7 @@ export function PrDiscussionSheet({
                     type="button"
                     size="xs"
                     variant="outline"
+                    className={mobile ? 'min-h-11 px-3' : 'max-md:min-h-11'}
                     data-testid="pr-discussion-refresh-retry"
                     onClick={onRefresh}
                   >
@@ -988,7 +995,11 @@ export function PrDiscussionSheet({
                 ) : null}
               </div>
             ) : null}
-            <TabsList className="w-full max-md:h-10">
+            <TabsList
+              className={
+                mobile ? 'h-[52px]! w-full' : 'w-full max-md:h-[52px]!'
+              }
+            >
               <TabsTrigger
                 value="verification"
                 data-testid="pr-discussion-tab-verification"

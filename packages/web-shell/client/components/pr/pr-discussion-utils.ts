@@ -39,6 +39,9 @@ export function parseInspectableGitHubPr(
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return null;
   }
+  if (parsed.username || parsed.password) {
+    return null;
+  }
   const match =
     /^\/([^/]+)\/([^/]+)\/pull\/([1-9]\d*)(?:\/|\.(?:diff|patch)$|$)/.exec(
       parsed.pathname,
@@ -46,6 +49,11 @@ export function parseInspectableGitHubPr(
   if (!match) return null;
   const owner = match[1]!;
   const name = match[2]!;
+  const segmentSafe = (s: string) =>
+    /^[A-Za-z0-9_.-]+$/.test(s) && s !== '.' && s !== '..';
+  if (!segmentSafe(owner) || !segmentSafe(name)) {
+    return null;
+  }
   const urlNumber = Number(match[3]);
   if (urlNumber !== pr.number) return null;
   const hostname = parsed.hostname.toLowerCase();
@@ -120,36 +128,67 @@ export function extractPrDiscussionErrorMessage(error: unknown): string {
 
 const PREFILL_EXCERPT_LIMIT = 800;
 
-function stripBoundaryHtmlComments(text: string): string {
-  let rest = text;
-  while (true) {
-    const trimmed = rest.trimStart();
-    if (!trimmed.startsWith('<!--')) {
-      rest = trimmed;
-      break;
-    }
-    const closeIdx = trimmed.indexOf('-->', 4);
-    if (closeIdx === -1) {
-      rest = trimmed;
-      break;
-    }
-    rest = trimmed.slice(closeIdx + 3);
+function indentColumns(line: string): number {
+  let columns = 0;
+  for (const ch of line) {
+    if (ch === ' ') columns += 1;
+    else if (ch === '\t') columns += 4 - (columns % 4);
+    else break;
   }
-  rest = rest.trimEnd();
+  return columns;
+}
+
+function isTrailingCommentInCodeOrQuote(
+  text: string,
+  openIdx: number,
+): boolean {
+  const lineStart = text.lastIndexOf('\n', openIdx - 1) + 1;
+  const before = text.slice(lineStart, openIdx);
+  if (indentColumns(before) >= 4) return true;
+  if (before.trimStart().startsWith('>')) return true;
+  return false;
+}
+
+// Core already stripped leading HTML comment headers before shipping `body`
+// (while deliberately keeping 4+ column indented code blocks verbatim). Only
+// strip contiguous trailing machine markers here, matching core's guard.
+function stripTrailingHtmlComments(text: string): string {
+  let rest = text.replace(/\r\n?/g, '\n').trimEnd();
   while (rest.endsWith('-->')) {
     const openIdx = rest.lastIndexOf('<!--');
     if (openIdx === -1) break;
     const innerClose = rest.indexOf('-->', openIdx + 4);
     if (innerClose !== rest.length - 3) break;
+    if (isTrailingCommentInCodeOrQuote(rest, openIdx)) break;
     rest = rest.slice(0, openIdx).trimEnd();
   }
   return rest;
 }
 
+function sliceSafeCodeUnits(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= 0) return '';
+  let end = maxChars;
+  const lastCode = text.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function trimPrefillBody(text: string): string {
-  const trimmed = stripBoundaryHtmlComments(text).trim();
-  if (trimmed.length <= PREFILL_EXCERPT_LIMIT) return trimmed;
-  return `${trimmed.slice(0, PREFILL_EXCERPT_LIMIT).trimEnd()}…`;
+  const stripped = stripTrailingHtmlComments(text).replace(
+    /^(?:[ \t]*\n)+/,
+    '',
+  );
+  if (!stripped) return '';
+  const firstNewline = stripped.indexOf('\n');
+  const firstLine =
+    firstNewline === -1 ? stripped : stripped.slice(0, firstNewline);
+  const normalized =
+    indentColumns(firstLine) >= 4 ? stripped : stripped.trimStart();
+  if (normalized.length <= PREFILL_EXCERPT_LIMIT) return normalized;
+  return `${sliceSafeCodeUnits(normalized, PREFILL_EXCERPT_LIMIT).trimEnd()}…`;
 }
 
 export function formatVerificationPrefillPrompt(

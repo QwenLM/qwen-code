@@ -196,7 +196,6 @@ interface SessionPrHeaderStatusProps {
   compact: boolean;
   actionClassName?: string;
   onOpen: () => void;
-  onInspectPr?: (pr: DaemonSessionPrInfo) => void;
 }
 
 export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
@@ -205,7 +204,6 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   compact,
   actionClassName,
   onOpen,
-  onInspectPr,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
   const autofixPr = useAutofixPrOptional();
@@ -353,7 +351,6 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       label={label}
       time=""
       completedUnread={false}
-      onInspectPr={onInspectPr}
       openOnClick
       open={detailsOpen}
       onOpenChange={handleOpenChange}
@@ -405,7 +402,6 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
         label={label}
         time=""
         completedUnread={false}
-        onInspectPr={onInspectPr}
         showDetails
         actions={NO_SESSION_ACTIONS}
         returnFocusEl={summaryElement}

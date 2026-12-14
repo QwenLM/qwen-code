@@ -113,6 +113,7 @@ export function PrDiscussionProvider({
   hasDiscussionRef.current = discussion !== null;
 
   const cancelInFlight = useCallback(() => {
+    requestIdRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
   }, []);
@@ -161,8 +162,7 @@ export function PrDiscussionProvider({
           setDiscussion(res.available ? (res.discussion ?? null) : null);
         })
         .catch((err: unknown) => {
-          if (requestIdRef.current !== requestId) return;
-          if (err instanceof DOMException && err.name === 'AbortError') {
+          if (requestIdRef.current !== requestId || controller.signal.aborted) {
             return;
           }
           abortRef.current = null;
@@ -243,7 +243,6 @@ export function PrDiscussionProvider({
     (nextOpen: boolean) => {
       setOpen(nextOpen);
       if (!nextOpen) {
-        requestIdRef.current += 1;
         cancelInFlight();
         setLoading(false);
         setRefreshing(false);

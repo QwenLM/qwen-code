@@ -97,11 +97,11 @@ Executes one `gh api graphql` call (never paginating):
   `flakinessGateSummary`, `summaryMarkdown` (prefers the Chinese `<details>`
   summary block when present, else English overview with duplicate CI metrics
   stripped), and `findingsMarkdown` (`Findings` / `发现` section body outside
-  code blocks, tracking nested `<details>` depth and excluding duplicate
-  Chinese summary folds). `<details>` / `</details>` mentions inside inline
-  code spans are masked before tag counting in every scanner, so prose quoting
-  a tag cannot truncate a section or swallow a fold. Combined report markdown
-  is capped at **4,000 characters** with `truncated: boolean`.
+  code blocks, using balanced block-level `<details>` ranges so nested folds
+  stay intact, prose/comment/blockquote/inline-code `</details>` mentions never
+  truncate a section, and unclosed `<details>` folds never swallow subsequent
+  sibling headings, while excluding duplicate Chinese summary folds). Combined
+  report markdown is capped at **4,000 characters** with `truncated: boolean`.
 - **`unresolvedThreads`**: filters to `isResolved === false` where the first
   comment is not from a `PENDING` review; prioritizes `critical` threads, then
   non-outdated and most recently active. Returns at most **20** threads plus
@@ -109,15 +109,16 @@ Executes one `gh api graphql` call (never paginating):
   (true when count > 20 or `reviewThreads.pageInfo.hasPreviousPage`), and
   `unresolvedThreadsWindowTruncated` (`hasPreviousPage`). Extracts `severity?:
 'critical' | 'suggestion'` from leading or trailing anchored review markers
-  (ignoring inline/fenced code and non-severity markers). First and latest
-  comments strip boundary markers and bidi/zero-width controls and are each
-  capped at **1,200 characters** with per-comment `truncated`.
+  and visible prose (ignoring inline/fenced/indented code, blockquotes, HTML
+  comments, and non-severity markers). First and latest comments strip boundary
+  markers (preserving 4+ column indented code blocks and blockquotes) and
+  bidi/zero-width controls and are each capped at **1,200 characters** with
+  per-comment `truncated`.
 - **`recentComments`**: merges top-level issue comments and non-empty submitted
   review bodies (`state !== 'PENDING'`), classified as `'verify' | 'review' |
 'comment'`, sorted descending by timestamp, capped at **10** entries with
-  `recentCommentsTruncated`. Each entry includes a space-collapsed single-line
-  `excerpt` (<= **160 characters**) and bidi-sanitized bounded `body` (<=
-  **2,000 characters** + `truncated`).
+  `recentCommentsTruncated`. Each entry includes bidi-sanitized bounded `body`
+  (<= **2,000 characters** + `truncated`).
 - Every outbound URL is validated to `http:` or `https:`.
 
 ## 4. Daemon Route, Security & Capabilities
@@ -206,10 +207,10 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
     composer input with structured PR/file/line/summary context without
     auto-sending.
 - **Three-entry wiring**:
-  - `SessionDetailsContent` accepts optional `onInspectPr` and falls back to
-    `PrDiscussionContext` when `workspace_github_pr_discussion` is advertised
-    and the session's workspace scope is trusted/operable (not untrusted or
-    standalone) and the PR URL is a parseable GitHub PR URL.
+  - `SessionDetailsContent` consumes `PrDiscussionContext` directly and renders
+    the inspect action only when `workspace_github_pr_discussion` is advertised,
+    the session's workspace scope is trusted/operable (not untrusted or
+    standalone), and the PR URL is a parseable GitHub PR URL.
   - `PrDiscussionProvider` mounts once in `App.tsx`, keeping `App.tsx` line
     growth minimal while serving all three entry surfaces: sidebar (desktop
     `SessionDetailsTooltip` & mobile `SessionActionSheet`), session header
@@ -222,7 +223,7 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
 
 1. Core parser handles machine markers, rejects forged body/code-block markers,
    falls back to legacy headlines, filters `PENDING` review threads, and
-   enforces all hard bounds (4,000 / 1,200 / 2,000 / 160 chars; 20 threads / 10
+   enforces all hard bounds (4,000 / 1,200 / 2,000 chars; 20 threads / 10
    comments).
 2. Daemon route enforces `selected-runtime` isolation, trust, generation guard
    (pre/post await), host allowlist, 30s TTL caching, single-flight coalescing,

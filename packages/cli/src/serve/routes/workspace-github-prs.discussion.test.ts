@@ -559,4 +559,47 @@ describe('GET /workspaces/:workspace/github/prs/:number/discussion', () => {
     expect(r3.body.discussion.title).toBe('Fresh');
     expect(fetchDiscussionMock).toHaveBeenCalledTimes(3);
   });
+
+  it('evicts the oldest cached discussion once the 100-entry capacity bound is exceeded', async () => {
+    fetchDiscussionMock.mockImplementation(
+      async (_cwd: string, prNumber: number) => ({
+        kind: 'ok',
+        discussion: makeDiscussion({
+          number: prNumber,
+          title: `PR #${prNumber}`,
+        }),
+      }),
+    );
+
+    const app = mount([makeRuntime('primary', '/work/main', true)], {
+      discussionCacheTtlMs: 60_000,
+    });
+
+    for (let n = 1; n <= 101; n += 1) {
+      const res = await request(app).get(
+        `/workspaces/primary/github/prs/${n}/discussion`,
+      );
+      expect(res.status).toBe(200);
+      expect(res.body.discussion.number).toBe(n);
+    }
+    expect(fetchDiscussionMock).toHaveBeenCalledTimes(101);
+
+    // Entries 2 and 101 are inside the retained 100-entry window -> cache hits.
+    const hitOldestSurviving = await request(app).get(
+      '/workspaces/primary/github/prs/2/discussion',
+    );
+    expect(hitOldestSurviving.status).toBe(200);
+    const hitNewest = await request(app).get(
+      '/workspaces/primary/github/prs/101/discussion',
+    );
+    expect(hitNewest.status).toBe(200);
+    expect(fetchDiscussionMock).toHaveBeenCalledTimes(101);
+
+    // Entry 1 was evicted by entry 101 -> must re-spawn fetch.
+    const missEvicted = await request(app).get(
+      '/workspaces/primary/github/prs/1/discussion',
+    );
+    expect(missEvicted.status).toBe(200);
+    expect(fetchDiscussionMock).toHaveBeenCalledTimes(102);
+  });
 });

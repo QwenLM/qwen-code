@@ -29,7 +29,6 @@ export const GITHUB_PR_DISCUSSION_MAX_RECENT_COMMENTS = 10;
 export const GITHUB_PR_DISCUSSION_VERIFICATION_MAX_CHARS = 4_000;
 export const GITHUB_PR_DISCUSSION_THREAD_COMMENT_MAX_CHARS = 1_200;
 export const GITHUB_PR_DISCUSSION_RECENT_COMMENT_MAX_CHARS = 2_000;
-export const GITHUB_PR_DISCUSSION_EXCERPT_MAX_CHARS = 160;
 export const GITHUB_PR_DISCUSSION_SUMMARY_LINE_MAX_CHARS = 240;
 
 export const GITHUB_PR_VERIFICATION_STATUSES = [
@@ -117,7 +116,6 @@ export interface GitHubPrRecentComment {
   createdAt: string;
   url: string;
   reviewState?: string;
-  excerpt: string;
   body: string;
   truncated: boolean;
 }
@@ -280,8 +278,34 @@ function stripUnsafeControlChars(raw: string): string {
   return out;
 }
 
+/**
+ * CommonMark tab-aware leading indentation width (spaces count 1, tabs advance
+ * to the next multiple of 4). Four or more columns opens an indented code block.
+ */
+function indentColumns(line: string): number {
+  let columns = 0;
+  for (const ch of line) {
+    if (ch === ' ') columns += 1;
+    else if (ch === '\t') columns += 4 - (columns % 4);
+    else break;
+  }
+  return columns;
+}
+
 function sanitizeMarkdown(raw: string): string {
-  return stripUnsafeControlChars(normalizeNewlines(raw)).trim();
+  const normalized = stripUnsafeControlChars(normalizeNewlines(raw))
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .trimEnd();
+  if (!normalized) return '';
+  const firstNewline = normalized.indexOf('\n');
+  const firstLine =
+    firstNewline === -1 ? normalized : normalized.slice(0, firstNewline);
+  // Preserve leading indented code blocks (4+ columns); trim incidental <4-col
+  // whitespace left behind after stripping a leading HTML comment header.
+  if (indentColumns(firstLine) >= 4) {
+    return normalized;
+  }
+  return normalized.trimStart();
 }
 
 function sliceSafeCodeUnits(text: string, maxChars: number): string {
@@ -337,10 +361,10 @@ export function scanLeadingHtmlCommentHeader(body: string): LeadingHeaderScan {
         pos = lineEnd === -1 ? len : lineEnd + 1;
         continue;
       }
-      const indent = /^ */.exec(line)![0].length;
-      if (indent > 3 || line[indent] === '\t') {
+      if (indentColumns(line) >= 4) {
         break;
       }
+      const indent = /^ */.exec(line)![0].length;
       if (!normalized.startsWith('<!--', pos + indent)) {
         break;
       }
@@ -374,11 +398,22 @@ export function scanLeadingHtmlCommentHeader(body: string): LeadingHeaderScan {
   };
 }
 
+function isTrailingCommentInCodeOrQuote(
+  text: string,
+  openIdx: number,
+): boolean {
+  const lineStart = text.lastIndexOf('\n', openIdx - 1) + 1;
+  const before = text.slice(lineStart, openIdx);
+  if (indentColumns(before) >= 4) return true;
+  if (before.trimStart().startsWith('>')) return true;
+  return false;
+}
+
 /**
  * Strips contiguous HTML comment markers at the tail of a body (such as
  * attribution-off `<!-- qwen-review critical -->` or
- * `<!-- qwen-review-fixed-ruling -->`), leaving mid-body quoted comments
- * untouched.
+ * `<!-- qwen-review-fixed-ruling -->`), leaving mid-body quoted comments,
+ * indented code blocks (4+ columns), and blockquotes untouched.
  */
 export function stripTrailingHtmlComments(body: string): string {
   let rest = normalizeNewlines(body).trimEnd();
@@ -387,6 +422,7 @@ export function stripTrailingHtmlComments(body: string): string {
     if (openIdx === -1) break;
     const innerClose = rest.indexOf('-->', openIdx + 4);
     if (innerClose !== rest.length - 3) break;
+    if (isTrailingCommentInCodeOrQuote(rest, openIdx)) break;
     rest = rest.slice(0, openIdx).trimEnd();
   }
   return rest;
@@ -495,6 +531,9 @@ function updateFenceState(
   line: string,
   current: FenceState | null,
 ): { next: FenceState | null; isFenceLine: boolean } {
+  if (indentColumns(line) >= 4) {
+    return { next: current, isFenceLine: false };
+  }
   const trimmed = line.trimStart();
   if (!current) {
     const openMatch = /^(`{3,}|~{3,})/.exec(trimmed);
@@ -529,9 +568,16 @@ function collectNonCodeLines(markdown: string): string[] {
       fence = next;
       continue;
     }
-    if (!fence) {
-      out.push(line);
+    if (fence) {
+      continue;
     }
+    if (indentColumns(line) >= 4) {
+      continue;
+    }
+    if (line.trimStart().startsWith('>')) {
+      continue;
+    }
+    out.push(line);
   }
   return out;
 }
@@ -590,9 +636,6 @@ function parseLegacyVerificationVerdict(
       }
       if (lower.includes('cancelled') || lower.includes('canceled')) {
         return { status: 'failed', reason: 'cancelled' };
-      }
-      if (lower.includes('finding') || (assertionsFailed ?? 0) > 0) {
-        return { status: 'failed', reason: 'findings' };
       }
       return { status: 'failed', reason: 'findings' };
     }
@@ -684,6 +727,162 @@ interface DetailsBlock {
   body: string;
 }
 
+interface BalancedDetailsRange {
+  startLine: number;
+  endLine: number;
+}
+
+const LINE_START_DETAILS_OPEN_RE = /^\s{0,3}<details\b[^>]*>/i;
+const LINE_START_DETAILS_CLOSE_RE = /^\s{0,3}<\/details>(?:\s|$)/i;
+
+/**
+ * Strips inline code spans (matching exact backtick run length per CommonMark)
+ * and HTML comments (including multi-line comments) in one linear pass so
+ * structural `<details>` / heading scanners ignore quoted tags.
+ */
+function maskLineForStructureScan(
+  line: string,
+  inComment: boolean,
+): { masked: string; inComment: boolean } {
+  let out = '';
+  let pos = 0;
+  let inside = inComment;
+  const len = line.length;
+  while (pos < len) {
+    if (inside) {
+      const closeIdx = line.indexOf('-->', pos);
+      if (closeIdx === -1) {
+        return { masked: out, inComment: true };
+      }
+      pos = closeIdx + 3;
+      inside = false;
+      continue;
+    }
+    if (line[pos] === '`') {
+      let tickEnd = pos;
+      while (tickEnd < len && line[tickEnd] === '`') tickEnd += 1;
+      const ticks = line.slice(pos, tickEnd);
+      let search = tickEnd;
+      let matchedClose = -1;
+      while (search < len) {
+        const idx = line.indexOf(ticks, search);
+        if (idx === -1) break;
+        const after = idx + ticks.length;
+        const prevIsTick = idx > tickEnd && line[idx - 1] === '`';
+        const nextIsTick = after < len && line[after] === '`';
+        if (!prevIsTick && !nextIsTick) {
+          matchedClose = after;
+          break;
+        }
+        search = idx + 1;
+      }
+      if (matchedClose !== -1) {
+        pos = matchedClose;
+        continue;
+      }
+      out += ticks;
+      pos = tickEnd;
+      continue;
+    }
+    if (line.startsWith('<!--', pos)) {
+      pos += 4;
+      inside = true;
+      continue;
+    }
+    out += line[pos];
+    pos += 1;
+  }
+  return { masked: out, inComment: inside };
+}
+
+/**
+ * Finds properly matched block-level `<details>…</details>` line ranges while
+ * ignoring fenced code, indented code (4+ columns), blockquotes, inline code,
+ * HTML comments, mid-line prose mentions, stray closers, and unclosed folds.
+ */
+function findBalancedDetailsBlocks(
+  lines: readonly string[],
+): BalancedDetailsRange[] {
+  const ranges: BalancedDetailsRange[] = [];
+  const openStack: number[] = [];
+  let fence: FenceState | null = null;
+  let inComment = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    let tagLine: string;
+    if (inComment) {
+      const maskedResult = maskLineForStructureScan(line, true);
+      inComment = maskedResult.inComment;
+      tagLine = maskedResult.masked;
+      if (!tagLine.trim()) continue;
+    } else {
+      const { next, isFenceLine } = updateFenceState(line, fence);
+      if (isFenceLine) {
+        fence = next;
+        continue;
+      }
+      if (fence) continue;
+      if (indentColumns(line) >= 4) continue;
+      if (line.trimStart().startsWith('>')) continue;
+
+      const maskedResult = maskLineForStructureScan(line, false);
+      inComment = maskedResult.inComment;
+      tagLine = maskedResult.masked;
+    }
+
+    if (LINE_START_DETAILS_OPEN_RE.test(tagLine)) {
+      const openCount = (tagLine.match(/<details\b[^>]*>/gi) ?? []).length;
+      const closeCount = (tagLine.match(/<\/details>/gi) ?? []).length;
+      if (openCount === closeCount) {
+        ranges.push({ startLine: i, endLine: i });
+      } else if (openCount > closeCount) {
+        for (let k = 0; k < openCount - closeCount; k += 1) {
+          openStack.push(i);
+        }
+      } else {
+        for (let k = 0; k < closeCount - openCount; k += 1) {
+          const startLine = openStack.pop();
+          if (startLine !== undefined) {
+            ranges.push({ startLine, endLine: i });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (LINE_START_DETAILS_CLOSE_RE.test(tagLine)) {
+      const closeCount = (tagLine.match(/<\/details>/gi) ?? []).length;
+      for (let k = 0; k < closeCount; k += 1) {
+        const startLine = openStack.pop();
+        if (startLine !== undefined) {
+          ranges.push({ startLine, endLine: i });
+        }
+      }
+    }
+  }
+
+  return ranges;
+}
+
+function getTopLevelBalancedDetailsRanges(
+  ranges: readonly BalancedDetailsRange[],
+): BalancedDetailsRange[] {
+  const topLevel = ranges.filter(
+    (candidate) =>
+      !ranges.some(
+        (other) =>
+          other !== candidate &&
+          other.startLine <= candidate.startLine &&
+          other.endLine >= candidate.endLine &&
+          (other.startLine < candidate.startLine ||
+            other.endLine > candidate.endLine),
+      ),
+  );
+  topLevel.sort((a, b) => a.startLine - b.startLine);
+  return topLevel;
+}
+
 function parseDetailsBlock(raw: string): DetailsBlock | null {
   const openMatch = /<details\b[^>]*>/i.exec(raw);
   const closeIdx = raw.toLowerCase().lastIndexOf('</details>');
@@ -698,48 +897,15 @@ function parseDetailsBlock(raw: string): DetailsBlock | null {
 
 function extractTopLevelDetailsBlocks(markdown: string): DetailsBlock[] {
   const lines = normalizeNewlines(markdown).split('\n');
+  const topLevel = getTopLevelBalancedDetailsRanges(
+    findBalancedDetailsBlocks(lines),
+  );
   const blocks: DetailsBlock[] = [];
-  let fence: FenceState | null = null;
-  let depth = 0;
-  let currentLines: string[] = [];
-
-  for (const line of lines) {
-    const { next, isFenceLine } = updateFenceState(line, fence);
-    if (isFenceLine) {
-      fence = next;
-      if (depth > 0) currentLines.push(line);
-      continue;
-    }
-    if (fence) {
-      if (depth > 0) currentLines.push(line);
-      continue;
-    }
-
-    const tagLine = stripInlineCodeSpans(line);
-    const openCount = (tagLine.match(/<details\b[^>]*>/gi) ?? []).length;
-    const closeCount = (tagLine.match(/<\/details>/gi) ?? []).length;
-
-    if (depth === 0 && openCount > 0) {
-      depth += openCount - closeCount;
-      currentLines = [line];
-      if (depth <= 0) {
-        depth = 0;
-        const block = parseDetailsBlock(currentLines.join('\n'));
-        if (block) blocks.push(block);
-        currentLines = [];
-      }
-    } else if (depth > 0) {
-      currentLines.push(line);
-      depth += openCount - closeCount;
-      if (depth <= 0) {
-        depth = 0;
-        const block = parseDetailsBlock(currentLines.join('\n'));
-        if (block) blocks.push(block);
-        currentLines = [];
-      }
-    }
+  for (const range of topLevel) {
+    const raw = lines.slice(range.startLine, range.endLine + 1).join('\n');
+    const block = parseDetailsBlock(raw);
+    if (block) blocks.push(block);
   }
-
   return blocks;
 }
 
@@ -748,65 +914,27 @@ function stripDetailsBlocks(
   predicate?: (block: DetailsBlock) => boolean,
 ): string {
   const lines = normalizeNewlines(markdown).split('\n');
-  let fence: FenceState | null = null;
-  let depth = 0;
-  let currentLines: string[] = [];
+  const topLevel = getTopLevelBalancedDetailsRanges(
+    findBalancedDetailsBlocks(lines),
+  );
+  if (topLevel.length === 0) return markdown.trim();
   const out: string[] = [];
-
-  const flushBlock = () => {
-    const raw = currentLines.join('\n');
-    currentLines = [];
-    if (!predicate) return;
-    const parsed = parseDetailsBlock(raw);
-    if (!parsed || !predicate(parsed)) {
-      out.push(raw);
+  let cursor = 0;
+  for (const range of topLevel) {
+    for (let i = cursor; i < range.startLine; i += 1) {
+      out.push(lines[i]!);
     }
-  };
-
-  for (const line of lines) {
-    const { next, isFenceLine } = updateFenceState(line, fence);
-    if (isFenceLine) {
-      fence = next;
-      if (depth > 0) {
-        currentLines.push(line);
-      } else {
-        out.push(line);
+    const raw = lines.slice(range.startLine, range.endLine + 1).join('\n');
+    if (predicate) {
+      const parsed = parseDetailsBlock(raw);
+      if (!parsed || !predicate(parsed)) {
+        out.push(raw);
       }
-      continue;
     }
-    if (fence) {
-      if (depth > 0) {
-        currentLines.push(line);
-      } else {
-        out.push(line);
-      }
-      continue;
-    }
-    const tagLine = stripInlineCodeSpans(line);
-    const openCount = (tagLine.match(/<details\b[^>]*>/gi) ?? []).length;
-    const closeCount = (tagLine.match(/<\/details>/gi) ?? []).length;
-    if (depth === 0 && openCount > 0) {
-      depth += openCount - closeCount;
-      currentLines = [line];
-      if (depth <= 0) {
-        depth = 0;
-        flushBlock();
-      }
-      continue;
-    }
-    if (depth > 0) {
-      currentLines.push(line);
-      depth += openCount - closeCount;
-      if (depth <= 0) {
-        depth = 0;
-        flushBlock();
-      }
-      continue;
-    }
-    out.push(line);
+    cursor = range.endLine + 1;
   }
-  if (currentLines.length > 0 && predicate) {
-    out.push(currentLines.join('\n'));
+  for (let i = cursor; i < lines.length; i += 1) {
+    out.push(lines[i]!);
   }
   return out.join('\n').trim();
 }
@@ -835,37 +963,73 @@ function extractPreferredChineseSummary(markdown: string): string | undefined {
 
 /**
  * Extracts the body of a Markdown section (excluding the matched heading line
- * itself) while tracking nested `<details>` blocks so collapsed suggested fixes
- * stay intact and only an enclosing `</details>` ends capture.
+ * itself) using balanced block-level `<details>` ranges so stray/prose
+ * `</details>` mentions never truncate capture, unclosed `<details>` folds
+ * never swallow subsequent sibling headings, and nested balanced folds remain
+ * intact.
  */
 function extractMarkdownSection(
   markdown: string,
   headingPattern: RegExp,
 ): string | undefined {
   const lines = normalizeNewlines(markdown).split('\n');
+  const balancedRanges = findBalancedDetailsBlocks(lines);
   let fence: FenceState | null = null;
+  let inComment = false;
   let capturingLevel: number | null = null;
-  let detailsDepth = 0;
+  let capturingStartLine = -1;
+  let enclosingEndLine: number | null = null;
   const captured: string[] = [];
 
-  for (const line of lines) {
-    const { next, isFenceLine } = updateFenceState(line, fence);
-    if (isFenceLine) {
-      fence = next;
-      if (capturingLevel !== null) captured.push(line);
-      continue;
-    }
-    if (fence) {
-      if (capturingLevel !== null) captured.push(line);
-      continue;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (capturingLevel !== null && enclosingEndLine === i) {
+      break;
     }
 
-    const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line.trim());
-    if (headingMatch && detailsDepth === 0) {
+    let visibleForHeading = '';
+    let isCodeOrQuote = false;
+    if (inComment) {
+      const maskedResult = maskLineForStructureScan(line, true);
+      inComment = maskedResult.inComment;
+      visibleForHeading = maskedResult.masked;
+    } else {
+      const { next, isFenceLine } = updateFenceState(line, fence);
+      if (isFenceLine) {
+        fence = next;
+        if (capturingLevel !== null) captured.push(line);
+        continue;
+      }
+      if (fence) {
+        if (capturingLevel !== null) captured.push(line);
+        continue;
+      }
+
+      isCodeOrQuote =
+        indentColumns(line) >= 4 || line.trimStart().startsWith('>');
+      if (!isCodeOrQuote) {
+        const maskedResult = maskLineForStructureScan(line, false);
+        inComment = maskedResult.inComment;
+        visibleForHeading = maskedResult.masked;
+      }
+    }
+
+    const headingMatch =
+      !isCodeOrQuote && visibleForHeading
+        ? /^(#{1,6})\s+(.+?)\s*#*$/.exec(visibleForHeading.trim())
+        : null;
+
+    if (headingMatch) {
       const level = headingMatch[1]!.length;
       const title = headingMatch[2]!.trim();
       if (capturingLevel !== null) {
-        if (level <= capturingLevel) {
+        const insideNestedBalancedFold = balancedRanges.some(
+          (range) =>
+            range.startLine > capturingStartLine &&
+            i > range.startLine &&
+            i < range.endLine,
+        );
+        if (!insideNestedBalancedFold && level <= capturingLevel) {
           break;
         }
         captured.push(line);
@@ -873,18 +1037,21 @@ function extractMarkdownSection(
       }
       if (headingPattern.test(title)) {
         capturingLevel = level;
+        capturingStartLine = i;
+        let innerEnd: number | null = null;
+        for (const range of balancedRanges) {
+          if (range.startLine < i && range.endLine > i) {
+            if (innerEnd === null || range.endLine < innerEnd) {
+              innerEnd = range.endLine;
+            }
+          }
+        }
+        enclosingEndLine = innerEnd;
         continue;
       }
     }
 
     if (capturingLevel !== null) {
-      const tagLine = stripInlineCodeSpans(line);
-      const openCount = (tagLine.match(/<details\b[^>]*>/gi) ?? []).length;
-      const closeCount = (tagLine.match(/<\/details>/gi) ?? []).length;
-      if (detailsDepth + openCount - closeCount < 0) {
-        break;
-      }
-      detailsDepth += openCount - closeCount;
       captured.push(line);
     }
   }
@@ -1121,10 +1288,6 @@ const CRITICAL_BODY_RE =
 const SUGGESTION_BODY_RE =
   /(?:\*\*\[?suggestion\]?\*\*|\[suggestion\]|💡\s*suggestion|\bseverity\s*:\s*suggestion\b)/i;
 
-function stripInlineCodeSpans(text: string): string {
-  return text.replace(/`+[^`\n]*`+/g, '');
-}
-
 function scanTrailingHtmlCommentMarkers(nonCodeText: string): string[] {
   const markers: string[] = [];
   let rest = nonCodeText.trimEnd();
@@ -1133,6 +1296,7 @@ function scanTrailingHtmlCommentMarkers(nonCodeText: string): string[] {
     if (openIdx === -1) break;
     const innerClose = rest.indexOf('-->', openIdx + 4);
     if (innerClose !== rest.length - 3) break;
+    if (isTrailingCommentInCodeOrQuote(rest, openIdx)) break;
     markers.push(rest.slice(openIdx + 4, rest.length - 3).trim());
     rest = rest.slice(0, openIdx).trimEnd();
   }
@@ -1147,31 +1311,25 @@ export function parseThreadSeverity(
     if (CRITICAL_HEADER_MARKER_RE.test(marker)) return 'critical';
     if (SUGGESTION_HEADER_MARKER_RE.test(marker)) return 'suggestion';
   }
-  const nonCodeText = collectNonCodeLines(bodyAfterHeader).join('\n');
+  const nonCodeLines = collectNonCodeLines(bodyAfterHeader);
+  const nonCodeText = nonCodeLines.join('\n');
   for (const marker of scanTrailingHtmlCommentMarkers(nonCodeText)) {
     const trailingMatch = TRAILING_SEVERITY_MARKER_RE.exec(marker);
     if (trailingMatch) {
       return trailingMatch[1]!.toLowerCase() as GitHubPrThreadSeverity;
     }
   }
-  const leadingNonCode = stripInlineCodeSpans(nonCodeText.slice(0, 500));
+  let inComment = false;
+  const visibleLines: string[] = [];
+  for (const line of nonCodeLines) {
+    const res = maskLineForStructureScan(line, inComment);
+    inComment = res.inComment;
+    visibleLines.push(res.masked);
+  }
+  const leadingNonCode = visibleLines.join('\n').slice(0, 500);
   if (CRITICAL_BODY_RE.test(leadingNonCode)) return 'critical';
   if (SUGGESTION_BODY_RE.test(leadingNonCode)) return 'suggestion';
   return undefined;
-}
-
-function buildExcerpt(body: string): string {
-  const unwrapped = stripBoundaryHtmlComments(body);
-  const plain = stripDetailsBlocks(unwrapped)
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/`{1,3}([^`]*)`{1,3}/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^[#>*\-\s]+/gm, '')
-    .replace(/\*\*|__/g, '')
-    .replace(/[ \t]*\n[ \t]*/g, ' ')
-    .replace(/\s+/g, ' ');
-  return sanitizeBoundedText(plain, GITHUB_PR_DISCUSSION_EXCERPT_MAX_CHARS);
 }
 
 function mapPullRequestState(raw: unknown): GitHubPrDiscussionState {
@@ -1511,9 +1669,6 @@ export function parsePullRequestDiscussionResponse(
       author: comment.author,
       createdAt: comment.createdAt,
       url: comment.url,
-      excerpt:
-        buildExcerpt(comment.body) ||
-        sanitizeBoundedText(text, GITHUB_PR_DISCUSSION_EXCERPT_MAX_CHARS),
       body: text,
       truncated,
     });
@@ -1551,9 +1706,6 @@ export function parsePullRequestDiscussionResponse(
         typeof review.submittedAt === 'string' ? review.submittedAt : '',
       url: safeHttpUrl(review.url) || url,
       ...(reviewState ? { reviewState } : {}),
-      excerpt:
-        buildExcerpt(rawBody) ||
-        sanitizeBoundedText(text, GITHUB_PR_DISCUSSION_EXCERPT_MAX_CHARS),
       body: text,
       truncated,
     });

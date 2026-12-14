@@ -4,23 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   buildPullRequestDiscussionQuery,
-  fetchGitHubPullRequestDiscussion,
-  GITHUB_PR_DISCUSSION_EXCERPT_MAX_CHARS,
   GITHUB_PR_DISCUSSION_MAX_RECENT_COMMENTS,
   GITHUB_PR_DISCUSSION_MAX_THREADS,
   GITHUB_PR_DISCUSSION_RECENT_COMMENT_MAX_CHARS,
@@ -31,21 +17,6 @@ import {
   scanLeadingHtmlCommentHeader,
   stripTrailingHtmlComments,
 } from './github-pr-discussion.js';
-
-const mockState = vi.hoisted(() => ({
-  overrideGhBinary: undefined as string | undefined,
-}));
-
-vi.mock('./github-prs.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./github-prs.js')>();
-  return {
-    ...actual,
-    resolveGhBinary: (
-      env: Readonly<Record<string, string | undefined>>,
-      cwd: string,
-    ) => mockState.overrideGhBinary ?? actual.resolveGhBinary(env, cwd),
-  };
-});
 
 function makeGraphqlPayload(prOverrides: Record<string, unknown> = {}) {
   return JSON.stringify({
@@ -317,6 +288,96 @@ describe('verification report extraction & author trust gate', () => {
     );
     expect(report?.summaryMarkdown).toContain('本次沙箱验证发现 2 个问题');
     expect(report?.truncated).toBe(false);
+  });
+
+  it('keeps Findings intact on prose/comment/blockquote </details>, stops before sibling headings after an unclosed <details>, and handles indented multi-line comment closes', () => {
+    const parseTrustedVerify = (id: string, lines: string[]) =>
+      parsePullRequestDiscussionResponse(
+        makeGraphqlPayload({
+          comments: {
+            pageInfo: { hasPreviousPage: false },
+            nodes: [
+              {
+                id,
+                url: `https://github.com/QwenLM/qwen-code/pull/42#issuecomment-${id}`,
+                createdAt: '2026-12-13T04:10:00Z',
+                author: { __typename: 'User', login: 'qwen-code-review-bot' },
+                authorAssociation: 'COLLABORATOR',
+                body: [
+                  '<!-- qwen-triage:verify -->',
+                  '<!-- qwen-triage:verify-head=16cf5e301053 -->',
+                  '<!-- qwen-triage:verify-verdict=failed:findings -->',
+                  '**Sandboxed verification: ❌ not passed — findings detected**',
+                  '',
+                  ...lines,
+                ].join('\n'),
+              },
+            ],
+          },
+        }),
+        '2026-12-13T05:00:00Z',
+      ).verificationReport;
+
+    const prose = parseTrustedVerify('12', [
+      '## Findings',
+      '- F1: parser truncates when prose mentions </details> outside backticks.',
+      '<!-- comment mentioning </details> -->',
+      '> </details>',
+      '</details>',
+      '- F2: second finding after stray closers.',
+      '',
+      '## Verification metadata',
+      '- run: 999',
+    ]);
+    expect(prose?.findingsMarkdown).toContain('F1: parser truncates');
+    expect(prose?.findingsMarkdown).toContain('F2: second finding');
+    expect(prose?.findingsMarkdown).not.toContain('Verification metadata');
+    expect(prose?.truncated).toBe(false);
+
+    const unclosed = parseTrustedVerify('13', [
+      '## Findings',
+      '- F1: finding with unclosed fold.',
+      '<details>',
+      '<summary>Unclosed detail</summary>',
+      'still open',
+      '',
+      '## Verification metadata',
+      '- run: 12345',
+      '',
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '中文总结仍在未闭合折叠之后被保留。',
+      '</details>',
+    ]);
+    expect(unclosed?.findingsMarkdown).toContain(
+      'F1: finding with unclosed fold',
+    );
+    expect(unclosed?.findingsMarkdown).not.toContain('Verification metadata');
+    expect(unclosed?.findingsMarkdown).not.toContain('run: 12345');
+    expect(unclosed?.summaryMarkdown).toContain(
+      '中文总结仍在未闭合折叠之后被保留',
+    );
+
+    const multilineComment = parseTrustedVerify('14', [
+      '<!--',
+      '## Findings',
+      '- F0: decoy inside multi-line comment.',
+      '    indented close of multi-line comment -->',
+      '## Findings',
+      '- F1: finding after indented multi-line comment close.',
+      '',
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '多行注释缩进闭合后的中文摘要正常提取。',
+      '</details>',
+    ]);
+    expect(multilineComment?.findingsMarkdown).not.toContain('F0: decoy');
+    expect(multilineComment?.findingsMarkdown).toContain(
+      'F1: finding after indented multi-line comment close',
+    );
+    expect(multilineComment?.summaryMarkdown).toContain(
+      '多行注释缩进闭合后的中文摘要正常提取',
+    );
   });
 
   it('rejects untrusted non-bot commenters trying to spoof a newer passing verification report', () => {
@@ -697,7 +758,7 @@ describe('unresolved threads & recent comments extraction', () => {
     );
   });
 
-  it('classifies leading and trailing review markers while ignoring inline code, fenced code, and non-severity markers', () => {
+  it('classifies leading and trailing review markers while ignoring inline code, fenced code, blockquotes, indented code, HTML comments, and non-severity markers', () => {
     expect(
       parseThreadSeverity('Please review:\n```\n**[Critical]** example\n```'),
     ).toBeUndefined();
@@ -706,6 +767,29 @@ describe('unresolved threads & recent comments extraction', () => {
         'Unclosed example:\n```html\n<!-- qwen-review critical -->',
       ),
     ).toBeUndefined();
+    expect(
+      parseThreadSeverity(
+        'Replying:\n\n> ```\n> **[Critical]** example\n> ```\n\nFixed earlier.',
+      ),
+    ).toBeUndefined();
+    expect(
+      parseThreadSeverity('Replying:\n\n> **[Critical]** quote\n\nFixed.'),
+    ).toBeUndefined();
+    expect(
+      parseThreadSeverity('Example:\n\n    <!-- qwen-review critical -->'),
+    ).toBeUndefined();
+    expect(
+      parseThreadSeverity('Example:\n\n\t<!-- qwen-review critical -->'),
+    ).toBeUndefined();
+    expect(
+      parseThreadSeverity('Example:\n\n    **[Critical]** example'),
+    ).toBeUndefined();
+    expect(
+      parseThreadSeverity('Note <!-- **[Critical]** hidden --> done'),
+    ).toBeUndefined();
+    expect(
+      parseThreadSeverity('Use `<!--` to open. **[Critical]** real bug'),
+    ).toBe('critical');
     expect(
       parseThreadSeverity('The bot emits `[critical]` for blockers.'),
     ).toBeUndefined();
@@ -727,9 +811,53 @@ describe('unresolved threads & recent comments extraction', () => {
     expect(parseThreadSeverity('<!-- qwen-review suggestion -->\nNit')).toBe(
       'suggestion',
     );
+    expect(
+      stripTrailingHtmlComments(
+        'Example:\n\n    <!-- qwen-review critical -->',
+      ),
+    ).toBe('Example:\n\n    <!-- qwen-review critical -->');
+    expect(
+      stripTrailingHtmlComments('Example:\n\n\t<!-- qwen-review critical -->'),
+    ).toBe('Example:\n\n\t<!-- qwen-review critical -->');
+    expect(
+      stripTrailingHtmlComments('Quoted:\n\n> <!-- qwen-review critical -->'),
+    ).toBe('Quoted:\n\n> <!-- qwen-review critical -->');
+
+    const indentedThread = parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        reviewThreads: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'PRRT_indented',
+              isResolved: false,
+              isOutdated: false,
+              path: 'src/a.ts',
+              line: 10,
+              comments: {
+                totalCount: 1,
+                nodes: [
+                  {
+                    id: 'PRRC_indented',
+                    url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r5',
+                    createdAt: '2026-12-13T04:00:00Z',
+                    author: { login: 'reviewer' },
+                    body: '    <!-- reserved slot -->\n\nActual comment text.',
+                    pullRequestReview: { state: 'COMMENTED' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    );
+    expect(indentedThread.unresolvedThreads[0]?.firstComment.body).toBe(
+      '    <!-- reserved slot -->\n\nActual comment text.',
+    );
   });
 
-  it('collapses newlines to spaces in excerpts and enforces bounds on merged recent comments', () => {
+  it('enforces bounds, ordering, and bidi sanitization on merged recent comments', () => {
     const comments = [
       {
         id: 'IC_multiline',
@@ -790,17 +918,11 @@ describe('unresolved threads & recent comments extraction', () => {
       GITHUB_PR_DISCUSSION_MAX_RECENT_COMMENTS,
     );
     expect(discussion.recentComments[0]?.id).toBe('IC_multiline');
-    expect(discussion.recentComments[0]?.excerpt).toBe(
-      'first item second item',
-    );
     expect(discussion.recentComments[0]?.body).not.toContain('\u202E');
 
     const reviewEntry = discussion.recentComments.find((c) => c.id === 'PRR_4');
     expect(reviewEntry?.kind).toBe('review');
     expect(reviewEntry?.reviewState).toBe('CHANGES_REQUESTED');
-    expect(reviewEntry?.excerpt.length).toBeLessThanOrEqual(
-      GITHUB_PR_DISCUSSION_EXCERPT_MAX_CHARS,
-    );
 
     const verifyEntry = discussion.recentComments.find((c) => c.id === 'IC_6');
     expect(verifyEntry?.kind).toBe('verify');
@@ -831,166 +953,5 @@ describe('unresolved threads & recent comments extraction', () => {
     expect(discussion.recentComments[0]?.url).toBe(
       'https://github.com/QwenLM/qwen-code/pull/42',
     );
-  });
-});
-
-describe('fetchGitHubPullRequestDiscussion subprocess integration', () => {
-  const dirs: string[] = [];
-  afterEach(() => {
-    mockState.overrideGhBinary = undefined;
-    for (const dir of dirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  function makeRepoAndFakeGh(scriptBody: string): {
-    repoDir: string;
-    binDir: string;
-  } {
-    const root = mkdtempSync(path.join(tmpdir(), 'gh-pr-discussion-'));
-    dirs.push(root);
-    const repoDir = path.join(root, 'repo');
-    const binDir = path.join(root, 'bin');
-    mkdirSync(repoDir);
-    mkdirSync(binDir);
-    execFileSync('git', ['init', '-q'], { cwd: repoDir });
-    const ghPath = path.join(binDir, 'gh');
-    writeFileSync(ghPath, `#!/usr/bin/env bash\n${scriptBody}\n`, 'utf8');
-    chmodSync(ghPath, 0o755);
-    return { repoDir, binDir };
-  }
-
-  it('handles explicit hostname, hostless owner/repo, and port-qualified GH_HOST without --hostname', async () => {
-    const { repoDir, binDir } = makeRepoAndFakeGh('exit 0');
-    const argsFile = path.join(repoDir, 'args.txt');
-    const hostEnvFile = path.join(repoDir, 'gh-host.txt');
-    const ghPath = path.join(binDir, 'gh');
-    writeFileSync(
-      ghPath,
-      `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${argsFile}"\nprintf '%s' "\${GH_HOST:-}" > "${hostEnvFile}"\ncat <<'EOF'\n${makeGraphqlPayload()}\nEOF\n`,
-      'utf8',
-    );
-    chmodSync(ghPath, 0o755);
-
-    const env = { PATH: `${binDir}:${process.env['PATH'] ?? ''}` };
-
-    const res = await fetchGitHubPullRequestDiscussion(
-      repoDir,
-      42,
-      env,
-      'ghe.example.com/QwenLM/qwen-code',
-    );
-    expect(res.kind).toBe('ok');
-    const recorded = readFileSync(argsFile, 'utf8');
-    expect(recorded).toContain('--hostname\nghe.example.com');
-    expect(recorded).toContain('-f\nowner=QwenLM');
-    expect(recorded).toContain('-f\nname=qwen-code');
-    expect(recorded).toContain('-F\nnumber=42');
-
-    const hostlessRes = await fetchGitHubPullRequestDiscussion(
-      repoDir,
-      42,
-      env,
-      'QwenLM/qwen-code',
-    );
-    expect(hostlessRes.kind).toBe('ok');
-    expect(readFileSync(argsFile, 'utf8')).not.toContain('--hostname');
-
-    const portRes = await fetchGitHubPullRequestDiscussion(
-      repoDir,
-      42,
-      env,
-      'ghe.example.com:8443/QwenLM/qwen-code',
-    );
-    expect(portRes.kind).toBe('ok');
-    expect(readFileSync(argsFile, 'utf8')).not.toContain('--hostname');
-    expect(readFileSync(hostEnvFile, 'utf8')).toBe('ghe.example.com:8443');
-
-    const dotComRes = await fetchGitHubPullRequestDiscussion(
-      repoDir,
-      42,
-      { ...env, GH_HOST: 'ghe.example.com' },
-      'github.com/QwenLM/qwen-code',
-    );
-    expect(dotComRes.kind).toBe('ok');
-    expect(readFileSync(argsFile, 'utf8')).toContain('--hostname\ngithub.com');
-  });
-
-  it('omits binary field when gh is resolved via PATH as bare "gh" and includes it for absolute fallback paths', async () => {
-    const { repoDir, binDir } = makeRepoAndFakeGh(
-      'echo "gh: API rate limit exceeded" >&2; exit 1',
-    );
-    const viaPath = await fetchGitHubPullRequestDiscussion(repoDir, 42, {
-      PATH: `${binDir}:${process.env['PATH'] ?? ''}`,
-    });
-    expect(viaPath.kind).toBe('failed');
-    if (viaPath.kind === 'failed') {
-      expect(viaPath.binary).toBeUndefined();
-      expect(viaPath.message).toContain('gh: API rate limit exceeded');
-    }
-
-    const absGh = path.join(binDir, 'gh');
-    mockState.overrideGhBinary = absGh;
-    const viaFallback = await fetchGitHubPullRequestDiscussion(repoDir, 42, {
-      PATH: '/nonexistent-dir-only',
-    });
-    expect(viaFallback.kind).toBe('failed');
-    if (viaFallback.kind === 'failed') {
-      expect(viaFallback.binary).toBe(absGh);
-    }
-  });
-
-  it('returns not_found when GraphQL returns null pullRequest', async () => {
-    const { repoDir, binDir } = makeRepoAndFakeGh(
-      `echo '{"data":{"repository":{"pullRequest":null}}}'`,
-    );
-    const res = await fetchGitHubPullRequestDiscussion(repoDir, 99999, {
-      PATH: `${binDir}:${process.env['PATH'] ?? ''}`,
-    });
-    expect(res).toEqual({ kind: 'not_found' });
-  });
-
-  it('returns not_a_repo outside a git directory when no repo arg is passed', async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'gh-pr-discussion-norepo-'));
-    dirs.push(dir);
-    const res = await fetchGitHubPullRequestDiscussion(dir, 42);
-    expect(res).toEqual({ kind: 'not_a_repo' });
-  });
-
-  it('hermetically returns cli_unavailable when resolved gh binary is missing', async () => {
-    const { repoDir } = makeRepoAndFakeGh('exit 0');
-    mockState.overrideGhBinary = path.join(
-      repoDir,
-      'definitely-missing-gh-binary',
-    );
-    const res = await fetchGitHubPullRequestDiscussion(repoDir, 42, {
-      PATH: '/nonexistent-dir-only',
-    });
-    expect(res).toEqual({ kind: 'cli_unavailable' });
-  });
-
-  it('rejects unsafe repo arguments with reason invalid_repo without spawning gh', async () => {
-    const { repoDir, binDir } = makeRepoAndFakeGh('exit 99');
-    const sentinel = path.join(repoDir, 'gh-was-spawned');
-    const ghPath = path.join(binDir, 'gh');
-    writeFileSync(
-      ghPath,
-      `#!/usr/bin/env bash\ntouch "${sentinel}"\nexit 99\n`,
-      'utf8',
-    );
-    chmodSync(ghPath, 0o755);
-    const env = { PATH: `${binDir}:${process.env['PATH'] ?? ''}` };
-
-    const unsafe = await fetchGitHubPullRequestDiscussion(
-      repoDir,
-      42,
-      env,
-      '--flag/repo',
-    );
-    expect(unsafe).toMatchObject({
-      kind: 'failed',
-      reason: 'invalid_repo',
-    });
-    expect(existsSync(sentinel)).toBe(false);
   });
 });

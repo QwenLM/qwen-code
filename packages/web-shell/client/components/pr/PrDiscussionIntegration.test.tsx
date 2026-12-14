@@ -457,7 +457,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
     );
   });
 
-  it('wires through SessionPrHeaderStatus, SessionActionSheet, and direct onInspectPr prop override', async () => {
+  it('wires through SessionActionSheet and SessionPrHeaderStatus via PrDiscussionProvider (production path)', async () => {
     const getDiscussion = vi.fn(async () => makeOkResult());
     const onOpenChange = vi.fn();
     const portalRoot = document.createElement('div');
@@ -509,17 +509,32 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
     });
     unmount();
 
-    const onInspectPr = vi.fn();
+    const headerGetDiscussion = vi.fn(async () => makeOkResult());
     render(
       <I18nProvider language="en">
         <WebShellPortalRootContext.Provider value={portalRoot}>
-          <SessionPrHeaderStatus
-            session={makeSession()}
-            label="Direct Header"
-            compact={false}
-            onOpen={vi.fn()}
-            onInspectPr={onInspectPr}
-          />
+          <PrDiscussionProvider
+            client={
+              {
+                workspaceByCwd: () => ({
+                  getGitHubPullRequestDiscussion: headerGetDiscussion,
+                }),
+              } as never
+            }
+            features={['workspace_github_pr_discussion']}
+            workspaces={WORKSPACES}
+            primaryWorkspaceCwd={WORKSPACE_CWD}
+            activeSessionId="sess-1"
+            canPrefillActiveSession={true}
+            onPrefillPrompt={vi.fn()}
+          >
+            <SessionPrHeaderStatus
+              session={makeSession()}
+              label="Header Entry"
+              compact={false}
+              onOpen={vi.fn()}
+            />
+          </PrDiscussionProvider>
         </WebShellPortalRootContext.Provider>
       </I18nProvider>,
     );
@@ -536,6 +551,70 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
       return btn!;
     });
     fireEvent.click(inspectBtn);
-    expect(onInspectPr).toHaveBeenCalledWith(PR);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('pr-discussion-verification-panel'),
+      ).toBeTruthy();
+    });
+    expect(headerGetDiscussion).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces a retryable error when the transport rejects with an unrequested AbortError (e.g. request timeout)', async () => {
+    const getDiscussion = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new DOMException('Request timed out', 'AbortError'),
+      )
+      .mockResolvedValueOnce(makeOkResult());
+    const portalRoot = document.createElement('div');
+    document.body.appendChild(portalRoot);
+
+    render(
+      <I18nProvider language="en">
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <PrDiscussionProvider
+            client={
+              {
+                workspaceByCwd: () => ({
+                  getGitHubPullRequestDiscussion: getDiscussion,
+                }),
+              } as never
+            }
+            features={['workspace_github_pr_discussion']}
+            workspaces={WORKSPACES}
+            primaryWorkspaceCwd={WORKSPACE_CWD}
+            activeSessionId="sess-1"
+            canPrefillActiveSession={true}
+            onPrefillPrompt={vi.fn()}
+          >
+            <SessionDetailsContent
+              session={makeSession()}
+              label="Timeout Case"
+              time="now"
+              completedUnread={false}
+            />
+          </PrDiscussionProvider>
+        </WebShellPortalRootContext.Provider>
+      </I18nProvider>,
+    );
+
+    fireEvent.click(
+      document.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-discussion="${PR.url}"]`,
+      )!,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('pr-discussion-error')).toBeTruthy();
+    });
+    expect(screen.getByTestId('pr-discussion-error').textContent).toContain(
+      'Request timed out',
+    );
+    fireEvent.click(screen.getByTestId('pr-discussion-retry'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('pr-discussion-verification-panel'),
+      ).toBeTruthy();
+    });
+    expect(getDiscussion).toHaveBeenCalledTimes(2);
   });
 });

@@ -94,7 +94,6 @@ export interface SessionDetailsContentProps {
   onRefreshPr?: (
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrInfo | void>;
-  onInspectPr?: (pr: DaemonSessionPrInfo) => void;
   variant?: 'popover' | 'sheet';
   actionTabIndex?: number;
   copyButtonTabIndex?: number;
@@ -186,7 +185,6 @@ export function SessionDetailsContent({
   details,
   readOnly = false,
   onRefreshPr,
-  onInspectPr,
   variant = 'popover',
   actionTabIndex,
   copyButtonTabIndex,
@@ -415,15 +413,10 @@ export function SessionDetailsContent({
     const inspectable =
       !readOnly &&
       parseInspectableGitHubPr(pr) !== null &&
-      (Boolean(onInspectPr) ||
-        Boolean(prDiscussion?.canInspectPr(session, pr)));
+      Boolean(prDiscussion?.canInspectPr(session, pr));
     const handleInspectPr = () => {
       onActionTriggered?.();
-      if (onInspectPr) {
-        onInspectPr(pr);
-      } else {
-        prDiscussion?.openPrDiscussion(session, pr);
-      }
+      prDiscussion?.openPrDiscussion(session, pr);
     };
     return (
       // Keyed by the catalog URL, not by group or position: a background
@@ -842,7 +835,6 @@ interface SessionDetailsTooltipProps {
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
-  onInspectPr?: SessionDetailsContentProps['onInspectPr'];
   openOnClick?: boolean;
   ownerToken?: string;
   open?: boolean;
@@ -863,7 +855,6 @@ export function SessionDetailsTooltip({
   details,
   readOnly = false,
   onRefreshPr,
-  onInspectPr,
   openOnClick = false,
   ownerToken,
   open: controlledOpen,
@@ -1111,7 +1102,6 @@ export function SessionDetailsTooltip({
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}
-          onInspectPr={onInspectPr}
           actionTabIndex={openOnClick ? undefined : -1}
           copyButtonTabIndex={openOnClick ? undefined : -1}
           copyButtonRef={copyButtonRef}

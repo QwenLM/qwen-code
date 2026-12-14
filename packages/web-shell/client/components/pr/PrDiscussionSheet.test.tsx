@@ -98,7 +98,6 @@ function makeDiscussion(
         author: 'reviewer',
         createdAt: '2026-12-13T04:30:00Z',
         url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-1',
-        excerpt: 'One critical item remaining',
         body: 'One critical item remaining <script>window.__xss=1</script>',
         truncated: false,
       },
@@ -177,6 +176,18 @@ describe('pr-discussion-utils', () => {
       parseInspectableGitHubPr({
         number: 7,
         url: 'javascript:alert(1)',
+      }),
+    ).toBeNull();
+    expect(
+      parseInspectableGitHubPr({
+        number: 7,
+        url: 'https://evil@github.com/org/repo/pull/7',
+      }),
+    ).toBeNull();
+    expect(
+      parseInspectableGitHubPr({
+        number: 7,
+        url: 'https://github.com/org%2Fbad/repo/pull/7',
       }),
     ).toBeNull();
   });
@@ -264,6 +275,48 @@ describe('pr-discussion-utils', () => {
     expect(verifyPrompt).toContain('deadbee');
     expect(verifyPrompt).toContain('16cf5e3');
     expect(verifyPrompt).toContain('内容已裁剪');
+
+    // Keep 4-space/tab-indented leading comments verbatim (matching core) and
+    // avoid splitting a UTF-16 surrogate pair at the 800-code-unit boundary.
+    const indentedPrompt = formatThreadPrefillPrompt(
+      discussion,
+      {
+        ...discussion.unresolvedThreads[0]!,
+        firstComment: {
+          ...discussion.unresolvedThreads[0]!.firstComment,
+          body: '    <!-- reserved slot -->\n\nActual comment text.\n\n<!-- qwen-review critical -->',
+        },
+        latestComment: {
+          ...discussion.unresolvedThreads[0]!.latestComment!,
+          body: '    <!-- trailing indented kept -->',
+        },
+      },
+      t,
+    );
+    expect(indentedPrompt).toContain('    <!-- reserved slot -->');
+    expect(indentedPrompt).toContain('Actual comment text.');
+    expect(indentedPrompt).not.toContain('<!-- qwen-review');
+    expect(indentedPrompt).toContain('    <!-- trailing indented kept -->');
+
+    const surrogateBody = `${'a'.repeat(799)}\u{1F680}tail`;
+    const surrogatePrompt = formatThreadPrefillPrompt(
+      discussion,
+      {
+        ...discussion.unresolvedThreads[0]!,
+        firstComment: {
+          ...discussion.unresolvedThreads[0]!.firstComment,
+          body: surrogateBody,
+        },
+        latestComment: undefined,
+      },
+      t,
+    );
+    const ellipsisIdx = surrogatePrompt.lastIndexOf('…');
+    expect(ellipsisIdx).toBeGreaterThan(0);
+    const codeBeforeEllipsis = surrogatePrompt.charCodeAt(ellipsisIdx - 1);
+    expect(codeBeforeEllipsis >= 0xd800 && codeBeforeEllipsis <= 0xdbff).toBe(
+      false,
+    );
   });
 });
 
@@ -477,5 +530,10 @@ describe('PrDiscussionSheet', () => {
     expect(screen.getByTestId('pr-discussion-refresh').className).toContain(
       'min-h-11',
     );
+    expect(
+      document.querySelector(
+        '[data-testid="pr-discussion-sheet"] [role="tablist"]',
+      )?.className,
+    ).toContain('h-[52px]!');
   });
 });

@@ -43,9 +43,9 @@
 
 ### 3.2 结构化提取与硬边界
 
-- **`verificationReport?`**：取最新 20 条评论中最新一条首部连续注释含 `<!-- qwen-triage:verify -->` **且**通过 fail-closed 作者身份门控（`author.__typename === 'Bot'` 或 `authorAssociation ∈ {'OWNER', 'MEMBER', 'COLLABORATOR'}`）的评论；当最新 20 条中无受信任报告且存在更早评论时置 `verificationReportWindowTruncated: true`。提取 `status`、可选 `reason`、`headSha`、`matchesHead`（与 PR `headRefOid` 进行不区分大小写、长度 ≥ 7 的前缀/精确比对）、`assertionsSummary`、`targetedGatesSummary`（兼容括号说明形式 `Targeted gates (...):`）、`flakinessGateSummary`、`summaryMarkdown`（优先提取 `中文摘要` `<details>` 区块，无中文时回退英文摘要并剥离重复 CI 指标行）与 `findingsMarkdown`（代码块之外的 `Findings` / `发现` 节正文，追踪嵌套 `<details>` 深度并剥离重复中文摘要折叠块）。所有扫描器在计数标签前先遮蔽行内代码span 中的 `<details>` / `</details>` 提及，避免正文引用标签截断小节或吞掉折叠块。报告合并正文硬上限 **4,000 字符** 并附 `truncated: boolean`。
-- **`unresolvedThreads`**：仅保留 `isResolved === false` 且首条评论不属 `PENDING` 评审的线程；按 `critical` 优先、再按未过期与最新活跃时间倒序排列。最多返回 **20** 条，附 `totalUnresolvedThreads`（窗口内计数）、`unresolvedThreadsTruncated`（超 20 条或 `reviewThreads.pageInfo.hasPreviousPage`）与 `unresolvedThreadsWindowTruncated`（`hasPreviousPage`）。从首部或尾部锚定评审标记提取 `severity?: 'critical' | 'suggestion'`（忽略行内/围栏代码与非严重级别标记）。首条与末条评论剥离首尾注释与 bidi/零宽控制符，单条上限 **1,200 字符** 并各自标记 `truncated`。
-- **`recentComments`**：合并顶层评论与非空已提交评审正文（`state !== 'PENDING'`），分类为 `'verify' | 'review' | 'comment'`，按时间倒序最多保留 **10** 条并附 `recentCommentsTruncated`。每条提供换行折叠为空格的单行 `excerpt`（≤ **160 字符**）与剥离 bidi/零宽控制符的有界 `body`（≤ **2,000 字符** + `truncated`）。
+- **`verificationReport?`**：取最新 20 条评论中最新一条首部连续注释含 `<!-- qwen-triage:verify -->` **且**通过 fail-closed 作者身份门控（`author.__typename === 'Bot'` 或 `authorAssociation ∈ {'OWNER', 'MEMBER', 'COLLABORATOR'}`）的评论；当最新 20 条中无受信任报告且存在更早评论时置 `verificationReportWindowTruncated: true`。提取 `status`、可选 `reason`、`headSha`、`matchesHead`（与 PR `headRefOid` 进行不区分大小写、长度 ≥ 7 的前缀/精确比对）、`assertionsSummary`、`targetedGatesSummary`（兼容括号说明形式 `Targeted gates (...):`）、`flakinessGateSummary`、`summaryMarkdown`（优先提取 `中文摘要` `<details>` 区块，无中文时回退英文摘要并剥离重复 CI 指标行）与 `findingsMarkdown`（代码块之外的 `Findings` / `发现` 节正文，基于配对块级 `<details>` 区间保留嵌套折叠并剥离重复中文摘要折叠块，使正文/HTML 注释/引用块/行内代码中的 `</details>` 提及不会提前截断小节，且未闭合 `<details>` 不会吞入后续同级标题）。报告合并正文硬上限 **4,000 字符** 并附 `truncated: boolean`。
+- **`unresolvedThreads`**：仅保留 `isResolved === false` 且首条评论不属 `PENDING` 评审的线程；按 `critical` 优先、再按未过期与最新活跃时间倒序排列。最多返回 **20** 条，附 `totalUnresolvedThreads`（窗口内计数）、`unresolvedThreadsTruncated`（超 20 条或 `reviewThreads.pageInfo.hasPreviousPage`）与 `unresolvedThreadsWindowTruncated`（`hasPreviousPage`）。从首部/尾部锚定评审标记及可见正文提取 `severity?: 'critical' | 'suggestion'`（忽略行内/围栏/缩进代码、引用块、HTML 注释与非严重级别标记）。首条与末条评论剥离首尾注释（保留 ≥4 列缩进代码块与引用块）与 bidi/零宽控制符，单条上限 **1,200 字符** 并各自标记 `truncated`。
+- **`recentComments`**：合并顶层评论与非空已提交评审正文（`state !== 'PENDING'`），分类为 `'verify' | 'review' | 'comment'`，按时间倒序最多保留 **10** 条并附 `recentCommentsTruncated`。每条提供剥离 bidi/零宽控制符的有界 `body`（≤ **2,000 字符** + `truncated`）。
 - 所有对外 URL 均校验 `http:` / `https:` 协议白名单。
 
 ## 4. Daemon 路由、安全门控与能力声明
@@ -91,13 +91,13 @@
   - 顶栏提供刷新（`refresh: true`）、在 GitHub 打开与关闭按钮；具备清晰的加载态、不可用态、可重试错误态与各分区空态。
   - 「带入会话」（`onPrefillPrompt`）：仅当宿主为当前匹配的活跃可写会话提供回调时显示，将 PR 号、文件行号与摘要预填至输入框，不自动发送。
 - **三处入口统一接入**：
-  - `SessionDetailsContent` 新增可选 `onInspectPr`，并支持回退读取 `PrDiscussionContext`：仅在 daemon 具备 `workspace_github_pr_discussion`、工作区可信可操作（非 untrusted、非 standalone）且 PR 为可解析 GitHub PR URL 时展示入口按钮。
+  - `SessionDetailsContent` 直接读取 `PrDiscussionContext`：仅在 daemon 具备 `workspace_github_pr_discussion`、工作区可信可操作（非 untrusted、非 standalone）且 PR 为可解析 GitHub PR URL 时展示入口按钮。
   - `PrDiscussionProvider` 在 `App.tsx` 单点挂载，将 `App.tsx` 行数增量压到最低，同时无缝覆盖侧栏（桌面 `SessionDetailsTooltip` + 移动 `SessionActionSheet`）、会话头（`SessionPrHeaderStatus`）与会话总览（`SessionOverviewPanel`）。
 - **国际化**：使用独立 `prDiscussion.*` 键前缀覆盖 EN / ZH-CN / RU（置于 `pr-discussion-messages.ts` 并配置 Vite transcript stub）、ZH-TW 与 AR，确保 `web-templates` 文档运行时体积零增长。
 
 ## 7. 验收标准
 
-1. Core 解析器正确识别连续头部机器标记、免疫正文/代码块伪造、兼容旧评论回退、过滤 `PENDING` 线程，并严格执行全部裁剪上限（4,000 / 1,200 / 2,000 / 160 字符；20 线程 / 10 评论）。
+1. Core 解析器正确识别连续头部机器标记、免疫正文/代码块伪造、兼容旧评论回退、过滤 `PENDING` 线程，并严格执行全部裁剪上限（4,000 / 1,200 / 2,000 字符；20 线程 / 10 评论）。
 2. Daemon 路由完整执行 `selected-runtime` 隔离、信任校验、前后双置 generation guard、host 白名单、30s TTL 缓存、单飞合并、`refresh=1` 绕过与错误脱敏。
 3. SDK 运行时守卫准确接受合法响应并拒绝畸形载荷。
 4. Web Shell 仅在满足能力位、工作区可信且 PR URL 可解析时呈现入口，在桌面与移动端正确展示三分区与各状态，并在活跃可写会话中纯前端预填不自动发送。

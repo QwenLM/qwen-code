@@ -96,7 +96,6 @@ const RECENT_COMMENT_FIELDS: Record<keyof GitHubPrRecentComment, true> = {
   createdAt: true,
   url: true,
   reviewState: true,
-  excerpt: true,
   body: true,
   truncated: true,
 };

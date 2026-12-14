@@ -35,16 +35,40 @@ export const DAEMON_GITHUB_PR_VERIFICATION_REASONS = [
 export type DaemonGitHubPrVerificationReason =
   (typeof DAEMON_GITHUB_PR_VERIFICATION_REASONS)[number];
 
-export type DaemonGitHubPrThreadSeverity = 'critical' | 'suggestion';
+export const DAEMON_GITHUB_PR_THREAD_SEVERITIES = [
+  'critical',
+  'suggestion',
+] as const;
 
-export type DaemonGitHubPrRecentCommentKind = 'verify' | 'review' | 'comment';
+export type DaemonGitHubPrThreadSeverity =
+  (typeof DAEMON_GITHUB_PR_THREAD_SEVERITIES)[number];
 
-export type DaemonGitHubPrDiscussionState = 'open' | 'closed' | 'merged';
+export const DAEMON_GITHUB_PR_RECENT_COMMENT_KINDS = [
+  'verify',
+  'review',
+  'comment',
+] as const;
+
+export type DaemonGitHubPrRecentCommentKind =
+  (typeof DAEMON_GITHUB_PR_RECENT_COMMENT_KINDS)[number];
+
+export const DAEMON_GITHUB_PR_DISCUSSION_STATES = [
+  'open',
+  'closed',
+  'merged',
+] as const;
+
+export type DaemonGitHubPrDiscussionState =
+  (typeof DAEMON_GITHUB_PR_DISCUSSION_STATES)[number];
+
+export const DAEMON_GITHUB_PR_DISCUSSION_REVIEW_DECISIONS = [
+  'approved',
+  'changes_requested',
+  'review_required',
+] as const;
 
 export type DaemonGitHubPrDiscussionReviewDecision =
-  | 'approved'
-  | 'changes_requested'
-  | 'review_required';
+  (typeof DAEMON_GITHUB_PR_DISCUSSION_REVIEW_DECISIONS)[number];
 
 export interface DaemonGitHubPrVerificationReport {
   id: string;
@@ -91,7 +115,6 @@ export interface DaemonGitHubPrRecentComment {
   createdAt: string;
   url: string;
   reviewState?: string;
-  excerpt: string;
   body: string;
   truncated: boolean;
 }
@@ -135,25 +158,18 @@ const VERIFICATION_STATUS_SET: ReadonlySet<string> = new Set(
 const VERIFICATION_REASON_SET: ReadonlySet<string> = new Set(
   DAEMON_GITHUB_PR_VERIFICATION_REASONS,
 );
-const DISCUSSION_STATE_SET: ReadonlySet<string> = new Set([
-  'open',
-  'closed',
-  'merged',
-]);
-const REVIEW_DECISION_SET: ReadonlySet<string> = new Set([
-  'approved',
-  'changes_requested',
-  'review_required',
-]);
-const THREAD_SEVERITY_SET: ReadonlySet<string> = new Set([
-  'critical',
-  'suggestion',
-]);
-const COMMENT_KIND_SET: ReadonlySet<string> = new Set([
-  'verify',
-  'review',
-  'comment',
-]);
+const DISCUSSION_STATE_SET: ReadonlySet<string> = new Set(
+  DAEMON_GITHUB_PR_DISCUSSION_STATES,
+);
+const REVIEW_DECISION_SET: ReadonlySet<string> = new Set(
+  DAEMON_GITHUB_PR_DISCUSSION_REVIEW_DECISIONS,
+);
+const THREAD_SEVERITY_SET: ReadonlySet<string> = new Set(
+  DAEMON_GITHUB_PR_THREAD_SEVERITIES,
+);
+const COMMENT_KIND_SET: ReadonlySet<string> = new Set(
+  DAEMON_GITHUB_PR_RECENT_COMMENT_KINDS,
+);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -216,7 +232,6 @@ function isRecentComment(value: unknown): value is DaemonGitHubPrRecentComment {
     typeof value['createdAt'] === 'string' &&
     isSafeOptionalUrl(value['url']) &&
     isOptionalString(value['reviewState']) &&
-    typeof value['excerpt'] === 'string' &&
     typeof value['body'] === 'string' &&
     typeof value['truncated'] === 'boolean'
   );

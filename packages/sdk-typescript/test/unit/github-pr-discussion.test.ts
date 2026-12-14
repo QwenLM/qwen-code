@@ -7,6 +7,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   DaemonClient,
+  DAEMON_GITHUB_PR_DISCUSSION_REVIEW_DECISIONS,
+  DAEMON_GITHUB_PR_DISCUSSION_STATES,
+  DAEMON_GITHUB_PR_RECENT_COMMENT_KINDS,
+  DAEMON_GITHUB_PR_THREAD_SEVERITIES,
   DAEMON_GITHUB_PR_VERIFICATION_REASONS,
   DAEMON_GITHUB_PR_VERIFICATION_STATUSES,
   isDaemonGitHubPullRequestDiscussion,
@@ -78,7 +82,6 @@ function makeValidDiscussion(
         author: 'alice',
         createdAt: '2026-12-13T04:30:00Z',
         url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-2',
-        excerpt: 'Looks good overall',
         body: 'Looks good overall',
         truncated: false,
       },
@@ -231,6 +234,52 @@ describe('github-pr-discussion SDK helpers & runtime guards', () => {
         ],
       }),
     ).toBe(false);
+  });
+
+  it('accepts every member of all six exported runtime enum tuples', () => {
+    const base = makeValidDiscussion();
+    for (const status of DAEMON_GITHUB_PR_VERIFICATION_STATUSES) {
+      expect(
+        isDaemonGitHubPullRequestDiscussion({
+          ...base,
+          verificationReport: { ...base.verificationReport!, status },
+        }),
+      ).toBe(true);
+    }
+    for (const reason of DAEMON_GITHUB_PR_VERIFICATION_REASONS) {
+      expect(
+        isDaemonGitHubPullRequestDiscussion({
+          ...base,
+          verificationReport: { ...base.verificationReport!, reason },
+        }),
+      ).toBe(true);
+    }
+    for (const state of DAEMON_GITHUB_PR_DISCUSSION_STATES) {
+      expect(isDaemonGitHubPullRequestDiscussion({ ...base, state })).toBe(
+        true,
+      );
+    }
+    for (const reviewDecision of DAEMON_GITHUB_PR_DISCUSSION_REVIEW_DECISIONS) {
+      expect(
+        isDaemonGitHubPullRequestDiscussion({ ...base, reviewDecision }),
+      ).toBe(true);
+    }
+    for (const severity of DAEMON_GITHUB_PR_THREAD_SEVERITIES) {
+      expect(
+        isDaemonGitHubPullRequestDiscussion({
+          ...base,
+          unresolvedThreads: [{ ...base.unresolvedThreads[0]!, severity }],
+        }),
+      ).toBe(true);
+    }
+    for (const kind of DAEMON_GITHUB_PR_RECENT_COMMENT_KINDS) {
+      expect(
+        isDaemonGitHubPullRequestDiscussion({
+          ...base,
+          recentComments: [{ ...base.recentComments[0]!, kind }],
+        }),
+      ).toBe(true);
+    }
   });
 
   it('WorkspaceDaemonClient.getGitHubPullRequestDiscussion sends request with options and signal', async () => {

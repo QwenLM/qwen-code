@@ -5522,7 +5522,6 @@
           "author",
           "createdAt",
           "url",
-          "excerpt",
           "body",
           "truncated"
         ],
@@ -5536,7 +5535,6 @@
           "createdAt": { "type": "string" },
           "url": { "type": "string" },
           "reviewState": { "type": "string" },
-          "excerpt": { "type": "string" },
           "body": { "type": "string" },
           "truncated": { "type": "boolean" }
         },
