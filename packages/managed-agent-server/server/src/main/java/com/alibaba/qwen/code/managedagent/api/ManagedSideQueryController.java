@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.model.SideQueryApiModels.PublicPage;
 import com.alibaba.qwen.code.managedagent.model.SideQueryApiModels.PublicQuery;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ManagedSideQueryService;
+import com.alibaba.qwen.code.managedagent.session.ManagedSseEmitter;
 import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
@@ -102,7 +103,7 @@ public class ManagedSideQueryController {
     private SseEmitter stream(TenantContext tenant, String session, String query, boolean publicWire) {
         String actor = tenant.requireActorId();
         service.get(tenant.tenantId(), actor, session, query);
-        var emitter = new SseEmitter(300_000L);
+        var emitter = new ManagedSseEmitter(300_000L);
         var open = new AtomicBoolean(true);
         emitter.onCompletion(() -> open.set(false));
         emitter.onTimeout(() -> open.set(false));
@@ -126,7 +127,9 @@ public class ManagedSideQueryController {
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 emitter.complete();
-            } catch (IOException | RuntimeException ended) {
+            } catch (IOException disconnected) {
+                // Spring delegates a failed response write to the container's error callback.
+            } catch (RuntimeException ended) {
                 emitter.completeWithError(ended);
             }
         });

@@ -118,18 +118,20 @@ this slice and are tracked in Open questions.
 
 ### Scan source
 
-For each selected workspace runtime, enumerate the active chats directory and
-read the bounded 64 KiB tail of every `<sessionId>.ledger.jsonl`. Session
-enumeration uses the existing project-scoped listing, whose bounded
-transcript reads establish project membership, followed by bounded creation
-metadata reads for source attribution. The scan never replays transcripts or
-loads sessions. Machine-owned `agent` and `agent-host` source types are omitted,
-matching the ordinary session catalog's hidden-session rule. The ledger is
-small (roughly two records per prompt) and is already written at admission and
-at shutdown, so each enumerated session costs a bounded ledger read in
-addition to the metadata scan. The scan can only classify prompts whose latest
-record is inside that bounded tail; an `in_flight` record older than the tail
-is not recovered by this scan (fail closed).
+For each selected workspace runtime, list `<sessionId>.ledger.jsonl` sidecars
+directly from the active chats directory (one directory read, no file-count cap,
+no transcript reads), drop ledgers whose file modification time is older than
+the requested window, and read the bounded 64 KiB tail of each in-window ledger.
+Only for the surviving interrupted candidates does the route read bounded
+transcript and creation metadata to verify active regular-file presence,
+opening-record session identity, project membership, and source attribution.
+The scan never replays transcripts or loads sessions. Machine-owned `agent` and
+`agent-host` source types are omitted, matching the ordinary session catalog's
+hidden-session rule. The ledger is small (roughly two records per prompt) and
+is already written at admission and at shutdown, so historical sessions without
+a recent ledger incur no transcript reads. The scan can only classify prompts
+whose latest record is inside that bounded tail; an `in_flight` record older
+than the tail is not recovered by this scan (fail closed).
 
 When creation metadata has no source, the fallback also requires every
 non-empty physical line in the bounded transcript tail to be fully recoverable
@@ -175,11 +177,11 @@ An unreadable ledger is skipped (fail closed). A torn tail loses only the
 partial line: earlier valid records still decide the result, so a crash that
 left an `in_flight` record before the torn write is still listed. Skipped
 sessions are never replaced with a guess. Skip the archive directory and drop
-entries older than the requested window. Keep at most 200 entries per
-workspace, newest first, and report `truncated: true` when more were present.
-Enumeration also inherits the project listing's 10,000-session-file cap: when
-that cap stops the walk, `truncated` does not prove every interrupted session
-was enumerated.
+entries older than the requested window. Keep at most 200 visible entries per
+workspace, newest first, and report `truncated: true` when more than 200
+visible interrupted entries survive filtering. Ledger enumeration scans the
+active chats directory without a file-count cap, so `truncated` reflects only
+the 200-item visible-response cap.
 
 The scan reports what the ledger proves: a prompt either never reached a
 terminal, reached an `interrupted` one, or ended with a daemon-lifecycle error
@@ -344,8 +346,33 @@ persisted session-file shape; `metadata_unreadable` means creation metadata coul
 `workspace_not_found`, `untrusted_workspace`, `workspace_runtime_unavailable`,
 `session_not_found`, `daemon_draining`, `session_archiving`,
 `session_id_conflict`, `session_workspace_conflict`,
-`session_id_admission_unavailable`, or `continue_failed`. Draining and archiving
-are transient conflict codes rather than a permanent continuation failure.
+`session_id_admission_unavailable`, `restore_in_progress`, or `continue_failed`.
+Draining, archiving, and `restore_in_progress` are transient conflict codes rather
+than a permanent continuation failure. `restore_in_progress` covers the fences
+the restore core raises — an in-flight restore, or an abandoned registration
+whose cleanup has not settled — and carries the same `reason` discriminator as
+the single-session mappers, `retryable: true`, and `retryAfterSeconds`. The
+single-session `409` sends that hint as a `Retry-After` header and also carries
+`activeAction`/`requestedAction`; the batch member puts the hint inline because
+one response covers many sessions. On this route `session_id_conflict` is always
+a pending caller-supplied-id create, answered by the shared admission layer
+before the restore core's fence, and it clears once the create finishes — retry
+the member then. A live owner in another runtime is reported as
+`session_workspace_conflict`, and a concurrent same-id restore is the
+`restore_in_progress` fence above, not a conflict. `retryable` is set only on
+`restore_in_progress`, so a client must not gate its retry loop on that field
+alone.
+
+A cold entry is loaded unpaged first, so an ordinary session seeds its whole
+replay into the in-memory replay window that an unpaged attach and rewind both
+read, rather than a 100-record page. The window stays byte-capped by
+`--compacted-replay-max-bytes` and carries a `compactedReplay[0]`
+`history_truncated` marker when the replay does not fit, so this is not a
+completeness guarantee. Only a transcript the unpaged envelope refuses — the
+all-replay ceiling, or the envelope's own byte/update budget reported as
+`transcript_page_too_large` — retries once with a bounded recent page, which
+seeds recent history plus a pagination anchor for clients attaching during the
+continued turn.
 
 One failure does not stop the remaining entries. No client remains attached
 and no SSE subscription is created; the turn runs under normal prompt

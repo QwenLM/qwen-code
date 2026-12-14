@@ -10,8 +10,10 @@
  * agents `unattended` lets run their commands without asking, the tasks the
  * session's `schedule` printed, and the fix agents it runs in the
  * background. A file would sit in reach of the code those agents run, and
- * the state file does: none of this is read back from it. All of it ends
- * with the session — `/clear`, `/resume` and `/new` drop it
+ * the state file does: no grant is read back from it. The skill listing is
+ * the one reader of that file (`watchStateConfirmsTask`), and the workspace
+ * can write it, so it decides offering only. All of it ends with the
+ * session — `/clear`, `/resume` and `/new` drop it
  * (`Config.startNewSession`) — and with the process.
  */
 
@@ -25,9 +27,11 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
 } from 'node:fs';
 import path from 'node:path';
+import { openSyncNoFollow } from '../utils/no-follow-open.js';
 
 /** A watch as the `prepare` this session ran reported it. */
 export interface ConfirmedWatch {
@@ -66,6 +70,8 @@ export interface UnattendedFixGrant {
 export interface WatchTask {
   task: string;
   reply: boolean;
+  /** False when started with `--no-resolve`; absent in legacy records (true). */
+  resolve?: boolean;
   instructions: string;
 }
 
@@ -99,6 +105,147 @@ export function confirmedWatch(
   pr: number,
 ): ConfirmedWatch | undefined {
   return confirmed.get(sessionId)?.get(pr);
+}
+
+/** Whether `skill` is the bundled `/autofix-pr` skill. */
+export function isBundledAutofixPr(
+  skill: { level?: string; name: string } | undefined,
+): boolean {
+  return skill?.level === 'bundled' && skill.name === 'autofix-pr';
+}
+
+// Anchored to the exact gate `packages/cli/src/commands/autofix-pr/schedule.ts`
+// prints, so an arbitrary command whose argument mentions the words cannot pass.
+const AUTOFIX_PR_WATCH_GATE_RE =
+  /^"\$\{QWEN_CODE_CLI:-qwen\}" autofix-pr snapshot ([1-9]\d*) --gate --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+ --host [A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)? --session ([A-Za-z0-9][A-Za-z0-9._-]*)(?: --task ([A-Za-z0-9][A-Za-z0-9._-]*))?$/;
+
+/** The watch a probe command names. */
+export interface WatchGate {
+  pr: number;
+  session: string;
+  /** Absent on a probe printed before tasks had ids. */
+  task?: string;
+}
+
+/**
+ * The watch a probe command names, or undefined when `gate` is not one. The
+ * shape alone is not authorization: `cron_create` takes the gate from the
+ * model, so a caller must also check the probe against a record the helper
+ * wrote (`hasRecordedWatchTask` / `watchStateConfirmsTask`).
+ */
+export function autofixPrWatchGate(
+  gate: string | undefined,
+): WatchGate | undefined {
+  if (typeof gate !== 'string') return undefined;
+  const match = AUTOFIX_PR_WATCH_GATE_RE.exec(gate);
+  if (!match) return undefined;
+  return {
+    pr: Number(match[1]),
+    session: match[2],
+    ...(match[3] === undefined ? {} : { task: match[3] }),
+  };
+}
+
+/** The session a watch probe names, or undefined when `gate` is not one. */
+export function autofixPrWatchGateSession(
+  gate: string | undefined,
+): string | undefined {
+  return autofixPrWatchGate(gate)?.session;
+}
+
+/**
+ * Whether this session's `schedule` recorded the probe's task. The model reads
+ * that id from the helper's output but cannot invent one for a watch it never
+ * scheduled, so this separates a real watch from a hand-written gate.
+ */
+export function hasRecordedWatchTask(
+  sessionId: string,
+  pr: number,
+  task?: string,
+): boolean {
+  const recorded = watchTask(sessionId, pr);
+  if (!recorded) return false;
+  return task === undefined || recorded.task === task;
+}
+
+/** The largest state file the listing reads. A long-lived watch accumulates
+ * handled comment and pushed-sha ids, so this sits far above the fix
+ * marker's cap — it bounds the read, it does not guess the size. */
+const WATCH_STATE_MAX_BYTES = 1_048_576;
+
+/**
+ * Whether the state file confirms the probe. A restart drops the in-memory
+ * record, and this is the file `prepare`/`schedule` leave behind, so it
+ * carries a watch across one. Weaker provenance than `hasRecordedWatchTask`:
+ * the file sits in the model-writable workspace, so a session can write it
+ * itself. It decides only whether the skill is offered and may be invoked;
+ * the unattended-fix boundary stays in the in-memory record.
+ */
+export function watchStateConfirmsTask(
+  targetDir: string,
+  pr: number,
+  sessionId: string,
+  task?: string,
+): boolean {
+  let fd: number | undefined;
+  try {
+    const file = path.join(
+      targetDir,
+      '.qwen',
+      'tmp',
+      `autofix-pr-${pr}-state.json`,
+    );
+    // The fix agent's worktree sits in this same directory, so the path can
+    // hold anything it put there, and the session's own thread reads it:
+    // never through a link, never blocking on what is no file, never without
+    // a bound. `openSyncNoFollow` also covers the platforms with no
+    // O_NOFOLLOW, where OR-ing the flag in would silently follow the link.
+    fd = openSyncNoFollow(file, { nonBlocking: true });
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > WATCH_STATE_MAX_BYTES) return false;
+    // Read the measured length, not to EOF: the agent can still be appending
+    // here, and reading to EOF would let that growth past the cap.
+    const buffer = Buffer.alloc(stat.size);
+    const read = readSync(fd, buffer, 0, stat.size, 0);
+    const state = JSON.parse(buffer.toString('utf8', 0, read)) as {
+      sessionId?: unknown;
+      watch?: { task?: unknown } | null;
+    };
+    if (state.sessionId !== sessionId) return false;
+    if (!state.watch || typeof state.watch !== 'object') return false;
+    return task === undefined || state.watch.task === task;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/**
+ * Whether this session confirmed a watch from `targetDir`. Scoped to the
+ * directory it was confirmed in: after `/cd` to another clone the entry no
+ * longer offers the skill there, while a scheduled round of that watch still
+ * reaches it through its task's gate.
+ */
+export function hasConfirmedWatch(
+  sessionId: string,
+  targetDir: string,
+): boolean {
+  return confirmedPrsForTargetDir(sessionId, targetDir).length > 0;
+}
+
+/** PR numbers of watches this session confirmed from `targetDir`. */
+export function confirmedPrsForTargetDir(
+  sessionId: string,
+  targetDir: string,
+): number[] {
+  const bySession = confirmed.get(sessionId);
+  if (!bySession) return [];
+  const prs: number[] = [];
+  for (const [pr, watch] of bySession) {
+    if (watch.targetDir === targetDir) prs.push(pr);
+  }
+  return prs;
 }
 
 /** Forgets the PR's confirmed watch and ends its grant. */
@@ -237,10 +384,10 @@ export const FIX_HEARTBEAT_MS = 30_000;
 /** A refresh later than this past its time: the process was suspended. */
 export const FIX_HEARTBEAT_LATE_MS = 60_000;
 /** The attempt time limit: the agent is stopped then. */
-export const FIX_TIME_LIMIT_MS = 30 * 60_000;
+export const FIX_TIME_LIMIT_MS = 240 * 60_000;
 /** How long an attempt waits for its round's claim, from when it opened:
  * a notification waits for the session to be idle. */
-export const FIX_CLAIM_DEADLINE_MS = 40 * 60_000;
+export const FIX_CLAIM_DEADLINE_MS = 250 * 60_000;
 /** How long, after an attempt ended, whoever acts on its worktree next
  * waits for its stopped agent to settle. */
 export const FIX_SETTLE_WAIT_MS = 15_000;
@@ -444,10 +591,11 @@ export class BackgroundFix {
    */
   followUp(): string | undefined {
     if (this.done) return undefined;
-    const { task, reply, instructions } = this.task;
+    const { task, reply, resolve, instructions } = this.task;
     const args =
       `after-fix ${this.repo}#${this.pr} --task ${task} --attempt ${this.attempt}` +
       (reply ? '' : ' --no-reply') +
+      (resolve === false ? ' --no-resolve' : '') +
       (instructions ? ` -- ${instructions}` : '');
     // The arguments last, on a line of their own: the instructions are the
     // user's, as the scheduled task's prompt carries them.

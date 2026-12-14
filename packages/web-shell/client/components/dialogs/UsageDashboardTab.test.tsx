@@ -188,16 +188,16 @@ describe('UsageDashboardTab', () => {
     expect(
       container!.querySelectorAll('svg[role="img"]').length,
     ).toBeGreaterThanOrEqual(1);
-    // The label states that sessions follow the run's end day, not request day.
-    expect(text).toContain('runsendedperday');
+    // The label states that daily sessions count distinct active sessions per day.
+    expect(text).toContain('activesessionsperday');
   });
 
   it.each([
-    ['en', 'runs ended per day'],
-    ['zh-CN', '每日结束运行数'],
-    ['zh-TW', '每日結束執行數'],
-    ['ru', 'завершённые запуски по дням'],
-  ] as const)('labels ended runs in %s', (language, label) => {
+    ['en', 'active sessions per day'],
+    ['zh-CN', '每日活跃会话数'],
+    ['zh-TW', '每日活躍會話數'],
+    ['ru', 'активные сессии по дням'],
+  ] as const)('labels active sessions in %s', (language, label) => {
     mockState = {
       dashboard: makeDashboard(),
       loading: false,
@@ -311,5 +311,51 @@ describe('UsageDashboardTab', () => {
     expect(text).toContain('今日');
     expect(text).toContain('Token 拆分');
     expect(text).toContain('Token 热力图');
+  });
+
+  it('keeps the latest-day legend readout stable when hovering the daily tokens chart', () => {
+    mockState = {
+      dashboard: makeDashboard(),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    const svg = container!.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    expect(svg).not.toBeNull();
+    svg.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 120,
+        right: 300,
+        bottom: 260,
+        width: 300,
+        height: 140,
+        x: 0,
+        y: 120,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const legendValue = () =>
+      container!.querySelector('[data-chart-value-mode]');
+    expect(legendValue()?.getAttribute('data-chart-value-mode')).toBe('latest');
+    expect(legendValue()?.textContent).toBe('800.0M');
+
+    // Hover the earliest day (index 0 -> 1.7B): the floating tooltip reads the
+    // hovered day, while the standalone legend stays pinned to the latest day.
+    const move = new MouseEvent('pointermove', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 0,
+      clientY: 160,
+    });
+    Object.defineProperty(move, 'pointerType', { value: 'mouse' });
+    act(() => {
+      svg.dispatchEvent(move);
+    });
+    expect(container!.querySelector('[role="tooltip"]')?.textContent).toContain(
+      '1700.0M',
+    );
+    expect(legendValue()?.getAttribute('data-chart-value-mode')).toBe('latest');
+    expect(legendValue()?.textContent).toBe('800.0M');
   });
 });

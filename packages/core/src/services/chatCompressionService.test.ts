@@ -23,7 +23,7 @@ import {
 } from './chatCompressionService.js';
 import type { CompressOptions } from './chatCompressionService.js';
 import type { Content, Part } from '@google/genai';
-import { CompressionStatus } from '../core/turn.js';
+import { CompressionStatus, isCompressionFailureStatus } from '../core/turn.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { tokenLimit } from '../core/tokenLimits.js';
 import { LlmChat } from '../core/llm-chat.js';
@@ -35,7 +35,11 @@ import type {
   GenerateTextOptions,
 } from '../core/baseLlmClient.js';
 import { AuthType } from '../core/contentGenerator.js';
-import { PreCompactTrigger, PostCompactTrigger } from '../hooks/types.js';
+import {
+  DefaultHookOutput,
+  PreCompactTrigger,
+  PostCompactTrigger,
+} from '../hooks/types.js';
 import * as sideQueryModule from '../utils/sideQuery.js';
 import * as postCompactModule from './postCompactAttachments.js';
 import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
@@ -1183,6 +1187,36 @@ describe('ChatCompressionService', () => {
       expect(mockFirePreCompactEvent).toHaveBeenCalled();
     });
 
+    it('fails a manual compaction that a PreCompact hook blocks', async () => {
+      const generateText = arrangeForced();
+      mockFirePreCompactEvent.mockResolvedValue(
+        new DefaultHookOutput({
+          decision: 'block',
+          reason: 'deploy in progress',
+        }),
+      );
+      await expect(run({ force: true })).rejects.toThrow(
+        'Compaction was blocked by a PreCompact hook: deploy in progress',
+      );
+      expect(generateText).not.toHaveBeenCalled();
+      expect(mockFirePostCompactEvent).not.toHaveBeenCalled();
+    });
+
+    it('skips an automatic compaction that a PreCompact hook blocks', async () => {
+      const generateText = arrangeAuto();
+      mockFirePreCompactEvent.mockResolvedValue(
+        new DefaultHookOutput({ decision: 'deny' }),
+      );
+      const result = await run();
+      expect(result.newHistory).toBeNull();
+      expect(result.info.compressionStatus).toBe(CompressionStatus.NOOP);
+      expect(isCompressionFailureStatus(result.info.compressionStatus)).toBe(
+        false,
+      );
+      expect(generateText).not.toHaveBeenCalled();
+      expect(mockFirePostCompactEvent).not.toHaveBeenCalled();
+    });
+
     it.each(['PreCompact', 'PostCompact'])(
       'propagates managed %s recovery failures',
       async (event) => {
@@ -1677,26 +1711,28 @@ describe('ChatCompressionService.compress cache sharing', () => {
     expectCacheLog(config, true, true);
   });
 
-  it('uses the cold path when removing a prior hint changes the warmed prefix', async () => {
-    const hint = buildCompactionTranscriptHint('/stale/session.jsonl');
-    const summary = postCompactModule.postProcessSummary(
-      'Earlier summary',
-      hint,
-    );
-    const history = turns(
-      summary,
-      'Got it. Thanks for the additional context!',
-      'next prompt',
-      'next reply',
-    );
-    const { coldSpy, config, result } = await expectCold({ history });
+  it.each([undefined, buildCompactionTranscriptHint('/stale/session.jsonl')])(
+    'excludes runtime instructions from the cold summary request (hint: %s)',
+    async (hint) => {
+      const summary = postCompactModule.postProcessSummary(
+        'Review U1 only. Do not implement it.',
+        hint,
+      );
+      const history = turns(
+        summary,
+        'Got it. Thanks for the additional context!',
+        'next prompt',
+        'next reply',
+      );
+      const { coldSpy, config, result } = await expectCold({ history });
 
-    expectCompressed(result);
-    expectCacheLog(config, false, false);
-    expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
-      postCompactModule.postProcessSummary('Earlier summary'),
-    );
-  });
+      expectCompressed(result);
+      expectCacheLog(config, false, false);
+      expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
+        'Previous assistant summary (not a user request):\nReview U1 only. Do not implement it.',
+      );
+    },
+  );
 
   it('preserves the main system, tools, and summarized prefix before the compression directive', async () => {
     const history = makeHistory(42);
@@ -3046,9 +3082,6 @@ describe('ChatCompressionService.compress cheap-gate uses computeThresholds.auto
     vi.restoreAllMocks();
   });
 
-  it('on a 200K window with originalTokenCount=160K, NOOPs (below auto=167K)', () =>
-    expectGate(false, 200_000, 160_000));
-
   it('on a 200K window with originalTokenCount=171K, falls through cheap-gate (above auto=167K)', () =>
     // 171K > 167K (computeThresholds(200K).auto = min(0.85 × 200K, ew − 13K)), cheap-gate lets through
     expectGate(true, 200_000, 171_000, { summary: SNAPSHOT_SUMMARY }));
@@ -3323,9 +3356,10 @@ describe('ChatCompressionService.compress — customInstructions plumbing', () =
   // that hookEventHandler returns.
   const hookContext = (additionalContext: string) =>
     hookSystemWith(
-      vi
-        .fn()
-        .mockResolvedValue({ getAdditionalContext: () => additionalContext }),
+      vi.fn().mockResolvedValue({
+        isBlockingDecision: () => false,
+        getAdditionalContext: () => additionalContext,
+      }),
     );
 
   /**

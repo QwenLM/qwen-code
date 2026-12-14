@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { killHarnessOnToolResult } from './hosted-publication-recovery.test-helper.js';
 import {
   PROMPT_ID,
   SESSION_ID,
@@ -45,27 +46,58 @@ import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordin
 import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
+  HostedWorkspaceBrokerTransportError,
 } from './hosted-workspace-broker.js';
 import {
   HostedToolRecoveryRequiredError,
   hostedRuntimeSessionId,
 } from './hosted-workspace-tool-turn.js';
+import { HostedModelRoundLimitError } from './hosted-harness-model.js';
 import * as stdio from '../utils/stdioHelpers.js';
 
 describe('Hosted Harness Runtime turn takeover', () => {
   useRuntimeTakeover();
 
   it.each([
-    [404, 'runtime_session_not_found'],
-    [503, 'runtime_reconciliation_required'],
+    {
+      failure: new HostedWorkspaceBrokerRejection(
+        404,
+        'runtime_session_not_found',
+      ),
+      resumes: true,
+    },
+    {
+      failure: new HostedWorkspaceBrokerRejection(
+        503,
+        'runtime_reconciliation_required',
+      ),
+      resumes: true,
+    },
+    {
+      failure: new HostedWorkspaceBrokerTransportError(
+        new TypeError('fetch failed'),
+      ),
+      resumes: true,
+    },
+    {
+      failure: new HostedWorkspaceBrokerTransportError(
+        new DOMException('request timed out', 'TimeoutError'),
+      ),
+      resumes: true,
+    },
+    {
+      failure: new HostedWorkspaceBrokerRejection(409, 'runtime_session_busy'),
+      resumes: false,
+    },
+    { failure: new TypeError('unclassified tool failure'), resumes: false },
   ])(
-    'continues the resident prompt after a %s %s Broker park and a transient read failure',
-    async (status, code) => {
+    'gates resident recovery after $failure and a transient read failure',
+    async ({ failure, resumes }) => {
       const { server, clientId } = await parkToolTurn(
         true,
         FILE_PROFILE,
         true,
-        new HostedWorkspaceBrokerRejection(status, code),
+        failure,
       );
       vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
         executionStatus: 'success',
@@ -87,7 +119,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
       const loaded = await load();
       expect(loaded.status).toBe(200);
       expect(loaded.body.clientId).toBe(clientId);
-      expect(loaded.body.recoveryRequired).toBeUndefined();
+      expect(loaded.body.recoveryRequired).toBe(resumes ? undefined : true);
       const recovery = loaded.body._meta?.[
         'qwen.daemon.managedRuntimeRecovery'
       ] as { phase: string; checkpointId: string; activationId: string };
@@ -103,6 +135,19 @@ describe('Hosted Harness Runtime turn takeover', () => {
           checkpointId: recovery.checkpointId,
           activationId: recovery.activationId,
         });
+      if (!resumes) {
+        expect(continued.status).toBe(409);
+        expect(continued.body).toMatchObject({
+          code: 'hosted_turn_recovery_required',
+          reason: 'turn_blocked',
+        });
+        const status = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        ).set('X-Qwen-Client-Id', clientId);
+        expect(status.body.recoveryBlocked).toBe(true);
+        expect(state.model).toHaveBeenCalledTimes(1);
+        return;
+      }
       expect(continued.status).toBe(200);
       await vi.waitFor(
         async () => {
@@ -185,115 +230,133 @@ describe('Hosted Harness Runtime turn takeover', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it('redrives an admitted continuation after its next tool loses the Broker', async () => {
-    const refusal = new HostedWorkspaceBrokerRejection(
-      404,
-      'runtime_session_not_found',
-    );
-    const { server, clientId } = await parkToolTurn(
-      true,
-      FILE_PROFILE,
-      true,
-      refusal,
-    );
-    const result = {
-      executionStatus: 'success',
-      responseParts: [{ text: 'written' }],
-    } as never;
-    const execute = vi.spyOn(HostedWorkspaceBroker.prototype, 'execute');
-    execute.mockResolvedValue(result);
-    const load = () =>
-      headers(supertest(server).post(`/session/${SESSION_ID}/load`)).send({
-        managedSessionStore: store(),
-        toolProfile: FILE_PROFILE,
-        driveRuntimeRecovery: true,
-      });
-    const loaded = await load();
-    expect(loaded.status).toBe(200);
-    const first = loaded.body._meta['qwen.daemon.managedRuntimeRecovery'] as {
-      checkpointId: string;
-      activationId: string;
-    };
-    const continueWith = (proof: typeof first) =>
-      headers(
-        supertest(server).post(
-          `/session/${SESSION_ID}/managed-runtime/continue`,
-        ),
-      )
-        .set('X-Qwen-Client-Id', clientId)
-        .send({
-          promptId: PROMPT_ID,
-          checkpointId: proof.checkpointId,
-          activationId: proof.activationId,
-        });
-    const nextExecution = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    const nextCall = {
-      ...CALL,
-      callId: 'call-2',
-      args: { file_path: 'b.txt', content: 'y' },
-    };
-    const prepare = vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare');
-    prepare.mockClear().mockResolvedValue(nextExecution);
-    execute.mockRejectedValueOnce(refusal);
-    vi.spyOn(HostedWorkspaceBroker.prototype, 'cancel').mockRejectedValueOnce(
-      refusal,
-    );
-    state.model.mockImplementationOnce(
-      async ({ toolTurn, signal }) =>
-        toolTurn!.execute(
-          [nextCall],
-          [
-            {
-              functionCall: {
-                id: nextCall.callId,
-                name: nextCall.name,
-                args: nextCall.args,
-              },
-            },
-          ],
-          'test-model',
-          signal,
-        ) as never,
-    );
-    expect((await continueWith(first)).status).toBe(200);
-    const status = () =>
-      headers(supertest(server).get(`/session/${SESSION_ID}/status`)).set(
-        'X-Qwen-Client-Id',
-        clientId,
+  it.each([
+    { stage: 'reacquiring the Runtime', sameCheckpoint: true },
+    { stage: 'executing the next tool', sameCheckpoint: false },
+  ])(
+    'redrives an admitted continuation after losing the Broker while $stage',
+    async ({ sameCheckpoint }) => {
+      const refusal = new HostedWorkspaceBrokerRejection(
+        404,
+        'runtime_session_not_found',
       );
-    await vi.waitFor(
-      async () => {
-        expect((await status()).body).toMatchObject({
-          recoveryBlocked: true,
-          hasActivePrompt: false,
+      const { server, clientId } = await parkToolTurn(
+        true,
+        FILE_PROFILE,
+        true,
+        refusal,
+      );
+      const result = {
+        executionStatus: 'success',
+        responseParts: [{ text: 'written' }],
+      } as never;
+      const execute = vi.spyOn(HostedWorkspaceBroker.prototype, 'execute');
+      execute.mockResolvedValue(result);
+      const load = () =>
+        headers(supertest(server).post(`/session/${SESSION_ID}/load`)).send({
+          managedSessionStore: store(),
+          toolProfile: FILE_PROFILE,
+          driveRuntimeRecovery: true,
         });
-      },
-      { timeout: settleTimeoutMs() },
-    );
-    const second = await load();
-    expect(second.status).toBe(200);
-    const proof = second.body._meta[
-      'qwen.daemon.managedRuntimeRecovery'
-    ] as typeof first;
-    expect(proof).toMatchObject({ phase: 'results_ready' });
-    expect(proof.checkpointId).not.toBe(first.checkpointId);
-    expect(second.body.recoveryRequired).toBeUndefined();
-    expect((await continueWith(proof)).status).toBe(200);
-    await vi.waitFor(
-      async () => {
-        expect((await status()).body).toMatchObject({
-          recoveryBlocked: false,
-          hasActivePrompt: false,
-        });
-      },
-      { timeout: settleTimeoutMs() },
-    );
-    expect(state.model).toHaveBeenCalledTimes(3);
-    expect(prepare).toHaveBeenCalledTimes(1);
-    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).expect(
-      204,
-    );
-  });
+      const loaded = await load();
+      expect(loaded.status).toBe(200);
+      const first = loaded.body._meta['qwen.daemon.managedRuntimeRecovery'] as {
+        checkpointId: string;
+        activationId: string;
+      };
+      const continueWith = (proof: typeof first) =>
+        headers(
+          supertest(server).post(
+            `/session/${SESSION_ID}/managed-runtime/continue`,
+          ),
+        )
+          .set('X-Qwen-Client-Id', clientId)
+          .send({
+            promptId: PROMPT_ID,
+            checkpointId: proof.checkpointId,
+            activationId: proof.activationId,
+          });
+      const nextExecution = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const nextCall = {
+        ...CALL,
+        callId: 'call-2',
+        args: { file_path: 'b.txt', content: 'y' },
+      };
+      const prepare = vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare');
+      prepare.mockClear().mockResolvedValue(nextExecution);
+      if (sameCheckpoint) {
+        vi.mocked(
+          HostedWorkspaceBroker.prototype.acquire,
+        ).mockRejectedValueOnce(refusal);
+      } else {
+        execute.mockRejectedValueOnce(refusal);
+        vi.spyOn(
+          HostedWorkspaceBroker.prototype,
+          'cancel',
+        ).mockRejectedValueOnce(refusal);
+        state.model.mockImplementationOnce(
+          async ({ toolTurn, signal }) =>
+            toolTurn!.execute(
+              [nextCall],
+              [
+                {
+                  functionCall: {
+                    id: nextCall.callId,
+                    name: nextCall.name,
+                    args: nextCall.args,
+                  },
+                },
+              ],
+              'test-model',
+              signal,
+            ) as never,
+        );
+      }
+      expect((await continueWith(first)).status).toBe(200);
+      const status = () =>
+        headers(supertest(server).get(`/session/${SESSION_ID}/status`)).set(
+          'X-Qwen-Client-Id',
+          clientId,
+        );
+      await vi.waitFor(
+        async () => {
+          expect((await status()).body).toMatchObject({
+            recoveryBlocked: true,
+            hasActivePrompt: false,
+          });
+        },
+        { timeout: settleTimeoutMs() },
+      );
+      const second = await load();
+      expect(second.status).toBe(200);
+      const proof = second.body._meta[
+        'qwen.daemon.managedRuntimeRecovery'
+      ] as typeof first;
+      expect(proof).toMatchObject({ phase: 'results_ready' });
+      if (sameCheckpoint) {
+        expect(proof.checkpointId).toBe(first.checkpointId);
+        expect(proof.activationId).toBe(first.activationId);
+      } else {
+        expect(proof.checkpointId).not.toBe(first.checkpointId);
+      }
+      expect(second.body.recoveryRequired).toBeUndefined();
+      expect((await continueWith(proof)).status).toBe(200);
+      await vi.waitFor(
+        async () => {
+          expect((await status()).body).toMatchObject({
+            recoveryBlocked: false,
+            hasActivePrompt: false,
+          });
+        },
+        { timeout: settleTimeoutMs() },
+      );
+      expect(state.model).toHaveBeenCalledTimes(sameCheckpoint ? 2 : 3);
+      expect(prepare).toHaveBeenCalledTimes(sameCheckpoint ? 0 : 1);
+      await headers(supertest(server).delete(`/session/${SESSION_ID}`)).expect(
+        204,
+      );
+    },
+  );
 
   it('keeps the owed lease when a fresh prompt exits recovery-blocked', async () => {
     await parkToolTurn();
@@ -762,21 +825,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
         wakeDeps.last as { session: { managed: ManagedSession } }
       ).session.managed;
       await writeCancelledGroupWithLegacySnapshot(managed);
-      const originalWrite = ManagedSessionRecordSink.prototype.write;
-      let killed = false;
-      vi.spyOn(ManagedSessionRecordSink.prototype, 'write').mockImplementation(
-        async function (this: ManagedSessionRecordSink, item) {
-          if (
-            !killed &&
-            item.type === 'tool_result' &&
-            JSON.stringify(item.message).includes('"team_create"')
-          ) {
-            killed = true;
-            throw new Error('Harness killed');
-          }
-          return originalWrite.call(this, item);
-        },
-      );
+      killHarnessOnToolResult('team_create');
       const later = {
         name: 'task_create',
         callId: 'call-2',
@@ -834,10 +883,6 @@ describe('Hosted Harness Runtime turn takeover', () => {
         executionStatus: 'success',
         responseParts: [{ text: 'written' }],
       } as never);
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'workspaceContext',
-      ).mockResolvedValue([]);
       const { server: replacement, loaded } = await loadReplacement(
         false,
         'hosted-workspace-shell/1',
@@ -932,15 +977,21 @@ describe('Hosted Harness Runtime turn takeover', () => {
         .set('X-Qwen-Client-Id', clientId)
         .send(body);
     expect((await send({ promptId: PROMPT_ID })).status).toBe(400);
-    expect(
-      (
-        await send({
-          promptId: PROMPT_ID,
-          checkpointId: 'ckpt-other',
-          activationId: 'activation-other',
-        })
-      ).status,
-    ).toBe(409);
+    const release = vi.mocked(HostedWorkspaceBroker.prototype.release);
+    release.mockClear();
+    const refused = await send({
+      promptId: PROMPT_ID,
+      checkpointId: 'ckpt-other',
+      activationId: 'activation-other',
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('hosted_recovery_identity_mismatch');
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce(), {
+      timeout: settleTimeoutMs(),
+    });
+    expect(release.mock.contexts[0]).toMatchObject({
+      runtimeSessionId: hostedRuntimeSessionId(PROMPT_ID),
+    });
     expect(
       (
         await replacementHeaders(
@@ -1413,6 +1464,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
         releaseModel = () => resolve({ text: 'done', model: 'test-model' });
       },
     );
+    state.model.mockClear();
     state.model.mockImplementationOnce(() => modelGate);
     const send = () =>
       replacementHeaders(
@@ -1446,6 +1498,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
       },
       { timeout: settleTimeoutMs() },
     );
+    expect(state.model).toHaveBeenCalledOnce();
     await replacementHeaders(
       supertest(server).delete(`/session/${SESSION_ID}`),
     );
@@ -2478,6 +2531,79 @@ describe('Hosted Harness Runtime turn takeover', () => {
         /[\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/,
       );
     }
+    await replacementHeaders(
+      supertest(server).delete(`/session/${SESSION_ID}`),
+    );
+  });
+
+  it('passes consumed rounds to takeover continuation and classifies HostedModelRoundLimitError', async () => {
+    await parkToolTurn();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
+      executionStatus: 'success',
+      responseParts: [{ text: 'written' }],
+    } as never);
+    const { server, loaded } = await loadReplacement();
+    expect(loaded.status).toBe(200);
+    const clientId = loaded.body.clientId as string;
+    const recovery = loaded.body._meta?.[
+      'qwen.daemon.managedRuntimeRecovery'
+    ] as {
+      checkpointId: string;
+      activationId: string;
+    };
+
+    let observed: { initialRound?: number; resumeCount: number } | undefined;
+    state.model.mockImplementationOnce(
+      async ({ initialRound, resumeFromToolResults }) => {
+        observed = {
+          initialRound,
+          resumeCount: resumeFromToolResults?.length ?? 0,
+        };
+        throw new HostedModelRoundLimitError();
+      },
+    );
+    await replacementHeaders(
+      supertest(server).post(`/session/${SESSION_ID}/managed-runtime/continue`),
+    )
+      .set('X-Qwen-Client-Id', clientId)
+      .send({
+        promptId: PROMPT_ID,
+        checkpointId: recovery.checkpointId,
+        activationId: recovery.activationId,
+      })
+      .expect(200);
+    await vi.waitFor(
+      async () => {
+        const status = await replacementHeaders(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        )
+          .set('X-Qwen-Client-Id', clientId)
+          .expect(200);
+        expect(status.body).toMatchObject({
+          hasActivePrompt: false,
+          recoveryBlocked: false,
+        });
+      },
+      { timeout: settleTimeoutMs() },
+    );
+    expect(observed?.initialRound).toBe(1);
+    expect(observed?.resumeCount).toBeGreaterThan(0);
+    const transcript = await replacementHeaders(
+      supertest(server).get(`/session/${SESSION_ID}/transcript`),
+    )
+      .set('X-Qwen-Client-Id', clientId)
+      .expect(200);
+    expect(transcript.body.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'turn_error',
+          promptId: PROMPT_ID,
+          data: expect.objectContaining({
+            code: 'hosted_turn_limit_exceeded',
+          }),
+        }),
+      ]),
+    );
     await replacementHeaders(
       supertest(server).delete(`/session/${SESSION_ID}`),
     );

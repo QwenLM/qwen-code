@@ -18,6 +18,7 @@ import type {
   ToolResult,
 } from './tools.js';
 import { PERMISSION_DENIED_HOOK_RETRY_MESSAGE } from '../protocol/schemas/common.js';
+import type { ToolLifecycleReporter } from '../tool-executor/tool-lifecycle-telemetry.js';
 import { evaluatePreToolUseHook } from '../hooks/preToolUseEvaluation.js';
 import { PreToolUseHookOutput } from '../hooks/types.js';
 
@@ -264,30 +265,71 @@ describe('StreamingToolExecutor', () => {
     });
 
     it.each([false, true])(
-      'returns result messages (semantic error=%s)',
+      'records lifecycle outcomes and result messages (semantic error=%s)',
       async (isError) => {
         const tool = makeTool('read', true);
         (tool.build as ReturnType<typeof vi.fn>).mockReturnValue({
           params: {},
           getDescription: () => 'read',
           toolLocations: () => [],
+          getValidationTelemetry: () => ({ selector_count: 2 }),
           execute: async () => ({
             llmContent: 'ok',
             returnDisplay: 'ok',
             isError,
           }),
         } as unknown as AnyToolInvocation);
+        const telemetry = {
+          recordToolCheck: vi.fn(),
+          recordQueueEntered: vi.fn(),
+          recordQueueStarted: vi.fn(),
+          recordValidation: vi.fn(),
+          appendValidation: vi.fn(),
+          executionStarted: vi.fn(),
+          executionFinished: vi.fn(),
+          recordResultPipeline: vi.fn(),
+        } as unknown as ToolLifecycleReporter;
+        const request = makeRequest('read', 'telemetry-1');
+        request.lifecycleTelemetry = telemetry;
         const executor = createExecutor({ read: tool });
 
-        executor.addTool(makeRequest('read', 'result-messages'));
+        executor.addTool(request);
         executor.seal();
         const results = await collectResults(executor);
 
+        expect(telemetry.recordToolCheck).toHaveBeenCalledWith('success');
+        expect(telemetry.recordQueueEntered).toHaveBeenCalledWith({
+          aheadCount: 0,
+          runningCount: 0,
+          concurrencySafe: true,
+        });
+        expect(telemetry.recordQueueStarted).toHaveBeenCalledTimes(1);
+        expect(telemetry.recordValidation).toHaveBeenCalledWith(
+          'success',
+          expect.any(Number),
+        );
+        expect(telemetry.appendValidation).toHaveBeenCalledWith({
+          selector_count: 2,
+        });
+        expect(
+          vi
+            .mocked(telemetry.executionFinished)
+            .mock.calls.every(
+              ([status]) => status === (isError ? 'failed' : 'success'),
+            ),
+        ).toBe(true);
+        expect(telemetry.executionFinished).toHaveBeenCalledWith(
+          isError ? 'failed' : 'success',
+        );
         expect(results[0].resultMessages?.[0]?.message).toMatchObject({
           type: 'tool_result',
           content: 'ok',
           isError,
         });
+        expect(telemetry.recordResultPipeline).toHaveBeenCalledWith(
+          'ordered_yield',
+          'success',
+        );
       },
     );
 

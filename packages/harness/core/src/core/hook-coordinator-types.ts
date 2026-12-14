@@ -80,9 +80,6 @@ export interface HookCoordinatorAdapter {
     },
   ): Promise<HookAfterResult | null>;
 
-  /** Drain context from background async hooks completed since last call. */
-  drainPendingAsyncContext(): string | undefined;
-
   fireStopFailure(
     error: StopFailureErrorType,
     options?: StopFailureOptions,

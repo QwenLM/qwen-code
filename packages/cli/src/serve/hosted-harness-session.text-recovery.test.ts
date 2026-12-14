@@ -56,7 +56,7 @@ import {
   endHostedAction,
 } from './hosted-tool-approval.js';
 import * as stdio from '../utils/stdioHelpers.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { HostedAutomationSession } from './hosted-automation-session.js';
 import { automationRunId } from '@qwen-code/qwen-code-core/managed-runtime/managed-automation-operations.js';
 

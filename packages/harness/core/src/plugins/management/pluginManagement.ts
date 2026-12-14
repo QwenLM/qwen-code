@@ -28,6 +28,7 @@ import {
 } from './marketplaceManager.js';
 import { addConfiguredMarketplace } from './marketplaceOperations.js';
 import { getLoadedPluginId } from './pluginDependencies.js';
+import { toMcpPluginOwner } from './pluginMcpOwner.js';
 import {
   PluginManagerError,
   PLUGIN_MANAGEMENT_SCOPES,
@@ -518,13 +519,8 @@ export async function setPluginEnabledForCommand(
       loadedPlugins: config.getPlugins(),
     });
     if (!result.ok) throw new Error(result.error);
-    const owner = {
-      name: builtin.name,
-      id: pluginId,
-      path: builtin.path,
-      mcpServers: builtin.mcpServers,
-    };
-    const mcp = config.getMcpClientManager();
+    const owner = toMcpPluginOwner(builtin);
+    const mcp = config.getSessionMcpManager();
     try {
       // Stop before replacing Config so a failed stop remains retryable.
       if (!args.enabled && builtin.mcpServers) await mcp?.stopPlugin(owner);
@@ -539,11 +535,7 @@ export async function setPluginEnabledForCommand(
         );
       }
       if (args.enabled && updated.mcpServers) {
-        await mcp?.startPlugin({
-          ...owner,
-          path: updated.path,
-          mcpServers: updated.mcpServers,
-        });
+        await mcp?.startPlugins([toMcpPluginOwner(updated)]);
       }
     } catch (error) {
       throw new Error(

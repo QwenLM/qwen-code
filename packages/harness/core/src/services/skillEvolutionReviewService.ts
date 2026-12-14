@@ -13,7 +13,10 @@ import {
   type AgentLoopContext,
 } from '../config/agent-loop-context.js';
 import { buildPermissionContext } from '../agents/agent-context-factory.js';
-import { wrapWithParentToolSchemas } from '../agents/fork-subagent.js';
+import {
+  getForkToolDenialMessages,
+  wrapWithParentToolSchemas,
+} from '../agents/fork-subagent.js';
 import type { CacheSafeQuerySnapshot } from '../core/cache-safe-query-snapshot.js';
 import type {
   ForkedAgentCompletion,
@@ -34,9 +37,9 @@ import type { BusinessInfo } from '../qoder/business-info.js';
 import { buildForkContextMessages } from '../utils/forkContextUtils.js';
 import { buildModelProjectionOptions } from '../utils/modelProjectionOptions.js';
 import {
-  getForkCompletionBilling,
-  type ForkCompletionBilling,
-} from '../model-request/credit-usage.js';
+  getForkCompletionBillingTelemetry,
+  type ForkCompletionBillingTelemetry,
+} from '../model-request/credit-telemetry.js';
 import {
   collectCompletedToolUseNames,
   scoreTurnReview,
@@ -48,6 +51,12 @@ import {
 } from './skillEvolutionReviewCriteria.js';
 
 import type { SkillSource } from '../skills/skillManager.js';
+
+const SKILL_EVOLUTION_ALLOWED_TOOLS: string[] = [
+  READ_FILE_TOOL_NAME,
+  GLOB_TOOL_NAME,
+  GREP_TOOL_NAME,
+];
 
 type SkillEvolutionRoot = {
   id: string;
@@ -155,24 +164,24 @@ class SkillEvolutionReviewAttemptError extends Error {
   }
 }
 
-function buildSkillEvolutionCompletionUsage(
+function buildSkillEvolutionCompletionTelemetry(
   completion: ForkedAgentCompletion | undefined,
 ): {
   usage: ForkedAgentCompletion['totalUsage'] | undefined;
-  billing: ForkCompletionBilling | undefined;
+  billingTelemetry: ForkCompletionBillingTelemetry | undefined;
 } {
   if (!completion) {
-    return { usage: undefined, billing: undefined };
+    return { usage: undefined, billingTelemetry: undefined };
   }
 
   const { credits: _requestLevelCredits, ...usage } = completion.totalUsage;
-  const billing = getForkCompletionBilling(completion);
+  const billingTelemetry = getForkCompletionBillingTelemetry(completion);
   return {
     usage:
-      billing.credits === undefined
+      billingTelemetry.credits === undefined
         ? usage
-        : { ...usage, credits: billing.credits },
-    billing,
+        : { ...usage, credits: billingTelemetry.credits },
+    billingTelemetry,
   };
 }
 
@@ -184,26 +193,33 @@ function buildSkillEvolutionForkBridge(
   const promptId = `skill-evolution-fork-${randomUUID().slice(0, 8)}`;
   const registry = new ToolRegistry(config);
   const parent = config.getToolRegistry();
-  const allowed = new Set([
-    READ_FILE_TOOL_NAME,
-    GLOB_TOOL_NAME,
-    GREP_TOOL_NAME,
-  ]);
-  for (const tool of parent.getAllTools())
-    if (allowed.has(tool.name)) registry.registerTool(tool.clone());
+  for (const tool of parent.getAllTools()) {
+    if (SKILL_EVOLUTION_ALLOWED_TOOLS.includes(tool.name)) {
+      registry.registerTool(tool.clone());
+    }
+  }
   registry.sortTools();
   const context: AgentLoopContext = {
     config,
     promptId,
     toolRegistry: registry,
+    deniedToolMessages: getForkToolDenialMessages(
+      parentToolSchemas,
+      parent,
+      SKILL_EVOLUTION_ALLOWED_TOOLS,
+      {
+        mcp: 'MCP tools are not available to the skill review agent',
+        other: `only ${SKILL_EVOLUTION_ALLOWED_TOOLS.join(', ')} are allowed for skill review`,
+      },
+    ),
     toolCallSnapshots: config.toolCallSnapshots,
     permission: config.permission,
-    // Restricted fork: Read/Glob/Grep allowed by session rule; anything else
-    // asks, and the fork's refuse-ask handler denies it.
+    // The fork-local rules authorize calls to the read-only registry.
     // TODO(cutover): the legacy context also whitelisted the skill roots for
     // reads (sdkMemoryRoots); reads outside the workspace roots are not yet
     // re-granted here.
-    permissionContext: () => buildPermissionContext([...allowed]),
+    permissionContext: () =>
+      buildPermissionContext(SKILL_EVOLUTION_ALLOWED_TOOLS),
     ...createConversationMessageAccessors(config),
   };
   const toolRegistry =
@@ -422,7 +438,7 @@ export class SkillEvolutionReviewService {
     result: SkillEvolutionReviewResult,
     ctx: SkillEvolutionTurnContext,
     _completion?: ForkedAgentCompletion,
-    _billing?: ForkCompletionBilling,
+    _billingTelemetry?: ForkCompletionBillingTelemetry,
   ): Promise<void> {
     const emittedResult =
       result.sourceRequestIds !== undefined || !ctx.parentRequestId
@@ -449,7 +465,7 @@ export class SkillEvolutionReviewService {
   ): Promise<void> {
     const outputError =
       error instanceof SkillEvolutionReviewAttemptError ? error : undefined;
-    const { usage, billing } = buildSkillEvolutionCompletionUsage(
+    const { usage, billingTelemetry } = buildSkillEvolutionCompletionTelemetry(
       outputError?.completion,
     );
     await this.emit(
@@ -465,7 +481,7 @@ export class SkillEvolutionReviewService {
       },
       ctx,
       outputError?.completion,
-      billing,
+      billingTelemetry,
     );
   }
 
@@ -479,6 +495,7 @@ export class SkillEvolutionReviewService {
     if (last?.uuid && last.uuid === this.lastProcessedMessageUuid) return;
     let score: number | undefined;
     let reviewThreshold: number | undefined;
+
     if (ctx.hostReviewApproved) {
       if (last?.uuid) this.lastProcessedMessageUuid = last.uuid;
     } else {
@@ -561,6 +578,7 @@ export class SkillEvolutionReviewService {
       ...ctx.activeSkills.map(formatSkillEvolutionActiveSkill),
       '',
       "Use the parent conversation's already-injected skill instructions and execution trace as the primary evidence.",
+      `Available tools: ${SKILL_EVOLUTION_ALLOWED_TOOLS.join(', ')}. All other tools — MCP, Agent, Bash, and PowerShell — will be denied.`,
       'Inspect the listed active skill roots only when that evidence is missing or you need referenced resources or current file state.',
       'Do not read any other skill root. Do not modify files.',
       ...ctx.roots.map((root) => `- ${root.id}: ${root.dir}`),
@@ -614,8 +632,8 @@ export class SkillEvolutionReviewService {
         { cause: error },
       );
     }
-    const { usage, billing } =
-      buildSkillEvolutionCompletionUsage(completion);
+    const { usage, billingTelemetry } =
+      buildSkillEvolutionCompletionTelemetry(completion);
     await this.emit(
       {
         status: suggestions.length > 0 ? 'suggested' : 'no_change',
@@ -629,7 +647,7 @@ export class SkillEvolutionReviewService {
       },
       ctx,
       completion,
-      billing,
+      billingTelemetry,
     );
   }
 

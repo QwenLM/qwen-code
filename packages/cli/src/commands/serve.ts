@@ -61,6 +61,23 @@ function blockForever(): Promise<never> {
 }
 
 const DEFAULT_SERVE_HOSTNAME = '127.0.0.1';
+const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
+
+export function validateHostedHarnessPullFlags(args: readonly string[]): void {
+  const forbidden = new Set([
+    '--port',
+    '-p',
+    '--hostname',
+    '--tls-cert',
+    '--tls-key',
+  ]);
+  const match = args.find((arg) => forbidden.has(arg.split('=')[0]!));
+  if (match) {
+    throw new Error(
+      `${match.split('=')[0]} is not supported when ${HOSTED_HARNESS_WORK_URL_ENV} is set; pull-mode Hosted Harness runs without a local HTTP listener.`,
+    );
+  }
+}
 
 export function validateManagedLocalFlags(args: readonly string[]): void {
   const supported = new Set([
@@ -279,6 +296,7 @@ interface ServeArgs {
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
+  'openai-logging-dir'?: string | string[];
   'max-sessions'?: number;
   'max-total-sessions'?: number;
   'load-admission': boolean;
@@ -335,6 +353,7 @@ interface ServeArgs {
   'session-reap-interval-ms'?: number;
   'session-idle-timeout-ms'?: number;
   'session-prompt-settled-close-grace-ms'?: number;
+  'max-sessions-per-child'?: number;
   'permission-response-timeout-ms'?: number;
   'external-tool-guard-mode': 'off' | 'required';
   'external-tool-guard-endpoint'?: string;
@@ -405,12 +424,17 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Bearer token required on every request. Falls back to the QWEN_SERVER_TOKEN env var; a non-loopback bind with neither generates an ephemeral token at startup, while loopback keeps the trusted tokenless mode unless --require-auth is set.',
       })
+      .option('openai-logging-dir', {
+        type: 'string',
+        description:
+          'Directory of OpenAI API logs managed by daemon background housekeeping. Defaults to model.openAILoggingDir or <workspace>/logs/openai.',
+      })
       .option('max-sessions', {
         type: 'number',
         description:
           'Cap on concurrent live sessions. New spawn requests beyond this return 503; ' +
           'attach to existing sessions still works. Set to 0 to disable. ' +
-          'Defaults to 32, or to the serve.maxSessions setting (user, system, and ' +
+          'Defaults to 128, or to the serve.maxSessions setting (user, system, and ' +
           'system-defaults scopes only); the flag wins when passed.',
       })
       .option('max-total-sessions', {
@@ -455,9 +479,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         choices: MEMORY_PROJECT_SCOPES,
         description:
-          'Choose how project memory is partitioned. ' +
-          'Defaults to "workspace" so each daemon workspace stays isolated; "git-root" preserves the legacy shared scope. ' +
-          'Overrides QWEN_CODE_MEMORY_PROJECT_SCOPE when provided.',
+          'Deprecated compatibility option. Project memory uses the registered workspace path.',
       })
       .option('max-connections', {
         type: 'number',
@@ -736,11 +758,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Whether the daemon derives a memory-pressure level from its own ' +
           'RSS and V8 heap. `observe` (default) reports the level in daemon ' +
-          'status and raises a status issue when it leaves normal. `off` ' +
-          'still reports the underlying figures but raises no issue, so the ' +
-          'overall status rollup is unchanged — use it while calibrating, or ' +
-          'if you alert on the top-level status. Nothing remediates in ' +
-          'either mode.',
+          'status, raises a status issue when it leaves normal, and at ' +
+          'hard/critical pressure releases eligible detached-retention ' +
+          'entries through the conditional-close guard (attached sessions ' +
+          'and reported background work remain protected; there is no ' +
+          'general heap reduction). `off` still reports the underlying ' +
+          'figures but suppresses both the issue and targeted detached-' +
+          'retention reclamation, leaving the overall status rollup ' +
+          'unchanged.',
       })
       .option('child-heap-mode', {
         choices: ['off', 'observe', 'admit', 'enforce'] as const,
@@ -891,10 +916,20 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       .option('session-prompt-settled-close-grace-ms', {
         type: 'number',
         description:
-          'Grace period after a prompt settles before an otherwise-idle ' +
-          'session may be auto-closed (ms). Poll-based SSE clients use this ' +
-          'window to reconnect without triggering a session rebuild. ' +
-          '0 = disabled (immediate close). Default: 0.',
+          'Grace period after a prompt settles or the last client detaches ' +
+          'before an otherwise-idle session may be auto-closed (ms). Clients ' +
+          'use this window to reconnect without triggering a session rebuild, ' +
+          'unless released early by hard/critical memory pressure, ' +
+          'maxSessions admission eviction, worktree reset, condemned-channel ' +
+          'drain, or explicit teardown. 0 = disabled (immediate close). ' +
+          'Default: 90000.',
+      })
+      .option('max-sessions-per-child', {
+        type: 'number',
+        description:
+          'Maximum live sessions per ACP child process before sharding ' +
+          'to an additional child for the same workspace. ' +
+          '0 = disabled (single child per workspace). Default: 8.',
       })
       .option('permission-response-timeout-ms', {
         type: 'number',
@@ -1042,6 +1077,22 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     if (argv['managed-data-dir'] !== undefined) {
       writeStderrLine('qwen serve: --managed-data-dir requires --managed.');
       process.exit(1);
+    }
+    if (
+      argv.profile === 'hosted-harness' &&
+      process.env[HOSTED_HARNESS_WORK_URL_ENV] !== undefined
+    ) {
+      try {
+        const serveIndex = process.argv.indexOf('serve');
+        if (serveIndex >= 0) {
+          validateHostedHarnessPullFlags(process.argv.slice(serveIndex + 1));
+        }
+      } catch (error) {
+        writeStderrLine(
+          `qwen serve: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        process.exit(1);
+      }
     }
     const managedRuntimeBrokerUrl =
       argv['managed-runtime-broker-url'] ??
@@ -1239,6 +1290,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     const openWithAuth = argv['open-with-auth'];
     const open = argv.open || openWithAuth;
 
+    const rawOpenAILoggingDir = argv['openai-logging-dir'];
+    const lastOpenAILoggingDir = Array.isArray(rawOpenAILoggingDir)
+      ? rawOpenAILoggingDir.at(-1)
+      : rawOpenAILoggingDir;
+
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
     const { runQwenServe } = await import('../serve/run-qwen-serve.js');
@@ -1248,6 +1304,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         hostname: argv.hostname,
         profile: argv.profile,
         token: argv.token,
+        openaiLoggingDir:
+          typeof lastOpenAILoggingDir === 'string' &&
+          lastOpenAILoggingDir.length > 0
+            ? lastOpenAILoggingDir
+            : undefined,
         mode: 'http-bridge',
         maxSessions: argv['max-sessions'],
         ...(argv['max-total-sessions'] !== undefined
@@ -1365,6 +1426,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
                 argv['session-prompt-settled-close-grace-ms'],
             }
           : {}),
+        ...(argv['max-sessions-per-child'] !== undefined
+          ? { maxSessionsPerChild: argv['max-sessions-per-child'] }
+          : {}),
         ...(argv['permission-response-timeout-ms'] !== undefined
           ? {
               permissionResponseTimeoutMs:
@@ -1433,6 +1497,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           );
           await startAgentHostConnection({
             bridge: runtime.bridge,
+            localWorkspaceId: runtime.workspaceId,
             serverUrl: hostTarget.serverUrl,
             workspaceId: hostTarget.workspaceId,
             workspaceCwd: runtime.workspaceCwd,

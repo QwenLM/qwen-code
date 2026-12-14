@@ -162,12 +162,14 @@ export function saveCacheSafeParams(
 }
 
 /**
- * Get the current cache-safe params, or null if not yet captured or owned by
- * another session. Production readers must pass their session id; omitting it
- * is retained for tests and callers that inspect the raw process-global slot.
+ * Get the current cache-safe params, or null if not yet captured, owned by
+ * another session, or saved for a different model. Production readers must pass
+ * their session id; omitting it is retained for tests and callers that inspect
+ * the raw process-global slot.
  */
 export function getCacheSafeParams(
   expectedSessionId?: string,
+  expectedModel?: string,
 ): CacheSafeParams | null {
   if (!currentCacheSafeParams) return null;
   if (
@@ -177,6 +179,12 @@ export function getCacheSafeParams(
     debugLogger.debug(
       `CacheSafeParams session_mismatch: requested=${expectedSessionId}, cached=${currentCacheSafeParams.sessionId ?? '(none)'}`,
     );
+    return null;
+  }
+  if (
+    expectedModel !== undefined &&
+    currentCacheSafeParams.model !== expectedModel
+  ) {
     return null;
   }
   return {
@@ -246,6 +254,7 @@ export function createForkedChat(
   // The fork shares the parent's ToolRegistry; its history rewrites must
   // not touch the parent's loaded-skill tracking.
   forkedChat.isForkedChat = true;
+  forkedChat.scopeInheritedSystemInstructionToModel();
   return forkedChat;
 }
 

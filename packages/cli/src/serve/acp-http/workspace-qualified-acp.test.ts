@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import WebSocket from 'ws';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { type AcpHttpHandle, mountAcpHttp } from './index.js';
 import { DeviceFlowRegistry } from '../auth/device-flow.js';
 import { CdpTunnelRegistry } from '../cdp-tunnel/cdp-tunnel-registry.js';
@@ -861,7 +861,12 @@ describe('workspace-qualified ACP (/workspaces/:workspace/acp)', () => {
       });
 
       expect(response['error']).toBeUndefined();
-      expect(response['result']).toEqual({});
+      expect(response['result']).toMatchObject({
+        sessionId,
+        workspaceCwd: '/ws',
+        attached: false,
+        clientId: expect.any(String),
+      });
       expect(restoreSession).toHaveBeenCalledOnce();
     },
   );

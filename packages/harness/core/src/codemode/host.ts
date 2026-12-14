@@ -24,7 +24,7 @@ import {
   searchRank,
   takeFirstMcpSuccess,
 } from '../tools/discovery-stats.js';
-import { bucketMcpListResultCount } from '../tools/mcp-lazy/result-buckets.js';
+import { bucketMcpListResultCount } from '../tools/mcp-lazy/telemetry.js';
 import {
   MCP_QUALIFIED_NAME_SEPARATOR,
   MCP_TOOL_PREFIX,
@@ -63,7 +63,7 @@ export async function waitForScriptMcpServers(
   code: string,
   signal: AbortSignal,
 ): Promise<void> {
-  const manager = config.getMcpClientManager?.();
+  const manager = config.getSessionMcpManager?.();
   if (!manager) return;
   const servers = DISCOVERY_GLOBALS.test(code)
     ? undefined
@@ -98,6 +98,12 @@ export interface CodeModeSummary extends ScopeSummary {
   };
   /** Writes committed to the store; recorded in the CodeMode result so they follow the conversation. */
   storeWrites?: StoreWrite[];
+  /**
+   * Writes of a cleanly finished script, held until its result is delivered:
+   * the store replays them from recorded results, so an unrecorded write must
+   * never reach memory.
+   */
+  pendingStore?: { writes: StoreWrite[]; commit(): void };
 }
 
 /** Each registry catalog snapshot keeps the indexes of the tool sets scripts searched. */
@@ -183,8 +189,8 @@ export class CodeModeHost implements ScriptHost {
     return value;
   }
 
-  discardResult(value: JsonValue): void {
-    this.scope.discardResult(value);
+  discardResult(value: JsonValue, tooLarge?: boolean): string | undefined {
+    return this.scope.discardResult(value, tooLarge);
   }
 
   async readImage(path: string): Promise<ScriptImage> {
@@ -219,7 +225,7 @@ export class CodeModeHost implements ScriptHost {
     return this.store.snapshot();
   }
 
-  /** Store writes commit only after the scope settled cleanly. */
+  /** Store writes become committable only after the scope settled cleanly. */
   async close(
     status: ScriptStatus,
     storeWrites: readonly StoreWrite[] = [],
@@ -237,15 +243,9 @@ export class CodeModeHost implements ScriptHost {
       !this.storeError &&
       storeWrites.length
     ) {
-      try {
-        this.store.commit(storeWrites);
-        summary.storeWrites = [...storeWrites];
-      } catch (error) {
-        summary.stopReason =
-          error instanceof Error
-            ? error.message
-            : 'Unable to commit script state';
-      }
+      const store = this.store;
+      const writes = [...storeWrites];
+      summary.pendingStore = { writes, commit: () => store.commit(writes) };
     }
     if (
       calls &&
@@ -333,7 +333,7 @@ export class CodeModeHost implements ScriptHost {
       else byServer.set(entry.namespace, [entry.name]);
     }
     if (!byServer.size) return [];
-    const manager = this.ctx.agentLoopContext!.config.getMcpClientManager?.();
+    const manager = this.ctx.agentLoopContext!.config.getSessionMcpManager?.();
     const servers = manager?.getMcpServers?.() ?? {};
     return [...byServer].map(([name, tools]) => {
       const description = servers[name]?.description?.trim();

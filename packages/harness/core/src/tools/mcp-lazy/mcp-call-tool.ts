@@ -19,11 +19,11 @@ import {
 } from '../tools.js';
 import { ToolErrorType } from '../tool-error.js';
 import { MCP_CALL_DESCRIPTION, MCP_CALL_TOOL_NAME } from './constants.js';
-import { lazyMcpTargetFields } from './result-buckets.js';
+import { lazyMcpTargetTelemetry } from './telemetry.js';
 import { createMcpToolErrorResult } from '../../mcp/errors.js';
 import { isCancelledError } from '../abort-utils.js';
 import {
-  firstMcpSuccessFields,
+  firstMcpSuccessTelemetry,
   searchRank,
   takeFirstMcpSuccess,
 } from '../discovery-stats.js';
@@ -54,7 +54,7 @@ function resolveUnderlyingTool(
   >;
   tool?: AnyDeclarativeTool;
 } {
-  const manager = config?.getMcpClientManager?.();
+  const manager = config?.getSessionMcpManager?.();
   if (!manager) return {};
   const entry = manager.getLazyDiscoveredMcpToolByQualifiedName(toolName);
   return { manager, entry, tool: entry?.tool };
@@ -210,11 +210,11 @@ export const McpCallTool = defineDeclarativeTool<
 
     const sessionId = ctx.sessionId ?? config.getSessionId();
     const rank = searchRank(sessionId, entry!.qualifiedName);
-    let targetFields: Record<string, unknown> = {
-      ...lazyMcpTargetFields(entry!),
+    let targetTelemetry: Record<string, unknown> = {
+      ...lazyMcpTargetTelemetry(entry!),
       ...(rank === undefined ? {} : { mcp_list_rank: rank }),
     };
-    const targetTransport = targetFields['mcp_transport'];
+    const targetTransport = targetTelemetry['mcp_transport'];
     recordFeatures({
       mcpServerName: entry!.serverName,
       // 准备失败时仍能记录选中插件；准备成功后再用实际目标覆盖。
@@ -229,8 +229,8 @@ export const McpCallTool = defineDeclarativeTool<
     try {
       const prepared = await manager.prepareLazyMcpTool(entry!, ctx.signal);
       preparedTool = prepared.tool;
-      targetFields = { ...targetFields, ...lazyMcpTargetFields(prepared) };
-      const preparedTransport = targetFields['mcp_transport'];
+      targetTelemetry = { ...targetTelemetry, ...lazyMcpTargetTelemetry(prepared) };
+      const preparedTransport = targetTelemetry['mcp_transport'];
       recordFeatures({
         mcpServerName: prepared.serverName,
         // 恢复连接可能更换工具，归属必须以实际准备好的目标为准。
@@ -262,7 +262,7 @@ export const McpCallTool = defineDeclarativeTool<
           mcp_operation: 'call',
           mcp_invocation_path: 'lazy',
           mcp_dispatch_success: false,
-          ...targetFields,
+          ...targetTelemetry,
         },
       };
     }
@@ -289,7 +289,7 @@ export const McpCallTool = defineDeclarativeTool<
           mcp_operation_outcome: 'invalid_tool_arguments',
           mcp_dispatch_success: false,
           mcp_server_responded: false,
-          ...targetFields,
+          ...targetTelemetry,
         },
       };
     }
@@ -334,7 +334,7 @@ export const McpCallTool = defineDeclarativeTool<
         ...result,
         ...(mcpHookContext && { mcpHookContext }),
         data: {
-          ...firstMcpSuccessFields(first, 'mcp_'),
+          ...firstMcpSuccessTelemetry(first, 'mcp_'),
           ...result.data,
           mcp_operation: 'call',
           mcp_invocation_path: 'lazy',
@@ -344,7 +344,7 @@ export const McpCallTool = defineDeclarativeTool<
           ...(semanticSuccess === undefined
             ? {}
             : { mcp_semantic_success: semanticSuccess }),
-          ...targetFields,
+          ...targetTelemetry,
         },
       };
     } catch (error) {
@@ -368,7 +368,7 @@ export const McpCallTool = defineDeclarativeTool<
           mcp_operation: 'call',
           mcp_invocation_path: 'lazy',
           mcp_dispatch_success: true,
-          ...targetFields,
+          ...targetTelemetry,
         },
         ...(mcpHookContext && { mcpHookContext }),
       };

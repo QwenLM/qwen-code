@@ -20,7 +20,7 @@ describe('waiting for MCP discovery', () => {
   it('waits for the servers a script references, or all of them for discovery', async () => {
     const whenDiscovered = vi.fn(async () => {});
     const config = {
-      getMcpClientManager: () => ({ whenDiscovered }),
+      getSessionMcpManager: () => ({ whenDiscovered }),
     } as unknown as Config;
     const signal = new AbortController().signal;
     await waitForScriptMcpServers(config, 'text(1);', signal);
@@ -38,7 +38,7 @@ describe('waiting for MCP discovery', () => {
   it('stops waiting after the bound or when the script is cancelled', async () => {
     vi.useFakeTimers();
     const config = {
-      getMcpClientManager: () => ({
+      getSessionMcpManager: () => ({
         whenDiscovered: () => new Promise<void>(() => {}),
       }),
     } as unknown as Config;

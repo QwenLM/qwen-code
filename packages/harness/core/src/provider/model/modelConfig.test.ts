@@ -51,7 +51,22 @@ describe('resolveSelectedModelConfig', () => {
     },
   );
 
-  it('does not invent a medium effort when the model only supports low/high', () => {
+  it.each([
+    { supported: true, supportedEfforts: ['low', 'high'] },
+    { supported: true, supportedEfforts: [] },
+    { supported: false, supportedEfforts: [] },
+  ] satisfies Array<Model['capabilities']['reasoning']>)(
+    'preserves an explicit effort independently of local reasoning capabilities: %j',
+    (reasoning) => {
+      expect(resolveSelectedModelConfig({
+        ...model,
+        capabilities: { ...model.capabilities, reasoning },
+        defaultModelConfig: { reasoning: { effort: 'low' } },
+      }, { reasoning: { effort: 'max' } }).reasoning?.effort).toBe('max');
+    },
+  );
+
+  it('does not invent a medium effort when no effort is supplied and the model only supports low/high', () => {
     const limited: Model = {
       ...model,
       capabilities: {
@@ -60,7 +75,7 @@ describe('resolveSelectedModelConfig', () => {
       },
     };
     expect(
-      resolveSelectedModelConfig(limited, { reasoning: { effort: 'max' } }),
+      resolveSelectedModelConfig(limited),
     ).toMatchObject({ reasoning: {} });
   });
 
@@ -106,13 +121,13 @@ describe('resolveSelectedModelConfig', () => {
       reasoning: { effort: 'high', thinking: { type: 'enabled', budgetTokens: 8192 }, preserve: false },
       sampling: { temperature: 0.2, stop: ['END'] },
     })).toEqual({
-      reasoning: { effort: 'none', preserve: false },
+      reasoning: { effort: 'high', preserve: false },
       context: { contextWindow: 256000, maxOutputTokens: 1024 },
       sampling: { temperature: 0.2, stop: ['END'] },
     });
   });
 
-  it('disables thinking for models without reasoning and accepts a bounded untiered window', () => {
+  it('defaults to disabled thinking for models without reasoning and accepts a bounded untiered window', () => {
     expect(
       resolveSelectedModelConfig(
         {
@@ -123,7 +138,7 @@ describe('resolveSelectedModelConfig', () => {
             contextWindows: [],
           },
         },
-        { reasoning: { effort: 'high' }, context: { contextWindow: 64000 } },
+        { context: { contextWindow: 64000 } },
       ),
     ).toEqual({ reasoning: { effort: 'none' }, context: { contextWindow: 64000 } });
   });

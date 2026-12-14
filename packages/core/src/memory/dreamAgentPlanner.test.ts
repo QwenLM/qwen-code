@@ -125,6 +125,7 @@ describe('dreamAgentPlanner', () => {
 
     expect(prompt).toContain('`pinned/`');
     expect(prompt).toContain('Skip `pinned/` during Dream');
+    expect(prompt).toContain('Skip `archive/` during Dream');
     expect(prompt).toContain('description`, `category`, `usage_scenarios`');
     expect(prompt).toContain('2-6 discriminative retrieval terms');
     expect(prompt).toContain('at most 64 characters');
@@ -132,9 +133,9 @@ describe('dreamAgentPlanner', () => {
       expect(prompt).toContain(category);
     }
     expect(prompt).toContain(
-      'Do not intentionally remove existing index entries for valid `pinned/` files',
+      'never use a pinned file as a merge target or deletion candidate',
     );
-    expect(prompt).toContain('normal index limits still apply');
+    expect(prompt).toContain('The runtime generates the project index');
   });
 
   it('gives the Dream agent a manifest example the runtime accepts', async () => {

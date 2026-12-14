@@ -34,7 +34,7 @@ import {
   createToolResultMessage,
   createUserMessage,
   FatalCancellationError,
-  sessionStatsService as uiTelemetryService,
+  uiTelemetryService,
   type Message,
   type SDKMessage,
 } from '@qwen-code/core';
@@ -229,7 +229,7 @@ describe('runSessionCompactCommand：帧序与 worker 逐条对应', () => {
     expect(result.newHistory).toEqual(before);
   });
 
-  it('成功压缩后清零 UI 统计的上次 prompt token 计数（旧值已失真）', async () => {
+  it('成功压缩后清零遥测的上次 prompt token 计数（旧值已失真）', async () => {
     uiTelemetryService.setLastPromptTokenCount(45_000);
     const { compactor } = makeCompactor();
     await collect(undefined, compactor);

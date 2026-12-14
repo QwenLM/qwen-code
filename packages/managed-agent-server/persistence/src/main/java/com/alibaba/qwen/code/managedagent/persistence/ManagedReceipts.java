@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -50,13 +51,36 @@ final class ManagedReceipts {
             String scopeId,
             String idempotencyKey,
             boolean lock) {
+        return find(jdbc, namespace, tenant, scopeKind, scopeId, idempotencyKey,
+                lock ? " FOR UPDATE" : "");
+    }
+
+    static Receipt findShared(
+            JdbcTemplate jdbc,
+            ReceiptNamespace namespace,
+            String tenant,
+            ReceiptScope scopeKind,
+            String scopeId,
+            String idempotencyKey) {
+        return find(jdbc, namespace, tenant, scopeKind, scopeId, idempotencyKey,
+                shareLockClause(jdbc));
+    }
+
+    private static Receipt find(
+            JdbcTemplate jdbc,
+            ReceiptNamespace namespace,
+            String tenant,
+            ReceiptScope scopeKind,
+            String scopeId,
+            String idempotencyKey,
+            String lockClause) {
         List<Receipt> rows =
                 jdbc.query(
                         "SELECT tenant_id, scope_id, idempotency_key, request_digest, session_id,"
                             + " turn_id, state, session_status_before, actor_id, is_workspace_bound, gmt_create,"
                             + " gmt_modified, operation, result_json, result_operation_ref FROM ma_request_receipt WHERE receipt_key = ? AND namespace = ?"
                             + " AND tenant_id = ? AND scope_ref = ?"
-                                + (lock ? " FOR UPDATE" : ""),
+                                + lockClause,
                         (row, index) -> new Receipt(
                                 ManagedSchemaRows.identity(row, "tenant_id"),
                                 ManagedSchemaRows.identity(row, "scope_id"),
@@ -210,6 +234,24 @@ final class ManagedReceipts {
                 operation,
                 key,
                 lock);
+    }
+
+    static Receipt commandShared(
+            JdbcTemplate jdbc, String tenant, String operation, String key) {
+        return findShared(
+                jdbc,
+                ReceiptNamespace.SESSION_COMMAND,
+                tenant,
+                ReceiptScope.TENANT,
+                operation,
+                key);
+    }
+
+    private static String shareLockClause(JdbcTemplate jdbc) {
+        // H2 has no FOR SHARE syntax; MySQL keeps a shared current read without S->X upgrades.
+        Boolean h2 = jdbc.execute((ConnectionCallback<Boolean>) connection ->
+                "H2".equals(connection.getMetaData().getDatabaseProductName()));
+        return Boolean.TRUE.equals(h2) ? " FOR UPDATE" : " FOR SHARE";
     }
 
     static void insertCreation(

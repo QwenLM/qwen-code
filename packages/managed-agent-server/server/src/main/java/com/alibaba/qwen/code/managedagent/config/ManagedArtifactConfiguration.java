@@ -1,7 +1,11 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ManagedArtifactPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.event.MaterializePassTrigger;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
+import com.alibaba.qwen.code.managedagent.extensions.DefaultManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -11,8 +15,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
-
-import java.util.concurrent.ScheduledFuture;
 
 @Configuration
 public class ManagedArtifactConfiguration {
@@ -139,28 +141,34 @@ public class ManagedArtifactConfiguration {
     }
 
     /**
-     * The 100 ms materialize pass runs sequential JDBC transactions; sharing
-     * the one-thread default scheduler would delay turn recovery by a whole
-     * pass whenever a materialization stalls.
+     * The materialize pass runs sequential JDBC transactions; sharing the
+     * one-thread default scheduler would delay turn recovery by a whole pass
+     * whenever a materialization stalls.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler messageMaterializerScheduler(ThreadPoolTaskSchedulerBuilder builder) {
         return singleThreadScheduler(builder, "message-materialize-");
     }
 
-    // The cadence is the typed Events.materializeInterval field, bound from
+    // The spacing is the typed Events.materializeInterval field, bound from
     // qwen.managed-agent.events.materialize-interval (application.yml ships
     // '100ms') with a 100 ms field default for property-less boots — one
     // driving source, no annotation placeholder to drift from.
-    @Bean(destroyMethod = "cancel")
-    public ScheduledFuture<?> messageMaterializerTask(
+    @Bean
+    public MaterializePassTrigger messageMaterializerTrigger(
             @Qualifier("messageMaterializerScheduler")
                     ThreadPoolTaskScheduler messageMaterializerScheduler,
-            MessageMaterializer materializer,
             ManagedAgentProperties properties) {
-        return messageMaterializerScheduler.scheduleWithFixedDelay(
-                materializer::materialize,
-                properties.getEvents().getMaterializeInterval());
+        return new MaterializePassTrigger(messageMaterializerScheduler,
+                properties.getEvents().getMaterializeInterval(),
+                properties.getEvents().getDeltaMaterializeDelay());
+    }
+
+    @Bean(destroyMethod = "close")
+    public AutoCloseable messageMaterializerTask(
+            MaterializePassTrigger messageMaterializerTrigger,
+            MessageMaterializer materializer) {
+        return messageMaterializerTrigger.start(materializer::materialize);
     }
 
     /**
@@ -203,5 +211,13 @@ public class ManagedArtifactConfiguration {
                         && publishOriginal(tenantId, workspaceId, sessionId);
             }
         };
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ManagedExtensionPermissionPolicy.class)
+    public ManagedExtensionPermissionPolicy managedExtensionPermissionPolicy(
+            ManagedAgentProperties properties,
+            HarnessRules harnessRules) {
+        return new DefaultManagedExtensionPermissionPolicy(properties, harnessRules);
     }
 }

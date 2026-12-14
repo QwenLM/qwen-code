@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.channel.ManagedChannelService;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -32,7 +33,6 @@ public final class HostedChannelCrashFixtureMain {
         String cli = args[2];
         String tenant = args[3];
         int internalPort = Integer.parseInt(args[4]);
-        int brokerPort = Integer.parseInt(args[5]);
         // --server.port=0: the sibling convention — nobody reads the public
         // port (the control surface is a second application level), so there
         // is no reason to pre-reserve one through a TOCTOU window.
@@ -48,16 +48,14 @@ public final class HostedChannelCrashFixtureMain {
                         "FG7C_MYSQL_PASSWORD", ""),
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + internalPort,
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=workspace-0",
                 "--qwen.managed-agent.harness.enabled=true",
-                "--qwen.managed-agent.harness.base-url=" + System.getenv(
-                        "FG7C_HARNESS_URL"),
                 "--qwen.managed-agent.harness.token=fg7-harness-token",
                 "--qwen.managed-agent.harness.capability-digest=sha256:"
                         + "a".repeat(64),
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=" + brokerPort,
                 "--qwen.managed-agent.runtime-broker.token=fg7-broker-token",
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -117,6 +115,11 @@ public final class HostedChannelCrashFixtureMain {
             } catch (RuntimeException failure) {
                 respondFailure(exchange, failure);
             }
+            exchange.close();
+        });
+        control.createContext("/control/harness-ready", exchange -> {
+            int status = spring.getBean(HarnessConnector.class).awaitsContract() ? 503 : 204;
+            exchange.sendResponseHeaders(status, -1);
             exchange.close();
         });
         control.start();

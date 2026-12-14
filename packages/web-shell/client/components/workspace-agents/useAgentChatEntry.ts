@@ -36,10 +36,11 @@ const ROSTER_TTL_MS = 5_000;
  * not; a token followed by `/` is a path, not a mention.
  */
 export function mentionTokens(text: string): string[] {
-  const pattern = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
+  const pattern =
+    /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
   return [...text.matchAll(pattern)]
     .filter((match) => text[(match.index ?? 0) + match[0].length] !== '/')
-    .map((match) => match[1].toLowerCase());
+    .flatMap((match) => (match[1] ? [match[1].toLowerCase()] : []));
 }
 
 /**
@@ -197,6 +198,7 @@ export function useAgentChatEntry({
   sessionApiFor,
   ensureSession,
   onSubmit,
+  onMentionAccepted,
   onError,
   onCreateAgent,
   sessionId,
@@ -220,8 +222,11 @@ export function useAgentChatEntry({
    * same lazy creation an ordinary first prompt goes through), with the
    * workspace it was created in.
    */
-  ensureSession: () => Promise<AgentMentionSession | string | undefined>;
+  ensureSession: () => Promise<
+    AgentMentionSession | string | { paused: true } | undefined
+  >;
   onSubmit: Submit;
+  onMentionAccepted?: (sessionId: string) => void;
   onError: (message: string) => void;
   /** Offered as the picker's last item: open the New agent page. */
   onCreateAgent?: () => void;
@@ -474,8 +479,22 @@ export function useAgentChatEntry({
           // workspace settles on the new session's), so no staleness check
           // from here on: the message belongs to the session just created.
           const ensured = await ensureSessionRef.current();
+          if (
+            ensured &&
+            typeof ensured === 'object' &&
+            'paused' in ensured &&
+            ensured.paused
+          ) {
+            // Overload pause was already surfaced by ensureSession; keep the
+            // draft without throwing a contradictory collab.mention.noSession.
+            return;
+          }
           const target: AgentMentionSession | undefined =
-            typeof ensured === 'string' ? { sessionId: ensured } : ensured;
+            typeof ensured === 'string'
+              ? { sessionId: ensured }
+              : ensured && 'paused' in ensured
+                ? undefined
+                : ensured;
           releaseDetachedSession = target?.release;
           if (!target?.sessionId)
             throw new Error(t('collab.mention.noSession'));
@@ -526,6 +545,7 @@ export function useAgentChatEntry({
             clientMessageId,
           });
           unsettledMention.current = undefined;
+          onMentionAccepted?.(targetSessionId);
           commit?.();
           // ...unless a main-model turn is running: the record waits for it
           // to settle, and the message is shown as pending until it lands.
@@ -568,6 +588,7 @@ export function useAgentChatEntry({
       token,
       client,
       onSubmit,
+      onMentionAccepted,
       listAgents,
       listSquads,
       t,
