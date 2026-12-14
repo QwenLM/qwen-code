@@ -1508,7 +1508,10 @@ export class HostedWorkspaceBroker {
           deadline - Date.now() > CONTENTION_RETRY_DELAY_MS
         ) {
           await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, retrySignal);
-          if (!retrySignal?.aborted) {
+          // A late retry timer can wake the loop past the deadline, where the
+          // next request would be granted a 1 ms budget and turn a confirmed
+          // refusal into an uncertain start.
+          if (!retrySignal?.aborted && Date.now() < deadline) {
             continue;
           }
         }

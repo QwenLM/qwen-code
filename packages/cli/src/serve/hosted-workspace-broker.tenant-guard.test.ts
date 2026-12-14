@@ -138,6 +138,29 @@ it('does not retry 503 tenant_guard_contended when retryable is false', async ()
   expect(calls).toBe(1);
 });
 
+it.each([
+  { status: 500, code: 'tenant_guard_contended' },
+  { status: 503, code: 'runtime_broker_overloaded' },
+])(
+  'does not retry a retryable $status $code outside the contention envelope',
+  async ({ status, code }) => {
+    let calls = 0;
+    const broker = await fixture(() => {
+      calls++;
+      return {
+        code: status,
+        body: { error: 'Refused.', code, retryable: true },
+      };
+    });
+
+    await expect(broker.authorizeLifecycle()).rejects.toMatchObject({
+      status,
+      code,
+    });
+    expect(calls).toBe(1);
+  },
+);
+
 it('bounds tenant_guard_contended retries to one request budget and preserves the refusal in executeV3', async () => {
   vi.useFakeTimers({ now: 1_790_000_000_000 });
   let starts = 0;
@@ -189,6 +212,68 @@ it('bounds tenant_guard_contended retries to one request budget and preserves th
   });
   expect(starts).toBeGreaterThan(3);
   expect(starts).toBeLessThanOrEqual(120);
+  expect(statusReads).toBe(0);
+});
+
+it('throws the refusal when a late retry wake-up lands past the request budget', async () => {
+  const start = 1_790_000_000_000;
+  vi.useFakeTimers({ now: start });
+  const deadline = start + 30_000;
+  let starts = 0;
+  let statusReads = 0;
+  let lateWakeUps = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (input) => {
+      if (String(input).endsWith(':start')) starts++;
+      else statusReads++;
+      return Response.json(
+        {
+          error: 'Tenant guard is contended; retry.',
+          code: 'tenant_guard_contended',
+          retryable: true,
+        },
+        { status: 503 },
+      );
+    }),
+  );
+  // A real timer can fire after its deadline. Model that by moving the clock
+  // past the budget exactly as the contention wait resolves.
+  const fakeSetTimeout = globalThis.setTimeout;
+  vi.stubGlobal('setTimeout', (fn: () => void, ms?: number) =>
+    fakeSetTimeout(() => {
+      if (ms === 250) {
+        lateWakeUps++;
+        vi.setSystemTime(deadline + 1);
+      }
+      fn();
+    }, ms),
+  );
+
+  const broker = new HostedWorkspaceBroker(
+    { baseUrl: 'http://127.0.0.1:8080', token: 'broker-token' },
+    key,
+    'turn',
+  );
+  const settled = broker
+    .executeV3(
+      'execution',
+      '{"toolName":"run_shell_command","input":{}}',
+      'publication',
+      'token',
+      new AbortController().signal,
+    )
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(1_000);
+  const error = await settled;
+
+  expect(lateWakeUps).toBe(1);
+  expect(error).toBeInstanceOf(HostedWorkspaceBrokerRejection);
+  expect(error).toMatchObject({
+    status: 503,
+    code: 'tenant_guard_contended',
+  });
+  expect(starts).toBe(1);
   expect(statusReads).toBe(0);
 });
 
