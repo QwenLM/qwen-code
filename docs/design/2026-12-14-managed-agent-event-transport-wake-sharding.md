@@ -17,12 +17,12 @@ Because RocketMQ LiteTopic delivers each LiteTopic strictly FIFO to one consumer
 - Partition the shared wake-bootstrap lane across a configurable fixed number of LiteTopic shards (`qwen.managed-agent.event-transport.wake-bootstrap-shards`, range `1..256`, default `16`).
 - Route each `wake.requested` envelope deterministically by `sessionId` to its shard (`<base>-0` .. `<base>-(N-1)` when `N > 1`, or bare `<base>` when `N == 1` for backward compatibility).
 - Subscribe every control-plane node's shared `wake-bootstrap` consumer to all configured shards on startup and `#14249` background reconnect, without requiring any new RocketMQ topics or consumer groups.
-- Keep invalid shard counts (`< 1` or `> 256`) and blank `wake-bootstrap-lite-topic` fail-closed at startup and in Helm rendering.
+- Keep invalid shard counts (`< 1` or `> 256`), blank `wake-bootstrap-lite-topic`, and derived shard names exceeding RocketMQ's 64-character LiteTopic limit (`<base>` at `1` shard or `<base>-(N-1)` when sharded) fail-closed at startup and in Helm rendering.
 - Verify in `EventTransportMultiNodeGate` that while a crashed node's shard waits on broker dead-client expiry, an unrelated Session on a different shard activates immediately on the surviving node.
 
 ### Non-Goals
 
-- Changing broker-side dead-client expiry settings or introducing a separate NORMAL RocketMQ topic.
+- Changing broker-side dead-client expiry settings (`channelExpiredTimeout`, 2 minutes by default — documented as an operator tuning note in `deploy/kubernetes/README.md`) or introducing a separate NORMAL RocketMQ topic.
 - Eliminating the ~2-minute broker redelivery window for the single shard that the crashed node held (SQL `WakeRecovery` continues to bound recovery for pending wake inputs independently of RocketMQ).
 - Implementing producer retry buffering (tracked separately in `#14250`).
 
@@ -45,7 +45,7 @@ Because RocketMQ LiteTopic delivers each LiteTopic strictly FIFO to one consumer
   - `LiteTopicEventTransport`: routes `wake.requested` through `WakeBootstrapLanes.liteTopicFor(...)` (existing 4-arg constructors default to `1` shard for backward compatibility).
   - `RocketMqEventClients`: validates `wakeBootstrapLiteTopic` and `wakeBootstrapShards` in `clientConfiguration(...)`, wires shard count into `LiteTopicEventTransport`, and subscribes all shards in `buildAndSubscribeWakeConsumer(...)` on startup and reconnect.
 - **`packages/managed-agent-server/server`**: `ManagedAgentProperties.EventTransport` binds `wakeBootstrapShards` (default `16`); `application.yml` binds `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS`.
-- **`deploy/kubernetes/chart/`**: `values.yaml` adds `eventTransport.wakeBootstrapShards: 16`, `_helpers.tpl` validates integer `1..256` (supporting Helm 3.18+ `json.Number` and Helm 4.x numeric types), and `deployment.yaml` injects `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS` into the `server` container only.
+- **`deploy/kubernetes/chart/`**: `values.yaml` adds `eventTransport.wakeBootstrapShards: 16`, `_helpers.tpl` validates integer `1..256` (supporting Helm 3.18+ `json.Number` and Helm 4.x numeric types) and enforces the 64-character maximum on the longest derived shard name, and `deployment.yaml` injects `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS` into the `server` container only.
 - **Configuration reference**: `configuration-descriptions.json` and regenerated `docs/users/managed-agent-configuration-reference{,.zh-CN}.md`.
 
 ## 5. Verification Plan and Acceptance Criteria
@@ -59,5 +59,5 @@ Because RocketMQ LiteTopic delivers each LiteTopic strictly FIFO to one consumer
 ### Acceptance Criteria
 
 - Default enabled deployments subscribe all 16 shards (`qwen-wake-bootstrap-0` .. `qwen-wake-bootstrap-15`) and route every `wake.requested` deterministically by `sessionId`.
-- Setting `wake-bootstrap-shards=1` uses bare `wake-bootstrap-lite-topic`; values outside `1..256` fail fast at startup and during Helm template rendering.
+- Setting `wake-bootstrap-shards=1` uses bare `wake-bootstrap-lite-topic`; values outside `1..256`, or combinations whose longest derived LiteTopic name exceeds 64 characters, fail fast at startup and during Helm template rendering.
 - In `EventTransportMultiNodeGate`, crashing a node with an unacknowledged wake delays only its shard; an unrelated Session on another shard activates immediately on the surviving node.

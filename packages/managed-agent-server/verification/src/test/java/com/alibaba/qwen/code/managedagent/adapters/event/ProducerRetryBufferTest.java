@@ -14,10 +14,16 @@ import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.apis.producer.SendReceipt;
 import org.apache.rocketmq.client.java.exception.BadRequestException;
 import org.apache.rocketmq.client.java.exception.ForbiddenException;
+import org.apache.rocketmq.client.java.exception.LiteSubscriptionQuotaExceededException;
 import org.apache.rocketmq.client.java.exception.LiteTopicQuotaExceededException;
 import org.apache.rocketmq.client.java.exception.NotFoundException;
+import org.apache.rocketmq.client.java.exception.PayloadEmptyException;
 import org.apache.rocketmq.client.java.exception.PayloadTooLargeException;
+import org.apache.rocketmq.client.java.exception.PaymentRequiredException;
 import org.apache.rocketmq.client.java.exception.ProxyTimeoutException;
+import org.apache.rocketmq.client.java.exception.RequestHeaderFieldsTooLargeException;
+import org.apache.rocketmq.client.java.exception.TooManyRequestsException;
+import org.apache.rocketmq.client.java.exception.UnauthorizedException;
 import org.apache.rocketmq.client.java.exception.UnsupportedException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -249,27 +255,40 @@ class ProducerRetryBufferTest {
                 CompletableFuture.failedFuture(new IllegalArgumentException("bad arg")),
                 CompletableFuture.failedFuture(new CompletionException(
                         new BadRequestException(40014, "req-wrapped", "wrapped bad"))),
+                CompletableFuture.failedFuture(new UnauthorizedException(40100, "req-unauth", "unauthorized")),
+                CompletableFuture.failedFuture(new PaymentRequiredException(40200, "req-pay", "payment required")),
                 CompletableFuture.failedFuture(new ForbiddenException(40300, "req-forbid", "acl denied")),
                 CompletableFuture.failedFuture(new NotFoundException(40400, "req-missing", "topic gone")),
+                CompletableFuture.failedFuture(new PayloadEmptyException(40008, "req-empty", "empty body")),
+                CompletableFuture.failedFuture(new RequestHeaderFieldsTooLargeException(
+                        43100, "req-hdr", "headers too large")),
                 CompletableFuture.failedFuture(new LiteTopicQuotaExceededException(
                         42901, "req-quota", "lite topic quota exceeded")),
-                CompletableFuture.completedFuture(null));
+                CompletableFuture.failedFuture(new LiteSubscriptionQuotaExceededException(
+                        42902, "req-sub-quota", "lite sub quota exceeded")),
+                CompletableFuture.completedFuture(null),
+                CompletableFuture.failedFuture(new TooManyRequestsException(42900, "req-429", "throttled")));
 
         ProducerRetryBuffer directBuffer = new ProducerRetryBuffer(
                 () -> producer, REAL_PROVIDER, TOPIC, 8,
                 clock::get, Duration.ofSeconds(1), Duration.ofSeconds(4));
 
-        for (long seq = 1; seq <= 7; seq++) {
+        for (long seq = 1; seq <= 12; seq++) {
             directBuffer.publish("s1",
                     envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", seq), ManagedTracer.NOOP);
         }
         assertEquals(0, directBuffer.bufferedCount());
-        assertEquals(7L, directBuffer.droppedCount());
+        assertEquals(12L, directBuffer.droppedCount());
         // Next healthy publish sends directly without entering backoff.
         directBuffer.publish("s1",
-                envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 8), ManagedTracer.NOOP);
-        verify(producer, times(8)).sendAsync(any());
+                envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 13), ManagedTracer.NOOP);
+        verify(producer, times(13)).sendAsync(any());
         assertEquals(0, directBuffer.bufferedCount());
+        // 429 throttling stays retryable (buffered rather than dropped).
+        directBuffer.publish("s1",
+                envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 14), ManagedTracer.NOOP);
+        assertEquals(1, directBuffer.bufferedCount());
+        assertEquals(12L, directBuffer.droppedCount());
 
         // Message build failure is deterministic and must drop immediately without entering the buffer.
         ClientServiceProvider failingProvider = mock(ClientServiceProvider.class);
@@ -560,6 +579,19 @@ class ProducerRetryBufferTest {
                     .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("dropped"))
                     .count();
             assertEquals(5L, permanentWarns);
+            // A healthy direct send resets the permanent-drop episode so a subsequent incident warns again.
+            when(refusingProducer.sendAsync(any())).thenReturn(
+                    CompletableFuture.completedFuture(null),
+                    CompletableFuture.failedFuture(new PayloadTooLargeException(41300, "req-p2", "too large")));
+            int beforePermanentEpisode2 = appender.list.size();
+            permanentBuffer.publish("s1",
+                    envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 11), ManagedTracer.NOOP);
+            permanentBuffer.publish("s1",
+                    envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 12), ManagedTracer.NOOP);
+            long permanentEpisode2Warns = appender.list.subList(beforePermanentEpisode2, appender.list.size()).stream()
+                    .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("dropped"))
+                    .count();
+            assertEquals(1L, permanentEpisode2Warns);
 
             int beforeDisabled = appender.list.size();
             ProducerRetryBuffer disabledBuffer = new ProducerRetryBuffer(
@@ -573,6 +605,15 @@ class ProducerRetryBufferTest {
                     .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("dropped"))
                     .count();
             assertEquals(5L, disabledWarns);
+            // Reconnecting resets the capacity=0 drop episode so a future outage warns again.
+            disabledBuffer.onProducerConnected();
+            int beforeDisabledEpisode2 = appender.list.size();
+            disabledBuffer.publish("s1",
+                    envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 11), ManagedTracer.NOOP);
+            long disabledEpisode2Warns = appender.list.subList(beforeDisabledEpisode2, appender.list.size()).stream()
+                    .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("dropped"))
+                    .count();
+            assertEquals(1L, disabledEpisode2Warns);
         } finally {
             logger.detachAppender(appender);
             appender.stop();
