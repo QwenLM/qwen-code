@@ -58,9 +58,11 @@ describe('per-tool records identity', () => {
     const tool = group?.tools[0];
     expect(tool?.callId).toBe('call_1');
     expect(tool?.sourceRecordIds).toEqual(['perm-1', 'tool-1']);
+    // Sub-nodes carry their own call's records so nested locate can read them.
+    expect(tool?.subTools?.[0]?.sourceRecordIds).toEqual(['child-1']);
   });
 
-  it('falls back to the first block when no own-call block carries records', () => {
+  it('stamps records from the own-call tool block', () => {
     const messages = transcriptBlocksToDaemonMessages(
       [
         block({

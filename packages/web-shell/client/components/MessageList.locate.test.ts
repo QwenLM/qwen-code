@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../adapters/types';
 import {
+  displayItemMatchesLocateTarget,
   findCollapsedBackgroundRoundGroupId,
   findDisplayItemIndex,
   groupParallelAgents,
@@ -137,6 +138,73 @@ describe('findDisplayItemIndex exact identity outranks records', () => {
     // Folded thought: the standalone row is gone, records resolve the group.
     const folded = groupParallelAgents([group]);
     expect(findDisplayItemIndex(folded, 'th-1', undefined, ['rec-1'])).toBe(0);
+  });
+});
+
+describe('nested call identity inside parallel agents', () => {
+  const nestedAgent = (
+    id: string,
+    childRecords?: string[],
+  ): Extract<Message, { role: 'tool_group' }> => ({
+    id,
+    role: 'tool_group',
+    sourceRecordIds: [`rec-${id}`],
+    tools: [
+      {
+        callId: `parent-${id}`,
+        toolName: 'Agent',
+        status: 'completed',
+        args: { description: `task ${id}` },
+        sourceRecordIds: [`rec-${id}`],
+        subTools: [
+          {
+            callId: 'nested',
+            toolName: 'Read',
+            status: 'completed',
+            ...(childRecords ? { sourceRecordIds: childRecords } : {}),
+          },
+        ],
+      },
+    ],
+  });
+
+  it('reads the records of the sub-node that owns the call id', () => {
+    const items = groupParallelAgents([
+      nestedAgent('a-1', ['rec-child']),
+      nestedAgent('a-2', ['rec-child']),
+    ]);
+    expect(items[0].type).toBe('parallel_agents');
+    expect(findDisplayItemIndex(items, 'a-1', 'nested', ['rec-child'])).toBe(0);
+    // Another occurrence's child records must not land on this row.
+    expect(findDisplayItemIndex(items, 'a-1', 'nested', ['rec-other'])).toBe(
+      -1,
+    );
+  });
+
+  it('flashes the nested row only for the owning occurrence', () => {
+    const items = groupParallelAgents([
+      nestedAgent('a-1', ['rec-child']),
+      nestedAgent('a-2', ['rec-child']),
+    ]);
+    expect(
+      displayItemMatchesLocateTarget(items[0]!, {
+        messageId: 'a-1',
+        callId: 'nested',
+        records: ['rec-child'],
+      }),
+    ).toBe(true);
+    expect(
+      displayItemMatchesLocateTarget(items[0]!, {
+        messageId: 'a-1',
+        callId: 'nested',
+        records: ['rec-other'],
+      }),
+    ).toBe(false);
+  });
+
+  it('falls back to id-only when the sub-node carries no records', () => {
+    const items = groupParallelAgents([nestedAgent('a-1'), nestedAgent('a-2')]);
+    expect(findDisplayItemIndex(items, 'a-1', 'nested', ['rec-x'])).toBe(0);
   });
 });
 

@@ -2650,6 +2650,43 @@ export function applyBackgroundRoundCollapse(
   return changed ? result : items;
 }
 
+// A call id can repeat across loaded windows; the persisted records of the
+// hidden rows are what tell the two folded containers apart.
+function hiddenRecordsMatch(
+  hiddenMessageIdSet: ReadonlySet<string>,
+  records: readonly string[] | undefined,
+  recordSourceItems: readonly DisplayItem[] | undefined,
+): boolean {
+  if (!records?.length || !recordSourceItems) return true;
+  return recordSourceItems.some(
+    (entry) =>
+      entry.type === 'message' &&
+      hiddenMessageIdSet.has(entry.message.id) &&
+      entry.message.sourceRecordIds?.some((id) => records.includes(id)),
+  );
+}
+
+// Records live on the node that owns the call: a parent agent's records
+// exclude its sub-agent blocks, so a nested call id must be checked against
+// the sub-node's own records (id-only when the node carries none).
+function toolNodeMatchesCallId(
+  tool: ACPToolCall,
+  callId: string,
+  records?: readonly string[],
+): boolean {
+  if (tool.callId === callId) {
+    return (
+      !records?.length ||
+      !tool.sourceRecordIds?.length ||
+      tool.sourceRecordIds.some((id) => records.includes(id))
+    );
+  }
+  return (
+    tool.subTools?.some((sub) => toolNodeMatchesCallId(sub, callId, records)) ??
+    false
+  );
+}
+
 export function findCollapsedBackgroundRoundGroupId(
   items: readonly DisplayItem[],
   messageId: string,
@@ -2657,17 +2694,6 @@ export function findCollapsedBackgroundRoundGroupId(
   records?: readonly string[],
   recordSourceItems?: readonly DisplayItem[],
 ): string | null {
-  // A call id can repeat across loaded windows; the persisted records of the
-  // hidden rows are what tell the two folded containers apart.
-  const hiddenRecordsMatch = (hiddenMessageIdSet: ReadonlySet<string>) => {
-    if (!records?.length || !recordSourceItems) return true;
-    return recordSourceItems.some(
-      (entry) =>
-        entry.type === 'message' &&
-        hiddenMessageIdSet.has(entry.message.id) &&
-        entry.message.sourceRecordIds?.some((id) => records.includes(id)),
-    );
-  };
   const collapsedSummaries = items.filter(
     (
       item,
@@ -2682,7 +2708,7 @@ export function findCollapsedBackgroundRoundGroupId(
     if (
       messageId &&
       hiddenMessageIdSet.has(messageId) &&
-      hiddenRecordsMatch(hiddenMessageIdSet)
+      hiddenRecordsMatch(hiddenMessageIdSet, records, recordSourceItems)
     ) {
       return groupId;
     }
@@ -2693,7 +2719,7 @@ export function findCollapsedBackgroundRoundGroupId(
     if (
       callId &&
       hiddenToolCallIdSet.has(callId) &&
-      hiddenRecordsMatch(hiddenMessageIdSet)
+      hiddenRecordsMatch(hiddenMessageIdSet, records, recordSourceItems)
     ) {
       return groupId;
     }
@@ -2702,7 +2728,13 @@ export function findCollapsedBackgroundRoundGroupId(
   // nor call id in the hidden sets; the hidden rows' records still name it.
   if (records?.length) {
     for (const item of collapsedSummaries) {
-      if (hiddenRecordsMatch(item.backgroundRoundCollapse.hiddenMessageIdSet)) {
+      if (
+        hiddenRecordsMatch(
+          item.backgroundRoundCollapse.hiddenMessageIdSet,
+          records,
+          recordSourceItems,
+        )
+      ) {
         return item.backgroundRoundCollapse.groupId;
       }
     }
@@ -2739,10 +2771,8 @@ export function findDisplayItemIndex(
       }
       if (
         item.type === 'parallel_agents' &&
-        item.agents.some(
-          (agent) =>
-            toolContainsCallId(agent, callId) &&
-            recordsMatch(agent.sourceRecordIds),
+        item.agents.some((agent) =>
+          toolNodeMatchesCallId(agent, callId, records),
         )
       ) {
         return i;
@@ -2784,7 +2814,7 @@ export function findDisplayItemIndex(
   return -1;
 }
 
-function displayItemMatchesLocateTarget(
+export function displayItemMatchesLocateTarget(
   item: DisplayItem,
   target: LocateFlashTarget | null,
 ): boolean {
@@ -2811,10 +2841,8 @@ function displayItemMatchesLocateTarget(
   }
   if (item.type === 'parallel_agents') {
     if (callId) {
-      return item.agents.some(
-        (agent) =>
-          toolContainsCallId(agent, callId) &&
-          recordsMatch(agent.sourceRecordIds),
+      return item.agents.some((agent) =>
+        toolNodeMatchesCallId(agent, callId, records),
       );
     }
     return item.agents.some((agent) => recordsHit(agent.sourceRecordIds));
@@ -5858,7 +5886,12 @@ export const MessageList = memo(
             item.backgroundRoundCollapse.collapsed &&
             (item.backgroundRoundCollapse.hiddenMessageIdSet.has(messageId) ||
               (!!callId &&
-                item.backgroundRoundCollapse.hiddenToolCallIdSet.has(callId))),
+                item.backgroundRoundCollapse.hiddenToolCallIdSet.has(callId) &&
+                hiddenRecordsMatch(
+                  item.backgroundRoundCollapse.hiddenMessageIdSet,
+                  records,
+                  displayItems,
+                ))),
         );
         if (hiddenByRound) return false;
         pendingScrollRef.current = target;
