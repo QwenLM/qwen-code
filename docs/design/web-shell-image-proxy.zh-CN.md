@@ -67,7 +67,11 @@ origin 墙不适用。拒绝跨站 `Sec-Fetch-Site` 以在发送 fetch metadata 
 外泄：content-type 门、无 CORS 头）。配置 token 的部署以 401 阻断 drive-by。
 端到端 rebinding 交换未在测试中做 wire 复现（需受控权威解析器）；pin 的实证为：
 对系统 DNS 无法解析的主机名做真实 socket connect、逐跳 dispatcher 新鲜度、以及
-daemon 与 Managed 网关两侧的真实公网图中继。保留网段清单目前与
+daemon 与 Managed 网关两侧的真实公网图中继。pinned dispatcher 是普通 undici
+`Agent`，故绕过 Node `NODE_USE_ENV_PROXY` 的 env-proxy 全局 dispatcher：出网必须
+走该代理的主机上中继改用直连。回环与本地开发不受影响；用 `EnvHttpProxyAgent`
+组合代理主机 fallthrough 可恢复代理路由，但会在被代理路径重开 rebinding 窗口
+（目标由代理解析），故当前取严格 pin。保留网段清单目前与
 `packages/network-policy` 对齐但本地维护（本路由容忍明文 `http:` 且须拒绝回环，
 共享策略并不如此）；把两者收敛为单一容忍 http 的公网判定属后续工作，故今后仅
 加到 `network-policy` 的网段需在此同步补充。

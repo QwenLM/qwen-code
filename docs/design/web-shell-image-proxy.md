@@ -90,6 +90,12 @@ rebinding exchange is not wire-reproduced in tests (it needs a controlled
 authoritative resolver); the pin is witnessed by a real-socket connect to a
 hostname system DNS cannot resolve, by per-hop dispatcher freshness, and by a
 real public-image relay through both the daemon and the Managed gateway. The
+pinned dispatcher is a plain undici `Agent`, so it bypasses Node's
+`NODE_USE_ENV_PROXY` env-proxy global dispatcher: on hosts whose egress requires
+that proxy the relay uses direct egress instead. Loopback and local development
+are unaffected; composing `EnvHttpProxyAgent` with a proxy-host fallthrough
+would restore proxy routing but reopens the rebinding window on the proxied
+path (the proxy resolves the target), so strict pinning wins today. The
 reserved-range list mirrors `packages/network-policy` today but is maintained
 locally (the route tolerates plain `http:` and must reject loopback, which the
 shared policy does not); consolidating both into one http-tolerant public
