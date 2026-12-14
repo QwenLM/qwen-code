@@ -6145,7 +6145,7 @@ class QwenAgent implements Agent {
     let authType = method;
     if (method === AuthType.USE_OPENAI) {
       const seeded =
-        currentAuthType === AuthType.USE_OPENAI_RESPONSES
+        !enforcedAuthType && currentAuthType === AuthType.USE_OPENAI_RESPONSES
           ? currentAuthType
           : method;
       try {

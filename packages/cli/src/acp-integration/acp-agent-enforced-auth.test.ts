@@ -350,6 +350,30 @@ describe('QwenAgent security.auth.enforcedType policy', () => {
     );
   });
 
+  it('authenticate recovers onto enforced openai auth when previous runtime auth was openai-responses', async () => {
+    vi.spyOn(bootstrapConfig, 'getAuthType').mockReturnValue(undefined);
+    vi.spyOn(bootstrapConfig, 'getCurrentAuthType').mockReturnValue(
+      AuthType.USE_OPENAI_RESPONSES,
+    );
+    const refreshAuth = vi
+      .spyOn(bootstrapConfig, 'refreshAuth')
+      .mockResolvedValue(undefined);
+    const settings = makeSettings({
+      enforcedType: AuthType.USE_OPENAI,
+      userSelectedType: AuthType.USE_OPENAI_RESPONSES,
+    });
+    const agent = await bootAgent(bootstrapConfig, settings);
+
+    await agent.authenticate({ methodId: AuthType.USE_OPENAI });
+    expect(clearCachedCredentialFileMock).toHaveBeenCalledOnce();
+    expect(refreshAuth).toHaveBeenCalledWith(AuthType.USE_OPENAI, undefined);
+    expect(settings.setValue).toHaveBeenCalledWith(
+      SettingScope.User,
+      'security.auth.selectedType',
+      AuthType.USE_OPENAI,
+    );
+  });
+
   it.each([
     {
       label: 'missing selected auth type',
