@@ -92,6 +92,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
   type RefObject,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -206,6 +207,8 @@ import {
   type TranscriptViewportProps,
 } from './components/TranscriptViewport';
 import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
+import { SessionPreview } from './components/SessionPreview';
+import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
@@ -1299,6 +1302,7 @@ type LiveMessageListProps = Omit<
   baselineBlocks: readonly DaemonTranscriptBlock[];
   baselineSummary?: DaemonTranscriptBlockChangeSummary;
   baselineMessages: Message[];
+  preview?: ReactNode;
   pendingWelcomeMessage?: Message | null;
   recapMessage: LocalAnchoredMessage | null;
   messagesRef: { current: Message[] };
@@ -1312,6 +1316,7 @@ const LiveMessageList = memo(
       baselineBlocks,
       baselineSummary,
       baselineMessages,
+      preview,
       pendingWelcomeMessage,
       recapMessage,
       messagesRef,
@@ -1361,6 +1366,7 @@ const LiveMessageList = memo(
       onTranscriptChange?.(live.blocks);
     }, [live.blocks, onTranscriptChange]);
 
+    if (preview) return preview;
     return (
       <TranscriptViewport
         {...props}
@@ -4401,8 +4407,11 @@ export function App({
       pendingRewind.recover?.();
     }
   }, [pendingRewind, rewindSyncBlocked, logicalSessionKey]);
+  const transcriptHistory = useTranscriptHistory();
+  const recent = useRecentSession(connection, blocks, transcriptHistory);
   const sessionWriteBlocked =
-    Boolean(connection.loadingTranscript) || rewindSyncBlocked;
+    Boolean(connection.loadingTranscript || recent.preview) ||
+    rewindSyncBlocked;
   const sessionWriteBlockedRef = useRef(sessionWriteBlocked);
   const sessionWriteBlockGenerationRef = useRef(0);
   if (sessionWriteBlocked && !sessionWriteBlockedRef.current) {
@@ -4417,7 +4426,6 @@ export function App({
     };
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
-  const transcriptHistory = useTranscriptHistory();
   const workspace = useWorkspace();
   const modelPreferencesSupported =
     standalone &&
@@ -20004,6 +20012,15 @@ export function App({
     ],
   );
 
+  const retrySessionPreview = () => {
+    const { sessionId, workspaceCwd, sessionContext } = connection;
+    if (sessionId) {
+      void loadSidebarSession(sessionId, workspaceCwd, sessionContext).catch(
+        () => undefined,
+      );
+    }
+  };
+
   const handleRetryStandaloneSession = useCallback(() => {
     const sessionId = connectionRef.current.sessionId;
     if (!sessionId || standaloneRetryRef.current?.sessionId === sessionId)
@@ -29971,6 +29988,18 @@ export function App({
                               <LiveMessageList
                                 ref={messageListRef}
                                 sessionKey={connection.sessionId}
+                                sessionReading={recent.reading}
+                                preview={recent.preview && (
+                                  <SessionPreview
+                                    snapshot={recent.preview}
+                                    onRetry={
+                                      connection.loadingTranscript ||
+                                      connection.status === 'connected'
+                                        ? undefined
+                                        : retrySessionPreview
+                                    }
+                                  />
+                                )}
                                 baselineBlocks={blocks}
                                 baselineSummary={blockChangeSummary}
                                 baselineMessages={messages}
