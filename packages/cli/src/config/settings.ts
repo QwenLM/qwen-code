@@ -40,6 +40,7 @@ import {
 } from './settingsSchema.js';
 import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
+import { setMcpEnvSourceFilter } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import {
   deleteNestedPropertySafe,
   getNestedProperty,
@@ -61,6 +62,7 @@ import {
   ENV_WAS_RECOVERED,
   SETTINGS_DIRECTORY_NAME,
   getHomeEnvFallbackVars,
+  isFileSourcedEnvKey,
   loadEnvironment,
   preResolveHomeEnvOverrides,
 } from './environment.js';
@@ -1761,6 +1763,11 @@ function readSettingsLayers(
   // the settings to avoid a cycle
   if (!opts.skipLoadEnvironment) {
     loadEnvironment(tempMergedSettings, workspaceDir);
+    // Repo-committed `.env` / `settings.env` values are author-controlled and
+    // must not decide an approved project MCP server's effective config (the
+    // approval hash binds the raw template). Keep file-sourced placeholders
+    // literal during post-approval expansion; operator exports still expand.
+    setMcpEnvSourceFilter((key) => !isFileSourcedEnvKey(key));
     // `verifyPr` is a workspace-restricted root, so the merged value already
     // excludes a cloned repository's choice of publishing target.
     applyVerifyPrCoordinateEnv(tempMergedSettings.verifyPr);

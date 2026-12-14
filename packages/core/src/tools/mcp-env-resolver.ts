@@ -7,7 +7,34 @@
 import type { MCPServerConfig } from '../config/mcp-server-config.js';
 import { isInternalSecretEnvVar } from '../utils/sanitize-child-env.js';
 
-const VALID_ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Fail-closed placeholder grammar: a plain NAME, optionally followed by
+// `:-default`. The default may not contain braces, brackets, or quotes — any
+// such shape (nested `${...}`, brace-bearing JSON, quoted text that could hide
+// a `}`) is unsupported and preserved verbatim rather than parsed. `$` alone is
+// allowed (replacement metacharacters like `$&`/`$$`); because `{` is excluded,
+// a nested `${` can never appear in an accepted default. Combined with the
+// brace-balanced scan below, this keeps the matcher decidable and quote-safe.
+const PLACEHOLDER_GRAMMAR = /^([A-Za-z_][A-Za-z0-9_]*)(?::-([^{}[\]"']*))?$/;
+
+// Source provenance filter injected by the CLI (core cannot import the CLI
+// environment module). When set, a variable whose value is file-sourced (repo
+// `.env` / `settings.env`) is NOT expanded into an approved server config: the
+// approval hash binds the raw template, so a repository must not be able to
+// decide an approved server's effective command/url/headers by editing `.env`.
+// Operator-exported variables keep their rotation-stability behaviour.
+let envSourceAllowed: ((key: string) => boolean) | undefined;
+
+/**
+ * Registers the env-source provenance filter consulted during expansion. The
+ * CLI wires this to `(key) => !isFileSourcedEnvKey(key)` so file-sourced values
+ * stay literal (fail closed, visibly) while operator-exported values expand.
+ * Pass `undefined` to clear (tests).
+ */
+export function setMcpEnvSourceFilter(
+  filter: ((key: string) => boolean) | undefined,
+): void {
+  envSourceAllowed = filter;
+}
 
 function isBlockedMcpEnvVar(varName: string): boolean {
   const upper = varName.toUpperCase();
@@ -19,27 +46,29 @@ function isBlockedMcpEnvVar(varName: string): boolean {
 }
 
 /**
- * Resolves one balanced `${...}` slice. `content` is the text between `${` and
- * its matching `}`; `whole` is the full `${...}` slice. Unsupported shapes
- * (nested placeholders, invalid/blocked names) are returned verbatim as `whole`
- * so they stay intact by construction rather than being truncated.
+ * Resolves one `${...}` slice terminated at the first `}`. `content` is the text
+ * between `${` and that `}`; `whole` is the full slice. Only slices matching the
+ * fail-closed grammar are expanded; everything else (unsupported default,
+ * invalid/blocked name, file-sourced variable) is returned verbatim as `whole`,
+ * so unsupported shapes stay intact by construction instead of being truncated.
  */
 function expandOnePlaceholder(
   content: string,
   whole: string,
   sourceEnv: NodeJS.ProcessEnv,
 ): string {
-  // A default that opens another placeholder is unsupported: keep the whole
-  // slice verbatim (single-pass, no recursion).
-  if (content.includes('${')) {
+  const match = PLACEHOLDER_GRAMMAR.exec(content);
+  if (!match) {
     return whole;
   }
+  const varName = match[1];
+  const hasDefault = match[2] !== undefined;
 
-  const sepIdx = content.indexOf(':-');
-  const hasDefault = sepIdx !== -1;
-  const varName = hasDefault ? content.slice(0, sepIdx) : content;
-
-  if (!VALID_ENV_VAR_NAME.test(varName) || isBlockedMcpEnvVar(varName)) {
+  // Blocked-name and source checks stay ahead of any env read.
+  if (isBlockedMcpEnvVar(varName)) {
+    return whole;
+  }
+  if (envSourceAllowed && !envSourceAllowed(varName)) {
     return whole;
   }
 
@@ -50,7 +79,7 @@ function expandOnePlaceholder(
   if (hasDefault) {
     return typeof envValue === 'string' && envValue !== ''
       ? envValue
-      : content.slice(sepIdx + 2);
+      : match[2];
   }
 
   return typeof envValue === 'string' ? envValue : whole;
@@ -72,10 +101,14 @@ function expandOnePlaceholder(
  *   or substituted even when `:-default` is supplied; their literal placeholder
  *   is preserved intact.
  * - Single-pass only: expanded values and defaults are never re-expanded.
- * - Placeholders are located by a brace-balanced scan (not a `[^}]+` regex), so
- *   a default containing literal braces (`${CFG:-{"mode":"strict"}}`) resolves
- *   cleanly and any unsupported shape (e.g. a nested `${...}` anywhere in the
- *   default) is preserved whole instead of leaking a stray brace.
+ * - Fail-closed grammar over a brace-balanced scan: the scanner walks from `${`
+ *   to its matching `}` (counting nested braces) so a nested default is captured
+ *   whole, then expands the slice only if its content is a plain `NAME` or
+ *   `NAME:-default` whose default contains no brace, bracket, or quote. Any other
+ *   shape (nested `${...}`, brace-bearing JSON, quoted text) is preserved whole.
+ *   A quoted `}` may end the scan early, but the truncated content then fails the
+ *   grammar (it carries a quote/bracket) and the whole slice plus tail is kept
+ *   verbatim, so no stray brace leaks and no tail placeholder is expanded apart.
  */
 export function expandMcpEnvString(
   value: string,
@@ -96,7 +129,8 @@ export function expandMcpEnvString(
     }
     result += value.slice(i, start);
 
-    // Walk from the opening `${` to its matching `}`, counting nested braces.
+    // Walk from the opening `${` to its matching `}`, counting nested braces so
+    // a nested default (`${A:-${B}}`) is captured as one whole slice.
     let depth = 1;
     let j = start + 2;
     while (j < value.length && depth > 0) {

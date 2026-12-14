@@ -142,7 +142,13 @@ async function getServerStatus(
   return await testMCPConnection(serverName, server);
 }
 
-export async function listMcpServers(): Promise<void> {
+export async function listMcpServers(argv?: {
+  safeMode?: boolean;
+}): Promise<void> {
+  // Honour both the --safe-mode flag (argv) and the QWEN_CODE_SAFE_MODE env
+  // form; the flag is resolved by loadCliConfig for sessions but this standalone
+  // command receives argv directly.
+  const safeMode = argv?.safeMode === true || isSafeModeEnv();
   const {
     servers: mcpServers,
     display: displayServers,
@@ -217,12 +223,12 @@ export async function listMcpServers(): Promise<void> {
       );
       continue;
     }
-    // Safe mode refuses checked-in project/workspace servers outright (the
-    // session keeps only explicit top-tier --mcp-config entries), so the probe
-    // must not expand or connect them either. Gated-scope only, so top-tier
-    // servers survive. The --safe-mode flag is consumed by loadCliConfig; this
-    // standalone command honours the QWEN_CODE_SAFE_MODE env form.
-    if (isSafeModeEnv() && isGatedMcpScope(server.scope)) {
+    // Safe mode refuses every non-top-tier server (the session keeps only
+    // explicit --mcp-config entries). This list map is assembled from settings
+    // with no top-tier survivors, so under safe mode none of it may be expanded
+    // or probed — regardless of scope. Both the --safe-mode flag and the env
+    // form are honoured.
+    if (safeMode) {
       writeStdoutLine(
         `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Safe mode`,
       );
@@ -280,7 +286,7 @@ export async function listMcpServers(): Promise<void> {
 export const listCommand: CommandModule = {
   command: 'list',
   describe: 'List all configured MCP servers',
-  handler: async () => {
-    await listMcpServers();
+  handler: async (argv) => {
+    await listMcpServers(argv as { safeMode?: boolean });
   },
 };

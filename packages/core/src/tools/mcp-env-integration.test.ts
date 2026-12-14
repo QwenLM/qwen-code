@@ -497,6 +497,11 @@ describe('Project .mcp.json post-approval env expansion (real transports)', () =
     const scriptPath = writeLocalStdioMcpScript(baseTmp);
 
     setEnv('TEST_STANDALONE_DIR_TRAP', 'SHOULD_NOT_EXPAND');
+    // discoverMcpTools discards the client handle, so clear the module-global
+    // status afterwards to avoid a phantom CONNECTED entry for later assertions.
+    cleanups.push(async () => {
+      removeMCPServerStatus('standalone-stdio');
+    });
     const rawConfig: MCPServerConfig = {
       scope: 'project',
       command: process.execPath,

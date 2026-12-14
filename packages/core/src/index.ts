@@ -125,6 +125,7 @@ export * from './tools/mcp-client-manager.js';
 export {
   expandMcpEnvString,
   resolveProjectMcpServerEnvVars,
+  setMcpEnvSourceFilter,
 } from './tools/mcp-env-resolver.js';
 // Shared MCP resource content formatter (used by the `@` injection path and
 // the read_mcp_resource tool).

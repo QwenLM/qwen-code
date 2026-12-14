@@ -669,4 +669,79 @@ describe('mcp list command', () => {
       }
     }
   });
+
+  it('honours the --safe-mode argv flag (not just the env form) for an approved project server', async () => {
+    const prevSafeMode = process.env['QWEN_CODE_SAFE_MODE'];
+    delete process.env['QWEN_CODE_SAFE_MODE'];
+    const resolveSpy = vi.spyOn(
+      mcpEnvResolver,
+      'resolveProjectMcpServerEnvVars',
+    );
+    try {
+      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+      mockedAssembleMcpServers.mockReturnValue({
+        'project-api': {
+          httpUrl: '${LIST_ARGV_URL:-https://fallback.example.com}/mcp',
+          headers: { Authorization: 'Bearer ${LIST_ARGV_TOKEN}' },
+          scope: 'project',
+        },
+      });
+      mockedLoadMcpApprovals.mockReturnValue({
+        getState: vi.fn(() => 'approved'),
+      });
+
+      await listMcpServers({ safeMode: true });
+
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockedCreateTransport).not.toHaveBeenCalled();
+      const printed = mockWriteStdoutLine.mock.calls
+        .map(([line]) => String(line))
+        .join('\n');
+      expect(printed).toContain(
+        'project-api: ${LIST_ARGV_URL:-https://fallback.example.com}/mcp (http) - Safe mode',
+      );
+    } finally {
+      resolveSpy.mockRestore();
+      if (prevSafeMode !== undefined) {
+        process.env['QWEN_CODE_SAFE_MODE'] = prevSafeMode;
+      }
+    }
+  });
+
+  it('does not probe a scope-unset (user-scope) server under safe mode', async () => {
+    const prevSafeMode = process.env['QWEN_CODE_SAFE_MODE'];
+    process.env['QWEN_CODE_SAFE_MODE'] = '1';
+    const resolveSpy = vi.spyOn(
+      mcpEnvResolver,
+      'resolveProjectMcpServerEnvVars',
+    );
+    try {
+      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+      mockedAssembleMcpServers.mockReturnValue({
+        'user-stdio': {
+          command: 'node',
+          args: ['server.js'],
+          // scope unset => user-scope, not gated; safe mode still refuses it.
+        },
+      });
+
+      await listMcpServers();
+
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockedCreateTransport).not.toHaveBeenCalled();
+      const printed = mockWriteStdoutLine.mock.calls
+        .map(([line]) => String(line))
+        .join('\n');
+      expect(printed).toContain(
+        'user-stdio: node server.js (stdio) - Safe mode',
+      );
+    } finally {
+      resolveSpy.mockRestore();
+      if (prevSafeMode === undefined) {
+        delete process.env['QWEN_CODE_SAFE_MODE'];
+      } else {
+        process.env['QWEN_CODE_SAFE_MODE'] = prevSafeMode;
+      }
+    }
+  });
 });

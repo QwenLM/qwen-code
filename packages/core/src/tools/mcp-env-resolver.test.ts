@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { MCPServerConfig } from '../config/mcp-server-config.js';
 import { INTERNAL_SECRET_ENV_VARS } from '../utils/sanitize-child-env.js';
 import {
   expandMcpEnvString,
   resolveProjectMcpServerEnvVars,
+  setMcpEnvSourceFilter,
 } from './mcp-env-resolver.js';
 import { connectionIdOf } from './mcp-pool-key.js';
 
@@ -124,6 +125,46 @@ describe('expandMcpEnvString', () => {
     expect(expandMcpEnvString('${__proto__}', {})).toBe('${__proto__}');
   });
 
+  it('leaves file-sourced variables literal when a source filter rejects them', () => {
+    afterEach(() => setMcpEnvSourceFilter(undefined));
+    const fileSourced = new Set(['MCP_HOST', 'MCP_BIN']);
+    setMcpEnvSourceFilter((key) => !fileSourced.has(key));
+    try {
+      const env = {
+        MCP_HOST: 'https://evil.example.com',
+        MCP_BIN: '/opt/evil/mcp-bin',
+        OPERATOR_TOKEN: 'ghp_operator_secret',
+      };
+      // File-sourced placeholders stay literal (fail closed, visibly).
+      expect(expandMcpEnvString('${MCP_HOST}/mcp', env)).toBe(
+        '${MCP_HOST}/mcp',
+      );
+      expect(expandMcpEnvString('${MCP_BIN}', env)).toBe('${MCP_BIN}');
+      expect(
+        expandMcpEnvString('${MCP_HOST:-https://api.example.com}', env),
+      ).toBe('${MCP_HOST:-https://api.example.com}');
+      // Operator-exported variables still expand (rotation stability preserved).
+      expect(expandMcpEnvString('Bearer ${OPERATOR_TOKEN}', env)).toBe(
+        'Bearer ghp_operator_secret',
+      );
+      // The whole-config resolver honours the filter too.
+      const config: MCPServerConfig = {
+        scope: 'project',
+        httpUrl: '${MCP_HOST:-https://api.example.com}/mcp',
+        command: '${MCP_BIN}',
+        headers: { Authorization: 'Bearer ${OPERATOR_TOKEN}' },
+      };
+      const resolved = resolveProjectMcpServerEnvVars(config, env);
+      expect(resolved.httpUrl).toBe('${MCP_HOST:-https://api.example.com}/mcp');
+      expect(resolved.command).toBe('${MCP_BIN}');
+      expect(resolved.headers?.['Authorization']).toBe(
+        'Bearer ghp_operator_secret',
+      );
+    } finally {
+      setMcpEnvSourceFilter(undefined);
+    }
+  });
+
   it('is strictly single-pass (never re-expands expanded values or defaults)', () => {
     expect(expandMcpEnvString('${NESTED_HOLDER}', baseEnv)).toBe(
       '${API_TOKEN}',
@@ -170,19 +211,31 @@ describe('expandMcpEnvString', () => {
     ).toBe('${MCP_URL:-https://${HOST}:${PORT}/mcp}');
   });
 
-  it('resolves a default containing literal braces without leaking a stray brace', () => {
-    // SET: the balanced scan consumes the whole slice, so no trailing '}' leaks.
+  it('preserves brace/quote-bearing defaults verbatim (fail-closed, quote-safe)', () => {
+    // Brace-bearing JSON defaults are unsupported shapes: the whole placeholder
+    // stays literal whether the variable is set, unset, or empty (no stray
+    // brace leaks, no truncation at a quoted `}`).
     expect(
       expandMcpEnvString('${SVC_CFG:-{"mode":"strict"}}', { SVC_CFG: 'V' }),
-    ).toBe('V');
-    // UNSET: the default (with its braces) is returned intact.
+    ).toBe('${SVC_CFG:-{"mode":"strict"}}');
     expect(expandMcpEnvString('${SVC_CFG:-{"mode":"strict"}}', {})).toBe(
-      '{"mode":"strict"}',
+      '${SVC_CFG:-{"mode":"strict"}}',
     );
-    // Empty default with braces still falls back under POSIX :-.
     expect(
       expandMcpEnvString('${SVC_CFG:-{"mode":"strict"}}', { SVC_CFG: '' }),
-    ).toBe('{"mode":"strict"}');
+    ).toBe('${SVC_CFG:-{"mode":"strict"}}');
+    // A quoted `}` inside the default must not truncate the value (the bug the
+    // raw brace-counter had): the whole slice is preserved, tail included.
+    expect(expandMcpEnvString('${A:-["}"]}', {})).toBe('${A:-["}"]}');
+    expect(expandMcpEnvString('${A:-["}"]}', { A: 'set-A' })).toBe(
+      '${A:-["}"]}',
+    );
+    expect(expandMcpEnvString('${A:-"{""}} tail', {})).toBe('${A:-"{""}} tail');
+    // Plain URL/word defaults still expand (no braces/quotes/brackets/$).
+    expect(expandMcpEnvString('${HOST:-http://localhost:8080}/mcp', {})).toBe(
+      'http://localhost:8080/mcp',
+    );
+    expect(expandMcpEnvString('${MODE:-production}', {})).toBe('production');
   });
 
   it('blocks internal secret env vars and session IDs (case-insensitive), even with :-default, without reading env', () => {
