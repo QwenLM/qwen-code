@@ -20,6 +20,17 @@ type ManagedRecentCall = NonNullable<
   ManagedDiagnosticStats['statistics']
 >['recent'][number];
 
+function hasIncompleteCacheCoverage(
+  statistics: NonNullable<ManagedDiagnosticStats['statistics']>,
+): boolean {
+  if (statistics.totals.usageKnown.cached <= 0) return true;
+  const buckets = [
+    ...statistics.models.map((model) => model.metrics),
+    ...(statistics.overflow.requests.total > 0 ? [statistics.overflow] : []),
+  ];
+  return buckets.some((b) => b.tokens.prompt > 0 && b.usageKnown.cached <= 0);
+}
+
 /**
  * Projects a Managed session's diagnostic statistics envelope onto the
  * backend-neutral snapshot consumed by {@link ComposerUsageStats}.
@@ -28,7 +39,8 @@ type ManagedRecentCall = NonNullable<
  * token counts. Uses `statistics.totals` so truncated or omitted per-model
  * breakdowns still report complete session totals, leaves `promptCount` at `0`
  * (Managed tracks LLM requests rather than user turns), and marks
- * `cacheHitUnknown` when no request reported cached token counts.
+ * `cacheHitUnknown` when cache counts are absent or only cover part of the
+ * session's input tokens (matching {@link TokenUsagePanel}).
  */
 export function managedDiagnosticStatsToUsageSnapshot(
   stats: ManagedDiagnosticStats,
@@ -53,10 +65,11 @@ export function managedDiagnosticStatsToUsageSnapshot(
   if (totals.requests.total <= 0 || !hasKnownTokens) {
     return empty;
   }
+  const cacheHitUnknown = hasIncompleteCacheCoverage(stats.statistics);
   return {
     sessionId: stats.sessionId,
     promptCount: 0,
-    cacheHitUnknown: totals.usageKnown.cached <= 0,
+    cacheHitUnknown,
     models: {
       totals: {
         api: {

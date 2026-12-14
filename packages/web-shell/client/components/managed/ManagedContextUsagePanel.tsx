@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ContextUsagePanel } from '../artifacts/ContextUsagePanel';
 import type { ContextUsageSource } from '../artifacts/contextUsageView';
 import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
@@ -6,6 +6,7 @@ import type {
   ManagedDiagnosticContextUsage,
   ManagedDiagnosticsProvider,
 } from './managed-agent-provider';
+import { ManagedCoverageReasons } from './ManagedCoverageReasons';
 import { managedDiagnosticContextToUsageView } from './managed-context-usage';
 import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
 
@@ -20,6 +21,7 @@ export function ManagedContextUsagePanel({
   clientId,
   compression,
   revision,
+  active = true,
 }: {
   provider: ManagedDiagnosticsProvider;
   sessionId: string;
@@ -27,8 +29,13 @@ export function ManagedContextUsagePanel({
   compression?: ContextCompressionControls & { sessionId?: string };
   /** Workspace context revision; a change re-reads the snapshot. */
   revision?: string;
+  /** False while the keep-alive tab is hidden behind another tab; defers revision reads. */
+  active?: boolean;
 }) {
   const t = useManagedDiagnosticsText();
+  const effectiveRevisionRef = useRef(revision);
+  if (active) effectiveRevisionRef.current = revision;
+  const effectiveRevision = effectiveRevisionRef.current;
   const [raw, setRaw] = useState<{
     sessionId: string;
     value: ManagedDiagnosticContextUsage;
@@ -48,8 +55,8 @@ export function ManagedContextUsagePanel({
         return managedDiagnosticContextToUsageView(value);
       },
     }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- a revision change must re-read even though the closure does not use it
-    [provider, sessionId, clientId, revision],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- an effectiveRevision change must re-read even though the closure does not use it
+    [provider, sessionId, clientId, effectiveRevision],
   );
   const controls = useMemo(() => {
     if (!compression) return undefined;
@@ -62,10 +69,22 @@ export function ManagedContextUsagePanel({
   }, [compression, sessionId]);
   const snapshot = raw?.sessionId === sessionId ? raw.value : undefined;
   const context = snapshot?.context;
+  const coverageReasons = snapshot
+    ? snapshot.coverageReasons.filter(
+        (reason) =>
+          !(
+            reason === 'attribution_incomplete' &&
+            context?.attributionComplete === false
+          ) && !(reason === 'details_truncated' && context?.detailsTruncated),
+      )
+    : [];
   const notices = snapshot ? (
     <div className="space-y-1 text-sm text-muted-foreground">
       {snapshot.availability === 'partial' && (
         <p role="status">{t('partial')}</p>
+      )}
+      {coverageReasons.length > 0 && (
+        <ManagedCoverageReasons reasons={coverageReasons} />
       )}
       {snapshot.availability === 'not_recorded' && (
         <p role="status">{t('not_recorded')}</p>

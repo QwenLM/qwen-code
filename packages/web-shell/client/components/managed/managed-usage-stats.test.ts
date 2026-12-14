@@ -708,4 +708,68 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
     expect(untrimmed.timingSamplesTruncated).toBeUndefined();
     expect(untrimmed.timingWindowSize).toBeUndefined();
   });
+
+  it('marks composer cacheHitUnknown on mixed-cache sessions so composer and panel agree', () => {
+    const knownBucket = {
+      ...bucket,
+      requests: { ...bucket.requests, total: 2, success: 2, error: 0 },
+      tokens: {
+        prompt: 100_000,
+        candidates: 10_000,
+        total: 110_000,
+        cached: 40_000,
+        thoughts: 0,
+      },
+      usageKnown: { ...bucket.usageKnown, cached: 2 },
+    };
+    const unknownBucket = {
+      ...bucket,
+      requests: { ...bucket.requests, total: 2, success: 2, error: 0 },
+      tokens: {
+        prompt: 100_000,
+        candidates: 5_000,
+        total: 105_000,
+        cached: 0,
+        thoughts: 0,
+      },
+      usageKnown: { ...bucket.usageKnown, cached: 0 },
+    };
+    const mixed: ManagedDiagnosticStats = {
+      ...diagnosticStats,
+      statistics: {
+        ...base,
+        totals: {
+          ...bucket,
+          requests: { ...bucket.requests, total: 4, success: 4, error: 0 },
+          tokens: {
+            prompt: 200_000,
+            candidates: 15_000,
+            total: 215_000,
+            cached: 40_000,
+            thoughts: 0,
+          },
+          usageKnown: { ...bucket.usageKnown, cached: 2 },
+        },
+        models: [
+          {
+            key: 'a'.repeat(64),
+            displayName: 'model-known',
+            displayNameTruncated: false,
+            metrics: knownBucket,
+          },
+          {
+            key: 'b'.repeat(64),
+            displayName: 'model-unknown',
+            displayNameTruncated: false,
+            metrics: unknownBucket,
+          },
+        ],
+      },
+    };
+    const composer = managedDiagnosticStatsToUsageSnapshot(mixed);
+    expect(composer.cacheHitUnknown).toBe(true);
+    const panel = managedDiagnosticStatsToPanelSnapshot(mixed, labels);
+    expect(panel.models['a'.repeat(64)]?.cacheHitUnknown).toBeUndefined();
+    expect(panel.models['b'.repeat(64)]?.cacheHitUnknown).toBe(true);
+  });
 });

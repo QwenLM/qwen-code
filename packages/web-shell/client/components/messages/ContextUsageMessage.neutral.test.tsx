@@ -1,20 +1,11 @@
 // @vitest-environment jsdom
-import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/web-shell/daemon-react-sdk';
-import { I18nProvider } from '../../i18n';
-import { ContextUsageMessage } from './ContextUsageMessage';
 import type { ContextUsageReading } from '../artifacts/contextUsageView';
+import { createContextUsageMessageHarness } from './context-usage-message.test-helpers';
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-afterEach(() => {
-  for (const { root, container } of mounted.splice(0)) {
-    act(() => root.unmount());
-    container.remove();
-  }
-});
+const { render, cleanup } = createContextUsageMessageHarness();
+afterEach(cleanup);
 
 function daemonStatus(): DaemonSessionContextUsageStatus {
   return {
@@ -55,21 +46,6 @@ function neutralReading(
       ...patch,
     },
   };
-}
-
-function render(status: ContextUsageReading): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => {
-    root.render(
-      <I18nProvider language="en">
-        <ContextUsageMessage status={status} />
-      </I18nProvider>,
-    );
-  });
-  mounted.push({ root, container });
-  return container;
 }
 
 describe('ContextUsageMessage neutral reading', () => {

@@ -63,6 +63,8 @@ export interface ManagedRightPanelHost {
   clientId: string;
   compression?: ContextCompressionControls;
   contextRevision?: string;
+  /** True while this keep-alive tab is the visible active tab. */
+  active?: boolean;
 }
 
 export interface ManagedRightPanelTab {
@@ -226,6 +228,7 @@ export function ManagedRightPanel({
                     diagnostics={panelHost.provider.diagnostics}
                     sessionId={panelHost.sessionId}
                     clientId={panelHost.clientId}
+                    active={panelHost.active}
                   />
                 ) : null,
             },
@@ -256,6 +259,7 @@ export function ManagedRightPanel({
                     clientId={panelHost.clientId}
                     compression={panelHost.compression}
                     revision={panelHost.contextRevision}
+                    active={panelHost.active}
                   />
                 ) : null,
             },
@@ -401,13 +405,10 @@ export function ManagedRightPanel({
           (entry) => entry.kind === tab.kind,
         );
         if (!contribution) return null;
+        const isActive = tab.id === activeTab?.id;
         return (
-          <div
-            key={tab.id}
-            className="h-full"
-            hidden={tab.id !== activeTab?.id}
-          >
-            {contribution.render(tab, host)}
+          <div key={tab.id} className="h-full" hidden={!isActive}>
+            {contribution.render(tab, { ...host, active: isActive })}
           </div>
         );
       })}

@@ -12,7 +12,6 @@ import { I18nProvider } from '../../i18n';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
-  ManagedAgentSessionTranscript,
 } from './managed-agent-provider';
 import { diagnosticStats } from './managed-diagnostics.test-fixtures';
 
@@ -33,33 +32,20 @@ vi.mock('../ChatEditor', async () => {
 });
 
 import { ManagedSessionsPage } from './ManagedSessionsPage';
+import {
+  emptyManagedEventStream,
+  makeManagedSessionSummary,
+  makeManagedSessionTranscript,
+} from './managed-sessions-page.test-helpers';
+import { stubMatchMedia } from './managed-right-panel.test-helpers';
 
 function makeSummary(
   sessionId = 's0',
   capabilities: Partial<ManagedAgentSessionSummary['capabilities']> = {},
 ): ManagedAgentSessionSummary {
-  return {
-    sessionId,
-    activeTurnId: 'p1',
-    title: `Task ${sessionId}`,
-    createdAt: 10,
-    updatedAt: 20,
-    admittedAt: 10,
-    phase: 'completed',
-    runtimeReady: true,
-    runtimeState: 'ready',
+  return makeManagedSessionSummary(sessionId, {
     capabilities: { canSend: true, canCancel: false, ...capabilities },
-  };
-}
-
-function makeTranscript(sessionId = 's0'): ManagedAgentSessionTranscript {
-  return {
-    sessionId,
-    events: [],
-    hasOlder: false,
-    nextBeforeEventId: undefined,
-    lastEventId: 0,
-  };
+  });
 }
 
 const DIAGNOSTICS_ONLY = { diagnostics: true, artifacts: false };
@@ -76,8 +62,10 @@ function makeProvider(
       hasMore: false,
     }),
     getSession,
-    getTranscript: vi.fn().mockResolvedValue(makeTranscript(sessionId)),
-    subscribeEvents: vi.fn().mockImplementation(async function* () {}),
+    getTranscript: vi
+      .fn()
+      .mockResolvedValue(makeManagedSessionTranscript(sessionId)),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
     createSession: vi.fn(),
     submitPrompt: vi.fn(),
     cancel: vi.fn(),
@@ -109,19 +97,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
   let container: HTMLDivElement;
 
   beforeEach(() => {
-    vi.stubGlobal(
-      'matchMedia',
-      vi.fn().mockImplementation((query: string) => ({
-        matches: query.includes('1001'),
-        media: query,
-        onchange: null,
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
-    );
+    stubMatchMedia(true);
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -359,5 +335,48 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     );
     await render(providerB);
     expect(providerB.diagnostics!.getStatistics).not.toHaveBeenCalled();
+  });
+
+  it('stamps data-focus-restore during synchronous focus return on close and clears it afterward', async () => {
+    const provider = makeProvider(
+      vi.fn().mockResolvedValue(makeSummary('s0', DIAGNOSTICS_ONLY)),
+    );
+    await render(provider);
+    const opener = buttonByText('Usage & Time')!;
+    expect(opener).toBeTruthy();
+    const observedMarkers: Array<string | undefined> = [];
+    opener.addEventListener(
+      'focus',
+      () => {
+        observedMarkers.push(opener.dataset.focusRestore);
+      },
+      true,
+    );
+    // Focus opener and click it to open the Usage tab (records opener as focus target).
+    await act(async () => {
+      opener.focus();
+      opener.click();
+      await flush();
+    });
+    expect(tabs()).toEqual([expect.stringContaining('Usage & Time')]);
+    observedMarkers.length = 0;
+
+    // Close the panel via the right-panel toggle button; restoreOutputFocus
+    // must stamp dataset.focusRestore === '1' for the synchronous focus event
+    // and remove it in finally.
+    const closeBtn = document.body.querySelector<HTMLButtonElement>(
+      'aside[aria-label="Right panel"] button[aria-label="Toggle right panel"]',
+    )!;
+    expect(closeBtn).toBeTruthy();
+    // Move focus into the panel (as happens in a real browser when clicking
+    // closeBtn) so closing fires a real focus transition back onto opener.
+    await act(async () => {
+      closeBtn.focus();
+      closeBtn.click();
+      await flush();
+    });
+    expect(document.activeElement).toBe(opener);
+    expect(observedMarkers).toEqual(['1']);
+    expect(opener.dataset.focusRestore).toBeUndefined();
   });
 });

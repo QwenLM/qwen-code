@@ -181,7 +181,12 @@ export function ComposerUsageStats({
     status.promptCount > 0
       ? t('tokenUsage.bar.turns', { count: status.promptCount })
       : undefined;
-  const cachePercent = status.cacheHitUnknown
+  const cacheHitUnknown =
+    status.cacheHitUnknown === true ||
+    (totals.hasUnknownCacheBucket &&
+      (totals.cachedKnownPrompt === 0 ||
+        totals.cachedKnownPrompt < totals.prompt));
+  const cachePercent = cacheHitUnknown
     ? undefined
     : formatCacheHitPercent(totals.cached, totals.prompt);
   const cacheText =
@@ -214,7 +219,7 @@ export function ComposerUsageStats({
         onClick={onOpen}
         disabled={!onOpen}
         aria-label={`${reading}. ${t('tokenUsage.open')}`}
-        title={status.cacheHitUnknown ? undefined : detail}
+        title={cacheHitUnknown ? undefined : detail}
       >
         {activity.length > 0 && (
           <span className={styles.group} data-stat="activity">

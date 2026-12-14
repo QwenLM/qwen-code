@@ -4291,6 +4291,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.toolTimeUnavailable': '此後端不提供工具耗時。',
   'tokenUsage.allModels': '全部模型',
   'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `快取：${v?.count ?? 0}（已統計 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `輸入 ${v?.input ?? 0}（已統計 ${v?.measured ?? 0} 中快取 ${v?.cached ?? 0}，${v?.percent ?? '0.0'}%；${v?.unknown ?? 0} 快取未知） · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.tokenCompositionNoCache': (v) =>
     `輸入 ${v?.input ?? 0} · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '當前會話無法讀取用量。',

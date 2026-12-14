@@ -355,24 +355,52 @@ describe('ManagedContextUsagePanel', () => {
     expect(container.textContent).not.toContain('Remaining');
   });
 
-  it('announces stale, partial, incomplete attribution, and truncated details', async () => {
+  it('announces stale, partial, coverageReasons (deduplicated), incomplete attribution, and truncated details', async () => {
     const { provider } = stubProvider(async () =>
       snapshot(
-        { availability: 'partial', stale: true },
+        {
+          availability: 'partial',
+          stale: true,
+          coverageReasons: [
+            'legacy_history',
+            'unclosed_maintenance',
+            'attribution_incomplete',
+            'details_truncated',
+          ],
+        },
         { attributionComplete: false, detailsTruncated: true },
       ),
     );
     const { container } = renderPanel(provider);
     await flush();
-    expect(container.textContent).toContain(
-      'Some observations are unavailable or incomplete',
+    const text = container.textContent ?? '';
+    expect(text).toContain('Some observations are unavailable or incomplete');
+    expect(text).toContain('predates a context change');
+    expect(text).toContain('Older history has no model observations.');
+    expect(text).toContain('A prior compression did not finish.');
+    // attribution_incomplete and details_truncated are deduplicated against the
+    // context-level flags so each sentence appears exactly once.
+    expect(text.match(/Some context could not be attributed/g)).toHaveLength(1);
+    expect(text.match(/Some context details were omitted/g)).toHaveLength(1);
+  });
+
+  it('aborts an in-flight context usage read on unmount without breaking StrictMode dedupe', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const { provider, getContextUsage } = stubProvider(
+      (_sessionId, options) => {
+        capturedSignal = options?.signal;
+        return new Promise<ManagedDiagnosticContextUsage>(() => {});
+      },
     );
-    expect(container.textContent).toContain('predates a context change');
-    expect(container.textContent).toContain(
-      'Some context could not be attributed',
-    );
-    expect(container.textContent).toContain(
-      'Some context details were omitted',
-    );
+    renderPanel(provider);
+    await flush();
+    expect(getContextUsage).toHaveBeenCalledTimes(1);
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedSignal?.aborted).toBe(false);
+    const entry = mounted.pop()!;
+    act(() => entry.root.unmount());
+    entry.container.remove();
+    await flush();
+    expect(capturedSignal?.aborted).toBe(true);
   });
 });

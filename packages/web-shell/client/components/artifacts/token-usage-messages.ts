@@ -111,7 +111,7 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.toolAverage': (v) => `avg ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} timed requests`,
   'tokenUsage.trendWindow': (v) =>
-    `showing the last ${v?.count ?? 0} observations`,
+    `showing the last ${Number(v?.count ?? 0).toLocaleString('en-US')} ${Number(v?.count) === 1 ? 'observation' : 'observations'}`,
   'tokenUsage.trendTitle': 'Speed over time',
   'tokenUsage.trendMode': 'Speed metric',
   'tokenUsage.trendSeconds': 'seconds',
@@ -143,6 +143,10 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
     'Tool time is unavailable from this backend.',
   'tokenUsage.allModels': 'All models',
   'tokenUsage.otherModels': 'Other models',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `Cache: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% of ${v?.measured ?? 0})`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `Input ${v?.input ?? 0} (${v?.cached ?? 0} cached of ${v?.measured ?? 0} measured, ${v?.percent ?? '0.0'}%; ${v?.unknown ?? 0} cache unavailable) · Output ${v?.output ?? 0}`,
   'tokenUsage.tokenCompositionNoCache': (v) =>
     `Input ${v?.input ?? 0} · Output ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'Usage is unavailable for this session.',
@@ -293,6 +297,10 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.toolTimeUnavailable': '此后端不提供工具耗时。',
   'tokenUsage.allModels': '全部模型',
   'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `缓存：${v?.count ?? 0}（已统计 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `输入 ${v?.input ?? 0}（已统计 ${v?.measured ?? 0} 中缓存 ${v?.cached ?? 0}，${v?.percent ?? '0.0'}%；${v?.unknown ?? 0} 缓存未知） · 输出 ${v?.output ?? 0}`,
   'tokenUsage.tokenCompositionNoCache': (v) =>
     `输入 ${v?.input ?? 0} · 输出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '当前会话无法读取用量。',
@@ -419,7 +427,7 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.toolAverage': (v) => `в среднем ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `запросов с замером: ${v?.count ?? 0}`,
   'tokenUsage.trendWindow': (v) =>
-    `показаны последние ${v?.count ?? 0} наблюдений`,
+    `показаны последние ${v?.count ?? 0} ${ruPlural(v?.count, 'наблюдение', 'наблюдения', 'наблюдений')}`,
   'tokenUsage.trendTitle': 'Скорость во времени',
   'tokenUsage.trendMode': 'Показатель скорости',
   'tokenUsage.trendSeconds': 'секунды',
@@ -451,6 +459,10 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
     'Время инструментов для этого бэкенда недоступно.',
   'tokenUsage.allModels': 'Все модели',
   'tokenUsage.otherModels': 'Другие модели',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `Кэш: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% из ${v?.measured ?? 0})`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0} из ${v?.measured ?? 0} измеренных, ${v?.percent ?? '0.0'}%; ${v?.unknown ?? 0} — кэш недоступен) · Вывод ${v?.output ?? 0}`,
   'tokenUsage.tokenCompositionNoCache': (v) =>
     `Ввод ${v?.input ?? 0} · Вывод ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'Расход для этой сессии недоступен.',
@@ -607,6 +619,10 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.toolTimeUnavailable': 'وقت الأدوات غير متوفر من هذا الخادم.',
   'tokenUsage.allModels': 'جميع النماذج',
   'tokenUsage.otherModels': 'نماذج أخرى',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `التخزين المؤقت: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% من ${v?.measured ?? 0})`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `الإدخال ${v?.input ?? 0} (تخزين مؤقت ${v?.cached ?? 0} من ${v?.measured ?? 0} مُقاسة، ${v?.percent ?? '0.0'}%؛ ${v?.unknown ?? 0} غير متاح) · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.tokenCompositionNoCache': (v) =>
     `الإدخال ${v?.input ?? 0} · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',

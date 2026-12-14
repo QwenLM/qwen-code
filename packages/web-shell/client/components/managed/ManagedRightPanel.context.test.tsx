@@ -4,6 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { ManagedRightPanel } from './ManagedRightPanel';
+import {
+  flushManagedPanel as flush,
+  openRightPanelAddMenu,
+  stubMatchMedia,
+} from './managed-right-panel.test-helpers';
 import { artifact, result } from './managed-tool-result.test-fixtures';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
 import type {
@@ -13,22 +18,6 @@ import type {
   ManagedDiagnosticsProvider,
 } from './managed-agent-provider';
 import { diagnosticContext } from './managed-diagnostics.test-fixtures';
-
-function stubMatchMedia(docked: boolean) {
-  vi.stubGlobal(
-    'matchMedia',
-    vi.fn().mockImplementation((query: string) => ({
-      matches: docked && query.includes('1001'),
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  );
-}
 
 function richContext(): ManagedDiagnosticContextUsage {
   return {
@@ -86,14 +75,11 @@ describe('ManagedRightPanel context contribution (S5)', () => {
     vi.unstubAllGlobals();
   });
 
-  const flush = async () => {
-    for (let i = 0; i < 30; i++) await Promise.resolve();
-  };
-
   async function render(props: {
     reader?: ManagedToolResultReader;
     diagnostics?: ManagedDiagnosticsProvider;
     initialKind?: string;
+    contextRevision?: string;
     compression?: {
       canCompress: boolean;
       compressing: boolean;
@@ -118,6 +104,7 @@ describe('ManagedRightPanel context contribution (S5)', () => {
             }
             running={false}
             compression={props.compression}
+            contextRevision={props.contextRevision}
             sessionId="session-1"
             clientId="client"
             initialKind={props.initialKind}
@@ -157,19 +144,9 @@ describe('ManagedRightPanel context contribution (S5)', () => {
   it('lists both contributions when both capabilities exist', async () => {
     await render({ reader, diagnostics, initialKind: 'context' });
     expect(tabTitles()).toEqual(['Context Usage']);
-    const add = [...document.body.querySelectorAll('button')].find(
-      (node) => node.getAttribute('aria-label') === 'Add panel',
-    ) as HTMLButtonElement;
-    await act(async () => {
-      add.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
-      add.click();
-    });
-    await flush();
-    const labels = [...document.body.querySelectorAll('[role="menuitem"]')].map(
-      (item) => item.textContent,
-    );
-    expect(labels.some((label) => label?.includes('Outputs'))).toBe(true);
-    expect(labels.some((label) => label?.includes('Context Usage'))).toBe(true);
+    const labels = await openRightPanelAddMenu(document.body);
+    expect(labels.some((label) => label.includes('Outputs'))).toBe(true);
+    expect(labels.some((label) => label.includes('Context Usage'))).toBe(true);
   });
 
   it('leaves the panel empty when the requested kind is unavailable', async () => {
@@ -211,6 +188,43 @@ describe('ManagedRightPanel context contribution (S5)', () => {
     // A second identical request (new identity) must re-create the tab.
     await render({ diagnostics, initialKind: 'context', openRequestId: 2 });
     expect(tabTitles()).toEqual(['Context Usage']);
+  });
+
+  it('defers revision-driven context reads while hidden behind another tab and catches up on return', async () => {
+    await render({
+      reader,
+      diagnostics,
+      initialKind: 'context',
+      contextRevision: 'rev-1',
+    });
+    expect(diagnostics.getContextUsage).toHaveBeenCalledTimes(1);
+    // Open Outputs so Context Usage stays mounted but hidden.
+    await openRightPanelAddMenu(document.body);
+    const outputsEntry = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((node) => node.textContent?.includes('Outputs'))!;
+    await act(async () => {
+      outputsEntry.click();
+      await flush();
+    });
+    expect(tabTitles()).toEqual(['Context Usage', 'Outputs']);
+    // Advance revision while Context Usage is hidden: zero reads.
+    await render({
+      reader,
+      diagnostics,
+      initialKind: 'context',
+      contextRevision: 'rev-2',
+    });
+    expect(diagnostics.getContextUsage).toHaveBeenCalledTimes(1);
+    // Switching back to Context Usage catches up with one fresh read.
+    const contextTab = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="tab"]'),
+    ].find((node) => node.textContent?.includes('Context Usage'))!;
+    await act(async () => {
+      contextTab.click();
+      await flush();
+    });
+    expect(diagnostics.getContextUsage).toHaveBeenCalledTimes(2);
   });
 
   it('renders no tabs or actions without any capability', async () => {

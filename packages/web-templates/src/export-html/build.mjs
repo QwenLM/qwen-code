@@ -164,13 +164,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // identically on local Node 26.12.1, container Node 22.23.5, and CI Node
 // 22.24.0 (run 49085853395), with identical third-party inputs and
 // FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
-// Merging main 270bb760acf6 (#20220 S3 trajectory + #20330 Usage & Time polish)
-// with S4/S5 (`ContextUsageMessage.tsx` optional-field/window-known guards;
-// Usage & Time and Managed interactive modules stay transcript-stubbed)
-// measures 2,198,743 JS bytes on Node 22.23.4 x64 (component CSS 1,958,414,
-// separate), crossing the prior 2,198,557 warning threshold (+186 B, +1,934 B
-// from #20220's merged transcript changes), with third-party inputs unchanged
-// and FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
+// Merging main 04c661548333 (through #20220, #20330, #20400) with S4/S5
+// (`ContextUsageMessage.tsx` optional-field/window-known guards; Usage & Time
+// and Managed interactive modules stay transcript-stubbed) measures 2,198,743
+// JS bytes on Node 22.23.4 x64 (+899 B vs the 2,197,844 baseline above,
+// crossing the prior 2,198,557 warning threshold by +186 B; component CSS
+// 1,958,414, separate), with identical third-party inputs and
+// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_743;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes

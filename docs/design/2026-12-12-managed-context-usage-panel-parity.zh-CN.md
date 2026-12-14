@@ -3,10 +3,9 @@
 [English](2026-12-12-managed-context-usage-panel-parity.md) |
 [简体中文](2026-12-12-managed-context-usage-panel-parity.zh-CN.md)
 
-状态：组件、适配器与入口接线已实现，接线堆叠于 S1/S4 合规线（#20197 /
-#20203，未合并）。日期：2026-12-12，接线 2026-12-13。基线：`2b7e9e899d7`；
-rebase 到 `feat/panel-s4` `276a917d882`（S4 合规线，基于 S1 `cf866a45566`），
-并在该树复验。
+状态：组件、适配器与入口接线已实现，已收敛并入 S4+S5 PR #20309（基于 `main`，
+S1 #20197 与 S3 #20220 均已合入 `main`）。日期：2026-12-12，接线 2026-12-13，
+文档对账 2026-12-14。基线：`2b7e9e899d7`；已合流 `feat/panel-s4` 与最新 `main`。
 
 ## 问题
 
@@ -156,10 +155,12 @@ Managed 适配器。S4 负责 token 用量面板；公共诊断弹窗保持不�
 - `ContextUsagePanel`、`ContextUsageMessage`、`contextUsageView.ts` 与
   Managed 适配器/容器零 daemon 值导入；managed-host 传递图守卫
   （`chat-core/boundary.test.ts`）保持绿。
-- 现有 daemon 测试不改仍绿；`contextWindowKnown !== false` 读数的 daemon 渲染
-  不变。
-- 不新增 i18n 键：容器复用 `managed-diagnostics-messages` 键；中立面板复用
-  `contextUsage.*` 键。
+- 现有 daemon 面板与消息测试对 `contextWindowKnown !== false` 读数不变且全绿
+  （`ContextUsagePopover.test.tsx` 增补了程序化 `data-focus-restore` 跳过守卫
+  用例，不改变 daemon 行为）。
+- `ContextUsagePanel` 与 `ContextUsageMessage` 不新增 `contextUsage.*` 键；
+  Managed 诊断文案表新增一项空态卡片提示键（`contextTabHint`），覆齐全部五种
+  语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
 - 能力门控沿用调用方现有 `diagnosticsAvailable` 谓词
   （`capabilities.diagnostics && !detail.signals?.session &&
 provider.diagnostics`）；ACP 试点（`ManagedAcpConversation`，
@@ -167,64 +168,58 @@ provider.diagnostics`）；ACP 试点（`ManagedAcpConversation`，
 
 ## 入口接线（S1/S4 集成，2026-12-13）
 
-S1 以 draft PR #20197（`feat/panel-s1`）落地；S4 合规线（`feat/panel-s4` head
-`276a917d882`，基于 S1 `cf866a45566`）已承载共享容器演进：可选 `reader`、
-注册处条件 spread（`tool_results` 按 `reader !== undefined` + render 守卫；
-`usage` 按 `capabilities?.diagnostics && provider.diagnostics`）、页面
+S1 已合入 `main`（#20197）；本切片已收敛至 S4（`feat/panel-s4`，PR #20309），
+沿用规范共享右栏契约：按 `panelCapabilities.artifacts` 门控的可选 `reader`、
+条件注册 `tool_results` / `usage` / `context` 与 S3 `trajectory`、页面
 `rightPanelAvailable` 派生、Outputs 仅 toolResults 门控、以及能力掉落时收起
-已开标签的 `visibleTabs` 派生。本切片 rebase 到该合规线，按 S1 2026-12-13
-契约更新只加自己的窄 delta：
+已开标签的 `visibleTabs` 派生：
 
 - `ManagedRightPanelHost`/`Props` 增可选 `compression`、`contextRevision`、
-  `initialKind`；`context` contribution 为一条 import 加一条条件数组项，按
-  `capabilities?.diagnostics && provider.diagnostics` 门控，经
+  `initialKind` 与 `active`；`context` contribution 为一条 import 加一条条件
+  数组项，按 `capabilities?.diagnostics && provider.diagnostics` 门控，经
   `host.provider.diagnostics` 读诊断（render 守卫）：kind `context`、标签 id
   `context:usage`、与 daemon 一致的 `LayersIcon`，渲染
   `ManagedContextUsagePanel`。`useMemo` deps 扩为
   `[t, diagnosticsText, reader, capabilities, provider]`。
-- `initialKind` 默认 `tool_results`；请求的 kind 未注册时（diagnostics-only
-  会话）初始标签回退首个已注册贡献。会话/provider 重置 effect 与 S4 的
-  `visibleTabs` 派生不动。
+- `initialKind` 默认 `tool_results`；请求的 kind 未注册（例如 diagnostics-only
+  会话从标题栏打开面板）时 `openTab` 不打开任何标签，面板渲染显式空态 actions
+  供用户选择已注册贡献。会话/provider 重置 effect 与 S4 的 `visibleTabs` 派生
+  不动。
 - `ManagedSessionsPage`：`outputTarget` 携带 `kind`；composer 的
   `onOpenContextUsage` 改开面板 context 标签（诊断按钮保留弹窗）；
   `compression` 与 `contextRevision` 透传页面现有 state。挂载门控、
-  `rightPanelAvailable`、能力丧失清理 effect 均为 S4 现有，不改。
-- **已披露偏差（报 S1 待确认）**：页面仅在 artifacts 能力成立时传 `reader`
-  （`!summary || summary.capabilities.artifacts ? provider.toolResults :
-undefined`）。S4 合规线无条件传 `provider.toolResults`，而 Java provider
-  恒提供它，故 diagnostics-only 会话否则会注册 `tool_results` 并列表
-  Outputs，违反契约 Outputs 门控与 S1 复验要求。该一行页面侧门控由本切片
-  承载，而非重复 S4 的容器/派生 delta。
+  `rightPanelAvailable`、能力丧失清理 effect 均沿用 S4 规范的
+  `panelCapabilities` 派生。
 
 ## 风险
 
 - 面板重构触及 daemon 读取状态机；以保持 daemon 路径选项、守卫、去重逐字节不
-  变及不改动的现有面板/message 套件缓解。
-- 堆叠于未合并 #20197/#20203：合入顺序 S1→S4→S5（用户可调）；S4/S5 任一方
-  先合，另一方 rebase 收敛。reader 传参偏差待 S1 确认。
+  变及验证既有 daemon 面板/message 套件通过来缓解。
+- S1（#20197）与 S3（#20220）已合入 `main`，S4+S5 随 PR #20309 一并交付；早先
+  的 reader 传参偏差已闭环。
 
 ## 验证与验收标准
 
 - 仓库根 `npm run build && npm run typecheck && npm run bundle`。
 - 定向 vitest 文件：`ContextUsagePanel.test.tsx`、
-  `ContextUsageMessage.test.tsx`、`managed-context-usage.test.ts`、
-  `ManagedContextUsagePanel.test.tsx`、`chat-core/boundary.test.ts`、
-  `ContextUsagePopover.test.tsx`、`ManagedDiagnosticsPanel.test.tsx`——全绿，
-  前两者不改。
+  `ContextUsageMessage.test.tsx`、`ContextUsageMessage.neutral.test.tsx`、
+  `managed-context-usage.test.ts`、`ManagedContextUsagePanel.test.tsx`、
+  `chat-core/boundary.test.ts`、`ContextUsagePopover.test.tsx`、
+  `ManagedDiagnosticsPanel.test.tsx`——全绿。
 - 改动文件 ESLint/Prettier。
 - 真实浏览器验证（Vite + Chromium，桌面与移动视口）：Managed 容器以桩诊断
   provider 提供真实形状快照（available、stale、partial、未知窗口、空 input、
   not_recorded、unsupported）渲染共享面板，刷新与压缩交互可用，daemon 面板在
   重构前后渲染一致。入口级 E2E：composer 环开停靠 context 标签、
   diagnostics-only 会话挂右栏且无 Outputs 按钮、能力关闭会话隐藏该
-  contribution、诊断弹窗仍可达、切会话关闭面板、移动端渲染抽屉；S1/S4 右栏
+  contribution、诊断弹窗仍可达、切会话关闭面板、移动端渲染抽屉；S1/S3/S4 右栏
   与 daemon artifact-layout 用例作回归。
 - 自审：对完整 diff 连续两轮干净通过。
 
 ## 开放问题
 
-- S1 对 reader 传参偏差的确认（见入口接线）。合入顺序 S1→S4→S5 用户可调；
-  前置合入后 retarget 到 `main` 并在合并树复跑入口 E2E。
+- 无；S1（#20197）与 S3（#20220）已合入 `main`，reader 传参偏差已闭环，S4+S5
+  随 PR #20309 一并交付。
 
 ## 2026-12-13 收敛到 S4 `6437199ca0d5`
 

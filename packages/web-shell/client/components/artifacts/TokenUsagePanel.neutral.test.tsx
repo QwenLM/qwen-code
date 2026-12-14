@@ -8,9 +8,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, type Language } from '../../i18n';
 import { TokenUsagePanel } from './TokenUsagePanel';
 import type { SessionUsagePanelSnapshot } from './tokenUsageTotals';
+import {
+  legend,
+  modelStats,
+  rowCells,
+  rowDetails,
+  rows,
+  section,
+} from './token-usage-panel.test-helpers';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -59,7 +67,7 @@ function neutralFixture(): SessionUsagePanelSnapshot {
 
 async function renderLoaded(
   stats: SessionUsagePanelSnapshot,
-  language: 'en' | 'zh-CN' = 'en',
+  language: Language = 'en',
 ): Promise<HTMLElement> {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -78,56 +86,6 @@ async function renderLoaded(
   return container;
 }
 
-function section(
-  container: HTMLElement,
-  name: 'hero' | 'tokens' | 'time' | 'performance' | 'tools' | 'speed',
-): HTMLElement {
-  return container.querySelector<HTMLElement>(
-    `[data-testid="token-usage-${name}"]`,
-  )!;
-}
-
-function rows(scope: Element): Element[] {
-  return Array.from(scope.querySelectorAll('[data-share-color], [data-tool]'))
-    .filter((node) => node.matches('details, div'))
-    .filter(
-      (node) => node.parentElement?.closest('[data-share-color]') == null,
-    );
-}
-
-function rowCells(row: Element): Array<string | null> {
-  const head = row.querySelector(':scope > summary, :scope > div')!;
-  const [, name, value, share] = Array.from(head.children);
-  return [
-    name!.children[0]!.textContent,
-    name!.children[1]?.textContent ?? null,
-    value!.textContent,
-    share!.textContent,
-  ];
-}
-
-function rowDetails(row: Element): Array<[string, string]> {
-  return Array.from(row.querySelectorAll('dl > div')).map((item) => [
-    item.querySelector('dt')?.textContent ?? '',
-    item.querySelector('dd')?.textContent ?? '',
-  ]);
-}
-
-function legend(scope: Element): string[] {
-  return Array.from(scope.querySelectorAll(':scope > div > ul > li')).map(
-    (item) => item.textContent ?? '',
-  );
-}
-
-function modelStats(card: Element): Array<[string, string]> {
-  return Array.from(
-    card.querySelectorAll(':scope > dl:first-of-type > div'),
-  ).map((row) => [
-    row.querySelector('dt')?.textContent ?? '',
-    row.querySelector('dd')?.textContent ?? '',
-  ]);
-}
-
 describe('TokenUsagePanel neutral backend contract', () => {
   it('renders API-only time and an unavailable note without tool stats', async () => {
     const container = await renderLoaded(neutralFixture());
@@ -139,9 +97,11 @@ describe('TokenUsagePanel neutral backend contract', () => {
       time.querySelector('[data-testid="token-usage-tool-time-unavailable"]')
         ?.textContent,
     ).toBe('Tool time is unavailable from this backend.');
-    // Without the tool legend the API share would claim tools take 0% of a
-    // total that no longer includes them; the legend drops the percent.
-    expect(legend(time)).toEqual(['API time · 4.4s']);
+    // Without the bar, the legend row is omitted so the open board does not
+    // announce the same API-time composition label twice.
+    expect(legend(time)).toEqual([]);
+    const timeBody = time.querySelector(':scope > div')!;
+    expect(timeBody.textContent?.match(/API time · 4\.4s/g)).toHaveLength(1);
     // The collapsed board keeps an accessible summary even without the bar.
     expect(
       time.querySelector('summary [role="img"]')?.getAttribute('aria-label'),
@@ -255,9 +215,18 @@ describe('TokenUsagePanel neutral backend contract', () => {
         },
       },
     });
-    // Session hit rate uses only the bucket that reported cache counts (40K / 100K = 40.0%).
-    expect(section(container, 'hero').textContent).toContain('Cache hit40.0%');
+    // Partial cache coverage must not print the known-only subset rate as an
+    // unqualified whole-session rate beside the full 200K input total.
+    expect(section(container, 'hero').textContent).toContain(
+      'Cache hitUnavailable',
+    );
     const tokens = section(container, 'tokens');
+    const bar = tokens.querySelector('summary [role="img"]')!;
+    expect(bar.getAttribute('aria-label')).toBe(
+      'Input 200K (40K cached of 100K measured, 40.0%; 100K cache unavailable) · Output 15K',
+    );
+    expect(legend(tokens)).toContain('Cache: 40K (40.0% of 100K)');
+    expect(legend(tokens)).toContain('Uncached input: 60K');
     expect(legend(tokens)).toContain('Input (cache unavailable): 100K');
     expect(
       tokens.querySelectorAll('summary [role="img"] [data-kind="input"]'),
@@ -442,47 +411,44 @@ describe('TokenUsagePanel neutral backend contract', () => {
     );
   });
 
-  it('propagates cacheHitUnknown into By-agent token details instead of reporting 0 cached', async () => {
-    const container = await renderLoaded({
-      sessionId: 's-1',
+  it('inflects Russian trendWindow counts via ruPlural for 1, 3, and 5 observations', async () => {
+    const make = (windowSize: number): SessionUsagePanelSnapshot => ({
+      sessionId: 's-ru',
       promptCount: 1,
-      cacheHitUnknown: true,
       models: {
         m: {
-          api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 500 },
+          api: {
+            totalRequests: windowSize,
+            totalErrors: 0,
+            totalLatencyMs: 500,
+          },
           tokens: {
-            prompt: 1000,
-            candidates: 200,
-            total: 1200,
+            prompt: 100,
+            candidates: 10,
+            total: 110,
             cached: 0,
             thoughts: 0,
           },
+          timingSamples: [
+            { at: 1, ttftMs: 100, generationMs: 400, outputTokens: 10 },
+          ],
         },
       },
-      sources: [
-        {
-          id: 'sub-1',
-          name: 'explore',
-          type: 'explore',
-          tokens: {
-            prompt: 300,
-            candidates: 50,
-            total: 350,
-            cached: 0,
-            thoughts: 0,
-          },
-        },
-      ],
+      trendUsesSampleCount: true,
+      timingSamplesTruncated: true,
+      timingWindowSize: windowSize,
     });
-    const tokens = section(container, 'tokens');
-    const byAgent = [...tokens.querySelectorAll('button')].find(
-      (b) => b.textContent === 'By agent',
-    )!;
-    await act(async () => {
-      byAgent.click();
-    });
-    expect(tokens.textContent).toContain('CacheUnavailable');
-    expect(tokens.textContent).not.toContain('Cached0');
-    expect(tokens.textContent).not.toContain('0.0%');
+    const one = await renderLoaded(make(1), 'ru');
+    expect(
+      section(one, 'speed').querySelector('summary')?.textContent,
+    ).toContain('показаны последние 1 наблюдение');
+    const three = await renderLoaded(make(3), 'ru');
+    expect(
+      section(three, 'speed').querySelector('summary')?.textContent,
+    ).toContain('показаны последние 3 наблюдения');
+    const five = await renderLoaded(make(5), 'ru');
+    expect(
+      section(five, 'speed').querySelector('summary')?.textContent,
+    ).toContain('показаны последние 5 наблюдений');
   });
 });

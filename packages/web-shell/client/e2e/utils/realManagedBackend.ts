@@ -1,9 +1,5 @@
 import http from 'node:http';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-
-const DIST = path.resolve(process.cwd(), 'dist-managed-host');
 
 /**
  * Real loopback HTTP backend serving the Managed web-shell contract used by
@@ -12,6 +8,7 @@ const DIST = path.resolve(process.cwd(), 'dist-managed-host');
  */
 export interface RealManagedBackend {
   origin: string;
+  sessionId: string;
   close: () => Promise<void>;
   contextReads: () => number;
 }
@@ -84,47 +81,26 @@ function summary(sessionId: string) {
 
 export async function startRealManagedBackend(): Promise<RealManagedBackend> {
   let reads = 0;
-  const entry = 'index.js';
-  if (!fs.existsSync(path.join(DIST, entry)))
-    throw new Error('managed-host bundle missing; run build:managed-host');
-  const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}</style></head><body><div id="root"></div><script type="module">import { renderManagedAgentWebShell } from '/${entry}';renderManagedAgentWebShell(document.getElementById('root'),{sessionId:'${SESSION}',baseUrl:'',productScope:'managed-realroute:test',getHeaders:()=>({'X-Qwen-Tenant-Id':'managed-realroute'}),enableWorkspaceBinding:true,language:'en',style:{height:'100%'}});</script></body></html>`;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
+    const allowOrigin = req.headers.origin ?? '*';
+    const corsHeaders: Record<string, string> = {
+      'Access-Control-Allow-Origin': allowOrigin,
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Headers':
+        req.headers['access-control-request-headers'] ?? '*',
+      'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+      Vary: 'Origin',
+    };
     const send = (body: unknown) => {
       res.writeHead(200, {
         'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': '*',
-        'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+        ...corsHeaders,
       });
       res.end(JSON.stringify(body));
     };
-    if (req.method === 'GET') {
-      if (url.pathname === '/' || url.pathname === '/index.html') {
-        res.writeHead(200, { 'Content-Type': 'text/html' });
-        res.end(html);
-        return;
-      }
-      const file = path.join(DIST, path.basename(url.pathname));
-      if (fs.existsSync(file)) {
-        res.writeHead(200, {
-          'Content-Type': file.endsWith('.js')
-            ? 'text/javascript'
-            : 'application/octet-stream',
-        });
-        res.end(fs.readFileSync(file));
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-      return;
-    }
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': '*',
-        'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-      });
+      res.writeHead(204, corsHeaders);
       res.end();
       return;
     }
@@ -134,23 +110,24 @@ export async function startRealManagedBackend(): Promise<RealManagedBackend> {
     });
     req.on('end', () => {
       const body = raw ? JSON.parse(raw) : {};
-      const path = url.pathname;
+      const pathname = url.pathname;
       const sessionId = body.sessionId ?? SESSION;
-      if (path.endsWith('/runtime-nodes/query'))
+      if (pathname.endsWith('/runtime-nodes/query'))
         return send({ supported: false, data: [] });
-      if (path.endsWith('/user-messages/query'))
+      if (pathname.endsWith('/user-messages/query'))
         return send({ paused: false, messages: [] });
-      if (path.endsWith('/workspace-extensions/query'))
+      if (pathname.endsWith('/workspace-extensions/query'))
         return send({ supported: false, extensions: [] });
-      if (path.endsWith('/workspaces/worktrees/options'))
+      if (pathname.endsWith('/workspaces/worktrees/options'))
         return send({ supported: false });
-      if (path.endsWith('/session-skills/query')) return send({ skills: [] });
-      if (path.endsWith('/workspaces/query'))
+      if (pathname.endsWith('/session-skills/query'))
+        return send({ skills: [] });
+      if (pathname.endsWith('/workspaces/query'))
         return send({ data: [], hasMore: false });
-      if (path.endsWith('/sessions/query'))
+      if (pathname.endsWith('/sessions/query'))
         return send({ data: [summary(sessionId)], hasMore: false });
-      if (path.endsWith('/sessions/get')) return send(summary(sessionId));
-      if (path.endsWith('/transcript/query'))
+      if (pathname.endsWith('/sessions/get')) return send(summary(sessionId));
+      if (pathname.endsWith('/transcript/query'))
         return send({
           items: [],
           events: [],
@@ -158,12 +135,15 @@ export async function startRealManagedBackend(): Promise<RealManagedBackend> {
           lastSequence: 0,
           hasMore: false,
         });
-      if (path.endsWith('/events/stream')) {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (pathname.endsWith('/events/stream')) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          ...corsHeaders,
+        });
         res.end();
         return;
       }
-      if (path.endsWith('/session-context-usage/query')) {
+      if (pathname.endsWith('/session-context-usage/query')) {
         reads++;
         return send(contextUsage(sessionId));
       }
@@ -174,6 +154,7 @@ export async function startRealManagedBackend(): Promise<RealManagedBackend> {
   const port = (server.address() as AddressInfo).port;
   return {
     origin: `http://127.0.0.1:${port}`,
+    sessionId: SESSION,
     contextReads: () => reads,
     close: () =>
       new Promise<void>((resolve, reject) =>

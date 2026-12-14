@@ -29,10 +29,13 @@ export function ManagedUsageTab({
   diagnostics,
   sessionId,
   clientId,
+  active = true,
 }: {
   diagnostics: ManagedDiagnosticsProvider;
   sessionId: string;
   clientId: string;
+  /** False while the keep-alive tab is hidden behind another tab; pauses polling. */
+  active?: boolean;
 }) {
   const { t } = useI18n();
   const reader = useMemo<UsageStatsReader>(
@@ -66,6 +69,7 @@ export function ManagedUsageTab({
       sessionActions={reader}
       sessionId={sessionId}
       pollIntervalMs={MANAGED_POLL_INTERVAL_MS}
+      active={active}
     />
   );
 }

@@ -64,6 +64,7 @@ export function ContextUsagePanel({
   // in-flight request instead of issuing a second identical collection.
   const inFlightRef = useRef<InFlightRead | null>(null);
   const inFlightSourceRef = useRef<InFlightSourceRead | null>(null);
+  const mountedRef = useRef(true);
   const liveControls = controls?.sessionId === sessionId ? controls : undefined;
   const getContextUsage =
     liveControls?.getContextUsage ?? sessionActions?.getContextUsage;
@@ -94,6 +95,22 @@ export function ContextUsagePanel({
       refreshRef.current(true);
     }
   }, [compressionResult]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      // Defer abort by a microtask so React StrictMode's synchronous remount
+      // re-arms mountedRef and reuses the single in-flight read, while a real
+      // unmount (closing the panel or switching sessions) aborts it.
+      queueMicrotask(() => {
+        if (!mountedRef.current && inFlightSourceRef.current) {
+          inFlightSourceRef.current.abort.abort();
+          inFlightSourceRef.current = null;
+        }
+      });
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;

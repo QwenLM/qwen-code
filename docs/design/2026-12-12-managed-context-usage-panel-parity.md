@@ -3,11 +3,10 @@
 [English](2026-12-12-managed-context-usage-panel-parity.md) |
 [简体中文](2026-12-12-managed-context-usage-panel-parity.zh-CN.md)
 
-Status: implemented component + adapter + entry wiring stacked on the S1/S4
-compliance line (#20197 / #20203, unmerged). Date: 2026-12-12, wiring
-2026-12-13. Baseline: `2b7e9e899d7`; rebased onto `feat/panel-s4`
-`276a917d882` (S4 compliance line based on S1 `cf866a45566`); re-verified on
-that tree.
+Status: implemented component + adapter + entry wiring, converged into S4+S5 PR
+#20309 (rebased onto `main`, with S1 #20197 and S3 #20220 already merged). Date:
+2026-12-12, wiring 2026-12-13, reconciled 2026-12-14. Baseline: `2b7e9e899d7`;
+converged onto `feat/panel-s4` and merged with `main`.
 
 ## Problem
 
@@ -192,10 +191,14 @@ panel; the shared diagnostics dialog stays unchanged.
 - `ContextUsagePanel`, `ContextUsageMessage`, `contextUsageView.ts`, and the
   Managed adapter/container hold zero daemon value imports; the managed-host
   transitive graph guard (`chat-core/boundary.test.ts`) stays green.
-- Existing daemon tests pass unmodified; daemon rendering for
-  `contextWindowKnown !== false` readings is unchanged.
-- No new i18n keys: the container reuses `managed-diagnostics-messages` keys;
-  the neutral panel reuses `contextUsage.*` keys.
+- Existing daemon panel and message tests pass unchanged for
+  `contextWindowKnown !== false` readings (`ContextUsagePopover.test.tsx` adds
+  coverage for the programmatic `data-focus-restore` skip without changing
+  daemon behavior).
+- `ContextUsagePanel` and `ContextUsageMessage` add no new `contextUsage.*`
+  keys; the Managed diagnostics message table adds one hint key
+  (`contextTabHint`) across all five supported locales (`en`, `zh-CN`, `zh-TW`,
+  `ru`, `ar`) for the right-panel empty-action card.
 - Capability gating stays with the caller's existing `diagnosticsAvailable`
   predicate (`capabilities.diagnostics && !detail.signals?.session &&
 provider.diagnostics`); the ACP pilot (`ManagedAcpConversation`,
@@ -203,61 +206,50 @@ provider.diagnostics`); the ACP pilot (`ManagedAcpConversation`,
 
 ## Entry wiring (S1/S4 integration, 2026-12-13)
 
-S1 landed as draft PR #20197 (`feat/panel-s1`); the S4 compliance line
-(`feat/panel-s4` head `276a917d882`, based on S1 `cf866a45566`) already carries
-the shared container evolution: optional `reader`, registration-time
-conditional spread for `tool_results` (on `reader !== undefined`, render
-guard) and `usage` (on `capabilities?.diagnostics && provider.diagnostics`),
-the page `rightPanelAvailable` derivation, Outputs-only-toolResults gating,
-and the `visibleTabs` derivation that collapses open tabs when a capability
-drops. This slice is rebased onto that compliance line and adds ONLY its own
-narrow delta (per the S1 contract update of 2026-12-13):
+S1 landed in `main` (#20197); this slice converged onto S4 (`feat/panel-s4`,
+PR #20309) carrying the canonical right-panel container contract: optional
+`reader` gated on `panelCapabilities.artifacts`, conditional spread for
+`tool_results`, `usage`, `context`, and S3 `trajectory`, the page
+`rightPanelAvailable` derivation, Outputs-only-toolResults gating, and the
+`visibleTabs` derivation that collapses open tabs when a capability drops.
 
 - `ManagedRightPanelHost`/`Props` gain optional `compression`,
-  `contextRevision`, and `initialKind`; the `context` contribution is one
-  import plus one conditional array entry gated on
+  `contextRevision`, `initialKind`, and `active`; the `context` contribution is
+  one import plus one conditional array entry gated on
   `capabilities?.diagnostics && provider.diagnostics`, reading diagnostics
   through `host.provider.diagnostics` (render-guarded): kind `context`, tab id
   `context:usage`, daemon-parity `LayersIcon`, rendering
   `ManagedContextUsagePanel`. `useMemo` deps extend to
   `[t, diagnosticsText, reader, capabilities, provider]`.
 - `initialKind` defaults to `tool_results`; when the requested kind is not
-  registered (diagnostics-only session) the initial tab falls back to the
-  first registered contribution. The session/provider reset effect and S4's
-  `visibleTabs` derivation are untouched.
+  registered (for example a diagnostics-only session opened from the header
+  toggle), `openTab` leaves the tab strip empty and the panel renders its
+  explicit empty-actions state offering the registered contributions. The
+  session/provider reset effect and S4's `visibleTabs` derivation are untouched.
 - `ManagedSessionsPage`: `outputTarget` carries a `kind`; the composer's
   `onOpenContextUsage` opens the panel's context tab (the diagnostics button
   keeps the dialog); `compression` and `contextRevision` pass existing page
   state through the host. The mount gate, `rightPanelAvailable`, and
-  capability-loss clear effect are S4's, unchanged.
-- **Disclosed deviation (reported to S1, awaiting confirmation):** the page
-  passes `reader` only while the artifacts capability holds
-  (`!summary || summary.capabilities.artifacts ? provider.toolResults :
-undefined`). The S4 compliance line passes `provider.toolResults`
-  unconditionally and the Java provider always supplies it, so a
-  diagnostics-only session would otherwise register `tool_results` and list
-  Outputs, violating the contract's Outputs gating and the S1 re-verification
-  requirement. This one-line page-side gating is carried here rather than
-  duplicating S4's container/derivation deltas.
+  capability-loss clear effect follow S4's canonical `panelCapabilities`
+  derivation.
 
 ## Risks
 
 - The panel refactor touches the daemon read state machine; mitigated by
-  keeping the daemon path's options, guards, and dedup identical and by the
-  unmodified existing panel/message test suites.
-- Stacked on unmerged #20197/#20203: merge order S1→S4→S5 (user-adjustable);
-  whichever of S4/S5 merges first, the other rebases to converge. The
-  reader-pass deviation awaits S1 confirmation.
+  keeping the daemon path's options, guards, and dedup identical and by
+  verifying the daemon panel/message suites unchanged.
+- Merged with S1 (#20197) and S3 (#20220) in `main` and delivered alongside S4
+  in PR #20309; the earlier reader-pass deviation is closed.
 
 ## Validation & Acceptance Criteria
 
 - `npm run build && npm run typecheck && npm run bundle` from the repository
   root.
 - Targeted vitest files: `ContextUsagePanel.test.tsx`,
-  `ContextUsageMessage.test.tsx`, `managed-context-usage.test.ts`,
-  `ManagedContextUsagePanel.test.tsx`, `chat-core/boundary.test.ts`,
-  `ContextUsagePopover.test.tsx`, `ManagedDiagnosticsPanel.test.tsx` — all
-  green, the first two unmodified.
+  `ContextUsageMessage.test.tsx`, `ContextUsageMessage.neutral.test.tsx`,
+  `managed-context-usage.test.ts`, `ManagedContextUsagePanel.test.tsx`,
+  `chat-core/boundary.test.ts`, `ContextUsagePopover.test.tsx`,
+  `ManagedDiagnosticsPanel.test.tsx` — all green.
 - ESLint/Prettier on changed files.
 - Real-browser verification (Vite + Chromium, desktop and mobile viewports):
   the Managed container renders the shared panel from a stub diagnostics
@@ -268,15 +260,14 @@ undefined`). The S4 compliance line passes `provider.toolResults`
   diagnostics-only sessions mount the panel without an Outputs button,
   capability-off sessions hide the contribution, the diagnostics dialog
   remains reachable, session switch closes the panel, mobile renders the
-  drawer; S1/S4 right-panel and daemon artifact-layout cases run as
+  drawer; S1/S3/S4 right-panel and daemon artifact-layout cases run as
   regression.
 - Self-audit: two consecutive clean passes over the full diff.
 
 ## Open Questions
 
-- S1 confirmation of the reader-pass deviation (see Entry wiring). Merge
-  order S1→S4→S5 is user-adjustable; retarget to `main` once the predecessors
-  merge and re-run the entry E2E on the merged tree.
+- None; S1 (#20197) and S3 (#20220) are merged in `main`, the reader-pass
+  deviation is closed, and S4+S5 ship together in PR #20309.
 
 ## 2026-12-13 convergence onto S4 `6437199ca0d5`
 

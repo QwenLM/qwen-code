@@ -19,9 +19,13 @@ test('context usage renders from a real loopback HTTP backend @smoke', async ({
 }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  // Same-origin: the real backend serves the built managed-host bundle and
-  // the API, so no dev CSP / route intercept is involved.
-  await page.goto(`${backend.origin}/`);
+  // Served from Playwright's dev server so smoke lanes need no pre-built
+  // dist-managed-host bundle; passing the loopback origin via `?daemon=`
+  // allows it in Vite's dev CSP while API requests go directly over loopback
+  // TCP to realManagedBackend with zero browser route interception.
+  await page.goto(
+    `/e2e/fixtures/s5-context-realroute.html?daemon=${encodeURIComponent(backend.origin)}&session=${encodeURIComponent(backend.sessionId)}`,
+  );
   await page
     .locator('[data-web-shell-composer-editor]')
     .first()

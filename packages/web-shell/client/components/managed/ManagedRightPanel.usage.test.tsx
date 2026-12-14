@@ -4,6 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { ManagedRightPanel } from './ManagedRightPanel';
+import {
+  flushManagedPanel as flush,
+  openRightPanelAddMenu,
+  stubMatchMedia,
+} from './managed-right-panel.test-helpers';
 import { diagnosticStats } from './managed-diagnostics.test-fixtures';
 import type {
   ManagedAgentProvider,
@@ -11,22 +16,6 @@ import type {
   ManagedDiagnosticsProvider,
 } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
-
-function stubMatchMedia(docked: boolean) {
-  vi.stubGlobal(
-    'matchMedia',
-    vi.fn().mockImplementation((query: string) => ({
-      matches: docked && query.includes('1001'),
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  );
-}
 
 const SESSION = 'session-usage';
 
@@ -56,12 +45,9 @@ describe('ManagedRightPanel usage contribution', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
-
-  const flush = async () => {
-    for (let i = 0; i < 30; i++) await Promise.resolve();
-  };
 
   function caps(
     overrides: Partial<ManagedAgentSessionSummary['capabilities']> = {},
@@ -101,19 +87,7 @@ describe('ManagedRightPanel usage contribution', () => {
   }
 
   async function openAddMenu(): Promise<string[]> {
-    const add = buttons(document.body).find((node) =>
-      node.getAttribute('aria-label')?.includes('Add'),
-    );
-    expect(add).toBeTruthy();
-    await act(async () => {
-      add!.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-      await flush();
-    });
-    return [...document.body.querySelectorAll('[role="menuitem"]')].map(
-      (node) => node.textContent ?? '',
-    );
+    return openRightPanelAddMenu(document.body);
   }
 
   it('offers usage without tool results and opens it from the empty state', async () => {
@@ -330,5 +304,78 @@ describe('ManagedRightPanel usage contribution', () => {
       (child) => !(child as HTMLElement).hidden,
     );
     expect(visibleBodies.length).toBe(1);
+  });
+
+  it('pauses the 5 s usage polling while hidden behind another tab and refreshes on return', async () => {
+    vi.useFakeTimers();
+    const diagnostics = diagnosticsProvider();
+    const reader = {
+      canDownload: false,
+      getResult: vi.fn(),
+      listArtifacts: vi.fn().mockResolvedValue({
+        data: [],
+        hasMore: false,
+        nextCursor: null,
+      }),
+      getArtifact: vi.fn(),
+      readRange: vi.fn(),
+      downloadArtifact: vi.fn(),
+    } as unknown as ManagedToolResultReader;
+    const provider = {
+      toolResults: reader,
+      diagnostics,
+    } as ManagedAgentProvider;
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedRightPanel
+            reader={reader}
+            provider={provider}
+            capabilities={caps({ artifacts: true, diagnostics: true })}
+            running={false}
+            sessionId={SESSION}
+            clientId="client-a"
+            initialKind="usage"
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    expect(diagnostics.getStatistics).toHaveBeenCalledTimes(1);
+
+    // Open Outputs so Usage & Time stays mounted but hidden.
+    await openAddMenu();
+    const outputsItem = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((node) => node.textContent?.includes('Outputs'))!;
+    await act(async () => {
+      outputsItem.click();
+      await flush();
+    });
+    const countWhileHiddenStart = (
+      diagnostics.getStatistics as ReturnType<typeof vi.fn>
+    ).mock.calls.length;
+
+    // Advance three 5 s intervals: hidden Usage tab must not poll.
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+      await flush();
+    });
+    expect(diagnostics.getStatistics).toHaveBeenCalledTimes(
+      countWhileHiddenStart,
+    );
+
+    // Switching back to Usage & Time resumes with a fresh read.
+    const usageTab = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="tab"]'),
+    ].find((node) => node.textContent?.includes('Usage & Time'))!;
+    await act(async () => {
+      usageTab.click();
+      await flush();
+    });
+    expect(
+      (diagnostics.getStatistics as ReturnType<typeof vi.fn>).mock.calls.length,
+    ).toBeGreaterThan(countWhileHiddenStart);
   });
 });

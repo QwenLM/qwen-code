@@ -31,8 +31,9 @@ test('Managed usage tab reuses the daemon panel with real per-model data @smoke'
   await expect(hero).toBeVisible();
   await expect(hero).toContainText('API time');
   await expect(hero).not.toContainText('Total time');
-  // Session hit rate excludes qwen-max (whose cache usage is unknown): 97K / 185K = 52.4%.
-  await expect(hero).toContainText('52.4%');
+  // Partial cache coverage (qwen-max did not report cache counts): Hero stays
+  // Unavailable instead of printing a subset rate as a whole-session rate.
+  await expect(hero).toContainText('Unavailable');
   await openBoard(page, 'time');
   await expect(
     page.locator('[data-testid="token-usage-tool-time-unavailable"]'),
@@ -45,6 +46,7 @@ test('Managed usage tab reuses the daemon panel with real per-model data @smoke'
   await expect(tokens).toContainText('qwen3-coder-plus');
   await expect(tokens).toContainText('qwen-max');
   await expect(tokens).toContainText('Other models');
+  await expect(tokens).toContainText('Cache: 97K (52.4% of 185K)');
   await expect(tokens).toContainText('Input (cache unavailable): 40K');
   await expect(tokens).not.toContainText('cache 0.0%');
   await expect(tokens).not.toContainText('a'.repeat(64));
