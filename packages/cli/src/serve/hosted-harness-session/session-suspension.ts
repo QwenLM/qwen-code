@@ -911,11 +911,14 @@ export function createHostedSessionSuspension({
       // which surfaces as the load's own transient Store failure. The gate
       // stays blocked (refusing loads) during the wait.
       // Derived from this Session's own lease: it is client-supplied up to
-      // 300s, so a constant tuned for the 60s default would clear the gate
-      // while a configured lease is still live.
+      // 300s, and a boot lease lets the client take 300s, so a constant tuned
+      // for the 60s default would clear the gate while a lease is still live.
       const reconcileMs =
         options?.suspendReconcileMs ??
-        suspensionReconcileMs(session.storeDescriptor.leaseDurationMs);
+        suspensionReconcileMs(
+          session.stores?.longestWriterLeaseMs() ??
+            session.storeDescriptor.leaseDurationMs,
+        );
       writeStderrLineSafe(
         `qwen serve: Hosted Session ${sessionId} teardown uncertain` +
           ` afterMs=${Date.now() - attemptStart} attempts=${suspension.teardownAttempts}` +
