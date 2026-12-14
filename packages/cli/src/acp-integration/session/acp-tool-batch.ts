@@ -719,6 +719,7 @@ export async function runAcpToolBatch(
         ...(host.readOnlyRefusalMessage !== undefined && {
           readOnlyRefusalMessage: host.readOnlyRefusalMessage,
         }),
+        shouldEmitPermissionPromptTerminalSequence: () => !closed,
       }),
       beforeToolLaunch: (request) => {
         const approval = states.get(request.callId)?.todoPlanApproval;

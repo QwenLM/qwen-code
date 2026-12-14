@@ -54,6 +54,7 @@ type SchedulerOptions = {
   ) => void;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
+  shouldEmitPermissionPromptTerminalSequence?: () => boolean;
 };
 
 const batch = vi.hoisted(() => ({
@@ -1007,6 +1008,9 @@ describe('runAcpToolBatch', () => {
     let toolSignal: AbortSignal | undefined;
     batch.run = async (shared) => {
       toolSignal = shared.toolSignal;
+      expect(batch.options.shouldEmitPermissionPromptTerminalSequence?.()).toBe(
+        true,
+      );
       batch.options.onToolCallsUpdate([
         {
           status: 'awaiting_approval',
@@ -1041,6 +1045,9 @@ describe('runAcpToolBatch', () => {
       cancelMessage: 'Tool "write_file" was canceled by the user.',
     });
     expect(toolSignal?.aborted).toBe(true);
+    expect(batch.options.shouldEmitPermissionPromptTerminalSequence?.()).toBe(
+      false,
+    );
     expect(result.stopAfterPermissionCancel).toBe(true);
     expect(log.at(-1)).toEqual([
       'error',

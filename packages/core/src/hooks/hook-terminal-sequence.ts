@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Config } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { HookExecutionResult } from './types.js';
@@ -15,6 +16,15 @@ export type HookTerminalSequenceSink = (terminalSequence: string) => void;
 // Keyed by Config, not by HookSystem: a frontend registers when it starts, and
 // a session that starts with hooks disabled creates its hook system later.
 const sinks = new WeakMap<Config, HookTerminalSequenceSink>();
+const deliveryCondition = new AsyncLocalStorage<(() => boolean) | undefined>();
+
+/** Limit delivery for one hook invocation without interrupting the hook. */
+export function withHookTerminalSequenceCondition<T>(
+  shouldDeliver: (() => boolean) | undefined,
+  run: () => T,
+): T {
+  return deliveryCondition.run(shouldDeliver, run);
+}
 
 /**
  * Registers where hook `terminalSequence` values go for this Config. Only a
@@ -40,7 +50,7 @@ export function emitHookTerminalSequences(
   results: readonly HookExecutionResult[],
 ): void {
   const sink = sinks.get(config);
-  if (!sink) return;
+  if (!sink || deliveryCondition.getStore()?.() === false) return;
   for (const result of results) {
     const sequence = result.output?.terminalSequence;
     if (typeof sequence !== 'string' || sequence.length === 0) continue;

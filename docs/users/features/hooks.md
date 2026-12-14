@@ -671,7 +671,7 @@ A hook runs without access to Qwen Code's terminal, so escape sequences it write
 
 - The value may hold one or more OSC `0`, `1` or `2` (window and icon title), OSC `9` (iTerm2, ConEmu, Windows Terminal and WezTerm notifications), OSC `99` (Kitty), OSC `777` (Ghostty and urxvt) sequences and bare BEL characters. Each OSC sequence ends with BEL or ST. If the value contains anything else, the whole value is ignored.
 - It works on every event, including events that ignore the rest of a hook's output, such as `StopFailure`. Command hooks on `StopFailure`, `MessageDisplay` and `SessionDelete` run detached and their stdout is not read, so on those events only an HTTP hook can return it. When several hooks return it for one event, each value is checked and written on its own, so one invalid value does not drop the others.
-- The interactive terminal writes it while its UI is open, and ACP clients receive it as a `qwen/notify/session/terminal-sequence` notification. Headless runs (`--prompt`), the OpenTUI renderer and the Hosted Harness ignore it, and so do async hooks.
+- The interactive terminal writes it while its UI is open. ACP clients receive it as a `qwen/notify/session/terminal-sequence` notification after the session registers its receiver. A `SessionStart` hook that runs during ACP initialization before registration still runs, but its sequence is dropped. Headless runs (`--prompt`), the OpenTUI renderer and the Hosted Harness ignore it, and so do async hooks.
 
 ### Individual Hook Event Details
 
