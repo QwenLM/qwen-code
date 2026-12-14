@@ -5,6 +5,7 @@
  */
 
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { preResolveHomeEnvOverrides } from '../../config/environment.js';
@@ -115,6 +116,10 @@ export class WorkspaceVoiceStatusCache {
       const systemPath = getSystemSettingsPath();
       const systemDefaultsPath = getSystemDefaultsPath();
       const userPath = getUserSettingsPath();
+      const subscriptionCredentialsPath = path.join(
+        Storage.getGlobalQwenDir(),
+        'subscription_credentials.json',
+      );
       const parts = [
         String(this.localVersion),
         String(externalVersion),
@@ -124,6 +129,7 @@ export class WorkspaceVoiceStatusCache {
         `${systemPath}=${statSig(systemPath)}`,
         `${systemDefaultsPath}=${statSig(systemDefaultsPath)}`,
         `${userPath}=${statSig(userPath)}`,
+        `${subscriptionCredentialsPath}=${statSig(subscriptionCredentialsPath)}`,
       ];
       if (workspaceTrusted !== false) {
         const workspacePath = new Storage(

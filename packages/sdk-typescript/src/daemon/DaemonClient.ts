@@ -903,6 +903,21 @@ export interface SubscribeOptions {
   onEventStreamReady?: () => void;
 }
 
+function buildWorkspaceVoiceQuery(options?: {
+  refreshModels?: boolean;
+  includeModels?: boolean;
+}): string {
+  if (options?.refreshModels && options.includeModels === false) {
+    throw new Error(
+      '`refreshModels=true` cannot be combined with `includeModels=false`',
+    );
+  }
+  const params = new URLSearchParams();
+  if (options?.refreshModels) params.set('refreshModels', 'true');
+  if (options?.includeModels === false) params.set('includeModels', 'false');
+  return params.toString();
+}
+
 export class DaemonClient {
   private readonly baseUrl: string;
   private readonly token: string | undefined;
@@ -6491,10 +6506,7 @@ export class DaemonClient {
     clientId?: string,
     options?: { refreshModels?: boolean; includeModels?: boolean },
   ): Promise<DaemonWorkspaceVoiceStatus> {
-    const params = new URLSearchParams();
-    if (options?.refreshModels) params.set('refreshModels', 'true');
-    if (options?.includeModels === false) params.set('includeModels', 'false');
-    const qs = params.toString();
+    const qs = buildWorkspaceVoiceQuery(options);
     return await this.jsonRequest<DaemonWorkspaceVoiceStatus>(
       qs ? `/workspace/voice?${qs}` : '/workspace/voice',
       'GET /workspace/voice',
@@ -9234,15 +9246,12 @@ export class WorkspaceDaemonClient {
     return this.get('/models', 'GET /workspaces/:workspace/models');
   }
 
-  workspaceVoice(
+  async workspaceVoice(
     clientId?: string,
     options?: { refreshModels?: boolean; includeModels?: boolean },
   ): Promise<DaemonWorkspaceVoiceStatus> {
-    const params = new URLSearchParams();
-    if (options?.refreshModels) params.set('refreshModels', 'true');
-    if (options?.includeModels === false) params.set('includeModels', 'false');
-    const qs = params.toString();
-    return this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
+    const qs = buildWorkspaceVoiceQuery(options);
+    return await this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
       this.workspaceSelector,
       qs ? `/voice?${qs}` : '/voice',
       'GET /workspaces/:workspace/voice',

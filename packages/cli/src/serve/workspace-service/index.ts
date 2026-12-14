@@ -1094,6 +1094,7 @@ export function createDaemonWorkspaceService(
             boundWorkspace,
             (fresh) => {
               persistedSettings = fresh;
+              validateWorkspaceVoiceState(fresh, request, { env: voiceEnv });
               plannedWrites = buildWorkspaceVoiceSettingsWrites(
                 fresh,
                 request,
@@ -1132,7 +1133,6 @@ export function createDaemonWorkspaceService(
         plannedWrites = buildWorkspaceVoiceSettingsWrites(settings, request, {
           workspaceTrusted: isWorkspaceTrusted(),
           ...(voiceSettingsScope ? { scopeOverride: voiceSettingsScope } : {}),
-          skipUnchanged: true,
         });
         const committed: WorkspaceVoiceSettingsWrite[] = [];
         for (const write of plannedWrites) {

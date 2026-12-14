@@ -17,6 +17,7 @@ import express, {
 } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { getQwenOAuthConfig } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SUBSCRIPTION_MODELS_UNAVAILABLE } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
@@ -1793,6 +1794,7 @@ describe('workspace voice routes', () => {
         }),
     );
 
+    const statusCache = new CountingVoiceStatusCache();
     const app = express();
     app.use(express.json({ limit: '10mb' }));
     registerWorkspaceVoiceRoutes(app, {
@@ -1804,7 +1806,15 @@ describe('workspace voice routes', () => {
       broadcastSettingsChanged,
       parseAndValidateClientId: vi.fn(() => 'client-1'),
       transcribe: h.transcribe,
+      statusCache,
     });
+
+    // Warm the cache (allow initial $version migration write) so no-op POSTs
+    // prove they do not invalidate cached status while writing POSTs do.
+    await request(app).get('/workspace/voice?includeModels=false');
+    await request(app).get('/workspace/voice?includeModels=false');
+    const computesBeforeNoOp = statusCache.computes;
+    expect(computesBeforeNoOp).toBeGreaterThan(0);
 
     // Two identical no-op POSTs perform 0 disk writes and 0 broadcasts.
     const first = await request(app)
@@ -1817,6 +1827,11 @@ describe('workspace voice routes', () => {
     expect(second.status).toBe(200);
     expect(diskWriteCount).toBe(0);
     expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+    const afterNoOp = await request(app).get(
+      '/workspace/voice?includeModels=false',
+    );
+    expect(afterNoOp.status).toBe(200);
+    expect(statusCache.computes).toBe(computesBeforeNoOp);
 
     // Queue an earlier writer that flips mode to 'hold' while our POST waits on
     // the same lock; the fresh in-lock comparison must see the divergence.
@@ -1850,6 +1865,12 @@ describe('workspace voice routes', () => {
       'user',
       'client-1',
     );
+    const afterDiverged = await request(app).get(
+      '/workspace/voice?includeModels=false',
+    );
+    expect(afterDiverged.status).toBe(200);
+    expect(afterDiverged.body.mode).toBe('tap');
+    expect(statusCache.computes).toBe(computesBeforeNoOp + 1);
 
     // Mirror case: the earlier writer converges the scope onto the value the
     // queued POST requests, so the in-lock comparison must skip the write.
@@ -1968,8 +1989,19 @@ describe('workspace voice routes', () => {
     expect(afterClose.body.code).toBe('workspace_runtime_unavailable');
   });
 
-  it('GET /workspace/voice reuses the cached full status across repeated signed-in reads', async () => {
+  it('GET /workspace/voice reuses the cached full status across repeated signed-in reads and invalidates on subscription catalog writes', async () => {
     await writeVoiceModelSettings(h);
+    const oauthConfig = getQwenOAuthConfig();
+    const credentialsPath = path.join(h.home, 'subscription_credentials.json');
+    await writeJson(credentialsPath, {
+      revision: 'rev-1',
+      baseUrl: oauthConfig.baseUrl,
+      clientId: oauthConfig.clientId,
+      tokens: { access_token: 'tok-1' },
+      scenes: {
+        voice: [{ id: 'asr-a', display_name: 'ASR A' }],
+      },
+    });
     vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity').mockReturnValue(
       'user-1',
     );
@@ -1995,13 +2027,17 @@ describe('workspace voice routes', () => {
     // The first load can rewrite settings once (the $version migration), which
     // legitimately changes the pre-load fingerprint, so measure reuse from here.
     const computesAfterWarmUp = statusCache.computes;
+    expect(computesAfterWarmUp).toBeGreaterThan(0);
     const third = await request(app).get('/workspace/voice');
     const fourth = await request(app).get('/workspace/voice');
 
     expect(first.status).toBe(200);
-    expect(first.body.availableVoiceModels).toEqual([
-      expect.objectContaining({ id: 'qwen3-asr-flash' }),
-    ]);
+    expect(first.body.availableVoiceModels).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen3-asr-flash' }),
+        expect.objectContaining({ id: 'qwen-subscription:asr-a' }),
+      ]),
+    );
     expect(second.body).toEqual(first.body);
     expect(third.body).toEqual(first.body);
     expect(fourth.body).toEqual(first.body);
@@ -2009,6 +2045,140 @@ describe('workspace voice routes', () => {
     // The catalog revision is part of the cache key, so a signed-in identity has
     // to be recorded once instead of churning the key on every read.
     expect(catalog.revision).toBe(1);
+
+    // Another route updating subscription_credentials.json without touching
+    // catalog.revision must invalidate the cached full status immediately.
+    await writeJson(credentialsPath, {
+      revision: 'rev-1',
+      baseUrl: oauthConfig.baseUrl,
+      clientId: oauthConfig.clientId,
+      tokens: { access_token: 'tok-1' },
+      scenes: {
+        voice: [
+          { id: 'asr-a', display_name: 'ASR A' },
+          { id: 'asr-b', display_name: 'ASR B' },
+        ],
+      },
+    });
+    const afterCatalogWrite = await request(app).get('/workspace/voice');
+    expect(afterCatalogWrite.status).toBe(200);
+    expect(statusCache.computes).toBe(computesAfterWarmUp + 1);
+    expect(afterCatalogWrite.body.availableVoiceModels).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-subscription:asr-a' }),
+        expect.objectContaining({ id: 'qwen-subscription:asr-b' }),
+      ]),
+    );
+  });
+
+  it('POST re-validates voiceModel inside the settings lock when a concurrent writer removes the provider or signs out', async () => {
+    const userSettingsPath = path.join(h.home, 'settings.json');
+    const subscriptionSettings = {
+      modelProviders: {
+        'qwen-subscription': [
+          {
+            id: 'qwen3-asr-flash',
+            name: 'Qwen ASR',
+            baseUrl: 'https://portal.qwen.ai/v1',
+            subscriptionScenes: ['voice'],
+            voiceOnly: true,
+          },
+        ],
+      },
+    };
+    await writeJson(userSettingsPath, subscriptionSettings);
+    let signedIn = true;
+    let mode: 'remove-provider' | 'sign-out' = 'remove-provider';
+    const identitySpy = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'getIdentity')
+      .mockReturnValue('user-1');
+    const signedInSpy = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'isSignedIn')
+      .mockImplementation(() => signedIn);
+    const broadcastSettingsChanged = vi.fn();
+    let diskWriteCount = 0;
+    const persistSettings = vi.fn(
+      async (workspace: string, writes: WorkspaceSettingsWrites) => {
+        if (mode === 'remove-provider') {
+          await writeJson(userSettingsPath, {});
+        } else {
+          signedIn = false;
+        }
+        const fresh = loadSettings(workspace, {
+          skipLoadEnvironment: true,
+          workspaceTrusted: true,
+        });
+        const resolved = typeof writes === 'function' ? writes(fresh) : writes;
+        if (resolved.length > 0) {
+          diskWriteCount += 1;
+          fresh.setValues(resolved);
+        }
+      },
+    );
+
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSettings,
+      broadcastSettingsChanged,
+      parseAndValidateClientId: vi.fn(() => 'client-1'),
+    });
+
+    try {
+      const removedProviderRes = await request(app)
+        .post('/workspace/voice')
+        .send({ voiceModel: 'qwen-subscription:qwen3-asr-flash' });
+      expect(removedProviderRes.status).toBe(400);
+      expect(removedProviderRes.body.code).toBe('unknown_voice_model');
+      expect(diskWriteCount).toBe(0);
+      expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+
+      await writeJson(userSettingsPath, subscriptionSettings);
+      mode = 'sign-out';
+      const signedOutRes = await request(app)
+        .post('/workspace/voice')
+        .send({ voiceModel: 'qwen-subscription:qwen3-asr-flash' });
+      expect(signedOutRes.status).toBe(401);
+      expect(signedOutRes.body.code).toBe('session_changed');
+      expect(diskWriteCount).toBe(0);
+      expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+    } finally {
+      identitySpy.mockRestore();
+      signedInSpy.mockRestore();
+    }
+  });
+
+  it('POST per-key persistSetting fallback always persists without pre-lock skipUnchanged', async () => {
+    await writeJson(path.join(h.home, 'settings.json'), {
+      general: { voice: { enabled: false, mode: 'tap' } },
+    });
+    const persistSetting = vi.fn(async () => {});
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSetting,
+      broadcastSettingsChanged: vi.fn(),
+      parseAndValidateClientId: vi.fn(() => 'client-1'),
+    });
+
+    const res = await request(app)
+      .post('/workspace/voice')
+      .send({ mode: 'tap' });
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      h.workspace,
+      SettingScope.User,
+      'general.voice.mode',
+      'tap',
+    );
   });
 
   it('invalidates cached voice status when a concurrent refreshModels=true request fails with 4xx', async () => {

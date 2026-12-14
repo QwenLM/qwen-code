@@ -268,10 +268,19 @@ async function persistVoiceUpdate(
     let freshSettings: LoadedSettings | undefined;
     const planWrites = (fresh: LoadedSettings) => {
       freshSettings = fresh;
+      const modelSource = getVoiceModelSource(
+        deps,
+        fresh,
+        update.voiceModel !== undefined,
+      );
+      validateWorkspaceVoiceState(fresh, update, {
+        env: deps.env,
+        modelSource,
+      });
       plannedWrites = buildWorkspaceVoiceSettingsWrites(fresh, update, {
         workspaceTrusted,
         ...(deps.scopeOverride ? { scopeOverride: deps.scopeOverride } : {}),
-        modelSource: getVoiceModelSource(deps, fresh),
+        modelSource,
         skipUnchanged: true,
       });
       return plannedWrites;
@@ -312,7 +321,6 @@ async function persistVoiceUpdate(
     workspaceTrusted,
     ...(deps.scopeOverride ? { scopeOverride: deps.scopeOverride } : {}),
     modelSource: getVoiceModelSource(deps, settings),
-    skipUnchanged: true,
   });
   if (writes.length === 0) {
     assertGenerationOpen?.();
@@ -725,6 +733,7 @@ async function handleVoiceUpdate(
     );
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return;
+    if (sendVoiceError(res, err)) return;
     writeStderrLine(
       `qwen serve: ${route} persist error (workspace=${deps.boundWorkspace}): ${
         err instanceof Error ? err.message : String(err)

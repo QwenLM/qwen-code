@@ -12,9 +12,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
+  loadSettings,
   SettingScope,
   resetHomeEnvBootstrapForTesting,
 } from '../../config/settings.js';
+import type { WorkspaceSettingsWrites } from '../workspace-service/types.js';
 import { registerWorkspaceQualifiedVoiceRoutes } from './workspace-voice.js';
 import {
   createWorkspaceRegistry,
@@ -61,6 +63,11 @@ async function createApp(
     acquireVoiceLease?: (runtime: WorkspaceRuntime) => VoiceAdmissionResult;
     transcribe?: ReturnType<typeof vi.fn>;
     secondaryEnvMode?: 'parent-process' | 'runtime-overlay';
+    persistSettings?: (
+      workspace: string,
+      writes: WorkspaceSettingsWrites,
+      assertGenerationOpen?: () => void,
+    ) => Promise<void>;
   } = {},
 ): Promise<{
   app: express.Application;
@@ -115,6 +122,7 @@ async function createApp(
     mutate: () => (_req, _res, next) => next(),
     safeBody: (req) => req.body as Record<string, unknown>,
     persistSetting,
+    ...(opts.persistSettings ? { persistSettings: opts.persistSettings } : {}),
     acquireVoiceLease: (target) => acquireVoiceLease(target),
     transcribe,
     parseAndValidateClientId: () => undefined,
@@ -487,7 +495,26 @@ describe('workspace-qualified Voice routes', () => {
   });
 
   it('writes inherited user values explicitly into workspace scope and skips repeated same-scope workspace updates', async () => {
-    const { app, secondary, persistSetting } = await createApp();
+    const committedBatches: unknown[][] = [];
+    const persistSettings = vi.fn(
+      async (
+        workspace: string,
+        writes: WorkspaceSettingsWrites,
+        assertGenerationOpen?: () => void,
+      ) => {
+        assertGenerationOpen?.();
+        const fresh = loadSettings(workspace, {
+          skipLoadEnvironment: true,
+          workspaceTrusted: true,
+        });
+        const resolved = typeof writes === 'function' ? writes(fresh) : writes;
+        if (resolved.length > 0) {
+          committedBatches.push(resolved);
+          fresh.setValues(resolved, undefined, assertGenerationOpen);
+        }
+      },
+    );
+    const { app, secondary } = await createApp({ persistSettings });
     const activeHome = homes.at(-1)!;
     await fsp.writeFile(
       path.join(activeHome, 'settings.json'),
@@ -500,30 +527,23 @@ describe('workspace-qualified Voice routes', () => {
       .post('/workspaces/secondary-id/voice')
       .send({ enabled: false, mode: 'tap' });
     expect(first.status).toBe(200);
-    expect(persistSetting).toHaveBeenCalledTimes(2);
-    expect(persistSetting).toHaveBeenCalledWith(
-      secondary.workspaceCwd,
-      SettingScope.Workspace,
-      'general.voice.mode',
-      'tap',
-    );
-    expect(persistSetting).toHaveBeenCalledWith(
-      secondary.workspaceCwd,
-      SettingScope.Workspace,
-      'general.voice.enabled',
-      false,
-    );
+    expect(committedBatches).toEqual([
+      [
+        {
+          scope: SettingScope.Workspace,
+          key: 'general.voice.mode',
+          value: 'tap',
+        },
+        {
+          scope: SettingScope.Workspace,
+          key: 'general.voice.enabled',
+          value: false,
+        },
+      ],
+    ]);
 
     // Once persisted in workspace scope, repeating the same update is a no-op.
-    await fsp.mkdir(path.join(secondary.workspaceCwd, '.qwen'), {
-      recursive: true,
-    });
-    await fsp.writeFile(
-      path.join(secondary.workspaceCwd, '.qwen', 'settings.json'),
-      JSON.stringify({ general: { voice: { enabled: false, mode: 'tap' } } }),
-      'utf8',
-    );
-    persistSetting.mockClear();
+    committedBatches.length = 0;
     (
       secondary.bridge.publishWorkspaceEvent as ReturnType<typeof vi.fn>
     ).mockClear();
@@ -532,7 +552,7 @@ describe('workspace-qualified Voice routes', () => {
       .post('/workspaces/secondary-id/voice')
       .send({ enabled: false, mode: 'tap' });
     expect(second.status).toBe(200);
-    expect(persistSetting).not.toHaveBeenCalled();
+    expect(committedBatches).toEqual([]);
     expect(
       secondary.bridge.publishWorkspaceEvent as ReturnType<typeof vi.fn>,
     ).not.toHaveBeenCalled();

@@ -14,7 +14,7 @@ import * as os from 'node:os';
 // Mock @qwen-code/qwen-code-core to avoid the undici dependency chain.
 // This is required so @qwen-code/acp-bridge/status can load (it imports
 // SkillError from core).
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
+vi.mock('@qwen-code/qwen-code-core', () => {
   class SkillError extends Error {
     code: string;
     constructor(message: string, code: string) {
@@ -67,9 +67,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     },
     REASONING_EFFORT_TIERS: ['low', 'medium', 'high', 'xhigh', 'max'],
     getGptReasoningCapabilities: vi.fn(() => undefined),
-    clampReasoningEffort: (
-      await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
-    ).clampReasoningEffort,
+    clampReasoningEffort: (effort: unknown) => effort,
     DEFAULT_STOP_HOOK_BLOCK_CAP: 5,
     DEFAULT_MAX_SUBAGENT_DEPTH: 5,
     DEFAULT_TOOL_OUTPUT_BATCH_BUDGET: 100_000,
@@ -133,10 +131,11 @@ import type {
 // ---------------------------------------------------------------------------
 
 function makeDeps(
+  workspace: string,
   overrides: Partial<DaemonWorkspaceServiceDeps> = {},
 ): DaemonWorkspaceServiceDeps {
   return {
-    boundWorkspace: '/workspace',
+    boundWorkspace: workspace,
     isWorkspaceTrusted: () => true,
     contextFilename: 'QWEN.md',
     persistDisabledTools: vi.fn().mockResolvedValue(undefined),
@@ -164,18 +163,15 @@ function makeDeps(
 }
 
 function makeCtx(
+  workspace: string,
   overrides: Partial<WorkspaceRequestContext> = {},
 ): WorkspaceRequestContext {
   return {
     route: 'TEST /test',
-    workspaceCwd: '/workspace',
+    workspaceCwd: workspace,
     originatorClientId: 'client-1',
     ...overrides,
   };
-}
-
-async function withIsolatedQwenHome<T>(fn: () => Promise<T>): Promise<T> {
-  return withIsolatedWorkspace(() => fn());
 }
 
 async function withIsolatedWorkspace<T>(
@@ -229,49 +225,67 @@ describe('createDaemonWorkspaceService', () => {
 
   describe('workspace voice', () => {
     it('reports missing voice settings persistence as a structured voice error', async () => {
-      const svc = createDaemonWorkspaceService(makeDeps());
+      await withIsolatedWorkspace(async ({ workspace }) => {
+        const svc = createDaemonWorkspaceService(makeDeps(workspace));
 
-      let caught: unknown;
-      try {
-        await svc.setWorkspaceVoiceSettings(makeCtx(), { enabled: false });
-      } catch (err) {
-        caught = err;
-      }
+        let caught: unknown;
+        try {
+          await svc.setWorkspaceVoiceSettings(makeCtx(workspace), {
+            enabled: false,
+          });
+        } catch (err) {
+          caught = err;
+        }
 
-      expect(caught).toBeInstanceOf(WorkspaceVoiceError);
-      expect(caught).toMatchObject({
-        name: 'WorkspaceVoiceError',
-        status: 501,
-        code: 'not_implemented',
+        expect(caught).toBeInstanceOf(WorkspaceVoiceError);
+        expect(caught).toMatchObject({
+          name: 'WorkspaceVoiceError',
+          status: 501,
+          code: 'not_implemented',
+        });
       });
     });
 
     it('persists voice settings through batch persistence and publishes events', async () => {
-      await withIsolatedQwenHome(async () => {
+      await withIsolatedWorkspace(async ({ home, workspace }) => {
+        await fs.writeFile(
+          path.join(home, 'settings.json'),
+          JSON.stringify({
+            general: { voice: { enabled: true, mode: 'hold' } },
+          }),
+        );
         const plannedBatches: unknown[] = [];
         const persistSettings = vi.fn(
-          async (workspace: string, writes: WorkspaceSettingsWrites) => {
-            const fresh = loadSettings(workspace, {
+          async (ws: string, writes: WorkspaceSettingsWrites) => {
+            const fresh = loadSettings(ws, {
               skipLoadEnvironment: true,
               workspaceTrusted: true,
             });
-            plannedBatches.push(
-              typeof writes === 'function' ? writes(fresh) : writes,
-            );
+            const resolved =
+              typeof writes === 'function' ? writes(fresh) : writes;
+            plannedBatches.push(resolved);
+            if (resolved.length > 0) {
+              fresh.setValues(resolved);
+            }
           },
         );
         const publishWorkspaceEvent = vi.fn();
         const svc = createDaemonWorkspaceService(
-          makeDeps({ persistSettings, publishWorkspaceEvent }),
+          makeDeps(workspace, { persistSettings, publishWorkspaceEvent }),
         );
 
+        const before = await svc.getWorkspaceVoiceStatus(makeCtx(workspace), {
+          includeModels: false,
+        });
+        expect(before).toMatchObject({ enabled: true, mode: 'hold' });
+
         const result = await svc.setWorkspaceVoiceSettings(
-          makeCtx({ originatorClientId: 'voice-client' }),
+          makeCtx(workspace, { originatorClientId: 'voice-client' }),
           { enabled: false, mode: 'tap', language: 'english' },
         );
 
         expect(persistSettings).toHaveBeenCalledWith(
-          '/workspace',
+          workspace,
           expect.any(Function),
           undefined,
         );
@@ -304,40 +318,58 @@ describe('createDaemonWorkspaceService', () => {
           },
           originatorClientId: 'voice-client',
         });
-        expect(result.v).toBe(1);
+        expect(result).toMatchObject({
+          v: 1,
+          workspaceCwd: workspace,
+          enabled: false,
+          mode: 'tap',
+          language: 'english',
+        });
+        const after = await svc.getWorkspaceVoiceStatus(makeCtx(workspace), {
+          includeModels: false,
+        });
+        expect(after).toMatchObject({
+          workspaceCwd: workspace,
+          enabled: false,
+          mode: 'tap',
+          language: 'english',
+        });
       });
     });
 
     it('forces qualified ACP Voice writes into the workspace scope', async () => {
-      await withIsolatedQwenHome(async () => {
+      await withIsolatedWorkspace(async ({ workspace }) => {
         const plannedBatches: unknown[] = [];
         const persistSettings = vi.fn(
-          async (workspace: string, writes: WorkspaceSettingsWrites) => {
-            const fresh = loadSettings(workspace, {
+          async (ws: string, writes: WorkspaceSettingsWrites) => {
+            const fresh = loadSettings(ws, {
               skipLoadEnvironment: true,
               workspaceTrusted: true,
             });
-            plannedBatches.push(
-              typeof writes === 'function' ? writes(fresh) : writes,
-            );
+            const resolved =
+              typeof writes === 'function' ? writes(fresh) : writes;
+            plannedBatches.push(resolved);
+            if (resolved.length > 0) {
+              fresh.setValues(resolved);
+            }
           },
         );
         const svc = createDaemonWorkspaceService(
-          makeDeps({
+          makeDeps(workspace, {
             persistSettings,
             voiceSettingsScope: SettingScope.Workspace,
             voiceEnv: {},
           }),
         );
 
-        await svc.setWorkspaceVoiceSettings(makeCtx(), {
+        const result = await svc.setWorkspaceVoiceSettings(makeCtx(workspace), {
           enabled: false,
           mode: 'tap',
           language: 'english',
         });
 
         expect(persistSettings).toHaveBeenCalledWith(
-          '/workspace',
+          workspace,
           expect.any(Function),
           undefined,
         );
@@ -360,21 +392,38 @@ describe('createDaemonWorkspaceService', () => {
             },
           ],
         ]);
+        expect(result).toMatchObject({
+          workspaceCwd: workspace,
+          enabled: false,
+          mode: 'tap',
+          language: 'english',
+        });
+        const persistedWorkspaceSettings = JSON.parse(
+          await fs.readFile(
+            path.join(workspace, '.qwen', 'settings.json'),
+            'utf8',
+          ),
+        );
+        expect(persistedWorkspaceSettings.general.voice).toEqual({
+          enabled: false,
+          mode: 'tap',
+          language: 'english',
+        });
       });
     });
 
     it('skips unchanged same-scope voice writes inside batch persistence and avoids spurious events', async () => {
-      await withIsolatedQwenHome(async () => {
+      await withIsolatedWorkspace(async ({ home, workspace }) => {
         await fs.writeFile(
-          path.join(process.env['QWEN_HOME']!, 'settings.json'),
+          path.join(home, 'settings.json'),
           JSON.stringify({
             general: { voice: { enabled: false, mode: 'tap' } },
           }),
         );
         const plannedBatches: unknown[] = [];
         const persistSettings = vi.fn(
-          async (workspace: string, writes: WorkspaceSettingsWrites) => {
-            const fresh = loadSettings(workspace, {
+          async (ws: string, writes: WorkspaceSettingsWrites) => {
+            const fresh = loadSettings(ws, {
               skipLoadEnvironment: true,
               workspaceTrusted: true,
             });
@@ -385,11 +434,11 @@ describe('createDaemonWorkspaceService', () => {
         );
         const publishWorkspaceEvent = vi.fn();
         const svc = createDaemonWorkspaceService(
-          makeDeps({ persistSettings, publishWorkspaceEvent }),
+          makeDeps(workspace, { persistSettings, publishWorkspaceEvent }),
         );
 
         const result = await svc.setWorkspaceVoiceSettings(
-          makeCtx({ originatorClientId: 'voice-client' }),
+          makeCtx(workspace, { originatorClientId: 'voice-client' }),
           { enabled: false, mode: 'tap' },
         );
 
@@ -400,11 +449,8 @@ describe('createDaemonWorkspaceService', () => {
     });
 
     it('supports getWorkspaceVoiceStatus with includeModels=false and invalidates cached status on disk edits', async () => {
-      await withIsolatedQwenHome(async () => {
-        const userSettingsFile = path.join(
-          process.env['QWEN_HOME']!,
-          'settings.json',
-        );
+      await withIsolatedWorkspace(async ({ home, workspace }) => {
+        const userSettingsFile = path.join(home, 'settings.json');
         await fs.writeFile(
           userSettingsFile,
           JSON.stringify({
@@ -420,9 +466,9 @@ describe('createDaemonWorkspaceService', () => {
             },
           }),
         );
-        const svc = createDaemonWorkspaceService(makeDeps());
+        const svc = createDaemonWorkspaceService(makeDeps(workspace));
 
-        const basic = await svc.getWorkspaceVoiceStatus(makeCtx(), {
+        const basic = await svc.getWorkspaceVoiceStatus(makeCtx(workspace), {
           includeModels: false,
         });
         expect(basic).toMatchObject({
@@ -437,7 +483,7 @@ describe('createDaemonWorkspaceService', () => {
             general: { voice: { enabled: false, mode: 'hold' } },
           }),
         );
-        const updated = await svc.getWorkspaceVoiceStatus(makeCtx(), {
+        const updated = await svc.getWorkspaceVoiceStatus(makeCtx(workspace), {
           includeModels: false,
         });
         expect(updated).toMatchObject({
@@ -449,20 +495,20 @@ describe('createDaemonWorkspaceService', () => {
     });
 
     it('rejects invalid voice settings before persisting', async () => {
-      await withIsolatedQwenHome(async () => {
+      await withIsolatedWorkspace(async ({ workspace }) => {
         const persistSettings = vi.fn(async () => {});
         const publishWorkspaceEvent = vi.fn();
         const svc = createDaemonWorkspaceService(
-          makeDeps({ persistSettings, publishWorkspaceEvent }),
+          makeDeps(workspace, { persistSettings, publishWorkspaceEvent }),
         );
 
         await expect(
-          svc.setWorkspaceVoiceSettings(makeCtx(), {
+          svc.setWorkspaceVoiceSettings(makeCtx(workspace), {
             voiceModel: 'not-configured',
           }),
         ).rejects.toMatchObject({ code: 'unknown_voice_model' });
         await expect(
-          svc.setWorkspaceVoiceSettings(makeCtx(), {}),
+          svc.setWorkspaceVoiceSettings(makeCtx(workspace), {}),
         ).rejects.toMatchObject({ code: 'invalid_voice_update' });
 
         expect(persistSettings).not.toHaveBeenCalled();
@@ -471,7 +517,7 @@ describe('createDaemonWorkspaceService', () => {
     });
 
     it('publishes committed fallback voice writes when a later write fails', async () => {
-      await withIsolatedQwenHome(async () => {
+      await withIsolatedWorkspace(async ({ workspace }) => {
         const persistSetting = vi.fn(
           async (
             _workspace: string,
@@ -486,12 +532,12 @@ describe('createDaemonWorkspaceService', () => {
         );
         const publishWorkspaceEvent = vi.fn();
         const svc = createDaemonWorkspaceService(
-          makeDeps({ persistSetting, publishWorkspaceEvent }),
+          makeDeps(workspace, { persistSetting, publishWorkspaceEvent }),
         );
 
         await expect(
           svc.setWorkspaceVoiceSettings(
-            makeCtx({ originatorClientId: 'voice-client' }),
+            makeCtx(workspace, { originatorClientId: 'voice-client' }),
             { mode: 'tap', language: 'english' },
           ),
         ).rejects.toMatchObject({
@@ -523,11 +569,11 @@ describe('createDaemonWorkspaceService', () => {
     });
 
     it('publishes committed batch voice writes when batch persistence partially fails', async () => {
-      await withIsolatedQwenHome(async () => {
+      await withIsolatedWorkspace(async ({ workspace }) => {
         const publishWorkspaceEvent = vi.fn();
         const persistSettings = vi.fn(
-          async (workspace: string, writes: WorkspaceSettingsWrites) => {
-            const fresh = loadSettings(workspace, {
+          async (ws: string, writes: WorkspaceSettingsWrites) => {
+            const fresh = loadSettings(ws, {
               skipLoadEnvironment: true,
               workspaceTrusted: true,
             });
@@ -541,12 +587,12 @@ describe('createDaemonWorkspaceService', () => {
           },
         );
         const svc = createDaemonWorkspaceService(
-          makeDeps({ persistSettings, publishWorkspaceEvent }),
+          makeDeps(workspace, { persistSettings, publishWorkspaceEvent }),
         );
 
         await expect(
           svc.setWorkspaceVoiceSettings(
-            makeCtx({ originatorClientId: 'voice-client' }),
+            makeCtx(workspace, { originatorClientId: 'voice-client' }),
             { mode: 'tap', language: 'english' },
           ),
         ).rejects.toThrow(WorkspaceSettingsPartialPersistError);
