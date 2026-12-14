@@ -108,16 +108,19 @@ describe('daemon /compress cancellation', () => {
           { timeout: 10_000 },
         )
         .toBeDefined();
-      const settled = await Promise.race([
-        compression,
-        new Promise<never>((_resolve, reject) => {
-          const timer = setTimeout(
+      let promptTimer: ReturnType<typeof setTimeout> | undefined;
+      let settled;
+      try {
+        const timeout = new Promise<never>((_resolve, reject) => {
+          promptTimer = setTimeout(
             () => reject(new Error('compression prompt did not settle')),
             15_000,
           );
-          void compression.finally(() => clearTimeout(timer));
-        }),
-      ]);
+        });
+        settled = await Promise.race([compression, timeout]);
+      } finally {
+        clearTimeout(promptTimer);
+      }
       expect(['end_turn', 'cancelled']).toContain(settled.stopReason);
     } finally {
       releaseCompression();
