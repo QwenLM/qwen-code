@@ -23,11 +23,13 @@ function bindIp(host: string): string | undefined {
 function bindAddressesMayOverlap(host: string, holderHost: string): boolean {
   const requested = bindIp(host);
   const holder = bindIp(holderHost);
+  // A non-literal spelling (`localhost`, a DNS name) hides which family the
+  // socket bound and process identity cannot supply it, so overlap is unproven:
+  // keep the port-bump fallback rather than blame a possibly unrelated holder.
+  if (requested === undefined || holder === undefined) return false;
   // Node listens on both families for :: by default. An IPv4 wildcard
   // (including its mapped spelling) can only occupy IPv4 addresses.
   return (
-    !requested ||
-    !holder ||
     requested === holder ||
     requested === '::' ||
     holder === '::' ||
