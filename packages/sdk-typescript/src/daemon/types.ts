@@ -35,13 +35,28 @@ import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 import type { DaemonHookEntry } from './hook-status-types.js';
+import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
+import type { DaemonSessionPrInfo } from './session-pr-types.js';
+import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
+import type { DaemonWorktreeInfo } from './worktree-types.js';
+
 export type {
   DaemonHookEntry,
   DaemonHookHealthStatus,
   DaemonHookSource,
 } from './hook-status-types.js';
-import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
-import type { DaemonSessionPrInfo } from './session-pr-types.js';
+export type {
+  DaemonSessionTurnChapter,
+  DaemonSessionTurnChapterTitleRequest,
+  DaemonSessionTurnIndexEntry,
+  DaemonSessionTurnIndexPage,
+  DaemonSessionTurnIndexPageOptions,
+} from './session-turn-chapter-types.js';
+export type {
+  DaemonWorktreeBranchResult,
+  DaemonWorktreeHandoffResult,
+  DaemonWorktreeInfo,
+} from './worktree-types.js';
 
 export type {
   DaemonPendingInteraction,
@@ -630,41 +645,11 @@ export interface DaemonGitCommitResult {
   subject: string;
 }
 
-/** A single configured remote. `pushUrl` equals `fetchUrl` unless a
- * push-URL override is configured (`git remote set-url --push`). */
-export interface DaemonGitRemoteInfo {
-  name: string;
-  fetchUrl: string;
-  pushUrl: string;
-  /** Configured fetch URLs beyond the first (multi-fetch remotes). */
-  extraFetchUrls: number;
-  /** Configured push URLs beyond the first (mirror-push remotes). */
-  extraPushUrls: number;
-  /** The remote feeds a partial clone (`remote.<name>.promisor`). */
-  promisor: boolean;
-  /** `remote.<name>.partialclonefilter` value when configured. */
-  partialCloneFilter?: string;
-  /** A configured fetch refspec differs from git's add-time default. */
-  customRefspec: boolean;
-  /** Other `remote.<name>.*` settings (proxy, mirror, tagopt, …) that
-   * removal destroys and re-adding cannot restore. */
-  otherSettings: number;
-}
-
-/** Response from `GET /workspaces/:workspace/git/remotes`. */
-export interface DaemonGitRemotesResult {
-  v: 1;
-  workspaceCwd: string;
-  available: boolean;
-  remotes: DaemonGitRemoteInfo[];
-}
-
-/** Response from the remote add/remove mutations: the fresh list. */
-export interface DaemonGitRemoteMutationResult {
-  v: 1;
-  workspaceCwd: string;
-  remotes: DaemonGitRemoteInfo[];
-}
+export type {
+  DaemonGitRemoteInfo,
+  DaemonGitRemoteMutationResult,
+  DaemonGitRemotesResult,
+} from './git-remote-types.js';
 
 /** Review decision for an open pull request, lowercased from GitHub's enum. */
 export type DaemonGitHubPullRequestReviewDecision =
@@ -1507,49 +1492,6 @@ export interface DaemonStatusReport {
   };
 }
 
-/** Worktree metadata returned when a session is created with worktree isolation. */
-export interface DaemonWorktreeInfo {
-  slug: string;
-  path: string;
-  /** Empty string while the worktree is detached (no branch ref). */
-  branch: string;
-  /**
-   * The base tip the worktree was created from (its physical creation base).
-   * A legacy sidecar without `worktreeBase` is restored from
-   * `originalHeadCommit`, so this is populated on restore even for worktrees
-   * persisted before the field. The commit fallback prefers the session's own
-   * top-level start commit over this derived tip, so a plain session that
-   * hands off into a worktree keeps its pre-handoff commits.
-   */
-  baseCommit?: string;
-  /**
-   * The branch the worktree was created from (its upstream base). The commit
-   * fallback excludes commits reachable from it so integrating upstream does
-   * not re-list pre-session work. Absent when unknown.
-   */
-  baseBranch?: string;
-  /** Read-only stack metadata persisted with the worktree binding. */
-  dependsOnSessionIds?: readonly string[];
-  /** An owned checkout removed after capturing its retained snapshot. */
-  worktreeRemoved?: { archiveKey: string };
-  /** True only after a matching archive pair passed strict validation. */
-  canRestore?: boolean;
-}
-
-/** Result of `POST /session/:id/worktree-branch` ("Create branch here"). */
-export interface DaemonWorktreeBranchResult {
-  sessionId: string;
-  worktree: DaemonWorktreeInfo;
-}
-
-/** Result of `POST /session/:id/worktree-handoff` ("Hand off"). */
-export interface DaemonWorktreeHandoffResult {
-  sessionId: string;
-  /** Null after handing off to the local checkout. */
-  worktree: DaemonWorktreeInfo | null;
-  currentCwd: string;
-}
-
 /** Result of `POST /session/:id/move`. */
 export interface DaemonSessionMoveResult {
   sessionId: string;
@@ -1868,6 +1810,8 @@ export interface DaemonSessionSummary {
   sourceType?: string;
   /** Optional source-specific identifier paired with `sourceType`. */
   sourceId?: string;
+  /** List-only hint for bound controllers still awaiting their first run. */
+  scheduledTaskPending?: boolean;
   clientCount?: number;
   hasActivePrompt?: boolean;
   /** Prompts admitted but not yet finished (running + queued); flips at
@@ -2020,36 +1964,6 @@ export type DaemonSessionTurnHooksPage =
   import('./ui/hook-lifecycle.js').HookTurnPage;
 export type DaemonSessionTurnHooksPageOptions =
   DaemonSessionTurnIndexPageOptions;
-
-export interface DaemonSessionTurnIndexPageOptions {
-  snapshot?: string;
-  start?: number;
-  limit?: number;
-  clientId?: string;
-}
-
-export interface DaemonSessionTurnIndexEntry {
-  ordinal: number;
-  turnId: string;
-  kind: 'prompt' | 'realtime' | 'scheduled';
-  promptId?: string;
-  /** Canonical persisted identity for per-turn history queries. */
-  historyPromptId?: string;
-  timestamp?: string;
-  label: string;
-  detail?: string;
-}
-
-export interface DaemonSessionTurnIndexPage {
-  v: 1;
-  sessionId: string;
-  snapshot: string;
-  totalTurns: number;
-  start: number;
-  turns: DaemonSessionTurnIndexEntry[];
-  startTime?: string;
-  lastUpdated?: string;
-}
 
 export interface DaemonSubagentSessionResolution {
   sessionId: string;

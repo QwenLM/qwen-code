@@ -106,12 +106,11 @@ export function collectAttachmentAndToolDeps(
 }
 
 export function createAttachmentActivityTracker(): (
-  blocks: readonly DaemonTranscriptBlock[],
+  attachmentDeps: readonly unknown[],
 ) => string {
   let previousDeps: readonly unknown[] = EMPTY_REFS;
   let version = 0;
-  return (blocks) => {
-    const { attachmentDeps } = collectAttachmentAndToolDeps(blocks);
+  return (attachmentDeps) => {
     if (!sameReferenceList(attachmentDeps, previousDeps)) version++;
     previousDeps = attachmentDeps;
     return attachmentDeps.length === 0 ? '' : String(version);

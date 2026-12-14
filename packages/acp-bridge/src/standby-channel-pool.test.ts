@@ -870,6 +870,73 @@ describe('StandbyChannelPool & createSpawnChannelFactory integration', () => {
     await channel.kill();
   });
 
+  it('releases a failed claim before admission admits the fallback spawn', async () => {
+    const fixture = makeFixture();
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const policy = createChildHeapPolicy({
+      budget: resolveDaemonMemoryBudget({
+        budgetMb: 1_536,
+        availableMemoryMb: 4_096,
+      }),
+      mode: 'admit',
+    });
+    expect(policy.snapshot().maxConcurrentChildren).toBe(2);
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      QWEN_CLI_ENTRY: fixture.workerScript,
+      FAKE_STANDBY_MODE: 'hang_bind',
+    };
+    const spec = () => {
+      const launch = prepareAcpChildLaunch({ sourceEnv: baseEnv });
+      return {
+        execPath: process.execPath,
+        cliEntry: launch.cliEntry,
+        nodeArgs: launch.nodeArgs,
+        cliArgs: launch.cliArgs,
+        childEnv: launch.childEnv,
+        standbyCwd: fixture.standbyCwd,
+      };
+    };
+    const pool = new StandbyChannelPool({
+      processRegistry: registry,
+      childHeapPolicy: policy,
+      initialWarmupDelayMs: 5,
+      claimTimeoutMs: 100,
+      replenishDelayMs: 10_000,
+      resolveLaunchSpec: spec,
+    });
+    pools.push(pool);
+    pool.scheduleInitialWarmup();
+    await waitForCondition(() => pool.snapshot().state === 'ready');
+    const hungPid = pool.snapshot().pid!;
+
+    const liveFactory = createSpawnChannelFactory({
+      processRegistry: registry,
+      childHeapPolicy: policy,
+      sourceEnv: { ...baseEnv, WS_ENV: 'live' },
+      standbyPool: pool,
+    });
+    const live = await liveFactory(fixture.workspaceA);
+    expect(registry.committedProcessCount).toBe(2);
+
+    const factory = createSpawnChannelFactory({
+      processRegistry: registry,
+      childHeapPolicy: policy,
+      sourceEnv: {
+        ...baseEnv,
+      },
+      standbyPool: pool,
+    });
+    const channel = await factory(fixture.workspaceB);
+    expect(channel.pid).not.toBe(hungPid);
+    expect(registry.committedProcessCount).toBe(2);
+    const result = await sendRpcAndReadResult(channel);
+    expect(result['standby']).toBe(false);
+    expect(result['cwd']).toBe(fixture.workspaceB);
+    await Promise.all([channel.kill(), live.kill()]);
+  });
+
   it('keeps per-request bad-cwd claims out of the global breaker', async () => {
     const fixture = makeFixture();
     const registry = new ProcessRegistry();

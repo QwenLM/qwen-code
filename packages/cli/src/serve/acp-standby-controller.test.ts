@@ -172,51 +172,52 @@ describe('createServeAcpStandbyPool', () => {
     if (absolute) pools.push(absolute);
   });
 
-  it('removes the created directory and accounts a failure when chmod throws', async () => {
-    const registry = new ProcessRegistry();
-    registries.push(registry);
-    fsFaults.created.length = 0;
-    fsFaults.chmodError = new Error('EPERM');
-    const diagnostics: Array<{ line: string; level?: string }> = [];
-    try {
-      const pool = createServeAcpStandbyPool({
-        enabled: true,
-        env: {},
-        processRegistry: registry,
-        onDiagnosticLine: (line, level) => diagnostics.push({ line, level }),
-        poolOverrides: {
-          initialWarmupDelayMs: 5,
-          baseBackoffMs: 5,
-          maxBackoffMs: 10,
-          maxConsecutiveFailures: 2,
-        },
-      });
-      expect(pool).toBeDefined();
-      pools.push(pool!);
-      pool!.scheduleInitialWarmup();
+  it.skipIf(process.platform === 'win32')(
+    'removes the created directory and accounts a failure when chmod throws',
+    async () => {
+      const registry = new ProcessRegistry();
+      registries.push(registry);
+      fsFaults.created.length = 0;
+      fsFaults.chmodError = new Error('EPERM');
+      const diagnostics: Array<{ line: string; level?: string }> = [];
+      try {
+        const pool = createServeAcpStandbyPool({
+          enabled: true,
+          env: {},
+          processRegistry: registry,
+          onDiagnosticLine: (line, level) => diagnostics.push({ line, level }),
+          poolOverrides: {
+            initialWarmupDelayMs: 5,
+            baseBackoffMs: 5,
+            maxBackoffMs: 10,
+            maxConsecutiveFailures: 2,
+          },
+        });
+        expect(pool).toBeDefined();
+        pools.push(pool!);
+        pool!.scheduleInitialWarmup();
 
-      // The throw must be accounted (backoff + breaker), not silently ignored.
-      await vi.waitFor(() => expect(pool!.snapshot().circuitOpen).toBe(true));
-      expect(pool!.snapshot().warmupsFailed).toBe(2);
-      expect(diagnostics).toContainEqual({
-        line: expect.stringContaining(
-          'ACP standby directory permissions unavailable',
-        ),
-        level: 'warn',
-      });
-      if (process.platform !== 'win32') {
+        // The throw must be accounted (backoff + breaker), not silently ignored.
+        await vi.waitFor(() => expect(pool!.snapshot().circuitOpen).toBe(true));
+        expect(pool!.snapshot().warmupsFailed).toBe(2);
+        expect(diagnostics).toContainEqual({
+          line: expect.stringContaining(
+            'ACP standby directory permissions unavailable',
+          ),
+          level: 'warn',
+        });
         expect(fsFaults.created.length).toBeGreaterThan(0);
         for (const dir of fsFaults.created) {
           expect(fs.existsSync(dir)).toBe(false);
         }
+      } finally {
+        fsFaults.chmodError = undefined;
+        for (const dir of fsFaults.created.splice(0)) {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
       }
-    } finally {
-      fsFaults.chmodError = undefined;
-      for (const dir of fsFaults.created.splice(0)) {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    }
-  });
+    },
+  );
 
   it('accounts a failure when the standby directory cannot be created at all', async () => {
     const registry = new ProcessRegistry();

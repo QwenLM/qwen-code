@@ -391,9 +391,6 @@ export function useNewSessionSuggestion({
         ) {
           return;
         }
-        optionsRef.current.recentMessages = summarizeMessages(
-          optionsRef.current.getMessages(),
-        );
         scheduleInput(currentInputRef.current);
       },
       [scheduleInput],

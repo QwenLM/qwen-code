@@ -585,7 +585,14 @@ export class StandbyChannelPool {
     } catch (error) {
       this.claimingSlots.delete(slot);
       this.claimsMissed++;
-      void this.terminateSlotSilently(slot);
+      const termination = this.terminateSlotSilently(slot);
+      if (request.signal?.aborted) {
+        void termination;
+        throw request.signal.reason instanceof Error
+          ? request.signal.reason
+          : new Error('ACP channel spawn was aborted');
+      }
+      await termination;
       if (request.signal?.aborted) {
         throw request.signal.reason instanceof Error
           ? request.signal.reason

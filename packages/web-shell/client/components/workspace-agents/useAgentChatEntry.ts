@@ -222,6 +222,7 @@ export function useAgentChatEntry({
   sessionApiFor,
   ensureSession,
   onSubmit,
+  onMentionAccepted,
   onError,
   onCreateAgent,
   sessionId,
@@ -249,6 +250,7 @@ export function useAgentChatEntry({
     AgentMentionSession | string | { paused: true } | undefined
   >;
   onSubmit: Submit;
+  onMentionAccepted?: (sessionId: string) => void;
   onError: (message: string) => void;
   /** Offered as the picker's last item: open the New agent page. */
   onCreateAgent?: () => void;
@@ -567,6 +569,7 @@ export function useAgentChatEntry({
             clientMessageId,
           });
           unsettledMention.current = undefined;
+          onMentionAccepted?.(targetSessionId);
           commit?.();
           // ...unless a main-model turn is running: the record waits for it
           // to settle, and the message is shown as pending until it lands.
@@ -609,6 +612,7 @@ export function useAgentChatEntry({
       token,
       client,
       onSubmit,
+      onMentionAccepted,
       listAgents,
       listSquads,
       t,

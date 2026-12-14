@@ -341,7 +341,7 @@ export function useAppTranscriptSummary(
 
     const settledAgentRunsKey = settledAgentRunKey(blocks);
 
-    const { toolDeps, userAfterPlanOrTodo } =
+    const { toolDeps, userAfterPlanOrTodo, attachmentDeps } =
       collectAttachmentAndToolDeps(blocks);
 
     const toolChanged =
@@ -358,7 +358,7 @@ export function useAppTranscriptSummary(
       toolActivityMessages = projectBlocks(blocks, opts.t);
     }
 
-    const attachmentActivityKey = trackAttachmentActivity(blocks);
+    const attachmentActivityKey = trackAttachmentActivity(attachmentDeps);
 
     const compression = computeCompressionReconcileSlice(blocks);
     const compressionReconcileBlocks =

@@ -19,7 +19,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,7 @@ import path from 'node:path';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { AlreadyReportedError } from './utils/errors.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
 import { commandMetadata } from './commands/command-metadata.js';
 import {
@@ -1582,7 +1583,9 @@ describe('bootstrap import boundaries', () => {
     expect(source).toContain("first === 'memory'");
     expect(source).toContain("hasFlag('--help', '-h')");
     expect(source).toContain("hasFlag('--version', '-v')");
-    expect(source).toContain('UPDATE_COMPLETE_EXIT_CODE = 44');
+    expect(source).toContain(
+      `UPDATE_COMPLETE_EXIT_CODE = ${UPDATE_COMPLETE_EXIT_CODE}`,
+    );
   });
 
   it('publishes the daemon compile cache without overriding user policy', () => {
@@ -1693,7 +1696,7 @@ describe('bootstrap import boundaries', () => {
         );
         writeFileSync(
           path.join(oldDir, 'cli.js'),
-          `import { chmodSync, rmSync, writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(binPath)}, ${JSON.stringify(`#!/bin/sh\nexec "${process.execPath}" "${path.join(newDir, 'entry.mjs')}" "$@"\n`)});\nchmodSync(${JSON.stringify(binPath)}, 0o755);\nrmSync(${JSON.stringify(oldDir)}, { recursive: true, force: true });\nprocess.exit(44);\n`,
+          `import { chmodSync, rmSync, writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(binPath)}, ${JSON.stringify(`#!/bin/sh\nexec "${process.execPath}" "${path.join(newDir, 'entry.mjs')}" "$@"\n`)});\nchmodSync(${JSON.stringify(binPath)}, 0o755);\nrmSync(${JSON.stringify(oldDir)}, { recursive: true, force: true });\nprocess.exit(${UPDATE_COMPLETE_EXIT_CODE});\n`,
         );
         writeFileSync(
           path.join(newDir, 'cli.js'),
@@ -1731,6 +1734,30 @@ describe('bootstrap import boundaries', () => {
       }
     },
   );
+
+  it('preserves FatalSandboxError exit code 44 without treating it as an update relaunch', () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), 'qwen-cli-sandbox-exit-'));
+    const entryPath = path.join(tempDir, 'cli-entry.mjs');
+    try {
+      copyFileSync('../../scripts/cli-entry.js', entryPath);
+      writeFileSync(
+        path.join(tempDir, 'cli.js'),
+        "process.stderr.write('Invalid sandbox command\\n');\nprocess.exit(44);\n",
+      );
+      const childEnv = { ...process.env };
+      delete childEnv['QWEN_CODE_LAUNCHER_PATH'];
+      const result = spawnSync(
+        process.execPath,
+        [entryPath, '--sandbox', 'bogus', '-p', 'hi'],
+        { encoding: 'utf8', env: childEnv },
+      );
+      expect(result.status).toBe(44);
+      expect(result.stderr).toContain('Invalid sandbox command');
+      expect(result.stderr).not.toContain('Update successful!');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 
   it('does not pass the standalone launcher hint to child processes', () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'qwen-cli-launcher-env-'));

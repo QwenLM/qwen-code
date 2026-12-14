@@ -3,7 +3,10 @@ import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import type { Message } from '../adapters/types';
 import { settledAgentRunKey } from '../components/workspace-agents/use-session-agent-runs';
-import { createAttachmentActivityTracker } from '../hooks/transcript-attachment-activity.js';
+import {
+  collectAttachmentAndToolDeps,
+  createAttachmentActivityTracker,
+} from '../hooks/transcript-attachment-activity.js';
 import type {
   AppTranscriptSummaryResult,
   UseAppTranscriptSummaryOptions,
@@ -18,6 +21,7 @@ export function useMockAppTranscriptSummary(
   opts: UseAppTranscriptSummaryOptions,
 ): AppTranscriptSummaryResult {
   const trackAttachmentActivity = useMemo(createAttachmentActivityTracker, []);
+  const { attachmentDeps } = collectAttachmentAndToolDeps(blocks);
   return {
     summary: {
       // Keep the two flags distinct: the welcome placeholder gates on the raw
@@ -38,7 +42,7 @@ export function useMockAppTranscriptSummary(
           ? getLatestUserBlock(blocks)
           : undefined,
       settledAgentRunsKey: settledAgentRunKey(blocks),
-      attachmentActivityKey: trackAttachmentActivity(blocks),
+      attachmentActivityKey: trackAttachmentActivity(attachmentDeps),
       toolActivityMessages: messages,
       compressionReconcileBlocks: blocks,
     },

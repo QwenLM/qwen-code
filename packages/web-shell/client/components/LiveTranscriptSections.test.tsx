@@ -197,6 +197,20 @@ describe('Live transcript wrappers', () => {
     ]);
   });
 
+  it('LiveMessageList renders the recent-session preview instead of the live viewport', () => {
+    mount(
+      <LiveMessageList
+        sessionKey="s1"
+        recapMessage={null}
+        messagesRef={{ current: [] }}
+        preview={<div data-testid="preview">cached preview</div>}
+        t={t}
+      />,
+    );
+    expect(container?.querySelector('[data-testid="preview"]')).not.toBeNull();
+    expect(live.viewportMessages).toEqual([]);
+  });
+
   it('LiveRewindDialog subscribes structurally and forwards live blocks', () => {
     mount(<LiveRewindDialog onClose={() => {}} />);
     expect(live.options).toContainEqual({ structuralOnly: true });

@@ -130,7 +130,7 @@ import { initializeLlmOutputLanguage } from './i18n/languageUtils.js';
 import {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,
   HOST_UPDATE_RELAUNCH_ENV_VAR,
-  UPDATE_COMPLETE_EXIT_CODE,
+  resolveUpdateCompleteExitCode,
   superviseInProcess,
 } from './utils/processUtils.js';
 import { getInstallationInfo } from './utils/installationInfo.js';
@@ -491,6 +491,7 @@ export async function main() {
       ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV];
+  const updateCompleteExitCode = resolveUpdateCompleteExitCode();
 
   const standbyBind = await maybeAwaitAcpStandbyBind();
   if (standbyBind) {
@@ -714,7 +715,7 @@ export async function main() {
         updateProjectRoot,
         relaunchOnFailure,
       );
-      return shouldRelaunch ? UPDATE_COMPLETE_EXIT_CODE : 0;
+      return shouldRelaunch ? updateCompleteExitCode : 0;
     };
     const sandboxConfig = await loadSandboxConfig(settings.merged, argv);
     const npmBunHandoff = selectNpmBunHandoff({

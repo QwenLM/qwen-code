@@ -35,6 +35,7 @@ vi.mock('../daemon/session/DaemonSessionProvider.js', () => ({
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let latestSuggestion: NewSessionSuggestionState | null = null;
+let latestUpdateInput: ((inputText: string) => void) | undefined;
 
 const testState = {
   enabled: true,
@@ -58,6 +59,7 @@ function Host() {
     updateInput(inputText);
   }, [inputText, updateInput]);
   latestSuggestion = suggestion;
+  latestUpdateInput = updateInput;
   return null;
 }
 
@@ -94,11 +96,11 @@ afterEach(async () => {
   container?.remove();
   container = null;
   latestSuggestion = null;
+  latestUpdateInput = undefined;
   testState.enabled = true;
   testState.inputText = '';
   testState.messages = [];
   testState.getMessages = () => testState.messages ?? [];
-  testState.transcriptBlockCount = 0;
   testState.sessionId = 'session-1';
   testState.contextUsageRatio = 0;
   testState.isRunning = false;
@@ -507,6 +509,60 @@ describe('useNewSessionSuggestion', () => {
     expect(latestSuggestion?.suggestion).toBe('btw');
     expect(getMessages).toHaveBeenCalledTimes(2);
     expect(testState.isRunning).toBe(false);
+  });
+
+  it('does not pin a settle-time snapshot for a keystroke before the next render', async () => {
+    vi.useFakeTimers();
+    const first: Message[] = [
+      { id: 'before-1', role: 'user', content: 'Current task', timestamp: 1 },
+    ];
+    let projectedMessages: readonly Message[] = first;
+    const getMessages = vi.fn(() => projectedMessages);
+    testState.messages = undefined;
+    testState.getMessages = getMessages;
+    testState.inputText = '这里的 confidence 阈值为什么是 0.75？';
+    testState.isRunning = false;
+    testState.generateContent.mockImplementation(async function* () {
+      yield {
+        type: 'delta',
+        requestId: 'late-turn',
+        seq: 0,
+        text: JSON.stringify({ suggestion: 'btw', confidence: 0.9 }),
+      };
+      yield {
+        type: 'done',
+        requestId: 'late-turn',
+        model: 'fast-model',
+        modelSource: 'fast',
+      };
+    });
+    await renderHost();
+
+    act(() => {
+      settlementBridge.listener?.({
+        sessionId: 'session-1',
+        promptId: 'late-turn',
+        outcome: 'completed',
+        stopReason: 'end_turn',
+        replay: false,
+      });
+    });
+    projectedMessages = [
+      ...first,
+      {
+        id: 'late-2',
+        role: 'assistant',
+        content: 'The reply has now settled in the transcript.',
+        timestamp: 2,
+      },
+    ];
+    act(() => {
+      latestUpdateInput?.(testState.inputText);
+      vi.advanceTimersByTime(701);
+    });
+    await flush(3);
+    expect(testState.generateContent).toHaveBeenCalledOnce();
+    expect(latestSuggestion?.suggestion).toBe('btw');
   });
 
   it('stays fail-closed on prose with no recoverable JSON object', async () => {

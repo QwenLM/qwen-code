@@ -12,6 +12,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import type { Message } from '../adapters/types';
@@ -70,6 +71,7 @@ export type LiveMessageListProps = Omit<
   TranscriptViewportProps,
   'messages' | 'transcriptBlockCount'
 > & {
+  preview?: ReactNode;
   pendingWelcomeMessage?: Message | null;
   recapMessage: LocalAnchoredMessage | null;
   messagesRef: { current: Message[] };
@@ -80,6 +82,7 @@ export type LiveMessageListProps = Omit<
 export const LiveMessageList = memo(
   forwardRef<MessageListHandle, LiveMessageListProps>(function LiveMessageList(
     {
+      preview,
       pendingWelcomeMessage,
       recapMessage,
       messagesRef,
@@ -139,6 +142,7 @@ export const LiveMessageList = memo(
       onTranscriptChange?.(live.blocks);
     }, [live.blocks, onTranscriptChange]);
 
+    if (preview) return preview;
     return (
       <TodoContextsProvider timeline={todoTimeline} details={todoDetails}>
         <TranscriptViewport
