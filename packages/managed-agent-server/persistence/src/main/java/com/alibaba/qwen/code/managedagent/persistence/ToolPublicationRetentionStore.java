@@ -208,7 +208,7 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
         }
         var heads =
                 jdbc.query(
-                        "SELECT state, recovery_status, CASE WHEN writer_lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END AS writer_active FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ? FOR UPDATE",
+                        "SELECT state, recovery_status, CASE WHEN " + HeadLiveness.writerLive("ma_session_head") + " THEN 1 ELSE 0 END AS writer_active FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ? FOR UPDATE",
                         (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                         tenant,
                         session);
@@ -233,7 +233,7 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
                 tenant,
                 session);
         jdbc.update(
-                "UPDATE ma_session_head SET state = 'DELETED', writer_id = NULL, writer_lease_until = NULL, lease_token_hash = NULL, latest_checkpoint_resource_id = NULL, is_wake_pending = 0, wake_retry_at = 0, gmt_modified = " + ManagedSchemaTime.SQL_NOW + " WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ?",
+                "UPDATE ma_session_head SET state = 'DELETED', writer_id = NULL, writer_lease_until = NULL, writer_boot_epoch = NULL, lease_token_hash = NULL, latest_checkpoint_resource_id = NULL, is_wake_pending = 0, wake_retry_at = 0, gmt_modified = " + ManagedSchemaTime.SQL_NOW + " WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ?",
                 tenant,
                 session);
         jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", retention_state = 'RETIRING' WHERE tenant_id = ?"
