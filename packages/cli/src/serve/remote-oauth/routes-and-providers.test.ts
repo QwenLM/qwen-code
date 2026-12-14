@@ -105,6 +105,7 @@ async function createFakeOAuthEcosystem() {
   let lastGitHubCodeVerifier: string | undefined;
   let lastOidcCodeVerifier: string | undefined;
   let oidcClaimsOverride: Record<string, unknown> = {};
+  let oidcHeaderOverride: Record<string, unknown> = {};
   let oidcTamperSig = false;
   let oidcAlgOverride: string | undefined;
 
@@ -158,7 +159,12 @@ async function createFakeOAuthEcosystem() {
     };
     let idToken = buildRs256Jwt(
       privatePem,
-      { alg: oidcAlgOverride ?? 'RS256', typ: 'JWT', kid: 'key-1' },
+      {
+        alg: oidcAlgOverride ?? 'RS256',
+        typ: 'JWT',
+        kid: 'key-1',
+        ...oidcHeaderOverride,
+      },
       claims,
     );
     if (oidcTamperSig) {
@@ -192,6 +198,9 @@ async function createFakeOAuthEcosystem() {
     getLastOidcCodeVerifier: () => lastOidcCodeVerifier,
     setOidcClaims: (override: Record<string, unknown>) => {
       oidcClaimsOverride = override;
+    },
+    setOidcHeader: (override: Record<string, unknown>) => {
+      oidcHeaderOverride = override;
     },
     setOidcTamperSig: (value: boolean) => {
       oidcTamperSig = value;
@@ -579,6 +588,21 @@ describe('remote OAuth end-to-end HTTP flows and security guards', () => {
       'oauth_error=provider_error',
     );
 
+    // RFC 7515 crit header rejected.
+    idp.setOidcHeader({ crit: ['exp'] });
+    const txCrit = await startOidc();
+    const critRes = await fetch(
+      `${daemon.daemonOrigin}/auth/oauth/callback/corp?code=${encodeURIComponent(`nonce:${txCrit.nonce}`)}&state=${encodeURIComponent(txCrit.state)}`,
+      {
+        redirect: 'manual',
+        headers: { Cookie: `qwen_oauth_tx=${txCrit.txCookie}` },
+      },
+    );
+    expect(critRes.headers.get('location')).toContain(
+      'oauth_error=provider_error',
+    );
+    idp.setOidcHeader({});
+
     // Unverified email rejected even when email matches allowedEmails.
     idp.setOidcClaims({ email_verified: false });
     const txUnverified = await startOidc();
@@ -729,5 +753,28 @@ describe('remote OAuth end-to-end HTTP flows and security guards', () => {
     ).toBe(200);
 
     expect(vi.isMockFunction(fetch)).toBe(false);
+  });
+
+  it('rejects spoofed error without valid tx cookie and blocks cross-origin callback path traversal', async () => {
+    const idp = await createFakeOAuthEcosystem();
+    const daemon = await mountTestDaemon({ idpOrigin: idp.idpOrigin });
+
+    // Unverified query error=access_denied without tx cookie must collapse to invalid_state.
+    const spoofed = await fetch(
+      `${daemon.daemonOrigin}/auth/oauth/callback/github?error=access_denied&state=bogus`,
+      { redirect: 'manual' },
+    );
+    expect(spoofed.status).toBe(302);
+    expect(spoofed.headers.get('location')).toBe('/?oauth_error=invalid_state');
+
+    // Non-callback nested path with evil Origin MUST NOT bypass CORS origin wall.
+    const nestedEvil = await fetch(
+      `${daemon.daemonOrigin}/auth/oauth/callback/github/extra`,
+      {
+        redirect: 'manual',
+        headers: { Origin: 'https://evil.example' },
+      },
+    );
+    expect(nestedEvil.status).toBe(403);
   });
 });

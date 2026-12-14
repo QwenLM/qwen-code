@@ -17,11 +17,19 @@ export const OAUTH_CONFIG_PATH = '/auth/oauth/config';
 export const OAUTH_LOGIN_PREFIX = '/auth/oauth/login/';
 export const OAUTH_CALLBACK_PREFIX = '/auth/oauth/callback/';
 
+const OAUTH_LOGIN_PATH_RE = /^\/auth\/oauth\/login\/[a-z0-9][a-z0-9_-]{0,31}$/;
+const OAUTH_CALLBACK_PATH_RE =
+  /^\/auth\/oauth\/callback\/[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export function isRemoteOAuthCallbackPath(pathname: string): boolean {
+  return OAUTH_CALLBACK_PATH_RE.test(pathname);
+}
+
 export function isRemoteOAuthPreAuthPath(pathname: string): boolean {
   return (
     pathname === OAUTH_CONFIG_PATH ||
-    pathname.startsWith(OAUTH_LOGIN_PREFIX) ||
-    pathname.startsWith(OAUTH_CALLBACK_PREFIX)
+    OAUTH_LOGIN_PATH_RE.test(pathname) ||
+    OAUTH_CALLBACK_PATH_RE.test(pathname)
   );
 }
 

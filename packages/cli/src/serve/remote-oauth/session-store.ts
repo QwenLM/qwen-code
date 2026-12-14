@@ -7,10 +7,15 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   chmodSync,
-  existsSync,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
@@ -27,6 +32,9 @@ const MAX_PENDING_TRANSACTIONS = 64;
 const TOUCH_PERSIST_INTERVAL_MS = 60_000;
 const STORE_SCHEMA_VERSION = 1;
 const MAX_USER_AGENT_LENGTH = 160;
+const MAX_DISPLAY_NAME_LENGTH = 128;
+const MAX_SUBJECT_LENGTH = 256;
+const MAX_STATE_FILE_BYTES = 1024 * 1024;
 
 export interface PendingOAuthTransaction {
   providerId: string;
@@ -72,24 +80,29 @@ function constantTimeHexEqual(a: string, b: string): boolean {
   return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
 }
 
-function isControlCharCode(code: number): boolean {
-  return (code >= 0 && code <= 0x1f) || code === 0x7f;
+function isUnsafeDisplayCode(code: number): boolean {
+  return (
+    (code >= 0 && code <= 0x1f) ||
+    code === 0x7f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069)
+  );
 }
 
 function hasControlChars(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
-    if (isControlCharCode(text.charCodeAt(i))) return true;
+    if (isUnsafeDisplayCode(text.charCodeAt(i))) return true;
   }
   return false;
 }
 
-function sanitizeUserAgent(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
+function sanitizeLabel(raw: string | undefined, maxLength: number): string {
+  if (!raw) return '';
   let out = '';
   let prevSpace = false;
-  for (let i = 0; i < raw.length && out.length < MAX_USER_AGENT_LENGTH; i++) {
+  for (let i = 0; i < raw.length && out.length < maxLength; i++) {
     const ch = raw[i]!;
-    if (isControlCharCode(raw.charCodeAt(i))) {
+    if (isUnsafeDisplayCode(raw.charCodeAt(i))) {
       if (!prevSpace) {
         out += ' ';
         prevSpace = true;
@@ -99,14 +112,19 @@ function sanitizeUserAgent(raw: string | undefined): string | undefined {
       prevSpace = false;
     }
   }
-  const cleaned = out.trim().slice(0, MAX_USER_AGENT_LENGTH);
+  return out.trim().slice(0, maxLength);
+}
+
+function sanitizeUserAgent(raw: string | undefined): string | undefined {
+  const cleaned = sanitizeLabel(raw, MAX_USER_AGENT_LENGTH);
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
 /**
  * Restrict post-login redirect targets to safe same-origin relative paths.
- * Rejects protocol-relative URLs (`//evil.example`), backslashes, and control
- * characters.
+ * Rejects protocol-relative URLs (`//evil.example`), backslashes, control
+ * characters, OAuth endpoints (redirect loops), URL fragments (`#token=` /
+ * `#pairing=` injection), and sensitive query overrides (`daemon`, `oauth_error`).
  */
 export function sanitizeReturnTo(raw: unknown): string {
   if (typeof raw !== 'string') return '/';
@@ -122,7 +140,10 @@ export function sanitizeReturnTo(raw: unknown): string {
   try {
     const parsed = new URL(trimmed, 'https://daemon.invalid');
     if (parsed.origin !== 'https://daemon.invalid') return '/';
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (parsed.pathname.startsWith('/auth/oauth/')) return '/';
+    parsed.searchParams.delete('daemon');
+    parsed.searchParams.delete('oauth_error');
+    return `${parsed.pathname}${parsed.search}`;
   } catch {
     return '/';
   }
@@ -253,13 +274,16 @@ export class RemoteOAuthSessionStore {
 
     const cookieValue = randomBytes(32).toString('base64url');
     const sessionHash = sha256Hex(cookieValue);
+    const subject = sanitizeLabel(identity.subject, MAX_SUBJECT_LENGTH);
+    const displayName =
+      sanitizeLabel(identity.displayName, MAX_DISPLAY_NAME_LENGTH) || subject;
     const record: OAuthBrowserSessionRecord = {
       id: sessionHash.slice(0, 16),
       sessionHash,
       providerId: identity.providerId,
       providerType: identity.providerType,
-      subject: identity.subject,
-      displayName: identity.displayName,
+      subject,
+      displayName,
       createdAt: now,
       lastSeenAt: now,
       expiresAt: now + this.#sessionTtlMs,
@@ -393,9 +417,23 @@ export class RemoteOAuthSessionStore {
   }
 
   #loadFromDisk(): void {
-    if (!this.#stateFilePath || !existsSync(this.#stateFilePath)) return;
+    if (!this.#stateFilePath) return;
+    let fd: number | undefined;
     try {
-      const raw = readFileSync(this.#stateFilePath, 'utf8');
+      const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+      if (noFollow === 0) {
+        const lstat = lstatSync(this.#stateFilePath);
+        if (lstat.isSymbolicLink() || !lstat.isFile()) return;
+      }
+      fd = openSync(this.#stateFilePath, fsConstants.O_RDONLY | noFollow);
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size > MAX_STATE_FILE_BYTES) {
+        this.#onWarning?.(
+          `Refused to load OAuth session store ${this.#stateFilePath}: non-regular or oversized file.`,
+        );
+        return;
+      }
+      const raw = readFileSync(fd, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedSessionFile>;
       if (
         parsed.version !== STORE_SCHEMA_VERSION ||
@@ -410,7 +448,8 @@ export class RemoteOAuthSessionStore {
           entry === null ||
           typeof entry.id !== 'string' ||
           typeof entry.sessionHash !== 'string' ||
-          entry.sessionHash.length !== 64 ||
+          !/^[0-9a-f]{64}$/.test(entry.sessionHash) ||
+          entry.id !== entry.sessionHash.slice(0, 16) ||
           typeof entry.providerId !== 'string' ||
           (entry.providerType !== 'github' && entry.providerType !== 'oidc') ||
           typeof entry.subject !== 'string' ||
@@ -423,8 +462,14 @@ export class RemoteOAuthSessionStore {
           continue;
         }
         if (entry.expiresAt <= now || entry.idleExpiresAt <= now) continue;
+        const subject = sanitizeLabel(entry.subject, MAX_SUBJECT_LENGTH);
+        const displayName =
+          sanitizeLabel(entry.displayName, MAX_DISPLAY_NAME_LENGTH) || subject;
+        if (!subject) continue;
         this.#sessions.set(entry.sessionHash, {
           ...entry,
+          subject,
+          displayName,
           ...(typeof entry.userAgent === 'string'
             ? { userAgent: sanitizeUserAgent(entry.userAgent) }
             : {}),
@@ -432,11 +477,21 @@ export class RemoteOAuthSessionStore {
         if (this.#sessions.size >= this.#maxSessions) break;
       }
     } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT') return;
       this.#onWarning?.(
         `Failed to load persisted OAuth sessions from ${this.#stateFilePath}: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Best-effort descriptor close.
+        }
+      }
     }
   }
 
@@ -447,16 +502,17 @@ export class RemoteOAuthSessionStore {
       return;
     }
     this.#lastPersistedAt = now;
+    const tmpPath = `${this.#stateFilePath}.tmp.${process.pid}.${randomBytes(8).toString('hex')}`;
     try {
       mkdirSync(dirname(this.#stateFilePath), { recursive: true, mode: 0o700 });
       const payload: PersistedSessionFile = {
         version: STORE_SCHEMA_VERSION,
         sessions: Array.from(this.#sessions.values()),
       };
-      const tmpPath = `${this.#stateFilePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`;
       writeFileSync(tmpPath, JSON.stringify(payload), {
         encoding: 'utf8',
         mode: 0o600,
+        flag: 'wx',
       });
       try {
         chmodSync(tmpPath, 0o600);
@@ -465,6 +521,11 @@ export class RemoteOAuthSessionStore {
       }
       renameSync(tmpPath, this.#stateFilePath);
     } catch (err) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Best-effort temp cleanup.
+      }
       this.#onWarning?.(
         `Failed to persist OAuth sessions to ${this.#stateFilePath}: ${
           err instanceof Error ? err.message : String(err)

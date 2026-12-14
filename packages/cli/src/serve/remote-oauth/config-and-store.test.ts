@@ -10,6 +10,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -290,8 +291,17 @@ describe('workspace settings restriction for serve.oauth', () => {
 });
 
 describe('RemoteOAuthSessionStore', () => {
-  it('sanitizes returnTo to prevent open redirects', () => {
-    expect(sanitizeReturnTo('/chat?session=1#top')).toBe('/chat?session=1#top');
+  it('sanitizes returnTo to prevent open redirects, fragment token injection, and OAuth loops', () => {
+    expect(sanitizeReturnTo('/chat?session=1#token=evil')).toBe(
+      '/chat?session=1',
+    );
+    expect(
+      sanitizeReturnTo(
+        '/chat?daemon=https://evil.example&oauth_error=not_authorized&tab=2',
+      ),
+    ).toBe('/chat?tab=2');
+    expect(sanitizeReturnTo('/auth/oauth/logout')).toBe('/');
+    expect(sanitizeReturnTo('/auth/oauth/login/github')).toBe('/');
     expect(sanitizeReturnTo('//evil.example/steal')).toBe('/');
     expect(sanitizeReturnTo('https://evil.example')).toBe('/');
     expect(sanitizeReturnTo('/\\evil.example')).toBe('/');
@@ -412,5 +422,61 @@ describe('RemoteOAuthSessionStore', () => {
       reloaded.verifyCookieHeader(`__Host-qwen_session=${first.cookieValue}`),
     ).toBeUndefined();
     expect(warnings).not.toHaveBeenCalled();
+  });
+
+  it('strips bidi overrides from displayName and refuses symlink session stores on load', () => {
+    const dir = makeTempDir('qwen-oauth-sec-');
+    const realTarget = join(dir, 'real-sessions.json');
+    const symlinkPath = join(dir, 'symlink-sessions.json');
+    const warnings = vi.fn();
+
+    const writer = new RemoteOAuthSessionStore({
+      secureCookies: true,
+      sessionTtlMs: 3_600_000,
+      sessionIdleTtlMs: 600_000,
+      maxSessions: 4,
+      stateFilePath: realTarget,
+    });
+    const created = writer.createSession({
+      providerId: 'github',
+      providerType: 'github',
+      subject: '42',
+      displayName: `Alice\u202eEvil\x1b[31m${'x'.repeat(200)}`,
+    });
+    expect(created.session.displayName).not.toContain('\u202e');
+    expect(created.session.displayName).not.toContain('\x1b');
+    expect(created.session.displayName.length).toBeLessThanOrEqual(128);
+    expect(created.session.displayName).toContain('Alice');
+
+    // Negative control: loading directly from realTarget succeeds, whereas
+    // loading via a symlink refuses and never trusts symlinked session files.
+    const directLoad = new RemoteOAuthSessionStore({
+      secureCookies: true,
+      sessionTtlMs: 3_600_000,
+      sessionIdleTtlMs: 600_000,
+      maxSessions: 4,
+      stateFilePath: realTarget,
+    });
+    expect(
+      directLoad.verifyCookieHeader(
+        `__Host-qwen_session=${created.cookieValue}`,
+      ),
+    ).toBeDefined();
+
+    symlinkSync(realTarget, symlinkPath);
+    const symlinkLoad = new RemoteOAuthSessionStore({
+      secureCookies: true,
+      sessionTtlMs: 3_600_000,
+      sessionIdleTtlMs: 600_000,
+      maxSessions: 4,
+      stateFilePath: symlinkPath,
+      onWarning: warnings,
+    });
+    expect(
+      symlinkLoad.verifyCookieHeader(
+        `__Host-qwen_session=${created.cookieValue}`,
+      ),
+    ).toBeUndefined();
+    expect(warnings).toHaveBeenCalled();
   });
 });

@@ -29,6 +29,7 @@ export {
   getVerifiedSameOrigin,
   isAllowedSameOriginForCookie,
   isCookieCsrfRequestAllowed,
+  isRemoteOAuthCallbackPath,
   parseCookieHeader,
   serializeCookie,
   sessionCookieName,
@@ -36,6 +37,10 @@ export {
   setVerifiedSameOrigin,
   txCookieName,
 } from './csrf.js';
+export {
+  bootstrapRemoteOAuthRuntime,
+  type BootstrapRemoteOAuthInput,
+} from './bootstrap.js';
 export {
   RemoteOAuthFlowError,
   RemoteOAuthProviderClient,

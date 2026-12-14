@@ -534,7 +534,7 @@ Notes:
 
 ## Built-in third-party OAuth login (GitHub / OIDC)
 
-To replace long-lived static bearer tokens in remote browsers with short-lived, revocable `HttpOnly` session cookies (`__Host-qwen_session` over HTTPS), configure built-in OAuth for **GitHub** and/or any standard **OIDC** identity provider (Google, Feishu, DingTalk, Authentik, Keycloak, Authing, etc.).
+To replace long-lived static bearer tokens in remote browsers with short-lived, revocable `HttpOnly` session cookies (`__Host-qwen_session` over HTTPS), configure built-in OAuth for **GitHub** and/or any standard **OpenID Connect (OIDC)** identity provider that supports Authorization Code + PKCE and asymmetric JWKS ID tokens.
 
 Configure it either in operator-owned settings (`~/.qwen/settings.json`, under `serve.oauth` — workspace settings are ignored for security) or via a standalone JSON file passed to `--oauth-config <path>` (or `QWEN_SERVE_OAUTH_CONFIG`):
 

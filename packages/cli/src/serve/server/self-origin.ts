@@ -13,7 +13,7 @@ import { formatHostForAuthority, isLoopbackBind } from '../loopback-binds.js';
 import { ACCESS_LOG_REJECT_LOCAL } from './access-log.js';
 import type { ListenerScopedCredentials } from '../local-control/credentials.js';
 import {
-  OAUTH_CALLBACK_PREFIX,
+  isRemoteOAuthCallbackPath,
   isRemoteOAuthPreAuthPath,
   setVerifiedSameOrigin,
 } from '../remote-oauth/csrf.js';
@@ -46,7 +46,7 @@ export function installRemoteSelfOriginMiddleware(
     if (
       trustedBrowserOrigin !== undefined &&
       req.method === 'GET' &&
-      req.path.startsWith(OAUTH_CALLBACK_PREFIX)
+      isRemoteOAuthCallbackPath(req.path)
     ) {
       delete req.headers.origin;
       next();

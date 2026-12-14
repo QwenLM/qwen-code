@@ -24,6 +24,9 @@ const OUTBOUND_TIMEOUT_MS = 10_000;
 const MAX_OUTBOUND_RESPONSE_BYTES = 1024 * 1024;
 const DISCOVERY_CACHE_TTL_MS = 15 * 60_000;
 const JWKS_CACHE_TTL_MS = 10 * 60_000;
+const MIN_JWKS_FORCE_REFRESH_INTERVAL_MS = 30_000;
+const MAX_JWKS_KEYS = 64;
+const MAX_ID_TOKEN_LENGTH = 16_384;
 const JWT_CLOCK_SKEW_SECONDS = 60;
 
 export class RemoteOAuthFlowError extends Error {
@@ -49,10 +52,13 @@ interface JwkEntry extends NodeJsonWebKey {
   use?: string;
   alg?: string;
   kty?: string;
+  crv?: string;
 }
 
 interface CachedEntry<T> {
   value: T;
+  fetchedAt: number;
+  lastForceRefreshAt: number;
   expiresAt: number;
 }
 
@@ -71,6 +77,7 @@ type SupportedJwtAlg =
 interface JwtAlgSpec {
   hash: string | null;
   kty: 'RSA' | 'EC' | 'OKP';
+  crv?: readonly string[];
   padding?: number;
   saltLength?: number;
   dsaEncoding?: 'ieee-p1363';
@@ -98,10 +105,25 @@ const SUPPORTED_JWT_ALGS: Readonly<Record<SupportedJwtAlg, JwtAlgSpec>> = {
     padding: cryptoConstants.RSA_PKCS1_PSS_PADDING,
     saltLength: 64,
   },
-  ES256: { hash: 'sha256', kty: 'EC', dsaEncoding: 'ieee-p1363' },
-  ES384: { hash: 'sha384', kty: 'EC', dsaEncoding: 'ieee-p1363' },
-  ES512: { hash: 'sha512', kty: 'EC', dsaEncoding: 'ieee-p1363' },
-  EdDSA: { hash: null, kty: 'OKP' },
+  ES256: {
+    hash: 'sha256',
+    kty: 'EC',
+    crv: ['P-256'],
+    dsaEncoding: 'ieee-p1363',
+  },
+  ES384: {
+    hash: 'sha384',
+    kty: 'EC',
+    crv: ['P-384'],
+    dsaEncoding: 'ieee-p1363',
+  },
+  ES512: {
+    hash: 'sha512',
+    kty: 'EC',
+    crv: ['P-521'],
+    dsaEncoding: 'ieee-p1363',
+  },
+  EdDSA: { hash: null, kty: 'OKP', crv: ['Ed25519', 'Ed448'] },
 };
 
 function isSupportedJwtAlg(value: unknown): value is SupportedJwtAlg {
@@ -480,6 +502,12 @@ export class RemoteOAuthProviderClient {
     idToken: string;
     expectedNonce: string;
   }): Promise<Record<string, unknown>> {
+    if (params.idToken.length > MAX_ID_TOKEN_LENGTH) {
+      throw new RemoteOAuthFlowError(
+        'provider_error',
+        'OIDC ID token exceeded maximum allowed length.',
+      );
+    }
     const parts = params.idToken.split('.');
     if (parts.length !== 3) {
       throw new RemoteOAuthFlowError(
@@ -490,6 +518,15 @@ export class RemoteOAuthProviderClient {
     const [headerSeg, payloadSeg, sigSeg] = parts as [string, string, string];
     const header = decodeBase64UrlJson(headerSeg, 'header');
     const claims = decodeBase64UrlJson(payloadSeg, 'payload');
+
+    // RFC 7515 §4.1.11: reject JWTs declaring critical header extensions we do
+    // not understand.
+    if (header['crit'] !== undefined) {
+      throw new RemoteOAuthFlowError(
+        'provider_error',
+        'OIDC ID token contains unsupported critical header parameters.',
+      );
+    }
 
     if (!isSupportedJwtAlg(header['alg'])) {
       throw new RemoteOAuthFlowError(
@@ -615,6 +652,12 @@ export class RemoteOAuthProviderClient {
       const candidates = keys.filter((jwk) => {
         if (jwk.use && jwk.use !== 'sig') return false;
         if (jwk.kty !== params.spec.kty) return false;
+        if (
+          params.spec.crv !== undefined &&
+          (typeof jwk.crv !== 'string' || !params.spec.crv.includes(jwk.crv))
+        ) {
+          return false;
+        }
         if (jwk.alg && jwk.alg !== params.alg) return false;
         if (params.kid !== undefined) return jwk.kid === params.kid;
         return keys.length === 1 || jwk.kid === undefined;
@@ -713,6 +756,8 @@ export class RemoteOAuthProviderClient {
     };
     this.#discoveryCache.set(provider.issuer, {
       value: doc,
+      fetchedAt: now,
+      lastForceRefreshAt: 0,
       expiresAt: now + DISCOVERY_CACHE_TTL_MS,
     });
     return doc;
@@ -720,11 +765,15 @@ export class RemoteOAuthProviderClient {
 
   async #getJwks(jwksUri: string, forceRefresh: boolean): Promise<JwkEntry[]> {
     const now = this.#now();
-    if (!forceRefresh) {
-      const cached = this.#jwksCache.get(jwksUri);
-      if (cached && cached.expiresAt > now) {
-        return cached.value;
-      }
+    const cached = this.#jwksCache.get(jwksUri);
+    if (
+      cached &&
+      ((!forceRefresh && cached.expiresAt > now) ||
+        (forceRefresh &&
+          cached.lastForceRefreshAt > 0 &&
+          now - cached.lastForceRefreshAt < MIN_JWKS_FORCE_REFRESH_INTERVAL_MS))
+    ) {
+      return cached.value;
     }
     const payload = await this.#fetchJson(
       jwksUri,
@@ -743,12 +792,18 @@ export class RemoteOAuthProviderClient {
         'OIDC JWKS response missing keys array.',
       );
     }
-    const keys = payload['keys'].filter(
-      (entry): entry is JwkEntry =>
-        typeof entry === 'object' && entry !== null && !Array.isArray(entry),
-    );
+    const keys = payload['keys']
+      .filter(
+        (entry): entry is JwkEntry =>
+          typeof entry === 'object' && entry !== null && !Array.isArray(entry),
+      )
+      .slice(0, MAX_JWKS_KEYS);
     this.#jwksCache.set(jwksUri, {
       value: keys,
+      fetchedAt: now,
+      lastForceRefreshAt: forceRefresh
+        ? now
+        : (cached?.lastForceRefreshAt ?? 0),
       expiresAt: now + JWKS_CACHE_TTL_MS,
     });
     return keys;

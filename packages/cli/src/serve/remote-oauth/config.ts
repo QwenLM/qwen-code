@@ -21,11 +21,20 @@ export const MAX_OAUTH_SESSION_TTL_SECONDS = 2_592_000;
 export const DEFAULT_OAUTH_SESSION_IDLE_TTL_SECONDS = 28_800;
 export const DEFAULT_OAUTH_MAX_SESSIONS = 32;
 export const MAX_OAUTH_SESSIONS_CAP = 256;
+export const MAX_OAUTH_PROVIDERS = 16;
 export const DEFAULT_GITHUB_WEB_BASE_URL = 'https://github.com';
 export const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || code === 0x7f) return true;
+  }
+  return false;
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -212,13 +221,22 @@ function resolveProvider(
     throw new Error(`qwen serve: ${prefix}.type must be "github" or "oidc".`);
   }
 
-  if (typeof input.clientId !== 'string' || input.clientId.trim() === '') {
+  if (
+    typeof input.clientId !== 'string' ||
+    input.clientId.trim() === '' ||
+    hasAsciiControlChar(input.clientId.trim())
+  ) {
     throw new Error(
-      `qwen serve: ${prefix}.clientId must be a non-empty string.`,
+      `qwen serve: ${prefix}.clientId must be a non-empty string without control characters.`,
     );
   }
   const clientId = input.clientId.trim();
   const clientSecret = resolveClientSecret(input, prefix, env);
+  if (hasAsciiControlChar(clientSecret)) {
+    throw new Error(
+      `qwen serve: ${prefix} client secret must not contain control characters.`,
+    );
+  }
 
   const label =
     typeof input.label === 'string' && input.label.trim() !== ''
@@ -429,6 +447,11 @@ export function resolveRemoteOAuthConfig(
   if (!Array.isArray(input.providers) || input.providers.length === 0) {
     throw new Error(
       'qwen serve: serve.oauth.providers must contain at least one provider when OAuth is enabled.',
+    );
+  }
+  if (input.providers.length > MAX_OAUTH_PROVIDERS) {
+    throw new Error(
+      `qwen serve: serve.oauth.providers supports at most ${MAX_OAUTH_PROVIDERS} providers.`,
     );
   }
 

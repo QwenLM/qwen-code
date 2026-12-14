@@ -81,7 +81,7 @@ describe('OAuthSessionCard', () => {
     }
   });
 
-  it('renders nothing when the daemon does not expose OAuth sessions', async () => {
+  it('renders nothing when the daemon returns 404 or enabled:false for OAuth sessions', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => jsonResponse({ error: 'Not found' }, 404)),
@@ -97,7 +97,30 @@ describe('OAuthSessionCard', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
+    expect(container.textContent).toBe('');
 
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          enabled: false,
+          allowBearer: true,
+          authenticatedVia: 'bearer',
+          currentSession: null,
+          sessions: [],
+        }),
+      ),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
     expect(container.textContent).toBe('');
   });
 

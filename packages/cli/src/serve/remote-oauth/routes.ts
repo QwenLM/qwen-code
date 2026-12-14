@@ -52,6 +52,7 @@ export interface RemoteOAuthRuntime {
   readonly providerClient: RemoteOAuthProviderClient;
   readonly authenticator: BrowserSessionAuthenticator;
   publicConfig(): PublicOAuthConfigResponse;
+  startupBanner(): string;
   createCredentials(token: string | undefined): ListenerScopedCredentials;
   registerPreAuthRoutes(
     app: Application,
@@ -116,6 +117,12 @@ export function createRemoteOAuthRuntime(
         label: provider.label,
       })),
     }),
+    startupBanner: () => {
+      const summary = options.config.providers
+        .map((p) => `${p.id}(${p.type})`)
+        .join(', ');
+      return `qwen serve: remote OAuth login enabled (${options.config.publicOrigin}, providers=${summary}, allowBearer=${options.config.allowBearer}).`;
+    },
     createCredentials: (token) => new CredentialStore(token, authenticator),
     registerPreAuthRoutes: (app, routeOptions) => {
       registerRemoteOAuthPreAuthRoutes(app, runtime, routeOptions);
@@ -294,10 +301,7 @@ export function registerRemoteOAuthPreAuthRoutes(
         options?.daemonLog?.warn(
           `OAuth callback rejected for provider "${provider.id}": invalid or expired state/transaction binding.`,
         );
-        redirectWithError(
-          res,
-          rawError === 'access_denied' ? 'access_denied' : 'invalid_state',
-        );
+        redirectWithError(res, 'invalid_state');
         return;
       }
 
@@ -367,12 +371,20 @@ export function registerRemoteOAuthSessionRoutes(
     strictMutationGate: RequestHandler;
   },
 ): void {
-  if (!runtime) return;
-
   app.get(OAUTH_SESSION_PATH, (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     if (listenerIdentityOf(req).kind !== 'primary') {
       res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    if (!runtime) {
+      res.status(200).json({
+        enabled: false,
+        allowBearer: true,
+        authenticatedVia: 'bearer',
+        currentSession: null,
+        sessions: [],
+      });
       return;
     }
     const current = getRequestOAuthSession(req);
@@ -385,6 +397,8 @@ export function registerRemoteOAuthSessionRoutes(
       sessions,
     });
   });
+
+  if (!runtime) return;
 
   app.post(OAUTH_LOGOUT_PATH, (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
