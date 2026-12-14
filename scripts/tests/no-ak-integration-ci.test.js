@@ -256,6 +256,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/qwen-serve-turn-resources.test.ts',
       './cli/qwen-serve-tool-timing.test.ts',
       './helpers/hosted-sse-observer.test.ts',
+      './helpers/managed-dingtalk-card-readback.test.ts',
       './interactive/workflow-completion.test.ts',
       './interactive/workflow-intent.test.ts',
       './interactive/workflow-mode.test.ts',
