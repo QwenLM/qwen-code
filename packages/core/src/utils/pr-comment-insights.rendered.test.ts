@@ -331,12 +331,68 @@ describe('extractCommentExcerpt rendered semantics', () => {
     ).toBe('Visible request');
   });
 
-  it('does not collect a summary written inside a code span', () => {
+  it('collects a summary written inside backticks in an HTML block', () => {
+    // Inside a CommonMark HTML block backticks are literal, so the <summary>
+    // tag is real; the renderer shows FAKESUMMARY as the collapsed summary.
     expect(
       extractCommentExcerpt(
-        '<details>\n`<summary>fake</summary>`\nhidden\n</details>',
+        '<details>\n`<summary>FAKESUMMARY</summary>`\nhidden\n</details>',
+      ),
+    ).toBe('FAKESUMMARY');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n`<summary>FAKESUMMARY</summary>`\nhidden\n</details>',
+      ),
+    ).toBe('FAKESUMMARY');
+  });
+
+  it('treats backticked or fenced tags inside an HTML block as literal HTML', () => {
+    for (const inner of [
+      '`<details>`\nSECRETHIDDEN',
+      '``<details>``\nSECRETHIDDEN',
+      '```\n<details>\nSECRETHIDDEN\n```',
+      '~~~\n<details>\nSECRETHIDDEN\n~~~',
+    ]) {
+      expect(
+        extractCommentExcerpt(
+          `<details>\n${inner}\n</details>\nVISIBLEMARK leaked?`,
+        ),
+      ).toBeUndefined();
+    }
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n`<details>`\nSECRETHIDDEN\n</details>\nVISIBLEMARK leaked?',
       ),
     ).toBeUndefined();
+  });
+
+  it('keeps visible text after a literal closer wrapped in backticks inside an HTML block', () => {
+    expect(
+      extractCommentExcerpt(
+        '<details>\nUse `</details>` literally\nVISIBLEMARK after',
+      ),
+    ).toBe('` literally');
+  });
+
+  it('drops inert template content', () => {
+    expect(
+      extractCommentExcerpt(
+        'VISIBLEMARK <template>SECRETHIDDEN</template> after',
+      ),
+    ).toBe('VISIBLEMARK after');
+  });
+
+  it('does not let details tags inside a leading summary affect block depth', () => {
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Fix `<details>` here</summary>\nSECRETHIDDEN\n</details>\n\nVISIBLEMARK request',
+      ),
+    ).toBe('VISIBLEMARK request');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Fix `</details>` here</summary>\nSECRETHIDDEN\n</details>\n\nVISIBLEMARK request',
+      ),
+    ).toBe('VISIBLEMARK request');
   });
 
   it('boundaries block-level tags when stripping but keeps inline prose intact', () => {

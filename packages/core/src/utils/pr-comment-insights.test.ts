@@ -90,12 +90,14 @@ describe('extractCommentExcerpt', () => {
         '<details><summary>Fix `<details>` and `<!-- foo -->`</summary>hidden</details>',
       ),
     ).toBe('Fix <details> and <!-- foo -->');
-    // Leading <details> containing quoted or commented </details> must not prematurely leak collapsed body.
+    // Leading <details> containing quoted or commented </details>: inside an
+    // HTML block the backticked </details> is literal HTML, so it really closes
+    // the details and the rest of that line is the first visible text.
     expect(
       extractCommentExcerpt(
         '<details><summary>Log</summary>\n<!-- </details> -->\nMentions `</details>` in code\nSecret body\n</details>\nPublic reply',
       ),
-    ).toBe('Public reply');
+    ).toBe('` in code');
     // <script> and <style> HTML blocks (closed, unclosed, or embedded) must never leak into the excerpt.
     expect(
       extractCommentExcerpt('<script>alert(1)</script>\nReal feedback here.'),
