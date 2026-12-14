@@ -20,6 +20,10 @@ import {
   isSessionScannerWorkerEnabled,
   runSessionScannerWorker,
 } from './session-scanner-worker.js';
+import {
+  createSessionScanNdjsonMachine,
+  type SessionScanFrame,
+} from './session-scan-ndjson.js';
 import type { TokenUsageRecord } from './tokenUsageService.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
 
@@ -1295,13 +1299,63 @@ export async function summarizeUsageTranscriptsWithRust(
     args.push('--readline-unicode-separators');
   }
 
+  const parseUsageFileFrame = (
+    line: string,
+  ): SessionScanFrame<RustUsageFileOutcome> | undefined => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return undefined;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const type = obj['type'];
+    if (type === 'header') {
+      return obj['version'] === 1 ? { kind: 'header' } : undefined;
+    }
+    if (type === 'done') return { kind: 'done' };
+    if (type !== 'file') return undefined;
+    const idx = obj['idx'];
+    if (
+      typeof idx !== 'number' ||
+      !Number.isInteger(idx) ||
+      idx < 0 ||
+      idx >= eligible.length
+    ) {
+      return undefined;
+    }
+    const filePath = eligible[idx]!.filePath;
+    const status = obj['status'];
+    if (status === 'empty' || status === 'skip' || status === 'fallback') {
+      return { kind: 'record', key: filePath, record: { status } };
+    }
+    if (status === 'ok') {
+      const data = parseRustUsageOkPayload(obj);
+      if (!data) return undefined;
+      return { kind: 'record', key: filePath, record: { status: 'ok', data } };
+    }
+    if (status === 'delta') {
+      const data = parseRustUsageDeltaPayload(obj);
+      if (!data) return undefined;
+      return {
+        kind: 'record',
+        key: filePath,
+        record: { status: 'delta', data },
+      };
+    }
+    return undefined;
+  };
+
   return new Promise<Map<string, RustUsageFileOutcome> | null>((resolve) => {
     let settled = false;
     const results = new Map<string, RustUsageFileOutcome>();
-    let sawHeader = false;
-    let sawDone = false;
-    let emptyLineCount = 0;
-    let protocolError = false;
     let timedOut = false;
 
     const child = spawnImpl(binary, args, {
@@ -1334,7 +1388,6 @@ export async function summarizeUsageTranscriptsWithRust(
     };
 
     const failProtocol = (): void => {
-      protocolError = true;
       recordSessionScannerOutcome(binary, 'healthy');
       child.kill('SIGKILL');
       finish(null);
@@ -1373,102 +1426,21 @@ export async function summarizeUsageTranscriptsWithRust(
       .join('\n');
     child.stdin?.end(`${stdinPayload}\n`);
 
+    const stream = createSessionScanNdjsonMachine<RustUsageFileOutcome>({
+      parseFrame: parseUsageFileFrame,
+      onRecord: (key, record) => results.set(key, record),
+      onViolation: failProtocol,
+      seenKeys: new Set<string>(),
+      isStopped: () => settled,
+      onProgress: () => watchdog.reset(),
+      emptyLinePolicy: 'cumulative',
+      maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+    });
+
     let sawStdout = false;
     rl.on('line', (line) => {
       sawStdout = true;
-      if (settled || protocolError) return;
-      if (!line) {
-        emptyLineCount += 1;
-        if (emptyLineCount > MAX_EMPTY_STDOUT_LINES) {
-          failProtocol();
-        }
-        return;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        failProtocol();
-        return;
-      }
-      if (
-        typeof parsed !== 'object' ||
-        parsed === null ||
-        Array.isArray(parsed)
-      ) {
-        failProtocol();
-        return;
-      }
-      const obj = parsed as Record<string, unknown>;
-      const type = obj['type'];
-      if (type === 'header') {
-        if (sawHeader || sawDone || obj['version'] !== 1) {
-          failProtocol();
-          return;
-        }
-        sawHeader = true;
-        watchdog.reset();
-        return;
-      }
-      if (type === 'done') {
-        if (!sawHeader || sawDone) {
-          failProtocol();
-          return;
-        }
-        sawDone = true;
-        watchdog.reset();
-        return;
-      }
-      if (type === 'file') {
-        if (!sawHeader || sawDone) {
-          failProtocol();
-          return;
-        }
-        const idx = obj['idx'];
-        if (
-          typeof idx !== 'number' ||
-          !Number.isInteger(idx) ||
-          idx < 0 ||
-          idx >= eligible.length
-        ) {
-          failProtocol();
-          return;
-        }
-        const filePath = eligible[idx]!.filePath;
-        if (results.has(filePath)) {
-          failProtocol();
-          return;
-        }
-        const status = obj['status'];
-        if (status === 'empty' || status === 'skip' || status === 'fallback') {
-          results.set(filePath, { status });
-          watchdog.reset();
-          return;
-        }
-        if (status === 'ok') {
-          const data = parseRustUsageOkPayload(obj);
-          if (!data) {
-            failProtocol();
-            return;
-          }
-          results.set(filePath, { status: 'ok', data });
-          watchdog.reset();
-          return;
-        }
-        if (status === 'delta') {
-          const data = parseRustUsageDeltaPayload(obj);
-          if (!data) {
-            failProtocol();
-            return;
-          }
-          results.set(filePath, { status: 'delta', data });
-          watchdog.reset();
-          return;
-        }
-        failProtocol();
-        return;
-      }
-      failProtocol();
+      stream.pushLine(line);
     });
 
     child.on('error', (err: NodeJS.ErrnoException) => {
@@ -1484,7 +1456,7 @@ export async function summarizeUsageTranscriptsWithRust(
 
     child.on('close', (code, signal) => {
       rl.close();
-      if (settled || timedOut || protocolError) {
+      if (settled || timedOut || stream.invalid) {
         finish(null);
         return;
       }
@@ -1500,9 +1472,9 @@ export async function summarizeUsageTranscriptsWithRust(
       if (
         code !== 0 ||
         signal !== null ||
-        protocolError ||
-        !sawHeader ||
-        !sawDone
+        stream.invalid ||
+        !stream.sawHeader ||
+        !stream.sawDone
       ) {
         if (signal === 'SIGKILL' && !sawStdout) {
           recordSessionScannerOutcome(
@@ -1514,7 +1486,7 @@ export async function summarizeUsageTranscriptsWithRust(
           recordSessionScannerOutcome(binary, 'healthy');
         }
         debugLogger.debug(
-          `Rust summarize-usage fallback (code=${code}, signal=${signal}, protocolError=${protocolError}, done=${sawDone})`,
+          `Rust summarize-usage fallback (code=${code}, signal=${signal}, protocolError=${stream.invalid}, done=${stream.sawDone})`,
         );
         finish(null);
         return;
@@ -1739,11 +1711,7 @@ export async function discoverAndSummarizeUsageWithRust(
     const entriesByIdx = new Map<number, RustUsageDiscoveredEntry>();
     const dirErrors: Array<{ readonly dir: string; readonly error: string }> =
       [];
-    let sawHeader = false;
-    let sawDone = false;
     let expectedDiscovered = -1;
-    let emptyLineCount = 0;
-    let protocolError = false;
     let timedOut = false;
 
     const child = spawnImpl(binary, args, {
@@ -1776,7 +1744,6 @@ export async function discoverAndSummarizeUsageWithRust(
     };
 
     const failProtocol = (): void => {
-      protocolError = true;
       recordSessionScannerOutcome(binary, 'healthy');
       child.kill('SIGKILL');
       finish(null);
@@ -1795,89 +1762,61 @@ export async function discoverAndSummarizeUsageWithRust(
       manifestLines.length > 0 ? `${manifestLines.join('\n')}\n` : '',
     );
 
-    let sawStdout = false;
-    rl.on('line', (line) => {
-      sawStdout = true;
-      if (settled || protocolError) return;
-      if (!line) {
-        emptyLineCount += 1;
-        if (emptyLineCount > MAX_EMPTY_STDOUT_LINES) {
-          failProtocol();
-        }
-        return;
-      }
+    type UsageDiscoverRecord =
+      | { kind: 'dir_err'; dir: string; error: string }
+      | { kind: 'entry'; idx: number; entry: RustUsageDiscoveredEntry };
+
+    const parseDiscoverFrame = (
+      line: string,
+    ): SessionScanFrame<UsageDiscoverRecord> | undefined => {
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
       } catch {
-        failProtocol();
-        return;
+        return undefined;
       }
       if (
         typeof parsed !== 'object' ||
         parsed === null ||
         Array.isArray(parsed)
       ) {
-        failProtocol();
-        return;
+        return undefined;
       }
       const obj = parsed as Record<string, unknown>;
       const type = obj['type'];
       if (type === 'header') {
-        if (sawHeader || sawDone || obj['version'] !== 1) {
-          failProtocol();
-          return;
-        }
-        sawHeader = true;
-        watchdog.reset();
-        return;
+        return obj['version'] === 1 ? { kind: 'header' } : undefined;
       }
       if (type === 'done') {
         const discovered = obj['discovered'];
         if (
-          !sawHeader ||
-          sawDone ||
           typeof discovered !== 'number' ||
           !Number.isInteger(discovered) ||
           discovered < 0
         ) {
-          failProtocol();
-          return;
+          return undefined;
         }
-        sawDone = true;
         expectedDiscovered = discovered;
-        watchdog.reset();
-        return;
+        return { kind: 'done' };
       }
       if (type === 'dir_err') {
-        if (
-          !sawHeader ||
-          sawDone ||
-          typeof obj['dir'] !== 'string' ||
-          typeof obj['err'] !== 'string'
-        ) {
-          failProtocol();
-          return;
+        if (typeof obj['dir'] !== 'string' || typeof obj['err'] !== 'string') {
+          return undefined;
         }
-        dirErrors.push({ dir: obj['dir'], error: obj['err'] });
-        watchdog.reset();
-        return;
+        return {
+          kind: 'record',
+          // Directory errors carry no identity and may repeat for one dir, so
+          // key them by occurrence to keep the duplicate check out of the way.
+          key: `dir_err:${dirErrors.length}`,
+          record: { kind: 'dir_err', dir: obj['dir'], error: obj['err'] },
+        };
+      }
+      if (type !== 'disc' && type !== 'file') return undefined;
+      const idx = obj['idx'];
+      if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0) {
+        return undefined;
       }
       if (type === 'disc') {
-        if (!sawHeader || sawDone) {
-          failProtocol();
-          return;
-        }
-        const idx = obj['idx'];
-        if (
-          typeof idx !== 'number' ||
-          !Number.isInteger(idx) ||
-          idx < 0 ||
-          entriesByIdx.has(idx)
-        ) {
-          failProtocol();
-          return;
-        }
         const st = obj['st'];
         if (st === 'stat_err') {
           if (
@@ -1885,109 +1824,123 @@ export async function discoverAndSummarizeUsageWithRust(
             typeof obj['reg'] !== 'boolean' ||
             typeof obj['err'] !== 'string'
           ) {
-            failProtocol();
-            return;
+            return undefined;
           }
-          entriesByIdx.set(idx, {
-            kind: 'stat_err',
-            path: obj['path'],
-            isRegularEntry: obj['reg'],
-            error: obj['err'],
-          });
-          watchdog.reset();
-          return;
+          return {
+            kind: 'record',
+            key: `idx:${idx}`,
+            record: {
+              kind: 'entry',
+              idx,
+              entry: {
+                kind: 'stat_err',
+                path: obj['path'],
+                isRegularEntry: obj['reg'],
+                error: obj['err'],
+              },
+            },
+          };
         }
         if (st === 'non_regular') {
           if (
             typeof obj['path'] !== 'string' ||
             typeof obj['reg'] !== 'boolean'
           ) {
-            failProtocol();
-            return;
+            return undefined;
           }
-          entriesByIdx.set(idx, {
-            kind: 'non_regular',
-            path: obj['path'],
-            isRegularEntry: obj['reg'],
-          });
-          watchdog.reset();
-          return;
+          return {
+            kind: 'record',
+            key: `idx:${idx}`,
+            record: {
+              kind: 'entry',
+              idx,
+              entry: {
+                kind: 'non_regular',
+                path: obj['path'],
+                isRegularEntry: obj['reg'],
+              },
+            },
+          };
         }
         if (st === 'old' || st === 'unchanged' || st === 'deferred') {
           const meta = parseRustUsageMeta(obj);
-          if (!meta) {
-            failProtocol();
-            return;
-          }
-          entriesByIdx.set(idx, { kind: st, meta });
-          watchdog.reset();
-          return;
+          if (!meta) return undefined;
+          return {
+            kind: 'record',
+            key: `idx:${idx}`,
+            record: { kind: 'entry', idx, entry: { kind: st, meta } },
+          };
         }
-        failProtocol();
-        return;
+        return undefined;
       }
-      if (type === 'file') {
-        if (!sawHeader || sawDone) {
-          failProtocol();
-          return;
-        }
-        const idx = obj['idx'];
-        if (
-          typeof idx !== 'number' ||
-          !Number.isInteger(idx) ||
-          idx < 0 ||
-          entriesByIdx.has(idx)
-        ) {
-          failProtocol();
-          return;
-        }
-        const meta = parseRustUsageMeta(obj);
-        if (!meta) {
-          failProtocol();
-          return;
-        }
-        const status = obj['status'];
-        if (status === 'empty' || status === 'skip' || status === 'fallback') {
-          entriesByIdx.set(idx, {
-            kind: 'scanned',
-            meta,
-            outcome: { status },
-          });
-          watchdog.reset();
-          return;
-        }
-        if (status === 'ok') {
-          const data = parseRustUsageOkPayload(obj);
-          if (!data) {
-            failProtocol();
-            return;
-          }
-          entriesByIdx.set(idx, {
-            kind: 'scanned',
-            meta,
-            outcome: { status: 'ok', data },
-          });
-          watchdog.reset();
-          return;
-        }
-        if (status === 'delta') {
-          const data = parseRustUsageDeltaPayload(obj);
-          if (!data) {
-            failProtocol();
-            return;
-          }
-          entriesByIdx.set(idx, {
-            kind: 'scanned',
-            meta,
-            outcome: { status: 'delta', data },
-          });
-          watchdog.reset();
-          return;
-        }
-        failProtocol();
-        return;
+      const meta = parseRustUsageMeta(obj);
+      if (!meta) return undefined;
+      const status = obj['status'];
+      if (status === 'empty' || status === 'skip' || status === 'fallback') {
+        return {
+          kind: 'record',
+          key: `idx:${idx}`,
+          record: {
+            kind: 'entry',
+            idx,
+            entry: { kind: 'scanned', meta, outcome: { status } },
+          },
+        };
       }
-      failProtocol();
+      if (status === 'ok') {
+        const data = parseRustUsageOkPayload(obj);
+        if (!data) return undefined;
+        return {
+          kind: 'record',
+          key: `idx:${idx}`,
+          record: {
+            kind: 'entry',
+            idx,
+            entry: { kind: 'scanned', meta, outcome: { status: 'ok', data } },
+          },
+        };
+      }
+      if (status === 'delta') {
+        const data = parseRustUsageDeltaPayload(obj);
+        if (!data) return undefined;
+        return {
+          kind: 'record',
+          key: `idx:${idx}`,
+          record: {
+            kind: 'entry',
+            idx,
+            entry: {
+              kind: 'scanned',
+              meta,
+              outcome: { status: 'delta', data },
+            },
+          },
+        };
+      }
+      return undefined;
+    };
+
+    const stream = createSessionScanNdjsonMachine<UsageDiscoverRecord>({
+      parseFrame: parseDiscoverFrame,
+      onRecord: (_key, record) => {
+        if (record.kind === 'dir_err') {
+          dirErrors.push({ dir: record.dir, error: record.error });
+        } else {
+          entriesByIdx.set(record.idx, record.entry);
+        }
+      },
+      onViolation: failProtocol,
+      seenKeys: new Set<string>(),
+      isStopped: () => settled,
+      onProgress: () => watchdog.reset(),
+      emptyLinePolicy: 'cumulative',
+      maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+    });
+
+    let sawStdout = false;
+    rl.on('line', (line) => {
+      sawStdout = true;
+      stream.pushLine(line);
     });
 
     child.on('error', (err: NodeJS.ErrnoException) => {
@@ -2005,7 +1958,7 @@ export async function discoverAndSummarizeUsageWithRust(
 
     child.on('close', (code, signal) => {
       rl.close();
-      if (settled || timedOut || protocolError) {
+      if (settled || timedOut || stream.invalid) {
         finish(null);
         return;
       }
@@ -2021,8 +1974,8 @@ export async function discoverAndSummarizeUsageWithRust(
       if (
         code !== 0 ||
         signal !== null ||
-        !sawHeader ||
-        !sawDone ||
+        !stream.sawHeader ||
+        !stream.sawDone ||
         entriesByIdx.size !== expectedDiscovered
       ) {
         if (signal === 'SIGKILL' && !sawStdout) {
@@ -2035,7 +1988,7 @@ export async function discoverAndSummarizeUsageWithRust(
           recordSessionScannerOutcome(binary, 'healthy');
         }
         debugLogger.debug(
-          `Rust summarize-usage --projects-dir fallback (code=${code}, signal=${signal}, done=${sawDone}, entries=${entriesByIdx.size}/${expectedDiscovered})`,
+          `Rust summarize-usage --projects-dir fallback (code=${code}, signal=${signal}, done=${stream.sawDone}, entries=${entriesByIdx.size}/${expectedDiscovered})`,
         );
         finish(null);
         return;
