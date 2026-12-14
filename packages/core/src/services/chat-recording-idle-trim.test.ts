@@ -7,6 +7,8 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as v8 from 'node:v8';
+import * as vm from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
@@ -365,5 +367,49 @@ describe('ChatRecordingService idle branch trim', () => {
     // Rewinding to turn index 1 drops turn two but keeps turn one's compression.
     state.collectAndPruneRewoundHooks(1, new Set());
     expect(state.lastChatCompressionPayload?.summaryPrefixLength).toBe(2);
+  });
+
+  it('releases superseded compression payloads so the heap can reclaim them', async () => {
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    const makePayload = (turn: number) => ({
+      info: {
+        originalTokenCount: 10_000,
+        newTokenCount: 1_000,
+        compressionStatus: 1,
+      },
+      compressedHistory: [
+        {
+          role: 'user' as const,
+          parts: [{ text: `payload-${turn}-` + 'z'.repeat(64 * 1024) }],
+        },
+      ],
+    });
+    const base = (uuid: string, payload: unknown) => ({
+      uuid,
+      parentUuid: null,
+      type: 'system',
+      sessionId: 's',
+      timestamp: new Date().toISOString(),
+      subtype: 'chat_compression',
+      systemPayload: payload,
+    });
+    const state = new ChatRecordingIdleTrimState();
+    const recordFirst = (): WeakRef<object> => {
+      const first = makePayload(1);
+      const ref = new WeakRef(first.compressedHistory[0]!);
+      state.recordAppended(base('c1', first) as never, 1);
+      return ref;
+    };
+    const firstRef = recordFirst();
+    const second = makePayload(2);
+    state.recordAppended(base('c2', second) as never, 2);
+
+    expect(state.lastChatCompressionPayload).toBe(second);
+    for (let i = 0; i < 4; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      gc();
+    }
+    expect(firstRef.deref()).toBeUndefined();
   });
 });

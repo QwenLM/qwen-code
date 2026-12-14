@@ -21,7 +21,10 @@ import { getSessionTurnRecordHint } from './session-turn-state.js';
 interface TrackedCompressionEntry {
   uuid: string;
   turnCount: number;
-  payload: ChatCompressionRecordPayload;
+  // Only the newest compression keeps its payload: it is the sole `previous`
+  // any later compression can chain from, and dropping older ones lets an idle
+  // session release every compressedHistory array it has already superseded.
+  payload?: ChatCompressionRecordPayload;
   trimmedBeforeBase: boolean;
 }
 
@@ -156,6 +159,9 @@ export class ChatRecordingIdleTrimState {
 
   recordAppended(record: ChatRecord, currentTurnCount: number): void {
     if (record.subtype === 'chat_compression' && record.systemPayload) {
+      for (const entry of this.compressions) {
+        entry.payload = undefined;
+      }
       this.compressions.push({
         uuid: record.uuid,
         turnCount: currentTurnCount,
