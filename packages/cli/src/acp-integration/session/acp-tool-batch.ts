@@ -22,15 +22,13 @@ import {
   canonicalToolName,
   ToolNames,
 } from '@qwen-code/qwen-code-core/tools/tool-names.js';
-import {
-  enforceFunctionResponseBudget,
-  finalizeToolResponses,
-} from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
+import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import {
   isShellProgressData,
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   USER_CANCEL_ABORT_REASON,
@@ -225,6 +223,7 @@ export async function runAcpToolBatch(
         })
       : undefined;
   const managed = config.getSessionExecutionEngine?.() === 'managed';
+  const useEventBus = config.isEventBusAgentLoopEnabled?.('acp') === true;
   // Tools run under their own signal, so a cancelled permission request can
   // stop the rest of the batch without cancelling the turn.
   const tools = new AbortController();
@@ -243,6 +242,12 @@ export async function runAcpToolBatch(
 
   // A completed card can drain after cancellation without delaying the turn.
   let emissions = Promise.resolve();
+  const waitForEmissions = () =>
+    managed && useEventBus
+      ? raceWithAbort(signal, () => emissions).catch((error: unknown) => {
+          if (!signal.aborted || error !== signal.reason) throw error;
+        })
+      : emissions;
   const emit = (
     task: () => Promise<unknown> | unknown,
     what: string,
@@ -696,11 +701,11 @@ export async function runAcpToolBatch(
       ...(managed && { getPendingToolSettlement }),
       executor: createSchedulerExecutor(config, {
         validationRetryCounts: sessionRetryCounts(host.ctx),
-        // Hook context is taken only after the results are sent to the
-        // client, so a turn cancelled meanwhile keeps them without it.
+        // Keep hook context pending during delivery. Managed cancellation
+        // lets the scheduler finish the results without that context.
         beforeHookContexts: (calls) => {
           if (managed) callsBeforeHookContexts = calls;
-          return emissions;
+          return waitForEmissions();
         },
         onManagedRuntimeOutcomeUnknown: (error, callId) => {
           runtimeBatchError ??= error;
@@ -802,48 +807,27 @@ export async function runAcpToolBatch(
         seen.add(request.callId);
         if (result) completed.push(result);
       }
-      const entries = completed.map(
-        ({ request, response, executionRequest }) => ({
+      // Keep the deadline bounded even if the scheduler is still writing
+      // a recovery file. Its pending write can contain cancelled context.
+      const budgeted = enforceFunctionResponseBudget(
+        completed.map(({ request, response, executionRequest }) => ({
           callId: request.callId,
           toolName: executionRequest.name,
           responseParts: response.responseParts,
           persistedOutputFiles: response.persistedOutputFiles,
           artifacts: response.artifacts,
-        }),
+        })),
+        config.getToolOutputBatchBudget(),
+        false,
+        false,
       );
-      // The scheduler has finished the batch hooks, but client delivery
-      // held it before the final budget could save any truncated output.
-      const budgeted =
-        afterBatchHooks.size > 0
-          ? await finalizeToolResponses(
-              config,
-              entries,
-              new Map(
-                completed.map(({ request }) => [
-                  request.callId,
-                  request.prompt_id,
-                ]),
-              ),
-              false,
-            )
-          : enforceFunctionResponseBudget(
-              entries,
-              config.getToolOutputBatchBudget(),
-              false,
-              false,
-            );
       const preserved = preservedQuestionCallIds(completed);
       const kept = completed.map((result, index) => {
-        const { request, status, executionRequest } = result;
-        const { responseParts, persistedOutputFiles } = budgeted[index];
-        const response = {
-          ...result.response,
-          responseParts,
-          persistedOutputFiles,
-        };
+        const { request, response, status, executionRequest } = result;
+        const { responseParts } = budgeted[index];
         const call = latest.get(request.callId);
         if (call && states.get(request.callId)?.runtimeSettled) {
-          settle({ ...call, status, response });
+          settle({ ...call, status, response: { ...response, responseParts } });
         }
         if (!preserved?.has(request.callId)) {
           config.getChatRecordingService()?.recordToolResult(
@@ -861,7 +845,7 @@ export async function runAcpToolBatch(
             goalToolResultProvenance(executionRequest, responseParts),
           );
         }
-        return { ...result, response };
+        return { ...result, response: { ...response, responseParts } };
       });
       drainCompletedUpdates = true;
       return {
@@ -874,13 +858,11 @@ export async function runAcpToolBatch(
         results: kept,
       };
     }
-    if (
-      !signal.aborted ||
-      config.isEventBusAgentLoopEnabled?.('acp') !== true
-    ) {
+    if (!signal.aborted || !useEventBus) {
       await Promise.all(approvals);
     }
-    await emissions;
+    await waitForEmissions();
+    drainCompletedUpdates = managed && useEventBus && signal.aborted;
     const preserved = preservedQuestionCallIds([...results.values()]);
     for (const response of batch.responses ?? []) {
       if (!preserved?.has(response.callId)) response.record?.();

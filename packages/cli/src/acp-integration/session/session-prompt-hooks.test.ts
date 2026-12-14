@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import fs, { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -3391,7 +3392,6 @@ describe('Session', () => {
             });
             await vi.advanceTimersByTimeAsync(0);
             const cancel = session.cancelPendingPrompt();
-            await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
             await vi.waitFor(() =>
               expect(finished).toHaveBeenCalledWith(expect.anything()),
             );
@@ -3431,6 +3431,96 @@ describe('Session', () => {
             await rm(outputDir, { recursive: true, force: true });
           }
         });
+
+        it.each([false, true])(
+          'finishes managed cancellation with a pending recovery write (hold all writes: %s)',
+          async (holdAllWrites) => {
+            const outputDir = await mkdtemp(
+              join(tmpdir(), 'acp-batch-output-'),
+            );
+            const outputFile = join(outputDir, 'call-ctx.txt');
+            mockConfig.getSessionExecutionEngine = vi.fn(
+              () => 'managed' as const,
+            );
+            mockConfig.isEventBusAgentLoopEnabled = vi.fn(() => true);
+            mockConfig.getToolOutputBatchBudget = vi.fn(() => 512);
+            mockConfig.getToolResultBytesWritten = vi.fn(() => 0);
+            mockConfig.trackToolResultBytes = vi.fn();
+            mockConfig.storage.getToolResultsDir = vi.fn(() => outputDir);
+            mockConfig.hasHooksForEvent = vi.fn(
+              (event) => event === HookEventName.PostToolBatch,
+            );
+            let resumeWrites!: () => void;
+            const paused = new Promise<void>((resolve) => {
+              resumeWrites = resolve;
+            });
+            const rename = fs.rename;
+            const writes: Promise<void>[] = [];
+            const renameSpy = vi
+              .spyOn(fs, 'rename')
+              .mockImplementation(async (source, destination) => {
+                if (destination !== outputFile) {
+                  return rename(source, destination);
+                }
+                const gate =
+                  writes.length === 0 || holdAllWrites
+                    ? paused
+                    : Promise.resolve();
+                const write = gate.then(() => rename(source, destination));
+                writes.push(write);
+                return write;
+              });
+            syncBuiltinESMExports();
+            vi.useFakeTimers();
+            mockChat.addHistory = vi.fn();
+            const prompt = runReadFile(
+              contextBus({
+                PreToolUse: preContext(),
+                PostToolBatch: {
+                  hookSpecificOutput: {
+                    hookEventName: 'PostToolBatch',
+                    additionalContext: `P02A_BATCH ${'a'.repeat(4096)}`,
+                  },
+                },
+              }),
+              vi.fn().mockResolvedValue({
+                llmContent: 'file contents',
+                returnDisplay: 'success',
+              }),
+              25_000,
+              1,
+            );
+            const finished = vi.fn();
+            void prompt.then(finished, () => {});
+            try {
+              await vi.waitFor(() => expect(writes).toHaveLength(1));
+              const cancel = session.cancelPendingPrompt();
+              await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
+              await vi.waitFor(() => expect(finished).toHaveBeenCalledOnce());
+              resumeWrites();
+              await Promise.all([prompt, cancel, ...writes]);
+              expect(await readFile(outputFile, 'utf8')).toContain('P02A_PRE');
+              const recording = mockChatRecordingService.recordToolResult;
+              expect(recording).toHaveBeenCalledOnce();
+              expect(
+                recording.mock.calls[0][1].persistedOutputFiles,
+              ).toBeUndefined();
+              const history = JSON.stringify(
+                vi.mocked(mockChat.addHistory).mock.calls,
+              );
+              expect(history).toContain('P02A_BATCH');
+              expect(history).not.toContain('P02A_PRE');
+              expect(history).not.toContain('call-ctx.txt');
+            } finally {
+              resumeWrites();
+              await Promise.allSettled([prompt, ...writes]);
+              renameSpy.mockRestore();
+              syncBuiltinESMExports();
+              vi.useRealTimers();
+              await rm(outputDir, { recursive: true, force: true });
+            }
+          },
+        );
 
         it('leaves results unchanged when hooks return no context', async () => {
           const execute = vi.fn().mockResolvedValue({
