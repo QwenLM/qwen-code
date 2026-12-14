@@ -236,7 +236,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // pin the warning threshold was 2,203,718, so the build printed no warning and
 // exited 0. Re-tracking restores the margin rather than spending it. Main alone
 // was not re-measured. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_067;
+// Merging main 3c40fb03a6 measures 2,140,244 injected JS bytes on Node 22
+// (component CSS 1,935,331): main shrank the renderer by 62,823 JS and 24,089
+// CSS bytes, and did not touch this file. The old pin sat that far ABOVE the
+// measurement, so it granted unused headroom instead of tracking it; the
+// warning only fires above the pin, hence no red/green power either way.
+// Re-tracking keeps the margin meaningful. FORBIDDEN_DOCUMENT_INPUTS passes.
+// Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_140_244;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
