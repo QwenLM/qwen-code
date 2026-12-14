@@ -2436,7 +2436,15 @@ export class McpClientManager {
   ): Promise<T> {
     const timeoutMs = this.discoveryTimeoutFor(serverConfig);
     let timedOut = false;
-    this.discoveryTimerStarts.set(serverName, Date.now());
+    const startedAt = Date.now();
+    this.discoveryTimerStarts.set(serverName, startedAt);
+    // Only the attempt that owns this timer may use its start time; a later
+    // manual reconnect must count from its own connect.
+    const forgetStart = () => {
+      if (this.discoveryTimerStarts.get(serverName) === startedAt) {
+        this.discoveryTimerStarts.delete(serverName);
+      }
+    };
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(async () => {
         timedOut = true;
@@ -2548,6 +2556,7 @@ export class McpClientManager {
       fn().then(
         (value) => {
           clearTimeout(timer);
+          forgetStart();
           // Suppress success after timeout — the timeout already
           // rejected the outer promise; resolving it again is a no-op
           // but the success path would also re-emit
@@ -2557,6 +2566,7 @@ export class McpClientManager {
         },
         (err) => {
           clearTimeout(timer);
+          forgetStart();
           if (!timedOut) {
             reject(err instanceof Error ? err : new Error(String(err)));
           }

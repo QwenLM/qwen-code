@@ -979,6 +979,27 @@ describe('McpClientManager', () => {
     expect(mockedMcpClient.disconnect).toHaveBeenCalledOnce();
   });
 
+  it('passes the discovery timer start only to the attempt that owns it', async () => {
+    const firstClient = asyncClient();
+    const secondClient = asyncClient();
+    vi.mocked(McpClient)
+      .mockReturnValueOnce(firstClient as unknown as McpClient)
+      .mockReturnValueOnce(secondClient as unknown as McpClient);
+    const config = cfg({ 'test-server': {} });
+    const manager = mkManager({ config });
+
+    await manager.discoverAllMcpToolsIncremental(config);
+    // A later manual reconnect runs without a manager timer.
+    await discoverTestServer(manager);
+
+    expect(firstClient.discover).toHaveBeenCalledWith(expect.anything(), {
+      discoveryStartedAt: expect.any(Number),
+    });
+    expect(secondClient.discover).toHaveBeenCalledWith(expect.anything(), {
+      discoveryStartedAt: undefined,
+    });
+  });
+
   it('should replace an existing client when re-discovering a server', async () => {
     const firstClient = mkClient({ disconnect: resolved() });
     const secondClient = mkClient({ disconnect: resolved() });
