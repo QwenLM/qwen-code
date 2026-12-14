@@ -8581,6 +8581,11 @@ export class Session implements SessionContext {
                       ...(roundType === SendMessageType.UserQuery && {
                         workflowModeEligible,
                         promptAdmission,
+                        ...(isNewUserPrompt &&
+                          !goalTurn &&
+                          this.heldGoalProposal && {
+                            heldGoal: this.heldGoalProposal,
+                          }),
                         ...(!isNewUserPrompt && {
                           skipUserPromptSubmit: true as const,
                         }),

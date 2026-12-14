@@ -604,7 +604,6 @@ describe('Session', () => {
     });
 
     it('holds a cancelled Goal when pause persistence fails, then permits a user pause and resume', async () => {
-      pinLegacyLoop();
       const goal = {
         goalId: 'approved-goal',
         revision: 1,
@@ -665,10 +664,24 @@ describe('Session', () => {
         }),
       );
 
-      await session.prompt({
-        sessionId: 'test-session-id',
-        prompt: [{ type: 'text', text: 'What is the weather?' }],
+      // A failed settlement would leave the only available permit occupied.
+      mockGoalRuntime.beginTurn.mockReturnValueOnce({
+        goalId: goal.goalId,
+        revision: goal.revision,
+        turnId: 'unexpected-user-turn',
       });
+      mockGoalRuntime.finishTurn.mockRejectedValue(
+        new Error('pause journal write failed'),
+      );
+      for (const text of ['What is the weather?', 'And tomorrow?']) {
+        await expect(
+          session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text }],
+          }),
+        ).resolves.toEqual({ stopReason: 'end_turn' });
+      }
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
       expect(mockGoalRuntime.beginTurn).not.toHaveBeenCalled();
       expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
       expect(mockGoalRuntime.releaseTurn).toHaveBeenCalledWith(
@@ -686,6 +699,7 @@ describe('Session', () => {
         }),
       );
 
+      mockGoalRuntime.finishTurn.mockResolvedValue(undefined);
       const paused = {
         ...snapshot,
         goal: { ...goal, status: 'paused' as const },
@@ -706,7 +720,7 @@ describe('Session', () => {
         continuationContext: objective,
       });
       await vi.waitFor(() =>
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3),
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(5),
       );
       await vi.waitFor(() =>
         expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit),

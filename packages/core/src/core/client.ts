@@ -73,6 +73,7 @@ import {
   goalRequiresExactPermit,
   PAUSED_GOAL_SYSTEM_REMINDER,
   sameGoalPermit,
+  type GoalExpectedVersion,
   type GoalTurnPermit,
 } from '../goals/goal-protocol.js';
 import {
@@ -513,6 +514,8 @@ export interface SendMessageOptions {
   todoWorkChainId?: string;
   /** Model override from skill execution. When present, overrides the session model for this turn. */
   modelOverride?: string;
+  /** A user query can run outside this Goal while the host holds execution. */
+  heldGoal?: GoalExpectedVersion;
   /** Exact runtime permit authorizing this Goal-bound turn. */
   goalPermit?: GoalTurnPermit;
   /** Stable key used by the runtime to bind recursive segments to one permit. */
@@ -4742,9 +4745,15 @@ export class LlmClient {
         goalOrigin = 'user';
       }
 
-      const goalRequiresPermit = goalRuntime
-        ? goalRequiresExactPermit(goalRuntime.getSnapshot())
-        : false;
+      const snapshot = goalRuntime?.getSnapshot();
+      const heldUserQuery =
+        messageType === SendMessageType.UserQuery &&
+        options?.heldGoal &&
+        snapshot?.activity === 'idle' &&
+        snapshot.goal?.goalId === options.heldGoal.goalId &&
+        snapshot.goal.revision === options.heldGoal.revision;
+      const goalRequiresPermit =
+        snapshot && !heldUserQuery && goalRequiresExactPermit(snapshot);
       if (goalPermit) {
         if (!goalRuntime || !goalTurnKey) {
           throw new Error('Goal turn admission is unavailable');

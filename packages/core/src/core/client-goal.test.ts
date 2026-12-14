@@ -1222,6 +1222,42 @@ describe('LlmClient Goal admission', () => {
     expect(turnMocks.run).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { goalId: 'previous-goal', revision: permit.revision },
+    { goalId: permit.goalId, revision: permit.revision - 1 },
+  ])('still claims the active Goal for a stale hold %o', async (heldGoal) => {
+    const { client, runtime } = setupGoalClient();
+    vi.mocked(runtime.getSnapshot).mockReturnValue({
+      ...runtime.getSnapshot(),
+      activity: 'idle',
+    });
+    vi.mocked(runtime.permitForTurn).mockReturnValueOnce(undefined);
+    vi.mocked(runtime.beginTurn).mockReturnValueOnce(permit);
+
+    await drain(userQuery(client, 'hello', 'user-turn', { heldGoal }));
+
+    expect(runtime.beginTurn).toHaveBeenCalledWith('user-turn');
+    expect(runtime.finishTurn).toHaveBeenCalledWith(permit);
+  });
+
+  it('requires a permit for background sends even with a matching hold', async () => {
+    const { client, runtime } = setupGoalClient();
+    vi.mocked(runtime.getSnapshot).mockReturnValue({
+      ...runtime.getSnapshot(),
+      activity: 'idle',
+    });
+
+    await expect(
+      drain(
+        send(client, 'notification', 'background', {
+          type: SendMessageType.Notification,
+          heldGoal: permit,
+        }),
+      ),
+    ).rejects.toThrow('active Goal requires an exact turn permit');
+    expect(turnMocks.run).not.toHaveBeenCalled();
+  });
+
   it('explicitly rejects unrelated background sends while Goal owns the model', async () => {
     const { client, recorder } = setupGoalClient();
 
