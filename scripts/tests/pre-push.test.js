@@ -122,8 +122,7 @@ describe('pre-push helper unit tests', () => {
         },
       ]),
     ).toEqual([]);
-    expect(selectTargetHeads([], 'main')).toEqual([]);
-    expect(selectTargetHeads([], 'feat/work')).toEqual(['HEAD']);
+    expect(selectTargetHeads([])).toEqual([]);
   });
 
   it('checks pushes whose destination is a feature branch even when the source is main or a tag', () => {
@@ -145,7 +144,15 @@ describe('pre-push helper unit tests', () => {
     ).toEqual(['c'.repeat(40), 'e'.repeat(40)]);
   });
 
-  it('resolves the base to a commit SHA and returns null when neither ref exists', () => {
+  it('resolves the base to a commit SHA and returns null when no candidate exists', () => {
+    expect(
+      resolveBaseRef((...args) => {
+        if (args.includes('refs/remotes/upstream/main^{commit}')) return 'up';
+        if (args.includes('refs/remotes/origin/main^{commit}')) return 'org';
+        throw new Error('missing');
+      }),
+    ).toBe('up');
+
     expect(
       resolveBaseRef((...args) => {
         if (args.includes('refs/remotes/origin/main^{commit}')) return 'abc';
@@ -198,6 +205,8 @@ describe('pre-push helper unit tests', () => {
       HEAD_SHA: 'new',
     });
     expect(clean.PATH).toBe('/usr/bin');
+    expect(clean.GIT_NO_LAZY_FETCH).toBe('1');
+    expect(clean.GIT_ALLOW_PROTOCOL).toBe('none');
     expect(clean.GITHUB_TOKEN).toBeUndefined();
     expect(clean.GITHUB_REPOSITORY).toBeUndefined();
     expect(clean.GITHUB_ACTIONS).toBeUndefined();
@@ -294,27 +303,35 @@ describe('pre-push end-to-end file-size guard', () => {
       );
       expect(bypassRes.status, bypassRes.stderr).toBe(0);
 
-      // 5. Branch deletion (zero SHA) -> exits 0 silently
+      // 5. Already-up-to-date push: git still runs the hook but feeds it empty
+      // stdin, and nothing is being transferred, so a violating HEAD must not
+      // re-block a push the developer already bypassed.
+      const upToDateRes = runPrePush('');
+      expect(upToDateRes.status, upToDateRes.stderr).toBe(0);
+      expect(upToDateRes.stdout).toBe('');
+
+      // 6. Branch deletion (zero SHA) -> exits 0 silently
       const deleteRes = runPrePush(
         `(delete) ${ZERO_SHA} refs/heads/feat/check ${badBothSha}\n`,
       );
       expect(deleteRes.status, deleteRes.stderr).toBe(0);
       expect(deleteRes.stdout).toBe('');
 
-      // 6. Pushing main itself -> exits 0 silently
+      // 7. Pushing main itself -> exits 0 silently
       const pushMainRes = runPrePush(
         `refs/heads/main ${badBothSha} refs/heads/main ${baseSha}\n`,
       );
       expect(pushMainRes.status, pushMainRes.stderr).toBe(0);
       expect(pushMainRes.stdout).toBe('');
 
-      // 7. `.husky/pre-push` hook wrapper prints emergency bypass guidance
+      // 8. `.husky/pre-push` hook wrapper prints emergency bypass guidance
       const hookContent = readFileSync(
         resolve(REPO_ROOT, '.husky/pre-push'),
         'utf8',
       );
       expect(hookContent).toContain('git push --no-verify');
       expect(hookContent).toContain('SKIP_PRE_PUSH_FILE_SIZE_CHECK');
+      expect(hookContent).toContain('git fetch origin main');
 
       if (process.platform !== 'win32') {
         const mode = statSync(resolve(REPO_ROOT, '.husky/pre-push')).mode;
@@ -362,6 +379,47 @@ describe('pre-push end-to-end file-size guard', () => {
         },
       );
       expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toBe('');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('diffs against upstream/main, not a stale fork origin/main', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'pre-push-fork-base-'));
+    try {
+      const { git } = setupFixtureRepo(tmp);
+      const forkMain = git('rev-parse', 'HEAD');
+
+      // Upstream grows an oversized test file past the hard limit; the fork's
+      // origin/main never receives that commit.
+      writeFileSync(
+        join(tmp, 'packages/cli/src/huge-suite.test.ts'),
+        makeLines(2640, 'export const t'),
+      );
+      git('commit', '-am', 'upstream grows oversized test');
+      git('update-ref', 'refs/remotes/upstream/main', git('rev-parse', 'HEAD'));
+      git('update-ref', 'refs/remotes/origin/main', forkMain);
+
+      git('checkout', '-qb', 'feat/fork');
+      writeFileSync(
+        join(tmp, 'packages/cli/src/own-change.ts'),
+        makeLines(10, 'export const o'),
+      );
+      git('add', '.');
+      git('commit', '-qm', 'author change touching neither oversized file');
+      const headSha = git('rev-parse', 'HEAD');
+
+      const res = spawnSync(
+        process.execPath,
+        [join(tmp, 'scripts/pre-push.mjs')],
+        {
+          cwd: tmp,
+          encoding: 'utf8',
+          input: `refs/heads/feat/fork ${headSha} refs/heads/feat/fork ${ZERO_SHA}\n`,
+        },
+      );
+      expect(res.status, res.stdout + res.stderr).toBe(0);
       expect(res.stdout).toBe('');
     } finally {
       rmSync(tmp, { recursive: true, force: true });

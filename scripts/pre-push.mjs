@@ -8,8 +8,9 @@
  * Lightweight, zero-dependency pre-push helper.
  *
  * Runs the repository's diff-scoped production and test file-size guards
- * locally offline against `origin/main` (falling back to `main`) so hard-limit
- * violations fail in milliseconds before pushing instead of waiting for CI.
+ * locally offline against the default base (`upstream/main`, then
+ * `origin/main`, then `main`) so hard-limit violations fail in milliseconds
+ * before pushing instead of waiting for CI.
  *
  * Bypass:
  *   - `git push --no-verify`
@@ -22,7 +23,11 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const ZERO_SHA_RE = /^0+$/;
+// `upstream/main` first: in CONTRIBUTING.md's fork layout `origin` is the
+// contributor's fork, whose `main` can lag and fold upstream commits into the
+// author's local diff.
 const BASE_REF_CANDIDATES = [
+  'refs/remotes/upstream/main^{commit}',
   'refs/remotes/origin/main^{commit}',
   'refs/heads/main^{commit}',
 ];
@@ -58,10 +63,10 @@ export function parsePrePushRefs(stdinText) {
   return refs;
 }
 
-export function selectTargetHeads(refs, currentBranch = '') {
-  if (refs.length === 0) {
-    return currentBranch === 'main' ? [] : ['HEAD'];
-  }
+export function selectTargetHeads(refs) {
+  // Git still runs the hook with empty input when everything is up to date:
+  // nothing is being transferred, so there is nothing to measure.
+  if (refs.length === 0) return [];
 
   const heads = [];
   const seen = new Set();
@@ -84,6 +89,11 @@ export function buildOfflineEnv(env = process.env) {
   for (const key of STRIPPED_CI_ENV_VARS) {
     delete childEnv[key];
   }
+  // A blobless clone would otherwise lazily fetch the missing objects the
+  // guards ask for. Same pair the managed-agent child git hardens with:
+  // GIT_NO_LAZY_FETCH needs Git 2.45+, so GIT_ALLOW_PROTOCOL covers older git.
+  childEnv.GIT_NO_LAZY_FETCH = '1';
+  childEnv.GIT_ALLOW_PROTOCOL = 'none';
   return childEnv;
 }
 
@@ -166,16 +176,7 @@ export async function main({
   const rawStdin = stdinText !== undefined ? stdinText : await readStdinText();
   const refs = parsePrePushRefs(rawStdin);
 
-  let currentBranch = '';
-  if (refs.length === 0) {
-    try {
-      currentBranch = git('symbolic-ref', '--quiet', '--short', 'HEAD');
-    } catch {
-      currentBranch = '';
-    }
-  }
-
-  const targetHeads = selectTargetHeads(refs, currentBranch);
+  const targetHeads = selectTargetHeads(refs);
   if (targetHeads.length === 0) {
     return 0;
   }
