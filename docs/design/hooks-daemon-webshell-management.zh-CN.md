@@ -99,6 +99,8 @@ core 的 `HookRegistry`：workspace 列表只作用于 `project` hook，user/sys
 因此不会产生这种空转条目。`enable` 更严格，因为它的失败方向相反：它会拒绝
 仍被其他作用域持有的键，而不是报告一个无法生效的启用。
 
+### 只读静态健康
+
 ```ts
 { status: 'ok' | 'warning' | 'broken';
   code?: 'missing_executable' | 'missing_script'
