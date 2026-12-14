@@ -1886,10 +1886,6 @@ export function WebShellSidebar({
       primaryWorkspaceCwd &&
       liveStateWorkspaceCwdSet.has(primaryWorkspaceCwd),
   );
-  const primaryWorkspaceLiveStateGroupsEnabled =
-    primaryWorkspaceSessionLiveStateEnabled &&
-    organizationEnabled &&
-    !channelGroupingEnabled;
   const secondaryWorkspaceCwds = useMemo(
     () =>
       displayedWorkspaces
@@ -2313,6 +2309,15 @@ export function WebShellSidebar({
   const [projectExpanded, setProjectExpanded] = useState(() =>
     readPrimaryExpanded(),
   );
+  // The live-state group subscriptions are expansion-scoped, so a collapsed
+  // primary has no group catalog to wait for. Without the coverage condition
+  // the readiness effect below latches groupsCatalogReady to false forever and
+  // reloadGroups() never runs, leaving the primary menu without a group label.
+  const primaryWorkspaceLiveStateGroupsEnabled =
+    primaryWorkspaceSessionLiveStateEnabled &&
+    organizationEnabled &&
+    !channelGroupingEnabled &&
+    projectExpanded;
   const [projectSessionVisibleCount, setProjectSessionVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );

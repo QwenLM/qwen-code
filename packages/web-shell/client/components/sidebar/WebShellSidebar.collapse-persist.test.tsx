@@ -4145,4 +4145,32 @@ describe('Recent sessions shared rows', () => {
       vi.useRealTimers();
     }
   });
+  it('R12-3: a collapsed primary still loads groups on live state', async () => {
+    // Expansion-scoped groups: a collapsed primary has no catalog to await.
+    const features = ['session_organization', 'workspace_session_live_state'];
+    const workspaces = [
+      { id: 'ws-a', cwd: '/tmp/project', primary: true, trusted: true },
+    ];
+    connection.capabilities = { v: 1, features, workspaces };
+    workspace.capabilities = { v: 1, features, workspaces };
+    const client = workspace.client as unknown as Record<string, unknown>;
+    client.getWorkspaceSessionLiveState = vi.fn().mockResolvedValue({
+      v: 1,
+      catalogVersion: { revision: 1 },
+      sessions: [],
+    });
+    client.listSessionsCatalog = vi
+      .fn()
+      .mockResolvedValue({ v: 1, workspaces: [] });
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:ws-a',
+      'false',
+    );
+    workspaceActions.listSessionGroups.mockClear();
+    renderSidebar();
+    await act(async () => {
+      for (let i = 0; i < 40; i += 1) await Promise.resolve();
+    });
+    expect(workspaceActions.listSessionGroups).toHaveBeenCalled();
+  });
 });

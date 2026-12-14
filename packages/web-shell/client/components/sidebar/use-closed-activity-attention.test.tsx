@@ -777,6 +777,108 @@ describe('useClosedActivityAttention', () => {
     unsubscribe();
   });
 
+  it('R11-1: a live-state pass alone re-arms the walk past a settled chain', async () => {
+    const store = getSessionCatalogStore(client);
+    const activeQuery: SessionCatalogQuery = {
+      routeKind: 'qualified',
+      workspaceCwd: '/work/collapsed',
+      options: {
+        pageSize: 1000,
+        archiveState: 'active',
+        sortBy: 'recencyAt',
+        view: 'organized',
+        group: 'all',
+        sourceType: 'default',
+      },
+    };
+    const unsubscribe = store.subscribe(activeQuery, () => undefined);
+    const release = store.retainWorkspaceLiveState('/work/collapsed');
+    const live = (sessionId: string) => ({
+      sessionId,
+      clientCount: 0,
+      hasActivePrompt: false,
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: false,
+    });
+    store.applyLiveState('/work/collapsed', [live('settled-waiting')]);
+    listSessionsByCwd.mockImplementation(
+      async (
+        _cwd: string,
+        options: { sourceType?: string; cursor?: string },
+      ) => {
+        if (options?.sourceType === 'default') return { sessions: [] };
+        const page = options?.cursor
+          ? Number(String(options.cursor).replace('page', ''))
+          : 1;
+        const rows =
+          page === 2
+            ? [
+                {
+                  sessionId: 'settled-waiting',
+                  workspaceCwd: '/work/collapsed',
+                },
+              ]
+            : page === 6
+              ? [
+                  {
+                    sessionId: 'later-waiting',
+                    workspaceCwd: '/work/collapsed',
+                  },
+                ]
+              : [
+                  {
+                    sessionId: `filler-${page}`,
+                    workspaceCwd: '/work/collapsed',
+                  },
+                ];
+        return { sessions: rows, nextCursor: `page${page + 1}` };
+      },
+    );
+
+    await act(async () => {
+      root.render(<Probe liveStateEnabled />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    const poll = async () => {
+      await act(async () => {
+        store.commitWorkspaceRefresh(
+          await store.stageWorkspaceRefresh('/work/collapsed'),
+        );
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+    };
+    const cursors = () =>
+      listSessionsByCwd.mock.calls
+        .map(([, options]) => (options as { cursor?: string }).cursor)
+        .filter((cursor): cursor is string => Boolean(cursor));
+    for (
+      let i = 0;
+      i < 30 && !sessions.some((s) => s.sessionId === 'settled-waiting');
+      i += 1
+    ) {
+      await poll();
+    }
+    expect(sessions.some((s) => s.sessionId === 'settled-waiting')).toBe(true);
+    const settledCursors = new Set(cursors());
+    expect(settledCursors.has('page3')).toBe(false);
+
+    // Only a live-state pass announces the second waiting session: no page
+    // commits, and the needed scope is unchanged. The chain must re-derive on
+    // that pass so the very next reconcile walks past where it settled.
+    await act(async () => {
+      store.applyLiveState('/work/collapsed', [
+        live('settled-waiting'),
+        live('later-waiting'),
+      ]);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    });
+    await poll();
+    expect(cursors().some((cursor) => !settledCursors.has(cursor))).toBe(true);
+
+    release();
+    unsubscribe();
+  });
+
   it.each([
     [
       'user question',

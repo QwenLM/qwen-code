@@ -580,6 +580,24 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
     expect(onChange).toHaveBeenCalledWith('recencyAt');
   });
 
+  it('R12-1: the touch sheet is exempt from the sidebar nested-overlay close guard', async () => {
+    // The touch branch portals a modal sheet instead of rendering the dropdown
+    // inside the selector. A pointermove inside it lands outside the collapsed
+    // preview's contentRef, so unless the sheet marker is in the exemption the
+    // preview closes and takes the open sheet with it.
+    await renderMenu({ touchFriendly: true });
+    await openMenu();
+    const sheet = document.body.querySelector(
+      '[data-web-shell-session-sort-sheet]',
+    );
+    expect(sheet).not.toBeNull();
+    const inner = sheet!.querySelector<HTMLElement>(
+      '[data-web-shell-session-sort-sheet-scroll]',
+    );
+    expect(inner).not.toBeNull();
+    expect(inner!.closest(SIDEBAR_NESTED_OVERLAY_SELECTOR)).toBe(sheet);
+  });
+
   it('restores focus to the trigger after Escape', async () => {
     await renderMenu({ touchFriendly: true });
     await openMenu();

@@ -2431,6 +2431,26 @@ button.livePendingSession:hover {
   grid-template-rows: 28px 36px;
 }
 
+/* The touch rule below grows the toggle to --sidebar-touch-target, so the track
+   hosting it must grow too: a 40px pill centred in a fixed 28px track overflows
+   onto the row divider and the secondary line. Same scope as that min-height
+   rule, including the ultra-narrow exclusion. */
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle) {
+  grid-template-rows: var(--sidebar-touch-target) 28px;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle)
+  .sessionStatusSlot {
+  top: calc(var(--sidebar-touch-target) / 2);
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle):has([data-web-shell-pr-badge]) {
+  grid-template-rows: var(--sidebar-touch-target) 36px;
+}
+
 .sessionRow.sessionRowTwoLine .sessionText {
   flex: 1 1 0%;
   min-width: 0;

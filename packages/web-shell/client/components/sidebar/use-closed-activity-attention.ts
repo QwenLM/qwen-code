@@ -200,13 +200,20 @@ export function useClosedActivityAttention({
   );
 
   // Re-read store snapshots whenever a needed workspace's pages change so the
-  // cursor chain below advances as each compatibility page lands.
+  // cursor chain below advances as each compatibility page lands. Live-state
+  // passes matter too: a second session that starts waiting past a settled
+  // chain changes neither the needed scope nor any committed page, so without
+  // this the walk would not resume until an unrelated reconcile. Re-subscribing
+  // is not a risk here: the queries memo keys on the chain's query keys, so an
+  // unchanged chain keeps its subscriptions (pinned by the churn witness).
   const [pagesVersion, setPagesVersion] = useState(0);
   useEffect(() => {
     if (!liveStateEnabled || neededCwds.length === 0) return undefined;
-    const unsubscribes = neededCwds.map((cwd) =>
-      store.subscribeWorkspacePages(cwd, () => setPagesVersion((v) => v + 1)),
-    );
+    const bump = () => setPagesVersion((v) => v + 1);
+    const unsubscribes = neededCwds.flatMap((cwd) => [
+      store.subscribeWorkspacePages(cwd, bump),
+      store.subscribeLiveSessions(cwd, bump),
+    ]);
     return () => {
       for (const unsubscribe of unsubscribes) unsubscribe();
     };

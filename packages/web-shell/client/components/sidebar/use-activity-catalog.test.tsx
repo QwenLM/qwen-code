@@ -398,6 +398,41 @@ describe('activity controller', () => {
     expect(fixtures.stage).not.toHaveBeenCalled();
   });
 
+  it('REG-1: a dependency change while Activity is already open does not re-stage', async () => {
+    liveStateEnabled = false;
+    open = true;
+    await render();
+    liveStateEnabled = true;
+    await render();
+    expect(fixtures.stage).not.toHaveBeenCalled();
+    liveStateEnabled = true;
+  });
+
+  it('REG-1: an errored root is not re-staged on open either', async () => {
+    fixtures.getSnapshot.mockReturnValue({
+      loading: false,
+      stale: false,
+      error: new Error('fixture unavailable'),
+    });
+    open = false;
+    await render();
+    open = true;
+    await render();
+    expect(fixtures.stage).not.toHaveBeenCalled();
+  });
+
+  it('REG-1: a rejecting stage on open does not escape as an unhandled rejection', async () => {
+    fixtures.stage.mockRejectedValueOnce(new Error('daemon down'));
+    open = false;
+    await render();
+    open = true;
+    await render();
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(fixtures.stage).toHaveBeenCalled();
+  });
+
   it('REG-1: a legacy daemon does not stage on open, which would re-read the compatibility root twice', async () => {
     liveStateEnabled = false;
     open = false;
