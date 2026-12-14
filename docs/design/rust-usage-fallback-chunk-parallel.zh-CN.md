@@ -271,6 +271,6 @@ triage 询问“行尾原始 U+2028 切分后的空余段（或空行）是否�
 
 **单行验收（#20224 评审 R1-1）。** 只删除嵌套 `Err(_)` 分支里的 `spawn_failed = true;` 曾使该见证保持绿：拒绝分支仍设置 `cancel_file`，两个存活分块观察到后返回 `Fallback`，`results.first()` 的 let-else 已经返回 `None`。而生产上存活分块可能在取消落地前跑完各自区间，得到 `[Ok, Ok, None, None]` 且 `need_rescan` 为 false，于是 `merge_usage_partitions` 返回 `Fallback`，`scan_one_usage_file` 直接透传为 `status:"fallback"` 而非顺序重扫。现见证消除该竞态：可注入 spawn 在返回前等待每个存活分块的 `ScopedJoinHandle::is_finished()`（30 s 上限），使拒绝确定性地落在它们完成之后。实测：只删除 `spawn_failed = true;`（并把 `let mut` 放宽为 `let` 以便变异体在 `-D warnings` 下仍可编译）现在使用例变红，文档里的成对变异也仍为红。此项无需任何生产改动，修复完全在测试的 spawn 接缝内。
 
-夹具由 drop 守卫清理，而非末尾的 `fs::remove_file`，因此断言 panic（包括评审复跑验收变异）也不会遗留文件。实测三臂：修复后的清理在单行变异下失败且遗留 **0** 个文件；同一变异下旧的末尾清理形式失败且遗留 **1** 个（16.8 MB）；干净的修复臂通过且遗留 **0** 个。 守卫与超大夹具现已抽到模块级（`TestUsageFile` 与 `padded_usage_session(label, session, requests)`），对齐 crate 内 `TestDir` 先例，便于邻近超大夹具用例逐步迁移；抽取后已重测，单行变异仍被杀死且遗留 **0** 个文件。
+夹具由 drop 守卫清理，而非末尾的 `fs::remove_file`，因此断言 panic（包括评审复跑验收变异）也不会遗留文件。实测三臂：修复后的清理在单行变异下失败且遗留 **0** 个文件；同一变异下旧的末尾清理形式失败且遗留 **1** 个（16.8 MB）；干净的修复臂通过且遗留 **0** 个。 守卫与超大夹具现已抽到模块级（`TestUsageFile` 与 `padded_usage_session(label, session, requests)`），对齐 crate 内 `TestDir` 先例，便于邻近超大夹具用例逐步迁移；抽取后已重测，单行变异仍被杀死且遗留 **0** 个文件。上提的条目带 `#[cfg(unix)]`——其引用的超大阈值为 Unix 专有，无门时 Windows 测试剖面编译失败——并新增常驻见证 `padded_usage_session_guard_removes_fixture_even_on_panic`：在工作线程内 panic，断言守卫已删除夹具。
 
-本轮 Rust release 套件：**103/103**（`-D warnings`）。§8.8–§8.9 的计数属于此前那次改动。
+本轮 Rust release 套件：**103/103**（`-D warnings`）——这是撰写本节那一轮的历史快照，不是对合并树的声称：合入 main 的 W 系列工作并新增 panic 路径 drop 守卫见证后，冲突解决轮的套件为 **149/149**，本 PR 见证已在该树上复测全绿。§8.8–§8.9 的计数属于此前那次改动。

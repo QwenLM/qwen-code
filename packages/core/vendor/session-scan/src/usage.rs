@@ -5211,8 +5211,10 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     struct TestUsageFile(PathBuf);
 
+    #[cfg(unix)]
     impl Drop for TestUsageFile {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.0);
@@ -5222,6 +5224,7 @@ mod tests {
     // Writes a session larger than USAGE_SINGLE_FILE_MT_MIN_BYTES so the partition
     // pool is reachable, and returns a guard that removes it even on a panicking
     // assertion.
+    #[cfg(unix)]
     fn padded_usage_session(
         label: &str,
         session: &str,
@@ -5310,6 +5313,27 @@ mod tests {
         assert!(
             refused.is_none(),
             "a partially refused partition pool must request a sequential rescan"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn padded_usage_session_guard_removes_fixture_even_on_panic() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let (path, _fixture) = padded_usage_session("drop-panic", "s-drop", 1);
+            tx.send(path.clone()).unwrap();
+            assert!(path.exists());
+            panic!("intentional panic to exercise the fixture drop guard");
+        });
+        let path = rx.recv().unwrap();
+        assert!(
+            handle.join().is_err(),
+            "the worker thread must have panicked"
+        );
+        assert!(
+            !path.exists(),
+            "the drop guard must remove the fixture even when an assertion panics"
         );
     }
 
