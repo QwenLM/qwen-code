@@ -123,4 +123,17 @@ class AgentSessionPoliciesExternalTurnTest {
                         error -> assertThat(error.getCode())
                                 .isEqualTo("workspace_unavailable"));
     }
+
+    @Test
+    void sshLaneAdmitsTheLoopShellRevisionExactlyLikeShell1() {
+        // D3: shell/3 is a public shell whose journal-based loop_wakeup/cron
+        // union is runtime-agnostic, so the SSH lane admits it like shell/1.
+        AgentSessionPolicies.requireSshToolProfile(WorkspaceToolProfiles.FILES);
+        AgentSessionPolicies.requireSshToolProfile(WorkspaceToolProfiles.SHELL);
+        AgentSessionPolicies.requireSshToolProfile(WorkspaceToolProfiles.SHELL_V3);
+        assertThatThrownBy(() -> AgentSessionPolicies.requireSshToolProfile(WorkspaceToolProfiles.MCP))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> AgentSessionPolicies.requireSshToolProfile("hosted-workspace-shell/2"))
+                .isInstanceOf(ManagedAgentException.class);
+    }
 }

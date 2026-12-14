@@ -13,14 +13,26 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../../../scripts/release-packages.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const sdkRoot = join(__dirname, '..');
-const repoRoot = join(sdkRoot, '..', '..');
+const defaultSdkRoot = join(__dirname, '..');
+const defaultRepoRoot = join(defaultSdkRoot, '..', '..');
 
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, {
@@ -36,7 +48,7 @@ function run(cmd, args, opts = {}) {
   }
 }
 
-function ensureRootBundle() {
+function ensureRootBundle(repoRoot) {
   const rootDistDir = join(repoRoot, 'dist');
   const rootCliJs = join(rootDistDir, 'cli.js');
   if (existsSync(rootCliJs)) return;
@@ -55,8 +67,11 @@ function copyOptionalDir(source, destination, label) {
   }
 }
 
-function main() {
-  ensureRootBundle();
+export function bundleCli({
+  repoRoot = defaultRepoRoot,
+  sdkRoot = defaultSdkRoot,
+} = {}) {
+  ensureRootBundle(repoRoot);
 
   const rootDistDir = join(repoRoot, 'dist');
   const rootCliJs = join(rootDistDir, 'cli.js');
@@ -90,7 +105,66 @@ function main() {
     'locales',
   );
 
+  ensureNativeVendorBinaries(repoRoot, cliDistDir);
+
   console.log('[sdk prepack] CLI bundle copied successfully');
 }
 
-main();
+function ensureNativeVendorBinaries(repoRoot, cliDistDir) {
+  // `npm run build:sandbox` and `npm run prepare:package` strip split native
+  // tools out of root dist/vendor/ into dist-native/<id>/vendor/. Restore all
+  // required platform binaries from dist-native or packages/core/vendor so the
+  // SDK tarball remains self-contained across every release path.
+  const cliVendorDir = join(cliDistDir, 'vendor');
+  for (const { tool } of NATIVE_VENDOR_TOOLS) {
+    rmSync(join(cliVendorDir, tool, 'src'), { recursive: true, force: true });
+  }
+
+  for (const spec of NATIVE_PLATFORM_SPECS) {
+    const candidateVendorRoots = [
+      join(repoRoot, 'dist-native', spec.id, 'vendor'),
+      join(repoRoot, 'packages', 'core', 'vendor'),
+    ];
+    for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+      const leaf = binaryName(spec.os);
+      const destBinary = join(cliVendorDir, tool, spec.vendorDir, leaf);
+      if (!existsSync(destBinary)) {
+        const sourceVendorRoot = candidateVendorRoots.find((candidate) =>
+          existsSync(join(candidate, tool, spec.vendorDir, leaf)),
+        );
+        if (sourceVendorRoot) {
+          mkdirSync(dirname(destBinary), { recursive: true });
+          copyFileSync(
+            join(sourceVendorRoot, tool, spec.vendorDir, leaf),
+            destBinary,
+          );
+          for (const extra of extraFiles) {
+            const srcExtra = join(sourceVendorRoot, tool, extra);
+            if (existsSync(srcExtra)) {
+              copyFileSync(srcExtra, join(cliVendorDir, tool, extra));
+            }
+          }
+        } else if (spec.requiredTools.includes(tool)) {
+          throw new Error(
+            `[sdk prepack] Missing required native binary for ${spec.id}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
+          );
+        }
+      }
+      if (
+        existsSync(destBinary) &&
+        spec.os !== 'win32' &&
+        process.platform !== 'win32'
+      ) {
+        chmodSync(destBinary, 0o755);
+      }
+    }
+  }
+}
+
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(__filename)
+) {
+  bundleCli();
+}

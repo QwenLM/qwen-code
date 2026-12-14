@@ -73,10 +73,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/hosted-harness-profile.ts',
     {
       reason:
-        'The Hosted work-poll startup and drain checks read the process-scoped work URL, pool instance identity, resident Session limit, and drain timeout; pull-mode and drain helpers default their env argument to process.env.',
+        'The Hosted work-poll startup and drain checks read the process-scoped work URL, pool instance identity, resident Session and Turn limits, and drain timeout; pull-mode and drain helpers default their env argument to process.env.',
       accesses: {
         'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
-        'computed:HOSTED_HARNESS_MAX_SESSIONS_ENV': 1,
+        'computed:name': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
         whole: 2,
       },
@@ -444,6 +444,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         "A Managed session's host starts its Runtime worker from its own CLI entry and process environment, as a Legacy host's commands inherit it.",
       accesses: { 'key:QWEN_CLI_ENTRY': 1, whole: 3 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/__tests__/managed-runtime-session-worker-fixture.ts',
+    {
+      reason:
+        'The fixture launches a real Runtime worker CLI child and builds its environment from a snapshot of the test process environment minus VITEST_*; unlike the *.test.ts cases it was extracted from, this file is inside the scanned roots.',
+      accesses: { whole: 1 },
     },
   ],
   [

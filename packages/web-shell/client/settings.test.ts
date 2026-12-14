@@ -178,6 +178,7 @@ describe('settings presentation aliases', () => {
       'builtin:local-control',
       'builtin:connections',
       'builtin:archived-sessions',
+      'builtin:desktop-conversations',
       'builtin:model-management',
     ]) {
       expect(WEB_SHELL_SETTING_ITEM_IDS).toContain(id);
@@ -265,6 +266,7 @@ describe('settings presentation aliases', () => {
       'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:fast-model': 'fastModel',
+      'setting:compaction-model': 'compactionModel',
       'setting:advisor-model': 'advisorModel',
       'setting:advisor-session-call-limit': 'advisorMaxUses',
       'setting:vision-model': 'visionModel',
@@ -304,6 +306,7 @@ describe('settings presentation aliases', () => {
       'setting:mods': 'experimental.mods',
       'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
       'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
+      'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
       'setting:model-availability-tracking':
         'experimental.modelAvailabilityTracking',
       'setting:voice-model': 'voiceModel',

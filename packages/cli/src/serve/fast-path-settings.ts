@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as dotenv from 'dotenv';
 import stripJsonComments from 'strip-json-comments';
-import { V1_INDICATOR_KEYS } from '../config/migration/versions/v1-to-v2-shared.js';
+import { V1_INDICATOR_KEYS } from '@qwen-code/settings/config/migration/versions/v1-to-v2-shared.js';
 import {
   DEFAULT_EXCLUDED_ENV_VARS,
   HOME_ENV_BOOTSTRAP_KEYS,
@@ -35,8 +35,8 @@ import {
   resolveTrustDecision,
   type TrustPrecedenceRule,
 } from '../config/trust-precedence.js';
-import { publishPendingCompileCache } from '../config/compile-cache.js';
-import { captureEnvironmentBeforeLoad } from '../config/environment-snapshot.js';
+import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
+import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
 import type { Settings } from '../config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 

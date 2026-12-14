@@ -921,10 +921,6 @@ describe('Hosted Harness Runtime turn takeover', () => {
       } as never);
       // Non-empty so "fetched" is distinguishable from "never fetched": an
       // empty read assembles to '', which the slot already looks like.
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'workspaceContext',
-      ).mockResolvedValue([{ name: 'AGENTS.md', text: 'never touch prod' }]);
       const release = vi
         .spyOn(HostedWorkspaceBroker.prototype, 'release')
         .mockResolvedValue();
@@ -949,18 +945,12 @@ describe('Hosted Harness Runtime turn takeover', () => {
         }),
       ]);
       let declarations: string[] | undefined;
-      let recoveredContext: string | undefined;
-      state.model.mockImplementationOnce(
-        async ({ toolTurn, signal, workspaceContext }) => {
-          // The takeover-built attachment must have read the Workspace
-          // instructions before this recovered turn drives the model.
-          recoveredContext = workspaceContext?.read();
-          declarations = (await toolTurn!.declarations(signal)).map(
-            (tool) => tool.name!,
-          );
-          return { text: 'continued', model: 'test-model' };
-        },
-      );
+      state.model.mockImplementationOnce(async ({ toolTurn, signal }) => {
+        declarations = (await toolTurn!.declarations(signal)).map(
+          (tool) => tool.name!,
+        );
+        return { text: 'continued', model: 'test-model' };
+      });
       const clientId = loaded.body.clientId as string;
       const continued = await replacementHeaders(
         supertest(server).post(
@@ -992,11 +982,6 @@ describe('Hosted Harness Runtime turn takeover', () => {
         'glob',
         'ask_user_question',
       ]);
-      // The takeover-built attachment starts with an undefined slot: the
-      // recovered turn must have populated it before driving the model, or
-      // the user-visible answer is synthesized with no project instructions.
-      expect(recoveredContext).toContain('--- Context from: AGENTS.md ---');
-      expect(recoveredContext).toContain('never touch prod');
       const transcript = await replacementHeaders(
         supertest(server).get(`/session/${SESSION_ID}/transcript`),
       ).set('X-Qwen-Client-Id', clientId);

@@ -38,6 +38,7 @@ import type { ToolRegistry } from './tool-registry.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { escapeJsonTagCharacters } from '../utils/formatters.js';
+import { extractSelectBody, stripMatchingQuotes } from './select-query.js';
 import {
   getExcludedToolUnavailableMessage,
   getLeaderOnlyToolUnavailableMessage,
@@ -142,17 +143,7 @@ export function isDirectToolBridgeAvailable(registry: ToolRegistry): boolean {
   );
 }
 
-const toolSearchDescription = `Reviews function declarations for deferred tools without changing the active tool list.
-
-Deferred tools appear by name in the deferred-tools startup reminder. This tool takes a query, matches it against the deferred tool list, and returns the matched tools' function declarations (name + description + parameter schema) inside a <functions> block.
-
-The returned <functions> block is informational. After reviewing a hidden deferred tool's schema, invoke it through tool_call with its exact name and schema-shaped arguments. Do not call a hidden deferred tool directly: its declaration remains hidden so the model-facing tool list and prompt-cache prefix stay stable (a tool-set refresh may still re-declare it when the live history contains a direct call to it). If select: returns a tool that is already declared, call that tool directly; tool_call accepts hidden deferred tools only.
-
-Query forms:
-- "select:ToolA,ToolB" — fetch these exact tools by name
-- "keyword phrase" — keyword search, up to max_results best matches
-- "+must-word other" — require "must-word" in the name, rank remaining terms
-`;
+const toolSearchDescription = `Review deferred tool declarations by exact name (select:A,B), keywords, or +required plus keywords (require the term in the name). max_results caps results. The <functions> block lists names, descriptions, and parameter schemas. After review, invoke hidden tools via tool_call with the exact name and schema-shaped arguments. Call declared tools directly. Search leaves the active tool list unchanged. A tool-set refresh may re-declare tools called directly in live history.`;
 
 class ToolSearchInvocation extends BaseToolInvocation<
   ToolSearchParams,
@@ -193,12 +184,13 @@ class ToolSearchInvocation extends BaseToolInvocation<
     // happens, surface the dropped names in the result so the model knows
     // to re-issue another ToolSearch for them instead of silently
     // assuming they were reviewed.
-    if (query.toLowerCase().startsWith('select:')) {
+    const selector = extractSelectBody(query);
+    if (selector !== null) {
       const knownNames = this.config.getToolRegistry().getAllToolNames();
       const seen = new Set<string>();
       const names: string[] = [];
       const truncated: string[] = [];
-      for (const raw of query.slice('select:'.length).split(',')) {
+      for (const raw of selector.split(',')) {
         // The deferred-tools startup reminder renders names as JSON string
         // literals ("cron_list"), so models often paste them back
         // verbatim with surrounding quotes. Strip a single layer of
@@ -626,23 +618,6 @@ function normalizeSearchTerm(raw: string): string | null {
 function clamp(n: number, lo: number, hi: number): number {
   if (!Number.isFinite(n)) return lo;
   return Math.min(hi, Math.max(lo, Math.floor(n)));
-}
-
-/**
- * Strip a single layer of surrounding `"…"` or `'…'` if present.
- * Used to normalize `select:"foo"` → `foo` so models that paste tool
- * names back as JSON-quoted literals (the form they appear in the
- * deferred-tools startup reminder) resolve correctly.
- * Mismatched / unbalanced quotes are returned unchanged.
- */
-function stripMatchingQuotes(s: string): string {
-  if (s.length < 2) return s;
-  const first = s[0];
-  const last = s[s.length - 1];
-  if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-    return s.slice(1, -1);
-  }
-  return s;
 }
 
 function candidateMatchesRequired(

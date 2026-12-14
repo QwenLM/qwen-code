@@ -6,7 +6,7 @@ import {
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -42,6 +42,9 @@ async function openPicker(page: Page) {
   await expect(disabled).toBeVisible();
   await expect(disabled).toHaveAttribute('aria-disabled', 'true');
   await expect(disabled).toContainText('Qwen Max');
+  await expect(
+    disabled.locator('[data-web-shell-unavailable-model-lock]'),
+  ).toBeVisible();
   return disabled;
 }
 

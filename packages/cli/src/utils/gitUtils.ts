@@ -5,7 +5,7 @@
  */
 
 import * as childProcess from 'node:child_process';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { loadUndici } from './load-undici.js';
 
 const debugLogger = createDebugLogger('GIT');

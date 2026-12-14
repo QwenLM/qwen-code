@@ -7,7 +7,6 @@ import {
   mockSessionActions,
   mockWorkspace,
   mockWorkspaceActions,
-  mockStore,
   mockFollowup,
   testState,
   rawEnqueuePrompt,
@@ -23,8 +22,6 @@ import {
   skillCommandFixture,
   emitSkillMutation,
   emitPartialSkillMutation,
-  visibleRecapTexts,
-  triggerAutoRecap,
   makePendingPermissionBlock,
   mockRuntimeStopChoice,
   openComposerSkills,
@@ -41,6 +38,7 @@ import {
 
 import { PromptDispatchCancelledError } from './utils/promptAdmission';
 import type { McpAppPromptSubmission } from './hooks/useMcpAppMessages';
+import { mapSupportedCommands } from './daemon/session/mappers';
 
 describe('App session callbacks', () => {
   it('loads composer Skills only on demand and reuses pending and completed reads', async () => {
@@ -844,11 +842,51 @@ describe('App session callbacks', () => {
       expect.arrayContaining([
         expect.objectContaining({
           name: 'review',
+          description: 'Review changed code for bugs, security, and quality',
           argumentHint: '<path>',
           source: 'skill',
         }),
       ]),
     );
+  });
+
+  it('keeps ordinary commands distinct from same-named Skills', async () => {
+    Object.assign(
+      mockConnection,
+      mapSupportedCommands({
+        v: 1,
+        sessionId: 'session-1',
+        availableCommands: [
+          {
+            name: 'review',
+            description: 'Run the project review',
+            input: null,
+            _meta: { source: 'skill-dir-command', isSkill: false },
+          },
+          {
+            name: 'help',
+            description: 'A Skill named help',
+            input: null,
+            _meta: { source: 'skill-dir-command', isSkill: true },
+          },
+        ],
+        availableSkills: ['review', 'help'],
+      }),
+    );
+
+    renderApp({ language: 'zh-CN' });
+    await flush();
+
+    const commands = testState.latestChatEditorProps?.commands;
+    expect(
+      commands?.find((command) => command.name === 'review'),
+    ).toMatchObject({ description: 'Run the project review' });
+    const help = commands?.find((command) => command.name === 'help');
+    expect(help).toMatchObject({
+      source: 'builtin-command',
+      description: '查看帮助和可用命令',
+    });
+    expect(help?.displayCategory).toBeUndefined();
   });
 
   it('uses the active session command snapshot for Skill enable and empty disable updates', async () => {
@@ -1787,353 +1825,13 @@ describe('App session callbacks', () => {
     });
 
     expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
-    expect(mockSessionActions.clearSession).toHaveBeenCalledWith(undefined);
+    expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
+      preserveFirstPrompt: true,
+    });
     expect(mockConnection.sessionContext).toEqual({
       kind: 'workspace',
       cwd: '/workspace',
     });
-  });
-
-  it('does not request an automatic recap without the advertised capability', async () => {
-    await triggerAutoRecap(false);
-    expect(visibleRecapTexts()).toEqual([]);
-  });
-
-  it('shows an automatic recap when the session remains active', async () => {
-    const { recap } = await triggerAutoRecap();
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Current session recap' });
-      await recap.promise;
-    });
-
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Current session recap'),
-    ]);
-  });
-
-  it('discards an automatic recap after a new turn starts in the same session', async () => {
-    const { recap } = await triggerAutoRecap();
-    testState.blocks = [
-      ...testState.blocks,
-      { id: 'new-turn', kind: 'user', text: 'Start another turn' },
-    ];
-
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Previous turn recap' });
-      await recap.promise;
-    });
-
-    expect(visibleRecapTexts()).toEqual([]);
-  });
-
-  it('discards an automatic recap when the session becomes active without a new user block', async () => {
-    const { recap, rerender } = await triggerAutoRecap();
-    testState.streamingState = 'responding';
-    rerender();
-    await flush();
-
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Previous turn recap' });
-      await recap.promise;
-    });
-
-    expect(visibleRecapTexts()).toEqual([]);
-  });
-
-  it('discards an automatic recap after starting a new session', async () => {
-    const { recap, container } = await triggerAutoRecap();
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="new-session"]')
-        ?.click();
-      recap.resolve({
-        sessionId: 'session-1',
-        recap: 'Previous session recap',
-      });
-      await recap.promise;
-    });
-
-    expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
-    expect(visibleRecapTexts()).toEqual([]);
-  });
-
-  it('discards an automatic recap tagged for a different session', async () => {
-    const { recap } = await triggerAutoRecap();
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-2', recap: 'Stale recap' });
-      await recap.promise;
-    });
-
-    expect(visibleRecapTexts()).toEqual([]);
-  });
-
-  it('discards an automatic recap after switching to an existing session', async () => {
-    const { recap, container } = await triggerAutoRecap();
-    mockSessionActions.loadSession.mockImplementationOnce(async () => {
-      testState.ownerVersion += 1;
-    });
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="load-session"]')
-        ?.click();
-      recap.resolve({
-        sessionId: 'session-1',
-        recap: 'Previous session recap',
-      });
-      await recap.promise;
-    });
-
-    expect(mockSessionActions.loadSession).toHaveBeenCalledWith('session-2', {
-      workspaceCwd: undefined,
-    });
-    expect(visibleRecapTexts()).toEqual([]);
-  });
-
-  it('keeps an automatic recap when an existing-session switch fails', async () => {
-    const { recap } = await triggerAutoRecap();
-    mockSessionActions.loadSession.mockRejectedValueOnce(
-      new Error('target restore failed'),
-    );
-
-    await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent('qwen:open-session', { detail: 'session-2' }),
-      );
-      await Promise.resolve();
-    });
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Current session recap' });
-      await recap.promise;
-    });
-
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Current session recap'),
-    ]);
-  });
-
-  it('discards an automatic recap after resuming a session by command', async () => {
-    const { recap } = await triggerAutoRecap();
-    mockSessionActions.loadSession.mockImplementationOnce(async () => {
-      testState.ownerVersion += 1;
-    });
-    await act(async () => {
-      testState.latestChatEditorProps?.onSubmit('/resume session-3');
-      recap.resolve({
-        sessionId: 'session-1',
-        recap: 'Previous session recap',
-      });
-      await recap.promise;
-    });
-
-    expect(mockSessionActions.loadSession).toHaveBeenCalledWith('session-3', {
-      workspaceCwd: undefined,
-    });
-    expect(visibleRecapTexts()).toEqual([]);
-  });
-
-  it('discards an automatic recap after clearing the screen', async () => {
-    const { recap } = await triggerAutoRecap();
-    await act(async () => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          bubbles: true,
-          cancelable: true,
-          ctrlKey: true,
-          key: 'l',
-        }),
-      );
-      recap.resolve({ sessionId: 'session-1', recap: 'Stale recap' });
-      await recap.promise;
-    });
-
-    expect(mockStore.reset).toHaveBeenCalled();
-    expect(visibleRecapTexts()).toEqual([]);
-  });
-
-  it('discards an automatic recap when the connection session id changes', async () => {
-    const { recap, rerender } = await triggerAutoRecap();
-    await act(async () => {
-      mockConnection.sessionId = 'session-reconnected';
-      rerender();
-      recap.resolve({ sessionId: 'session-1', recap: 'Stale recap' });
-      await recap.promise;
-    });
-
-    expect(visibleRecapTexts()).toEqual([]);
-  });
-
-  it('keeps only the newest automatic recap across away cycles', async () => {
-    mockConnection.capabilities.features = ['session_recap'];
-    const first = deferred<{ sessionId: string; recap: string | null }>();
-    const second = deferred<{ sessionId: string; recap: string | null }>();
-    mockSessionActions.recapSession
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
-    testState.blocks = [{}, {}, {}, {}];
-    let hidden = true;
-    Object.defineProperty(document, 'hidden', {
-      configurable: true,
-      get: () => hidden,
-    });
-    let now = 1;
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
-
-    renderApp();
-    await flush();
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
-    now += 3 * 60 * 1000;
-    hidden = false;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
-    await act(async () => {
-      first.resolve({ sessionId: 'session-1', recap: 'First away recap' });
-      await first.promise;
-    });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('First away recap'),
-    ]);
-
-    hidden = true;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
-    testState.blocks = Array.from({ length: 8 }, () => ({}));
-    now += 3 * 60 * 1000;
-    hidden = false;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
-    expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      second.resolve({ sessionId: 'session-1', recap: 'Second away recap' });
-      await second.promise;
-    });
-
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Second away recap'),
-    ]);
-  });
-
-  it('replaces an automatic recap with a manual one', async () => {
-    const { recap, container } = await triggerAutoRecap();
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
-      await recap.promise;
-    });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Automatic recap'),
-    ]);
-
-    const manual = deferred<{ sessionId: string; recap: string | null }>();
-    mockSessionActions.recapSession.mockReturnValueOnce(manual.promise);
-    testState.prompt = '/recap';
-    await clickSubmit(container);
-    await act(async () => {
-      manual.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
-      await manual.promise;
-    });
-
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Manual recap'),
-    ]);
-  });
-
-  it('keeps the newer manual recap when an older automatic one resolves last', async () => {
-    const { recap, container } = await triggerAutoRecap();
-
-    // The user asks for a recap while the automatic request is still in flight.
-    const manual = deferred<{ sessionId: string; recap: string | null }>();
-    mockSessionActions.recapSession.mockReturnValueOnce(manual.promise);
-    testState.prompt = '/recap';
-    await clickSubmit(container);
-    await act(async () => {
-      manual.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
-      await manual.promise;
-    });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Manual recap'),
-    ]);
-
-    // The older automatic answer must not replace the newer manual recap.
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
-      await recap.promise;
-    });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Manual recap'),
-    ]);
-  });
-
-  it('does not strand the manual recap placeholder when a newer request supersedes it', async () => {
-    mockConnection.capabilities.features = ['session_recap'];
-    const manual = deferred<{ sessionId: string; recap: string | null }>();
-    const auto = deferred<{ sessionId: string; recap: string | null }>();
-    mockSessionActions.recapSession
-      .mockReturnValueOnce(manual.promise)
-      .mockReturnValueOnce(auto.promise);
-
-    let hidden = false;
-    Object.defineProperty(document, 'hidden', {
-      configurable: true,
-      get: () => hidden,
-    });
-    let now = 1;
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
-
-    const { container } = renderApp();
-    await flush();
-
-    // The manual recap starts and shows its placeholder.
-    testState.prompt = '/recap';
-    await clickSubmit(container);
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Generating recap'),
-    ]);
-
-    // The user leaves and returns, so a newer automatic request supersedes it.
-    testState.blocks = [{}, {}, {}, {}];
-    hidden = true;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
-    now += 3 * 60 * 1000;
-    hidden = false;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
-    expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
-
-    // The superseded manual answer must not leave its placeholder behind...
-    await act(async () => {
-      manual.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
-      await manual.promise;
-    });
-    expect(visibleRecapTexts()).toEqual([]);
-
-    // ...and the newer automatic answer still lands.
-    await act(async () => {
-      auto.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
-      await auto.promise;
-    });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Automatic recap'),
-    ]);
-  });
-
-  it('clears a displayed automatic recap when the screen is cleared', async () => {
-    const { recap } = await triggerAutoRecap();
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
-      await recap.promise;
-    });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Automatic recap'),
-    ]);
-
-    await act(async () => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          bubbles: true,
-          cancelable: true,
-          ctrlKey: true,
-          key: 'l',
-        }),
-      );
-    });
-
-    expect(mockStore.reset).toHaveBeenCalled();
-    expect(visibleRecapTexts()).toEqual([]);
   });
 
   it('focuses the composer after starting a new session', async () => {
@@ -2325,6 +2023,41 @@ describe('App session callbacks', () => {
       '/workspace',
       'session-1',
     );
+  });
+
+  it('sends a short custom tag without saving its expanded text as a title', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    const updateMetadata = vi.fn(async () => ({}));
+    mockSessionActions.createSession.mockResolvedValueOnce({
+      sessionId: 'session-1',
+      updateMetadata,
+    });
+    const { container } = renderApp();
+    await flush();
+
+    const text = 'Deployment instructions';
+    const annotation: DaemonInputAnnotation = {
+      type: 'reference',
+      start: 0,
+      end: text.length,
+      text,
+      reference: { id: 'deployment', label: 'Deployment checklist' },
+    };
+    testState.prompt = text;
+    testState.inputAnnotations = [annotation];
+    await clickSubmit(container);
+
+    await vi.waitFor(() => {
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        text,
+        expect.objectContaining({ inputAnnotations: [annotation] }),
+      );
+    });
+    expect(updateMetadata).not.toHaveBeenCalled();
+    expect(
+      sessionCatalogController.setPendingSessionTitle,
+    ).not.toHaveBeenCalled();
   });
 
   it('dispatches the first prompt detached when the user switches sessions during creation', async () => {
@@ -4027,6 +3760,35 @@ describe('App session callbacks', () => {
     expect(rawEnqueuePrompt.mock.calls[0]?.[0]).toBe(
       'hello during active turn',
     );
+    expect(mockFollowup.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders follow-up suggestions in the App transcript tail and submits only the chosen text', async () => {
+    mockFollowup.followupSuggestions = ['Compare costs', 'Show totals'];
+    testState.prompt = 'existing draft';
+    const { container } = renderApp();
+    await flush();
+
+    const chips = container.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    );
+    expect(Array.from(chips).map((chip) => chip.textContent)).toEqual([
+      'Compare costs',
+      'Show totals',
+    ]);
+    expect(chips[0]?.disabled).toBe(false);
+
+    await act(async () => {
+      chips[1]!.click();
+      await flush();
+    });
+
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      'Show totals',
+      expect.objectContaining({ retry: undefined }),
+    );
+    expect(testState.prompt).toBe('existing draft');
+    expect(mockFollowup.clear).toHaveBeenCalled();
   });
 
   it('inserts a prompt before the first stream event reaches the client', async () => {

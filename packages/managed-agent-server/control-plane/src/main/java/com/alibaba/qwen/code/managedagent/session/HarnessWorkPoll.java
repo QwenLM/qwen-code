@@ -5,7 +5,10 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
+import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -15,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -26,7 +30,10 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,6 +45,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -58,8 +66,13 @@ public class HarnessWorkPoll {
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final int MAX_PREPARATIONS = 8;
     private static final int MAX_CAPABILITIES_BYTES = 64 << 10;
+    private static final int MAX_SUSPENSION_ENTRIES = 64;
+    private static final int MAX_REFUSAL_REASON_LENGTH = 64;
     private static final List<String> REQUIRED_FEATURES = List.of("work-pull/1", "harness-pool-owner/1",
             "harness-instance-lifecycle/1", "holder-channel/1", "event-ingest/1", "first-placement/1");
+    private static final String BOOT_LEASE_FEATURE = "boot-lease/1";
+    // A boot lease lapses only after 60 s without a write, so a write skipped within this window hides no lapse.
+    private static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
             "harness_session_scope_ambiguous", "workspace_lifecycle_claim_fenced", "tenant_guard_contended");
@@ -67,6 +80,7 @@ public class HarnessWorkPoll {
 
     private final HarnessPlacementStore placements;
     private final HarnessRequestStore requests;
+    private final HarnessBootLeaseStore boots;
     private final HarnessConnector harness;
     private final ManagedAgentSettings settings;
     private final WriterCredentialPolicy credentials;
@@ -76,40 +90,93 @@ public class HarnessWorkPoll {
     // Processes whose check was skipped while another ran; that one checks the current waiter again when it ends.
     private final Set<ProcessKey> missed = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean wakePending = new AtomicBoolean();
+    // The boots whose lease this instance last wrote, when, and the epoch the write left.
+    private final ConcurrentMap<String, BootRenewal> bootRenewals = new ConcurrentHashMap<>();
     // One poll of this instance claims at a time, so the others never build loads for and queue on the same candidates.
     private final ReentrantLock claiming = new ReentrantLock();
     // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
     private final AtomicBoolean claimsSkipped = new AtomicBoolean();
     private DemandMark demand;
     private volatile PackagePreparationLinks links;
+    private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
     private final ScheduledExecutorService poller = Executors.newScheduledThreadPool(ATTEMPT_THREADS, runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-work-poll");
         thread.setDaemon(true);
         return thread;
     });
 
+    public record SuspensionReport(
+            long cleanSuspensions,
+            long revertedAttempts,
+            long eligibilityFailures,
+            long blockedTeardowns,
+            long reconciledGates,
+            long openBusyRefusals,
+            long coldOpens,
+            Map<String, Long> parkRefusals,
+            List<Long> approvalColdOpenStoreSamplesMs,
+            List<Long> approvalColdOpenTotalSamplesMs,
+            List<Long> approvalRecoveryStartSamplesMs) {
+        public SuspensionReport {
+            parkRefusals = parkRefusals == null
+                    ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(parkRefusals));
+            approvalColdOpenStoreSamplesMs = approvalColdOpenStoreSamplesMs == null
+                    ? List.of() : Collections.unmodifiableList(new ArrayList<>(approvalColdOpenStoreSamplesMs));
+            approvalColdOpenTotalSamplesMs = approvalColdOpenTotalSamplesMs == null
+                    ? List.of() : Collections.unmodifiableList(new ArrayList<>(approvalColdOpenTotalSamplesMs));
+            approvalRecoveryStartSamplesMs = approvalRecoveryStartSamplesMs == null
+                    ? List.of() : Collections.unmodifiableList(new ArrayList<>(approvalRecoveryStartSamplesMs));
+        }
+
+        ActionParkingMetrics.HarnessSuspensionDelta toDelta() {
+            return new ActionParkingMetrics.HarnessSuspensionDelta(
+                    cleanSuspensions, revertedAttempts, eligibilityFailures, blockedTeardowns,
+                    reconciledGates, openBusyRefusals, coldOpens, parkRefusals,
+                    approvalColdOpenStoreSamplesMs, approvalColdOpenTotalSamplesMs,
+                    approvalRecoveryStartSamplesMs);
+        }
+    }
+
     /**
      * {@code capabilities} is the poller's own capabilities document.
      * {@code preparationSlots}: how many package preparations it can take now.
      * {@code startedClaims}: its claims whose load it has started; null from a Harness that sends none.
+     * {@code turnSlots}: how many more Turns it can start now; null from a Harness without a Turn limit, which
+     * receives its prompts as they come.
+     * {@code suspension}: optional unacknowledged suspension deltas and reopen latency samples from the poller.
      */
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
             int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
-            List<StartedClaim> startedClaims) {
+            List<StartedClaim> startedClaims, Integer turnSlots, SuspensionReport suspension) {
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null, null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null, null,
+                    null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
             this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
-                    preparationSlots, null);
+                    preparationSlots, null, null, null);
+        }
+
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
+                List<StartedClaim> startedClaims) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
+                    preparationSlots, startedClaims, null, null);
+        }
+
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
+                List<StartedClaim> startedClaims, Integer turnSlots) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
+                    preparationSlots, startedClaims, turnSlots, null);
         }
     }
 
@@ -137,8 +204,18 @@ public class HarnessWorkPoll {
             String method, String path, Map<String, String> headers, byte[] body, long deadline) {
     }
 
-    public record Reply(List<ClaimOffer> claims, List<RequestItem> requests) {
+    /** {@code bootLeaseEpoch}: the boot's lease epoch, for a poller that negotiated {@code boot-lease/1}. */
+    public record Reply(List<ClaimOffer> claims, List<RequestItem> requests,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long bootLeaseEpoch) {
         public static final Reply EMPTY = new Reply(List.of(), List.of());
+
+        public Reply(List<ClaimOffer> claims, List<RequestItem> requests) {
+            this(claims, requests, null);
+        }
+
+        Reply withBootLeaseEpoch(long epoch) {
+            return new Reply(claims, requests, epoch);
+        }
     }
 
     public record RequestReply(String tenantId, String instanceId, String bootId, int status,
@@ -156,15 +233,20 @@ public class HarnessWorkPoll {
     private record Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply) {
     }
 
-    public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessConnector harness,
-            ManagedAgentSettings settings) {
+    private record BootRenewal(long at, long epoch) {
+    }
+
+    public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessBootLeaseStore boots,
+            HarnessConnector harness, ManagedAgentSettings settings) {
         this.placements = placements;
         this.requests = requests;
+        this.boots = boots;
         this.harness = harness;
         this.settings = settings;
         this.credentials = new WriterCredentialPolicy(settings);
         this.bodyCredentials = new HolderRequestCredentials(credentials, settings.getHarness().getToken());
         harness.onClaimDemand(this::wake);
+        harness.onRequestQueued(this::wake);
         poller.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
     }
 
@@ -172,6 +254,11 @@ public class HarnessWorkPoll {
     @Autowired(required = false)
     public void usePackagePreparationLinks(ToolPublicationObjectStore objects) {
         links = new PackagePreparationLinks(objects);
+    }
+
+    @Autowired(required = false)
+    public void configureActionParkingMetrics(ActionParkingMetrics value) {
+        this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
     }
 
     @PreDestroy
@@ -183,6 +270,14 @@ public class HarnessWorkPoll {
     public CompletableFuture<Reply> poll(String token, Poll poll) {
         byte[] capabilities = authenticate(token, poll);
         harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
+        Long bootEpoch = poll.features().contains(BOOT_LEASE_FEATURE) ? renewBootLease(poll) : null;
+        if (poll.suspension() != null) {
+            try {
+                actionParkingMetrics.recordHarnessSuspension(poll.suspension().toDelta());
+            } catch (RuntimeException error) {
+                LOG.warn("Action parking metrics failed on work poll", error);
+            }
+        }
         long wait = Math.min(Math.max(poll.waitMillis(), 0), MAX_WAIT_MILLIS);
         var key = new ProcessKey(poll.instanceId(), poll.bootId());
         var reply = new CompletableFuture<Reply>();
@@ -199,7 +294,20 @@ public class HarnessWorkPoll {
             older.reply().complete(Reply.EMPTY);
         }
         poller.execute(() -> attempt(waiter));
-        return waiter.reply();
+        return bootEpoch == null ? waiter.reply()
+                : waiter.reply().thenApply(answer -> answer.withBootLeaseEpoch(bootEpoch));
+    }
+
+    private long renewBootLease(Poll poll) {
+        long now = System.nanoTime();
+        BootRenewal last = bootRenewals.get(poll.bootId());
+        if (last != null && now - last.at() < BOOT_RENEW_NANOS) {
+            return last.epoch();
+        }
+        long epoch = boots.renew(poll.bootId(), poll.instanceId());
+        bootRenewals.values().removeIf(renewal -> now - renewal.at() >= BOOT_RENEW_NANOS);
+        bootRenewals.put(poll.bootId(), new BootRenewal(now, epoch));
+        return epoch;
     }
 
     /** Records the holder's reply to a request it received in a poll; a request no longer open refuses it. */
@@ -240,8 +348,48 @@ public class HarnessWorkPoll {
                         && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS
                         && poll.preparationSlots() >= 0 && poll.preparationSlots() <= MAX_SLOTS
                         && (poll.startedClaims() == null || poll.startedClaims().size() <= MAX_SLOTS)
+                        && (poll.turnSlots() == null || poll.turnSlots() >= 0 && poll.turnSlots() <= MAX_SLOTS)
+                        && validSuspension(poll.suspension())
                         && capabilities != null && capabilities.length <= MAX_CAPABILITIES_BYTES);
         return capabilities;
+    }
+
+    private static boolean validSuspension(SuspensionReport report) {
+        if (report == null) {
+            return true;
+        }
+        if (report.cleanSuspensions() < 0 || report.revertedAttempts() < 0
+                || report.eligibilityFailures() < 0 || report.blockedTeardowns() < 0
+                || report.reconciledGates() < 0 || report.openBusyRefusals() < 0
+                || report.coldOpens() < 0) {
+            return false;
+        }
+        if (report.parkRefusals().size() > MAX_SUSPENSION_ENTRIES) {
+            return false;
+        }
+        for (var entry : report.parkRefusals().entrySet()) {
+            String key = entry.getKey();
+            Long count = entry.getValue();
+            if (key == null || key.isBlank() || key.length() > MAX_REFUSAL_REASON_LENGTH
+                    || count == null || count < 0) {
+                return false;
+            }
+        }
+        return validSamples(report.approvalColdOpenStoreSamplesMs())
+                && validSamples(report.approvalColdOpenTotalSamplesMs())
+                && validSamples(report.approvalRecoveryStartSamplesMs());
+    }
+
+    private static boolean validSamples(List<Long> samples) {
+        if (samples.size() > MAX_SUSPENSION_ENTRIES) {
+            return false;
+        }
+        for (Long sample : samples) {
+            if (sample == null || sample < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void authenticate(String token, String instanceId, String bootId, boolean valid) {
@@ -270,10 +418,20 @@ public class HarnessWorkPoll {
         }
     }
 
+    /** Checks only the open poll of the boot a request was queued for, since no other poll can deliver it. */
+    private void wake(String bootId) {
+        for (Waiter waiter : waiters.values()) {
+            if (waiter.key().bootId().equals(bootId)) {
+                poller.execute(() -> check(waiter));
+            }
+        }
+    }
+
     /**
      * Wakes the waiters with work, while any poll is open: one query finds the boots among them with a pending
-     * item, and one reads the unreserved claim demand, whose change wakes every waiter, since any may claim it.
-     * Demand that stays unclaimable leaves the mark unchanged, so it wakes no one again.
+     * item, other than a Turn start for a boot that reported no free Turn slot, and one reads the unreserved claim
+     * demand, whose change wakes every waiter, since any may claim it. Demand that stays unclaimable leaves the mark
+     * unchanged, so it wakes no one again.
      */
     private void tick() {
         if (waiters.isEmpty()) {
@@ -281,8 +439,14 @@ public class HarnessWorkPoll {
         }
         try {
             Set<String> boots = new HashSet<>();
-            waiters.values().forEach(waiter -> boots.add(waiter.key().bootId()));
-            Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots);
+            Set<String> full = new HashSet<>();
+            waiters.values().forEach(waiter -> {
+                boots.add(waiter.key().bootId());
+                if (Integer.valueOf(0).equals(waiter.poll().turnSlots())) {
+                    full.add(waiter.key().bootId());
+                }
+            });
+            Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots, full);
             boolean preparations = waiters.values().stream().anyMatch(waiter -> preparing(waiter.poll()))
                     && requests.hasPendingUnaddressed();
             DemandMark mark = placements.unreservedDemand();
@@ -456,7 +620,8 @@ public class HarnessWorkPoll {
     }
 
     private List<Request> deliver(Poll poll) {
-        List<Request> delivered = new ArrayList<>(requests.deliver(poll.bootId(), MAX_REQUESTS, MAX_REQUEST_BYTES));
+        List<Request> delivered = new ArrayList<>(requests.deliver(poll.bootId(), MAX_REQUESTS, MAX_REQUEST_BYTES,
+                poll.turnSlots()));
         if (preparing(poll)) {
             try {
                 delivered.addAll(requests.deliverUnaddressed(poll.bootId(),
@@ -488,8 +653,10 @@ public class HarnessWorkPoll {
 
     /** The channel stored each body without its credentials; the writer token is issued for the delivering placement. */
     private List<RequestItem> items(Poll poll, List<Request> delivered) {
-        List<RequestItem> items = new ArrayList<>();
-        for (Request request : delivered) {
+        List<RequestItem> items = new ArrayList<>(delivered.size());
+        var workspaces = new AtomicReference<Map<SessionKey, String>>();
+        for (int index = 0; index < delivered.size(); index++) {
+            Request request = delivered.get(index);
             if (request.sessionId() == null) {
                 byte[] body;
                 try {
@@ -508,9 +675,11 @@ public class HarnessWorkPoll {
                         request.deadline()));
                 continue;
             }
+            int from = index;
             byte[] body = bodyCredentials.restore(request.tenantId(), request.sessionId(), request.exchange().path(),
-                    request.exchange().body(), () -> credentials.issue(request.tenantId(), workspace(request),
-                            request.sessionId(), poll.instanceId(), poll.bootId(), request.placementEpoch()));
+                    request.exchange().body(), () -> credentials.issue(request.tenantId(),
+                            workspace(request, delivered, from, workspaces), request.sessionId(),
+                            poll.instanceId(), poll.bootId(), request.placementEpoch()));
             items.add(new RequestItem(request.requestId(), request.tenantId(), request.sessionId(),
                     request.placementEpoch(), request.exchange().method(), request.exchange().path(),
                     request.exchange().headers(), body, request.deadline()));
@@ -518,10 +687,22 @@ public class HarnessWorkPoll {
         return items;
     }
 
-    private String workspace(Request request) {
-        Placement placement = placements.get(request.tenantId(), request.sessionId());
-        return placement == null || placement.workspaceId() == null
-                ? settings.getSessionStore().getWorkspaceId() : placement.workspaceId();
+    private String workspace(Request request, List<Request> delivered, int from,
+            AtomicReference<Map<SessionKey, String>> cache) {
+        Map<SessionKey, String> resolved = cache.get();
+        if (resolved == null) {
+            Set<SessionKey> sessions = new LinkedHashSet<>();
+            for (int index = from; index < delivered.size(); index++) {
+                Request candidate = delivered.get(index);
+                if (candidate.sessionId() != null) {
+                    sessions.add(new SessionKey(candidate.tenantId(), candidate.sessionId()));
+                }
+            }
+            resolved = placements.findPlacedWorkspaces(sessions);
+            cache.set(resolved);
+        }
+        String workspace = resolved.get(new SessionKey(request.tenantId(), request.sessionId()));
+        return workspace == null ? settings.getSessionStore().getWorkspaceId() : workspace;
     }
 
     private boolean serves(Placement placement, Candidate candidate) {

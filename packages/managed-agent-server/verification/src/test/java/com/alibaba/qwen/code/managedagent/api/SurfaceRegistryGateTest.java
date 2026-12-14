@@ -198,5 +198,11 @@ class SurfaceRegistryGateTest {
                             .WorkspaceTerminalRelayService.class),
                     mock(TerminalTicketStore.class));
         }
+
+        @Bean
+        UserShellController surfaceGateUserShell() {
+            return new UserShellController(
+                    mock(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService.class));
+        }
     }
 }

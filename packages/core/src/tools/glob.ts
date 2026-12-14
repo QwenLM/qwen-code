@@ -36,6 +36,7 @@ import {
   type GlobDirectoryReply,
   type GlobPath,
 } from './glob-search.js';
+import { searchGlobDirectoryNative } from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
@@ -171,6 +172,17 @@ class GlobToolInvocation extends BaseToolInvocation<
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {
+      if (this.config.getUseRipgrep?.() ?? true) {
+        const nativeResult = await searchGlobDirectoryNative(
+          options,
+          this.fileService,
+          signal,
+          this.config.getUseBuiltinRipgrep?.() ?? true,
+        );
+        if (nativeResult !== null) {
+          return nativeResult;
+        }
+      }
       return searchGlobDirectory(options, this.fileService, signal);
     }
 

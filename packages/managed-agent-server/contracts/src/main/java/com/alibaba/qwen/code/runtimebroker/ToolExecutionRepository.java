@@ -170,4 +170,15 @@ public interface ToolExecutionRepository {
     /** Any nonterminal execution still points at this binding generation.
      * UNKNOWN counts as active; terminal uncertainty is not physical stop proof. */
     public boolean hasActiveByBinding(String bindingId, long runtimeGeneration);
+
+    /**
+     * Finds a non-terminal execution currently blocking a shared external
+     * Workspace dispatch slot on this binding generation, prioritizing
+     * {@code UNKNOWN} occupants. Returns {@code null} when no blocker exists.
+     */
+    public default ToolExecutionRecord findSharedSlotBlocker(String bindingId,
+            long runtimeGeneration, String excludingExecutionCallId,
+            boolean sharedRead) {
+        return null;
+    }
 }

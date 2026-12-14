@@ -289,10 +289,7 @@ export function validateReasoningCapabilities(
       : (gpt?.defaultEffort ?? tieredGemini?.defaultEffort);
   const requestedDefault = input.defaultEffort ?? inheritedDefault;
   const shouldClampDefault =
-    input.defaultEffort === undefined ||
-    (known === undefined &&
-      builtinKimi !== undefined &&
-      input.profile === undefined);
+    input.defaultEffort === undefined || builtinKimi !== undefined;
   const defaultEffort =
     requestedDefault && efforts && shouldClampDefault
       ? clampReasoningEffort(requestedDefault, efforts)
