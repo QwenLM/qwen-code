@@ -726,13 +726,6 @@ function charIndexAfterLine(text: string, keptLines: number): number {
   return -1;
 }
 
-/**
- * Synchronous snapshot passed to `onCancelSubmit` so the cancel handler can
- * decide whether the model produced meaningful in-flight content WITHOUT
- * waiting for React state to flush. Closes the race where
- * `pendingHistoryItem` was just set from a stream chunk but the consumer's
- * React-state copy still reads as empty.
- */
 /** What the Mods' `prompt.submit` hooks let in, when they heard a prompt. */
 interface PromptSubmitted {
   /** A rewrite: its text, and the same with its pastes collapsed. */
@@ -740,6 +733,7 @@ interface PromptSubmitted {
   context?: string[];
 }
 
+/** Cancellation snapshot taken before React's pending history renders. */
 export interface CancelSubmitInfo {
   /** `pendingHistoryItemRef.current` captured before any cancel mutation. */
   pendingItem: HistoryItemWithoutId | null;
@@ -775,6 +769,8 @@ export interface CancelSubmitInfo {
    * when the consumer's React history snapshot is still stale.
    */
   turnProducedMeaningfulContent: boolean;
+  /** Whether the cancelled turn still owns a tool batch, including preparation. */
+  hasPendingToolWork: boolean;
   /**
    * True when the cancelled turn was a Goal continuation turn. Such a turn
    * appends a synthetic continuation prompt to the chat history but, unlike a
@@ -1787,16 +1783,18 @@ export const useLlmStream = (
     for (const flushBufferedStreamEvents of flushBufferedStreamEventsRef.current) {
       flushBufferedStreamEvents();
     }
-    // Snapshot AFTER flush, BEFORE any addItem / setPendingHistoryItem(null)
-    // mutate the ref. This is what `onCancelSubmit` consumers (auto-restore
-    // in AppContainer) need to decide whether the model produced meaningful
-    // in-flight content — reading the React-state copy at the consumer
-    // would race with stream chunks that haven't re-rendered yet.
+    // Take the snapshot before abort handlers or history writes can change it.
     const pendingItemAtCancel = pendingHistoryItemRef.current;
+    const foregroundAbortController = abortControllerRef.current;
+    const hasPendingToolWork =
+      foregroundAbortController !== null &&
+      [...continuationOwnersByToolCallIdRef.current.values()].some(
+        (owner) =>
+          owner.foregroundAbortController === foregroundAbortController,
+      );
     turnCancelledRef.current = true;
     submissionLeaseGenerationRef.current += 1;
     setSubmissionInFlight(false);
-    const foregroundAbortController = abortControllerRef.current;
     if (
       foregroundAbortController &&
       !foregroundAbortController.signal.aborted
@@ -1898,6 +1896,7 @@ export const useLlmStream = (
           lastTurnUserItem: lastTurnUserItemRef.current,
           canUndoLastLoggedUserMessage: canUndoLastLoggedUserMessageRef.current,
           turnProducedMeaningfulContent: turnSawContentEventRef.current,
+          hasPendingToolWork,
           wasGoalTurn: activeGoalTurnRef.current !== null,
           wasModPromptTurn: modPromptTurnRef.current,
         });

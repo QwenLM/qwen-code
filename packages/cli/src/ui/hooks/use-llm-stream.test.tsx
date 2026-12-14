@@ -10720,6 +10720,7 @@ describe('useLlmStream', () => {
       });
       // Ensure we do NOT call back to the API after the initial tool request.
       expect(mockSendMessageStream).toHaveBeenCalledOnce();
+      expect(result.current.streamingState).toBe(StreamingState.Idle);
     });
   });
 
@@ -12981,6 +12982,55 @@ describe('useLlmStream', () => {
       await turn;
     });
     expect(result.current.streamingState).toBe(StreamingState.Idle);
+  });
+
+  it('cancels a tool batch that is preparing before any tool is visible', async () => {
+    const client = new MockedLlmClientClass(mockConfig);
+    const onCancelSubmit = vi.fn();
+    const { result } = renderTestHook([], client, undefined, onCancelSubmit);
+    const request: ToolCallRequestInfo = {
+      callId: 'preparing-read',
+      name: 'read_file',
+      args: { path: '/tmp/read.txt' },
+      isClientInitiated: false,
+      prompt_id: 'preparing-turn',
+    };
+    const { turn } = await startToolTurn(result, client, [request]);
+    const signal = mockScheduleToolCalls.mock.lastCall?.[1] as AbortSignal;
+    expect(result.current.streamingState).toBe(StreamingState.Responding);
+    expect(signal.aborted).toBe(false);
+
+    act(() => {
+      expect(result.current.cancelOngoingRequest()).toBe(true);
+    });
+    expect(signal.aborted).toBe(true);
+
+    await settleToolBatch([
+      {
+        request,
+        status: 'cancelled',
+        responseSubmittedToLlm: false,
+        response: {
+          callId: request.callId,
+          responseParts: [{ text: 'cancelled' }],
+          error: undefined,
+          errorType: undefined,
+          resultDisplay: '',
+        },
+      },
+    ]);
+    await act(async () => {
+      await turn;
+    });
+
+    expect(mockSendMessageStream).not.toHaveBeenCalled();
+    expect(result.current.streamingState).toBe(StreamingState.Idle);
+    expect(onCancelSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        hasPendingToolWork: true,
+        turnProducedMeaningfulContent: false,
+      }),
+    );
   });
 
   describe('Tool-use summary generation', () => {
