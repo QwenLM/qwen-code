@@ -199,6 +199,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // e6d3557045 alone measures 2,198,703 and the merged tree 2,200,117, the same
 // +1,414, locally on Node 22.22.2 with FORBIDDEN_DOCUMENT_INPUTS passing.
 // Re-track with the same 713 / 1,713 margins.
+//
+// PR #20444 (compact mobile turn headers merged onto main 7c4d944c0fe0):
+// single-path monochrome category icons, narrow two-row TurnCollapseLabel with
+// right-aligned duration and cache-percentage tokens, structured tool summary
+// entries, and zh-CN compact tool labels (interactive trajectory compact
+// strings stay behind trajectory/window-messages.transcript-stub.ts) measure
+// 2,205,153 JS bytes identically on host Node 26.12.1 and container Node
+// 22.23.5, with identical third-party inputs and FORBIDDEN_DOCUMENT_INPUTS
+// passing. Re-track with the same 713 / 1,713 margins.
 // Merging main 16171eb9385b into S4/S5 measures 2,137,482 JS bytes on Node
 // 22.23.4 x64 (component CSS 1,935,266, separate), 62,635 below the row above.
 // The drop is upstream's, not a shrinking change here: #20361 renders MCP and
@@ -214,7 +223,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // three lines reach this bundle (the transcript-loaded zh-CN/zh-TW catalogs and
 // toolFormatting), and this branch's files are unchanged since the row above.
 // Third-party inputs are identical and FORBIDDEN_DOCUMENT_INPUTS passes.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_137_568;
+// Merging main 77b7fea67ec6 (#20444 compact turn headers, #20379 branch badge
+// polish, #20486 cached Managed tool details) measures 2,142,430 JS bytes on the
+// same Node 22.23.4 x64, component CSS 1,938,878. The +4,862 JS / +3,612 CSS is
+// main's own: this branch's content is unchanged across the measurement, and
+// every line the merge touched in the two transcript-loaded zh catalogs equals
+// main's addition line for line. Third-party inputs are identical and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_142_430;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
