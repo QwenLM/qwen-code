@@ -39,6 +39,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -80,6 +81,7 @@ public final class RocketMqEventClients {
             String secretKey,
             String capabilityProbeGroup,
             String wakeBootstrapLiteTopic,
+            int wakeBootstrapShards,
             String wakeBootstrapGroup,
             String ownerGroup) {
         static EndpointConfig from(ManagedAgentSettings.EventTransport config) {
@@ -91,7 +93,8 @@ public final class RocketMqEventClients {
                     StringUtils.trimToEmpty(config.getAccessKey()),
                     StringUtils.trimToEmpty(config.getSecretKey()),
                     config.getCapabilityProbeGroup(),
-                    config.getWakeBootstrapLiteTopic(),
+                    StringUtils.trimToEmpty(config.getWakeBootstrapLiteTopic()),
+                    config.getWakeBootstrapShards(),
                     config.getWakeBootstrapGroup(),
                     config.getOwnerGroup());
         }
@@ -100,6 +103,7 @@ public final class RocketMqEventClients {
         public String toString() {
             return "EndpointConfig[endpoints=" + endpoints + ", topic=" + topic
                     + ", namespace=" + namespace + ", sslEnabled=" + sslEnabled
+                    + ", wakeBootstrapShards=" + wakeBootstrapShards
                     + ", aclConfigured=" + (StringUtils.isNotBlank(accessKey) && StringUtils.isNotBlank(secretKey))
                     + "]";
         }
@@ -245,7 +249,7 @@ public final class RocketMqEventClients {
     public LiteTopicEventTransport journal(Publisher publisher, ManagedAgentSettings properties) {
         var config = properties.getEventTransport();
         return new LiteTopicEventTransport(publisher::current, provider, StringUtils.trimToEmpty(config.getTopic()),
-                config.getWakeBootstrapLiteTopic());
+                config.getWakeBootstrapLiteTopic(), config.getWakeBootstrapShards());
     }
 
     public LiteTopicPublicEventTransport publicEvents(Publisher publisher, ManagedAgentSettings properties,
@@ -580,6 +584,7 @@ public final class RocketMqEventClients {
             throw new IllegalStateException(
                     "qwen.managed-agent.event-transport.access-key and secret-key must both be set or both be blank");
         }
+        WakeBootstrapLanes.validate(config.wakeBootstrapLiteTopic(), config.wakeBootstrapShards());
         ClientConfigurationBuilder builder = ClientConfiguration.newBuilder()
                 .setEndpoints(config.endpoints())
                 .enableSsl(config.sslEnabled());
@@ -664,14 +669,20 @@ public final class RocketMqEventClients {
             }
             throw failure;
         }
+        List<String> shards = WakeBootstrapLanes.liteTopics(
+                cfg.wakeBootstrapLiteTopic(), cfg.wakeBootstrapShards());
+        String subscribing = shards.getFirst();
         try {
-            consumer.subscribeLite(cfg.wakeBootstrapLiteTopic());
+            for (String liteTopic : shards) {
+                subscribing = liteTopic;
+                consumer.subscribeLite(liteTopic);
+            }
         } catch (ClientException | RuntimeException failure) {
             closeQuietly(consumer, failure);
             if (hasCause(failure, InternalErrorException.class, ProxyTimeoutException.class)) {
                 throw new IllegalStateException("the event-transport broker"
                         + " could not subscribe wake bootstrap group " + cfg.wakeBootstrapGroup()
-                        + " to " + cfg.wakeBootstrapLiteTopic() + " on topic " + cfg.topic()
+                        + " to " + subscribing + " on topic " + cfg.topic()
                         + ": check the broker's disk space, message store and HA"
                         + " state, and the proxy-to-broker path, not the group's LITE binding",
                         failure);
@@ -683,7 +694,7 @@ public final class RocketMqEventClients {
                     ForbiddenException.class)) {
                 throw new IllegalStateException("the event-transport wake"
                         + " bootstrap group " + cfg.wakeBootstrapGroup()
-                        + " was refused on " + cfg.wakeBootstrapLiteTopic()
+                        + " was refused on " + subscribing
                         + " on topic " + cfg.topic()
                         + ": check the broker's ACL credentials, quota and flow"
                         + " control, not the group's LITE binding", failure);
@@ -694,7 +705,7 @@ public final class RocketMqEventClients {
             throw new IllegalStateException("the event-transport wake"
                     + " bootstrap group " + cfg.wakeBootstrapGroup()
                     + " could not subscribe "
-                    + cfg.wakeBootstrapLiteTopic() + " on topic "
+                    + subscribing + " on topic "
                     + cfg.topic() + ": pre-create it as a LITE group"
                     + " bound to the topic (mqadmin updateSubGroup -c"
                     + " <cluster> -g " + cfg.wakeBootstrapGroup()
