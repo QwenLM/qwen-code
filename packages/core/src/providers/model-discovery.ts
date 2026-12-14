@@ -300,10 +300,18 @@ function matchDiscoveredModel(
   }
   const lower = trimmed.toLowerCase();
   const normalizedTarget = normalize(trimmed);
+  const targetQualified = trimmed.includes('/');
   return (
     findUnambiguous(models, (entry) => entry.id === trimmed) ??
     findUnambiguous(models, (entry) => entry.id.toLowerCase() === lower) ??
-    findUnambiguous(models, (entry) => normalize(entry.id) === normalizedTarget)
+    // Prefix-insensitive matching needs one unqualified side: `team-a/x` and
+    // `team-b/x` name two different models, so neither lends its window.
+    findUnambiguous(
+      models,
+      (entry) =>
+        (!targetQualified || !entry.id.includes('/')) &&
+        normalize(entry.id) === normalizedTarget,
+    )
   );
 }
 

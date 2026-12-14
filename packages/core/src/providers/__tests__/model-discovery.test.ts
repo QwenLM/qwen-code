@@ -507,6 +507,29 @@ describe('probeServerContextWindow', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('inherits no window from a differently prefixed qualified served id', async () => {
+    fetchWithPolicyMock
+      .mockResolvedValueOnce(
+        response({
+          data: [{ id: 'team-b/Qwen3.6-35B-A3B', max_model_len: 1_000_000 }],
+        }),
+      )
+      .mockResolvedValueOnce(response({}, 404));
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'team-a/Qwen3.6-35B-A3B',
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(fetchWithPolicyMock).toHaveBeenNthCalledWith(
+      2,
+      'http://127.0.0.1:8080/props',
+      expect.anything(),
+    );
+  });
+
   it('inherits no window from an unrelated sole served model', async () => {
     fetchWithPolicyMock
       .mockResolvedValueOnce(
@@ -561,6 +584,26 @@ describe('probeServerContextWindow', () => {
       probeServerContextWindow({
         baseUrl: 'http://127.0.0.1:8080/v1',
         modelId: 'Qwen3.6-35B-A3B',
+      }),
+    ).resolves.toBe(262_144);
+
+    expect(fetchWithPolicyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches an unqualified served id when the request carries the prefix', async () => {
+    fetchWithPolicyMock.mockResolvedValueOnce(
+      response({
+        data: [
+          { id: 'Qwen3.6-35B-A3B', max_model_len: 262_144 },
+          { id: 'team-b/Qwen3.5-9B', max_model_len: 32_768 },
+        ],
+      }),
+    );
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'Qwen/Qwen3.6-35B-A3B',
       }),
     ).resolves.toBe(262_144);
 
