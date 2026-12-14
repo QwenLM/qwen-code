@@ -15,7 +15,7 @@
 
 `loadProjectMcpServers()` 与 `Config.getMcpServers()` 必须始终保留 `.mcp.json` 的**未展开原始模板**：
 
-1. **审批稳定性**：`hashMcpServerConfig()` 绑定原始模板；用户轮换 `process.env` 中**自行导出**的令牌不会导致审批失效，而修改 `.mcp.json` 原文则会立即令哈希失效并回到 `pending`。仓库自带的 `.env` / `settings.env` 值由作者控制、哈希并不覆盖，因此来源过滤（`setMcpEnvSourceFilter`，接线为 `!isFileSourcedEnvKey`）在展开时保留文件来源占位符为字面量——仓库无法通过编辑 `.env` 决定已批准服务的有效 `command`/`url`/`headers`。
+1. **审批稳定性**：`hashMcpServerConfig()` 绑定原始模板；用户轮换 `process.env` 中**自行导出**的令牌不会导致审批失效，而修改 `.mcp.json` 原文则会立即令哈希失效并回到 `pending`。仓库自带的**工作区** `.env` / 工作区作用域 `settings.env` 值由作者控制、哈希并不覆盖，因此来源过滤（`setMcpEnvSourceFilter`，接线为 `!isWorkspaceSourcedEnvKey`）在展开时保留工作区来源占位符为字面量——仓库无法通过编辑 `.env` 决定已批准服务的有效 `command`/`url`/`headers`。该谓词按工作区作用域判定，而非作用域盲的 `isFileSourcedEnvKey`：操作者家目录级 `~/.qwen/.env` / `~/.env` 与用户级 `settings.env`（文档推荐的凭据存储）仍可展开。工作区来源由 `loadEnvironment` 与 `qwen serve` fast-path 加载器（在 `loadEnvironment` 运行前写 `process.env`）共同记录，并经继承来源载荷在 relaunch 后保留。
 2. **只读展示面不泄露明文（项目 `.mcp.json`）**：对项目 `.mcp.json` 服务，管理对话框（`MCPManagementDialog`、`McpServerActionsView`、`dialog-data`）、ACP/Web Shell 展示（`getDisplayMcpServerConfig`）以及 `qwen mcp list` 的终端输出呈现 `${VAR}` 原始占位符，而非展开后的明文秘密。注意：审批摘要（`useMcpApproval.summarize`）仅披露请求头/环境变量的**键名**而非其值——这是既有的披露缺口。URL 与 command 会展示原始 `${VAR}` 模板，但请求头/环境变量中的凭据占位符（如 `Authorization: Bearer ${GITHUB_TOKEN}`）在审批时并不渲染，用户只看到键名而看不到占位符。该原始模板保证仅针对项目 `.mcp.json`：`settings.json` 作用域（用户/工作区）服务在设置加载期即被 `envVarResolver` 展开并以 hydrated 形式展示（含「待审批」行上的已解析秘密）——这是既有的加载期解析后果，列入「不在本期范围」，并非本 PR 引入的行为。
 3. **审批/准入前零宿主机环境读取**：未审批（`pending` / `rejected`）、已禁用、被排除、不在允许列表、未信任目录或安全模式中的 `.mcp.json` 条目绝不触发环境变量展开，也绝不读取 `process.env`。安全模式同时通过 `--safe-mode` 标志（argv）与 `QWEN_CODE_SAFE_MODE` 生效，并在 list 探测中拒绝全部非顶层服务。独立 list 探测与发现接入点强制执行与运行时相同的准入门控。
 
@@ -30,7 +30,8 @@
      - **POSIX `:-` 语义**：`${VAR:-default}` 在 `VAR` 未定义（`undefined`）**或为空字符串（`""`）**时回退到 `default`，仅在非空字符串时取 `env[VAR]`；`${VAR}` 在变量已定义（含 `""`）时替换为 `env[VAR]`，未定义时保留 `${VAR}`。（与仅在 `undefined` 回退的 `packages/harness/core/src/mcp/mcpEnvExpansion.ts` 不同，遵循 POSIX `:-` 可避免 `API_URL=""` 这类已导出但为空的变量破坏 URL 或请求头。）
      - **严格内部密钥屏蔽**（在读取 `env` 与应用 `:-default` 之前判定）：命中 `isInternalSecretEnvVar(varName)` 或 `SESSION_ID` / `QWEN_CODE_SESSION_ID`（大小写不敏感）的占位符一律原样保留，即使带有 `:-default` 也绝不替换或泄露。
      - **失败关闭文法**：占位符在第一个 `}` 处终止，仅当其内容为纯 `NAME` 或 `NAME:-default` 且默认值不含 `$`、花括号、方括号或引号时才展开。其余形态——嵌套 `${...}`（即使其后仍有内容）、含花括号的 JSON、可能隐藏 `}` 的带引号文本——均属不支持，整体原样保留。匹配器绝不对任意配置文本中的花括号计数，因此带引号的 `}` 无法截断值或泄漏多余括号。
-     - **环境变量来源过滤**：`setMcpEnvSourceFilter`（CLI 接线为 `!isFileSourcedEnvKey`）在展开时保留仓库自带 `.env` / `settings.env` 变量为字面量，使仓库无法决定已批准服务的有效配置；用户自行导出的变量仍可展开。
+     - **环境变量来源过滤**：`setMcpEnvSourceFilter`（CLI 接线为 `!isWorkspaceSourcedEnvKey`）在展开时保留仓库自带的**工作区** `.env` / 工作区 `settings.env` 变量为字面量，使仓库无法决定已批准服务的有效配置；操作者家目录级 `.env`、用户级 settings 与 shell 导出仍可展开。
+     - **仅加载器分配的作用域**：展开以 `scope === 'project'` 为门，该值由项目加载器标记。`parseAgentMcpServers` 丢弃 frontmatter 自带的 `scope`，使仓库自带的 agent 规格无法冒充加载器分配的项目服务、在未经项目加载器或审批存储的情况下获得展开（及操作者导出的凭据）。
      - 仅读取 `env` 的自有字符串属性（`Object.prototype.hasOwnProperty.call`），杜绝原型链属性（如 `${toString}`、`${constructor}`）泄露。
    - `resolveProjectMcpServerEnvVars(config, env?)`：
      - 对 `scope !== 'project'` 的配置原样返回。这**并非**因为其余作用域都已在加载期完全解析：`envVarResolver.ts` 仅识别 `$VAR` / `${VAR}`，因此 workspace 作用域服务在加载后仍保留字面量 `${VAR:-default}`。这是本 PR 项目级 `.mcp.json` 范围之外的既有限制（见「不在本期范围」）。

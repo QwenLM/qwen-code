@@ -62,9 +62,10 @@ import {
   ENV_WAS_RECOVERED,
   SETTINGS_DIRECTORY_NAME,
   getHomeEnvFallbackVars,
-  isFileSourcedEnvKey,
+  isWorkspaceSourcedEnvKey,
   loadEnvironment,
   preResolveHomeEnvOverrides,
+  recordWorkspaceSourcedEnvKeys,
 } from './environment.js';
 import {
   DEFAULT_DARK_THEME_NAME,
@@ -1763,11 +1764,17 @@ function readSettingsLayers(
   // the settings to avoid a cycle
   if (!opts.skipLoadEnvironment) {
     loadEnvironment(tempMergedSettings, workspaceDir);
-    // Repo-committed `.env` / `settings.env` values are author-controlled and
-    // must not decide an approved project MCP server's effective config (the
-    // approval hash binds the raw template). Keep file-sourced placeholders
-    // literal during post-approval expansion; operator exports still expand.
-    setMcpEnvSourceFilter((key) => !isFileSourcedEnvKey(key));
+    // The workspace-scope `settings.env` block is repo-controlled too; record it
+    // (only when trusted, since an untrusted workspace's settings are stripped).
+    if (isTrusted) {
+      recordWorkspaceSourcedEnvKeys(Object.keys(workspaceSettings.env ?? {}));
+    }
+    // Repo-committed workspace `.env` / `settings.env` values are author-controlled
+    // and must not decide an approved project MCP server's effective config (the
+    // approval hash binds the raw template). Keep workspace-sourced placeholders
+    // literal during post-approval expansion; the operator's home-level `.env`,
+    // user-scope settings, and shell exports still expand (rotation stability).
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
     // `verifyPr` is a workspace-restricted root, so the merged value already
     // excludes a cloned repository's choice of publishing target.
     applyVerifyPrCoordinateEnv(tempMergedSettings.verifyPr);

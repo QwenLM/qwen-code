@@ -13,9 +13,11 @@ import {
   findEnvFiles,
   hasLoadedEnvironmentValues,
   isFileSourcedEnvKey,
+  isWorkspaceSourcedEnvKey,
   loadEnvironment,
   preResolveHomeEnvOverrides,
   readProjectEnvFiles,
+  recordWorkspaceSourcedEnvKeys,
   reloadEnvironment,
   resetEnvironmentTrackingForTesting,
   resetHomeEnvBootstrapForTesting,
@@ -141,6 +143,9 @@ const TRACKED_ENV = [
   'DASHSCOPE_PROXY_BASE_URL',
   'QWEN_TEST_PROVIDER_KEY',
   'DEMO_VAR',
+  'MCP_WS_PROBE',
+  'MCP_HOME_PROBE',
+  'MCP_WS_SETTINGS_PROBE',
   'QWEN_CODE_MODELS_DEV_URL',
   // The CLI test setup exports QWEN_CODE_MODELS_DEV=off process-wide, so the
   // switch keys must be cleared per test (and restored after) for an
@@ -582,12 +587,12 @@ describe('relaunch environment provenance', () => {
       }
       loadEnvironment(settings, workspace);
       expect(JSON.parse(process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE]!)).toEqual(
-        { dotEnv: [], settingsEnv: [] },
+        { dotEnv: [], settingsEnv: [], workspace: [] },
       );
       expect(process.env[keys[1]]).not.toBe(forged);
       reloadEnvironment(settings, workspace);
       expect(JSON.parse(process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE]!)).toEqual(
-        { dotEnv: [], settingsEnv: [] },
+        { dotEnv: [], settingsEnv: [], workspace: [] },
       );
       expect(process.env[keys[1]]).not.toBe(forged);
       const snapshot = buildRuntimeEnvironment(settings, workspace, {});
@@ -606,6 +611,38 @@ describe('relaunch environment provenance', () => {
       expect(process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE]).toBeUndefined();
     },
   );
+});
+
+describe('workspace-sourced provenance for MCP env expansion', () => {
+  it('marks workspace .env keys workspace-sourced but leaves home .env keys expandable', () => {
+    resetEnvironmentTrackingForTesting();
+    const workspace = makeWorkspace();
+    // Repo-controlled workspace .env.
+    fs.writeFileSync(path.join(workspace, '.env'), 'MCP_WS_PROBE=repo-value\n');
+    // Operator-controlled home-level .env (the documented credential store).
+    fs.mkdirSync(path.join(os.homedir(), '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(os.homedir(), '.qwen', '.env'),
+      'MCP_HOME_PROBE=operator-value\n',
+    );
+    loadEnvironment(testSettings({}), workspace);
+    expect(process.env['MCP_WS_PROBE']).toBe('repo-value');
+    expect(process.env['MCP_HOME_PROBE']).toBe('operator-value');
+    // Both are file-sourced, but only the workspace one is repo-controlled.
+    expect(isFileSourcedEnvKey('MCP_WS_PROBE')).toBe(true);
+    expect(isFileSourcedEnvKey('MCP_HOME_PROBE')).toBe(true);
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_PROBE')).toBe(true);
+    expect(isWorkspaceSourcedEnvKey('MCP_HOME_PROBE')).toBe(false);
+  });
+
+  it('marks the workspace-scope settings.env block workspace-sourced via the settings-load recorder', () => {
+    resetEnvironmentTrackingForTesting();
+    // loadEnvironment receives the merged settings.env and cannot attribute a
+    // scope; loadSettings records the workspace-scope block through this recorder.
+    recordWorkspaceSourcedEnvKeys(['MCP_WS_SETTINGS_PROBE']);
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
+    expect(isWorkspaceSourcedEnvKey('MCP_HOME_PROBE')).toBe(false);
+  });
 });
 
 describe('update download source environment', () => {

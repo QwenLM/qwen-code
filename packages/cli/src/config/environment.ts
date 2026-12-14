@@ -80,15 +80,26 @@ function isReloadExcludedKey(key: string): boolean {
 
 const dotEnvSourcedKeys = new Set<string>();
 const settingsEnvSourcedKeys = new Set<string>();
+// Keys whose effective value came from a WORKSPACE-supplied file (a `.env` at
+// or under the workspace, or the workspace-scope `settings.env`). Unlike the
+// scope-blind `isFileSourcedEnvKey`, this distinguishes repo-controlled values
+// from the operator's own home-level `.env` / user-scope settings, so post-
+// approval MCP env expansion can refuse repo values without breaking the
+// documented user-home credential workflow.
+const workspaceSourcedKeys = new Set<string>();
 // Inherited provenance marks trust, not ownership of this process's reload scope.
 const inheritedDotEnvKeys = new Set<string>();
 const inheritedSettingsEnvKeys = new Set<string>();
+const inheritedWorkspaceKeys = new Set<string>();
 
 // Validate inherited metadata before loading files, then preserve it for child CLIs.
 const inheritedProvenance = process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
 delete process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
 if (inheritedProvenance) {
   const sources: unknown = JSON.parse(inheritedProvenance);
+  const workspaceRaw = (sources as Record<string, unknown> | null)?.[
+    'workspace'
+  ];
   if (
     !sources ||
     typeof sources !== 'object' ||
@@ -97,12 +108,19 @@ if (inheritedProvenance) {
     !Array.isArray(sources.dotEnv) ||
     !Array.isArray(sources.settingsEnv) ||
     !sources.dotEnv.every((key) => typeof key === 'string') ||
-    !sources.settingsEnv.every((key) => typeof key === 'string')
+    !sources.settingsEnv.every((key) => typeof key === 'string') ||
+    (workspaceRaw !== undefined &&
+      (!Array.isArray(workspaceRaw) ||
+        !workspaceRaw.every((key) => typeof key === 'string')))
   ) {
     throw new Error('Invalid inherited environment provenance.');
   }
   for (const key of sources.dotEnv) inheritedDotEnvKeys.add(key);
   for (const key of sources.settingsEnv) inheritedSettingsEnvKeys.add(key);
+  // Older relaunch payloads predate workspace provenance; treat absence as empty.
+  if (Array.isArray(workspaceRaw)) {
+    for (const key of workspaceRaw) inheritedWorkspaceKeys.add(key);
+  }
   Object.assign(process.env, getRelaunchEnvProvenance());
 }
 
@@ -173,8 +191,31 @@ export function getRelaunchEnvProvenance(): Record<string, string> {
       settingsEnv: [
         ...new Set([...inheritedSettingsEnvKeys, ...settingsEnvSourcedKeys]),
       ],
+      workspace: [
+        ...new Set([...inheritedWorkspaceKeys, ...workspaceSourcedKeys]),
+      ],
     }),
   };
+}
+
+/**
+ * Whether a key's effective value came from a workspace-supplied file (repo
+ * `.env` / workspace `settings.env`). Used by post-approval MCP env expansion to
+ * refuse repo-controlled values while still expanding the operator's home-level
+ * `.env` and user-scope settings credentials.
+ */
+export function isWorkspaceSourcedEnvKey(key: string): boolean {
+  return workspaceSourcedKeys.has(key) || inheritedWorkspaceKeys.has(key);
+}
+
+/**
+ * Records keys whose effective value was supplied by a workspace file. Called by
+ * the serve fast-path loader (which writes `process.env` before `loadEnvironment`
+ * runs and therefore cannot rely on it to mark provenance) and by settings load
+ * for the workspace-scope `settings.env` block.
+ */
+export function recordWorkspaceSourcedEnvKeys(keys: Iterable<string>): void {
+  for (const key of keys) workspaceSourcedKeys.add(key);
 }
 
 const lastReloadSnapshot = new Map<string, string>();
@@ -276,8 +317,10 @@ export function resetEnvironmentTrackingForTesting(): void {
   resetEnvironmentSnapshotForTesting();
   dotEnvSourcedKeys.clear();
   settingsEnvSourcedKeys.clear();
+  workspaceSourcedKeys.clear();
   inheritedDotEnvKeys.clear();
   inheritedSettingsEnvKeys.clear();
+  inheritedWorkspaceKeys.clear();
   requestTimeEnvKeys.clear();
   delete process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
   lastReloadSnapshot.clear();
@@ -852,6 +895,11 @@ export function loadEnvironment(
       if (isEffectivelyUnset) {
         process.env[key] = envFile.parsedEnv[key];
         dotEnvSourcedKeys.add(key);
+        // A workspace-supplied file (not the operator's home-level .env) is
+        // repo-controlled: record it so MCP expansion can refuse it.
+        if (!envFile.isHomeScopedEnvFile) {
+          workspaceSourcedKeys.add(key);
+        }
       }
       // Seed snapshot with ALL parsed keys (not just written ones)
       // so child processes can detect deletions on first reload.

@@ -37,6 +37,7 @@ import {
 } from '../config/trust-precedence.js';
 import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
 import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
+import { recordWorkspaceSourcedEnvKeys } from '../config/environment.js';
 import type { Settings } from '../config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 
@@ -336,6 +337,12 @@ export function loadServeFastPathEnvironment(
         }
         if (!Object.hasOwn(process.env, key)) {
           process.env[key] = parsedEnv[key];
+          // The fast-path writes process.env before loadEnvironment runs, so it
+          // must record workspace provenance itself (loadEnvironment's
+          // no-override rule cannot retro-mark keys already present).
+          if (!isHomeScopedEnvFile) {
+            recordWorkspaceSourcedEnvKeys([key]);
+          }
         }
       }
       rejectedLoaderKeys.push(
@@ -357,6 +364,8 @@ export function loadServeFastPathEnvironment(
       if (isLoaderEnvKey(key)) continue;
       if (!Object.hasOwn(process.env, key) && typeof value === 'string') {
         process.env[key] = value;
+        // Fast-path settings are workspace-scope; record repo provenance.
+        recordWorkspaceSourcedEnvKeys([key]);
       }
     }
     rejectedLoaderKeys.push(
