@@ -6,7 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
-import { formatDiskDiagnosticsText } from './daemon-disk-copy';
+import {
+  ENGLISH_FRESHNESS_LABELS,
+  formatDiskDiagnosticsText,
+} from './daemon-disk-copy';
 import { makeDaemonStatusReport } from './daemon-status-test-fixtures';
 
 const makeSummaryReport = makeDaemonStatusReport;
@@ -265,6 +268,37 @@ describe('daemon-status-export disk freshness', () => {
     expect(stalledPartial).toContain(
       '(partial sample; no reading since 2026-12-10T09:59:59.000Z; last attempt 2026-12-10T10:00:29.000Z)',
     );
+  });
+
+  it('reads the pending attempt phrase from the shared table, not a local literal', () => {
+    // The rendered string is identical either way, so only a table edit can
+    // tell the two wirings apart: re-inlining the literal must fail here.
+    const base = makeSummaryReport();
+    const original = ENGLISH_FRESHNESS_LABELS.lastAttempt;
+    ENGLISH_FRESHNESS_LABELS.lastAttempt = (iso) => `TABLE-OWNED ${iso}`;
+    try {
+      const text = formatDaemonDiagnosticsSummary({
+        report: makeSummaryReport({
+          runtime: {
+            ...base.runtime,
+            diskSpace: {
+              enabled: true,
+              level: 'ok',
+              sampledAtMs: 0,
+              tickSampledAtMs: Date.parse('2026-12-10T09:59:59.000Z'),
+              mounts: [],
+            } as never,
+          },
+        }),
+        effectiveStatus: 'ok',
+        issues: [],
+      });
+      expect(text).toContain(
+        'Level: not yet sampled (TABLE-OWNED 2026-12-10T09:59:59.000Z)',
+      );
+    } finally {
+      ENGLISH_FRESHNESS_LABELS.lastAttempt = original;
+    }
   });
 
   it('uses one spelling of each reading-age clause across both paste surfaces', () => {

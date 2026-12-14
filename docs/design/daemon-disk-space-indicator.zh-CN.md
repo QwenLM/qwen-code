@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-状态：已随 #19842 合入（2026-12-10）；合入后第 2–14 轮评审加固经 #19927 与 #20175 落地，携带读数跟进 #20405 于 2026-12-14 合入（squash `31ecc11ae6be`）。下面第 15 轮是该次合入之后才落地的唯一一条发现。
+状态：已随 #19842 合入（2026-12-10）；合入后第 2–5 轮评审加固经 #19927 落地，第 6–10 轮经 #20175，第 11–14 轮经携带读数跟进 #20405（squash `31ecc11ae6be`，2026-12-14 合入）。下面第 15 轮是在该次合入前一分钟提出、由本跟进 PR 修复的唯一一条发现。
 
 ## 问题
 
@@ -412,8 +412,10 @@
 批准评审在 #20405 合入前一分钟落了一条 P2，因此它随其余改动一起进入了 `main`。在当前 `main` tip 上核实仍成立：导出的 `not yet sampled` 行手写 `last attempt ${state.attempt}`，而同文件的 `stalled` / `stalledPartial` 分支已取自 `ENGLISH_FRESHNESS_LABELS.lastAttempt`，卡片的 pending 分支则取自当前语言的 `lastAttempt`——英语下即同一张表。今日输出逐字节相同，但将来改动共享措辞会更新其余英文站点、却静默落下这一处——正是第 14 轮闭合的那类漂移。
 
 - **已修：该行也改为取自共享措辞。** 在 `packages/**` 全量扫这些标签表措辞，没有别的磁盘新鲜度站点手抄其中任何一条；Load admission 段自带的 `Sampled at:` 行属另一个既有域，不读这张表。两处导出专用字面量刻意保持字面量：`not yet sampled`，因为卡片按设计把该状态拼作 `pending`；以及 `partial` / `partialAfterComplete` 分支里的 `sampled <iso>`，因为卡片把同一证据印成自己的 `Sampled at:` 头部——两者都没有可取用的共享对应项。
-- **见证：两臂实测，而非推断。** 改动共享 `lastAttempt` 措辞，在两臂上都打红 `daemon-status-export.freshness` 与 `daemon-disk-copy` 里**同样的四个用例**；差别在于**哪条断言**失败。在本 head 上，pending 用例失败于它的导出断言，实收 `Level: not yet sampled (LASTATTEMPT ...)`。把导出还原成修前版本、施加同一变异后，该用例改为失败于它的 `stalledPartial` 断言，而 pending 的导出断言通过——也就是说修前没有任何断言抓得住导出自己那份抄写。两个文件均字节级还原，随后四个具名套件重新 37 项通过。
-- 四个具名导出/复制套件 37 项通过、计数不变——该修复保持输出不变。完整 `npm run build` 与完整 `npm run typecheck` 全绿、零 TS 错误；Prettier、ESLint 与 oxlint 干净。具名 15 路径过滤列表在本 head 选中 16 个文件、通过 599 项；CLI 7 文件 138 项；SDK 公开类型围栏 35 项。
+- **见证：两臂实测，而非推断。** 改动共享 `lastAttempt` 措辞，在两臂上都打红 `daemon-status-export.freshness` 与 `daemon-disk-copy` 里**同样的四个用例**；差别在于**哪条断言**失败。在本 head 上，pending 用例失败于它的导出断言，实收 `Level: not yet sampled (LASTATTEMPT ...)`。把导出还原成修前版本、施加同一变异后，该用例改为失败于它的 `stalledPartial` 断言，而 pending 的导出断言通过——也就是说修前没有任何断言抓得住导出自己那份抄写。两个文件均字节级还原，随后四个具名套件重新全绿（当时 37 项，尚未加入下面那条接线用例）。
+- **修正状态行的溯源（评审 R1-1）。** 原句把第 11–14 轮记到 #19927/#20175 名下，但 `git show <squash> -- <本文件>` 显示那四个标题是 `31ecc11ae6be`（#20405）加入的；第 2–5 轮随 `c99523fa3a`（#19927）、第 6–10 轮随 `da6c8287cb`（#20175）。它对第 15 轮的表述也与上方正文相反：状态行说「该次合入之后才落地」，正文说「合入前一分钟提出」。两版现统一为「合入前提出、由本跟进 PR 修复」。
+- **补上这套接线原本缺的 CI 守卫（验证 S1）。** 独立沙箱验证观察到：把那一行生产代码还原后，四个具名套件仍 37/37、整个 `dialogs` 目录全绿——两种写法输出相同，既有断言看不见「改回字面量」。新增 `reads the pending attempt phrase from the shared table, not a local literal`：临时替换表里的 `lastAttempt`，断言导出的 pending 行随之改变，并在 `finally` 中还原。现在改回字面量**恰好只打红这一条用例**，其余 37 条保持绿——同一改动此前让 37 条全绿。
+- 四个具名导出/复制套件 38 项通过——既有 37 项计数不变，加上上面那条接线用例——故生产修复本身保持输出不变。完整 `npm run build` 与完整 `npm run typecheck` 全绿、零 TS 错误；Prettier 与 oxlint 干净，ESLint 亦 exit 0（本仓把 `no-any` / `no-require` 交给 oxlint，故单看 ESLint 不构成这两类规则的证据）。具名 15 路径过滤列表在本 head 选中 16 个文件、通过 600 项。CLI 7 文件 138 项与 SDK 公开类型围栏 35 项测于 `39a6ec26f199`，其生产字节与本 head 相同。
 - 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
 
 ## 开放问题
