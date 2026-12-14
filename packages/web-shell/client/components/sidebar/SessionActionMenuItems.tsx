@@ -15,6 +15,7 @@ import {
   PencilIcon,
   PinIcon,
   RotateCwIcon,
+  SplitIcon,
   Trash2Icon,
   WrenchIcon,
 } from 'lucide-react';
@@ -88,6 +89,7 @@ export function splitBindPrSubActions(
 const icons = {
   copyLink: LinkIcon,
   split: Columns2Icon,
+  branch: SplitIcon,
   rename: PencilIcon,
   pin: PinIcon,
   group: FolderInputIcon,
@@ -126,6 +128,7 @@ const ACTION_GROUP_ORDER: Record<
 > = {
   copyLink: [0, 0],
   split: [0, 1],
+  branch: [0, 2],
   rename: [1, 0],
   pin: [1, 1],
   group: [1, 2],
