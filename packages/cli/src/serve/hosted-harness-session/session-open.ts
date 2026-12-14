@@ -848,6 +848,8 @@ export function registerHostedSessionOpenRoutes({
           cleanupPromptId !== undefined)
       )
         return error(res, 400, 'invalid_mcp_management_attachment');
+      if (body?.['mcpManagementOnly'] === true)
+        return error(res, 409, 'hosted_harness_placement_mismatch');
       if (body?.['lineage'] !== undefined && body['lineage'] !== null)
         return error(res, 400, 'invalid_hosted_lineage');
       const key = resident.managed.authority.sessionHeader.sessionKey;
@@ -856,7 +858,13 @@ export function registerHostedSessionOpenRoutes({
         key.workspaceId !== store.workspaceId
       )
         return error(res, 409, 'hosted_session_already_attached');
-      const eviction = await evictSupersededResident(sessionId, resident);
+      if (resident.storeBaseUrl !== store.baseUrl)
+        return error(res, 409, 'hosted_session_store_mismatch');
+      const eviction = await evictSupersededResident(
+        sessionId,
+        resident,
+        `load:epoch=${placement.placementEpoch}`,
+      );
       if (eviction === 'closing')
         return error(res, 409, 'hosted_session_closing');
       if (eviction === 'busy')

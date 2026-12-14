@@ -64,7 +64,9 @@ const MAX_TURN_SLOTS = 100;
 // Writers renewed after a boot lease lapse re-acquire within this window.
 const BOOT_LEASE_RENEW_SPREAD_MS = 10_000;
 
-function isSupersededPlacementStoreError(cause: unknown): boolean {
+function isSupersededPlacementStoreError(
+  cause: unknown,
+): cause is ManagedSessionStoreHttpError {
   if (!(cause instanceof ManagedSessionStoreHttpError)) return false;
   if (cause.status === 403)
     return cause.remoteCode === 'writer_credential_invalid';
@@ -617,7 +619,22 @@ export function registerHostedHarnessSessionRoutes(
                   session.placement !== undefined &&
                   isSupersededPlacementStoreError(cause)
                 ) {
-                  void evictSupersededResident(id, session);
+                  void evictSupersededResident(
+                    id,
+                    session,
+                    `renewal:${cause.remoteCode}`,
+                  )
+                    .then((outcome) => {
+                      if (outcome !== 'evicted')
+                        writeStderrLineSafe(
+                          `qwen serve: skipped eviction of superseded Hosted Session ${id} (${cause.remoteCode}): ${outcome}.`,
+                        );
+                    })
+                    .catch((evictCause: unknown) =>
+                      writeStderrLineSafe(
+                        `qwen serve: evicting superseded Hosted Session ${id} after ${cause.remoteCode} failed: ${evictCause instanceof Error ? evictCause.message : String(evictCause)}`,
+                      ),
+                    );
                   return;
                 }
                 writeStderrLineSafe(

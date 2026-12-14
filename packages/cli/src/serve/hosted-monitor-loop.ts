@@ -360,6 +360,7 @@ export class HostedMonitorLoop {
 
   abandonLocal(): void {
     this.ended = true;
+    this.settled = true;
     this.disarm();
   }
 

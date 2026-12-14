@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import supertest from 'supertest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHostedHarnessContract } from './hosted-harness-contract.js';
 import type { HostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
 import type { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
@@ -46,6 +46,13 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
   useHostedTextSession();
 
   const pollStops = new Set<() => Promise<void>>();
+
+  beforeEach(() => {
+    // Model a remote HTTP Store whose previous writer lease lapsed so a newer
+    // placement epoch can cold-open even though stopLocal left the evicted
+    // resident's local handle unsealed.
+    state.allowUnsealedTakeover = true;
+  });
 
   afterEach(async () => {
     await Promise.all([...pollStops].map((stop) => stop()));
@@ -73,13 +80,15 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
     // Arm the post-outage spread renewal before the newer placement load lands,
     // then let its timer fire after replacement: it must ignore the evicted
     // epoch-1 resident instead of touching the Store with the dead token.
+    // Math.random() = 0.5 pins the spread timer to exactly 5_000 ms so we
+    // capture that specific timer rather than any unrelated short timer.
     let scheduledRenewal: (() => void) | undefined;
     const realSetTimeout = globalThis.setTimeout;
     const spyTimeout = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
       callback: (...args: unknown[]) => void,
       ms?: number,
     ) => {
-      if (typeof ms === 'number' && ms > 0 && scheduledRenewal === undefined) {
+      if (ms === 5_000 && scheduledRenewal === undefined) {
         scheduledRenewal = () => callback();
         return { unref: () => {} } as unknown as NodeJS.Timeout;
       }
@@ -108,6 +117,7 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
     expect(state.writerLocalStops).toBe(1);
     expect(state.writerRenewalStops).toBe(1);
     expect(state.ownershipTransitions).toEqual([]);
+    expect(state.openedJournals[0]?.writerSealed).toBe(false);
 
     scheduledRenewal!();
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -233,16 +243,270 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
     });
     expect(foreignTenant.status).toBe(409);
     expect(foreignTenant.body.error).toBe('hosted_session_already_attached');
+
+    // Plain mcpManagementOnly cannot cold-open and must refuse without evicting epoch 2.
+    const mcpOnly = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'c'.repeat(32),
+      },
+      harnessPlacement: placement(3),
+      mcpManagementOnly: true,
+    });
+    expect(mcpOnly.status).toBe(409);
+    expect(mcpOnly.body.error).toBe('hosted_harness_placement_mismatch');
+
+    // A drifted Store baseUrl at epoch 3 must refuse with store_mismatch without evicting epoch 2.
+    const driftedStore = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: {
+        ...store(),
+        baseUrl: 'http://127.0.0.1:49999',
+        writerToken: 'c'.repeat(32),
+      },
+      harnessPlacement: placement(3),
+      passiveManagedRuntimeRecovery: true,
+    });
+    expect(driftedStore.status).toBe(409);
+    expect(driftedStore.body.error).toBe('hosted_session_store_mismatch');
     expect(state.writerLocalStops).toBe(localStopsAfterUpgrade);
   });
 
-  it('evicts a superseded resident when post-lapse writer renewal meets a placement credential refusal', async () => {
-    const server = await app(false, 'pod-a', true, {
-      maxSessions: 1,
-      idleSuspendMs: 120,
-      suspendRetryBaseMs: 5,
-      suspendRetryCap: 2,
+  it.each([
+    [403, 'writer_credential_invalid'],
+    [409, 'harness_placement_changed'],
+    [409, 'harness_placement_released'],
+    [409, 'managed_session_writer_conflict'],
+  ] as const)(
+    'evicts a superseded resident when post-lapse writer renewal meets %i %s',
+    async (status, remoteCode) => {
+      const server = await app(false, 'pod-a', true, {
+        maxSessions: 1,
+        idleSuspendMs: 120,
+        suspendRetryBaseMs: 5,
+        suspendRetryCap: 2,
+      });
+      const created = await headers(supertest(server).post('/session')).send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: {
+          ...store(),
+          writerToken: 'a'.repeat(32),
+        },
+        harnessPlacement: placement(1),
+      });
+      expect(created.status).toBe(200);
+
+      const registration = registrationOf(server);
+      expect(registration.owns(SESSION_ID)).toBe(true);
+      expect(registration.freeClaimSlots()).toBe(0);
+
+      state.writerRenewalError = () =>
+        new ManagedSessionStoreHttpError(
+          status,
+          remoteCode,
+          `Refused with ${remoteCode}.`,
+        );
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+      try {
+        registration.renewWriters();
+        await vi.waitFor(() => {
+          expect(registration.owns(SESSION_ID)).toBe(false);
+          expect(registration.freeClaimSlots()).toBe(1);
+        });
+      } finally {
+        random.mockRestore();
+      }
+
+      expect(state.writerLocalStops).toBe(1);
+      expect(state.ownershipTransitions).toEqual([]);
+      expect(state.openedJournals[0]?.writerSealed).toBe(false);
+
+      // Wait past idleSuspendMs: the disarmed timer must not fire or block the gate.
+      await new Promise((resolve) => setTimeout(resolve, 220));
+      expect(registration.suspensionStats().blockedTeardowns).toBe(0);
+      expect(registration.suspensionStats().cleanSuspensions).toBe(0);
+
+      state.writerRenewalError = undefined;
+      const reclaimed = await headers(
+        supertest(server).post(`/session/${SESSION_ID}/load`),
+      ).send({
+        managedSessionStore: {
+          ...store(),
+          writerToken: 'c'.repeat(32),
+        },
+        harnessPlacement: placement(3),
+        passiveManagedRuntimeRecovery: true,
+      });
+      expect(reclaimed.status).toBe(200);
+    },
+  );
+
+  it('evicts a lifecycle-attached resident whose mcpClosing flag stays true while idle', async () => {
+    const server = await app(true, 'pod-a');
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'a'.repeat(32),
+      },
+      harnessPlacement: placement(1),
+      toolProfile: 'hosted-workspace-shell/1',
     });
+    expect(created.status).toBe(200);
+
+    const attachedLifecycle = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'a'.repeat(32),
+      },
+      harnessPlacement: placement(1),
+      toolProfile: 'hosted-workspace-shell/1',
+      lifecycleAuthority: { operationId: 'op-1', claimGeneration: 1 },
+      lifecycleProtocolVersion: 2,
+    });
+    expect(attachedLifecycle.status).toBe(200);
+
+    const upgraded = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'b'.repeat(32),
+      },
+      harnessPlacement: placement(2),
+      toolProfile: 'hosted-workspace-shell/1',
+      passiveManagedRuntimeRecovery: true,
+    });
+    expect(upgraded.status).toBe(200);
+    expect(state.writerLocalStops).toBe(1);
+    expect(state.openedJournals[0]?.writerSealed).toBe(false);
+  });
+
+  it('aborts an active Turn when evicting a superseded resident', async () => {
+    const server = await app(false, 'pod-a');
+    let modelStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      modelStarted = resolve;
+    });
+    let aborted = false;
+    state.model.mockImplementationOnce(
+      ({ signal }) =>
+        new Promise((_resolve, reject) => {
+          modelStarted();
+          signal.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              reject(new Error('aborted'));
+            },
+            { once: true },
+          );
+        }),
+    );
+
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'a'.repeat(32),
+      },
+      harnessPlacement: placement(1),
+    });
+    expect(created.status).toBe(200);
+
+    const prompt = [{ type: 'text', text: 'in-flight turn' }];
+    const prompted = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/prompt`),
+    )
+      .set('X-Qwen-Client-Id', created.body.clientId as string)
+      .send({
+        promptId: PROMPT_ID,
+        prompt,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      });
+    expect(prompted.status).toBe(202);
+    await started;
+
+    const upgraded = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'b'.repeat(32),
+      },
+      harnessPlacement: placement(2),
+      passiveManagedRuntimeRecovery: true,
+      cancellationTakeover: true,
+      cancellationPromptId: PROMPT_ID,
+    });
+    expect(upgraded.status).toBe(200);
+    expect(aborted).toBe(true);
+    expect(state.writerLocalStops).toBe(1);
+    expect(state.openedJournals[0]?.writerSealed).toBe(false);
+  });
+
+  it('refuses eviction with closing while an ordinary detach is in flight', async () => {
+    const server = await app(false, 'pod-a');
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'a'.repeat(32),
+      },
+      harnessPlacement: placement(1),
+    });
+    expect(created.status).toBe(200);
+
+    let releaseDetach!: () => void;
+    let detachEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      detachEntered = resolve;
+    });
+    state.authorizeOrdinary.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          detachEntered();
+          releaseDetach = () => resolve(undefined);
+        }),
+    );
+
+    const detaching = headers(
+      supertest(server).post(`/session/${SESSION_ID}/detach`),
+    )
+      .set('X-Qwen-Client-Id', created.body.clientId as string)
+      .send({})
+      .then((res) => res);
+    await entered;
+
+    const duringClose = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'b'.repeat(32),
+      },
+      harnessPlacement: placement(2),
+      passiveManagedRuntimeRecovery: true,
+    });
+    expect(duringClose.status).toBe(409);
+    expect(duringClose.body.error).toBe('hosted_session_closing');
+    expect(state.writerLocalStops).toBe(0);
+
+    releaseDetach();
+    expect((await detaching).status).toBe(204);
+  });
+
+  it('completes 403-driven eviction without leaking in-flight state if stopWriterRenewal throws', async () => {
+    const server = await app(false, 'pod-a', true, { maxSessions: 1 });
     const created = await headers(supertest(server).post('/session')).send({
       sessionId: SESSION_ID,
       sessionScope: 'thread',
@@ -255,15 +519,13 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
     expect(created.status).toBe(200);
 
     const registration = registrationOf(server);
-    expect(registration.owns(SESSION_ID)).toBe(true);
-    expect(registration.freeClaimSlots()).toBe(0);
-
     state.writerRenewalError = () =>
       new ManagedSessionStoreHttpError(
         403,
         'writer_credential_invalid',
         'The writer credential is not valid for this Session.',
       );
+    state.writerRenewalStopError = () => new Error('writer already fenced');
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     try {
       registration.renewWriters();
@@ -274,27 +536,7 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
     } finally {
       random.mockRestore();
     }
-
     expect(state.writerLocalStops).toBe(1);
-    expect(state.ownershipTransitions).toEqual([]);
-
-    // Wait past idleSuspendMs: the disarmed timer must not fire or block the gate.
-    await new Promise((resolve) => setTimeout(resolve, 220));
-    expect(registration.suspensionStats().blockedTeardowns).toBe(0);
-    expect(registration.suspensionStats().cleanSuspensions).toBe(0);
-
-    state.writerRenewalError = undefined;
-    const reclaimed = await headers(
-      supertest(server).post(`/session/${SESSION_ID}/load`),
-    ).send({
-      managedSessionStore: {
-        ...store(),
-        writerToken: 'c'.repeat(32),
-      },
-      harnessPlacement: placement(3),
-      passiveManagedRuntimeRecovery: true,
-    });
-    expect(reclaimed.status).toBe(200);
   });
 
   it('recovers through a work-poll outage when new Turn demand advances placementEpoch on the first new boot epoch poll', async () => {
@@ -562,5 +804,8 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
       expect(status.body.recoveryBlocked).toBe(false);
     });
     expect(state.model).toHaveBeenCalledTimes(1);
+    expect(state.writerLocalStops).toBe(1);
+    expect(state.ownershipTransitions).toEqual([]);
+    expect(state.openedJournals[0]?.writerSealed).toBe(false);
   });
 });

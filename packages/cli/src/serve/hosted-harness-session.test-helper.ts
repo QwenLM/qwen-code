@@ -190,6 +190,15 @@ const state = vi.hoisted(() => ({
   /** A fenced writer's resume reports that it does not renew again. */
   writerRenewalFenced: false,
   writerRenewalError: undefined as (() => unknown) | undefined,
+  writerRenewalStopError: undefined as (() => unknown) | undefined,
+  openedJournals: [] as LocalJsonlManagedSessionJournalHandle[],
+  /**
+   * When true, each store open acquires an independent local writer lock over
+   * the shared transcript file, modeling a remote HTTP Store whose prior writer
+   * lease lapsed while the evicted local client left its handle unsealed.
+   */
+  allowUnsealedTakeover: false,
+  writerLeaseAcquireSeq: 0,
   setLifecycleAuthority: vi.fn(),
   modelConfig: vi.fn(),
   memory: vi.fn(),
@@ -273,6 +282,11 @@ vi.mock(
     ) =>
       SessionWriterLease.acquire({
         ...options,
+        ...(state.allowUnsealedTakeover
+          ? {
+              sessionId: `${options.sessionId}-gen-${(state.writerLeaseAcquireSeq += 1)}`,
+            }
+          : {}),
         takeoverPolicy: 'certified',
         lockSchema: { schemaVersion: 3, formatVersion: 1 },
       }),
@@ -360,6 +374,7 @@ vi.mock(
       journalStore.open = async (request) => {
         const opened = await openJournal(request);
         journal = opened;
+        state.openedJournals.push(opened);
         // Dispatch through the prototype at call time so a test's prototype
         // spy still intercepts; a pre-bound copy would shadow it.
         const proto = Object.getPrototypeOf(opened) as {
@@ -424,10 +439,11 @@ vi.mock(
         close: async () => undefined,
         stopLocal: async () => {
           state.writerLocalStops += 1;
-          if (journal && !journal.writerSealed) await journal.abort();
         },
         stopWriterRenewal: () => {
           state.writerRenewalStops += 1;
+          if (state.writerRenewalStopError !== undefined)
+            throw state.writerRenewalStopError();
         },
         pauseWriterRenewal: () => {
           state.writerRenewalPauses += 1;
@@ -637,6 +653,10 @@ beforeEach(({ task }) => {
   state.writerLocalStops = 0;
   state.writerRenewalFenced = false;
   state.writerRenewalError = undefined;
+  state.writerRenewalStopError = undefined;
+  state.openedJournals.length = 0;
+  state.allowUnsealedTakeover = false;
+  state.writerLeaseAcquireSeq = 0;
   state.automationCreates.length = 0;
   state.automationRetires.length = 0;
   state.modelConfig.mockReset();
@@ -1176,6 +1196,14 @@ function useHostedTextSession() {
         ]),
       ),
     );
+    await Promise.all(
+      state.openedJournals.map((opened) =>
+        opened.writerSealed
+          ? Promise.resolve()
+          : opened.abort().catch(() => undefined),
+      ),
+    );
+    state.openedJournals.length = 0;
     vi.restoreAllMocks();
     await rm(state.root, {
       recursive: true,
