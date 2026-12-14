@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import type { Config } from '../config/config.js';
 import type { SkillConfig } from '../skills/types.js';
 import { HookSystem } from './hookSystem.js';
+import { buildHooksListing } from './hooks-listing.js';
 import { registerSkillHooks } from './registerSkillHooks.js';
 import {
   HookEventName,
@@ -35,6 +36,8 @@ vi.mock('dns', () => ({
 }));
 
 const URL = 'https://api.example.com/hook';
+
+let listingConfig: Config;
 const SESSION = 'session-1';
 
 let root: string;
@@ -72,6 +75,7 @@ async function makeSystem(userHooks?: {
   };
   const system = new HookSystem(stub as unknown as Config);
   await system.initialize({ skipFileWatching: true });
+  listingConfig = { ...stub, getHookSystem: () => system } as unknown as Config;
   return system;
 }
 
@@ -126,6 +130,21 @@ describe.skipIf(process.platform === 'win32')('skill hooks with once', () => {
     expect(runs('once')).toBe(1);
     expect(runs('every')).toBe(2);
     expect(registered(system)).toBe(1);
+  });
+
+  it('lists a once hook as running once in /hooks', async () => {
+    const system = await makeSystem();
+    registerSkill(
+      system,
+      { type: HookType.Command, command: 'true', once: true },
+      { type: HookType.Command, command: 'false' },
+    );
+
+    const rows = buildHooksListing(listingConfig).rows;
+    expect(rows.map((row) => [row.commandText, row.runsOnce])).toEqual([
+      ['true', true],
+      ['false', undefined],
+    ]);
   });
 
   it.each([
