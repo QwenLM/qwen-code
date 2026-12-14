@@ -264,6 +264,12 @@ export const RU_PART1: Record<
   'managed.queue.blocked': 'Доставка требует восстановления',
   'managed.queue.imagesIdleOnly':
     'Дождитесь окончания текущего Turn, прежде чем отправлять изображения.',
+  'managed.acp.attachments.imageUnsupported':
+    'Вложения изображений не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileUnsupported':
+    'Вложения файлов не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `Файловое вложение «${v?.name ?? ''}» нельзя отправить как текст UTF-8.`,
   'managed.queue.placeholder': 'Добавить указания к текущему Turn',
   'managed.runtime': 'Среда',
   'managed.unavailable': 'Управляемые агенты недоступны на этом daemon.',
