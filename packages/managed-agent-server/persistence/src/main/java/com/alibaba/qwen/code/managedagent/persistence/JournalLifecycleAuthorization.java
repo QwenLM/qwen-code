@@ -187,7 +187,7 @@ final class JournalLifecycleAuthorization {
         // statement, needing no transaction or row locks. Either row may be
         // missing, and the refusals keep the locking path's order.
         String sql = "SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns("h")
-                + ", m.harness_instance_id, m.harness_owner_boot_id, m.harness_placement_epoch,"
+                + ", " + HeadLiveness.bootLeaseColumn("h") + ", m.harness_instance_id, m.harness_owner_boot_id, m.harness_placement_epoch,"
                 + " m.harness_placement_state, m.retired_at"
                 + (includeApproval ? APPROVAL_COLUMNS : "")
                 + ", CASE WHEN EXISTS (SELECT 1 FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
