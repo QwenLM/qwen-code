@@ -29,6 +29,10 @@ import {
   type WorkspaceRuntime,
 } from './workspace-registry.js';
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
+import type {
+  BranchWorktreePreparationJournal,
+  BranchWorktreePreparationPhase,
+} from './branch-worktree-preparation.js';
 import { makeBridge } from './server-default-bridge-wiring.test-helpers.js';
 
 const execFileAsync = promisify(execFile);
@@ -124,18 +128,14 @@ vi.mock('./branch-worktree-preparation.js', async (importOriginal) => {
     ...original,
     updateBranchWorktreeJournal: async (
       journalPath: string,
-      current: unknown,
-      phase: string,
+      current: BranchWorktreePreparationJournal,
+      phase: BranchWorktreePreparationPhase,
     ) => {
       if (mockJournal.failPhase === phase) {
         if (mockJournal.onFail) await mockJournal.onFail(journalPath);
         throw Object.assign(new Error('boom'), mockJournal.errShape);
       }
-      return original.updateBranchWorktreeJournal(
-        journalPath,
-        current as never,
-        phase as never,
-      );
+      return original.updateBranchWorktreeJournal(journalPath, current, phase);
     },
   };
 });
