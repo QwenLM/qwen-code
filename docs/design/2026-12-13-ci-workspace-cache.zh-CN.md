@@ -12,6 +12,8 @@
 
 VS Code 扩展依赖 CLI 和 Web Shell，两者都不依赖扩展。仅修改扩展源码时仍会构建扩展及其依赖（包括 CLI），并运行扩展测试。改动扩展清单、设置架构或构建脚本时运行完整流程。
 
+已核查的 `packages/web-shell/client/` 改动（可同时包含经 `classify-profile.mjs` 判定为纯文档且不在 `TEST_READ_MARKDOWN` 内的 Markdown 文件）同样走缩小范围的测试路径，同时保留增量完整构建和 `web-shell E2E Smoke`。修改 `packages/web-shell/client/styles/globals.css`、`pwa-registration.ts`、`sw.js`、构建配置或包清单时保持完整 CI，因为分诊工作流测试或构建脚本会直接读取它们。可信基线清单必须确认只有根目录 `package.json`、`packages/web-templates` 和 `packages/vscode-ide-companion` 消费 `@qwen-code/web-shell`，只有根目录 `package.json` 和 `packages/cli` 消费 `@qwen-code/web-templates`，且无工作区消费 `qwen-code-vscode-ide-companion`；一旦出现新消费方即默认回退完整 CI。两个 Linux 单测分片运行 `packages/web-shell`、`packages/vscode-ide-companion`、两项 CLI 导出/清单契约测试及六项已核查的 `scripts/tests/` Web Shell/模板契约测试。`Integration Tests (no-AK)` 在分片 1 运行 `typecheck:integration` 及两项引用 Web Shell 的集成测试（`chat-transcript-contract.test.ts` 与 `cli/qwen-serve-session-scheduled-tasks.test.ts`），跳过分片 2。纯文档改动伴随其他已核查独立叶子工作区时同样保持对应的缩小路径。
+
 PR 分支尚未包含事件指定的基线、缺失分类器、API 异常、空结果、可能截断的结果、跨包修改、共享输入、核心或配置变更都沿用常规流程。主线推送和合并队列不启用缩小范围的路径。选中的工作区和传递依赖一起构建，两个 Linux 分片保留原有错误处理并运行该工作区测试。该范围没有 CLI 打包、设置架构、CLI 集成或 Web Shell 冒烟测试的消费方。静态检查和必需任务名称保持不变。
 
 ## 缓存与验收
