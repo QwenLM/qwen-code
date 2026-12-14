@@ -39,7 +39,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
-import * as sessionReferences from './session-references.js';
+import * as sessionReferences from '../../runtime/session-references.js';
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
