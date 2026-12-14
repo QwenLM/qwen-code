@@ -84,18 +84,18 @@ Web Shell 默认面向高信息密度的开发者工作流：正文为 `14px`、
 1. **属性驱动的单一作用域样式表，而非改动百余个 CSS Module**：直接修改各组件 CSS Module 会与并行推进的切片 1、切片 2 产生大量合并冲突，并使适老规则分散难维护。将规则收敛在 `[data-web-shell-care-mode='true']` 单文件下，关闭时零开销，开启时整体生效且完全可逆。
 2. **使用 `max()` 派生 `--web-shell-care-font-scale`**：直接重写 `--web-shell-font-scale` 会触发 CSS 自定义属性循环失效；使用独立派生变量 `max(var(--web-shell-font-scale, 1), 1.2857)` 既确保单独启用本 PR 时正文即达约 `18px`，又在切片 1 选择更大倍率时无缝尊重而不双重放大。
 3. **聊天顶栏快捷标识默认关闭时隐藏（`showWhenOff={false}`）**：避免在默认开发者模式下挤压顶栏宽度或影响既有测试，同时确保一旦开启关怀模式，用户随时能在对话顶部一眼确认当前状态并一键退出。
-4. **对仅悬停可见的消息操作栏采用语义结构 + Vite 局部名子串双选择器**：在不改动 `AssistantMessage.tsx` 与 `AssistantMessage.module.css` 的前提下，以稳定的语义属性（`[data-web-shell-message-row]`、`button[aria-expanded]`、`[data-markdown-source]`、`[data-slot]`）为主、以 Vite 默认保留局部名的 `[class*='messageFooter']` / `[class*='expandToggle']` 为辅，并用构建产物测试与真实 Chromium 测试共同锁定其长期有效性。
+4. **以稳定属性钩子取代哈希后的 CSS Module 类名**：消息操作栏、时间戳、思考箭头/翻译与子代理展开开关均带专用 `data-web-shell-*` 属性，关怀模式不再依赖 Vite 生成的类名，且不改动任何 CSS Module。仅保留 `ChatEditor.tsx`（属其他切片）两个输入框按钮的子串钩子；构建产物测试会钉住这两个名字、逐个核对每个 `data-*` 钩子确实由生产组件设置，并断言每条规则都停留在关怀模式属性门之后。
 
 ## 约束与风险
 
 - **文件行数棘轮**：`packages/web-shell/client/App.tsx` 在 `scripts/ts-file-size-ratchet.json` 中的上限为 `31354` 行。严控 `App.tsx` 与 `SettingsMessage.tsx` 各自净增 `<= 15` 行以保留充裕余量。
-- **CSS Module 类名约定**：子串选择器（如 `[class*='messageFooter']`）依赖 Vite 默认局部类名格式；通过叠加结构化 `:has()` / `aria-expanded` 选择器以及构建产物 + 真实浏览器双门禁来防止静默失效。
+- **CSS Module 类名约定**：仅剩的两个输入框子串钩子仍依赖 Vite 局部类名格式；由构建产物测试在 `dist/` 中钉住这两个名字，并配合真实 Chromium 计算样式断言防漂移。轮次展开/收起行是 `div[role=button]` 而非 `<button>`，因此单独有一条热区规则。
 - **大字号下的窄容器溢出风险**：放大字体与 `>= 44px` 热区可能在窄侧栏或移动端触发横向滚动条；通过 `max-width: 100%; min-width: 0; overflow-wrap: break-word` 约束并在真实 Chromium 中断言 `scrollWidth <= clientWidth`。
 
 ## 验证计划
 
 1. **单元测试（Vitest / jsdom）**：
-   - `care-mode.test.tsx`：覆盖持久化读写、默认关闭、存储异常安全降级、关闭清理 key、同标签自定义事件、跨标签 `storage` 事件（含 `clear()`）、`applyCareModeAttribute` 同步与清除，以及 `useSyncCareModeAttribute` 靶点切换与卸载清理。
+   - `care-mode.test.tsx`：覆盖持久化读写、默认关闭、存储异常安全降级、关闭清理 key、同标签自定义事件、跨标签 `storage` 事件（含 `clear()`）、`applyCareModeAttribute` 同步与清除，以及经生产 `applyTo` 路径的多消费者施加/清除。
    - `care-mode-messages.test.ts`：校验 EN / ZH / ZH_TW / RU / AR 五语种键集合完全一致、值非空、`zh-TW` 不含简体专用字，以及 transcript-stub 导出集合完整匹配。
    - `CareModeComponents.test.tsx`：校验 `CareModeSettingsRow` 与 `CareModeQuickToggle` 渲染、切换交互、`forwardRef`、`showWhenOff`、非英语（`zh-CN`）本地化文案，以及 `WebShellTranscript` 双根同步。
    - `care-mode-settings.test.tsx` 与 `settings.test.ts`：校验 `builtin:care-mode` 导出、`UI` 分组展示、`includeItems`/`excludeItems` 过滤以及中英文搜索（「关怀模式」「老年」「Care mode」「accessibility」）。
@@ -105,6 +105,11 @@ Web Shell 默认面向高信息密度的开发者工作流：正文为 `14px`、
    - 实测非 hover 状态下消息操作栏与思考块展开/收起按钮计算样式 `opacity === '1'` 且可点击。
    - 实测正文与输入框计算字号（`>= 18px`）与行高提升，以及叠加 `--web-shell-font-scale: 1.5` 时正文计算字号为 `21px`（无双重放大）。
    - 实测对话页与设置页均无水平溢出（`scrollWidth <= clientWidth`）。
+   - 以真实 Tab 按键实测键盘 `:focus-visible` 焦点环宽度（`>= 2.5px`）。
+   - 在浅色与深色双主题下实测正文与操作栏时间戳的 WCAG 文字对比度（`>= 7:1`，AAA）。
+   - 覆盖深色主题与 RTL 阿拉伯语（`dir=rtl`），含镜像后的开关圆点仍完整落在轨道内。
+   - 展开折叠的轮次行（`div[role=button]`），实测其自身 `>= 43.5px` 热区与展开后思考箭头的可见性。
+   - 两个 spec 均打 `@smoke` 标签，使 CI 的 web-shell E2E 任务（`--grep @smoke`）在后续每次改动时复跑这份证据。
    - 截取浅色模式下普通模式 vs 关怀模式的真实前后对比图（对话页 + 常显操作栏 + 设置页关怀模式入口）。
 3. **仓库门禁**：`npm run build`、`npm run typecheck`、`scripts/tests/ts-file-size-ratchet.test.js`、`npm run lint` 及 `@qwen-code/web-templates` 文档导出体积门禁测试。
 

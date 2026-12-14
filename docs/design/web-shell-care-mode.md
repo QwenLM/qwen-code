@@ -84,18 +84,18 @@ Every rule is anchored on:
 1. **Attribute-driven single stylesheet instead of editing 100+ CSS Modules**: Editing individual CSS Modules would create heavy merge conflicts with concurrent Slices 1 and 2 and scatter accessibility rules across dozens of files. Anchoring all overrides on `[data-web-shell-care-mode='true']` keeps Care Mode completely self-contained, zero-cost when off, and trivially reversible.
 2. **Derived `--web-shell-care-font-scale` via `max()`**: Computing `max(var(--web-shell-font-scale, 1), 1.2857)` prevents cyclic custom-property invalidation, ensures standalone Care Mode delivers ~18px body text immediately, and lets Slice 1 users scale even larger without Care Mode fighting or multiplying their choice.
 3. **Header quick toggle hidden when off (`showWhenOff={false}`)**: Keeping the chat header uncluttered in default mode avoids regressing existing dense developer layouts and tests, while surfacing an unmistakable, always-reachable exit button the moment Care Mode is turned on.
-4. **Structural + CSS-Module substring selectors for hover-only message footers**: Without touching `AssistantMessage.tsx` or `AssistantMessage.module.css`, pairing semantic ARIA/data selectors (`[data-web-shell-message-row]`, `button[aria-expanded]`, `[data-markdown-source]`, `[data-slot]`) with Vite CSS-Module local-name substrings (`[class*='messageFooter']`, `[class*='expandToggle']`) guarantees zero file overlap while remaining covered by both build-artifact and real-browser Playwright assertions.
+4. **Stable attribute hooks instead of hashed CSS-Module names**: Message footers, timestamps, thinking chevrons/translate and the sub-agent expand toggle carry dedicated `data-web-shell-*` attributes, so Care Mode never depends on a Vite-generated class name. No CSS Module is edited. The only remaining substring hooks are the two composer buttons owned by `ChatEditor.tsx` (another slice); a build-artifact test pins them, verifies every `data-*` hook is actually set by a production component, and asserts every rule stays behind the Care Mode attribute gate.
 
 ## Constraints and Risks
 
 - **File-size ratchet**: `packages/web-shell/client/App.tsx` is pinned at `31354` lines in `scripts/ts-file-size-ratchet.json`. Keeping `App.tsx` net additions `<= 15` lines (and `SettingsMessage.tsx` `<= 15` lines) preserves comfortable headroom.
-- **CSS Module class naming**: Substring selectors such as `[class*='messageFooter']` rely on Vite's default local class name preservation. Mitigated by pairing with structural `:has()` / `aria-expanded` selectors and verifying both `dist/` output and live Chromium computed styles in tests.
+- **CSS Module class naming**: The two composer substring hooks still rely on Vite's local class name preservation. Mitigated by a build-artifact test that pins both names in `dist/` and by live Chromium computed-style assertions. The turn expand/collapse row is a `div[role=button]`, not a `<button>`, so it has its own hit-target rule.
 - **Horizontal overflow at larger text sizes**: Enlarging typography and button targets to `>= 44px` can cause overflow in narrow sidebars or mobile viewports. Mitigated by bounding widths (`max-width: 100%; min-width: 0; overflow-wrap: break-word`) and verifying `scrollWidth <= clientWidth` in Chromium.
 
 ## Validation Plan
 
 1. **Unit tests (Vitest / jsdom)**:
-   - `care-mode.test.tsx`: persistence, default-off behavior, malformed/throwing storage fallback, removal on disable, same-tab custom event, cross-tab `storage` event (including `clear()`), `applyCareModeAttribute` sync/cleanup, and `useSyncCareModeAttribute` target swap/unmount cleanup.
+   - `care-mode.test.tsx`: persistence, default-off behavior, malformed/throwing storage fallback, removal on disable, same-tab custom event, cross-tab `storage` event (including `clear()`), `applyCareModeAttribute` sync/cleanup, and multi-consumer apply/clear through the production `applyTo` path.
    - `care-mode-messages.test.ts`: exact key parity across EN / ZH / ZH_TW / RU / AR, non-empty values, no Simplified-only characters in `zh-TW`, and stub export parity.
    - `CareModeComponents.test.tsx`: `CareModeSettingsRow` and `CareModeQuickToggle` rendering, toggle behavior, ref forwarding, `showWhenOff`, non-English (`zh-CN`) localization, and `WebShellTranscript` root/portal sync.
    - `care-mode-settings.test.tsx` & `settings.test.ts`: `builtin:care-mode` registration, `UI` category rendering, `includeItems`/`excludeItems` respect, and EN/ZH search queries (`Care mode`, `关怀模式`, `老年`, `accessibility`).
@@ -105,6 +105,11 @@ Every rule is anchored on:
    - Verify message footer and thinking expand/collapse actions have `opacity === '1'` and `pointerEvents !== 'none'` without hovering.
    - Verify computed font-size (`>= 18px`) and line-height increase on message body and composer, and verify synergy with `--web-shell-font-scale: 1.5` (`21px`, no double scaling).
    - Verify zero horizontal overflow (`scrollWidth <= clientWidth`) in both chat and settings views.
+   - Measure the keyboard `:focus-visible` ring width (`>= 2.5px`) by driving real Tab presses.
+   - Measure WCAG text contrast (`>= 7:1`, AAA) for body copy and the footer timestamp in both light and dark themes.
+   - Cover dark theme and RTL Arabic (`dir=rtl`), including mirrored switch-thumb geometry staying inside the track.
+   - Expand the collapsed turn row (`div[role=button]`) and verify its own `>= 43.5px` hit target plus the revealed thinking chevron opacity.
+   - Tag both specs `@smoke` so CI's web-shell E2E job (`--grep @smoke`) re-executes this evidence on every later change.
    - Capture before/after screenshots (normal vs Care Mode in light theme for chat + always-visible actions + settings UI).
 3. **Repository gates**: `npm run build`, `npm run typecheck`, `scripts/tests/ts-file-size-ratchet.test.js`, `npm run lint`, and `@qwen-code/web-templates` export/budget tests.
 
