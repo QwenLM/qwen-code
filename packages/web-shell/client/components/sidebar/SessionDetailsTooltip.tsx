@@ -67,6 +67,7 @@ import {
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { usePrDiscussionOptional } from '../pr/PrDiscussionContext';
 import { parseInspectableGitHubPr } from '../pr/pr-discussion-utils';
+import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { Button } from '../ui/button';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
@@ -199,6 +200,7 @@ export function SessionDetailsContent({
   onActionTriggered,
 }: SessionDetailsContentProps) {
   const { t } = useI18n();
+  const openPrLinks = useAutofixPrOptional()?.openPrLinks;
   const openExternalLink = useExternalLinkOpener();
   const prDiscussion = usePrDiscussionOptional();
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
@@ -517,6 +519,21 @@ export function SessionDetailsContent({
                   ? t('sidebar.sessionPrRefreshing')
                   : t('sidebar.sessionPrRefresh')}
               </span>
+            </Button>
+          )}
+          {!readOnly && openPrLinks && !session.isArchived && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              tabIndex={actionTabIndex}
+              onClick={(event) => {
+                event.stopPropagation();
+                onActionTriggered?.();
+                openPrLinks(pr.url);
+              }}
+            >
+              {t('autofixPrWatches.title')}
             </Button>
           )}
           {!readOnly && (
