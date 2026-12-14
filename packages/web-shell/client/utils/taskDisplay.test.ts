@@ -145,6 +145,10 @@ describe('firstShellLine', () => {
     ).toBe('export PATH="/opt/node/bin:$PATH" && node scripts/watch.mjs');
   });
 
+  it('does not treat a line ending in an escaped backslash as a continuation', () => {
+    expect(firstShellLine('echo foo\\\\\nbar')).toBe('echo foo\\\\');
+  });
+
   it('keeps quoted semicolons and && verbatim', () => {
     expect(firstShellLine('export FOO="a; b && c" && npm run typecheck')).toBe(
       'export FOO="a; b && c" && npm run typecheck',
