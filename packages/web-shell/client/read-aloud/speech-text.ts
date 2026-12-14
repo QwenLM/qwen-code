@@ -55,6 +55,76 @@ function stripFencedCodeBlocks(text: string): string {
   return kept.join('\n');
 }
 
+/**
+ * Rewrites one link family to its readable text in a single left-to-right pass.
+ * `!\[([^\]]*)\]\([^)]*\)` and `\[([^\]]+)\]\([^)]*\)` rescan their unbounded
+ * negated classes to end of line at every later start position, which is
+ * quadratic on an unmatched run of `[` or `[a](`. Reusing the last `]` found
+ * keeps each position O(1), and a missing closer ends the scan because no later
+ * position can match either.
+ */
+function stripLinkMarkup(line: string, image: boolean): string {
+  let out = '';
+  let closer = -1;
+  let i = 0;
+
+  while (i < line.length) {
+    const startsHere = image ? line.startsWith('![', i) : line[i] === '[';
+    if (!startsHere) {
+      out += line[i];
+      i += 1;
+      continue;
+    }
+
+    const open = i + (image ? 2 : 1);
+    if (closer < open) {
+      closer = line.indexOf(']', open);
+      if (closer < 0) break;
+    }
+    // Links need non-empty text (`[^\]]+`); images accept an empty alt.
+    if ((image || closer > open) && line[closer + 1] === '(') {
+      const close = line.indexOf(')', closer + 2);
+      if (close < 0) break;
+      out += line.slice(open, closer);
+      i = close + 1;
+      continue;
+    }
+
+    out += line[i];
+    i += 1;
+  }
+
+  return i < line.length ? out + line.slice(i) : out;
+}
+
+/**
+ * Blanks HTML tags in one left-to-right pass. `<\/?[a-zA-Z][^>]*>` rescans
+ * `[^>]*` to end of line at every later `<letter` when no `>` follows.
+ */
+function stripHtmlTags(line: string): string {
+  let out = '';
+  let i = 0;
+
+  while (i < line.length) {
+    const name = line[i + 1] === '/' ? line[i + 2] : line[i + 1];
+    const isTag =
+      line[i] === '<' && name !== undefined && /[a-zA-Z]/.test(name);
+
+    if (!isTag) {
+      out += line[i];
+      i += 1;
+      continue;
+    }
+
+    const close = line.indexOf('>', i);
+    if (close < 0) break;
+    out += ' ';
+    i = close + 1;
+  }
+
+  return i < line.length ? out + line.slice(i) : out;
+}
+
 function cleanMarkdownLines(raw: string): string {
   const lines = raw.split('\n');
   const out: string[] = [];
@@ -90,15 +160,11 @@ function cleanMarkdownLines(raw: string): string {
       .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, '');
 
     // Convert images and links to their readable text.
-    line = line
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+    line = stripLinkMarkup(stripLinkMarkup(line, true), false);
 
     // Remove inline code backticks, HTML tags, and markdown emphasis markers.
     // Two `+` quantifiers over one long backtick run backtrack quadratically.
-    line = line
-      .replace(/`+/g, '')
-      .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
+    line = stripHtmlTags(line.replace(/`+/g, ''))
       .replace(/(\*\*|__|~~)([\s\S]+?)\1/g, '$2')
       .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?;:])/g, '$1$2')
       .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,!?;:])/g, '$1$2')

@@ -118,6 +118,27 @@ describe('extractSpeechText', () => {
 
     expect(Date.now() - started).toBeLessThan(2000);
   });
+
+  it('stays linear on unmatched link and tag runs', () => {
+    // `[^\]]+`, `[^)]*` and `[^>]*` rescan to end of line at every later start
+    // position, so these four cost 5486 ms, 2190 ms, 1078 ms and 6146 ms at
+    // this length before the scanner replaced them. The last one still contains
+    // a `]`, so guarding each replace on its closing character does not close
+    // the class.
+    const started = Date.now();
+
+    const brackets = '['.repeat(65536);
+    const tags = '<a'.repeat(32768);
+    const unclosedParens = '[a]('.repeat(16384);
+    const bracketThenClose = `${'['.repeat(65535)}]`;
+
+    expect(extractSpeechText(brackets)).toBe(brackets);
+    expect(extractSpeechText(tags)).toBe(tags);
+    expect(extractSpeechText(unclosedParens)).toBe(unclosedParens);
+    expect(extractSpeechText(bracketThenClose)).toBe(bracketThenClose);
+
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
 });
 
 describe('splitSpeechChunks', () => {
