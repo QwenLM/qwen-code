@@ -29,7 +29,7 @@
 - 新增 **PR 合入后安全收尾引擎**（`autofix-post-merge-closeout.ts`），受 `serve.autofixPr.onMerged`（`'notify_only' | 'safe_closeout'`，默认 `'notify_only'`）控制：
   - 通过 GitHub GraphQL 重枚举未解决 `reviewThreads`（失败时显式记录错误，绝不把枚举失败伪装成 `0`）。
   - 同步更新对应会话 `.pr.json` 中的绑定状态为 `merged`，并刷新工作区会话列表缓存。
-  - 仅在 `safe_closeout` 模式且通过全部机械校验确认目标目录为干净的专属 linked worktree（绝不碰脏树、绝不碰主检出、绝不碰基线分支或不匹配分支）时，执行 `git checkout --detach refs/remotes/origin/<base>` 并输出分支清理建议（或在显式开启 `deleteMergedBranch` 时以 OID 钉住的 `git update-ref -d` 单步安全清理并复核）。
+  - 仅在 `safe_closeout` 模式且通过全部机械校验确认目标目录为干净的专属 linked worktree（绝不碰脏树、绝不碰主检出、绝不碰基线分支或不匹配分支）时，执行 `git checkout --detach refs/remotes/origin/<base>` 并输出分支清理建议（或在显式开启 `deleteMergedBranch` 时以 OID 钉住的 `git update-ref -d` 单步删除本地分支并复核，并在 `origin` 同名分支仍指向同一 OID 时以 `--force-with-lease` 删除远端分支并复核）。
 - 提供与 Slice 4 Web Shell 约定对齐的 **进程级机群控制 REST 路由**（`autofix-pr-fleet.ts`）：
   - `GET /autofix-pr/fleet`
   - `POST /autofix-pr/fleet/pause`

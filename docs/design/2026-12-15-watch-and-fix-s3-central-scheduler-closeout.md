@@ -29,7 +29,7 @@ Production observations on high-concurrency local daemons (20–30 concurrent op
 - Introduce a **post-merge safe closeout engine** (`autofix-post-merge-closeout.ts`) governed by `serve.autofixPr.onMerged` (`'notify_only' | 'safe_closeout'`, default `'notify_only'`):
   - Re-enumerates unresolved `reviewThreads` via GitHub GraphQL (preserving error visibility — never masquerading enumeration failures as `0`).
   - Synchronizes the session's persisted `.pr.json` binding state to `merged` and invalidates the workspace session list cache.
-  - Only in `safe_closeout` mode and only after proving the target directory is a clean, dedicated linked worktree (never dirty, never the main checkout, never a mismatched or base branch), detaches `HEAD` to `refs/remotes/origin/<base>` and records branch cleanup guidance (or optionally deletes the local branch with OID-pinned `git update-ref -d` after re-verifying no worktree holds it).
+  - Only in `safe_closeout` mode and only after proving the target directory is a clean, dedicated linked worktree (never dirty, never the main checkout, never a mismatched or base branch), detaches `HEAD` to `refs/remotes/origin/<base>` and records branch cleanup guidance (or optionally deletes the local branch with OID-pinned `git update-ref -d` after re-verifying no worktree holds it, and deletes the `origin` branch with `--force-with-lease` only when it still points at that same OID).
 - Expose **process-global fleet REST routes** (`autofix-pr-fleet.ts`) aligned with the Slice 4 Web Shell contract:
   - `GET /autofix-pr/fleet`
   - `POST /autofix-pr/fleet/pause`
