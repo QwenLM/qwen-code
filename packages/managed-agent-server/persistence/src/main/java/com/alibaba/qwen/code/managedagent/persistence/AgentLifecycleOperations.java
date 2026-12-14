@@ -563,7 +563,7 @@ final class AgentLifecycleOperations {
                                 + ManagedSchemaTime.SQL_NOW + ") + ?), gmt_modified = " + ManagedSchemaTime.SQL_NOW
                                 + " WHERE tenant_id = ? AND harness_session_id = ?"
                                 + " AND head_kind = 'MANAGED_SESSION' AND phase = 'LIFECYCLE_ONLY' AND operation_id = ? AND state = 'ACTIVE'"
-                                + " AND writer_lease_until > (" + ManagedSchemaTime.SQL_NOW + ")",
+                                + " AND " + HeadLiveness.writerLive("ma_session_head"),
                         lifecycleHandoffMillis, tenantId, sessionId, operationId);
             }
         }
