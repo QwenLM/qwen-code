@@ -599,6 +599,10 @@ interface ParsedWatchState {
   watchTask: string | null;
 }
 
+/** A task id as `schedule` mints it, and as the CLI's state reader requires
+ * it (`packages/cli/src/commands/autofix-pr/state.ts`). */
+const WATCH_TASK_RE = /^[0-9a-f]{12}$/;
+
 function parseWatchState(raw: string): ParsedWatchState | null {
   let obj: unknown;
   try {
@@ -635,13 +639,44 @@ function parseWatchState(raw: string): ParsedWatchState | null {
   ) {
     return null;
   }
+  // The same rule for every field this preflight decides on: the CLI's reader
+  // is the authority, and a value it would refuse must not select a skip
+  // reason that has the round delete a live watch's task.
+  const ended = r['ended'];
+  if (
+    ended !== undefined &&
+    ended !== null &&
+    (typeof ended !== 'object' ||
+      Array.isArray(ended) ||
+      typeof (ended as { at?: unknown }).at !== 'string' ||
+      typeof (ended as { reason?: unknown }).reason !== 'string')
+  ) {
+    return null;
+  }
+  if (r['inPlace'] !== undefined && typeof r['inPlace'] !== 'boolean') {
+    return null;
+  }
   const watchObj = r['watch'];
-  const watchTask =
-    watchObj !== null &&
-    typeof watchObj === 'object' &&
-    typeof (watchObj as { task?: unknown }).task === 'string'
-      ? (watchObj as { task: string }).task
-      : null;
+  if (
+    watchObj !== undefined &&
+    (typeof watchObj !== 'object' ||
+      watchObj === null ||
+      Array.isArray(watchObj) ||
+      typeof (watchObj as { reply?: unknown }).reply !== 'boolean')
+  ) {
+    return null;
+  }
+  const rawTask =
+    watchObj !== null && typeof watchObj === 'object'
+      ? (watchObj as { task?: unknown }).task
+      : undefined;
+  // The CLI's reader is the authority on a task id: a string that is not one
+  // makes the whole state invalid there. Reading it as a task would answer
+  // `task_replaced` and have the round delete a live watch's task.
+  if (rawTask !== undefined && !WATCH_TASK_RE.test(String(rawTask))) {
+    return null;
+  }
+  const watchTask = typeof rawTask === 'string' ? rawTask : null;
   return {
     version: 1,
     prNumber: r['prNumber'],

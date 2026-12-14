@@ -19,17 +19,25 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const mocks = vi.hoisted(() => ({
-  gh: vi.fn((..._args: string[]): string => ''),
-  ghAsync: vi.fn(
+const mocks = vi.hoisted(() => {
+  const gh = vi.fn((..._args: string[]): string => '');
+  // The run listing is bounded by the fetch budget too, so it goes through
+  // the async seam; each test still serves the listing through `gh` and the
+  // per-job logs through `log`.
+  const log = vi.fn(
     async (
       _args: string[],
       _options?: { timeoutMs?: number },
     ): Promise<string> => '',
-  ),
-  root: '',
-  stdout: vi.fn((_line: string) => {}),
-}));
+  );
+  const ghAsync = vi.fn(
+    (args: string[], options?: { timeoutMs?: number }): Promise<string> =>
+      args.some((a) => a.includes('/jobs?per_page'))
+        ? Promise.resolve(gh(...args))
+        : log(args, options),
+  );
+  return { gh, log, ghAsync, root: '', stdout: vi.fn((_line: string) => {}) };
+});
 
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
@@ -168,7 +176,9 @@ describe('runCiLog', () => {
     mocks.root = mkdtempSync(join(tmpdir(), 'autofix-ci-log-'));
     mkdirSync(join(mocks.root, '.qwen', 'tmp'), { recursive: true });
     mocks.gh.mockReset();
-    mocks.ghAsync.mockReset();
+    mocks.log.mockReset();
+    // The router keeps its implementation; only its calls are per-test.
+    mocks.ghAsync.mockClear();
     mocks.stdout.mockReset();
   });
 
@@ -201,7 +211,7 @@ describe('runCiLog', () => {
         '{"id":3,"name":"E2E","conclusion":"timed_out"}',
       ].join('\n'),
     );
-    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+    mocks.log.mockImplementation(async (args: string[]) => {
       const id = args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1];
       return `\u001b[31merror in job ${id}\u001b[0m`;
     });
@@ -209,7 +219,7 @@ describe('runCiLog', () => {
     expect(mocks.gh.mock.calls[0]).toContain(
       'repos/o/r/actions/runs/456/jobs?per_page=30',
     );
-    expect(mocks.ghAsync.mock.calls.map((call) => call[0].at(-1))).toEqual([
+    expect(mocks.log.mock.calls.map((call) => call[0].at(-1))).toEqual([
       'repos/o/r/actions/jobs/2/logs',
       'repos/o/r/actions/jobs/3/logs',
     ]);
@@ -231,14 +241,14 @@ describe('runCiLog', () => {
         ],
       }),
     );
-    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+    mocks.log.mockImplementation(async (args: string[]) => {
       const id = args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1];
       return `failed in ${id}`;
     });
     await runCiLog(7, 456, 200, undefined, [201, 202, 201]);
     // Skipped the full paginated run-jobs listing.
     expect(mocks.gh).not.toHaveBeenCalled();
-    expect(mocks.ghAsync.mock.calls.map((call) => call[0].at(-1))).toEqual([
+    expect(mocks.log.mock.calls.map((call) => call[0].at(-1))).toEqual([
       'repos/o/r/actions/jobs/201/logs',
       'repos/o/r/actions/jobs/202/logs',
     ]);
@@ -250,7 +260,7 @@ describe('runCiLog', () => {
   });
 
   it('handles 404 and empty logs gracefully in direct jobIds mode', async () => {
-    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+    mocks.log.mockImplementation(async (args: string[]) => {
       const target = args.at(-1)!;
       if (target.includes('jobs/301/')) {
         throw Object.assign(new Error('gh failed'), {
@@ -281,10 +291,10 @@ describe('runCiLog', () => {
   });
 
   it('bounds every in-flight fetch by the remaining budget, not just the gaps between fetches', async () => {
-    mocks.ghAsync.mockResolvedValue('boom');
+    mocks.log.mockResolvedValue('boom');
     await runCiLog(7, 456, 200, undefined, [401, 402]);
-    expect(mocks.ghAsync.mock.calls.length).toBe(2);
-    for (const call of mocks.ghAsync.mock.calls) {
+    expect(mocks.log.mock.calls.length).toBe(2);
+    for (const call of mocks.log.mock.calls) {
       const options = call[1] as { timeoutMs?: number } | undefined;
       // Without a per-fetch timeout a stalled download runs until the
       // helper's own ten-minute kill, and no log file is ever written.
@@ -312,7 +322,7 @@ describe('runCiLog', () => {
     // A regular file the open still fails on: `isRegularFile` passes and
     // `readRegularFile` throws, which must not cost the round its log.
     chmodSync(snapshot, 0o000);
-    mocks.ghAsync.mockResolvedValue('failed here');
+    mocks.log.mockResolvedValue('failed here');
     try {
       await runCiLog(7, 456, 200, undefined, [501]);
     } finally {
@@ -335,7 +345,7 @@ describe('runCiLog', () => {
     let inFlight = 0;
     let peakInFlight = 0;
     const resolvers = new Map<number, (val: string) => void>();
-    mocks.ghAsync.mockImplementation(
+    mocks.log.mockImplementation(
       (args: string[]) =>
         new Promise<string>((resolve) => {
           const id = Number(args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1]);
@@ -375,7 +385,7 @@ describe('runCiLog', () => {
 
   it('replaces a link planted at its log path instead of writing through it', async () => {
     mocks.gh.mockReturnValue('{"id":2,"name":"Test","conclusion":"failure"}');
-    mocks.ghAsync.mockResolvedValue('boom');
+    mocks.log.mockResolvedValue('boom');
     const outside = join(mocks.root, 'outside.txt');
     writeFileSync(outside, 'keep me');
     const log = join(mocks.root, '.qwen', 'tmp', 'autofix-pr-7-ci-456.log');
@@ -388,7 +398,7 @@ describe('runCiLog', () => {
 
   it('falls back for a gh without --allow-escape-sequences', async () => {
     mocks.gh.mockReturnValue('{"id":2,"name":"Test","conclusion":"failure"}');
-    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+    mocks.log.mockImplementation(async (args: string[]) => {
       if (args.includes('--allow-escape-sequences')) {
         throw Object.assign(new Error('gh failed'), {
           stderr: 'unknown flag: --allow-escape-sequences',
@@ -397,14 +407,14 @@ describe('runCiLog', () => {
       return 'boom';
     });
     await runCiLog(7, 456, 200);
-    expect(mocks.ghAsync.mock.calls.at(-1)?.[0]).toEqual([
+    expect(mocks.log.mock.calls.at(-1)?.[0]).toEqual([
       'api',
       'repos/o/r/actions/jobs/2/logs',
     ]);
     // The retry is a second in-flight fetch: it needs the remaining budget
     // too, or an old gh turns the bounded download back into an unbounded one.
-    expect(mocks.ghAsync.mock.calls).toHaveLength(2);
-    for (const call of mocks.ghAsync.mock.calls) {
+    expect(mocks.log.mock.calls).toHaveLength(2);
+    for (const call of mocks.log.mock.calls) {
       const options = call[1] as { timeoutMs?: number } | undefined;
       expect(typeof options?.timeoutMs).toBe('number');
       expect(options!.timeoutMs!).toBeGreaterThan(0);
@@ -426,7 +436,7 @@ describe('runCiLog', () => {
         )
         .join('\n'),
     );
-    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+    mocks.log.mockImplementation(async (args: string[]) => {
       const id = Number(args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1]);
       if (id === 2) clock += 9 * 60_000;
       return `boom ${id}`;
@@ -450,7 +460,7 @@ describe('runCiLog', () => {
     );
     // Job-6 was never fetched once the budget expired.
     expect(
-      mocks.ghAsync.mock.calls.some((c) => c[0].at(-1)!.includes('jobs/6/')),
+      mocks.log.mock.calls.some((c) => c[0].at(-1)!.includes('jobs/6/')),
     ).toBe(false);
   });
 
@@ -462,7 +472,7 @@ describe('runCiLog', () => {
       clock += 9 * 60_000;
       return '{"id":2,"name":"Test","conclusion":"failure"}';
     });
-    mocks.ghAsync.mockResolvedValue('boom');
+    mocks.log.mockResolvedValue('boom');
     let unavailable: string[];
     try {
       unavailable = (await fetchCiLog(7, 456, 200)).unavailableJobs;
@@ -477,9 +487,11 @@ describe('runCiLog', () => {
     expect(readFileSync(path, 'utf8')).toBe(
       'Test\tlog unavailable: ci-log ran out of time; the jobs above were read\n',
     );
-    // The listing is all that was asked.
+    // The listing is all that was asked: it went through the bounded async
+    // seam, and no job log was fetched after it spent the budget.
     expect(mocks.gh).toHaveBeenCalledTimes(1);
-    expect(mocks.ghAsync).not.toHaveBeenCalled();
+    expect(mocks.ghAsync).toHaveBeenCalledTimes(2);
+    expect(mocks.log).not.toHaveBeenCalled();
   });
 
   it('keeps the other logs when one cannot be read', async () => {
@@ -489,7 +501,7 @@ describe('runCiLog', () => {
         '{"id":3,"name":"E2E","conclusion":"failure"}',
       ].join('\n'),
     );
-    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+    mocks.log.mockImplementation(async (args: string[]) => {
       if (args.at(-1)!.includes('jobs/3/')) {
         throw Object.assign(new Error('gh failed'), {
           stderr: 'HTTP 404: Not Found\n',
@@ -508,7 +520,7 @@ describe('runCiLog', () => {
 
   it('names no unavailable job when every log was read', async () => {
     mocks.gh.mockReturnValue('{"id":2,"name":"Test","conclusion":"failure"}');
-    mocks.ghAsync.mockResolvedValue('boom');
+    mocks.log.mockResolvedValue('boom');
     expect((await fetchCiLog(7, 456, 200)).unavailableJobs).toEqual([]);
   });
 

@@ -788,6 +788,9 @@ export interface ReplyArgs {
   resolve?: boolean;
   /** The scheduled task that woke the round. */
   task?: string;
+  /** The absolute time this reply must finish by, when a composite helper
+   * shares one call with other stages. */
+  deadlineMs?: number;
 }
 
 /** The plan at `path`: one that cannot be read, is no JSON, or is not
@@ -868,7 +871,7 @@ function replyLocked(
   // rather than fail the replies to the rest.
   const { pr } = fetchPrData(
     state,
-    roundReplyCheck(state, false),
+    roundReplyCheck(state, false, args.deadlineMs),
     Number.POSITIVE_INFINITY,
     { includeChecks: needsChecks },
   );

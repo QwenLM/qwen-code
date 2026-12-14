@@ -618,6 +618,62 @@ describe('runSync (real git, bare remote)', () => {
     ]);
   });
 
+  it('caps the submodule fetch by the call deadline a composite passes', () => {
+    const sub = join(base, 'sub-deadline');
+    run(base, 'init', '-q', '-b', 'main', sub);
+    run(sub, 'config', 'user.email', 't@example.com');
+    run(sub, 'config', 'user.name', 't');
+    commitIn(sub, 's1.txt');
+    run(
+      paths.worktreePath,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      '-q',
+      sub,
+      'vendor/sub',
+    );
+    run(paths.worktreePath, 'commit', '-q', '-m', 'add sub');
+    run(paths.worktreePath, 'push', '-q', 'origin', 'HEAD:feat');
+    run(
+      join(paths.worktreePath, 'vendor', 'sub'),
+      'config',
+      'protocol.file.allow',
+      'always',
+    );
+    const withSub = worktreeHead();
+    writeState(paths.statePath, {
+      ...readState(paths.statePath)!,
+      lastKnownHeadSha: withSub,
+    });
+    const s2 = commitIn(sub, 's2.txt');
+    const author = join(base, 'author-deadline');
+    run(base, 'clone', '-q', '-b', 'feat', remote, author);
+    run(author, 'config', 'user.email', 'a@example.com');
+    run(author, 'config', 'user.name', 'a');
+    run(author, 'update-index', '--cacheinfo', `160000,${s2},vendor/sub`);
+    run(author, 'commit', '-q', '-m', 'bump sub');
+    run(author, 'push', '-q', 'origin', 'feat');
+
+    // A composite shares one call with other stages: with no time left the
+    // fetch is skipped, the reset cannot check the bump out, and sync says
+    // so instead of spending a budget the call does not have.
+    expect(runSync(7, false, undefined, Date.now() - 1)).toMatchObject({
+      synced: false,
+      moved: true,
+    });
+
+    // Control: with time to spare the same bump is fetched and checked out.
+    // The branch already moved above, so only the checkout is left to do.
+    expect(runSync(7, false, undefined, Date.now() + 60_000)).toMatchObject({
+      synced: true,
+    });
+    expect(
+      run(join(paths.worktreePath, 'vendor', 'sub'), 'rev-parse', 'HEAD'),
+    ).toBe(s2);
+  });
+
   it('never recurses into a submodule the worktree has not checked out, whatever submodule.recurse says', () => {
     // The user's own checkout has the submodule; the config is shared by
     // every worktree of the clone, and says to recurse.

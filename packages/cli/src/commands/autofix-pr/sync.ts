@@ -83,6 +83,7 @@ export function runSync(
   prNumber: number,
   discard = false,
   task?: string,
+  deadlineMs?: number,
 ): SyncOutcome {
   const root = resolveWatchRoot(prNumber);
   const paths = autofixPrPaths(root, prNumber);
@@ -93,7 +94,14 @@ export function runSync(
     assertNoFixInFlight(paths, prNumber);
     // Removed once the sync answered: one that fails keeps it for the
     // next, which then reports it.
-    const outcome = syncLocked(paths, prNumber, discard, root, task);
+    const outcome = syncLocked(
+      paths,
+      prNumber,
+      discard,
+      root,
+      task,
+      deadlineMs,
+    );
     const abandonedFix = clearAbandonedFix(paths);
     return abandonedFix ? { ...outcome, abandonedFix } : outcome;
   });
@@ -105,6 +113,7 @@ function syncLocked(
   discard: boolean,
   root: string,
   task: string | undefined,
+  deadlineMs?: number,
 ): SyncOutcome {
   const state = requireState(paths.statePath, prNumber);
   assertWatching(state, task);
@@ -242,7 +251,7 @@ function syncLocked(
     // `-ff`: an untracked nested repository would survive one `-f`, and
     // keep the worktree from ever being clean again.
     git('-C', worktree, 'clean', '-ffdq');
-    alignSubmodules(worktree);
+    alignSubmodules(worktree, false, undefined, deadlineMs);
     if (own > 0) dropped = own;
     if (dirtyOrUnreadable(worktree)) {
       if (moved || current !== state) {
@@ -281,7 +290,7 @@ function syncLocked(
       '--no-recurse-submodules',
       prHead,
     );
-    alignSubmodules(worktree);
+    alignSubmodules(worktree, false, undefined, deadlineMs);
     if (own > 0) dropped = own;
   } else if (head !== prHead && !isAncestor(worktree, prHead, head)) {
     if (!isAncestor(worktree, head, prHead)) {
@@ -372,7 +381,12 @@ function syncLocked(
     // In the user's checkout a submodule holding work is left alone, and
     // one whose target commit would overwrite an ignored file is reported.
     const collisions: string[] = [];
-    alignSubmodules(worktree, inPlace, inPlace ? collisions : undefined);
+    alignSubmodules(
+      worktree,
+      inPlace,
+      inPlace ? collisions : undefined,
+      deadlineMs,
+    );
     if (collisions.length > 0) {
       return {
         synced: false,
@@ -389,7 +403,12 @@ function syncLocked(
     // checked for uncommitted changes on this path, so a submodule holding
     // work of its own is left for the check below.
     const collisions: string[] = [];
-    alignSubmodules(worktree, true, inPlace ? collisions : undefined);
+    alignSubmodules(
+      worktree,
+      true,
+      inPlace ? collisions : undefined,
+      deadlineMs,
+    );
     if (collisions.length > 0) {
       return {
         synced: false,
@@ -456,13 +475,17 @@ function alignSubmodules(
   repository: string,
   keepWork = false,
   collisions?: string[],
+  deadlineMs?: number,
 ): void {
   alignLevel(
     repository,
     {
       root: realpathSync(repository),
       keepWork,
-      deadline: Date.now() + SUBMODULE_FETCH_BUDGET_MS,
+      deadline: Math.min(
+        Date.now() + SUBMODULE_FETCH_BUDGET_MS,
+        deadlineMs ?? Infinity,
+      ),
       collisions,
     },
     0,

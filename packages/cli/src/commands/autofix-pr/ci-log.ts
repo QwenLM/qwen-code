@@ -13,7 +13,7 @@ import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileW
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { ensureLocalAuth, gh, ghAsync, setGhHost } from '../review/lib/gh.js';
+import { ensureLocalAuth, ghAsync, setGhHost } from '../review/lib/gh.js';
 import {
   assertWatching,
   NO_FOLLOW,
@@ -269,15 +269,21 @@ export async function fetchCiLog(
     }));
   } else {
     // Only finished failures: a job still running may yet pass, and its log is
-    // not complete.
-    failed = gh(
-      'api',
-      '--paginate',
-      // Pages of 30, gh's own: GitHub answers a page of 100 jobs of a large
-      // re-run run with a 502 after ten seconds, every time.
-      `repos/${repo}/actions/runs/${runId}/jobs?per_page=30`,
-      '--jq',
-      '.jobs[] | select(.status == "completed") | {id, name, conclusion}',
+    // not complete. The listing shares the fetch budget: a composite helper
+    // that spent its call on earlier stages must not pay a full listing here.
+    failed = (
+      await ghAsync(
+        [
+          'api',
+          '--paginate',
+          // Pages of 30, gh's own: GitHub answers a page of 100 jobs of a large
+          // re-run run with a 502 after ten seconds, every time.
+          `repos/${repo}/actions/runs/${runId}/jobs?per_page=30`,
+          '--jq',
+          '.jobs[] | select(.status == "completed") | {id, name, conclusion}',
+        ],
+        { timeoutMs: Math.max(1_000, deadline - Date.now()) },
+      )
     )
       .split('\n')
       .filter((line) => line !== '')

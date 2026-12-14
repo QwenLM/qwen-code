@@ -454,6 +454,58 @@ describe('the watch-state scan both readers share', () => {
     });
     fs.rmSync(statePath, { force: true });
 
+    // A task id the CLI's reader would refuse is the same class: reading it
+    // as a task answers `task_replaced`, which has the round delete a live
+    // watch's task over a file the CLI would not trust.
+    writeWatchState({
+      watch: {
+        every: 2,
+        reply: true,
+        instructions: '',
+        task: 'not-an-id',
+      },
+    });
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/state file is invalid/),
+    });
+    // The same state with a real task id is a live watch again.
+    writeWatchState({
+      watch: {
+        every: 2,
+        reply: true,
+        instructions: '',
+        task: 'aaaaaaaaaaaa',
+      },
+    });
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toEqual({ ok: true });
+
+    // Every other field the preflight decides on follows the same rule: a
+    // value the CLI's reader refuses must not select a skip reason.
+    for (const overrides of [
+      { ended: 'stopped' },
+      { ended: { at: '2026-12-14' } },
+      { ended: { reason: 'stop' } },
+      { inPlace: 'yes' },
+      { watch: [] },
+      { watch: { every: 2, task: 'aaaaaaaaaaaa' } },
+    ]) {
+      writeWatchState(overrides);
+      expect(`${JSON.stringify(overrides)}: ${await probe()}`).toBe(
+        `${JSON.stringify(overrides)}: null`,
+      );
+      expect(await inspect()).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/state file is invalid/),
+      });
+    }
+    writeWatchState();
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toEqual({ ok: true });
+    fs.rmSync(statePath, { force: true });
+
     // Absence is normal, and both readers treat it as absence.
     expect(await probe()).toMatchObject({
       action: 'skip',

@@ -176,6 +176,7 @@ function pushRef(
   sha: string,
   headRef: string,
   expected: string,
+  deadlineMs?: number,
 ): { ok: boolean; stdout: string; stderr: string } {
   try {
     const stdout = execFileSync(
@@ -198,7 +199,15 @@ function pushRef(
       ],
       {
         encoding: 'utf8',
-        timeout: PUSH_TIMEOUT_MS,
+        // A composite shares one call with other stages: the push gets what
+        // the call has left, never more than its own budget.
+        timeout:
+          deadlineMs === undefined
+            ? PUSH_TIMEOUT_MS
+            : Math.max(
+                1_000,
+                Math.min(PUSH_TIMEOUT_MS, deadlineMs - Date.now()),
+              ),
         // A hook that runs a test suite prints more than the 1 MiB default.
         maxBuffer: 256 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -223,6 +232,7 @@ export function runPush(
   prNumber: number,
   task?: string,
   snapshotRound?: string,
+  deadlineMs?: number,
 ): PushOutcome {
   if (snapshotRound !== undefined && !SNAPSHOT_ROUND_RE.test(snapshotRound)) {
     throw new TypeError(
@@ -232,7 +242,7 @@ export function runPush(
   const root = resolveWatchRoot(prNumber);
   const paths = autofixPrPaths(root, prNumber);
   return withWatchLock(paths, prNumber, () =>
-    pushLocked(paths, prNumber, root, task, snapshotRound),
+    pushLocked(paths, prNumber, root, task, snapshotRound, deadlineMs),
   );
 }
 
@@ -242,6 +252,7 @@ function pushLocked(
   root: string,
   task: string | undefined,
   snapshotRound: string | undefined,
+  deadlineMs?: number,
 ): PushOutcome {
   const state = requireState(paths.statePath, prNumber);
   assertWatching(state, task);
@@ -349,6 +360,7 @@ function pushLocked(
     head,
     state.headRefName,
     known,
+    deadlineMs,
   );
   // A push whose answer was lost (the connection dropped after the remote
   // took it) is a push: the remote already holds the commit.

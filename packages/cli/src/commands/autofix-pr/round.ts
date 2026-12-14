@@ -40,6 +40,19 @@ import { runSync, type SyncOutcome } from './sync.js';
 
 const EXCERPT_MAX_CHARS = 200;
 const MAX_SUMMARY_EVENTS = 100;
+/**
+ * The tool kills a helper at `AUTOFIX_PR_TIMEOUT_MS`
+ * (`packages/core/src/tools/autofix-pr.ts`) and returns only what already
+ * streamed — and a composite prints nothing until its last line. Every stage
+ * budget was sized for a call of its own, so a composite derives one absolute
+ * deadline and caps each stage by what the call has left, answering with what
+ * it finished rather than being killed mid-stage.
+ */
+const TOOL_CALL_CAP_MS = 600_000;
+/** Left for writing the answer and for the tool's own overhead. */
+const ROUND_SAFETY_MS = 30_000;
+const BUDGET_REASON =
+  'the round used its call time budget; run the remaining helper in a fresh call';
 const DEFAULT_POST_RETRY_DELAY_MS = 1_500;
 const DEFAULT_RESOLVE_RETRY_DELAY_MS = 2_000;
 
@@ -74,6 +87,10 @@ export interface RoundWatchSummary {
   preparedAt: string | null;
   pushes: number;
   maxPushes: number;
+  /** What the watch was started with: the round passes `--no-reply` /
+   * `--no-resolve` from here, since it does not call `status` separately. */
+  reply: boolean;
+  resolve: boolean;
 }
 
 export type RoundEventSummary =
@@ -157,7 +174,7 @@ export interface RoundBeginArgs {
 }
 
 export interface RoundBeginOutcome {
-  action: Snapshot['action'] | 'blocked';
+  action: Snapshot['action'] | 'blocked' | 'budget';
   pr: number;
   repo: string;
   host: string;
@@ -288,6 +305,8 @@ function watchSummaryOf(
     preparedAt: state.preparedAt ?? null,
     pushes: state.pushCount ?? 0,
     maxPushes: MAX_PUSHES,
+    reply: state.watch?.reply !== false,
+    resolve: state.watch?.resolve !== false,
   };
 }
 
@@ -296,11 +315,12 @@ function syncForRoundBegin(
   inPlace: boolean,
   explicitDiscard: boolean,
   task: string | undefined,
+  deadlineMs: number,
 ): { sync: SyncOutcome; autoDiscarded: boolean } {
   let autoDiscarded = false;
   let sync: SyncOutcome;
   try {
-    sync = runSync(pr, explicitDiscard, task);
+    sync = runSync(pr, explicitDiscard, task, deadlineMs);
   } catch (err) {
     if (
       !inPlace &&
@@ -309,7 +329,7 @@ function syncForRoundBegin(
       err.code === 'worktree_dirty'
     ) {
       autoDiscarded = true;
-      sync = runSync(pr, true, task);
+      sync = runSync(pr, true, task, deadlineMs);
     } else {
       throw err;
     }
@@ -323,7 +343,7 @@ function syncForRoundBegin(
     // The first sync cleared any stale fix marker on disk, so carry its
     // abandonedFix forward onto the discard outcome.
     const priorAbandonedFix = sync.abandonedFix;
-    const discarded = runSync(pr, true, task);
+    const discarded = runSync(pr, true, task, deadlineMs);
     autoDiscarded = true;
     sync = {
       ...discarded,
@@ -368,12 +388,38 @@ function blockedOutcome(
   };
 }
 
+/** The call's own time ran out before the snapshot: report the sync it did
+ * finish, so the next call goes on from there instead of losing it. */
+function budgetOutcome(
+  root: string,
+  state: AutofixPrState,
+  sync: SyncOutcome,
+  autoDiscarded: boolean,
+  abandonedFix: SyncOutcome['abandonedFix'],
+  resyncAttempts: number,
+): RoundBeginOutcome {
+  return {
+    ...blockedOutcome(
+      root,
+      state,
+      sync,
+      autoDiscarded,
+      abandonedFix,
+      resyncAttempts,
+    ),
+    action: 'budget',
+    synced: sync.synced,
+    reason: BUDGET_REASON,
+  };
+}
+
 export async function runRoundBegin(
   args: RoundBeginArgs,
 ): Promise<RoundBeginOutcome> {
   assertPositiveInteger(args.pr, 'pr');
   const lines = args.lines ?? DEFAULT_CI_LOG_LINES;
   assertPositiveInteger(lines, '--lines');
+  const deadline = Date.now() + TOOL_CALL_CAP_MS - ROUND_SAFETY_MS;
 
   const root = resolveWatchRoot(args.pr);
   const paths = autofixPrPaths(root, args.pr);
@@ -393,6 +439,7 @@ export async function runRoundBegin(
     inPlace,
     Boolean(args.discard),
     args.task,
+    deadline,
   );
   let moved = sync.moved;
   let abandonedFix = sync.abandonedFix;
@@ -410,10 +457,30 @@ export async function runRoundBegin(
     );
   }
 
-  let taken = takeSnapshot({ pr: args.pr, task: args.task });
+  if (Date.now() >= deadline) {
+    return budgetOutcome(
+      root,
+      requireState(paths.statePath, args.pr),
+      sync,
+      autoDiscarded,
+      abandonedFix,
+      resyncAttempts,
+    );
+  }
+  let taken = takeSnapshot({
+    pr: args.pr,
+    task: args.task,
+    deadlineMs: deadline,
+  });
   if (taken.snapshot.action === 'resync') {
     resyncAttempts = 2;
-    const second = syncForRoundBegin(args.pr, inPlace, false, args.task);
+    const second = syncForRoundBegin(
+      args.pr,
+      inPlace,
+      false,
+      args.task,
+      deadline,
+    );
     sync = second.sync;
     moved = moved || second.sync.moved;
     autoDiscarded = autoDiscarded || second.autoDiscarded;
@@ -429,7 +496,21 @@ export async function runRoundBegin(
         resyncAttempts,
       );
     }
-    taken = takeSnapshot({ pr: args.pr, task: args.task });
+    if (Date.now() >= deadline) {
+      return budgetOutcome(
+        root,
+        requireState(paths.statePath, args.pr),
+        { ...sync, moved },
+        autoDiscarded,
+        abandonedFix,
+        resyncAttempts,
+      );
+    }
+    taken = takeSnapshot({
+      pr: args.pr,
+      task: args.task,
+      deadlineMs: deadline,
+    });
   }
 
   const latestState = requireState(paths.statePath, args.pr);
@@ -457,8 +538,17 @@ export async function runRoundBegin(
         }
       }
     }
-    const deadlineMs = Date.now() + CI_LOG_BUDGET_MS;
+    // The logs share the call with the sync and the snapshot: they get what
+    // is left of it, never a budget sized for a call of their own.
+    const deadlineMs = Math.min(deadline, Date.now() + CI_LOG_BUDGET_MS);
     for (const [runId, entry] of runJobs) {
+      if (Date.now() >= deadlineMs) {
+        ciLogs[String(runId)] = {
+          status: 'unavailable',
+          reason: BUDGET_REASON,
+        };
+        continue;
+      }
       // Past the direct-fetch cap the listing reads the run instead: it has
       // no such cap, and refusing here would cost the round every log of a
       // wide matrix.
@@ -562,7 +652,7 @@ export interface RoundFinishArgs {
 }
 
 export interface RoundFinishOutcome {
-  phase: 'done' | 'sync' | 'push' | 'discard' | 'reply_failed';
+  phase: 'done' | 'sync' | 'push' | 'discard' | 'reply_failed' | 'budget';
   pushed: boolean;
   sha?: string;
   pushes?: number;
@@ -626,6 +716,7 @@ export async function runRoundFinish(
   if (args.discard && !args.skipPush) {
     throw new TypeError('--discard can only be used with --skip-push.');
   }
+  const deadline = Date.now() + TOOL_CALL_CAP_MS - ROUND_SAFETY_MS;
 
   const root = resolveWatchRoot(args.pr);
   const paths = autofixPrPaths(root, args.pr);
@@ -645,7 +736,7 @@ export async function runRoundFinish(
   let reachedMaxPushes = false;
 
   if (!args.skipPush) {
-    sync = runSync(args.pr, false, args.task);
+    sync = runSync(args.pr, false, args.task, deadline);
     if (
       !sync.synced ||
       sync.action !== undefined ||
@@ -661,7 +752,16 @@ export async function runRoundFinish(
       };
     }
 
-    push = runPush(args.pr, args.task, args.snapshotRound);
+    if (Date.now() >= deadline) {
+      return {
+        phase: 'budget',
+        pushed: false,
+        replied: false,
+        sync,
+        reason: BUDGET_REASON,
+      };
+    }
+    push = runPush(args.pr, args.task, args.snapshotRound, deadline);
     if (!push.pushed) {
       return {
         phase: 'push',
@@ -679,7 +779,7 @@ export async function runRoundFinish(
       push.maxPushes !== undefined &&
       push.pushes >= push.maxPushes;
   } else if (args.discard) {
-    sync = runSync(args.pr, true, args.task);
+    sync = runSync(args.pr, true, args.task, deadline);
     if (!sync.synced) {
       return {
         phase: 'discard',
@@ -692,12 +792,32 @@ export async function runRoundFinish(
     }
   }
 
+  if (Date.now() >= deadline) {
+    return {
+      phase: 'budget',
+      pushed,
+      ...(pushed
+        ? {
+            sha: push?.sha,
+            pushes: push?.pushes,
+            maxPushes: push?.maxPushes,
+            reachedMaxPushes,
+          }
+        : {}),
+      ...(sync ? { sync } : {}),
+      ...(push ? { push } : {}),
+      replied: false,
+      reason: BUDGET_REASON,
+    };
+  }
+
   const replyArgs = {
     pr: args.pr,
     planPath: args.planPath,
     post: !args.noPost,
     resolve: !args.noResolve,
     task: args.task,
+    deadlineMs: deadline,
   };
 
   // A reply that failed is still owed whether or not a push went out: it is
@@ -728,7 +848,17 @@ export async function runRoundFinish(
   } catch (err) {
     if (!isRetryableReplyError(err)) return replyFailed(err, false);
     postRetried = true;
-    await sleep(retryDelayMs(DEFAULT_POST_RETRY_DELAY_MS));
+    // The backoff itself spends the call's time: never sleep past the
+    // deadline the answer has to be written by.
+    if (Date.now() < deadline) {
+      await sleep(
+        Math.min(
+          retryDelayMs(DEFAULT_POST_RETRY_DELAY_MS),
+          deadline - Date.now(),
+        ),
+      );
+    }
+    if (Date.now() >= deadline) return replyFailed(err, true);
     try {
       firstReply = runReply(replyArgs);
     } catch (retryErr) {
@@ -740,14 +870,26 @@ export async function runRoundFinish(
   let resolveRetried = false;
   let resolveRetryError: string | undefined;
 
-  if (firstReply.resolveSkipped.some(isRetryableResolveSkip)) {
-    resolveRetried = true;
-    await sleep(retryDelayMs(DEFAULT_RESOLVE_RETRY_DELAY_MS));
-    try {
-      const secondReply = runReply(replyArgs);
-      finalReply = mergeReplyOutcomes(firstReply, secondReply);
-    } catch (err) {
-      resolveRetryError = err instanceof Error ? err.message : String(err);
+  if (
+    firstReply.resolveSkipped.some(isRetryableResolveSkip) &&
+    Date.now() < deadline
+  ) {
+    await sleep(
+      Math.min(
+        retryDelayMs(DEFAULT_RESOLVE_RETRY_DELAY_MS),
+        deadline - Date.now(),
+      ),
+    );
+    // A retry is a second full pass: it only runs while the call still has
+    // time for one, and the first pass's result is never lost either way.
+    if (Date.now() < deadline) {
+      resolveRetried = true;
+      try {
+        const secondReply = runReply(replyArgs);
+        finalReply = mergeReplyOutcomes(firstReply, secondReply);
+      } catch (err) {
+        resolveRetryError = err instanceof Error ? err.message : String(err);
+      }
     }
   }
 

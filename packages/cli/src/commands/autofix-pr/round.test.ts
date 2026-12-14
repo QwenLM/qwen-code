@@ -16,12 +16,28 @@ import type { SyncOutcome } from './sync.js';
 import type { CiLogOutcome } from './ci-log.js';
 import { AutofixPrRefusal } from './refusal.js';
 import { autofixPrPaths, writeState } from './state.js';
+// The cap the composite must answer inside is the tool's own, not a number
+// this file invents: importing it keeps the two from drifting apart.
+import { AUTOFIX_PR_TIMEOUT_MS } from '@qwen-code/qwen-code-core/tools/autofix-pr.js';
 
 const mocks = vi.hoisted(() => ({
   runSync:
-    vi.fn<(pr: number, discard: boolean, task?: string) => SyncOutcome>(),
+    vi.fn<
+      (
+        pr: number,
+        discard: boolean,
+        task?: string,
+        deadlineMs?: number,
+      ) => SyncOutcome
+    >(),
   takeSnapshot:
-    vi.fn<(args: { pr: number; task?: string }) => SnapshotTakeResult>(),
+    vi.fn<
+      (args: {
+        pr: number;
+        task?: string;
+        deadlineMs?: number;
+      }) => SnapshotTakeResult
+    >(),
   fetchCiLog:
     vi.fn<
       (
@@ -34,7 +50,14 @@ const mocks = vi.hoisted(() => ({
       ) => Promise<CiLogOutcome>
     >(),
   runPush:
-    vi.fn<(pr: number, task?: string, snapshotRound?: string) => PushOutcome>(),
+    vi.fn<
+      (
+        pr: number,
+        task?: string,
+        snapshotRound?: string,
+        deadlineMs?: number,
+      ) => PushOutcome
+    >(),
   runReply: vi.fn<(args: unknown) => ReplyOutcome>(),
   resolveWatchRoot: vi.fn<(pr: number) => string>(),
   stdout: vi.fn<(line: string) => void>(),
@@ -296,10 +319,16 @@ describe('autofix-pr round helpers', () => {
         lines: 150,
       });
 
-      expect(mocks.runSync).toHaveBeenCalledWith(12, false, 'aaaaaaaaaaaa');
+      expect(mocks.runSync).toHaveBeenCalledWith(
+        12,
+        false,
+        'aaaaaaaaaaaa',
+        expect.any(Number),
+      );
       expect(mocks.takeSnapshot).toHaveBeenCalledWith({
         pr: 12,
         task: 'aaaaaaaaaaaa',
+        deadlineMs: expect.any(Number),
       });
       // Deduplicated 501 (forwarding direct jobIds [9001, 9002]), included 502
       // (undefined jobIds fallback), skipped startupFailure (503) and exhausted (504).
@@ -537,8 +566,20 @@ describe('autofix-pr round helpers', () => {
 
       const outcome = await runRoundBegin({ pr: 12 });
 
-      expect(mocks.runSync).toHaveBeenNthCalledWith(1, 12, false, undefined);
-      expect(mocks.runSync).toHaveBeenNthCalledWith(2, 12, true, undefined);
+      expect(mocks.runSync).toHaveBeenNthCalledWith(
+        1,
+        12,
+        false,
+        undefined,
+        expect.any(Number),
+      );
+      expect(mocks.runSync).toHaveBeenNthCalledWith(
+        2,
+        12,
+        true,
+        undefined,
+        expect.any(Number),
+      );
       expect(outcome.autoDiscarded).toBe(true);
       expect(outcome.abandonedFix).toEqual({
         startedAt: '2026-12-13',
@@ -563,7 +604,13 @@ describe('autofix-pr round helpers', () => {
       const outcome = await runRoundBegin({ pr: 12 });
 
       expect(mocks.runSync).toHaveBeenCalledTimes(2);
-      expect(mocks.runSync).toHaveBeenNthCalledWith(2, 12, true, undefined);
+      expect(mocks.runSync).toHaveBeenNthCalledWith(
+        2,
+        12,
+        true,
+        undefined,
+        expect.any(Number),
+      );
       expect(outcome.autoDiscarded).toBe(true);
     });
 
@@ -695,14 +742,25 @@ describe('autofix-pr round helpers', () => {
         snapshotRound: 'round-1',
       });
 
-      expect(mocks.runSync).toHaveBeenCalledWith(12, false, 'aaaaaaaaaaaa');
-      expect(mocks.runPush).toHaveBeenCalledWith(12, 'aaaaaaaaaaaa', 'round-1');
+      expect(mocks.runSync).toHaveBeenCalledWith(
+        12,
+        false,
+        'aaaaaaaaaaaa',
+        expect.any(Number),
+      );
+      expect(mocks.runPush).toHaveBeenCalledWith(
+        12,
+        'aaaaaaaaaaaa',
+        'round-1',
+        expect.any(Number),
+      );
       expect(mocks.runReply).toHaveBeenCalledWith({
         pr: 12,
         planPath,
         post: true,
         resolve: true,
         task: 'aaaaaaaaaaaa',
+        deadlineMs: expect.any(Number),
       });
       expect(outcome).toMatchObject({
         phase: 'done',
@@ -1032,7 +1090,12 @@ describe('autofix-pr round helpers', () => {
         noPost: true,
         noResolve: true,
       });
-      expect(mocks.runSync).toHaveBeenCalledWith(12, true, undefined);
+      expect(mocks.runSync).toHaveBeenCalledWith(
+        12,
+        true,
+        undefined,
+        expect.any(Number),
+      );
       expect(mocks.runPush).not.toHaveBeenCalled();
       expect(mocks.runReply).toHaveBeenCalledWith({
         pr: 12,
@@ -1040,6 +1103,7 @@ describe('autofix-pr round helpers', () => {
         post: false,
         resolve: false,
         task: undefined,
+        deadlineMs: expect.any(Number),
       });
       expect(skipped).toMatchObject({
         phase: 'done',
@@ -1055,6 +1119,213 @@ describe('autofix-pr round helpers', () => {
       await expect(
         runRoundFinish({ pr: 12, planPath, skipPush: true, discard: true }),
       ).rejects.toThrow(/--discard is not allowed for an --in-place watch/);
+    });
+  });
+
+  describe('the one call time budget', () => {
+    // The tool kills a helper at ten minutes and keeps only what streamed;
+    // a composite prints nothing until its last line, so every stage is
+    // capped by what the call has left and a stage that cannot start is
+    // skipped with a structured answer.
+    const CAP_MS = AUTOFIX_PR_TIMEOUT_MS;
+    const SAFETY_MS = 30_000;
+    let start: number;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      start = Date.now();
+    });
+
+    afterEach(() => vi.useRealTimers());
+
+    it('caps push and reply by the budget left after a slow sync, not by their own constants', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      mocks.runSync.mockImplementation(() => {
+        // A slow submodule fetch eats all but ten seconds of the call.
+        vi.setSystemTime(start + CAP_MS - SAFETY_MS - 10_000);
+        return { synced: true, moved: false, headSha: HEAD };
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 1,
+        maxPushes: 20,
+      });
+      mocks.runReply.mockReturnValue(makeReplyOutcome());
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(outcome.phase).toBe('done');
+      expect(mocks.runPush.mock.calls[0]![3]).toBe(start + CAP_MS - SAFETY_MS);
+      const replyArgs = mocks.runReply.mock.calls[0]![0] as {
+        deadlineMs?: number;
+      };
+      expect(replyArgs.deadlineMs).toBe(start + CAP_MS - SAFETY_MS);
+      // Ten seconds left, not a fresh nine-minute push budget.
+      expect(replyArgs.deadlineMs! - Date.now()).toBe(10_000);
+    });
+
+    it('answers budget instead of pushing when the sync used the whole call', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      mocks.runSync.mockImplementation(() => {
+        vi.setSystemTime(start + CAP_MS);
+        return { synced: true, moved: false, headSha: HEAD };
+      });
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(outcome).toMatchObject({
+        phase: 'budget',
+        pushed: false,
+        replied: false,
+      });
+      expect(outcome.reason).toMatch(/time budget/);
+      expect(mocks.runPush).not.toHaveBeenCalled();
+      expect(mocks.runReply).not.toHaveBeenCalled();
+    });
+
+    it('keeps a landed push in the budget answer so it is never pushed twice', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.runPush.mockImplementation(() => {
+        vi.setSystemTime(start + CAP_MS);
+        return { pushed: true, sha: NEW_HEAD, pushes: 3, maxPushes: 20 };
+      });
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(outcome).toMatchObject({
+        phase: 'budget',
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 3,
+        replied: false,
+      });
+      expect(mocks.runReply).not.toHaveBeenCalled();
+    });
+
+    it('answers budget from round-begin without taking a snapshot it has no time for', async () => {
+      mocks.runSync.mockImplementation(() => {
+        vi.setSystemTime(start + CAP_MS);
+        return { synced: true, moved: true, headSha: NEW_HEAD };
+      });
+
+      const outcome = await runRoundBegin({ pr: 12 });
+
+      expect(outcome).toMatchObject({
+        action: 'budget',
+        synced: true,
+        moved: true,
+        eventCount: 0,
+      });
+      expect(outcome.reason).toMatch(/time budget/);
+      expect(mocks.takeSnapshot).not.toHaveBeenCalled();
+      expect(mocks.fetchCiLog).not.toHaveBeenCalled();
+    });
+
+    it('caps the CI log fetch by what the call has left, not by its own eight minutes', async () => {
+      mocks.runSync.mockImplementation(() => {
+        vi.setSystemTime(start + CAP_MS - SAFETY_MS - 60_000);
+        return { synced: true, moved: false, headSha: HEAD };
+      });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, {
+          action: 'fix',
+          events: [
+            {
+              type: 'ci_failed' as const,
+              check: 'job-700',
+              key: `job-700@${HEAD}`,
+              runId: 700,
+              url: 'https://github.com/o/r/actions/runs/700',
+            },
+          ],
+        }),
+      );
+      mocks.fetchCiLog.mockResolvedValue({
+        path: join(root, '.qwen', 'tmp', 'autofix-pr-12-ci-700.log'),
+        jobs: [],
+        unavailableJobs: [],
+      });
+
+      await runRoundBegin({ pr: 12 });
+
+      expect(mocks.fetchCiLog.mock.calls[0]![5]).toBe(
+        start + CAP_MS - SAFETY_MS,
+      );
+    });
+
+    it('records a run whose log fetch no longer fits as unavailable and still returns the round', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, {
+          action: 'fix',
+          events: [601, 602].map((runId) => ({
+            type: 'ci_failed' as const,
+            check: `job-${runId}`,
+            key: `job-${runId}@${HEAD}`,
+            runId,
+            url: `https://github.com/o/r/actions/runs/${runId}`,
+          })),
+        }),
+      );
+      mocks.fetchCiLog.mockImplementation(async (_pr, runId) => {
+        // The first log used what was left of the call.
+        vi.setSystemTime(start + CAP_MS);
+        return {
+          path: join(root, '.qwen', 'tmp', `autofix-pr-12-ci-${runId}.log`),
+          jobs: [],
+          unavailableJobs: [],
+        };
+      });
+
+      const outcome = await runRoundBegin({ pr: 12 });
+
+      expect(mocks.fetchCiLog).toHaveBeenCalledTimes(1);
+      expect(outcome.action).toBe('fix');
+      expect(outcome.roundId).toBe('round-1');
+      expect(outcome.ciLogs['601']).toMatchObject({ status: 'ok' });
+      expect(outcome.ciLogs['602']).toMatchObject({
+        status: 'unavailable',
+        reason: expect.stringMatching(/time budget/),
+      });
+    });
+  });
+
+  describe('the watch summary', () => {
+    it('carries reply and resolve as the watch was started with them', async () => {
+      writeState(
+        autofixPrPaths(root, 12).statePath,
+        makeState(root, {
+          watch: {
+            every: 2,
+            reply: false,
+            resolve: false,
+            instructions: '',
+          },
+        }),
+      );
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, { action: 'wait', events: [] }),
+      );
+
+      const outcome = await runRoundBegin({ pr: 12 });
+
+      expect(outcome.watch.reply).toBe(false);
+      expect(outcome.watch.resolve).toBe(false);
     });
   });
 });

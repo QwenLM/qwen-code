@@ -776,8 +776,19 @@ describe('bundled autofix-pr skill', () => {
   it('says where the skip preflight runs, and keeps a busy scheduled round quiet in either shape', () => {
     const { body } = loadSkill();
     expect(body).toContain('runs in every approval mode except YOLO and plan');
+    // Only YOLO reaches the helper's own refusals: plan mode denies every
+    // helper but `status` before anything runs, so none of those codes arrive.
     expect(body).toContain(
-      'in those two, and when a shell rule asks for this command, the helper runs instead',
+      'In YOLO, and when a shell rule asks for this command, the helper runs instead',
+    );
+    expect(body).not.toContain(
+      'in those two, and when a shell rule asks for this command',
+    );
+    expect(body).toContain(
+      'In plan mode the tool denies every helper but `status` before anything runs',
+    );
+    expect(body).toContain(
+      '`status`, which plan mode allows, is the route that carries the task cleanup',
     );
     expect(body).toContain('or refuses with `fix_in_flight` (`next: report`)');
     expect(body).toContain(
@@ -787,6 +798,24 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain(
       'in a scheduled round that one ends the turn with no message at all, as Round says',
     );
+  });
+
+  it('routes a spent call budget without repeating a landed push, and reads the watch flags from the summary', () => {
+    const { body } = loadSkill();
+    const roundSection = body.slice(body.indexOf('## Round'));
+    // Every stage shares one call's time budget; a stage that cannot fit is
+    // skipped with an answer, never left to be killed mid-run.
+    expect(roundSection).toContain("Every stage shares one call's time budget");
+    expect(roundSection).toContain('`action: "budget"`');
+    expect(roundSection).toContain('`phase: "budget"`');
+    // A push that already landed is never pushed again.
+    expect(roundSection).toContain(
+      'when it is true the push already succeeded at `sha`, so **never `sync` or `push` again**',
+    );
+    // The composite path reads the watch's own flags from round-begin.
+    expect(roundSection).toContain('`reply`, `resolve`, etc.');
+    expect(roundSection).toContain('(or when `watch.reply` is false)');
+    expect(roundSection).toContain('(or when `watch.resolve` is false)');
   });
 
   it('reports a skip by its reason through end_task, and reports an auto-discarded worktree', () => {

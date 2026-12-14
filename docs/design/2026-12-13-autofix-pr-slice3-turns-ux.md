@@ -100,6 +100,23 @@ decision branch between those steps:
 
 Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
 
+**One absolute call deadline (both composites).** The tool kills a helper at
+`AUTOFIX_PR_TIMEOUT_MS` (10 min) and keeps only what already streamed, while a
+composite prints nothing until its last line. Each stage budget was sized for a
+call of its own (`sync` 3 min of submodule fetch, `snapshot` 8 min of reply
+checks, `ci-log` 8 min, `push` 9 min), so chaining them overran the cap. Both
+composites now compute `Date.now() + 600_000 - 30_000` on their first line and
+pass it down: `runSync(..., deadlineMs)` caps the submodule fetch,
+`takeSnapshot({..., deadlineMs})` caps the reply check through
+`ReplyCheck.deadlineMs`, `fetchCiLog` gets
+`min(deadline, now + CI_LOG_BUDGET_MS)` and its run-listing branch is bounded by
+the same budget, `runPush(..., deadlineMs)` caps the git push timeout, and
+`runReply({..., deadlineMs})` caps its own read. A stage that cannot start is
+skipped, not killed: `round-begin` answers `action: "budget"` with the sync it
+finished, a run whose fetch no longer fits is recorded `unavailable` with that
+reason, and `round-finish` answers `phase: "budget"` carrying `pushed`/`sha` so
+a landed push is never repeated. Retries only run while time remains.
+
 1. **Local state & ownership validation**: `requireState` → `assertWatching` →
    `assertNoFixInFlight`. Rejects `--discard` immediately when
    `state.inPlace === true`.
@@ -161,6 +178,10 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      `deferredOnly`, `startupFailure`, `exhausted`, `url`, `excerpt`, plus
      `jobId` on `ci_failed`), so the main session can write `brief.md` and
      render `--in-place` proposals without paging `snapshot.json`.
+   - `watch` carries `reply` and `resolve` as the watch was started with them:
+     the round passes `--no-post` / `--no-resolve` from this summary, since it
+     does not call `status` separately, and `reply`'s own server-side guard
+     only fires for task-carrying rounds.
 
 ### 3.2 `qwen autofix-pr round-finish <pr> <plan> [--task <id>] [--snapshot-round <roundId>] [--skip-push] [--discard] [--no-post] [--no-resolve]`
 
@@ -255,7 +276,14 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      delete the task; `inspectConfirmedWatch` keeps its own policy — such a
      path is not a watch it can confirm, and its remaining trust checks still
      decide. "Absent in this root" (`lstat` ENOENT) stays normal absence for
-     both.
+     both. The same rule holds for every field the preflight decides on: a
+     `watch.task` that is not a 12-hex id, an `ended` that is neither absent
+     nor an `{at, reason}` pair, an `inPlace` that is not a boolean, and a
+     `watch` that is not an object carrying a boolean `reply` each make the
+     whole state invalid, as the CLI's reader treats them. Reading
+     such a value as a task, a stop, or a worktree mode would select a skip
+     reason (`task_replaced`, `watch_stopped`, `not_prepared`) that has the
+     round delete a live watch's task over a file the CLI would not trust.
    - The preflight runs in every approval mode except YOLO and plan.
      `SKILL.md` says so, and extends the quiet scheduled-round rule to the
      refusal shape a YOLO/plan session gets instead (`fix_in_flight`,
@@ -411,8 +439,10 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    producer. The composite tool-layer suite lives in
    `autofix-pr.round-helpers.test.ts` and the transient stamp in
    `reply.resolve-transient.test.ts`, both siblings reusing the existing
-   fixtures, so `autofix-pr.test.ts` and `reply.test.ts` stay under the
-   test-size ceiling.
+   fixtures, so `autofix-pr.test.ts` stays under the test-size ceiling
+   (2,481 lines) and `reply.test.ts` takes no additions at all — it is already
+   2,565 lines, over the 2,500 hard limit, where the guard blocks any growth
+   beyond +30 net lines.
 4. Web Shell regression verification (`WebShellSidebar.bind-pr.test.tsx`,
    `SessionDetailsTooltip.test.tsx`, `AutofixPrActionButton.test.tsx`).
 5. Full repository build, typecheck, lint, format check, and size-ratchet check.

@@ -235,6 +235,33 @@ describe('runPush (real git, bare remote)', () => {
     });
   });
 
+  it('caps a slow pre-push hook by the call deadline a composite passes, and pushes it with time to spare', () => {
+    const hooksDir = join(base, 'slow-hooks');
+    mkdirSync(hooksDir, { recursive: true });
+    const hook = join(hooksDir, 'pre-push');
+    writeFileSync(hook, '#!/bin/sh\nsleep 4\n');
+    chmodSync(hook, 0o755);
+    run(repo, 'config', 'core.hooksPath', hooksDir);
+    const fix = commitIn(paths.worktreePath, 'slow-hook.txt');
+
+    // A composite shares one call with other stages: the push gets what the
+    // call has left, not its own nine minutes. The floor is one second, so a
+    // deadline already this close still kills the four-second hook.
+    const startedAt = Date.now();
+    expect(() => runPush(7, undefined, undefined, Date.now() + 500)).toThrow(
+      /git push to feat failed/,
+    );
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeLessThan(3_500);
+    expect(remoteFeat()).toBe(featSha);
+
+    // Control: with time to spare the same hook runs and the push lands, so
+    // the arm above is the deadline's doing and not a broken hook path.
+    const roomy = runPush(7, undefined, undefined, Date.now() + 60_000);
+    expect(roomy).toMatchObject({ pushed: true, sha: fix });
+    expect(remoteFeat()).toBe(fix);
+  }, 30_000);
+
   it('has nothing to push while HEAD is the PR head, and asks GitHub nothing', () => {
     expect(runPush(7)).toEqual({
       pushed: false,
