@@ -4,7 +4,7 @@
 
 ## Status and scope
 
-- Implemented (updated 2026-12-14 to diff-scoped mode without a static pin manifest). Full TypeScript CI runs the check in `Lint & Static` after checkout and Node setup, before installing dependencies. Java-only changes skip this check.
+- Implemented (updated 2026-12-14 to diff-scoped mode without a static pin manifest). Full TypeScript CI runs the check in `Lint & Static` after checkout and Node setup, before installing dependencies, on `pull_request` runs only. Java-only changes skip this check.
 - Date: 2026-12-03 (revised 2026-12-14)
 - Scope: production `.ts` and `.tsx` sources under `packages/core/src`, `packages/cli/src`, `packages/web-shell/client`, `packages/acp-bridge/src`, `packages/sdk-protocol/src`, `packages/sdk-typescript/src`, `packages/serve/src`, `packages/settings/src`, and `packages/channels/*/src`.
 
@@ -23,7 +23,7 @@ The initial 2026-12-03 implementation used a repo-wide static JSON pin file (`sc
 Goals:
 
 - Prevent PRs from adding large net growth to existing oversized TypeScript/TSX production files (`> 5,000` lines) or introducing new oversized files.
-- Scope CI enforcement strictly to files modified or added by the current PR/push so unrelated PRs are never blocked by pre-existing large files on `main`.
+- Scope CI enforcement strictly to files modified or added by the current PR so unrelated PRs are never blocked by pre-existing large files on `main`.
 - Allow small bugfixes and Prettier formatting wraps in existing large files without forcing artificial line-golfing.
 - Align mechanics with the existing diff-scoped test file-size guard (`.github/scripts/check-test-file-size.mjs`) and stay zero-dependency before `npm ci`.
 
@@ -37,15 +37,15 @@ Non-goals:
 Replace the static manifest with a diff-scoped guard in `scripts/ts-file-size-ratchet.mjs` (removing `scripts/ts-file-size-ratchet.json`):
 
 1. **Diff-scoped measurement**:
-   - In CI (`pull_request`, `merge_group`, `push`), `ci.yml` passes `BASE_SHA`, `HEAD_SHA`, `PR_NUMBER`, and `GITHUB_TOKEN`. The script resolves the merge base locally first (`git merge-base`), falling back to the GitHub compare API and a blobless depth-1 fetch only if the merge base is absent in a shallow checkout.
+   - In CI the step runs on `pull_request` only, like the sibling `Check test file size` step, and `ci.yml` passes `BASE_SHA`, `HEAD_SHA`, `PR_NUMBER`, and `GITHUB_TOKEN`. A per-PR budget is judged on the PR: `PR_NUMBER` is the sole source of the `large-file-approved` bypass and exists on no other event, so a post-merge `push` or a `merge_group` would redden `main` with no way to clear it, and one push spanning two compliant PRs would add their budgets together. The script resolves the merge base locally first (`git merge-base`), falling back to the GitHub compare API and a blobless depth-1 fetch only if the merge base is absent in a shallow checkout.
    - Only non-deleted, in-scope production `.ts`/`.tsx` files in the diff are evaluated. Untouched files on `main` are never checked.
-   - CI events requiring a base SHA (`pull_request`, `merge_group`, `push`) fail closed if `BASE_SHA` is missing; initial branch pushes with an all-zero `BASE_SHA` and `workflow_dispatch` runs skip cleanly.
+   - The script still fails closed when `BASE_SHA` is missing on any CI event that requires one (`pull_request`, `merge_group`, `push`), so re-adding a trigger without wiring a base cannot pass silently; initial branch pushes with an all-zero `BASE_SHA` and `workflow_dispatch` runs skip cleanly.
    - Locally with no `BASE_SHA`, the CLI inspects uncommitted working-tree diffs and untracked production files against `HEAD` (or `--base <ref>`). Running with `--report` prints a read-only inventory of existing large files (`> 2,000` lines) and exits `0`.
 2. **Tiered rules** (matching `check-test-file-size.mjs`):
    - **Green** (`<= 2,000` lines, or edits within the growth budgets below): silent pass.
-   - **Yellow (advisory, non-blocking)**: `> 2,000` lines when newly added or growing by `>= +80` net lines — emits `::warning` annotations and a job summary table suggesting extraction into `<stem>-<topic>.ts(x)`.
+   - **Yellow (advisory, non-blocking)**: `> 2,000` lines when newly added or growing by `>= +80` net lines, and any existing file crossing the `5,000`-line hard ceiling from below it — emits `::warning` annotations and a job summary table suggesting extraction into `<stem>-<topic>.ts(x)`. The crossing case happens once per file, so the `+30` budget accepted below cannot move a file into the oversized bucket unnoticed.
    - **Red (blocking)**: `> 5,000` lines when newly added or growing by `> +30` net lines — emits `::error` annotations, writes the job summary table, and exits `1`.
-   - **Maintainer bypass**: when a PR carries the `large-file-approved` label (checked via GitHub REST API only when a red finding occurs), blocking findings are downgraded to warnings and the check exits `0`.
+   - **Maintainer bypass**: when a PR carries the `large-file-approved` label (checked via GitHub REST API only when a red finding occurs), blocking findings are downgraded to warnings and the check exits `0`. The label is also the intended path for planned module moves: `--no-renames` (shared with the sibling guard) reports a move that leaves a re-export stub at the old path as a new oversized file, so the moving PR carries the label rather than the guard learning rename detection.
 
 ### Exclusions
 
@@ -57,19 +57,22 @@ Excluded from measurement:
 
 ## Constraints and risks
 
-- **Incremental drift via small PRs**: allowing up to `+30` net lines per PR on existing `> 5,000`-line files trades strict zero-headroom enforcement for eliminating formatting false positives and cross-PR breakage. Use `node scripts/ts-file-size-ratchet.mjs --report` periodically to track long-term decomposition progress.
-- **Shallow-clone safety**: `Check TypeScript file sizes` runs after `Fetch incremental lint history`, so local `git merge-base` succeeds without mutating shallow boundaries on PR runs; any fallback partial fetch cleans up `remote.origin.partialclonefilter` in `finally`.
+- **Incremental drift via small PRs**: allowing up to `+30` net lines per PR on existing `> 5,000`-line files trades strict zero-headroom enforcement for eliminating formatting false positives and cross-PR breakage. This relaxation is a deliberate maintainer decision, and it drops the old manifest's "ceilings only go down" property: a file already above `5,000` lines can keep growing `+30` per PR. The only visibility left is the one-shot crossing warning above plus `node scripts/ts-file-size-ratchet.mjs --report`; see Follow-up for tracking the trend.
+- **Shallow-clone safety**: `Check TypeScript file sizes` runs after `Fetch incremental lint history`, so local `git merge-base` succeeds without mutating shallow boundaries on PR runs. When that step is skipped or stops short (`continue-on-error: true`, deepen cap), the checkout stays at `fetch-depth: 1` and `git merge-base` exits non-zero instead of returning a truncated ancestor — confirmed on a depth-1 clone whose fork point sits ten commits deep — so resolution falls through to the compare API, which is authoritative. Any fallback partial fetch cleans up `remote.origin.partialclonefilter` in `finally`.
+- **Fail-closed measurement**: line counts are read from `HEAD_SHA` with `git show`, retrying through the partial-clone config like the diff itself. A path this script measures was just listed by `diff --numstat` for that revision, so an unreadable blob is a measurement error and fails the check rather than scoring `0` lines.
 
 ## Verification and acceptance criteria
 
 - In full TypeScript CI, a PR touching only unrelated files passes regardless of pre-existing large files on `main`.
 - Adding `<= +30` net lines (e.g., Prettier wraps or a small bugfix) to an existing `> 5,000`-line file passes; adding `> +30` net lines or a new `> 5,000`-line file fails `Lint & Static` unless `large-file-approved` is applied.
+- The step is gated to `pull_request`, so a post-merge `push` to `main` cannot fail a check whose bypass label is unreachable.
 - `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js scripts/tests/ci-platform-lanes.test.js` passes.
 - `node scripts/ts-file-size-ratchet.mjs --report` exits `0` and reports the current large-file inventory.
 
 ## Follow-up
 
 - Lower `HARD_LIMIT_LINES` (`5000 -> 3000`) once the existing `> 5,000`-line cluster shrinks.
-- Optionally track `--report` output in a scheduled non-blocking hygiene job.
+- Optionally track `--report` output in a scheduled non-blocking hygiene job. This is the only mechanism that would make the cumulative `+30`-per-PR drift above visible over time, and it needs a maintainer decision because it adds a CI lane.
+- Teach the guard rename detection so a module move that leaves a re-export stub at the old path is not measured as a new oversized file. Until then such PRs use the `large-file-approved` label.
 
 Related design: [Managed Agent class-size ratchet](2026-11-04-managed-agent-class-size-ratchet.md).
