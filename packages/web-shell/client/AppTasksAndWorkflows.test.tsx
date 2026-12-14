@@ -1557,6 +1557,7 @@ describe('App session callbacks', () => {
         workspaceCwd: '/tmp/project',
         items: [
           'title',
+          'sessionPr',
           'environment',
           'rightPanel',
           'scheduledTasks',
@@ -2169,6 +2170,13 @@ describe('App session callbacks', () => {
     };
     testState.backgroundTasks = [shell];
     testState.streamingState = 'responding';
+    mockConnection.backgroundTurn = {
+      turnId: 'turn-peer-1',
+      taskId: 'task-peer-1',
+      kind: 'peer',
+      startedAt: 10,
+      label: 'Message from another session (qwen-code-9f): done',
+    };
 
     const { container } = renderApp({
       header: { items: ['title', 'environment', 'rightPanel'] },
@@ -2198,9 +2206,12 @@ describe('App session callbacks', () => {
     expect(
       row!.querySelector('[data-testid="composer-task-chips"]'),
     ).not.toBeNull();
-    expect(
-      row!.querySelector('[data-testid="streaming-status"]'),
-    ).not.toBeNull();
+    const streaming = row!.querySelector('[data-testid="streaming-status"]');
+    expect(streaming).not.toBeNull();
+    expect(streaming!.getAttribute('data-background-kind')).toBe('peer');
+    expect(streaming!.getAttribute('data-background-label')).toBe(
+      'Message from another session (qwen-code-9f): done',
+    );
   });
 
   it('keeps background agents out of the chips in headerless embeds', () => {

@@ -99,6 +99,25 @@ describe('CacheSafeParams', () => {
       expect(getCacheSafeParams('session-b')?.sessionId).toBe('session-b');
     });
 
+    it('returns null without cloning when expectedModel does not match', () => {
+      saveCacheSafeParams(
+        { systemInstruction: 'large prompt' },
+        [content('user', { text: 'hello' })],
+        'main-model',
+        'session-a',
+      );
+      const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+
+      expect(getCacheSafeParams('session-a', 'fast-model')).toBeNull();
+      expect(cloneSpy).not.toHaveBeenCalled();
+
+      expect(getCacheSafeParams('session-a', 'main-model')?.model).toBe(
+        'main-model',
+      );
+      expect(cloneSpy).toHaveBeenCalledOnce();
+      cloneSpy.mockRestore();
+    });
+
     it('returns the current session id without reading full params', () => {
       saveCacheSafeParams({}, [], 'model', 'session-a');
 

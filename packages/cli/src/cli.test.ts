@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FatalError } from '@qwen-code/qwen-code-core';
+import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { AlreadyReportedError } from './utils/errors.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
@@ -971,7 +971,10 @@ describe('runCliEntry', () => {
     expect(helpText).toContain('Launch Qwen Code CLI');
     expect(helpText).toContain('[default]');
     expect(helpText).toContain('Positional prompt.');
-    expect(helpText).toContain('Manage Qwen Code hooks');
+    expect(helpText).toContain('hooks <command>');
+    expect(helpText).toContain(
+      'List, diagnose, disable, enable and remove hooks.',
+    );
     expect(helpText).toContain('Manage MCP servers');
     expect(helpText).toContain('Run Qwen Code as a local HTTP daemon');
     expect(helpText).toContain('--model');

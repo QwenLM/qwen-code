@@ -10,9 +10,13 @@ import type { Config } from '../config/config.js';
 import type { HookPlanner, HookEventContext } from './hookPlanner.js';
 import { getHookMatcherTarget } from './hookPlanner.js';
 import type { HookRunner } from './hookRunner.js';
+import { getCircuitBreakerKey } from './hook-circuit-breaker.js';
 import { blockOnFailure, blocksOnFailure } from './hook-on-failure.js';
 import type { HookAggregator, AggregatedHookResult } from './hookAggregator.js';
-import type { SessionHooksManager } from './sessionHooksManager.js';
+import type {
+  SessionHookEntry,
+  SessionHooksManager,
+} from './sessionHooksManager.js';
 import { getSkillHookConfigKey } from './registerSkillHooks.js';
 import { hookRunsForIf } from './hook-if-condition.js';
 import { formatCommandHook, HookEventName, HookType } from './types.js';
@@ -991,6 +995,12 @@ export class HookEventHandler {
       };
       return this.managedDispatcher.execute(eventName, managedInput, signal);
     }
+    // Live gate for a hot `disableAllHooks` toggle: with hooks switched off
+    // no event runs, including events fired through the message bus. This is
+    // the user's switch, not a failure, so the result is an empty success.
+    if (this.config.getDisableAllHooks?.()) {
+      return { success: true, allOutputs: [], errors: [], totalDuration: 0 };
+    }
     const failClosedResult: AggregatedHookResult = {
       success: false,
       allOutputs: [],
@@ -1063,6 +1073,7 @@ export class HookEventHandler {
       // Merge hook configs from registry plan and session hooks
       const registryHookConfigs = plan?.hookConfigs ?? [];
       const sessionHookConfigs: HookConfig[] = [];
+      const sessionHookEntries: SessionHookEntry[] = [];
       const skillFailureModes =
         eventName === HookEventName.TodoCreated &&
         context?.phase === HookPhase.PostWrite
@@ -1092,11 +1103,19 @@ export class HookEventHandler {
           skillFailureModes.set(key, blocksDuringValidation);
         }
         sessionHookConfigs.push(config);
+        sessionHookEntries.push(entry);
       }
       const sequential =
         (plan?.sequential ?? false) ||
         sessionHooks.some((entry) => entry.sequential === true);
       const candidates = [...registryHookConfigs, ...sessionHookConfigs];
+      const breaker = this.hookRunner.getCircuitBreaker?.();
+      const isAutoMuted = (config: HookConfig): boolean =>
+        breaker?.isMuted(
+          getCircuitBreakerKey(config, eventName),
+          config,
+          eventName,
+        ) ?? false;
       const hasIf = candidates.some((config) => 'if' in config && config.if);
       const checkBeforeStart =
         hasIf && sequential && eventName === HookEventName.PreToolUse;
@@ -1118,6 +1137,10 @@ export class HookEventHandler {
       if (hasIf) {
         await Promise.all(
           candidates.map(async (config, index) => {
+            if (isAutoMuted(config)) {
+              initialMatches[index] = false;
+              return;
+            }
             if (
               !checkBeforeStart ||
               (timeoutTracking && blocksOnFailure(config, eventName))
@@ -1128,7 +1151,8 @@ export class HookEventHandler {
         );
       }
       const selected = candidates.flatMap((config, index) =>
-        checkBeforeStart || initialMatches[index] !== false
+        !isAutoMuted(config) &&
+        (checkBeforeStart || initialMatches[index] !== false)
           ? [{ config, index }]
           : [],
       );
@@ -1214,6 +1238,25 @@ export class HookEventHandler {
           `Hook ${hookName} ended for event ${eventName}: ${result.success ? 'success' : 'failed'}`,
         );
         const { outcome, blockedReason } = toProgressOutcome(eventName, result);
+        const sessionEntry =
+          sessionHookEntries[
+            selected[index].index - registryHookConfigs.length
+          ];
+        if (sessionEntry?.once && outcome === 'success' && sessionId) {
+          // A hook muted after selection reports success without a command
+          // exit code or an HTTP response.
+          const ran =
+            config.type === HookType.Command
+              ? result.exitCode === 0
+              : result.output !== undefined;
+          const denied =
+            eventName === HookEventName.PermissionRequest &&
+            typeof result.output?.hookSpecificOutput === 'object' &&
+            new PermissionRequestHookOutput(result.output).isPermissionDenied();
+          if (ran && !denied) {
+            this.sessionHooksManager.removeHook(sessionId, sessionEntry.hookId);
+          }
+        }
         const systemMessage = result.output?.systemMessage;
         const hookLifecycle = lifecycles.get(index)?.finish(result, outcome);
         this.publishHookProgress({

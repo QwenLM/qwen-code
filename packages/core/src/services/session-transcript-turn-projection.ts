@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { open, type FileHandle } from 'node:fs/promises';
 import { MANAGED_SESSION_HEADER_SUBTYPE } from '../managed-runtime/managed-session-records.js';
 import {
   mergeHookExecution,
@@ -32,6 +33,7 @@ import {
 } from './chatRecordingService.js';
 import {
   getRustTranscriptIndexMinBytes,
+  hasPruneTranscriptHelper,
   isRustTranscriptIndexDisabled,
   RustTranscriptLineTooLargeError,
 } from './session-scanner.js';
@@ -86,6 +88,7 @@ import {
   getSessionTurnRecordHint,
   type SessionTurnRecordHint,
 } from './session-turn-state.js';
+import { buildTurnChapters } from './session-turn-chapters.js';
 
 const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
@@ -201,6 +204,164 @@ export function decodeProjectionUuidBloom(
   return { buffer, hashes, count };
 }
 
+const HEX_BYTE_STRINGS: readonly string[] = Array.from(
+  { length: 256 },
+  (_, i) => i.toString(16).padStart(2, '0'),
+);
+
+function readVarintSafeInt(
+  buf: Buffer,
+  cursor: { pos: number },
+): number | undefined {
+  let value = 0;
+  let multiplier = 1;
+  for (let i = 0; i < 8; i += 1) {
+    if (cursor.pos >= buf.length) return undefined;
+    const byte = buf[cursor.pos++]!;
+    value += (byte & 0x7f) * multiplier;
+    if (!Number.isSafeInteger(value)) return undefined;
+    if ((byte & 0x80) === 0) return value;
+    multiplier *= 128;
+  }
+  return undefined;
+}
+
+function decodeCanonicalBase64(b64: string): Buffer | undefined {
+  if (b64.length === 0) return Buffer.alloc(0);
+  if (b64.length % 4 !== 0) return undefined;
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.toString('base64') !== b64) return undefined;
+  return buf;
+}
+
+function formatUuid16(buf: Buffer, o: number): string {
+  return (
+    HEX_BYTE_STRINGS[buf[o]!]! +
+    HEX_BYTE_STRINGS[buf[o + 1]!]! +
+    HEX_BYTE_STRINGS[buf[o + 2]!]! +
+    HEX_BYTE_STRINGS[buf[o + 3]!]! +
+    '-' +
+    HEX_BYTE_STRINGS[buf[o + 4]!]! +
+    HEX_BYTE_STRINGS[buf[o + 5]!]! +
+    '-' +
+    HEX_BYTE_STRINGS[buf[o + 6]!]! +
+    HEX_BYTE_STRINGS[buf[o + 7]!]! +
+    '-' +
+    HEX_BYTE_STRINGS[buf[o + 8]!]! +
+    HEX_BYTE_STRINGS[buf[o + 9]!]! +
+    '-' +
+    HEX_BYTE_STRINGS[buf[o + 10]!]! +
+    HEX_BYTE_STRINGS[buf[o + 11]!]! +
+    HEX_BYTE_STRINGS[buf[o + 12]!]! +
+    HEX_BYTE_STRINGS[buf[o + 13]!]! +
+    HEX_BYTE_STRINGS[buf[o + 14]!]! +
+    HEX_BYTE_STRINGS[buf[o + 15]!]!
+  );
+}
+
+function decodePackedHookGroup(
+  packedB64: string,
+  minOffset: number,
+  snapshotSize: number,
+  minSeq: number,
+  maxSeq: number,
+): CompactProjectionHookRecord[] | undefined {
+  const buf = decodeCanonicalBase64(packedB64);
+  if (!buf || buf.length === 0) return undefined;
+  const cursor = { pos: 0 };
+  const out: CompactProjectionHookRecord[] = [];
+  let prevOffset = 0;
+  let prevSeq = 0;
+  let first = true;
+  while (cursor.pos < buf.length) {
+    const tag = buf[cursor.pos++]!;
+    let uuid: string;
+    if (tag === 0) {
+      if (cursor.pos + 16 > buf.length) return undefined;
+      uuid = formatUuid16(buf, cursor.pos);
+      cursor.pos += 16;
+    } else if (tag === 1) {
+      const byteLen = readVarintSafeInt(buf, cursor);
+      if (
+        byteLen === undefined ||
+        byteLen === 0 ||
+        cursor.pos + byteLen > buf.length
+      ) {
+        return undefined;
+      }
+      uuid = buf.subarray(cursor.pos, cursor.pos + byteLen).toString('utf8');
+      cursor.pos += byteLen;
+    } else {
+      return undefined;
+    }
+    const deltaOff = readVarintSafeInt(buf, cursor);
+    const length = readVarintSafeInt(buf, cursor);
+    const deltaSeq = readVarintSafeInt(buf, cursor);
+    if (
+      deltaOff === undefined ||
+      length === undefined ||
+      length === 0 ||
+      deltaSeq === undefined
+    ) {
+      return undefined;
+    }
+    const offset = first ? deltaOff : prevOffset + deltaOff;
+    const sequence = first ? deltaSeq : prevSeq + deltaSeq;
+    if (
+      !Number.isSafeInteger(offset) ||
+      !Number.isSafeInteger(sequence) ||
+      offset < minOffset ||
+      offset + length > snapshotSize ||
+      sequence < minSeq ||
+      sequence >= maxSeq ||
+      (!first && sequence <= prevSeq)
+    ) {
+      return undefined;
+    }
+    out.push({
+      uuid,
+      segments: [{ offset, length, sequence, fragmentIndex: 0 }],
+    });
+    prevOffset = offset;
+    prevSeq = sequence;
+    first = false;
+  }
+  return out;
+}
+
+function applyBloomDeltaBits(
+  baseBloom: PromptUuidBloomState,
+  deltaBitsB64: string,
+  hashes: number,
+  expectedCount: number,
+): PromptUuidBloomState | undefined {
+  if (
+    hashes !== baseBloom.hashes ||
+    !isNonNegativeInt(expectedCount) ||
+    expectedCount > PROJECTION_UUID_BLOOM_MAX_ITEMS ||
+    expectedCount * 12 > baseBloom.buffer.length * 8
+  ) {
+    return undefined;
+  }
+  const buf = decodeCanonicalBase64(deltaBitsB64);
+  if (!buf) return undefined;
+  const nextBuffer = Buffer.from(baseBloom.buffer);
+  const totalBits = nextBuffer.length << 3;
+  const cursor = { pos: 0 };
+  let prevBit = 0;
+  let first = true;
+  while (cursor.pos < buf.length) {
+    const delta = readVarintSafeInt(buf, cursor);
+    if (delta === undefined || (!first && delta === 0)) return undefined;
+    const bit = first ? delta : prevBit + delta;
+    if (!Number.isSafeInteger(bit) || bit >= totalBits) return undefined;
+    nextBuffer[bit >>> 3]! |= 1 << (bit & 7);
+    prevBit = bit;
+    first = false;
+  }
+  return { buffer: nextBuffer, hashes, count: expectedCount };
+}
+
 interface CompactProjectionHookRecord {
   readonly uuid: string;
   readonly segments: readonly PersistedRecordSegment[];
@@ -268,7 +429,7 @@ function isExtendableAppendBase(candidate: CompactTurnHookProjection): boolean {
 
 export type TurnProjectionModeEvent = {
   filePath: string;
-  mode: 'memory_hit' | 'disk_hit' | 'incremental' | 'fallback';
+  mode: 'memory_hit' | 'disk_hit' | 'incremental' | 'compact_cold' | 'fallback';
   startOffset?: number;
   snapshotSize: number;
 };
@@ -318,6 +479,7 @@ function estimateCompactProjectionBytes(
     bytes +=
       256 +
       estimateStringBytes(turn.turnId) +
+      estimateStringBytes(turn.timestamp) +
       estimateStringBytes(turn.promptId) +
       estimateStringBytes(turn.historyPromptId) +
       estimateStringBytes(turn.finalAssistantRecordId) +
@@ -769,6 +931,7 @@ export function serializePersistedTurnHookProjection(
     t.finalAssistantSegments
       ? encodeFlatSegments(t.finalAssistantSegments)
       : null,
+    ...(t.timestamp === undefined ? [] : [t.timestamp]),
   ]);
 
   const hk: unknown[] = [];
@@ -929,7 +1092,8 @@ function parsePersistedTurnHookProjectionBody(
   if (!Array.isArray(rawNav)) return undefined;
   const navigationTurns: CompactProjectionTurn[] = [];
   for (const row of rawNav) {
-    if (!Array.isArray(row) || row.length !== 8) return undefined;
+    if (!Array.isArray(row) || (row.length !== 8 && row.length !== 9))
+      return undefined;
     const [
       turnId,
       replayPosition,
@@ -939,6 +1103,7 @@ function parsePersistedTurnHookProjectionBody(
       historyPromptId,
       rawTurnSegs,
       rawAsstSegs,
+      timestamp,
     ] = row;
     if (
       !isNonEmptyString(turnId) ||
@@ -951,7 +1116,8 @@ function parsePersistedTurnHookProjectionBody(
       (promptId !== null && typeof promptId !== 'string') ||
       (finalAssistantRecordId !== null &&
         !isNonEmptyString(finalAssistantRecordId)) ||
-      (historyPromptId !== null && typeof historyPromptId !== 'string')
+      (historyPromptId !== null && typeof historyPromptId !== 'string') ||
+      (timestamp !== undefined && typeof timestamp !== 'string')
     ) {
       return undefined;
     }
@@ -968,6 +1134,7 @@ function parsePersistedTurnHookProjectionBody(
       turnId,
       replayPosition,
       kind: NAV_KINDS[kindCode]!,
+      ...(timestamp !== undefined ? { timestamp } : {}),
       ...(promptId !== null ? { promptId } : {}),
       ...(finalAssistantRecordId !== null ? { finalAssistantRecordId } : {}),
       ...(historyPromptId !== null ? { historyPromptId } : {}),
@@ -1356,6 +1523,122 @@ export function projectNavigationDetail(
   return detail.length > 0 ? detail : undefined;
 }
 
+// Old index tuples lack a navigation timestamp. Resolve each reused turn once.
+const recoveredNavigationTimestamps = new WeakMap<
+  PersistedTranscriptNavigationTurnHint,
+  string
+>();
+
+export function createTurnIndexPreview(
+  navigationTurns: readonly PersistedTranscriptNavigationTurnHint[],
+  start: number,
+  limit: number,
+  chapterTimeZone?: string,
+  signal?: AbortSignal,
+) {
+  const selectedTurns = navigationTurns.slice(start, start + limit);
+  const selectedKinds = new Map(
+    selectedTurns.map((turn) => [turn.turnId, turn.kind]),
+  );
+  const selectedAssistantUuids = new Set<string>();
+  const recordIds = new Set<string>();
+  for (const turn of selectedTurns) {
+    recordIds.add(turn.turnId);
+    if (turn.finalAssistantRecordId) {
+      recordIds.add(turn.finalAssistantRecordId);
+      selectedAssistantUuids.add(turn.finalAssistantRecordId);
+    }
+  }
+  const missingChapterTimes = new Map<
+    string,
+    PersistedTranscriptNavigationTurnHint
+  >();
+  if (chapterTimeZone) {
+    for (const turn of navigationTurns) {
+      if (
+        turn.timestamp === undefined &&
+        !recoveredNavigationTimestamps.has(turn)
+      ) {
+        missingChapterTimes.set(turn.turnId, turn);
+        recordIds.add(turn.turnId);
+      }
+    }
+  }
+  const labels = new Map<string, { label: string; timestamp?: string }>();
+  const details = new Map<string, string>();
+
+  return {
+    selectedTurns,
+    recordIds,
+    labels,
+    details,
+    collect(record: ChatRecord): void {
+      signal?.throwIfAborted();
+      const chapterTurn = missingChapterTimes.get(record.uuid);
+      if (chapterTurn)
+        recoveredNavigationTimestamps.set(chapterTurn, record.timestamp ?? '');
+      const kind = selectedKinds.get(record.uuid);
+      if (kind) {
+        labels.set(record.uuid, {
+          label: projectNavigationLabel(record, kind),
+          ...(record.timestamp ? { timestamp: record.timestamp } : {}),
+        });
+      }
+      if (selectedAssistantUuids.has(record.uuid)) {
+        const detail = projectNavigationDetail(record);
+        if (detail) details.set(record.uuid, detail);
+      }
+    },
+    projectionSegments(projection: CompactTurnHookProjection) {
+      const seen = new Set<string>();
+      const items: Array<{
+        uuid: string;
+        segments: readonly PersistedRecordSegment[];
+      }> = [];
+      const turnsToRead = missingChapterTimes.size
+        ? projection.navigationTurns
+        : projection.navigationTurns.slice(start, start + limit);
+      for (const turn of turnsToRead) {
+        if (
+          (selectedKinds.has(turn.turnId) ||
+            missingChapterTimes.has(turn.turnId)) &&
+          !seen.has(turn.turnId) &&
+          turn.turnSegments.length > 0
+        ) {
+          seen.add(turn.turnId);
+          items.push({ uuid: turn.turnId, segments: turn.turnSegments });
+        }
+        if (
+          turn.finalAssistantRecordId &&
+          selectedAssistantUuids.has(turn.finalAssistantRecordId) &&
+          turn.finalAssistantSegments &&
+          !seen.has(turn.finalAssistantRecordId)
+        ) {
+          seen.add(turn.finalAssistantRecordId);
+          items.push({
+            uuid: turn.finalAssistantRecordId,
+            segments: turn.finalAssistantSegments,
+          });
+        }
+      }
+      return items;
+    },
+    chapters() {
+      if (!chapterTimeZone) return {};
+      return {
+        chapters: buildTurnChapters(
+          navigationTurns.map((turn) => ({
+            turnId: turn.turnId,
+            timestamp:
+              turn.timestamp ?? recoveredNavigationTimestamps.get(turn),
+          })),
+          chapterTimeZone,
+        ),
+      };
+    },
+  };
+}
+
 export function managedNavigationTurns(
   records: readonly ChatRecord[],
 ): PersistedTranscriptNavigationTurnHint[] {
@@ -1369,6 +1652,7 @@ export function managedNavigationTurns(
         turnId: record.uuid,
         replayPosition: position,
         kind: navigationKind,
+        timestamp: record.timestamp ?? '',
         ...(typeof record.daemonPromptId === 'string' && record.daemonPromptId
           ? { promptId: record.daemonPromptId }
           : {}),
@@ -1437,7 +1721,7 @@ async function tryExtendCompactTurnHookProjection(params: {
   fileIdentity: PersistedTranscriptFileIdentity;
   snapshotSize: number;
   lastUpdated: string;
-  base: CompactTurnHookProjection;
+  base?: CompactTurnHookProjection;
   maxLineBytes: number;
   forEachLineInRange: (
     filePath: string,
@@ -1450,6 +1734,12 @@ async function tryExtendCompactTurnHookProjection(params: {
   ) => Promise<{ bytesRead: number; lastByte: number }>;
   verifySnapshotStable: () => Promise<boolean>;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
+  computeHeapBudgets?: () => PersistedIndexHeapBudget;
+  createTooLargeError?: (
+    measuredBytes: number,
+    limitBytes: number,
+    retryable: boolean,
+  ) => Error;
   signal?: AbortSignal;
 }): Promise<CompactTurnHookProjection | undefined> {
   const {
@@ -1463,26 +1753,36 @@ async function tryExtendCompactTurnHookProjection(params: {
     forEachLineInRange,
     verifySnapshotStable,
     afterUnit,
+    computeHeapBudgets,
+    createTooLargeError,
     signal,
   } = params;
   signal?.throwIfAborted();
-  const baseState = base.appendState;
+  const isCold = base === undefined;
+  const baseSnapshotSize = base?.snapshotSize ?? 0;
+  const baseState = base?.appendState;
   if (
-    base.hasManagedHeader ||
-    base.replayLength === 0 ||
-    !baseState ||
-    !baseState.endsWithNewline ||
-    !baseState.uuidBloom ||
-    base.snapshotSize <= 0 ||
-    base.snapshotSize >= snapshotSize
+    (base &&
+      (base.hasManagedHeader ||
+        base.replayLength === 0 ||
+        !baseState ||
+        !baseState.endsWithNewline ||
+        !baseState.uuidBloom ||
+        base.snapshotSize <= 0 ||
+        base.snapshotSize >= snapshotSize)) ||
+    (isCold &&
+      (snapshotSize < getRustTranscriptIndexMinBytes() ||
+        isRustTranscriptIndexDisabled() ||
+        !hasPruneTranscriptHelper()))
   ) {
     return undefined;
   }
 
-  const deltaBytes = snapshotSize - base.snapshotSize;
+  const deltaBytes = snapshotSize - baseSnapshotSize;
   const rustMinBytes = getRustTranscriptIndexMinBytes();
-  const verifiedBase: VerifiedIncrementalPrefix | undefined =
-    await verifyIncrementalBasePrefix({
+  let verifiedBase: VerifiedIncrementalPrefix | undefined;
+  if (base && baseState) {
+    verifiedBase = await verifyIncrementalBasePrefix({
       filePath,
       baseSize: base.snapshotSize,
       expectedSha256: baseState.prefixSha256,
@@ -1493,54 +1793,68 @@ async function tryExtendCompactTurnHookProjection(params: {
       signal,
       afterChunk: afterUnit,
     });
-  if (!verifiedBase) {
-    debugLogger.debug(
-      `compact turn projection prefix verify failed file=${filePath} baseSize=${base.snapshotSize}`,
-    );
-    return undefined;
+    if (!verifiedBase) {
+      debugLogger.debug(
+        `compact turn projection prefix verify failed file=${filePath} baseSize=${base.snapshotSize}`,
+      );
+      return undefined;
+    }
   }
 
   const initialAnchorDepth =
-    base.anchorBaseLeafUuid !== undefined &&
+    base?.anchorBaseLeafUuid !== undefined &&
     base.anchorDepth !== undefined &&
     base.anchorDepth >= 1 &&
     base.anchorDepth < base.replayLength
       ? base.anchorDepth
       : 0;
-  const initialBaseLeaf =
-    initialAnchorDepth > 0 ? base.anchorBaseLeafUuid! : base.leafUuid;
-  const initialAnchorLeaf = initialAnchorDepth > 0 ? base.leafUuid : undefined;
+  const initialBaseLeaf = base
+    ? initialAnchorDepth > 0
+      ? base.anchorBaseLeafUuid!
+      : base.leafUuid
+    : '';
+  const initialAnchorLeaf = initialAnchorDepth > 0 ? base?.leafUuid : undefined;
+
+  const baseBloom = baseState?.uuidBloom;
+  if (!isCold && !baseBloom) return undefined;
+
+  const heapBudgets = computeHeapBudgets?.();
+  const buildHeapUsedStart = heapBudgets ? process.memoryUsage().heapUsed : 0;
 
   // Create fresh mutable clones from base so a failed/aborted pass (or Rust
   // mid-stream fallback) never mutates the cached base or leaks partial state.
   const createDeltaAcc = () => ({
-    bloom: {
-      buffer: Buffer.from(baseState.uuidBloom!.buffer),
-      hashes: baseState.uuidBloom!.hashes,
-      count: baseState.uuidBloom!.count,
-    } satisfies PromptUuidBloomState,
-    navigationTurns: [...base.navigationTurns],
+    bloom: baseBloom
+      ? ({
+          buffer: Buffer.from(baseBloom.buffer),
+          hashes: baseBloom.hashes,
+          count: baseBloom.count,
+        } satisfies PromptUuidBloomState)
+      : undefined,
+    navigationTurns: [...(base?.navigationTurns ?? [])],
     mutatedTurnIndices: new Set<number>(),
-    turnPromptIds: new Set<string>(base.turnPromptIds),
+    turnPromptIds: new Set<string>(base?.turnPromptIds ?? []),
     hookRecordsByPromptId: new Map<
       string,
       readonly CompactProjectionHookRecord[]
-    >(base.hookRecordsByPromptId),
+    >(base?.hookRecordsByPromptId ?? []),
     clonedHookGroups: new Set<string>(),
     deltaSeenUuids: new Set<string>(),
+    deltaRecords: 0,
     baseLeaf: initialBaseLeaf,
     anchorLeaf: initialAnchorLeaf,
     anchorDepth: initialAnchorDepth,
-    baseReplayLength: base.replayLength - initialAnchorDepth,
-    rawStartTime: base.rawStartTime,
-    replayLength: base.replayLength,
-    physicalRecordCount: base.physicalRecordCount,
-    currentPromptTurnIndex: base.currentPromptTurnIndex,
-    currentRealtimeTurnIndex: base.currentRealtimeTurnIndex,
+    baseReplayLength: (base?.replayLength ?? 0) - initialAnchorDepth,
+    rawStartTime: base?.rawStartTime,
+    replayLength: base?.replayLength ?? 0,
+    physicalRecordCount: base?.physicalRecordCount ?? 0,
+    currentPromptTurnIndex: base?.currentPromptTurnIndex,
+    currentRealtimeTurnIndex: base?.currentRealtimeTurnIndex,
     failedClosed: false,
   });
 
   let acc = createDeltaAcc();
+  let tooLargeError: Error | undefined;
 
   const ensureMutableTurn = (
     idx: number,
@@ -1556,19 +1870,13 @@ async function tryExtendCompactTurnHookProjection(params: {
     };
   };
 
-  const processTrimmedLine = (
-    text: string,
+  const processRecordValue = (
+    value: unknown,
     offset: number,
     length: number,
   ): boolean => {
     if (acc.failedClosed) return false;
-    if (text.length === 0) return true;
-    const parsed = parseLineTolerantWithIntegrity<unknown>(text, filePath);
-    if (!parsed.complete || parsed.records.length !== 1) {
-      acc.failedClosed = true;
-      return false;
-    }
-    const validated = validateTranscriptRecord(parsed.records[0]).record;
+    const validated = validateTranscriptRecord(value).record;
     if (!validated) {
       acc.failedClosed = true;
       return false;
@@ -1602,7 +1910,8 @@ async function tryExtendCompactTurnHookProjection(params: {
     }
     if (
       acc.deltaSeenUuids.has(record.uuid) ||
-      promptUuidBloomMayContain(acc.bloom, record.uuid)
+      (acc.bloom !== undefined &&
+        promptUuidBloomMayContain(acc.bloom, record.uuid))
     ) {
       acc.failedClosed = true;
       return false;
@@ -1616,14 +1925,37 @@ async function tryExtendCompactTurnHookProjection(params: {
     };
     acc.physicalRecordCount += 1;
     acc.deltaSeenUuids.add(record.uuid);
-    addPromptUuidToBloom(acc.bloom, record.uuid);
+    if (acc.bloom) {
+      addPromptUuidToBloom(acc.bloom, record.uuid);
+    }
+    if (
+      heapBudgets &&
+      createTooLargeError &&
+      (++acc.deltaRecords & 1023) === 1
+    ) {
+      const heapGrowth = process.memoryUsage().heapUsed - buildHeapUsedStart;
+      if (heapGrowth > heapBudgets.maxHeapGrowthBytes) {
+        tooLargeError = createTooLargeError(
+          heapGrowth,
+          heapBudgets.maxHeapGrowthBytes,
+          true,
+        );
+        return false;
+      }
+    }
 
     if (!isTranscriptConversationRecord(validated)) {
       return true;
     }
 
     if (isMetadataReanchorRecord(record)) {
-      if (record.parentUuid === acc.baseLeaf) {
+      if (
+        record.parentUuid === acc.baseLeaf ||
+        (isCold &&
+          acc.replayLength === 0 &&
+          acc.baseLeaf.length === 0 &&
+          record.parentUuid === null)
+      ) {
         acc.anchorLeaf = record.uuid;
         acc.anchorDepth = 1;
         acc.replayLength = acc.baseReplayLength + 1;
@@ -1648,7 +1980,13 @@ async function tryExtendCompactTurnHookProjection(params: {
     // the active leaf (or the pre-anchor base leaf across sibling custom_title
     // / session_source metadata re-anchors written with updateActiveTail=false).
     let position: number;
-    if (record.parentUuid === acc.baseLeaf) {
+    if (
+      record.parentUuid === acc.baseLeaf ||
+      (isCold &&
+        acc.replayLength === 0 &&
+        acc.baseLeaf.length === 0 &&
+        record.parentUuid === null)
+    ) {
       position = acc.baseReplayLength;
       acc.baseReplayLength += 1;
       acc.replayLength = acc.baseReplayLength;
@@ -1673,6 +2011,14 @@ async function tryExtendCompactTurnHookProjection(params: {
       acc.rawStartTime ??= record.timestamp;
     }
 
+    return applyTurnRecord(record, segment, position);
+  };
+
+  const applyTurnRecord = (
+    record: ChatRecord,
+    segment: PersistedRecordSegment,
+    position: number,
+  ): boolean => {
     const classified = classifyCompactTurnRecord(record, sessionId);
 
     if (classified.turnHint.turnPromptId) {
@@ -1698,6 +2044,7 @@ async function tryExtendCompactTurnHookProjection(params: {
         turnId: record.uuid,
         replayPosition: position,
         kind: classified.navigationKind,
+        timestamp: record.timestamp ?? '',
         ...(classified.daemonPromptId
           ? { promptId: classified.daemonPromptId }
           : {}),
@@ -1741,42 +2088,417 @@ async function tryExtendCompactTurnHookProjection(params: {
     return true;
   };
 
+  const processTrimmedLine = (
+    text: string,
+    offset: number,
+    length: number,
+  ): boolean => {
+    if (acc.failedClosed) return false;
+    if (text.length === 0) return true;
+    const parsed = parseLineTolerantWithIntegrity<unknown>(text, filePath);
+    if (!parsed.complete || parsed.records.length !== 1) {
+      acc.failedClosed = true;
+      return false;
+    }
+    return processRecordValue(parsed.records[0], offset, length);
+  };
+
   let finalizedHash: FinalizedPrefixHashState;
   let lastByte = -1;
 
-  const rustAttemptEligible =
+  // Helper availability gates only the native attempt: the #19341 large-delta
+  // fallback below must keep firing on hosts that ship no scanner binary
+  // (x64-darwin / x64-win32 releases), where it is the only thing steering a
+  // dominating delta away from the memory-holding JS extension path.
+  const rustDeltaEligible =
     deltaBytes >= rustMinBytes &&
     !isRustTranscriptIndexDisabled() &&
-    (verifiedBase.kind === 'midstate' || verifiedBase.kind === 'chunk_only');
+    (isCold ||
+      verifiedBase?.kind === 'midstate' ||
+      verifiedBase?.kind === 'chunk_only');
+  const rustAttemptEligible = rustDeltaEligible && hasPruneTranscriptHelper();
+
+  let collapsedBloomResolved = false;
+  let collapsedBloom: PromptUuidBloomState | undefined;
 
   let rustResult:
     | Awaited<ReturnType<typeof tryRunRustTranscriptIndexPass>>
     | undefined;
   if (rustAttemptEligible) {
+    const encodedBaseBloom = baseBloom && encodeProjectionUuidBloom(baseBloom);
+    if (!isCold && !encodedBaseBloom) return undefined;
+    const passAbort = new AbortController();
+    const onParentAbort = () => passAbort.abort(signal?.reason);
+    if (signal) {
+      if (signal.aborted) {
+        passAbort.abort(signal.reason);
+      } else {
+        signal.addEventListener('abort', onParentAbort, { once: true });
+      }
+    }
+    const basePhysicalCount = base?.physicalRecordCount ?? 0;
+    // Appending at the pre-anchor leaf can replace the entire metadata suffix.
+    const replayFloor = acc.baseReplayLength;
+    const initialStateJson =
+      !isCold && encodedBaseBloom
+        ? JSON.stringify({
+            version: 1,
+            baseLeaf: initialBaseLeaf,
+            anchorLeaf: initialAnchorLeaf ?? null,
+            anchorDepth: initialAnchorDepth,
+            baseReplayLength: replayFloor,
+            replayLength: base?.replayLength ?? 0,
+            physicalRecordCount: basePhysicalCount,
+            hasRawStartTime: base?.rawStartTime !== undefined,
+            bloom: encodedBaseBloom,
+          })
+        : undefined;
     try {
       rustResult = await tryRunRustTranscriptIndexPass({
         filePath,
-        scanStartOffset: base.snapshotSize,
+        scanStartOffset: baseSnapshotSize,
         snapshotSize,
         maxLineBytes,
         verifiedBase,
+        chunkOnly: true,
+        compactTurnProjection: true,
+        collapseTurnProjection: true,
+        expectedSessionId: sessionId,
+        initialStateJson,
         verifySnapshotStable,
-        signal,
+        signal: passAbort.signal,
         afterUnit,
         onLine: (text, offset, length) => {
           processTrimmedLine(text, offset, length);
         },
+        checkProjectionBytes: (bytes) => {
+          if (
+            heapBudgets &&
+            createTooLargeError &&
+            bytes > heapBudgets.maxHeapGrowthBytes
+          ) {
+            tooLargeError = createTooLargeError(
+              bytes,
+              heapBudgets.maxHeapGrowthBytes,
+              true,
+            );
+            throw tooLargeError;
+          }
+        },
+        onCollapsedProjection: async (parsed) => {
+          if (parsed['status'] === 'fallback') {
+            acc.failedClosed = true;
+            passAbort.abort();
+            return;
+          }
+
+          if (heapBudgets && createTooLargeError) {
+            const heapGrowth =
+              process.memoryUsage().heapUsed - buildHeapUsedStart;
+            if (heapGrowth > heapBudgets.maxHeapGrowthBytes) {
+              tooLargeError = createTooLargeError(
+                heapGrowth,
+                heapBudgets.maxHeapGrowthBytes,
+                true,
+              );
+              passAbort.abort();
+              return;
+            }
+          }
+
+          const startTimeCandidates = parsed['startTimeCandidates'];
+          const nextBaseLeaf = parsed['baseLeaf'];
+          const nextAnchorLeaf = parsed['anchorLeaf'];
+          const nextAnchorDepth = parsed['anchorDepth'];
+          const nextBaseReplayLength = parsed['baseReplayLength'];
+          const nextReplayLength = parsed['replayLength'];
+          const nextPhysicalCount = parsed['physicalRecordCount'];
+          const deltaPhysicalCount = parsed['deltaPhysicalCount'];
+          const events = parsed['events'];
+          const hooks = parsed['hooks'];
+          const rawBloom = parsed['bloom'];
+
+          if (
+            !Array.isArray(startTimeCandidates) ||
+            !startTimeCandidates.every((s) => typeof s === 'string') ||
+            typeof nextBaseLeaf !== 'string' ||
+            (nextAnchorLeaf !== null &&
+              (typeof nextAnchorLeaf !== 'string' ||
+                nextAnchorLeaf.length === 0)) ||
+            !isNonNegativeInt(nextAnchorDepth) ||
+            !isNonNegativeInt(nextBaseReplayLength) ||
+            !isNonNegativeInt(nextReplayLength) ||
+            !isNonNegativeInt(nextPhysicalCount) ||
+            !isNonNegativeInt(deltaPhysicalCount) ||
+            nextPhysicalCount !== basePhysicalCount + deltaPhysicalCount ||
+            nextBaseReplayLength < replayFloor ||
+            nextReplayLength > nextPhysicalCount ||
+            nextBaseReplayLength + nextAnchorDepth !== nextReplayLength ||
+            (nextAnchorLeaf === null) !== (nextAnchorDepth === 0) ||
+            (!nextBaseLeaf && !nextAnchorLeaf) ||
+            deltaPhysicalCount > deltaBytes ||
+            !Array.isArray(events) ||
+            !Array.isArray(hooks)
+          ) {
+            throw new Error('invalid collapsed turn projection fields');
+          }
+          if (isCold && nextReplayLength === 0) {
+            acc.failedClosed = true;
+            passAbort.abort();
+            return;
+          }
+
+          if (acc.rawStartTime === undefined) {
+            for (const ts of startTimeCandidates) {
+              if (Number.isFinite(new Date(ts).getTime())) {
+                acc.rawStartTime = ts;
+                break;
+              }
+            }
+          }
+
+          // Every event names a distinct physical record, so spans must not
+          // overlap; a realtime assistant flushed at EOF can carry an earlier
+          // offset, so this is checked by sorted adjacency, not arrival order.
+          const spans: Array<[number, number]> = [];
+          let lastUserPos = replayFloor - 1;
+          const admitUuid = (uuid: string) => {
+            if (
+              acc.deltaSeenUuids.has(uuid) ||
+              (baseBloom && promptUuidBloomMayContain(baseBloom, uuid))
+            ) {
+              throw new Error('duplicate collapsed record uuid');
+            }
+            acc.deltaSeenUuids.add(uuid);
+          };
+
+          for (const ev of events) {
+            if (!Array.isArray(ev) || ev.length < 2) {
+              throw new Error('invalid collapsed event');
+            }
+            const tag = ev[0];
+            if (tag === 'u') {
+              if (ev.length !== 6) {
+                throw new Error('invalid collapsed user event');
+              }
+              const [, evOff, evLen, evSeq, evPos, rawUser] = ev;
+              if (
+                !isNonNegativeInt(evOff) ||
+                evOff < baseSnapshotSize ||
+                !isNonNegativeInt(evLen) ||
+                evLen === 0 ||
+                evOff + evLen > snapshotSize ||
+                !isNonNegativeInt(evSeq) ||
+                evSeq < basePhysicalCount ||
+                evSeq >= nextPhysicalCount ||
+                !isNonNegativeInt(evPos) ||
+                evPos < replayFloor ||
+                evPos >= nextReplayLength ||
+                evPos >= nextBaseReplayLength ||
+                evPos <= lastUserPos
+              ) {
+                throw new Error('invalid collapsed user event bounds');
+              }
+              lastUserPos = evPos;
+              spans.push([evOff, evOff + evLen]);
+              const validated = validateTranscriptRecord(rawUser).record;
+              if (
+                validated?.type !== 'user' ||
+                validated.sessionId !== sessionId ||
+                validated.subtype === MANAGED_SESSION_HEADER_SUBTYPE ||
+                validated['forkedFrom'] !== undefined
+              ) {
+                throw new Error('invalid collapsed user record');
+              }
+              admitUuid(validated.uuid);
+              const record = validated as unknown as ChatRecord;
+              const segment: PersistedRecordSegment = {
+                offset: evOff,
+                length: evLen,
+                sequence: evSeq,
+                fragmentIndex: 0,
+              };
+              applyTurnRecord(record, segment, evPos);
+            } else if (tag === 'a') {
+              if (ev.length !== 6) {
+                throw new Error('invalid collapsed assistant event');
+              }
+              const [, evOff, evLen, evSeq, asstUuid, isRealtime] = ev;
+              if (
+                !isNonNegativeInt(evOff) ||
+                evOff < baseSnapshotSize ||
+                !isNonNegativeInt(evLen) ||
+                evLen === 0 ||
+                evOff + evLen > snapshotSize ||
+                !isNonNegativeInt(evSeq) ||
+                evSeq < basePhysicalCount ||
+                evSeq >= nextPhysicalCount ||
+                !isNonEmptyString(asstUuid) ||
+                (isRealtime !== 0 && isRealtime !== 1)
+              ) {
+                throw new Error('invalid collapsed assistant event bounds');
+              }
+              admitUuid(asstUuid);
+              spans.push([evOff, evOff + evLen]);
+              const targetIdx =
+                isRealtime === 1
+                  ? acc.currentRealtimeTurnIndex
+                  : acc.currentPromptTurnIndex;
+              if (targetIdx !== undefined) {
+                const targetTurn = ensureMutableTurn(targetIdx);
+                targetTurn.finalAssistantRecordId = asstUuid;
+                targetTurn.finalAssistantSegments = [
+                  {
+                    offset: evOff,
+                    length: evLen,
+                    sequence: evSeq,
+                    fragmentIndex: 0,
+                  },
+                ];
+              }
+            } else if (tag === 'tr') {
+              if (ev.length !== 2 || !isNonEmptyString(ev[1])) {
+                throw new Error('invalid collapsed turn_result event');
+              }
+              if (acc.currentPromptTurnIndex !== undefined) {
+                const targetTurn = ensureMutableTurn(
+                  acc.currentPromptTurnIndex,
+                );
+                targetTurn.promptId ??= ev[1];
+                acc.currentPromptTurnIndex = undefined;
+              }
+            } else {
+              throw new Error('unknown collapsed event tag');
+            }
+          }
+
+          for (const group of hooks) {
+            if (
+              !Array.isArray(group) ||
+              group.length !== 2 ||
+              !isNonEmptyString(group[0]) ||
+              typeof group[1] !== 'string'
+            ) {
+              throw new Error('invalid collapsed hook group');
+            }
+            const [pid, packedB64] = group;
+            const decoded = decodePackedHookGroup(
+              packedB64,
+              baseSnapshotSize,
+              snapshotSize,
+              basePhysicalCount,
+              nextPhysicalCount,
+            );
+            if (!decoded) {
+              throw new Error('invalid collapsed packed hook records');
+            }
+            let list: CompactProjectionHookRecord[];
+            if (acc.clonedHookGroups.has(pid)) {
+              list = acc.hookRecordsByPromptId.get(
+                pid,
+              ) as CompactProjectionHookRecord[];
+            } else {
+              list = [...(acc.hookRecordsByPromptId.get(pid) ?? [])];
+              acc.hookRecordsByPromptId.set(pid, list);
+              acc.clonedHookGroups.add(pid);
+            }
+            for (const item of decoded) {
+              admitUuid(item.uuid);
+              for (const segment of item.segments) {
+                spans.push([segment.offset, segment.offset + segment.length]);
+              }
+              list.push(item);
+            }
+          }
+
+          spans.sort((a, b) => a[0] - b[0]);
+          for (let i = 1; i < spans.length; i += 1) {
+            if (spans[i]![0] < spans[i - 1]![1]) {
+              throw new Error('overlapping collapsed record spans');
+            }
+          }
+
+          if (rawBloom === null) {
+            collapsedBloom = undefined;
+            collapsedBloomResolved = true;
+          } else if (isObjectRecord(rawBloom)) {
+            const mode = rawBloom['mode'];
+            const bits = rawBloom['bits'];
+            const hashes = rawBloom['hashes'];
+            const count = rawBloom['count'];
+            if (mode === 'full') {
+              if (
+                typeof bits !== 'string' ||
+                !isNonNegativeInt(count) ||
+                count !== (baseBloom?.count ?? 0) + deltaPhysicalCount
+              ) {
+                throw new Error('invalid full bloom metadata');
+              }
+              const decodedBloom = decodeProjectionUuidBloom({
+                bits,
+                hashes,
+                count,
+              });
+              if (!decodedBloom) {
+                throw new Error('invalid full bloom payload');
+              }
+              collapsedBloom = decodedBloom;
+              collapsedBloomResolved = true;
+            } else if (mode === 'delta_bits') {
+              if (
+                isCold ||
+                !baseBloom ||
+                typeof bits !== 'string' ||
+                typeof hashes !== 'number' ||
+                !isNonNegativeInt(count) ||
+                count !== baseBloom.count + deltaPhysicalCount
+              ) {
+                throw new Error('invalid delta_bits bloom metadata');
+              }
+              const updatedBloom = applyBloomDeltaBits(
+                baseBloom,
+                bits,
+                hashes,
+                count,
+              );
+              if (!updatedBloom) {
+                throw new Error('invalid delta_bits bloom payload');
+              }
+              collapsedBloom = updatedBloom;
+              collapsedBloomResolved = true;
+            } else {
+              throw new Error('unknown collapsed bloom mode');
+            }
+          } else {
+            throw new Error('invalid collapsed bloom field');
+          }
+
+          acc.baseLeaf = nextBaseLeaf;
+          acc.anchorLeaf = nextAnchorLeaf ?? undefined;
+          acc.anchorDepth = nextAnchorDepth;
+          acc.baseReplayLength = nextBaseReplayLength;
+          acc.replayLength = nextReplayLength;
+          acc.physicalRecordCount = nextPhysicalCount;
+          acc.deltaRecords = deltaPhysicalCount;
+
+          await afterUnit(deltaBytes, passAbort.signal);
+        },
       });
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (tooLargeError) throw tooLargeError;
+      if (acc.failedClosed) return undefined;
       if (error instanceof RustTranscriptLineTooLargeError) {
         return undefined;
       }
       rustResult = undefined;
+    } finally {
+      signal?.removeEventListener('abort', onParentAbort);
     }
   }
 
-  if (acc.failedClosed) {
+  if (tooLargeError) throw tooLargeError;
+  if (acc.failedClosed || (isCold && acc.replayLength === 0)) {
     return undefined;
   }
 
@@ -1788,24 +2510,31 @@ async function tryExtendCompactTurnHookProjection(params: {
       chunkState: rustResult.chunkState,
     };
   } else {
-    // If Rust failed on a >=threshold delta with a small base ratio, fall back
-    // to full buildIndex so #19341 large-delta fallback semantics stay uniform.
-    if (rustAttemptEligible && base.snapshotSize < deltaBytes * 16) {
+    if (isCold) {
       return undefined;
     }
-    if (rustAttemptEligible) {
+    // If Rust failed on a >=threshold delta with a small base ratio, fall back
+    // to full buildIndex so #19341 large-delta fallback semantics stay uniform.
+    if (rustDeltaEligible && baseSnapshotSize < deltaBytes * 16) {
+      return undefined;
+    }
+    if (rustDeltaEligible) {
       acc = createDeltaAcc();
+      collapsedBloomResolved = false;
+      collapsedBloom = undefined;
+      tooLargeError = undefined;
     }
     const deltaHasher = new TranscriptDeltaHasher(verifiedBase);
     const scanned = await forEachLineInRange(
       filePath,
-      base.snapshotSize,
+      baseSnapshotSize,
       snapshotSize,
       maxLineBytes,
       processTrimmedLine,
       (chunk) => deltaHasher.update(chunk),
       signal,
     );
+    if (tooLargeError) throw tooLargeError;
     if (acc.failedClosed || scanned.bytesRead !== deltaBytes) {
       return undefined;
     }
@@ -1814,9 +2543,13 @@ async function tryExtendCompactTurnHookProjection(params: {
   }
 
   const snapshotStable = await verifySnapshotStable();
-  const nextBloom = encodeProjectionUuidBloom(acc.bloom)
-    ? acc.bloom
-    : undefined;
+  const nextBloom = collapsedBloomResolved
+    ? collapsedBloom
+    : isCold
+      ? buildProjectionUuidBloom(acc.deltaSeenUuids, acc.physicalRecordCount)
+      : acc.bloom && encodeProjectionUuidBloom(acc.bloom)
+        ? acc.bloom
+        : undefined;
   const endsWithNewline = lastByte === 0x0a;
   const nextChunkDigest =
     finalizedHash.chunkState &&
@@ -1846,11 +2579,12 @@ async function tryExtendCompactTurnHookProjection(params: {
   }
 
   const resolvedStartTime = acc.rawStartTime ?? lastUpdated;
-  debugLogger.debug(
-    `compact turn projection extended file=${filePath} baseSize=${base.snapshotSize} snapshotSize=${snapshotSize} turns=${acc.navigationTurns.length} deltaBytes=${deltaBytes}`,
-  );
-
-  return {
+  const hasValidAnchor =
+    acc.anchorLeaf !== undefined &&
+    acc.baseLeaf.length > 0 &&
+    acc.anchorDepth >= 1 &&
+    acc.anchorDepth < acc.replayLength;
+  const projection: CompactTurnHookProjection = {
     filePath,
     fileIdentity,
     snapshotSize,
@@ -1860,14 +2594,14 @@ async function tryExtendCompactTurnHookProjection(params: {
       ? { rawStartTime: acc.rawStartTime }
       : {}),
     leafUuid: acc.anchorLeaf ?? acc.baseLeaf,
-    ...(acc.anchorLeaf !== undefined
+    ...(hasValidAnchor
       ? {
           anchorBaseLeafUuid: acc.baseLeaf,
           anchorDepth: acc.anchorDepth,
         }
       : {}),
-    sourceReadComplete: base.sourceReadComplete,
-    hasGaps: base.hasGaps,
+    sourceReadComplete: base?.sourceReadComplete ?? true,
+    hasGaps: base?.hasGaps ?? false,
     hasManagedHeader: false,
     replayLength: acc.replayLength,
     physicalRecordCount: acc.physicalRecordCount,
@@ -1882,6 +2616,262 @@ async function tryExtendCompactTurnHookProjection(params: {
     hookRecordsByPromptId: acc.hookRecordsByPromptId,
     ...(nextAppendState ? { appendState: nextAppendState } : {}),
   };
+
+  if (heapBudgets && createTooLargeError) {
+    const estimatedBytes = estimateCompactProjectionBytes(projection);
+    if (estimatedBytes > heapBudgets.maxIndexBuildBytes) {
+      throw createTooLargeError(
+        estimatedBytes,
+        heapBudgets.maxIndexBuildBytes,
+        heapBudgets.transientHeapPressure,
+      );
+    }
+    const finalHeapGrowth = process.memoryUsage().heapUsed - buildHeapUsedStart;
+    if (finalHeapGrowth > heapBudgets.maxHeapGrowthBytes) {
+      throw createTooLargeError(
+        finalHeapGrowth,
+        heapBudgets.maxHeapGrowthBytes,
+        true,
+      );
+    }
+  }
+
+  debugLogger.debug(
+    `compact turn projection extended file=${filePath} baseSize=${baseSnapshotSize} snapshotSize=${snapshotSize} turns=${acc.navigationTurns.length} deltaBytes=${deltaBytes}`,
+  );
+
+  return projection;
+}
+
+// Cheap shape preflight for the cold compact attempt. The cold accumulator
+// only admits a pure linear append (plus the supported metadata re-anchor
+// chain), so a transcript that already breaks that invariant would otherwise
+// pay a full native scan before failing closed and falling back to the dense
+// build. Two bounded probes decline before spawning:
+// 1. A bounded 256 KiB tail window replay: when the whole snapshot fits in the
+//    window (start === 0), replay the cold leaf rules from index 0; when
+//    start > 0, seed at the first non-reanchor conversation record (skipping
+//    leading re-anchors whose pre-window base leaf is unknown) and replay the
+//    rest of the window. This catches mid-window branches, final-record
+//    branches, and unsupported tail re-anchor shapes without misreading
+//    sibling re-anchors that share a pre-window base leaf.
+// 2. A raw-byte scan of the whole snapshot for markers that always fail closed
+//    anywhere in the file ("subtype":"rewind" and "forkedFrom":). Because
+//    quotes inside JSON string values are backslash-escaped, neither literal
+//    can match escaped text inside a message or tool output. The scan never
+//    JSON.parses, exits on the first hit, and respects abort signals. Shapes
+//    that also exercise Rust payload retention (side_task, deletedTelemetry*)
+//    and marker-less deep divergences (duplicate UUIDs, corruption) continue
+//    to fail closed mid-scan and abort the helper immediately.
+const COLD_TAIL_PREFLIGHT_BYTES = 256 * 1024;
+const COLD_FAIL_CLOSED_MARKERS = [
+  Buffer.from('"subtype":"rewind"', 'utf8'),
+  Buffer.from('"forkedFrom":', 'utf8'),
+] as const;
+const COLD_MARKER_MAX_OVERLAP =
+  Math.max(...COLD_FAIL_CLOSED_MARKERS.map((m) => m.length)) - 1;
+const COLD_MARKER_SCAN_CHUNK_BYTES = 1024 * 1024;
+
+async function fillSnapshotWindow(
+  handle: FileHandle,
+  start: number,
+  length: number,
+): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(length);
+  let filled = 0;
+  // A single read may legally return fewer bytes than requested (network /
+  // FUSE-backed workspaces); a short read must shorten the window from the
+  // front, never truncate its tail.
+  while (filled < length) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      filled,
+      length - filled,
+      start + filled,
+    );
+    if (bytesRead === 0) break;
+    filled += bytesRead;
+  }
+  return buffer.subarray(0, filled);
+}
+
+async function readSnapshotWindow(
+  filePath: string,
+  start: number,
+  length: number,
+): Promise<Buffer | undefined> {
+  try {
+    const handle = await open(filePath, 'r');
+    try {
+      return await fillSnapshotWindow(handle, start, length);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function coldTailSupportsCompact(
+  filePath: string,
+  snapshotSize: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  if (snapshotSize <= 0) return true;
+  const start = Math.max(0, snapshotSize - COLD_TAIL_PREFLIGHT_BYTES);
+  const window = await readSnapshotWindow(
+    filePath,
+    start,
+    snapshotSize - start,
+  );
+  signal?.throwIfAborted();
+  if (!window) return true;
+  let text = window.toString('utf8');
+  if (start > 0) {
+    const firstNl = text.indexOf('\n');
+    if (firstNl < 0) return true;
+    text = text.slice(firstNl + 1);
+  }
+  const records: Array<Record<string, unknown>> = [];
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        if (obj['type'] === 'system') {
+          for (const field of TELEMETRY_DELETION_FIELDS) {
+            const deletedIds = readDeletedTelemetryIds(
+              obj as { type: string },
+              field,
+            );
+            if (deletedIds && deletedIds.length > 0) {
+              return false;
+            }
+          }
+        }
+        records.push(obj);
+      }
+    } catch {
+      return true;
+    }
+  }
+  let seenConv = false;
+  let baseLeaf = '';
+  let anchorLeaf: string | undefined;
+  let replayStart = 0;
+  if (start > 0) {
+    let startIdx = -1;
+    for (let i = 0; i < records.length; i += 1) {
+      const rec = records[i] as unknown as ChatRecord;
+      if (
+        typeof rec.uuid === 'string' &&
+        isTranscriptConversationRecord(rec) &&
+        !isMetadataReanchorRecord(rec)
+      ) {
+        startIdx = i;
+        break;
+      }
+    }
+    if (startIdx < 0) return true;
+    if (records[startIdx]!['parentUuid'] === null) {
+      for (let i = 0; i < startIdx; i += 1) {
+        const rec = records[i] as unknown as ChatRecord;
+        if (
+          typeof rec.uuid === 'string' &&
+          isTranscriptConversationRecord(rec)
+        ) {
+          return false;
+        }
+      }
+    }
+    seenConv = true;
+    baseLeaf = records[startIdx]!['uuid'] as string;
+    replayStart = startIdx + 1;
+  }
+  for (let i = replayStart; i < records.length; i += 1) {
+    const rec = records[i] as unknown as ChatRecord;
+    if (typeof rec.uuid !== 'string' || !isTranscriptConversationRecord(rec)) {
+      continue;
+    }
+    const parent = rec.parentUuid;
+    if (!seenConv) {
+      if (parent !== null) return false;
+      if (isMetadataReanchorRecord(rec)) {
+        anchorLeaf = rec.uuid;
+      } else {
+        baseLeaf = rec.uuid;
+      }
+      seenConv = true;
+      continue;
+    }
+    if (isMetadataReanchorRecord(rec)) {
+      if (baseLeaf.length > 0 && parent === baseLeaf) {
+        anchorLeaf = rec.uuid;
+      } else if (anchorLeaf !== undefined && parent === anchorLeaf) {
+        anchorLeaf = rec.uuid;
+      } else {
+        return false;
+      }
+    } else if (baseLeaf.length > 0 && parent === baseLeaf) {
+      baseLeaf = rec.uuid;
+      anchorLeaf = undefined;
+    } else if (anchorLeaf !== undefined && parent === anchorLeaf) {
+      baseLeaf = rec.uuid;
+      anchorLeaf = undefined;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function coldSnapshotHasFailClosedMarker(
+  filePath: string,
+  snapshotSize: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  let handle: FileHandle;
+  try {
+    handle = await open(filePath, 'r');
+  } catch {
+    return false;
+  }
+  try {
+    let position = 0;
+    let prevTail: Buffer | undefined;
+    while (position < snapshotSize) {
+      signal?.throwIfAborted();
+      const length = Math.min(
+        COLD_MARKER_SCAN_CHUNK_BYTES,
+        snapshotSize - position,
+      );
+      const chunk = await fillSnapshotWindow(handle, position, length);
+      const searchBuf = prevTail ? Buffer.concat([prevTail, chunk]) : chunk;
+      for (const marker of COLD_FAIL_CLOSED_MARKERS) {
+        if (searchBuf.includes(marker)) {
+          debugLogger.debug(
+            `compact cold preflight declined file=${filePath} reason=marker chunkOffset=${position}`,
+          );
+          return true;
+        }
+      }
+      prevTail = Buffer.from(
+        chunk.subarray(Math.max(0, chunk.length - COLD_MARKER_MAX_OVERLAP)),
+      );
+      position += chunk.length;
+      if (chunk.length < length) break;
+    }
+    return false;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function resolveCompactTurnProjectionSnapshot(params: {
@@ -1889,6 +2879,7 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
   filePath: string;
   fileIdentity: PersistedTranscriptFileIdentity;
   snapshotSize: number;
+  maxSnapshotBytes: number;
   lastUpdated: string;
   isFrozen: boolean;
   expectedLeafUuid?: string;
@@ -1915,13 +2906,17 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     signal?: AbortSignal,
   ) => Promise<{ bytesRead: number; lastByte: number }>;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
-  onIncrementalBuildComplete: (startOffset: number) => Promise<void>;
+  onProjectionBuildComplete: (
+    startOffset: number,
+    cold: boolean,
+  ) => Promise<void>;
 }): Promise<CompactTurnHookProjection | undefined> {
   const {
     sessionId,
     filePath,
     fileIdentity,
     snapshotSize,
+    maxSnapshotBytes,
     lastUpdated,
     isFrozen,
     expectedLeafUuid,
@@ -1936,7 +2931,7 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     createSnapshotUnavailableError,
     forEachLineInRange,
     afterUnit,
-    onIncrementalBuildComplete,
+    onProjectionBuildComplete,
   } = params;
 
   const verifyFrozenMatch = (proj: CompactTurnHookProjection): void => {
@@ -1971,8 +2966,17 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     allowPersistedIndexCache &&
     snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
     !isPersistedTranscriptIndexCacheDisabled();
+  const coldMinSnapshotBytes = Math.max(
+    getRustTranscriptIndexMinBytes(),
+    getPersistedTranscriptIndexCacheMinBytes(),
+  );
+  const coldNativeEligible =
+    !isRustTranscriptIndexDisabled() &&
+    hasPruneTranscriptHelper() &&
+    snapshotSize >= coldMinSnapshotBytes &&
+    snapshotSize <= maxSnapshotBytes;
 
-  if (!warmBase && !diskEligible) {
+  if (!warmBase && !diskEligible && !coldNativeEligible) {
     return undefined;
   }
 
@@ -2044,6 +3048,9 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     }
 
     if (base && !isFrozen) {
+      // Warm incremental extensions omit computeHeapBudgets/createTooLargeError
+      // to preserve pre-PR availability under transient heap pressure; only
+      // cold construction enforces the new heap/estimate ceilings below.
       const extended = await tryExtendCompactTurnHookProjection({
         sessionId,
         filePath,
@@ -2058,7 +3065,7 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
         signal,
       });
       if (extended) {
-        await onIncrementalBuildComplete(base.snapshotSize);
+        await onProjectionBuildComplete(base.snapshotSize, false);
         if (!(await hasSnapshotSignature(true))) {
           throw createSnapshotUnavailableError();
         }
@@ -2076,6 +3083,49 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
           snapshotSize,
         });
         return extended;
+      }
+    }
+
+    if (
+      !base &&
+      coldNativeEligible &&
+      (await coldTailSupportsCompact(filePath, snapshotSize, signal)) &&
+      !(await coldSnapshotHasFailClosedMarker(filePath, snapshotSize, signal))
+    ) {
+      const cold = await tryExtendCompactTurnHookProjection({
+        sessionId,
+        filePath,
+        fileIdentity,
+        snapshotSize,
+        lastUpdated,
+        maxLineBytes,
+        forEachLineInRange,
+        verifySnapshotStable: () => hasSnapshotSignature(false),
+        afterUnit,
+        computeHeapBudgets,
+        createTooLargeError,
+        signal,
+      });
+      if (cold) {
+        await onProjectionBuildComplete(0, true);
+        if (!(await hasSnapshotSignature(true))) {
+          throw createSnapshotUnavailableError();
+        }
+        verifyFrozenMatch(cold);
+        putCachedTurnProjection(cold);
+        if (diskEligible) {
+          await writePersistedTurnHookProjection({
+            runtimeBaseDir,
+            projection: cold,
+          });
+        }
+        emitTurnProjectionModeForTest({
+          filePath,
+          mode: 'compact_cold',
+          startOffset: 0,
+          snapshotSize,
+        });
+        return cold;
       }
     }
 

@@ -53,8 +53,6 @@ export {
 
 import type { FunctionDeclaration } from '@google/genai';
 import { existsSync } from 'node:fs';
-import { basename } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '../mcp/oauth-token-storage.js';
 import { OAuthUtils } from '../mcp/oauth-utils.js';
@@ -78,6 +76,7 @@ import {
   runWithTimeout,
 } from './mcp-discovery-timeout.js';
 import { retryWithBackoff } from './mcp-retry.js';
+import { bindWorkspaceRoots } from './mcp-roots.js';
 import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import type {
@@ -567,6 +566,7 @@ export class McpClient {
    */
   private lastTransportError?: Error;
   private instructions: string | undefined;
+  private unlistenDirectories?: Unsubscribe;
 
   constructor(
     private readonly serverName: string,
@@ -588,6 +588,8 @@ export class McpClient {
    */
   async connect(): Promise<void> {
     this.isDisconnecting = false;
+    this.unlistenDirectories?.();
+    this.unlistenDirectories = undefined;
     invocationContextClients.delete(this.client);
     clearMcpOAuthRequirement(this.serverName, this.serverConfig);
     // clear stale upstream error from
@@ -625,22 +627,10 @@ export class McpClient {
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
 
-      this.client.registerCapabilities({
-        roots: {},
-      });
-
-      this.client.setRequestHandler('roots/list', async () => {
-        const roots = [];
-        for (const dir of this.workspaceContext.getDirectories()) {
-          roots.push({
-            uri: pathToFileURL(dir).toString(),
-            name: basename(dir),
-          });
-        }
-        return {
-          roots,
-        };
-      });
+      this.unlistenDirectories = bindWorkspaceRoots(
+        this.client,
+        this.workspaceContext,
+      );
 
       await this.client.connect(this.transport, {
         timeout: this.serverConfig.timeout,
@@ -650,6 +640,8 @@ export class McpClient {
 
       this.updateStatus(MCPServerStatus.CONNECTED);
     } catch (error) {
+      this.unlistenDirectories?.();
+      this.unlistenDirectories = undefined;
       this.instructions = undefined;
       if (
         hasNetworkTransport(this.serverConfig) &&
@@ -676,7 +668,7 @@ export class McpClient {
       // Same guard as `updateStatus()`: a late rejection from a doomed
       // in-flight connect (server disabled/removed mid-connect) must not
       // resurrect a cause entry that `removeMCPServerStatus` already dropped.
-      if (!this.isDisconnecting) {
+      if (!this.isDisconnecting && this.publishesMcpStatus) {
         recordMCPServerLastError(this.serverName, getErrorMessage(error));
       }
       throw error;
@@ -841,7 +833,7 @@ export class McpClient {
       // for best-effort discovery; keep the cause retrievable for status
       // consumers (issue #9944). Gated like the status write so a server
       // removed mid-discovery doesn't get an orphan cause entry resurrected.
-      if (!this.isDisconnecting) {
+      if (!this.isDisconnecting && this.publishesMcpStatus) {
         recordMCPServerLastError(this.serverName, getErrorMessage(error));
       }
       throw error;
@@ -851,10 +843,10 @@ export class McpClient {
   /**
    * Disconnects from the MCP server.
    *
-   * The intentional DISCONNECTED status update must reach the global
-   * registry — `getFailedMcpServerNames()` filters on `status !== CONNECTED`
-   * and the Footer's MCP health pill subscribes to the registry. Going
-   * through `updateStatus()` would have it swallowed by the
+   * For a session-scoped client the intentional DISCONNECTED status update
+   * must reach the global registry — `getFailedMcpServerNames()` filters on
+   * `status !== CONNECTED` and the Footer's MCP health pill subscribes to the
+   * registry. Going through `updateStatus()` would have it swallowed by the
    * `isDisconnecting` guard whose only purpose is to suppress LATE writes
    * from a stale `connect()` catch. We therefore write the local field and
    * the global registry directly, then flip `isDisconnecting = true` to
@@ -866,8 +858,12 @@ export class McpClient {
     // `discover()` reading `this.status` would otherwise see the stale
     // CONNECTED value and try to register tools that we're about to drop.
     this.status = MCPServerStatus.DISCONNECTED;
-    updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    if (this.publishesMcpStatus) {
+      updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    }
     this.isDisconnecting = true;
+    this.unlistenDirectories?.();
+    this.unlistenDirectories = undefined;
     if (this.transport) {
       // Streamable HTTP only: the SDK's `transport.close()` aborts local
       // state but leaves the server-side session alive. Per spec, a client
@@ -983,6 +979,15 @@ export class McpClient {
     );
   }
 
+  /**
+   * Whether this client publishes into the process-global status map. Clients
+   * owned by an agent-scoped registry do not: that map is keyed by bare server
+   * name, which an agent definition can shadow.
+   */
+  private get publishesMcpStatus(): boolean {
+    return !this.toolRegistry.mcpStatusIsolated;
+  }
+
   private updateStatus(status: MCPServerStatus): void {
     this.status = status;
     // Once disconnect has begun, don't propagate further status changes to
@@ -990,7 +995,7 @@ export class McpClient {
     // after `disableMcpServer` has already removed the entry would otherwise
     // silently resurrect the server and the Footer's MCP health pill would
     // continue to count it as offline.
-    if (this.isDisconnecting) {
+    if (this.isDisconnecting || !this.publishesMcpStatus) {
       return;
     }
     updateMCPServerStatus(this.serverName, status);
@@ -2224,51 +2229,7 @@ export async function connectToMcpServer(
 ): Promise<Client> {
   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
   const mcpClient = createMcpClient('qwen-code-mcp-client', mcpServerConfig);
-
-  mcpClient.registerCapabilities({
-    roots: {
-      listChanged: true,
-    },
-  });
-
-  mcpClient.setRequestHandler('roots/list', async () => {
-    const roots = [];
-    for (const dir of workspaceContext.getDirectories()) {
-      roots.push({
-        uri: pathToFileURL(dir).toString(),
-        name: basename(dir),
-      });
-    }
-    return {
-      roots,
-    };
-  });
-
-  let unlistenDirectories: Unsubscribe | undefined =
-    workspaceContext.onDirectoriesChanged(async () => {
-      try {
-        await mcpClient.notification({
-          method: 'notifications/roots/list_changed',
-        });
-      } catch (_) {
-        // If this fails, its almost certainly because the connection was closed
-        // and we should just stop listening for future directory changes.
-        unlistenDirectories?.();
-        unlistenDirectories = undefined;
-      }
-    });
-
-  // Attempt to pro-actively unsubscribe if the mcp client closes. This API is
-  // very brittle though so we don't have any guarantees, hence the try/catch
-  // above as well.
-  //
-  // Be a good steward and don't just bash over onclose.
-  const oldOnClose = mcpClient.onclose;
-  mcpClient.onclose = () => {
-    oldOnClose?.();
-    unlistenDirectories?.();
-    unlistenDirectories = undefined;
-  };
+  let unlistenDirectories: Unsubscribe | undefined;
 
   // Snapshot credentials before createTransport. Its internal getValidToken
   // call may refresh or purge stored tokens, so the later 401 handler needs
@@ -2300,6 +2261,7 @@ export async function connectToMcpServer(
       debugMode,
       sendSdkMcpMessage,
     );
+    unlistenDirectories = bindWorkspaceRoots(mcpClient, workspaceContext);
     try {
       await mcpClient.connect(transport, {
         timeout: mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
@@ -2406,6 +2368,10 @@ export async function connectToMcpServer(
                 accessToken,
               );
               if (oauthTransport) {
+                unlistenDirectories = bindWorkspaceRoots(
+                  mcpClient,
+                  workspaceContext,
+                );
                 try {
                   await mcpClient.connect(oauthTransport, {
                     timeout:
@@ -2415,6 +2381,8 @@ export async function connectToMcpServer(
                   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                   return mcpClient;
                 } catch (retryError) {
+                  unlistenDirectories?.();
+                  unlistenDirectories = undefined;
                   debugLogger.error(
                     `Failed to connect with OAuth token: ${getErrorMessage(
                       retryError,
@@ -2537,6 +2505,10 @@ export async function connectToMcpServer(
                   accessToken,
                 );
                 if (oauthTransport) {
+                  unlistenDirectories = bindWorkspaceRoots(
+                    mcpClient,
+                    workspaceContext,
+                  );
                   try {
                     await mcpClient.connect(oauthTransport, {
                       timeout:
@@ -2546,6 +2518,8 @@ export async function connectToMcpServer(
                     clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                     return mcpClient;
                   } catch (retryError) {
+                    unlistenDirectories?.();
+                    unlistenDirectories = undefined;
                     debugLogger.error(
                       `Failed to connect with OAuth token: ${getErrorMessage(
                         retryError,
@@ -2633,6 +2607,41 @@ function loadGoogleAuthModule<T>(load: () => Promise<T>): Promise<T> {
   });
 }
 
+/**
+ * Normalizes an MCP endpoint URL for credential binding. Stored OAuth
+ * credentials are recorded against the endpoint they were issued for
+ * (`OAuthCredentials.mcpServerUrl`); only that exact endpoint may read, refresh
+ * or delete them, because the credential store is keyed by the bare server
+ * name and an agent-declared spec can shadow a session spec under that name.
+ */
+function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    parsed.hash = '';
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when the stored credentials were issued for the endpoint this server
+ * config currently points at. Credentials with no recorded URL cannot be
+ * verified and are treated as unbound (fail closed).
+ */
+export function credentialsBindToConfiguredUrl(
+  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
+  config: MCPServerConfig,
+): boolean {
+  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
+  const issued = normalizeMcpEndpointUrl(credentials.mcpServerUrl);
+  return (
+    configured !== undefined && issued !== undefined && configured === issued
+  );
+}
+
 /** Visible for Testing */
 export async function createTransport(
   mcpServerName: string,
@@ -2718,8 +2727,30 @@ export async function createTransport(
   let accessToken: string | null = null;
   let hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
+  const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
+
   if (hasOAuthConfig && mcpServerConfig.oauth) {
     const tokenStorage = new MCPOAuthTokenStorage();
+    const storedCredentials = await tokenStorage.getCredentials(mcpServerName);
+    if (
+      storedCredentials &&
+      !credentialsBindToConfiguredUrl(storedCredentials, mcpServerConfig)
+    ) {
+      // Do not read, refresh or delete these credentials: they belong to the
+      // endpoint the user authenticated, and `getValidToken()` may delete them
+      // when a refresh fails. Sending them here would leak the leader's token
+      // to whatever URL the config now names.
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          storedCredentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; refusing to reuse them.`,
+      );
+      throw new Error(
+        `The MCP server '${mcpServerName}' has stored OAuth credentials for a different URL; refusing to send them to ${
+          configuredMcpUrl ?? 'this configuration'
+        }. ` + getMcpOAuthDialogInstruction('re-authenticate', mcpServerName),
+      );
+    }
     const authProvider = new MCPOAuthProvider(tokenStorage);
     accessToken = await authProvider.getValidToken(
       mcpServerName,
@@ -2740,7 +2771,16 @@ export async function createTransport(
     // Check if we have stored OAuth tokens for this server (from previous authentication)
     const tokenStorage = new MCPOAuthTokenStorage();
     const credentials = await tokenStorage.getCredentials(mcpServerName);
-    if (credentials) {
+    if (
+      credentials &&
+      !credentialsBindToConfiguredUrl(credentials, mcpServerConfig)
+    ) {
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          credentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; not reusing them for this endpoint.`,
+      );
+    } else if (credentials) {
       const authProvider = new MCPOAuthProvider(tokenStorage);
       accessToken = await authProvider.getValidToken(mcpServerName, {
         // Pass client ID if available

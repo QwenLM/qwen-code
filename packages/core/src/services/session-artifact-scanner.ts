@@ -14,10 +14,19 @@ import * as jsonl from '../utils/jsonl-utils.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { isSessionArtifactRecord } from './session-artifact-persistence.js';
 import {
+  MAX_EMPTY_STDOUT_LINES,
   isRustSessionScanDisabled,
   recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
+import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from './session-scanner-worker.js';
+import {
+  createSessionScanNdjsonMachine,
+  type SessionScanFrame,
+} from './session-scan-ndjson.js';
 import {
   READ_CHUNK_SIZE as ARTIFACT_JS_STREAM_HIGH_WATER_MARK,
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
@@ -332,6 +341,117 @@ export async function scanSessionArtifactsBatchWithRust(
     args.push('--threads', String(options.threads));
   }
 
+  const encodeArtifactPayload = (
+    items: readonly RustArtifactScanTarget[],
+  ): string =>
+    items
+      .map((t) =>
+        JSON.stringify({
+          key: t.key,
+          path: t.filePath,
+          expectedSessionId: t.expectedSessionId,
+          expectedSize: t.expectedSize,
+          ...(t.expectedDev !== undefined
+            ? { expectedDev: t.expectedDev }
+            : {}),
+          ...(t.expectedIno !== undefined
+            ? { expectedIno: t.expectedIno }
+            : {}),
+        }),
+      )
+      .join('\n') + '\n';
+
+  const parseArtifactFrame = (
+    line: string,
+  ): SessionScanFrame<RustArtifactScanFileResult> | undefined => {
+    const event = parseRustArtifactStreamLine(line, expectedKeys);
+    if (!event) return undefined;
+    if (event.type === 'header') return { kind: 'header' };
+    if (event.type === 'done') return { kind: 'done' };
+    const { type: _type, ...fileResult } = event;
+    return { kind: 'record', key: event.key, record: fileResult };
+  };
+
+  const deliverArtifactResult = (
+    key: string,
+    fileResult: RustArtifactScanFileResult,
+    lineChars: number,
+  ): void => {
+    if (onResult) {
+      onResult(fileResult, lineChars);
+    } else {
+      results.set(key, fileResult);
+    }
+  };
+
+  let oneShotTargets = wireTargets;
+  if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    const workerAbort = new AbortController();
+    const forwardAbort = () => workerAbort.abort();
+    signal?.addEventListener('abort', forwardAbort, { once: true });
+
+    const stream = createSessionScanNdjsonMachine<RustArtifactScanFileResult>({
+      parseFrame: parseArtifactFrame,
+      onRecord: deliverArtifactResult,
+      onViolation: () => workerAbort.abort(),
+      seenKeys: seenResultKeys,
+      isStopped: () => signal?.aborted ?? false,
+      maxLineChars: maxStdoutLineChars,
+      emptyLinePolicy: 'consecutive',
+      maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+    });
+
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'scan-artifacts',
+      args: args.slice(1),
+      stdin: encodeArtifactPayload(wireTargets),
+      stream: true,
+      timeoutMs: ARTIFACT_SCAN_IDLE_TIMEOUT_MS,
+      signal: workerAbort.signal,
+      onChunk: (text) => stream.pushText(text),
+    });
+    signal?.removeEventListener('abort', forwardAbort);
+
+    stream.finish();
+    if (signal?.aborted) {
+      return undefined;
+    }
+    if (
+      workerResult.kind === 'ok' &&
+      !stream.invalid &&
+      stream.sawHeader &&
+      stream.sawDone
+    ) {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return results;
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retireArtifactScanBinary(binary, `exit code 2`);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
+    }
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
+    if (onResult) {
+      oneShotTargets = wireTargets.filter((t) => !seenResultKeys.has(t.key));
+      if (oneShotTargets.length === 0) {
+        recordSessionScannerOutcome(binary, 'healthy');
+        return results;
+      }
+    } else {
+      for (const t of wireTargets) {
+        seenResultKeys.delete(t.key);
+        results.delete(t.key);
+      }
+    }
+  }
+
   let child: ReturnType<SessionArtifactScanSpawn>;
   try {
     child = spawnImpl(binary, args, {
@@ -358,10 +478,7 @@ export async function scanSessionArtifactsBatchWithRust(
       let spawnError: NodeJS.ErrnoException | undefined;
       let exitCode: number | null = null;
       let exitSignal: NodeJS.Signals | null = null;
-      let sawHeader = false;
-      let sawDone = false;
       let sawStdout = false;
-      let protocolInvalid = false;
       let timedOut = false;
       let helperExited = false;
       let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
@@ -384,7 +501,6 @@ export async function scanSessionArtifactsBatchWithRust(
       };
 
       const failAndKill = () => {
-        protocolInvalid = true;
         recordSessionScannerOutcome(binary, 'healthy');
         clearInactivityTimer();
         killHelperChild(child);
@@ -425,87 +541,30 @@ export async function scanSessionArtifactsBatchWithRust(
       }
 
       const decoder = new StringDecoder('utf8');
-      let pending = '';
-
-      const handleLine = (rawLine: string): boolean => {
-        if (!rawLine) return true;
-        const event = parseRustArtifactStreamLine(rawLine, expectedKeys);
-        if (!event) {
-          failAndKill();
-          return false;
-        }
-        if (!sawHeader) {
-          if (event.type !== 'header') {
-            failAndKill();
-            return false;
-          }
-          sawHeader = true;
-          return true;
-        }
-        if (event.type === 'header') {
-          failAndKill();
-          return false;
-        }
-        if (event.type === 'done') {
-          sawDone = true;
-          return true;
-        }
-        if (sawDone || seenResultKeys.has(event.key)) {
-          failAndKill();
-          return false;
-        }
-        seenResultKeys.add(event.key);
-        const { type: _type, ...fileResult } = event;
-        if (onResult) {
-          onResult(fileResult, rawLine.length);
-        } else {
-          results.set(fileResult.key, fileResult);
-        }
-        return true;
-      };
-
-      const processTextChunk = (text: string) => {
-        if (protocolInvalid || settled || signal?.aborted) return;
-        let offset = 0;
-        while (offset < text.length) {
-          const nl = text.indexOf('\n', offset);
-          if (nl === -1) {
-            const tail = text.slice(offset);
-            if (pending.length + tail.length > maxStdoutLineChars) {
-              failAndKill();
-              return;
-            }
-            pending += tail;
-            return;
-          }
-          const segment = text.slice(offset, nl);
-          if (pending.length + segment.length > maxStdoutLineChars) {
-            failAndKill();
-            return;
-          }
-          const line = pending ? pending + segment : segment;
-          pending = '';
-          const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-          if (!handleLine(clean)) return;
-          offset = nl + 1;
-        }
-      };
+      const stream = createSessionScanNdjsonMachine<RustArtifactScanFileResult>(
+        {
+          parseFrame: parseArtifactFrame,
+          onRecord: deliverArtifactResult,
+          onViolation: failAndKill,
+          seenKeys: seenResultKeys,
+          isStopped: () => settled || (signal?.aborted ?? false),
+          maxLineChars: maxStdoutLineChars,
+          emptyLinePolicy: 'consecutive',
+          maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+        },
+      );
 
       child.stdout.on('data', (chunk: Buffer | string) => {
         if (chunk.length > 0) sawStdout = true;
         armInactivityTimer();
         const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
-        processTextChunk(text);
+        stream.pushText(text);
       });
 
       child.stdout.on('end', () => {
         const tail = decoder.end();
-        if (tail) processTextChunk(tail);
-        if (pending && !protocolInvalid && !settled && !signal?.aborted) {
-          const clean = pending.endsWith('\r') ? pending.slice(0, -1) : pending;
-          pending = '';
-          handleLine(clean);
-        }
+        if (tail) stream.pushText(tail);
+        stream.finish();
       });
 
       child.stdout.on('error', () => {
@@ -557,11 +616,16 @@ export async function scanSessionArtifactsBatchWithRust(
           finish(undefined);
           return;
         }
-        if (spawnError || timedOut || protocolInvalid) {
+        if (spawnError || timedOut || stream.invalid) {
           finish(undefined);
           return;
         }
-        if (!sawHeader || !sawDone || exitCode !== 0 || exitSignal !== null) {
+        if (
+          !stream.sawHeader ||
+          !stream.sawDone ||
+          exitCode !== 0 ||
+          exitSignal !== null
+        ) {
           if (exitSignal === 'SIGKILL' && !sawStdout) {
             recordSessionScannerOutcome(
               binary,
@@ -580,23 +644,7 @@ export async function scanSessionArtifactsBatchWithRust(
 
       armInactivityTimer();
 
-      const payload =
-        wireTargets
-          .map((t) =>
-            JSON.stringify({
-              key: t.key,
-              path: t.filePath,
-              expectedSessionId: t.expectedSessionId,
-              expectedSize: t.expectedSize,
-              ...(t.expectedDev !== undefined
-                ? { expectedDev: t.expectedDev }
-                : {}),
-              ...(t.expectedIno !== undefined
-                ? { expectedIno: t.expectedIno }
-                : {}),
-            }),
-          )
-          .join('\n') + '\n';
+      const payload = encodeArtifactPayload(oneShotTargets);
       child.stdin.end(payload, 'utf8');
     },
   );

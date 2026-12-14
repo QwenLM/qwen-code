@@ -45,6 +45,8 @@ export interface DaemonSessionPrActivity {
   unresolvedReviewThreadsTruncated?: true;
 }
 
+export type DaemonSessionPrRole = 'review' | 'verify' | 'fix';
+
 /** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
 export interface DaemonSessionPrInfo {
   number: number;
@@ -60,10 +62,26 @@ export interface DaemonSessionPrInfo {
    */
   source?: 'create' | 'worktree' | 'review';
   /**
+   * Role this session performs for the PR; absent on untyped or legacy
+   * bindings.
+   */
+  role?: DaemonSessionPrRole;
+  /**
    * Issues the PR closes (its GitHub closing references), derived by the
    * daemon's refresh sweep; absent until the first sweep after binding.
    */
   issues?: DaemonSessionIssueInfo[];
+  /**
+   * The PR's head branch, snapshotted by the daemon's refresh sweep. Absent on
+   * bindings persisted before branch refs were recorded, and on PRs the sweep
+   * could not list (another repository, or beyond gh's list window).
+   */
+  headRefName?: string;
+  /**
+   * The PR's base branch — the upstream a stacked PR builds on. Same absence
+   * semantics as `headRefName`.
+   */
+  baseRefName?: string;
 }
 
 export interface DaemonSessionIssueInfo {
