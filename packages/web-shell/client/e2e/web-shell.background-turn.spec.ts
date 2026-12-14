@@ -180,7 +180,9 @@ test('keeps two returned agent results in one user turn with the final answer vi
     await update('background_task_completed', `${label} finished`);
     await update('background_notification_turn_started', label);
     await expect(
-      page.getByText(`Processing ${label} results`, { exact: true }),
+      page
+        .locator('[data-web-shell-streaming-status] span[class*="label"]')
+        .getByText(`Processing ${label} results`, { exact: true }),
     ).toBeVisible();
     await update('background_notification', `${label} raw result`);
     await update('background_notification_response', response);
