@@ -4326,6 +4326,55 @@ describe('transcriptBlocksToDaemonMessages', () => {
     });
   });
 
+  it.each([false, true])(
+    'waits for the shell result after a neutral permission resolution (tool first=%s)',
+    (toolFirst) => {
+      const call = { toolCallId: 'shell-1', toolName: 'run_shell_command' };
+      const update = { type: 'tool.update' as const, ...call };
+      const state = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        [
+          ...(toolFirst ? [{ ...update, status: 'in_progress' }] : []),
+          {
+            type: 'permission.request',
+            requestId: 'approval',
+            title: 'Shell',
+            options: [],
+            toolCall: { ...call, kind: 'execute' },
+          },
+          {
+            type: 'permission.resolved',
+            requestId: 'approval',
+            outcome: 'resolved',
+          },
+        ],
+      );
+      const waiting = transcriptBlocksToDaemonMessages(state.blocks);
+      expect(waiting).toHaveLength(1);
+      const group = waiting.find((message) => message.role === 'tool_group');
+      expect(group?.tools).toMatchObject([
+        { callId: 'shell-1', status: 'in_progress' },
+      ]);
+      expect(group?.tools[0].endTime).toBeUndefined();
+
+      const completed = reduceDaemonTranscriptEvents(state, [
+        { ...update, status: 'completed', rawOutput: 'check passed' },
+      ]);
+      expect(transcriptBlocksToDaemonMessages(completed.blocks)).toMatchObject([
+        {
+          id: group?.id,
+          tools: [
+            {
+              callId: 'shell-1',
+              status: 'completed',
+              rawOutput: 'check passed',
+            },
+          ],
+        },
+      ]);
+    },
+  );
+
   it('keeps approved regular tool permission visible until tool update arrives', () => {
     const pendingMessages = transcriptBlocksToDaemonMessages([
       {
