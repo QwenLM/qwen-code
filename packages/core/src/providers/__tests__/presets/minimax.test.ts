@@ -41,11 +41,6 @@ describe('minimaxProvider', () => {
           contextWindowSize: 1000000,
           modalities: { image: true, video: true },
         }),
-        expect.objectContaining({
-          id: 'DeepSeek-Flash',
-          contextWindowSize: 1000000,
-          modalities: { image: true },
-        }),
       ]),
     );
   });

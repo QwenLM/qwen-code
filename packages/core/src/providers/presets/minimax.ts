@@ -34,11 +34,6 @@ export const minimaxProvider: ProviderConfig = {
       modalities: { image: true, video: true },
     },
     {
-      id: 'DeepSeek-Flash',
-      contextWindowSize: 1000000,
-      modalities: { image: true },
-    },
-    {
       id: 'MiniMax-M3',
       contextWindowSize: 1000000,
       modalities: { image: true, video: true },
