@@ -26,6 +26,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
@@ -285,6 +286,8 @@ export const ZH: Messages = {
   'managed.refresh': '刷新',
   'managed.empty': '暂无托管任务。',
   'managed.loading': '加载中…',
+  'managed.toolDetails.inputTooLarge': '参数过大，无法显示。',
+  'managed.toolDetails.mediaOmitted': '结果中的图片和文件未显示。',
   'managed.listLoadFailed': '托管会话加载失败。',
   'managed.listRetry': '重新加载会话',
   'managed.errorDetails': (v) =>
@@ -3082,6 +3085,9 @@ export const ZH: Messages = {
   'background.peer': '跨会话消息',
   'background.details': '查看详情',
   'background.processing': (v) => `正在处理 ${v?.label ?? ''} 结果`,
+  'background.peerFrom': (v) => `来自另一个会话（${v?.who ?? ''}）`,
+  'background.peerController': (v) => `控制器（${v?.who ?? ''}）`,
+  'background.peerProcess': (v) => `进程（${v?.who ?? ''}）`,
   'background.source': '来源',
   'background.pending': '等待处理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 轮后台 Shell 任务`,
@@ -4336,7 +4342,7 @@ export const ZH: Messages = {
   'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
   'waitingGame.mute': '关闭游戏音效',
   'waitingGame.unmute': '开启游戏音效',
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `当前：${v?.theme ?? ''}`,
   'theme.auto': '自动',
   'theme.dark': '暗色',
@@ -5481,6 +5487,7 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...SESSION_STACK_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
 };
