@@ -54,6 +54,17 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
 
 const PERMISSIONS_SET_RULES_METHOD = 'qwen/permissions/setRules';
 
+/**
+ * Whether a workspace command actually contacts sibling shards. Callers that
+ * invalidate sibling state must use the same predicate as the fan-out itself,
+ * or an unrelated command wipes caches on channels it never touched.
+ */
+export function isShardFanoutMethod(method: string): boolean {
+  return (
+    DIRECT_FANOUT_METHODS.has(method) || method === PERMISSIONS_SET_RULES_METHOD
+  );
+}
+
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

@@ -244,9 +244,11 @@ describe('no-AK integration CI wiring', () => {
       './cli/qwen-serve-routes.test.ts',
       './cli/qwen-serve-restart-recovery.test.ts',
       './cli/qwen-serve-liveness-grace.test.ts',
+      './cli/qwen-serve-linked-followup.test.ts',
       './cli/qwen-serve-scheduled-task-delete.test.ts',
       './cli/qwen-serve-session-cd.test.ts',
       './cli/qwen-serve-session-scheduled-tasks.test.ts',
+      './cli/qwen-serve-session-scan-worker.test.ts',
       './cli/qwen-serve-workspace-input-history.test.ts',
       './cli/qwen-serve-generated-ui-state.test.ts',
       './cli/qwen-serve-mod-rows.test.ts',
@@ -368,6 +370,7 @@ describe('no-AK integration CI wiring', () => {
       'cli/qwen-serve-channel-workers.test.ts': 'Runtime budget',
       'cli/qwen-serve-client-mcp.test.ts': 'Runtime budget',
       'cli/qwen-serve-live-journal-recovery.test.ts': 'Runtime budget',
+      'cli/qwen-serve-transcript-native-select.test.ts': 'Runtime budget',
       'cli/qwen-serve-web-shell-live-journal-recovery.test.ts':
         'Runtime budget',
       'cli/read_many_files.test.ts': 'Real model required',
@@ -552,7 +555,12 @@ describe('no-AK integration CI wiring', () => {
       "path: 'trusted-ci-classifier'",
     );
     expect(trustedClassifierCheckout).toContain(
-      "sparse-checkout: '.github/scripts/ci'",
+      'sparse-checkout-cone-mode: false',
+    );
+    expect(trustedClassifierCheckout).toContain('/.github/scripts/ci/');
+    expect(trustedClassifierCheckout).toContain('/packages/**/package.json');
+    expect(trustedClassifierCheckout).toContain(
+      '/integrations/**/package.json',
     );
     expect(trustedClassifierCheckout).toContain('persist-credentials: false');
     expect(trustedClassifierCheckout).not.toContain('head.sha');
@@ -662,6 +670,25 @@ describe('no-AK integration CI wiring', () => {
       gateJob,
       'Run required no-AK integration gate',
     );
+    const cache = getWorkflowStep(gateJob, 'Cache integration typecheck state');
+    const state = 'node_modules/.cache/ci-integration.tsbuildinfo';
+    expect(cache).toContain('continue-on-error: true');
+    expect(cache).toContain(
+      "needs.test_build.result == 'success' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository",
+    );
+    expect(cache).toContain(`path: '${state}'`);
+    const prefix =
+      "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-";
+    expect(cache).toContain(`restore-keys: "${prefix}"`);
+    expect(cache).toContain(
+      `key: "${prefix}\${{ github.event.pull_request.head.sha }}"`,
+    );
+    expect(cache).not.toContain('runner.arch');
+    expect(gateJob.indexOf(cache)).toBeLessThan(gateJob.indexOf(gateStep));
+    expect(gateStep).toContain(
+      `--noEmit --incremental --tsBuildInfoFile ${state}`,
+    );
+    expect(gateStep).not.toContain('cache-hit');
     const integrationTypecheckCommand = `npm run ${INTEGRATION_TYPECHECK_SCRIPT}`;
     const batchHarnessCommand =
       'node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"';
@@ -914,7 +941,7 @@ describe('no-AK integration CI wiring', () => {
       .split('\n')
       .find((line) => line.startsWith('    runs-on:'));
     expect(windowsRunsOn).toBe(
-      `    runs-on: '\${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'`,
+      `    runs-on: '\${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.repository == ''QwenLM/qwen-code'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'`,
     );
     expect(windowsJob.split('\n')).toContain('    timeout-minutes: 60');
 

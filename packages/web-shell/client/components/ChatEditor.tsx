@@ -369,6 +369,7 @@ interface ChatEditorProps {
    */
   contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
+  welcomeComposer?: boolean;
   /** Current context-window occupancy for the `contextUsage` toolbar ring. */
   tokenCount?: number;
   contextWindow?: number;
@@ -1982,7 +1983,19 @@ function SlashCommandPanel({
               <div
                 ref={listRef}
                 className={styles.slashList}
-                onScroll={() => setHoverDetail(null)}
+                onScroll={() => {
+                  const anchor = hoverAnchorRef.current;
+                  const list = listRef.current;
+                  if (!anchor || !list) return;
+                  const anchorRect = anchor.getBoundingClientRect();
+                  const listRect = list.getBoundingClientRect();
+                  if (
+                    anchorRect.bottom <= listRect.top ||
+                    anchorRect.top >= listRect.bottom
+                  ) {
+                    setHoverDetail(null);
+                  }
+                }}
               >
                 {menu.items.map((item, index) => {
                   const plan = rowPlans[index];
@@ -2225,6 +2238,7 @@ export const ChatEditor = memo(
       collapsedVoice,
       contextChipPlacement = 'toolbar',
       mobileControlsRow = false,
+      welcomeComposer = false,
       tokenCount = 0,
       contextWindow = 0,
       contextUsageAlwaysVisible = false,
@@ -2311,7 +2325,7 @@ export const ChatEditor = memo(
       fileUploadDirectory,
       fileDropAction,
       composerVariant = 'default',
-      composerGlowEnabled = true,
+      composerGlowEnabled = !welcomeComposer,
       modelPicker,
     } = useWebShellCustomization();
     const [advancedMode, setAdvancedMode] = useState(false);
@@ -4719,6 +4733,15 @@ export const ChatEditor = memo(
         ? touchFollowupCompletionRaw
         : null;
 
+    const controlsRow = showMobileControlsRow && (
+      <div
+        ref={mobileControlsRowRef}
+        className={styles.mobileControlsRow}
+        data-web-shell-mobile-controls-row
+      >
+        {sessionControls}
+      </div>
+    );
     const primaryInput = (
       <>
         <div className={styles.editorArea}>
@@ -4777,21 +4800,14 @@ export const ChatEditor = memo(
             <div ref={core.containerRef} data-web-shell-composer-editor />
           )}
         </div>
-        {showMobileControlsRow && (
-          <div
-            ref={mobileControlsRowRef}
-            className={styles.mobileControlsRow}
-            data-web-shell-mobile-controls-row
-          >
-            {sessionControls}
-          </div>
-        )}
+        {!welcomeComposer && controlsRow}
         <div
           ref={toolbarRef}
           className={styles.toolbar}
           data-mobile-voice-active={mobileVoiceActive || undefined}
         >
           {!isSimple && toolbarLeading}
+          {welcomeComposer && controlsRow}
           <div
             ref={toolbarRightRef}
             className={styles.toolbarRight}
@@ -4963,7 +4979,7 @@ export const ChatEditor = memo(
 
     return (
       <div
-        className={`${styles.editorShell} ${
+        className={`${styles.editorShell} ${welcomeComposer ? styles.welcome : ''} ${
           modeDropdownOpen || modelDropdownOpen
             ? styles.editorShellDropdownOpen
             : ''
@@ -5439,6 +5455,14 @@ export const ChatEditor = memo(
               <div
                 className={styles.mobileEditingActions}
                 data-web-shell-mobile-editing-actions
+                data-idle={
+                  !welcomeComposer &&
+                  !mobileFocused &&
+                  !mobileContextRowVisible &&
+                  !isRunning &&
+                  !mobileFollowupSuggestion &&
+                  core.mobileComposer.value === ''
+                }
                 data-mobile-layout={mobileLayoutTier}
               >
                 {mobileContextRowVisible && (

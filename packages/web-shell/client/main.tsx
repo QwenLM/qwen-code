@@ -260,7 +260,9 @@ function FocusedDaemonWorkspaceProvider({
 export function StandaloneApp({
   daemonToken,
   managedAgentProvider: providedManagedAgentProvider,
+  enableDeploymentUpgrade,
 }: {
+  enableDeploymentUpgrade?: boolean;
   daemonToken?: string;
   managedAgentProvider?: ManagedAgentProvider;
 }) {
@@ -426,6 +428,7 @@ export function StandaloneApp({
                     onLanguageResolved: handleLanguageResolved,
                     onBrandResolved: handleBrandResolved,
                     managedAgentProvider,
+                    enableDeploymentUpgrade,
                     sidebar: {
                       enabled: true,
                       showLive: true,
@@ -472,6 +475,7 @@ export function StandaloneApp({
                         'environment',
                         'sources',
                         'subagents',
+                        'subSessions',
                         'backgroundTasks',
                         'scheduledTasks',
                         'attachments',
@@ -562,8 +566,9 @@ async function main() {
         {(token) =>
           MANAGED_APP ? (
             <ManagedStandaloneApp daemonToken={token} language={bootLanguage}>
-              {(managedAgentProvider) => (
+              {(managedAgentProvider, enableDeploymentUpgrade) => (
                 <StandaloneApp
+                  enableDeploymentUpgrade={enableDeploymentUpgrade}
                   daemonToken={token}
                   managedAgentProvider={managedAgentProvider}
                 />

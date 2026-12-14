@@ -135,7 +135,9 @@ qwen:
       # A takeover load may settle parked Runtime executions and can take
       # far longer than a steady-state call.
       load-timeout: '${QWEN_MANAGED_AGENT_HARNESS_LOAD_TIMEOUT:120s}'
-      heartbeat-interval: '30s'
+      # Each heartbeat is a holder-channel exchange, and an attachment whose
+      # placement is released or moves is already dropped by placement epoch.
+      heartbeat-interval: '0s'
       turn-deadline: '${QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE:30m}'
       claim-deadline: '${QWEN_MANAGED_AGENT_HARNESS_CLAIM_DEADLINE:120s}'
     artifacts:

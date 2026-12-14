@@ -95,6 +95,18 @@ export async function updateBeforeRelaunch(
       );
     }
   } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'QWEN_UPDATE_IN_PROGRESS'
+    ) {
+      writeStderrLine(
+        translate(
+          'An update is already in progress. Restart Qwen Code when it finishes.',
+        ),
+      );
+      return false;
+    }
     writeStderrLine(
       translate(UPDATE_FAILED_WITH_ERROR_MESSAGE, {
         error: error instanceof Error ? error.message : String(error),

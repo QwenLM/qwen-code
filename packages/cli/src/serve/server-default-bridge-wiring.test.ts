@@ -9,16 +9,11 @@ import request from 'supertest';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { comparableBridgeOptions } from '@qwen-code/serve/support/test-utils/bridge-options.js';
-import {
-  SessionNotFoundError,
-  type AcpSessionBridge,
-  type BridgeFreshSessionAdmission,
-  type BridgeOptions,
-  type BridgeSessionSummary,
+import type {
+  BridgeFreshSessionAdmission,
+  BridgeOptions,
 } from './acp-session-bridge.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from './fs/workspace-file-system.js';
@@ -30,59 +25,10 @@ import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 import type { StartScheduledTaskKeepaliveOptions } from './scheduled-task-keepalive.js';
-
-const WS_BOUND = path.resolve('/work/bound');
-
-function makeBridge(
-  sessionCount = 0,
-  liveSessionIds?: ReadonlySet<string>,
-): AcpSessionBridge {
-  const getSessionSummary = (sessionId: string): BridgeSessionSummary => {
-    if (liveSessionIds && !liveSessionIds.has(sessionId)) {
-      throw new SessionNotFoundError(sessionId);
-    }
-    return {
-      sessionId,
-      workspaceCwd: WS_BOUND,
-      createdAt: '2026-05-17T12:00:00.000Z',
-      clientCount: 1,
-      hasActivePrompt: false,
-    };
-  };
-
-  return {
-    get sessionCount() {
-      return sessionCount;
-    },
-    getSessionSummary,
-    getDaemonStatusSnapshot: () => ({
-      limits: {
-        maxSessions: 20,
-        maxPendingPromptsPerSession: 5,
-        eventRingSize: 8_000,
-        eventRingMaxBytes: 8 * 1024 * 1024,
-        compactedReplayMaxBytes: 4 * 1024 * 1024,
-        maxJournalEvents: 10_000,
-        maxJournalBytes: 8 * 1024 * 1024,
-        journalGrowth: null,
-        channelIdleTimeoutMs: 0,
-        sessionIdleTimeoutMs: 1_800_000,
-        sessionPromptSettledCloseGraceMs: 0,
-      },
-      sessionCount,
-      pendingPermissionCount: 0,
-      channelLive: true,
-      permissionPolicy: 'first-responder',
-      sessions: [],
-    }),
-    activePromptCount: 0,
-    lastActivityAt: null,
-    isChannelLive: () => true,
-    spawnOrAttach: vi.fn(),
-    async shutdown() {},
-    killAllSync() {},
-  } as unknown as AcpSessionBridge;
-}
+import {
+  WS_BOUND,
+  makeBridge,
+} from './server-default-bridge-wiring.test-helpers.js';
 
 // The ecs-qwen pool runs several jobs at once; under that contention these
 // tests pass alone in milliseconds but blow the 15s ceiling without any
@@ -1177,80 +1123,5 @@ describe('createServeApp load admission with injected workspace registry', () =>
     const { getServeAppLifecycle } = await import('./serve-app-lifecycle.js');
     await getServeAppLifecycle(app).close();
     expect(dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it('never refuses POST /session because the disk monitor reports critical', async () => {
-    const sessionId = '550e8400-e29b-41d4-a716-446655440042';
-    const bridge = makeBridge();
-    const spawnOrAttach = vi.mocked(bridge.spawnOrAttach);
-    const workspace = mkdtempSync(path.join(tmpdir(), 'qwen-disk-admission-'));
-    spawnOrAttach.mockResolvedValue({
-      sessionId,
-      workspaceCwd: workspace,
-      attached: false,
-    });
-    // Shared by both assertions, so the premise cannot silently go missing:
-    // this snapshot must be visible on /daemon/status before the POST matters.
-    const diskSnapshot = {
-      enabled: true,
-      level: 'critical' as const,
-      sampledAtMs: 1_700_000_000_000,
-      mounts: [],
-    };
-    let closeApp: (() => Promise<void>) | undefined;
-    try {
-      const { createServeApp } = await import('./server.js');
-      const app = createServeApp(
-        {
-          port: 0,
-          hostname: '127.0.0.1',
-          workspace,
-        } as Parameters<typeof createServeApp>[0],
-        () => 0,
-        {
-          bridge,
-          getDiskSpaceSnapshot: () => diskSnapshot,
-          // Enabled, not overloaded: admission's load check executes for real.
-          getLoadAdmissionSnapshot: () => ({
-            enabled: true,
-            overloaded: false,
-            reason: null,
-            loadRatio: 0.2,
-            eventLoopLagP99Ms: 12,
-            sampledAtMs: 1_700_000_000_000,
-          }),
-        },
-      );
-      const { getServeAppLifecycle } = await import('./serve-app-lifecycle.js');
-      const lifecycle = getServeAppLifecycle(app);
-      closeApp = () => lifecycle.close();
-
-      const status = await request(app)
-        .get('/daemon/status?detail=summary')
-        .set('Host', '127.0.0.1:0');
-      expect(status.body.runtime.diskSpace.level).toBe('critical');
-      expect(status.body.runtime.loadAdmission.enabled).toBe(true);
-      expect(status.body.issues).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ code: 'daemon_disk_critical' }),
-        ]),
-      );
-
-      const created = await request(app)
-        .post('/session')
-        .set('Host', '127.0.0.1:0')
-        .send({});
-      // The critical snapshot reaches the status monitor, but admission is a
-      // separate load-only concern: disk pressure must stay advisory at the
-      // producer too, not only in the sidebar's enabled New Session button.
-      expect(created.body.code).not.toBe('system_overloaded');
-      expect(created.body.code).not.toBe('daemon_disk_critical');
-      expect(created.status).toBe(200);
-      expect(created.body.sessionId).toBe(sessionId);
-      expect(spawnOrAttach).toHaveBeenCalledTimes(1);
-    } finally {
-      await closeApp?.();
-      rmSync(workspace, { recursive: true, force: true });
-    }
   });
 });

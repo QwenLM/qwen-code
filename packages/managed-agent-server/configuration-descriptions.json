@@ -406,16 +406,16 @@
       "zh": "单个事件批次在提前写入前可累积的流式文本增量条数；读取 Harness 流的队列容量也取该值的两倍，最少 128。零或负值启动时拒绝。"
     },
     "qwen.managed-agent.events.delta-materialize-delay": {
-      "en": "How long the background message materializer waits before folding continuing text or reasoning deltas of an already-open assistant content part into the message view; `0s` disables pacing. First deltas of a new part, non-delta events, and terminal Turn events still materialize immediately on the next `qwen.managed-agent.events.materialize-interval` tick. Startup refuses a negative value. A plain number is seconds.",
-      "zh": "后台消息物化任务将已打开 assistant 内容片段的续写文本或推理增量归并进消息视图前的等待时长；设为 `0s` 可关闭降频。新内容片段的首条增量、非增量事件以及 Turn 终态事件仍会在下一个 `qwen.managed-agent.events.materialize-interval` 周期立即物化。负值启动时拒绝。不带单位的数字按秒计。"
+      "en": "How long the background message materializer waits before folding continuing text or reasoning deltas of an already-open assistant content part into the message view; `0s` disables pacing. First deltas of a new part, non-delta events, and terminal Turn events still materialize at once, no sooner than `qwen.managed-agent.events.materialize-interval` after the previous pass. Startup refuses a negative value. A plain number is seconds.",
+      "zh": "后台消息物化任务将已打开 assistant 内容片段的续写文本或推理增量归并进消息视图前的等待时长；设为 `0s` 可关闭降频。新内容片段的首条增量、非增量事件以及 Turn 终态事件仍会立即物化，只是与上一轮的间隔不短于 `qwen.managed-agent.events.materialize-interval`。负值启动时拒绝。不带单位的数字按秒计。"
     },
     "qwen.managed-agent.events.heartbeat-interval": {
       "en": "How often an idle Session event stream (SSE) sends a `keepalive` comment. A plain number is seconds.",
       "zh": "空闲的 Session 事件流（SSE）发送 `keepalive` 注释的频率。不带单位的数字按秒计。"
     },
     "qwen.managed-agent.events.materialize-interval": {
-      "en": "How often the message materializer folds newly committed Session events into the message view that message and transcript queries read. A plain number is milliseconds.",
-      "zh": "消息物化任务将新提交的 Session 事件归并进消息视图（供消息与对话记录查询读取）的频率。不带单位的数字按毫秒计。"
+      "en": "The shortest gap between two message materializer passes, which fold newly committed Session events into the message view that message and transcript queries read. A replica runs a pass when it commits Session events, when paced deltas it committed fall due, again right after a pass that did work, and otherwise once a second. A plain number is milliseconds.",
+      "zh": "消息物化任务相邻两轮之间的最短间隔；每轮把新提交的 Session 事件归并进消息视图（供消息与对话记录查询读取）。副本在提交 Session 事件后、它提交的降频增量到期时、以及一轮有实际工作之后立即再运行一轮，其余时候每秒运行一次。不带单位的数字按毫秒计。"
     },
     "qwen.managed-agent.events.poll-interval": {
       "en": "How long an open Session event stream waits for an in-process event notification before it re-reads the Session's events from the database, catching anything the notification missed. It also bounds how long an idle stream takes to notice a revoked read grant. A plain number is seconds.",
@@ -539,8 +539,8 @@
       "zh": "控制面是否在纯 Pull 模式的 Hosted Harness 上运行 Session。为 false 时不创建 Harness 连接器，Session 执行以 Harness 已禁用为由失败。为 true 时，启动要求 `qwen.managed-agent.session-store.enabled`、`qwen.managed-agent.session-store.binding-key`，以及 Harness token 和 `sha256:` 格式的能力摘要（直接配置或通过 `qwen.managed-agent.harness.credentials-file`）。每个 Harness 主动轮询 `/internal/managed-harness-work/v1/poll`，认领未放置或已释放的 Session、执行 holder-channel 请求并通过 ingest 推送 Turn 事件。功能约定取自第一个能力协商成功的 poller；在此之前 `harnessContract` 健康检查项报告 down。打包配置让 `qwen.managed-agent.session-store.enabled` 跟随此项。"
     },
     "qwen.managed-agent.harness.heartbeat-interval": {
-      "en": "How often the control plane sends a keepalive heartbeat for each attached Harness Session. `0` turns scheduled heartbeats off; negative values are refused. A number without a unit is read as seconds.",
-      "zh": "控制面为每个已挂接的 Harness Session 发送保活心跳的间隔。`0` 关闭定时心跳，负值会被拒绝。不带单位的数字按秒解析。"
+      "en": "How often the control plane sends a keepalive heartbeat for each attached Harness Session. Off by default (`0`): each heartbeat is a holder-channel exchange, and the control plane already drops an attachment once its placement is released or moves. Negative values are refused. A number without a unit is read as seconds.",
+      "zh": "控制面为每个已挂接的 Harness Session 发送保活心跳的间隔。默认关闭（`0`）：每次心跳都是一次 holder channel 交换，而 placement 被释放或迁移后，控制面已会丢弃对应的挂接。负值会被拒绝。不带单位的数字按秒解析。"
     },
     "qwen.managed-agent.harness.load-timeout": {
       "en": "How long a takeover load of a Harness Session may take, since it can settle parked Runtime executions; ordinary attach loads use `qwen.managed-agent.harness.request-timeout`. Must be positive while `qwen.managed-agent.harness.enabled` is true; a number without a unit is read as seconds.",

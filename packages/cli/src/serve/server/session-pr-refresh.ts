@@ -14,18 +14,26 @@
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import { existsSync } from 'node:fs';
 import {
-  fetchGitHubPullRequestIssues,
-  fetchGitHubPullRequests,
-  isGhRepoUnresolvedMessage,
   readSessionPrsDetailed,
   sameSessionPrActivity,
   toSessionPrInfo,
   updateSessionPrStates,
-  type FetchGitHubPullRequestIssuesResult,
-  type FetchGitHubPullRequestsResult,
-  type SessionPrActivity,
-  type SessionPrIssue,
-  type SessionPrState,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  fetchGitHubPullRequestIssues,
+  isGhRepoUnresolvedMessage,
+} from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
+import {
+  fetchGitHubPullRequests,
+  fetchAttributionRepoKeys,
+  terminateAndReapActiveGhSubprocesses,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type {
+  FetchGitHubPullRequestIssuesResult,
+  FetchGitHubPullRequestsResult,
+  SessionPrActivity,
+  SessionPrIssue,
+  SessionPrState,
 } from '@qwen-code/qwen-code-core';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,
@@ -50,10 +58,6 @@ import {
   pullRequestRepoSelector,
   samePullRequest,
 } from './session-pr-url.js';
-import {
-  fetchAttributionRepoKeys,
-  terminateAndReapActiveGhSubprocesses,
-} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   claimPrWatchOwnership,
@@ -507,6 +511,8 @@ function activityFromWatchState(
 interface WatchBindingProjection {
   state?: SessionPrState;
   activity?: SessionPrActivity;
+  headRefName?: string;
+  baseRefName?: string;
 }
 
 /**
@@ -581,6 +587,14 @@ async function watchProjectionForBinding(
       return {
         ...(read.state.state !== undefined ? { state: read.state.state } : {}),
         ...(activity ? { activity } : {}),
+        // Branch refs outlive the open state: a merged PR's base still names
+        // the upstream its stacked children were built on.
+        ...(read.state.headRefName !== undefined
+          ? { headRefName: read.state.headRefName }
+          : {}),
+        ...(read.state.baseRefName !== undefined
+          ? { baseRefName: read.state.baseRefName }
+          : {}),
       };
     },
   );
@@ -847,7 +861,13 @@ export async function refreshWorkspaceSessionPrStates(
   // never supply this workspace's state or issues.
   const numberToFetch = new Map<
     number,
-    { state?: SessionPrState; url: string; issues?: SessionPrIssue[] }
+    {
+      state?: SessionPrState;
+      url: string;
+      issues?: SessionPrIssue[];
+      headRefName?: string;
+      baseRefName?: string;
+    }
   >();
   // Once true, a merged binding lacking a snapshot that no lookup resolved
   // gets a converging empty one, so it leaves the sweep instead of
@@ -1062,6 +1082,8 @@ export async function refreshWorkspaceSessionPrStates(
           numberToFetch.set(pr.number, {
             state: pr.state === 'draft' ? 'open' : pr.state,
             url: pr.url,
+            ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
+            ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}),
           });
         }
         const sample = result.pullRequests[0]?.url;
@@ -1308,6 +1330,8 @@ export async function refreshWorkspaceSessionPrStates(
         url: string;
         issues?: SessionPrIssue[];
         activity?: SessionPrActivity;
+        headRefName?: string;
+        baseRefName?: string;
       }
     >();
     for (const number of target.numbers) {
@@ -1325,6 +1349,8 @@ export async function refreshWorkspaceSessionPrStates(
         url: string;
         issues?: SessionPrIssue[];
         activity?: SessionPrActivity;
+        headRefName?: string;
+        baseRefName?: string;
       };
     }> = [];
     for (const entry of target.issueEntries) {
@@ -1350,6 +1376,16 @@ export async function refreshWorkspaceSessionPrStates(
             ? watchProjection?.activity
             : undefined;
         states.set(entry.number, {
+          // The listing is the fresher source and wins where it carries refs;
+          // a beyond-window PR resolved only by closing-issues has none, so
+          // the watch snapshot fills the gap. Spreading `fetched` last keeps
+          // that priority without a per-field conditional.
+          ...(watchProjection?.headRefName
+            ? { headRefName: watchProjection.headRefName }
+            : {}),
+          ...(watchProjection?.baseRefName
+            ? { baseRefName: watchProjection.baseRefName }
+            : {}),
           ...fetched,
           url: entry.url,
           ...(resolvedState !== undefined ? { state: resolvedState } : {}),
@@ -1422,6 +1458,12 @@ export async function refreshWorkspaceSessionPrStates(
               : {}),
             ...(isOpen && watchProjection.activity
               ? { activity: watchProjection.activity }
+              : {}),
+            ...(watchProjection.headRefName
+              ? { headRefName: watchProjection.headRefName }
+              : {}),
+            ...(watchProjection.baseRefName
+              ? { baseRefName: watchProjection.baseRefName }
               : {}),
           };
           const occupied = states.get(entry.number);
@@ -1726,6 +1768,12 @@ export async function refreshBoundSessionPr(
             url: binding.url,
             state: nextState,
             activity: nextState === 'open' ? projection.activity : null,
+            ...(projection.headRefName
+              ? { headRefName: projection.headRefName }
+              : {}),
+            ...(projection.baseRefName
+              ? { baseRefName: projection.baseRefName }
+              : {}),
           },
         ],
       ]),

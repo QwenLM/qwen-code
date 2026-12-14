@@ -20,6 +20,7 @@ import {
   isRustTranscriptIndexDisabled,
   verifyTranscriptPrefixWithRust,
   type RustPrunedTranscriptHashMeta,
+  type RustPruneTranscriptOptions,
   type RustVerifyPrefixResult,
 } from './session-scanner.js';
 
@@ -1558,6 +1559,11 @@ export async function tryRunRustTranscriptIndexPass(params: {
   verifiedBase?: VerifiedIncrementalPrefix;
   chunkOnly?: boolean;
   compactTurnProjection?: boolean;
+  collapseTurnProjection?: boolean;
+  expectedSessionId?: string;
+  initialStateJson?: string;
+  checkProjectionBytes?: RustPruneTranscriptOptions['checkProjectionBytes'];
+  onCollapsedProjection?: RustPruneTranscriptOptions['onCollapsedProjection'];
   verifySnapshotStable: () => Promise<boolean>;
   signal?: AbortSignal;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
@@ -1570,7 +1576,13 @@ export async function tryRunRustTranscriptIndexPass(params: {
     expectedDeltaBytes < getRustTranscriptIndexMinBytes() ||
     isRustTranscriptIndexDisabled() ||
     !hasPruneTranscriptHelper() ||
-    (params.compactTurnProjection && !params.onRecord)
+    (params.compactTurnProjection &&
+      !params.collapseTurnProjection &&
+      !params.onRecord) ||
+    (params.collapseTurnProjection &&
+      (!params.compactTurnProjection ||
+        !params.expectedSessionId ||
+        !params.onCollapsedProjection))
   ) {
     return undefined;
   }
@@ -1603,6 +1615,11 @@ export async function tryRunRustTranscriptIndexPass(params: {
       emitHash: true,
       chunkOnly: params.chunkOnly,
       compactTurnProjection: params.compactTurnProjection,
+      collapseTurnProjection: params.collapseTurnProjection,
+      expectedSessionId: params.expectedSessionId,
+      initialStateJson: params.initialStateJson,
+      checkProjectionBytes: params.checkProjectionBytes,
+      onCollapsedProjection: params.onCollapsedProjection,
       chunkSize,
       ...(linearBase
         ? {
@@ -1628,6 +1645,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
         await params.afterUnit(length, params.signal);
         return;
       }
+      // Keep v1 for rollback until the helper drops --compact-turn-projection without collapse.
       if (offset !== 0 || length !== 0) {
         throw new Error('invalid compact-turn batch frame');
       }
@@ -1667,7 +1685,11 @@ export async function tryRunRustTranscriptIndexPass(params: {
       await params.afterUnit(batchBytes, params.signal);
     },
   );
-  if (!rustMeta || rustMeta.bytesRead !== expectedDeltaBytes) {
+  if (
+    !rustMeta ||
+    rustMeta.collapsedFallback ||
+    rustMeta.bytesRead !== expectedDeltaBytes
+  ) {
     debugLogger.debug(
       `rust transcript index fallback file=${params.filePath} expectedDelta=${expectedDeltaBytes} actualBytes=${rustMeta?.bytesRead ?? -1}`,
     );

@@ -136,6 +136,7 @@ import {
   type GoalSnapshotV2,
 } from '@qwen-code/qwen-code-core';
 import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as coreAtomicFileWrite from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   getSessionTranscriptIndexCacheStatsForTest,
   resetSessionTranscriptIndexCacheForTest,
@@ -927,6 +928,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_source_metadata',
   'session_side_task',
   'session_sub_session_send',
+  'session_sub_session_send_daemon',
   'session_prompt',
   'session_references',
   'session_turn_status',
@@ -16779,10 +16781,12 @@ describe('createServeApp', () => {
       // A genuine environment fault carries no code and stays a 500: the
       // merge-state 409 must not swallow real daemon failures.
       const bridge = fakeBridge();
+      const daemonLog = fakeDaemonLog();
+      const error = "Failed to capture the source checkout's dirty state: boom";
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
         undefined,
-        { bridge },
+        { bridge, daemonLog },
       );
       mockWt.impl = () => ({
         isGitRepository: () => Promise.resolve(true),
@@ -16790,7 +16794,7 @@ describe('createServeApp', () => {
         createUserWorktree: () =>
           Promise.resolve({
             success: false,
-            error: "Failed to capture the source checkout's dirty state: boom",
+            error,
           }),
       });
       mockBranchOps.getHeadCommit = () => Promise.resolve('b'.repeat(40));
@@ -16802,7 +16806,16 @@ describe('createServeApp', () => {
           .send({ worktree: { slug: 'my-task' } });
 
         expect(res.status).toBe(500);
-        expect(res.body.code).toBe('worktree_create_failed');
+        expect(res.body).toEqual({ code: 'worktree_create_failed', error });
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree creation failed',
+          {
+            route: 'POST /session',
+            workspaceCwd: WS_BOUND,
+            slug: 'my-task',
+            error,
+          },
+        );
         expect(bridge.calls).toHaveLength(0);
       } finally {
         mockBranchOps.getHeadCommit = undefined;
@@ -17436,8 +17449,8 @@ describe('createServeApp', () => {
           lastUsedAt: 100,
         };
       });
-      // reserveFreshSession rejects before doSpawn/ensureChannel touches a
-      // channel, so no onFailedSpawnTeardown settlement is registered.
+      // assertFreshSessionAdmissionOpen rejects before doSpawn/ensureChannel
+      // touches a channel, so no onFailedSpawnTeardown settlement is registered.
       vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
         new Error('fresh session admission closed'),
       );
@@ -34025,10 +34038,11 @@ describe('createServeApp', () => {
           primary: true,
           bridge,
         });
+        const daemonLog = fakeDaemonLog();
         const app = createServeApp(
           { ...baseOpts, workspace: repo },
           undefined,
-          { workspaceRegistry: createWorkspaceRegistry([runtime]) },
+          { workspaceRegistry: createWorkspaceRegistry([runtime]), daemonLog },
         );
 
         const res = await request(app)
@@ -34119,6 +34133,10 @@ describe('createServeApp', () => {
           .send({ worktree: { slug } });
         expect(duplicate.status).toBe(500);
         expect(duplicate.body.code).toBe('worktree_create_failed');
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree creation failed',
+          expect.objectContaining({ cause: 'Worktree path already exists' }),
+        );
         expect(
           await fsp.readFile(path.join(worktreePath, '.qwen-session'), 'utf8'),
         ).toBe(res.body.sessionId);
@@ -36506,6 +36524,18 @@ describe('createServeApp', () => {
 
     it.each([
       [{}, 'invalid_sub_session_prompt'],
+      [{ prompt: 'p', daemon: null }, 'invalid_sub_session_daemon'],
+      [{ prompt: 'p', daemon: 'bad link' }, 'invalid_sub_session_daemon'],
+      [{ prompt: 'p', daemon: 'devbox' }, 'invalid_sub_session_workspace'],
+      [
+        {
+          prompt: 'p',
+          daemon: 'devbox',
+          workspace: 'repo',
+          targetSessionId: 'bad',
+        },
+        'invalid_sub_session_target',
+      ],
       [{ prompt: '   ' }, 'invalid_sub_session_prompt'],
       [{ prompt: 'p', workspace: 'a\nb' }, 'invalid_sub_session_workspace'],
       [{ prompt: 'p', workspace: 7 }, 'invalid_sub_session_workspace'],
@@ -38121,7 +38151,10 @@ describe('createServeApp', () => {
     });
 
     it('publishes trust_change_requested on trusted loopback without a token', async () => {
-      const atomicWriteSpy = vi.spyOn(qwenCore, 'atomicWriteFileSync');
+      const atomicWriteSpy = vi.spyOn(
+        coreAtomicFileWrite,
+        'atomicWriteFileSync',
+      );
       const requestWorkspaceTrustChange = vi.fn(async () => ({
         accepted: true,
         desiredState: 'untrusted' as const,
