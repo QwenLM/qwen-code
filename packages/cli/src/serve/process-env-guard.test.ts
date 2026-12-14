@@ -491,6 +491,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/remote-oauth/config.ts',
+    {
+      reason:
+        'OAuth configuration resolves clientSecretEnv variables from the process environment when embedded callers omit the environment argument; the serve bootstrap passes its frozen base environment explicitly.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/cli/src/serve/run-qwen-serve.ts',
     {
       reason:
