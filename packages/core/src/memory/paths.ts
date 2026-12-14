@@ -24,6 +24,7 @@ import type { AutoMemoryType } from './types.js';
 export const AUTO_MEMORY_DIRNAME = 'memory';
 export const AUTO_MEMORY_INDEX_FILENAME = 'MEMORY.md';
 export const AUTO_MEMORY_PINNED_DIRNAME = 'pinned';
+export { AUTO_MEMORY_ARCHIVE_DIRNAME } from './trusted-memory-filesystem.js';
 export const AUTO_MEMORY_METADATA_FILENAME = 'meta.json';
 export const AUTO_MEMORY_EXTRACT_CURSOR_FILENAME = 'extract-cursor.json';
 export const AUTO_MEMORY_CONSOLIDATION_LOCK_FILENAME = 'consolidation.lock';
