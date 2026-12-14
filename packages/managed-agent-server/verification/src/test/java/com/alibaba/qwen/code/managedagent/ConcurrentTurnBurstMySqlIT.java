@@ -5,6 +5,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -24,10 +26,12 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestContext;
+import org.springframework.test.context.TestExecutionListeners;
+import org.springframework.test.context.support.AbstractTestExecutionListener;
+import org.springframework.test.context.support.DirtiesContextTestExecutionListener;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-
-import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -64,16 +68,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 // logged by the coordinator. InnoDB lock-wait samples and, on stall, the
 // full InnoDB status are captured as evidence.
 //
-// Requires a real MySQL 8 server: pass -Dmysql.url/-Dmysql.user/
-// -Dmysql.password (defaults match a local throwaway server on 13306).
-//
-// The Hosted*IT classes share one failsafe fork and one MySQL schema, so
-// the context is closed after the class. Cached for the rest of the fork,
-// its recovery scans (operations, Turns, action responses) would go on
-// covering every tenant and claim later classes' work for this host, whose
-// fixture Harness and missing Runtime Broker can neither run that work nor
-// close its Workspace Sessions. For the same reason a round that stalls
-// has its work ended before the context closes.
+// Recovery scans cover all tenants. Give this context its own database on
+// the fork's MySQL server so other contexts cannot claim the burst's work.
 @SpringBootTest(properties = {
         "qwen.managed-agent.harness.enabled=false",
         "qwen.managed-agent.runtime-broker.enabled=false",
@@ -82,9 +78,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "qwen.managed-agent.events.poll-interval=10ms",
         "qwen.managed-agent.events.materialize-interval=10ms"})
 @AutoConfigureMockMvc
-@Import(HostedConcurrentTurnBurstMySqlIT.BurstHarnessConfiguration.class)
+@Import(ConcurrentTurnBurstMySqlIT.BurstHarnessConfiguration.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-class HostedConcurrentTurnBurstMySqlIT {
+@TestExecutionListeners(listeners = ConcurrentTurnBurstMySqlIT.OwnedDatabaseCleanup.class,
+        mergeMode = TestExecutionListeners.MergeMode.MERGE_WITH_DEFAULTS)
+class ConcurrentTurnBurstMySqlIT {
+    private static IsolatedManagedSchemaMySqlTestDatabase database;
     private static final String ACTOR = "burst-owner";
     private static final Duration ROUND_DEADLINE = Duration.ofSeconds(150);
     private static final Duration SILENCE_LIMIT = Duration.ofSeconds(20);
@@ -109,21 +108,28 @@ class HostedConcurrentTurnBurstMySqlIT {
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url",
-                HostedConcurrentTurnBurstMySqlIT::mysqlUrl);
-        registry.add("spring.datasource.username",
-                () -> System.getProperty("mysql.user", "root"));
-        registry.add("spring.datasource.password",
-                () -> System.getProperty("mysql.password", ""));
+        database = new IsolatedManagedSchemaMySqlTestDatabase();
+        var source = (DriverManagerDataSource) database.source();
+        registry.add("spring.datasource.url", database::url);
+        registry.add("spring.datasource.username", source::getUsername);
+        registry.add("spring.datasource.password", source::getPassword);
         registry.add("spring.datasource.driver-class-name",
                 () -> "com.mysql.cj.jdbc.Driver");
     }
 
-    private static String mysqlUrl() {
-        return System.getProperty("mysql.url",
-                "jdbc:mysql://127.0.0.1:13306/issue13333"
-                        + "?createDatabaseIfNotExist=true"
-                        + "&allowPublicKeyRetrieval=true&useSSL=false");
+    static class OwnedDatabaseCleanup extends AbstractTestExecutionListener {
+        @Override
+        public int getOrder() {
+            // After-class listeners run in reverse order. Stop Spring before dropping the database.
+            return DirtiesContextTestExecutionListener.ORDER - 1;
+        }
+
+        @Override
+        public void afterTestClass(TestContext testContext) {
+            if (database != null) {
+                database.close();
+            }
+        }
     }
 
     private final List<String> tenants = new ArrayList<>();
@@ -403,10 +409,7 @@ class HostedConcurrentTurnBurstMySqlIT {
         private final AtomicInteger waitSamples = new AtomicInteger();
 
         LockMonitor() {
-            DataSource source = new DriverManagerDataSource(mysqlUrl(),
-                    System.getProperty("mysql.user", "root"),
-                    System.getProperty("mysql.password", ""));
-            raw = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(source);
+            raw = new ManagedSchemaJdbcTemplate(database.source());
             raw.setQueryTimeout(5);
             thread = new Thread(this::sampleLoop, "issue13333-lock-monitor");
             thread.setDaemon(true);

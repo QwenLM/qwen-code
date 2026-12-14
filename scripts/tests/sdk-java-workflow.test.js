@@ -43,7 +43,8 @@ const phaseActive = {
   'hosted-harness-mysql': "steps.hosted_shard.outputs.active == 'true'",
   'mysql-integration': "steps.managed_validation.outputs.mode != 'skip'",
 };
-const mysqlIntegrationOnly = "${{ matrix.suite == 'integration' }}";
+const mysqlIntegrationOnly =
+  "${{ matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}";
 function poolStepCondition(
   name,
   condition = "runner.environment == 'self-hosted'",
@@ -5963,7 +5964,7 @@ exec /usr/bin/find "$@"
     {
       name: 'mysql-integration',
       artifact:
-        "${{ matrix.suite == 'unit' && 'sdk-java-test-reports-managed-agent-unit-java-21' || 'sdk-java-test-reports-mysql-integration-java-21' }}",
+        "${{ matrix.suite == 'unit' && 'sdk-java-test-reports-managed-agent-unit-java-21' || format('sdk-java-test-reports-mysql-{0}-java-21', matrix.suite) }}",
       paths: [
         'packages/managed-agent-server/verification/src/test/embedding-host/target/surefire-reports/*',
         'packages/managed-agent-server/verification/target/surefire-reports/*.txt',
@@ -6546,15 +6547,15 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     expect(block).not.toContain('refs/pull/');
   });
 
-  it('runs the complete non-Hosted family on the integration matrix leg', () => {
+  it('runs complementary MySQL shards and verifies embedding once', () => {
     const mysql = parse(workflow).jobs['mysql-integration'];
     expect(mysql.name).toBe(
-      "${{ matrix.suite == 'unit' && 'Managed Agent unit and H2 tests / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}",
+      "${{ matrix.suite == 'unit' && 'Managed Agent unit and H2 tests / Java 21' || matrix.suite == 'persistence' && 'Managed Agent persistence MySQL / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}",
     );
     expect(mysql.services).toBeUndefined();
     expect(mysql.strategy).toEqual({
       'fail-fast': false,
-      matrix: { suite: ['unit', 'integration'] },
+      matrix: { suite: ['unit', 'integration', 'persistence'] },
     });
     expect(JSON.stringify(mysql)).not.toMatch(/mariadb/i);
     expect(mysql.env).toEqual({
@@ -6562,7 +6563,7 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
       // the same host volume, so it carries the heavy floor (#16003).
       DISK_FLOOR_MIN_FREE_KB: '8388608',
       MYSQL_CONTAINER:
-        'qwen-code-sdk-java-mysql-${{ github.run_id }}-${{ github.run_attempt }}',
+        'qwen-code-sdk-java-mysql-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.suite }}',
     });
     const start = mysql.steps.find(
       (s) => s.name === 'Start the database without native AIO',
@@ -6579,13 +6580,23 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
       (step) =>
         step.name === 'Check that every non-Hosted integration test class ran',
     );
-    expect(guard.run).toBe(
+    for (const step of [verify, guard]) {
+      expect(step.env.MYSQL_SHARD).toBe(
+        '${{ steps.managed_validation.outputs.shard }}',
+      );
+    }
+    expect(guard.run).toContain(
+      'node scripts/check-failsafe-reports.js mysql-shard "${MYSQL_SHARD}" packages/managed-agent-server',
+    );
+    expect(guard.run).toContain(
       'node scripts/check-failsafe-reports.js non-hosted packages/managed-agent-server',
     );
     const embedding = mysql.steps.find(
       (s) => s.name === 'Verify ordinary and enabled embedding hosts',
     );
-    for (const step of [start, configure, guard, embedding]) {
+    expect(embedding.if).toBe("${{ matrix.suite == 'integration' }}");
+    expect(embedding['continue-on-error']).toBeUndefined();
+    for (const step of [start, configure, guard]) {
       expect(step.if, step.name).toBe(mysqlIntegrationOnly);
       expect(step['continue-on-error'], step.name).toBeUndefined();
     }
@@ -6616,6 +6627,18 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     expect(brokerProfile).toContain(
       '<name>qwen.ci.deduplicate-broker-tests</name>',
     );
+    const unitExecution = brokerProfile.match(
+      /<execution>\s*<id>default-test<\/id>[\s\S]*?<\/execution>/,
+    )?.[0];
+    expect(unitExecution).toContain('<forkCount>2</forkCount>');
+    expect(unitExecution).toContain(
+      '<argLine>@{argLine} -XX:MaxRAMPercentage=25</argLine>',
+    );
+    expect(pom.split('<profiles>')[0]).toContain(
+      '<reuseForks>false</reuseForks>',
+    );
+    expect(brokerProfile).not.toContain('<reuseForks>');
+    expect(brokerProfile.match(/<forkCount>/g)).toHaveLength(1);
     expect(brokerProfile).toContain(
       '<exclude>com/alibaba/qwen/code/runtimebroker/**</exclude>',
     );
@@ -6688,23 +6711,33 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     );
     expect(cleanup.name).toBe('Remove the database containers');
     // The shell probe below cannot establish Actions cancellation scheduling.
-    expect(cleanup.if).toBe("${{ always() && matrix.suite == 'integration' }}");
+    expect(cleanup.if).toBe(
+      "${{ always() && matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}",
+    );
     expect(cleanup.shell).toBe('bash');
   });
 
   it.skipIf(process.platform === 'win32').each([
     { modern: true, suite: 'unit', mode: 'unit' },
+    { modern: true, suite: 'integration', mode: 'integration', sharded: true },
+    { modern: true, suite: 'persistence', mode: 'integration', sharded: true },
+    { modern: true, suite: 'persistence', mode: 'skip' },
+    { modern: false, suite: 'persistence', mode: 'skip' },
     { modern: true, suite: 'integration', mode: 'integration' },
     { modern: false, suite: 'integration', mode: 'combined' },
     { modern: false, suite: 'unit', mode: 'skip' },
   ])(
-    'selects $mode for the $suite leg (new profile: $modern)',
-    ({ modern, suite, mode }) => {
+    'selects $mode for the $suite leg (new profile: $modern, sharded: $sharded)',
+    ({ modern, suite, mode, sharded }) => {
       const { steps } = parse(workflow).jobs['mysql-integration'];
       const select = steps.find((s) => s.id === 'managed_validation');
       const verify = steps.find((s) => s.run?.includes('-Pmysql-integration'));
       expect(select.env.MANAGED_VALIDATION_SUITE).toBe('${{ matrix.suite }}');
       const dir = mkdtempSync(join(tmpdir(), 'sdk-java-managed-phase-'));
+      const base = 'com.alibaba.qwen.code.managedagent';
+      const selectedClass =
+        suite === 'persistence' ? 'persistence.StoreIT' : 'ServiceIT';
+      const selector = sharded ? ` -Dit.test=${base}.${selectedClass}` : '';
       const pom = 'packages/managed-agent-server/verification/pom.xml';
       const home = join(dir, 'home');
       const output = join(dir, 'output');
@@ -6715,6 +6748,21 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
           join(dir, pom),
           modern ? readFileSync(pom, 'utf8') : '<project/>',
         );
+        const checker = 'scripts/check-failsafe-reports.js';
+        mkdirSync(join(dir, 'scripts'));
+        writeFileSync(join(dir, checker), sharded ? readFileSync(checker) : '');
+        if (sharded) {
+          writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+          const src = join(
+            dir,
+            dirname(pom),
+            'src/test/java',
+            ...base.split('.'),
+          );
+          mkdirSync(join(src, 'persistence'), { recursive: true });
+          writeFileSync(join(src, 'ServiceIT.java'), '');
+          writeFileSync(join(src, 'persistence/StoreIT.java'), '');
+        }
         const options = {
           cwd: dir,
           encoding: 'utf8',
@@ -6734,7 +6782,9 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
         expect(selected.error).toBeUndefined();
         expect(selected.status, selected.stderr).toBe(0);
         const selectedMode = readFileSync(output, 'utf8');
-        expect(selectedMode).toBe(`mode=${mode}\n`);
+        expect(selectedMode).toBe(
+          (sharded ? `shard=${suite}\n` : '') + `mode=${mode}\n`,
+        );
         if (mode === 'skip') return;
 
         const helper = '.github/scripts/maven-cache-seed.sh';
@@ -6744,6 +6794,7 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
         const setup = `
         source "$GITHUB_OUTPUT"
         export MYSQL_VALIDATION_MODE="$mode"
+        export MYSQL_SHARD="\${shard:-}"
         mvn() {
           printf 'mvn <%s>\n' "$*"
           if [[ "$*" != *' install' ]]; then return "$MVN_SUITE_STATUS"; fi
@@ -6771,7 +6822,7 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
                 ? '-Dqwen.ci.deduplicate-broker-tests=true'
                 : '-Dqwen.ci.mysql-integration-only=true';
             expect(command).toContain(
-              `-Pmysql-integration ${flag} -Dmysql.integration.forks=2 `,
+              `-Pmysql-integration ${flag}${selector} -Dmysql.integration.forks=2 `,
             );
             expect(command.match(/-Dqwen\.ci\./g)).toHaveLength(1);
             expect(command).toMatch(/ clean verify checkstyle:check>$/);
