@@ -682,10 +682,10 @@ export async function listManagedLocalBackups(
       continue;
     }
     const manifestPath = path.join(entryPath, BACKUP_MANIFEST_FILE);
-    if (!(await assertNotSymlinkIfExists(manifestPath))) {
-      continue;
-    }
     try {
+      if (!(await assertNotSymlinkIfExists(manifestPath))) {
+        continue;
+      }
       const manifest = parseBackupManifest(
         JSON.parse(await readFile(manifestPath, 'utf8')),
       );
@@ -1004,9 +1004,10 @@ function buildRecoverySteps(
   dataDirectory: string,
   backupPath?: string,
 ): string[] {
+  const databasePath = path.join(dataDirectory, 'database');
   if (kind === 'database-locked') {
     return [
-      `Stop any existing 'qwen serve --managed' or Java process holding ${path.join(dataDirectory, 'database')}.`,
+      `Stop any existing 'qwen serve --managed' or Java process holding ${databasePath}.`,
       'Retry starting qwen serve --managed once the previous process exits cleanly.',
     ];
   }
@@ -1015,23 +1016,23 @@ function buildRecoverySteps(
     steps.push(
       `Your database was NOT deleted. A verified snapshot is available at: ${backupPath}`,
     );
-    steps.push(
-      'To roll back, switch back to the previous CLI version and restore that snapshot via restoreManagedLocalBackup().',
-    );
   } else {
-    steps.push(
-      `Your database under ${path.join(dataDirectory, 'database')} was NOT deleted.`,
-    );
+    steps.push(`Your database under ${databasePath} was NOT deleted.`);
   }
   if (kind === 'schema-version-newer') {
     steps.push(
-      'Upgrade back to the newer Qwen Code CLI release that created this database schema, or restore an older compatible backup.',
+      'This CLI version is older than the database schema. Restart with the newer Qwen Code CLI release that created this schema (the existing database is intact), or restore an older compatible backup if you need to stay on this version.',
     );
-  } else {
+    return steps;
+  }
+  if (backupPath) {
     steps.push(
-      'To start fresh without losing historical data, archive and reset the database via archiveAndResetManagedLocalDatabase() (moves database/ into backups/archived-reset-* while keeping state.json).',
+      `To roll back: stop 'qwen serve --managed', replace ${databasePath} contents with ${path.join(backupPath, 'database')} (state.json was not modified by the upgrade), then restart with the previous CLI version.`,
     );
   }
+  steps.push(
+    `To start fresh without losing historical data: stop 'qwen serve --managed', move ${databasePath} into ${path.join(dataDirectory, 'backups')} (for example archived-reset-<timestamp>/), then restart; state.json keeps your installation identity and ports.`,
+  );
   return steps;
 }
 

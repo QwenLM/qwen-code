@@ -320,11 +320,16 @@ export async function runManagedLocalServe(
     } catch (error) {
       const originalError =
         error instanceof Error ? error.message : String(error);
-      const diagnosis = await local.diagnoseJavaFailure?.(
-        serverLogPath,
-        serverLogOffset,
-        originalError,
-      );
+      let diagnosis;
+      try {
+        diagnosis = await local.diagnoseJavaFailure?.(
+          serverLogPath,
+          serverLogOffset,
+          originalError,
+        );
+      } catch {
+        diagnosis = undefined;
+      }
       if (diagnosis) {
         throw new Error(diagnosis.formattedMessage);
       }

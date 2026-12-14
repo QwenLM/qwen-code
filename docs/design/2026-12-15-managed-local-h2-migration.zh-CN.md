@@ -53,7 +53,7 @@
     - `CREATE TABLE` 注册新表定义；
     - `CREATE [UNIQUE] INDEX` 向目标表追加索引；
     - `DROP INDEX` 从目标表移除索引；
-    - `ALTER TABLE <name> <action> [, <action> ...]` 支持 `ADD [COLUMN]`、`DROP [COLUMN]`、`MODIFY [COLUMN]`、`ADD CONSTRAINT ... CHECK (...)`、`DROP CONSTRAINT`、`ADD [UNIQUE] INDEX`、`DROP INDEX`。
+    - `ALTER TABLE <name> <action> [, <action> ...]` 支持 `ADD [COLUMN]`、`DROP [COLUMN]`、`MODIFY [COLUMN]`、`CHANGE [COLUMN]`、`ADD CONSTRAINT ... CHECK (...)`、`ADD PRIMARY KEY`、`ADD [UNIQUE] [INDEX|KEY]`（其中唯一形式按列集合折叠进 `uniqueKeys`，因为 H2 会为约束自动生成索引名）、`DROP CONSTRAINT`（支持具名 `CHECK` 约束；删除具名 `UNIQUE`/`PRIMARY` 约束按 fail-closed 拒绝）、`DROP [INDEX|KEY]`。
   - Flyway 与 `ManagedSchemaCatalog` 继续共享同一份 SQL 单一事实来源，无需维护重复结构定义。
 - **Fail-Closed 增量升级策略（`ManagedSchemaConfiguration`）**：
   - `!populated && history`：直接拒绝（`A history-only catalog is not a fresh Managed database`），不调用 Flyway。
@@ -95,13 +95,15 @@
 - **可操作的失配诊断（`diagnoseManagedLocalStartupFailure`）**：
   - `managed-local-serve.ts` 在拉起 Java 进程前记录 `logs/server.log` 的字节偏移量；当 Java 异常退出或就绪失败时，仅读取本次启动新增的日志尾部（上限 64 KiB），识别以下失配类型：
     - `flyway-checksum-mismatch`
-    - `flyway-migration-failed`
-    - `schema-validation-failed`
+    - `schema-version-newer`
     - `history-only-catalog`
+    - `schema-validation-failed`
+    - `flyway-migration-failed`
     - `database-locked`
     - `h2-file-incompatible`
-  - 格式化清晰可读的诊断消息，明确给出故障类别、日志关键摘录、本次或最近可用备份路径，以及受控回滚或归档重建步骤，并明确提示原始数据未被删除。
+  - 格式化清晰可读的诊断消息，明确给出故障类别、日志关键摘录、本次或最近可用备份路径，以及当前即可手动执行的受控回滚或归档重建步骤（基于快照目录替换 `database/`，或将 `database/` 移入 `backups/` 后重起，并保留 `state.json` 中的安装身份与端口），同时明确提示原始数据未被删除。
 - **显式、非破坏性恢复辅助函数**：
+  - 下方恢复辅助函数的 CLI 命令/子命令接线属于后续切片；本 P2-2 切片先将其导出为 TypeScript 函数，并让启动失配诊断输出当前可达的手动操作步骤，而不提示终端用户无法直接调用的函数名。
   - `listManagedLocalBackups(dataDirectory)`：按时间倒序列出经校验的备份快照与 manifest 摘要，拒绝符号链接。
   - `restoreManagedLocalBackup(dataDirectory, backupNameOrPath)`：独占获取 `.launcher.lock`，校验目标备份路径严格位于 `<dataDir>/backups` 内且每个文件 SHA-256 与 manifest 一致；先把当前 `database/` 和 `state.json` 归档至 `backups/pre-restore-<ts>-<id>/`，再将目标备份内容经临时目录原子替换回 `database/`、`state.json` 与 `storage-meta.json`（权限 `0700`/`0600`）。
   - `archiveAndResetManagedLocalDatabase(dataDirectory, reason?)`：独占获取 `.launcher.lock`，将当前 `database/`（及 `state.json`/`storage-meta.json` 参考副本）完整归档至 `backups/archived-reset-<ts>-<id>/` 并写入 SHA-256 manifest；确认归档完整后再以空 `0700` 目录重建 `database/`，保留原 `state.json` 中的安装身份与端口，全程绝不静默删库。
@@ -112,6 +114,7 @@
 - 目录权限保持 `0700`、文件权限保持 `0600`；`state.json` 中的敏感凭据绝不输出到诊断日志或 manifest（manifest 仅记录相对路径、字节数与 SHA-256）。
 - `managed-local-storage-doctor.ts` 不直接访问 `process.env`，遵守 CLI `process-env-guard` 约束。
 - 启动与恢复路径绝不自动静默删库，也不调用 Flyway `repair` 或篡改历史表。
+- 冻结的 `V1__managed_schema.sql` 保留其历史预发布阶段头部注释（Flyway checksum 覆盖包含注释在内的完整文件，不可为改注释而改动基线）；当前策略以 `README.md` 与 `AGENTS.md` 为准。
 
 ## 验证与验收标准
 

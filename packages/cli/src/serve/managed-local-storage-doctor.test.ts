@@ -267,6 +267,21 @@ describe('managed-local-storage-doctor', () => {
     expect(prepared.backupCreated).toBe(true);
     expect(prepared.backupReason).toBe('corrupt-metadata');
 
+    // A symlink manifest inside an unrelated backups entry is skipped rather than
+    // aborting listing and blocking startup.
+    const suspiciousDir = path.join(
+      directory,
+      'backups',
+      'pre-upgrade-suspicious',
+    );
+    await mkdir(suspiciousDir, { mode: 0o700 });
+    await symlink(
+      path.join(temporary!, 'outside-manifest.json'),
+      path.join(suspiciousDir, 'backup-manifest.json'),
+    );
+    const listed = await listManagedLocalBackups(directory);
+    expect(listed.map((entry) => entry.path)).toEqual([prepared.backupPath]);
+
     // Symlink inside database/ must fail closed.
     const outside = path.join(temporary!, 'outside.txt');
     await writeFile(outside, 'secret');
@@ -328,9 +343,12 @@ describe('managed-local-storage-doctor', () => {
     expect(diag!.backupPath).toBe(prepared.backupPath);
     expect(diag!.formattedMessage).toContain(prepared.backupPath!);
     expect(diag!.formattedMessage).toContain('NOT deleted');
-    expect(diag!.formattedMessage).toContain('restoreManagedLocalBackup');
     expect(diag!.formattedMessage).toContain(
-      'archiveAndResetManagedLocalDatabase',
+      `replace ${path.join(directory, 'database')} contents with ${path.join(prepared.backupPath!, 'database')}`,
+    );
+    expect(diag!.formattedMessage).toContain('previous CLI version');
+    expect(diag!.formattedMessage).toContain(
+      `move ${path.join(directory, 'database')} into ${path.join(directory, 'backups')}`,
     );
 
     // Also verifies schema-version-newer and database-locked classification.
@@ -347,6 +365,13 @@ describe('managed-local-storage-doctor', () => {
       logStartOffset: offset2,
     });
     expect(newerDiag?.kind).toBe('schema-version-newer');
+    expect(newerDiag?.formattedMessage).toContain(prepared.backupPath!);
+    expect(newerDiag?.formattedMessage).toContain(
+      'newer Qwen Code CLI release',
+    );
+    expect(newerDiag?.formattedMessage).not.toContain(
+      `replace ${path.join(directory, 'database')} contents`,
+    );
 
     const offset3 = await captureLogOffset(logPath);
     await writeFile(

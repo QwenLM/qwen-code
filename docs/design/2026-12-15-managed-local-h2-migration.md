@@ -53,7 +53,7 @@ Local Managed Agent dogfooding (`qwen serve --managed`) persists all durable sta
     - `CREATE TABLE` registers a new table specification.
     - `CREATE [UNIQUE] INDEX` attaches an index to its target table.
     - `DROP INDEX` removes an existing index from its target table.
-    - `ALTER TABLE <name> <action> [, <action> ...]` supports `ADD [COLUMN]`, `DROP [COLUMN]`, `MODIFY [COLUMN]`, `ADD CONSTRAINT ... CHECK (...)`, `DROP CONSTRAINT`, `ADD [UNIQUE] INDEX`, and `DROP INDEX`.
+    - `ALTER TABLE <name> <action> [, <action> ...]` supports `ADD [COLUMN]`, `DROP [COLUMN]`, `MODIFY [COLUMN]`, `CHANGE [COLUMN]`, `ADD CONSTRAINT ... CHECK (...)`, `ADD PRIMARY KEY`, `ADD [UNIQUE] [INDEX|KEY]` (unique forms fold into `uniqueKeys` by columns because H2 generates constraint-owned index names), `DROP CONSTRAINT` (named `CHECK` constraints; dropping named `UNIQUE`/`PRIMARY` constraints fails closed), and `DROP [INDEX|KEY]`.
   - Both Flyway and `ManagedSchemaCatalog` therefore continue to share a single SQL source of truth with zero duplicated schema definitions.
 - **Fail-closed Flyway upgrade strategy (`ManagedSchemaConfiguration`)**:
   - `!populated && history`: refuse (`A history-only catalog is not a fresh Managed database`) without touching Flyway.
@@ -95,13 +95,15 @@ Local Managed Agent dogfooding (`qwen serve --managed`) persists all durable sta
 - **Actionable startup failure diagnosis (`diagnoseManagedLocalStartupFailure`)**:
   - `managed-local-serve.ts` captures the byte size of `logs/server.log` immediately before spawning Java. If Java exits or fails readiness, `diagnoseJavaFailure` reads only the newly appended tail (bounded to 64 KiB) and classifies known storage/schema failure signatures:
     - `flyway-checksum-mismatch`
-    - `flyway-migration-failed`
-    - `schema-validation-failed`
+    - `schema-version-newer`
     - `history-only-catalog`
+    - `schema-validation-failed`
+    - `flyway-migration-failed`
     - `database-locked`
     - `h2-file-incompatible`
-  - Formats an actionable error message containing the diagnosed failure kind, concise log excerpt, concrete pre-upgrade or latest verified backup directory path, and explicit non-destructive recovery steps.
+  - Formats an actionable error message containing the diagnosed failure kind, concise log excerpt, concrete pre-upgrade or latest verified backup directory path, and explicit non-destructive recovery steps that a developer can run today: manual filesystem rollback from the snapshot directory (or moving `database/` aside into `backups/` for a fresh start) while keeping `state.json` installation identity and ports intact.
 - **Explicit non-destructive recovery helpers**:
+  - CLI command/subcommand wiring for the recovery helpers below is a follow-up slice; in this P2-2 slice the helpers are exported TypeScript functions and the startup diagnosis prints reachable manual steps rather than unreachable function names.
   - `listManagedLocalBackups(dataDirectory)`: lists verified backup snapshots newest-first with manifest metadata, refusing symlinks.
   - `restoreManagedLocalBackup(dataDirectory, backupNameOrPath)`: acquires `.launcher.lock`, verifies the target backup path stays inside `<dataDir>/backups` and every file matches its manifest SHA-256, archives the current `database/` + `state.json` to `backups/pre-restore-<ts>-<id>/`, stages restored files in a temporary directory, and replaces `database/`, `state.json`, and `storage-meta.json` with `0700`/`0600` permissions.
   - `archiveAndResetManagedLocalDatabase(dataDirectory, reason?)`: acquires `.launcher.lock`, archives `database/` (plus reference copies of `state.json` and `storage-meta.json`) into `backups/archived-reset-<ts>-<id>/` with a SHA-256 manifest, verifies the archive before replacing `database/` with an empty `0700` directory, preserves `state.json` installation identity/ports, and never deletes files without archiving first.
@@ -112,6 +114,7 @@ Local Managed Agent dogfooding (`qwen serve --managed`) persists all durable sta
 - Directory permissions stay `0700` and file permissions `0600`; secrets in `state.json` are never logged in diagnostic messages or manifests (manifests store file paths, byte lengths, and SHA-256 digests only).
 - `managed-local-storage-doctor.ts` does not access `process.env` directly, honoring the CLI `process-env-guard` invariant.
 - No automatic/silent destructive database deletion or Flyway history rewriting ever happens during startup or recovery.
+- The frozen `V1__managed_schema.sql` retains its historical pre-release header comments because Flyway checksums cover the entire file including comments; do not edit the baseline for comment-only changes. `README.md` and `AGENTS.md` carry the current policy.
 
 ## Validation and Acceptance Criteria
 

@@ -40,6 +40,9 @@ class ManagedLocalH2MigrationTest {
                 ADD CONSTRAINT ck_ma_session_local_note
                     CHECK (local_note IS NULL OR CHAR_LENGTH(local_note) <= 128);
 
+            ALTER TABLE ma_session
+                ADD UNIQUE KEY uk_ma_session_local_note (tenant_id, local_note);
+
             CREATE INDEX idx_ma_session_local_note
                 ON ma_session (tenant_id, local_note);
 

@@ -209,22 +209,21 @@ final class ManagedSchemaDdlParser {
                     parseIndexFields(findParenGroupAfter(clause, tokens.get(2).end()).content()).columns());
         } else if ("CHECK".equals(target)) {
             checks.add(new CheckSpec("", parenGroupAfter(clause, tokens.get(1).end())));
-        } else if ("INDEX".equals(target)
-                || "KEY".equals(target)
-                || ("UNIQUE".equals(target)
-                        && tokens.size() >= 4
-                        && (eq(tokens.get(2), "INDEX") || eq(tokens.get(2), "KEY")))) {
-            boolean unique = "UNIQUE".equals(target);
-            int nameIdx = unique ? 3 : 2;
-            if (nameIdx >= tokens.size() || tokens.get(nameIdx).kind() != TokenKind.WORD) {
+        } else if ("INDEX".equals(target) || "KEY".equals(target)) {
+            if (tokens.size() < 3 || tokens.get(2).kind() != TokenKind.WORD) {
                 throw new SQLException("Malformed ALTER TABLE ADD INDEX on " + tableName + ": " + clause);
             }
-            String indexName = lower(unquote(tokens.get(nameIdx).text()));
+            String indexName = lower(unquote(tokens.get(2).text()));
             IndexFields fields =
-                    parseIndexFields(findParenGroupAfter(clause, tokens.get(nameIdx).end()).content());
-            indexes.add(new IndexSpec(indexName, tableName, unique, fields.columns(), fields.prefixes()));
+                    parseIndexFields(findParenGroupAfter(clause, tokens.get(2).end()).content());
+            indexes.add(new IndexSpec(indexName, tableName, false, fields.columns(), fields.prefixes()));
         } else if ("UNIQUE".equals(target)) {
+            // H2 generates constraint-owned index names for ADD UNIQUE KEY, so fold by columns.
             int idx = 2;
+            if (idx + 1 < tokens.size()
+                    && (eq(tokens.get(idx), "INDEX") || eq(tokens.get(idx), "KEY"))) {
+                idx++;
+            }
             if (idx < tokens.size() && tokens.get(idx).kind() == TokenKind.WORD) {
                 idx++;
             }
