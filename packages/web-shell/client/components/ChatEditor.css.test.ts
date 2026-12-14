@@ -578,6 +578,20 @@ describe('Composer shell alignment and compact icon contrast', () => {
         ],
       },
     ]);
+
+    const compactHoverRules = entries(
+      (selector) =>
+        selector.includes('.toolBtnCompact') && selector.includes(':hover'),
+    );
+    expect(compactHoverRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact:not( :disabled ):not([data-disabled]):hover",
+        ],
+        decls: ['color: var(--chat-editor-text-primary)'],
+      },
+    ]);
   });
 
   it('reserves 88px for 2 idle touch actions and 132px when collapse is present', () => {

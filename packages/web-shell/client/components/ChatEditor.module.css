@@ -2822,6 +2822,13 @@
 }
 
 .editorShell[data-web-shell-composer-variant='default']
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact:not(
+    :disabled
+  ):not([data-disabled]):hover {
+  color: var(--chat-editor-text-primary);
+}
+
+.editorShell[data-web-shell-composer-variant='default']
   .sendBtn:not(.sendBtnRunning) {
   border-radius: 50%;
   background-color: var(--foreground);
