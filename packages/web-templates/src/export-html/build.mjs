@@ -158,6 +158,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
+// Merging main 24ca329d1ad3 measures 2,197,686 JS bytes on main alone
+// (116 below the prior 2,197,802 ceiling) and 2,197,844 JS bytes (+158 from
+// Markdown.tsx streaming PlainMarkdownTable wiring; component CSS 1,956,412)
+// identically on local Node 26.12.1, container Node 22.23.5, and CI Node
+// 22.24.0 (run 49085853395), with identical third-party inputs and
+// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
+// Merging main 04c661548333 (through #20220, #20330, #20400) with S4/S5
+// (`ContextUsageMessage.tsx` optional-field/window-known guards; Usage & Time
+// and Managed interactive modules stay transcript-stubbed) measures 2,198,743
+// JS bytes on Node 22.23.4 x64 (+899 B vs the 2,197,844 baseline above,
+// crossing the prior 2,198,557 warning threshold by +186 B; component CSS
+// 1,958,414, separate), with identical third-party inputs and
+// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
 // Sub-session stack view + base + lifecycle merged onto main 81b256a5e1.
 // Main alone measured 2,197,844 JS bytes (its row below); the merged tree
 // measures 2,198,703 on this host's Node 22.23.3, component CSS 1,958,696.
@@ -165,6 +178,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // stack catalog keys that survive the transcript stub — all stack view and
 // lifecycle copy stays behind the stub. Re-tracked to the merged measurement
 // with the same 713 / 1,713 byte margins; re-measure in CI before trusting it.
+// Merging main df70e3c5edd9 (#20402 tab-close recency mirror, #20296 stacked
+// sub-session worktrees) into S4/S5 measures 2,198,803 JS bytes on Node
+// 22.23.4 x64 (component CSS 1,958,696, separate), +100 over main's own
+// 2,198,703 row above — that row was measured on Node 22.23.3, so the split
+// carries the install spread this ledger already tracks. Third-party inputs
+// are identical and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main fa3d9413cd32's upstream side (through #20322 composer status row,
+// #20392 Session head liveness, #20441 git-worktree wire types) measures
+// 2,199,161 JS bytes on the same Node 22.23.4 x64 (component CSS 1,959,355,
+// separate), +358 over the row above. The cache-coverage adapter change adds
+// no bytes: Managed interactive modules stay transcript-stubbed. Third-party
+// inputs are identical and FORBIDDEN_DOCUMENT_INPUTS passes.
 // Main 270bb760ac measures 2,198,643 JS bytes (CI run 49137140822). Managed
 // tool-card details (#20386: missing-data notes, the edit/write text fallback
 // and two catalog keys) add 1,414: 2,197,239 against 2,198,653 on base
@@ -182,7 +208,29 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,205,153 JS bytes identically on host Node 26.12.1 and container Node
 // 22.23.5, with identical third-party inputs and FORBIDDEN_DOCUMENT_INPUTS
 // passing. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_153;
+// Merging main 16171eb9385b into S4/S5 measures 2,137,482 JS bytes on Node
+// 22.23.4 x64 (component CSS 1,935,266, separate), 62,635 below the row above.
+// The drop is upstream's, not a shrinking change here: #20361 renders MCP and
+// task status cards from saved snapshots, so the transcript entry no longer
+// pulls the daemon React runtime whose provider guards the previous rows still
+// carried. Reverting this branch's whole net delta on the same host and install
+// measures main alone at 2,137,382, so S4/S5 contribute +100. Third-party inputs
+// are identical and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main 7fba97e39b26 (through #20461's diff-scoped TS file-size guard)
+// measures 2,137,568 JS bytes on the same Node 22.23.4 x64, component CSS
+// unchanged at 1,935,266. The +86 is main's own: of those eleven commits only
+// three lines reach this bundle (the transcript-loaded zh-CN/zh-TW catalogs and
+// toolFormatting), and this branch's files are unchanged since the row above.
+// Third-party inputs are identical and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Merging main 77b7fea67ec6 (#20444 compact turn headers, #20379 branch badge
+// polish, #20486 cached Managed tool details) measures 2,142,430 JS bytes on the
+// same Node 22.23.4 x64, component CSS 1,938,878. The +4,862 JS / +3,612 CSS is
+// main's own: this branch's content is unchanged across the measurement, and
+// every line the merge touched in the two transcript-loaded zh catalogs equals
+// main's addition line for line. Third-party inputs are identical and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_142_430;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
