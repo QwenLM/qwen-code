@@ -27,6 +27,7 @@ import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-li
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { FONT_SCALE_MESSAGES_RU } from './typography/font-scale-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
@@ -74,6 +75,7 @@ export const RU: Messages = {
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
   ...FONT_SCALE_MESSAGES_RU,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,
   ...OVERVIEW_MESSAGES_RU,
   ...DAEMON_OPS_MESSAGES_RU,
 };

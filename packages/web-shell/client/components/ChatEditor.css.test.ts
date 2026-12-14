@@ -520,6 +520,94 @@ describe('Mobile new-session controls row', () => {
   });
 });
 
+describe('Composer shell alignment and compact icon contrast', () => {
+  it('keeps top-level rules free of native CSS nesting for jsdom CSSOM', () => {
+    const topLevelNested: string[] = [];
+    for (const node of root.nodes) {
+      if (node.type !== 'rule') continue;
+      node.walkRules((nested) => {
+        topLevelNested.push(
+          `${tidy(node.selector)} -> ${tidy(nested.selector)}`,
+        );
+      });
+    }
+    expect(topLevelNested).toEqual([]);
+  });
+
+  it('raises compact mode/model icon contrast while preserving danger mode', () => {
+    const contrastRules = entries((selector) =>
+      selector.includes('.toolBtnCompact'),
+    ).filter((entry) =>
+      entry.decls.some((decl) => decl.startsWith('color: color-mix(')),
+    );
+    expect(contrastRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn) .toolBtnText",
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact",
+        ],
+        decls: [
+          'color: color-mix(in srgb, var(--foreground) 76%, var(--background))',
+        ],
+      },
+    ]);
+
+    const compactHoverRules = entries(
+      (selector) =>
+        selector.includes('.toolBtnCompact') && selector.includes(':hover'),
+    );
+    expect(compactHoverRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact:not( :disabled ):not([data-disabled]):hover",
+        ],
+        decls: ['color: var(--chat-editor-text-primary)'],
+      },
+    ]);
+  });
+
+  it('reserves 88px for 2 idle touch actions and 132px when collapse is present', () => {
+    const idleArea = entries(
+      (selector) => selector === '& ~ .inputRow .editorArea',
+    );
+    expect(idleArea).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: ['& ~ .inputRow .editorArea'],
+        decls: ['margin-inline-end: 88px', '<nested rule>'],
+      },
+    ]);
+
+    const collapseArea = entries(
+      (selector) =>
+        selector ===
+        '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+    );
+    expect(collapseArea).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: [
+          '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+        ],
+        decls: ['margin-inline-end: 132px'],
+      },
+    ]);
+
+    const idleHitReset = entries(
+      (selector) => selector === '& .mobileEditingActionBtn::before',
+    );
+    expect(idleHitReset).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: ['& .mobileEditingActionBtn::before'],
+        decls: ['inset: -4px 0'],
+      },
+    ]);
+  });
+});
+
 describe('Composer font-scale contract', () => {
   const single = (selector: string) =>
     entries((candidate) => candidate === selector)[0]?.decls ?? [];

@@ -429,6 +429,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/typography/font-scale-messages.transcript-stub.ts',
     ],
     [
+      './client/components/messages/markdown-table-controls-messages.ts',
+      './client/components/messages/markdown-table-controls-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/overview/overview-messages.ts',
       './client/components/overview/overview-messages.transcript-stub.ts',
     ],
