@@ -165,11 +165,12 @@ page's own order. The result maps session id to `upstreamSessionIds`,
 
 `useSessionTree` derives the map once per session page and passes it to every
 group section, so a chain never breaks because a surface renders a subset.
-`WorkspaceSection` therefore hands it the unfiltered page as
+`WorkspaceSection` therefore hands it the page before search filtering as
 `stackPageSessions` while still rendering only the searched rows: an edge
 whose counterpart is filtered out is refused, so deriving from the visible
 rows would renumber a member and truncate its chain while the chat header
-still reads the full page.
+still reads the whole page. That page still excludes sessions the section
+hides, so a hidden member is neither rendered nor counted.
 
 ### Client: restrained presentation
 

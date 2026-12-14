@@ -889,7 +889,10 @@ export function WorkspaceSection({
     `${reloadToken}:${sessionMembershipKey}`,
   );
   const scopedSessions = useMemo(
-    () => sessions.map((session) => mapSession?.(session) ?? session),
+    () =>
+      sessions
+        .filter((session) => !session.scheduledTaskPending)
+        .map((session) => mapSession?.(session) ?? session),
     [mapSession, sessions],
   );
   const searchedSessions = useMemo(() => {

@@ -29,10 +29,11 @@ export interface UseSessionTreeOptions {
   /** Reports whether a child session has an unread completed turn. */
   isSessionUnread?: (session: DaemonSessionSummary) => boolean;
   /**
-   * The unfiltered page to derive stacks from, when the rendered rows are a
-   * subset of it. `deriveSessionStacks` refuses an edge whose counterpart is
-   * absent, so deriving from filtered rows would renumber a chain and truncate
-   * it while the chat header still reads the full page.
+   * The page before search filtering, when the rendered rows are a subset of
+   * it. It still excludes sessions the page itself hides. `deriveSessionStacks`
+   * refuses an edge whose counterpart is absent, so deriving from the searched
+   * rows would renumber a chain and truncate it while the chat header still
+   * reads the whole page.
    */
   stackPageSessions?: readonly DaemonSessionSummary[];
 }

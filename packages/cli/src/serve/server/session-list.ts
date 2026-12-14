@@ -32,6 +32,7 @@ import {
   SessionService,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { selectWorktreeSnapshot } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionOrganizationError } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
@@ -1041,6 +1042,37 @@ function toSummary(
     hasActivePrompt: false,
     isArchived: item.isArchived === true,
   };
+}
+
+async function markPendingTaskSessions(
+  sessions: BridgeSessionSummary[],
+  workspaceCwd: string,
+  runtimeBaseDir: string,
+): Promise<void> {
+  const controllers = sessions.filter(
+    (session) =>
+      session.sourceType === 'scheduled_task' &&
+      session.sourceId &&
+      !session.lastUserPromptAt &&
+      !hasActiveSessionWork(session) &&
+      !session.pendingPromptCount &&
+      !session.hasTurnError,
+  );
+  if (!controllers.length) return;
+  // Creation and resume both seed lastFiredAt. Only run history proves a fire.
+  const tasks = await Storage.runWithResolvedRuntimeBaseDir(
+    runtimeBaseDir,
+    () => readCronTasks(workspaceCwd).catch(() => []),
+  );
+  for (const session of controllers) {
+    const task = tasks.find(
+      (task) =>
+        task.id === session.sourceId && task.sessionId === session.sessionId,
+    );
+    if (task && !task.runs?.length) {
+      session.scheduledTaskPending = true;
+    }
+  }
 }
 
 function hasActiveSessionWork(session: BridgeSessionSummary): boolean {
@@ -3151,6 +3183,7 @@ export async function listWorkspaceSessionsForResponse(
       }
     }
   }
+  await markPendingTaskSessions(result.sessions, workspaceCwd, runtimeBaseDir);
   return result;
 }
 
@@ -3725,6 +3758,7 @@ export async function listLiveWorkspaceSessionsForResponse(
         liveOnlySummary(summary, sessionService, readOptions.signal),
       ),
     );
+    await markPendingTaskSessions(enriched, workspaceCwd, runtimeBaseDir);
     const nextCursor =
       page.length < afterCursor.length
         ? encodeLiveSessionCursor(

@@ -110,6 +110,33 @@ function stackedSessions(): DaemonSessionSummary[] {
   ];
 }
 
+/** A fourth member stacked on the bottom, hidden until its first run. */
+function pendingMember(): DaemonSessionSummary {
+  const [bottom] = stackedSessions();
+  return {
+    ...bottom,
+    sessionId: 'd',
+    displayName: 'Stacked D',
+    scheduledTaskPending: true,
+    worktree: {
+      slug: 'd',
+      path: '/tmp/secondary/.qwen/worktrees/d',
+      branch: 'feat/d',
+      baseBranch: 'feat/a',
+    },
+    prs: [
+      {
+        number: 104,
+        url: 'https://github.com/o/r/pull/104',
+        state: 'open',
+        source: 'delivery',
+        headRefName: 'feat/d',
+        baseRefName: 'feat/a',
+      },
+    ],
+  } as unknown as DaemonSessionSummary;
+}
+
 let root: Root;
 let container: HTMLDivElement;
 
@@ -184,5 +211,14 @@ describe('WorkspaceSection stack derivation under an active search', () => {
     } as unknown as DaemonSessionSummary;
     await render([...sessions, loner], 'Stacked SOLO');
     expect(row('solo').getAttribute('data-stack')).toBe('none');
+  });
+
+  it('keeps a hidden scheduled-task member out of both the rows and the chain', async () => {
+    await render([...stackedSessions(), pendingMember()], '');
+    // Deriving from the unfiltered page must not resurrect a session the page
+    // itself hides until its first run.
+    expect(container.querySelector('[data-session-id="d"]')).toBeNull();
+    expect(row('b').getAttribute('data-stack')).toBe('2/3');
+    expect(row('b').getAttribute('data-chain')).toBe('a,b,c');
   });
 });
