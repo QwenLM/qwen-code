@@ -310,8 +310,8 @@ function authority(
       )
         return;
       host = cursor.host;
-      const env = runtime.env.effectiveEnv ?? process.env;
-      if (env['GH_HOST'] && !lifecycleHostsEqual(env['GH_HOST'], host)) return;
+      const ghHost = runtime.env.effectiveEnv?.['GH_HOST'];
+      if (ghHost && !lifecycleHostsEqual(ghHost, host)) return;
       const claim = JSON.parse(
         readRegularFile(
           join(root, '.qwen', 'tmp', `verify-pr-watch-${pr}.owner.json`),

@@ -105,9 +105,7 @@ export async function readVerifyLinks(runtime: WorkspaceRuntime) {
       continue;
     }
     const words = shellWords(task.gate!)!;
-    const env =
-      runtime.env.effectiveEnv ??
-      (runtime.env.mode === 'parent-process' ? process.env : undefined);
+    const env = runtime.env.effectiveEnv;
     let host = env?.['GH_HOST']?.trim();
     for (const word of words) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) break;
