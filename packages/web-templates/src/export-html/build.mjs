@@ -315,7 +315,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Main 575070c67bb6 (tui-parity run 49371583505) measures 2,147,502 injected JS
+// bytes on both Node 22 and Node 24 (component CSS 1,948,296), 566 above the
+// 2,146,936 ceiling: #20309 replaced the 2,205,153 baseline with its branch's
+// older value and #20327 only re-tracked to 2,145,223, leaving main's own
+// additions uncounted. Re-track the main measurement with the same 713 / 1,713
+// margins. FORBIDDEN_DOCUMENT_INPUTS passes.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_502;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
