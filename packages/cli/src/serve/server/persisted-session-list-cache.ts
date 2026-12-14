@@ -19,12 +19,17 @@ import {
   isExistingDirectoryAsync,
   isSessionCatalogRelevantFilename,
   verifyCatalogDirFreshAsync,
+  type CatalogDirFileStamp,
   type CatalogDirFingerprint,
   type CatalogDirIdentity,
   type CatalogDirState,
   type DirectoryFreshness,
   type LightweightDirStat,
 } from './persisted-session-list-cache-fs.js';
+import {
+  probeSoftRevalidationDrift,
+  type SoftRevalidationProbeResult,
+} from './persisted-session-list-soft-refresh.js';
 
 export { isSessionCatalogRelevantFilename };
 
@@ -46,6 +51,14 @@ export interface PersistedSessionListCacheOptions {
    * error.
    */
   watchedTtlMs?: number;
+  /**
+   * Optional idle eviction ceiling (> `watchedTtlMs`) for healthy watched
+   * incremental snapshots. When set, reaching `watchedTtlMs` performs in-place
+   * soft revalidation (preserving unchanged summaries and secondary caches)
+   * instead of destroying the snapshot, while evicting and closing the watcher
+   * after `watchedIdleEvictMs` without reads.
+   */
+  watchedIdleEvictMs?: number;
   /** Returns true when a watch event filename should invalidate the cached catalog. */
   shouldInvalidateFilename?: (filename: string | null) => boolean;
   /**
@@ -80,6 +93,15 @@ export interface PersistedSessionListCacheOptions {
   onSidecarMaskDirty?: (
     snapshot: PersistedSessionListSnapshot,
     sessionId: string | null,
+  ) => void;
+  /**
+   * Called when watcher events or invalidations dirty prompt-time state so
+   * cross-request prompt-time flights can mark matching reads stale.
+   */
+  onPromptTimeDirty?: (
+    scope: PersistedSessionListScope,
+    sessionId: string | null,
+    reason: 'all' | 'transcript' | 'sidecar',
   ) => void;
 }
 
@@ -372,6 +394,8 @@ interface CachedSnapshot {
   snapshot: PersistedSessionListSnapshot;
   completedAt: number;
   lastVerifiedAt: number;
+  lastRevalidatedAt: number;
+  lastAccessedAt: number;
   ttlMs: number;
   watchDir?: string;
   dirIdentity?: CatalogDirIdentity;
@@ -380,6 +404,8 @@ interface CachedSnapshot {
   supportsIncrementalRefresh?: boolean;
   lightweightWatcherMode?: boolean;
   lightweightDirStat?: LightweightDirStat;
+  softWatchedMode?: boolean;
+  softRevalidateStamps?: Map<string, CatalogDirFileStamp>;
   expiryTimer: ReturnType<typeof setTimeout>;
 }
 
@@ -493,7 +519,16 @@ interface InFlightIncrementalRefresh
   dirtyRecencySessionIds?: Set<string>;
 }
 
+interface InFlightSoftRevalidation
+  extends SessionListLoad<SoftRevalidationProbeResult> {
+  generation: number;
+  value: CachedSnapshot;
+  invalidated: boolean;
+  applied: boolean;
+}
+
 interface CacheSlot {
+  scope?: PersistedSessionListScope;
   generation: number;
   contentVersion: number;
   sidecarVersion: number;
@@ -503,12 +538,14 @@ interface CacheSlot {
   inFlight?: InFlightLoad;
   queuedFollowUp?: QueuedFollowUp;
   revalidation?: InFlightRevalidation;
+  softRevalidation?: InFlightSoftRevalidation;
   watcher?: SlotWatcher;
 }
 
 export class PersistedSessionListCache {
   private readonly slots = new Map<string, CacheSlot>();
   private readonly watchedTtlMs: number;
+  private readonly watchedIdleEvictMs: number | undefined;
   private readonly shouldInvalidateFilename: (
     filename: string | null,
   ) => boolean;
@@ -521,6 +558,13 @@ export class PersistedSessionListCache {
     | ((
         snapshot: PersistedSessionListSnapshot,
         sessionId: string | null,
+      ) => void)
+    | undefined;
+  private readonly onPromptTimeDirty:
+    | ((
+        scope: PersistedSessionListScope,
+        sessionId: string | null,
+        reason: 'all' | 'transcript' | 'sidecar',
       ) => void)
     | undefined;
   private readonly snapshotVersions = new WeakMap<
@@ -536,10 +580,16 @@ export class PersistedSessionListCache {
     options: PersistedSessionListCacheOptions = {},
   ) {
     this.watchedTtlMs = Math.max(ttlMs, options.watchedTtlMs ?? ttlMs);
+    this.watchedIdleEvictMs =
+      options.watchedIdleEvictMs !== undefined &&
+      options.watchedIdleEvictMs > this.watchedTtlMs
+        ? options.watchedIdleEvictMs
+        : undefined;
     this.shouldInvalidateFilename =
       options.shouldInvalidateFilename ?? isSessionCatalogRelevantFilename;
     this.onSidecarDirty = options.onSidecarDirty;
     this.onSidecarMaskDirty = options.onSidecarMaskDirty;
+    this.onPromptTimeDirty = options.onPromptTimeDirty;
     // On macOS, libuv multiplexes all directory fs.watch handles onto one
     // shared FSEvents CFRunLoop thread and synchronously blocks the JS main
     // thread on uv_sem_wait() inside FSWatcher.close(). Rely on stat-based
@@ -564,6 +614,51 @@ export class PersistedSessionListCache {
     return this.snapshotVersions.get(snapshot);
   }
 
+  private isSoftWatched(slot: CacheSlot, value: CachedSnapshot): boolean {
+    if (
+      !value.softWatchedMode ||
+      this.watchedIdleEvictMs === undefined ||
+      !value.supportsIncrementalRefresh ||
+      value.watchDir === undefined
+    ) {
+      return false;
+    }
+    if (value.lightweightWatcherMode) {
+      return (
+        slot.watcher !== undefined &&
+        slot.watcher.dir === value.watchDir &&
+        value.lightweightDirStat !== undefined
+      );
+    }
+    return value.dirFingerprint !== undefined;
+  }
+
+  private isValueHardExpired(
+    slot: CacheSlot,
+    value: CachedSnapshot,
+    now: number,
+  ): boolean {
+    if (this.isSoftWatched(slot, value)) {
+      return (
+        now < value.lastAccessedAt ||
+        now - value.lastAccessedAt >= this.watchedIdleEvictMs!
+      );
+    }
+    return now < value.completedAt || now - value.completedAt >= value.ttlMs;
+  }
+
+  private isSoftRevalidationDue(
+    slot: CacheSlot,
+    value: CachedSnapshot,
+    now: number,
+  ): boolean {
+    if (!this.isSoftWatched(slot, value)) return false;
+    return (
+      now < value.lastRevalidatedAt ||
+      now - value.lastRevalidatedAt >= value.ttlMs
+    );
+  }
+
   getCurrentVersions(
     scope: PersistedSessionListScope,
   ): PersistedSessionListFreshVersion | undefined {
@@ -572,13 +667,17 @@ export class PersistedSessionListCache {
       !slot?.value ||
       slot.inFlight !== undefined ||
       slot.inFlightRefresh !== undefined ||
+      slot.softRevalidation !== undefined ||
       (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0) ||
       slot.value.lightweightDirStat?.pendingDirReconcile === true
     ) {
       return undefined;
     }
     const now = Date.now();
-    if (now - slot.value.completedAt >= slot.value.ttlMs) {
+    if (
+      this.isValueHardExpired(slot, slot.value, now) ||
+      this.isSoftRevalidationDue(slot, slot.value, now)
+    ) {
       return undefined;
     }
     return {
@@ -587,7 +686,7 @@ export class PersistedSessionListCache {
       hasHealthyWatcher:
         slot.watcher !== undefined &&
         slot.value.lightweightWatcherMode === true,
-      recordedAt: slot.value.completedAt,
+      recordedAt: slot.value.lastRevalidatedAt,
     };
   }
 
@@ -604,6 +703,7 @@ export class PersistedSessionListCache {
       !slot?.value ||
       slot.inFlight !== undefined ||
       slot.inFlightRefresh !== undefined ||
+      slot.softRevalidation !== undefined ||
       (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0)
     ) {
       return undefined;
@@ -612,11 +712,15 @@ export class PersistedSessionListCache {
     const generation = slot.generation;
     const now = Date.now();
     if (
-      now - value.completedAt >= value.ttlMs ||
+      this.isValueHardExpired(slot, value, now) ||
+      this.isSoftRevalidationDue(slot, value, now) ||
       value.watchDir !== watchDir ||
       value.dirMissingAtScan
     ) {
       return undefined;
+    }
+    if (this.isSoftWatched(slot, value)) {
+      value.lastAccessedAt = now;
     }
     if (
       value.lightweightWatcherMode &&
@@ -663,7 +767,7 @@ export class PersistedSessionListCache {
         contentVersion: slot.contentVersion,
         sidecarVersion: slot.sidecarVersion,
         hasHealthyWatcher: true,
-        recordedAt: value.completedAt,
+        recordedAt: value.lastRevalidatedAt,
       };
     }
     const fp = value.dirFingerprint;
@@ -706,7 +810,7 @@ export class PersistedSessionListCache {
       contentVersion: slot.contentVersion,
       sidecarVersion: slot.sidecarVersion,
       hasHealthyWatcher: false,
-      recordedAt: value.completedAt,
+      recordedAt: value.lastRevalidatedAt,
     };
   }
 
@@ -725,19 +829,22 @@ export class PersistedSessionListCache {
       let slot = this.slots.get(key);
       if (!slot) {
         slot = {
+          scope,
           generation: 0,
           contentVersion: this.nextVersion(),
           sidecarVersion: this.nextVersion(),
         };
         this.slots.set(key, slot);
+      } else if (slot.scope === undefined) {
+        slot.scope = scope;
       }
 
       const now = Date.now();
       if (slot.value) {
         const value = slot.value;
         const generation = slot.generation;
-        const cacheAgeMs = Math.max(0, now - value.completedAt);
-        if (cacheAgeMs >= value.ttlMs) {
+        const cacheAgeMs = Math.max(0, now - value.lastRevalidatedAt);
+        if (this.isValueHardExpired(slot, value, now)) {
           this.removeValue(slot);
           if (
             slot.inFlight === undefined &&
@@ -750,13 +857,24 @@ export class PersistedSessionListCache {
           value.lightweightDirStat !== undefined &&
           value.watchDir !== undefined
         ) {
-          const hit = await this.revalidateLightweightCachedValue(
-            key,
-            slot,
-            value,
-            generation,
-            options,
-          );
+          if (this.isSoftWatched(slot, value)) {
+            value.lastAccessedAt = now;
+          }
+          const hit = this.isSoftRevalidationDue(slot, value, now)
+            ? await this.revalidateSoftWatchedLightweightValue(
+                key,
+                slot,
+                value,
+                generation,
+                options,
+              )
+            : await this.revalidateLightweightCachedValue(
+                key,
+                slot,
+                value,
+                generation,
+                options,
+              );
           if (hit !== undefined) {
             return hit;
           }
@@ -846,9 +964,18 @@ export class PersistedSessionListCache {
             };
           }
         } else {
+          if (this.isSoftWatched(slot, value)) {
+            value.lastAccessedAt = now;
+          }
+          const softRevalidateDue = this.isSoftRevalidationDue(
+            slot,
+            value,
+            now,
+          );
           const forceFullStat =
             value.dirFingerprint !== undefined &&
-            (now < value.lastVerifiedAt ||
+            (softRevalidateDue ||
+              now < value.lastVerifiedAt ||
               now - value.lastVerifiedAt >= this.ttlMs);
           const outcome = await this.revalidateCachedDirectory(
             key,
@@ -869,6 +996,11 @@ export class PersistedSessionListCache {
           ) {
             if (forceFullStat && !outcome.fullVerified) {
               continue;
+            }
+            if (softRevalidateDue && this.isSoftWatched(slot, value)) {
+              const refreshedNow = Date.now();
+              value.lastRevalidatedAt = refreshedNow;
+              value.lastAccessedAt = refreshedNow;
             }
             if (
               (this.hasActiveIncrementalRefresh(slot, value, generation) ||
@@ -891,7 +1023,7 @@ export class PersistedSessionListCache {
                     options.signal?.throwIfAborted();
                     return refreshed;
                   }),
-                  cacheAgeMs: Math.max(0, Date.now() - value.completedAt),
+                  cacheAgeMs: Math.max(0, Date.now() - value.lastRevalidatedAt),
                 };
               }
               if (this.slots.get(key) !== slot || slot.value !== value) {
@@ -899,8 +1031,8 @@ export class PersistedSessionListCache {
               }
               this.removeValue(slot);
             } else {
-              const postAgeMs = Math.max(0, Date.now() - value.completedAt);
-              if (postAgeMs < value.ttlMs) {
+              const postNow = Date.now();
+              if (!this.isValueHardExpired(slot, value, postNow)) {
                 const snapshot = value.snapshot;
                 return {
                   status: 'cache_hit',
@@ -908,7 +1040,7 @@ export class PersistedSessionListCache {
                     options.signal?.throwIfAborted();
                     return snapshot;
                   }),
-                  cacheAgeMs: postAgeMs,
+                  cacheAgeMs: Math.max(0, postNow - value.lastRevalidatedAt),
                 };
               }
               this.removeValue(slot);
@@ -937,13 +1069,18 @@ export class PersistedSessionListCache {
             );
             options.signal?.throwIfAborted();
             if (patched !== undefined) {
+              if (softRevalidateDue && this.isSoftWatched(slot, value)) {
+                const refreshedNow = Date.now();
+                value.lastRevalidatedAt = refreshedNow;
+                value.lastAccessedAt = refreshedNow;
+              }
               return {
                 status: 'cache_hit',
                 promise: Promise.resolve().then(() => {
                   options.signal?.throwIfAborted();
                   return patched;
                 }),
-                cacheAgeMs: Math.max(0, Date.now() - value.completedAt),
+                cacheAgeMs: Math.max(0, Date.now() - value.lastRevalidatedAt),
               };
             }
             if (this.slots.get(key) !== slot || slot.value !== value) {
@@ -1709,6 +1846,7 @@ export class PersistedSessionListCache {
   }
 
   invalidate(scope: PersistedSessionListScope): void {
+    this.onPromptTimeDirty?.(scope, null, 'all');
     const key = this.key(scope);
     const slot = this.slots.get(key);
     if (!slot) return;
@@ -1729,16 +1867,25 @@ export class PersistedSessionListCache {
     scope: PersistedSessionListScope,
     options?: PersistedSessionListReconcileOptions,
   ): void {
+    const dirtySessionIds = options?.sessionIds;
+    if (dirtySessionIds !== undefined && dirtySessionIds.length > 0) {
+      for (const id of dirtySessionIds) {
+        if (id) this.onPromptTimeDirty?.(scope, id, 'all');
+      }
+    } else {
+      this.onPromptTimeDirty?.(scope, null, 'all');
+    }
     const key = this.key(scope);
     const slot = this.slots.get(key);
     if (!slot) return;
     const value = slot.value;
     if (
       !value ||
-      Date.now() - value.completedAt >= value.ttlMs ||
+      this.isValueHardExpired(slot, value, Date.now()) ||
       slot.inFlight !== undefined ||
       slot.inFlightRefresh !== undefined ||
       slot.revalidation !== undefined ||
+      slot.softRevalidation !== undefined ||
       slot.watcher === undefined ||
       !value.lightweightWatcherMode ||
       !value.supportsIncrementalRefresh ||
@@ -1914,13 +2061,24 @@ export class PersistedSessionListCache {
 
   private abortRevalidationAsInvalidated(slot: CacheSlot): void {
     const revalidation = slot.revalidation;
-    if (!revalidation) return;
-    revalidation.invalidated = true;
-    slot.revalidation = undefined;
-    if (!revalidation.settled && !revalidation.controller.signal.aborted) {
-      revalidation.controller.abort(
-        new DOMException('Catalog cache invalidated', 'AbortError'),
-      );
+    if (revalidation) {
+      revalidation.invalidated = true;
+      slot.revalidation = undefined;
+      if (!revalidation.settled && !revalidation.controller.signal.aborted) {
+        revalidation.controller.abort(
+          new DOMException('Catalog cache invalidated', 'AbortError'),
+        );
+      }
+    }
+    const soft = slot.softRevalidation;
+    if (soft) {
+      soft.invalidated = true;
+      slot.softRevalidation = undefined;
+      if (!soft.settled && !soft.controller.signal.aborted) {
+        soft.controller.abort(
+          new DOMException('Catalog cache invalidated', 'AbortError'),
+        );
+      }
     }
   }
 
@@ -2075,6 +2233,9 @@ export class PersistedSessionListCache {
     slot: CacheSlot,
     keepWatcher: boolean,
   ): void {
+    if (slot.scope) {
+      this.onPromptTimeDirty?.(slot.scope, null, 'all');
+    }
     slot.generation += 1;
     slot.contentVersion = this.nextVersion();
     slot.sidecarVersion = this.nextVersion();
@@ -2225,12 +2386,15 @@ export class PersistedSessionListCache {
           options.signal?.throwIfAborted();
           return refreshed;
         }),
-        cacheAgeMs: Math.max(0, Date.now() - value.completedAt),
+        cacheAgeMs: Math.max(0, Date.now() - value.lastRevalidatedAt),
       };
     }
 
-    const postAgeMs = Math.max(0, Date.now() - value.completedAt);
-    if (postAgeMs >= value.ttlMs) {
+    const postNow = Date.now();
+    if (
+      this.isValueHardExpired(slot, value, postNow) ||
+      this.isSoftRevalidationDue(slot, value, postNow)
+    ) {
       return undefined;
     }
     const snapshot = value.snapshot;
@@ -2240,7 +2404,164 @@ export class PersistedSessionListCache {
         options.signal?.throwIfAborted();
         return snapshot;
       }),
-      cacheAgeMs: postAgeMs,
+      cacheAgeMs: Math.max(0, postNow - value.lastRevalidatedAt),
+    };
+  }
+
+  private async revalidateSoftWatchedLightweightValue(
+    key: string,
+    slot: CacheSlot,
+    value: CachedSnapshot,
+    generation: number,
+    options: PersistedSessionListLookupOptions,
+  ): Promise<PersistedSessionListLookup | undefined> {
+    const tracked = value.lightweightDirStat;
+    const watchDir = value.watchDir;
+    if (
+      !tracked ||
+      !watchDir ||
+      !this.isSoftWatched(slot, value) ||
+      options.watchDir !== watchDir
+    ) {
+      return undefined;
+    }
+    let soft = slot.softRevalidation;
+    if (
+      !soft ||
+      soft.settled ||
+      soft.controller.signal.aborted ||
+      soft.generation !== generation ||
+      soft.value !== value
+    ) {
+      const controller = new AbortController();
+      const started: InFlightSoftRevalidation = {
+        generation,
+        value,
+        invalidated: false,
+        applied: false,
+        controller,
+        waiterCount: 0,
+        settled: false,
+        promise: undefined as unknown as Promise<SoftRevalidationProbeResult>,
+      };
+      started.promise = Promise.resolve()
+        .then(async (): Promise<SoftRevalidationProbeResult> => {
+          controller.signal.throwIfAborted();
+          return probeSoftRevalidationDrift({
+            watchDir,
+            tracked,
+            shouldInvalidateFilename: this.shouldInvalidateFilename,
+            coarseClockTickMs: COARSE_FS_CLOCK_TICK_MS,
+            maxIncrementalDirtyFiles: MAX_INCREMENTAL_DIRTY_FILES,
+            snapshotCompletedAt: value.completedAt,
+            storageMetaById: value.snapshot.storageMetaById,
+            prevSoftStamps: value.softRevalidateStamps,
+            signal: controller.signal,
+          });
+        })
+        .catch((error: unknown): SoftRevalidationProbeResult => {
+          if (started.invalidated) {
+            return { kind: 'full_rescan' };
+          }
+          throw error;
+        })
+        .finally(() => {
+          started.settled = true;
+          if (slot.softRevalidation === started) {
+            slot.softRevalidation = undefined;
+          }
+        });
+      slot.softRevalidation = started;
+      soft = started;
+    }
+    const active = soft;
+    const probe = await waitForSessionListLoad(active, options.signal, () => {
+      if (slot.softRevalidation === active) {
+        slot.softRevalidation = undefined;
+      }
+    });
+    options.signal?.throwIfAborted();
+    if (
+      this.slots.get(key) !== slot ||
+      slot.value !== value ||
+      slot.generation !== generation ||
+      !this.isSoftWatched(slot, value)
+    ) {
+      return undefined;
+    }
+    if (probe.kind === 'dir_replaced') {
+      this.closeWatcher(slot);
+      return undefined;
+    }
+    if (probe.kind === 'full_rescan') {
+      return undefined;
+    }
+    if (!active.applied) {
+      if (probe.kind === 'incremental') {
+        if (options.refreshFiles === undefined) {
+          return undefined;
+        }
+        const existingDirty = slot.dirtyFiles;
+        let combinedSize = existingDirty?.size ?? 0;
+        for (const dirtyName of probe.dirtyFiles) {
+          if (!existingDirty?.has(dirtyName)) {
+            combinedSize += 1;
+            if (combinedSize > MAX_INCREMENTAL_DIRTY_FILES) {
+              return undefined;
+            }
+          }
+        }
+        slot.dirtyFiles ??= new Set<string>();
+        for (const dirtyName of probe.dirtyFiles) {
+          slot.dirtyFiles.add(dirtyName);
+        }
+      }
+      active.applied = true;
+      const refreshedNow = Date.now();
+      tracked.dirMtimeMs = probe.dirMtimeMs;
+      tracked.dirCtimeMs = probe.dirCtimeMs;
+      tracked.knownRelevantNames = probe.knownRelevantNames;
+      tracked.pendingDirReconcile = false;
+      value.softRevalidateStamps = probe.stamps;
+      value.lastRevalidatedAt = refreshedNow;
+      value.lastAccessedAt = refreshedNow;
+    }
+    if (
+      this.hasActiveIncrementalRefresh(slot, value, generation) ||
+      (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0)
+    ) {
+      if (options.refreshFiles === undefined) {
+        return undefined;
+      }
+      const refreshed = await this.runIncrementalRefresh(
+        key,
+        slot,
+        value,
+        generation,
+        options.refreshFiles,
+        options.signal,
+      );
+      options.signal?.throwIfAborted();
+      if (refreshed === undefined) {
+        return undefined;
+      }
+      return {
+        status: 'cache_hit',
+        promise: Promise.resolve().then(() => {
+          options.signal?.throwIfAborted();
+          return refreshed;
+        }),
+        cacheAgeMs: Math.max(0, Date.now() - value.lastRevalidatedAt),
+      };
+    }
+    const snapshot = value.snapshot;
+    return {
+      status: 'cache_hit',
+      promise: Promise.resolve().then(() => {
+        options.signal?.throwIfAborted();
+        return snapshot;
+      }),
+      cacheAgeMs: Math.max(0, Date.now() - value.lastRevalidatedAt),
     };
   }
 
@@ -2364,6 +2685,11 @@ export class PersistedSessionListCache {
           this.snapshotVersions.set(updated, nextVer);
         }
         committed = true;
+        if (value.softRevalidateStamps !== undefined) {
+          for (const name of batch) {
+            value.softRevalidateStamps.delete(name);
+          }
+        }
         if (retryFilenames !== undefined && retryFilenames.size > 0) {
           slot.dirtyFiles ??= new Set<string>();
           for (const retryName of retryFilenames) {
@@ -2550,6 +2876,13 @@ export class PersistedSessionListCache {
                   Date.now() < found.entry.ignoreSidecarEchoUntil;
                 if (!isSelfWriteEcho) {
                   slot.sidecarVersion = this.nextVersion();
+                  if (slot.scope) {
+                    this.onPromptTimeDirty?.(
+                      slot.scope,
+                      sidecar.sessionId,
+                      'sidecar',
+                    );
+                  }
                   if (found) {
                     slot.value?.snapshot.promptTimesBySessionId?.delete(
                       found.key,
@@ -2633,6 +2966,9 @@ export class PersistedSessionListCache {
           if (!mayBeDirEvent && filename !== null) {
             const changedId = extractCatalogFilenameSessionId(filename);
             if (changedId) {
+              if (slot.scope && isCatalogTranscriptFilename(filename)) {
+                this.onPromptTimeDirty?.(slot.scope, changedId, 'transcript');
+              }
               if (slot.value) {
                 const found = findPromptTimeEntryCaseInsensitive(
                   slot.value.snapshot.promptTimesBySessionId,
@@ -2740,7 +3076,10 @@ export class PersistedSessionListCache {
       return;
     }
     if (value.ttlMs <= this.ttlMs) return;
-    const elapsed = Math.max(0, Date.now() - value.completedAt);
+    value.softWatchedMode = false;
+    value.softRevalidateStamps = undefined;
+    value.completedAt = value.lastRevalidatedAt;
+    const elapsed = Math.max(0, Date.now() - value.lastRevalidatedAt);
     if (elapsed >= this.ttlMs) {
       this.removeValue(slot);
       if (slot.inFlight === undefined && slot.queuedFollowUp === undefined) {
@@ -2761,6 +3100,8 @@ export class PersistedSessionListCache {
     slot.watcher = undefined;
     if (slot.value) {
       slot.value.lightweightWatcherMode = false;
+      slot.value.softWatchedMode = false;
+      slot.value.softRevalidateStamps = undefined;
     }
     try {
       watcher.handle.close();
@@ -2776,8 +3117,24 @@ export class PersistedSessionListCache {
   ): ReturnType<typeof setTimeout> {
     const expiryTimer = setTimeout(() => {
       const current = this.slots.get(key);
-      if (current !== slot || current.value?.expiryTimer !== expiryTimer) {
+      const value = current?.value;
+      if (
+        current !== slot ||
+        value === undefined ||
+        value.expiryTimer !== expiryTimer
+      ) {
         return;
+      }
+      if (this.isSoftWatched(current, value)) {
+        const idleMs = Date.now() - value.lastAccessedAt;
+        if (idleMs >= 0 && idleMs < this.watchedIdleEvictMs!) {
+          value.expiryTimer = this.scheduleExpiry(
+            key,
+            current,
+            Math.max(1, this.watchedIdleEvictMs! - idleMs),
+          );
+          return;
+        }
       }
       this.removeValue(current);
       if (
@@ -2990,15 +3347,23 @@ export class PersistedSessionListCache {
     this.clearWatcherIdleTimer(slot.watcher);
     const completedAt = Date.now();
     this.evictFor(snapshot.sessions.length);
-    const remainingTtlMs = Math.max(
-      0,
-      effectiveTtlMs - (Date.now() - completedAt),
-    );
+    const softWatchedMode =
+      this.watchedIdleEvictMs !== undefined &&
+      this.watchedIdleEvictMs > this.watchedTtlMs &&
+      effectiveTtlMs === this.watchedTtlMs &&
+      supportsIncrementalRefresh &&
+      watchDir !== undefined &&
+      (lightweightDirStat !== undefined || dirFingerprint !== undefined);
+    const remainingTtlMs = softWatchedMode
+      ? this.watchedIdleEvictMs!
+      : Math.max(0, effectiveTtlMs - (Date.now() - completedAt));
     const expiryTimer = this.scheduleExpiry(key, slot, remainingTtlMs);
     const value: CachedSnapshot = {
       snapshot,
       completedAt,
       lastVerifiedAt: completedAt,
+      lastRevalidatedAt: completedAt,
+      lastAccessedAt: completedAt,
       ttlMs: effectiveTtlMs,
       ...(watchDir !== undefined ? { watchDir } : {}),
       ...(dirIdentity !== undefined ? { dirIdentity } : {}),
@@ -3010,6 +3375,7 @@ export class PersistedSessionListCache {
       ...(lightweightDirStat !== undefined
         ? { lightweightWatcherMode: true, lightweightDirStat }
         : {}),
+      ...(softWatchedMode ? { softWatchedMode: true } : {}),
       expiryTimer,
     };
     slot.value = value;
@@ -3031,14 +3397,19 @@ export class PersistedSessionListCache {
       this.maxRetainedSummaries
     ) {
       let oldest:
-        | { key: string; slot: CacheSlot; completedAt: number }
+        | { key: string; slot: CacheSlot; lastAccessedAt: number }
         | undefined;
       for (const [key, slot] of this.slots) {
         if (
           slot.value &&
-          (oldest === undefined || slot.value.completedAt < oldest.completedAt)
+          (oldest === undefined ||
+            slot.value.lastAccessedAt < oldest.lastAccessedAt)
         ) {
-          oldest = { key, slot, completedAt: slot.value.completedAt };
+          oldest = {
+            key,
+            slot,
+            lastAccessedAt: slot.value.lastAccessedAt,
+          };
         }
       }
       if (!oldest) return;

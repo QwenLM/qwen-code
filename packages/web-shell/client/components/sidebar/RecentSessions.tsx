@@ -30,7 +30,9 @@ const PAGE_SIZE = 50;
 const LIVE_STATE_IDLE_POLL_INTERVAL_MS = 60_000;
 const NO_LIVE_STATE_WORKSPACES: readonly string[] = [];
 const RECENT_POLL_INTERVAL_MS = 10_000;
-const RECENT_CATALOG_BATCH_MAX_WORKSPACES = 20;
+const RECENT_CATALOG_BATCH_MAX_WORKSPACES = 64;
+const LEGACY_CATALOG_BATCH_MAX_WORKSPACES = 20;
+const RECENT_STORE_REUSE_WINDOW_MS = 1_500;
 
 export interface RecentSessionEntry {
   session: DaemonSessionSummary;
@@ -141,6 +143,16 @@ function isBatchCatalogUnsupportedError(error: unknown): boolean {
   );
 }
 
+function isBatchCatalogTooManyWorkspacesError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; message?: unknown };
+  if (candidate.code === 'too_many_workspaces') return true;
+  return (
+    typeof candidate.message === 'string' &&
+    /too_many_workspaces|at most \d+ workspaces/i.test(candidate.message)
+  );
+}
+
 function isBatchCatalogBadRequestError(error: unknown): boolean {
   return (
     error !== null &&
@@ -206,11 +218,16 @@ async function readBatchedWorkspacePages(
   workspaceOptions: Omit<DaemonSessionListPageOptions, 'cursor' | 'liveOnly'>,
   sortBy: SessionSort | undefined,
   pageCache: BatchCatalogPageCache,
+  initialMaxWorkspaces: number,
+  onBatchLimitDowngraded: () => void,
   onBatchUnsupported: () => void,
   readSingleWorkspace: (cwd: string) => Promise<RecentSessionEntry[]>,
   isDisposed: () => boolean,
   signal: AbortSignal,
-): Promise<{ entries: RecentSessionEntry[]; failed: boolean }> {
+): Promise<{
+  entriesByWorkspace: Map<string, RecentSessionEntry[]>;
+  failedWorkspaces: Set<string>;
+}> {
   const states: BatchWorkspaceState[] = cwds.map((cwd) => ({
     cwd,
     seenCursors: new Set<string>(),
@@ -238,6 +255,7 @@ async function readBatchedWorkspacePages(
   };
   let batchUnsupported = false;
   let retriedBadRequest = false;
+  let maxWorkspaces = initialMaxWorkspaces;
   const cacheKeyFor = (state: BatchWorkspaceState): string =>
     JSON.stringify([state.cwd, state.cursor ?? '', workspaceOptions]);
 
@@ -246,15 +264,12 @@ async function readBatchedWorkspacePages(
     if (active.length === 0) break;
 
     const chunks: BatchWorkspaceState[][] = [];
-    for (
-      let i = 0;
-      i < active.length;
-      i += RECENT_CATALOG_BATCH_MAX_WORKSPACES
-    ) {
-      chunks.push(active.slice(i, i + RECENT_CATALOG_BATCH_MAX_WORKSPACES));
+    for (let i = 0; i < active.length; i += maxWorkspaces) {
+      chunks.push(active.slice(i, i + maxWorkspaces));
     }
 
     let badRequestInIteration = false;
+    let downgradedLimitInIteration = false;
     await Promise.all(
       chunks.map(async (chunk) => {
         if (isDisposed()) return;
@@ -297,6 +312,19 @@ async function readBatchedWorkspacePages(
           if (isBatchCatalogUnsupportedError(error)) {
             batchUnsupported = true;
             onBatchUnsupported();
+            return;
+          }
+          // Older daemons cap POST /sessions/catalog at 20 selectors and return
+          // HTTP 400 (`too_many_workspaces`). Downgrade once per client and
+          // retry cleanly with 20-workspace chunks.
+          if (
+            chunk.length > LEGACY_CATALOG_BATCH_MAX_WORKSPACES &&
+            maxWorkspaces > LEGACY_CATALOG_BATCH_MAX_WORKSPACES &&
+            isBatchCatalogBadRequestError(error) &&
+            (!sentConditional || isBatchCatalogTooManyWorkspacesError(error))
+          ) {
+            downgradedLimitInIteration = true;
+            onBatchLimitDowngraded();
             return;
           }
           // An older daemon's strict selector schema rejects additive `etag`
@@ -405,6 +433,9 @@ async function readBatchedWorkspacePages(
         await rereadWorkspaces(fallbackStates);
       }),
     );
+    if (downgradedLimitInIteration) {
+      maxWorkspaces = LEGACY_CATALOG_BATCH_MAX_WORKSPACES;
+    }
     if (badRequestInIteration) {
       retriedBadRequest = true;
     }
@@ -414,10 +445,16 @@ async function readBatchedWorkspacePages(
     await rereadWorkspaces(states.filter((state) => !state.done));
   }
 
-  return {
-    entries: states.flatMap((state) => state.entries),
-    failed: states.some((state) => state.failed),
-  };
+  const entriesByWorkspace = new Map<string, RecentSessionEntry[]>();
+  const failedWorkspaces = new Set<string>();
+  for (const state of states) {
+    if (state.failed) {
+      failedWorkspaces.add(state.cwd);
+    } else {
+      entriesByWorkspace.set(state.cwd, state.entries);
+    }
+  }
+  return { entriesByWorkspace, failedWorkspaces };
 }
 
 interface RecentSessionsProps {
@@ -439,6 +476,13 @@ interface RecentSessionsProps {
    * interval that starves `setEntries` for the whole turn.
    */
   liveStateChangeToken?: number;
+  /**
+   * Optional drain callback returning the exact workspace CWDs whose
+   * catalogVersion/live-state changed since the last wake. When provided,
+   * targeted live-state wakes refresh only those workspaces instead of
+   * re-fetching every workspace in the sidebar.
+   */
+  consumeLiveStateDirtyWorkspaces?: () => ReadonlySet<string> | undefined;
   refreshPaused?: boolean;
   onNewSession: () => void;
   newSessionDisabled: boolean;
@@ -459,6 +503,7 @@ export function RecentSessions({
   currentSessionId,
   refreshKey,
   liveStateChangeToken = 0,
+  consumeLiveStateDirtyWorkspaces,
   refreshPaused = false,
   renderSession,
   onVisibleRowsChange,
@@ -481,11 +526,22 @@ export function RecentSessions({
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const batchUnsupportedClientRef = useRef<DaemonClient | undefined>(undefined);
+  const batchLimitDowngradedClientRef = useRef<DaemonClient | undefined>(
+    undefined,
+  );
   const batchPageCacheRef = useRef<BatchCatalogPageCache>(new Map());
-  const reloadRequestRef = useRef<(() => void) | undefined>(undefined);
+  const reloadRequestRef = useRef<
+    ((dirtyWorkspaces?: ReadonlySet<string>) => void) | undefined
+  >(undefined);
   const lastLiveStateTokenRef = useRef(liveStateChangeToken);
   if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
     batchUnsupportedClientRef.current = undefined;
+  }
+  if (
+    !batchCatalogEnabled &&
+    batchLimitDowngradedClientRef.current === client
+  ) {
+    batchLimitDowngradedClientRef.current = undefined;
   }
   const workspaceKey = JSON.stringify(
     workspaces.filter((ws) => ws.trusted).map((ws) => ws.cwd),
@@ -535,7 +591,11 @@ export function RecentSessions({
     let scheduledIntervalMs: number | undefined;
     let lastLoadCompletedAt: number | undefined;
     let inFlight = false;
-    let pendingReload = false;
+    let pendingFullReload = false;
+    const pendingDirtyWorkspaces = new Set<string>();
+    let hasCompletedInitialLoad = false;
+    const workspaceEntriesCache = new Map<string, RecentSessionEntry[]>();
+    let standaloneEntriesCache: RecentSessionEntry[] = [];
     const cwds: string[] = JSON.parse(workspaceKey);
     const catalogStore = getSessionCatalogStore(client);
     const isLiveStateHealthy = () =>
@@ -583,11 +643,14 @@ export function RecentSessions({
           catalogStore.subscribeLiveSessions(cwd, onLiveStateHealthChange),
         )
       : [];
-    const load = async () => {
+    const load = async (dirtyWorkspaces?: ReadonlySet<string>) => {
       clearTimer();
       // Consume the outstanding refresh request at the start of the new load,
       // so its completion cannot mistake that same request for another one.
-      pendingReload = false;
+      if (!dirtyWorkspaces || dirtyWorkspaces.size === 0) {
+        pendingFullReload = false;
+        pendingDirtyWorkspaces.clear();
+      }
       inFlight = true;
       try {
         const workspaceOptions = {
@@ -624,55 +687,144 @@ export function RecentSessions({
             () => disposed,
           );
 
+        const targeted =
+          dirtyWorkspaces !== undefined &&
+          dirtyWorkspaces.size > 0 &&
+          hasCompletedInitialLoad;
+        const targetCwds = targeted
+          ? cwds.filter(
+              (cwd) =>
+                dirtyWorkspaces.has(cwd) || !workspaceEntriesCache.has(cwd),
+            )
+          : cwds;
+
+        const storeChecks = await Promise.all(
+          targetCwds.map(async (cwd) => ({
+            cwd,
+            page: await catalogStore.getFreshOrInFlightWorkspacePage(
+              cwd,
+              workspaceOptions,
+              RECENT_STORE_REUSE_WINDOW_MS,
+              controller.signal,
+            ),
+          })),
+        );
+        if (disposed) return;
+
+        const cwdsToFetch: string[] = [];
+        for (const { cwd, page } of storeChecks) {
+          if (page) {
+            const mapped: RecentSessionEntry[] = page.sessions.map(
+              (session) => ({ session, workspaceCwd: cwd }),
+            );
+            if (
+              !page.nextCursor ||
+              sortRecentSessions(mapped, sortBy).length >= LIMIT
+            ) {
+              workspaceEntriesCache.set(cwd, mapped);
+              continue;
+            }
+          }
+          cwdsToFetch.push(cwd);
+        }
+
         const useBatch =
           batchCatalogEnabled &&
           cwds.length > 1 &&
           batchUnsupportedClientRef.current !== client &&
           typeof client.listSessionsCatalog === 'function';
+        const initialBatchLimit =
+          batchLimitDowngradedClientRef.current === client
+            ? LEGACY_CATALOG_BATCH_MAX_WORKSPACES
+            : RECENT_CATALOG_BATCH_MAX_WORKSPACES;
+        const shouldFetchStandalone = includeStandalone && !targeted;
 
-        let allEntries: RecentSessionEntry[];
-        let anyFailed: boolean;
-
+        let anyFailed = false;
         if (useBatch) {
           const [batchResult, standaloneResult] = await Promise.all([
-            readBatchedWorkspacePages(
-              client,
-              cwds,
-              workspaceOptions,
-              sortBy,
-              batchPageCacheRef.current,
-              () => {
-                batchUnsupportedClientRef.current = client;
-              },
-              readSingleWorkspace,
-              () => disposed,
-              controller.signal,
-            ),
-            includeStandalone
+            cwdsToFetch.length > 0
+              ? readBatchedWorkspacePages(
+                  client,
+                  cwdsToFetch,
+                  workspaceOptions,
+                  sortBy,
+                  batchPageCacheRef.current,
+                  initialBatchLimit,
+                  () => {
+                    batchLimitDowngradedClientRef.current = client;
+                  },
+                  () => {
+                    batchUnsupportedClientRef.current = client;
+                  },
+                  readSingleWorkspace,
+                  () => disposed,
+                  controller.signal,
+                )
+              : Promise.resolve({
+                  entriesByWorkspace: new Map<string, RecentSessionEntry[]>(),
+                  failedWorkspaces: new Set<string>(),
+                }),
+            shouldFetchStandalone
               ? readStandalone().then(
                   (value) => ({ status: 'fulfilled' as const, value }),
                   (reason) => ({ status: 'rejected' as const, reason }),
                 )
               : Promise.resolve(undefined),
           ]);
-          allEntries = [
-            ...batchResult.entries,
-            ...(standaloneResult?.status === 'fulfilled'
-              ? standaloneResult.value
-              : []),
-          ];
-          anyFailed =
-            batchResult.failed || standaloneResult?.status === 'rejected';
+          for (const cwd of cwdsToFetch) {
+            if (batchResult.failedWorkspaces.has(cwd)) {
+              anyFailed = true;
+              if (!targeted) workspaceEntriesCache.set(cwd, []);
+            } else {
+              workspaceEntriesCache.set(
+                cwd,
+                batchResult.entriesByWorkspace.get(cwd) ?? [],
+              );
+            }
+          }
+          if (standaloneResult?.status === 'fulfilled') {
+            standaloneEntriesCache = standaloneResult.value;
+          } else if (standaloneResult?.status === 'rejected') {
+            anyFailed = true;
+            standaloneEntriesCache = [];
+          }
         } else {
-          const requests = cwds.map((cwd) => readSingleWorkspace(cwd));
-          if (includeStandalone) requests.push(readStandalone());
-          const results = await Promise.allSettled(requests);
-          allEntries = results.flatMap((result) =>
-            result.status === 'fulfilled' ? result.value : [],
+          const workspacePromises = cwdsToFetch.map((cwd) =>
+            readSingleWorkspace(cwd).then(
+              (value) => ({ cwd, ok: true as const, value }),
+              () => ({ cwd, ok: false as const }),
+            ),
           );
-          anyFailed = results.some((result) => result.status === 'rejected');
+          const [workspaceResults, standaloneResult] = await Promise.all([
+            Promise.all(workspacePromises),
+            shouldFetchStandalone
+              ? readStandalone().then(
+                  (value) => ({ status: 'fulfilled' as const, value }),
+                  (reason) => ({ status: 'rejected' as const, reason }),
+                )
+              : Promise.resolve(undefined),
+          ]);
+          for (const res of workspaceResults) {
+            if (res.ok) {
+              workspaceEntriesCache.set(res.cwd, res.value);
+            } else {
+              anyFailed = true;
+              if (!targeted) workspaceEntriesCache.set(res.cwd, []);
+            }
+          }
+          if (standaloneResult?.status === 'fulfilled') {
+            standaloneEntriesCache = standaloneResult.value;
+          } else if (standaloneResult?.status === 'rejected') {
+            anyFailed = true;
+            standaloneEntriesCache = [];
+          }
         }
         if (disposed) return;
+        hasCompletedInitialLoad = true;
+        const allEntries: RecentSessionEntry[] = [
+          ...cwds.flatMap((cwd) => workspaceEntriesCache.get(cwd) ?? []),
+          ...(includeStandalone ? standaloneEntriesCache : []),
+        ];
         catalogStore.rememberSessionDisplayNames(
           allEntries.map((entry) => ({
             sessionId: entry.session.sessionId,
@@ -688,9 +840,14 @@ export function RecentSessions({
         inFlight = false;
         lastLoadCompletedAt = Date.now();
         if (!disposed) {
-          if (pendingReload && !isHidden()) {
-            pendingReload = false;
+          if (pendingFullReload && !isHidden()) {
+            pendingFullReload = false;
+            pendingDirtyWorkspaces.clear();
             void load();
+          } else if (pendingDirtyWorkspaces.size > 0 && !isHidden()) {
+            const nextDirty = new Set(pendingDirtyWorkspaces);
+            pendingDirtyWorkspaces.clear();
+            void load(nextDirty);
           } else {
             scheduleNextPoll();
           }
@@ -700,13 +857,19 @@ export function RecentSessions({
     // Coalesce every out-of-band wake (visibility return, live-state activity)
     // into at most one follow-up reload, so an in-flight load still commits its
     // rows instead of being discarded by an effect restart.
-    const requestReload = () => {
+    const requestReload = (dirtyWorkspaces?: ReadonlySet<string>) => {
       if (disposed || isHidden()) return;
       if (inFlight) {
-        pendingReload = true;
+        if (dirtyWorkspaces && dirtyWorkspaces.size > 0) {
+          for (const cwd of dirtyWorkspaces) {
+            pendingDirtyWorkspaces.add(cwd);
+          }
+        } else {
+          pendingFullReload = true;
+        }
         return;
       }
-      void load();
+      void load(dirtyWorkspaces);
     };
     reloadRequestRef.current = requestReload;
     const onVisibilityChange = () => {
@@ -755,8 +918,9 @@ export function RecentSessions({
   useEffect(() => {
     if (lastLiveStateTokenRef.current === liveStateChangeToken) return;
     lastLiveStateTokenRef.current = liveStateChangeToken;
-    reloadRequestRef.current?.();
-  }, [liveStateChangeToken]);
+    const dirtyWorkspaces = consumeLiveStateDirtyWorkspaces?.();
+    reloadRequestRef.current?.(dirtyWorkspaces);
+  }, [liveStateChangeToken, consumeLiveStateDirtyWorkspaces]);
 
   const workspaceCwds = new Set(JSON.parse(workspaceKey) as string[]);
   const scopedEntries = entries.filter((entry) =>
