@@ -42,12 +42,6 @@ export type {
 } from './hook-status-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
-import type { DaemonWorktreeInfo } from './worktree-types.js';
-export type {
-  DaemonWorktreeBranchResult,
-  DaemonWorktreeHandoffResult,
-  DaemonWorktreeInfo,
-} from './worktree-types.js';
 
 export type {
   DaemonPendingInteraction,
@@ -580,63 +574,12 @@ export interface DaemonGitBranchesResult {
   detached: boolean;
 }
 
-/** One worktree of the workspace's repository. */
-export interface DaemonGitWorktree {
-  /** Absolute path as git records it. */
-  path: string;
-  head: string;
-  /** Short branch name; `null` when detached or bare. */
-  branch: string | null;
-  detached: boolean;
-  bare: boolean;
-  /** Present when the worktree is locked; the reason when git recorded one. */
-  locked?: string;
-  /** Present when the directory is gone and git would prune the entry. */
-  prunable?: string;
-  /** The main worktree, listed first and never removable. */
-  isMain: boolean;
-  /** The selected workspace's own checkout. */
-  isWorkspace: boolean;
-  /** Present for worktrees Qwen Code created under `.qwen/worktrees/`. */
-  slug?: string;
-}
-
-/** Response from `GET /workspaces/:workspace/git/worktrees`. */
-export interface DaemonGitWorktreesResult {
-  v: 1;
-  workspaceCwd: string;
-  /** `false` when the workspace is not a git repository. */
-  available: boolean;
-  worktrees: DaemonGitWorktree[];
-}
-
-/** Response from `GET /workspaces/:workspace/git/worktrees/status?path=`. */
-export interface DaemonGitWorktreeStatus {
-  v: 1;
-  path: string;
-  /** `false` when the working tree could not be read. */
-  available: boolean;
-  branch?: string | null;
-  detached?: boolean;
-  staged?: number;
-  unstaged?: number;
-  untracked?: number;
-  conflicted?: number;
-  ahead?: number;
-  behind?: number;
-}
-
-/** Response from `POST /workspaces/:workspace/git/worktrees/remove`. */
-export interface DaemonGitWorktreeRemoveResult {
-  removed: true;
-  path: string;
-  /**
-   * Present when git dropped the registration but the directory is still on
-   * disk: the checkout's deletion failed, or the entry was stale and cleared
-   * by a prune, which deletes no files.
-   */
-  directoryRemains?: true;
-}
+export type {
+  DaemonGitWorktree,
+  DaemonGitWorktreeRemoveResult,
+  DaemonGitWorktreeStatus,
+  DaemonGitWorktreesResult,
+} from './git-worktree-types.js';
 
 /** Response from `POST /workspaces/:workspace/git/checkout` (2xx body). */
 export interface DaemonGitCheckoutResult {
@@ -1562,6 +1505,49 @@ export interface DaemonStatusReport {
       pendingDeviceFlowCount: number;
     };
   };
+}
+
+/** Worktree metadata returned when a session is created with worktree isolation. */
+export interface DaemonWorktreeInfo {
+  slug: string;
+  path: string;
+  /** Empty string while the worktree is detached (no branch ref). */
+  branch: string;
+  /**
+   * The base tip the worktree was created from (its physical creation base).
+   * A legacy sidecar without `worktreeBase` is restored from
+   * `originalHeadCommit`, so this is populated on restore even for worktrees
+   * persisted before the field. The commit fallback prefers the session's own
+   * top-level start commit over this derived tip, so a plain session that
+   * hands off into a worktree keeps its pre-handoff commits.
+   */
+  baseCommit?: string;
+  /**
+   * The branch the worktree was created from (its upstream base). The commit
+   * fallback excludes commits reachable from it so integrating upstream does
+   * not re-list pre-session work. Absent when unknown.
+   */
+  baseBranch?: string;
+  /** Read-only stack metadata persisted with the worktree binding. */
+  dependsOnSessionIds?: readonly string[];
+  /** An owned checkout removed after capturing its retained snapshot. */
+  worktreeRemoved?: { archiveKey: string };
+  /** True only after a matching archive pair passed strict validation. */
+  canRestore?: boolean;
+}
+
+/** Result of `POST /session/:id/worktree-branch` ("Create branch here"). */
+export interface DaemonWorktreeBranchResult {
+  sessionId: string;
+  worktree: DaemonWorktreeInfo;
+}
+
+/** Result of `POST /session/:id/worktree-handoff` ("Hand off"). */
+export interface DaemonWorktreeHandoffResult {
+  sessionId: string;
+  /** Null after handing off to the local checkout. */
+  worktree: DaemonWorktreeInfo | null;
+  currentCwd: string;
 }
 
 /** Result of `POST /session/:id/move`. */

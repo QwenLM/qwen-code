@@ -2085,6 +2085,7 @@ describe('ManagedSessionsPage', () => {
     expect(await first!('p1:item-1', abort.signal)).toEqual({
       args: { command: 'true' },
       rawOutput: '',
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s1', 'item-1', {
       clientId: getManagedClientId(provider.storageKey),
@@ -2097,6 +2098,7 @@ describe('ManagedSessionsPage', () => {
     expect(await second!('p2:item-2', abort.signal)).toEqual({
       args: undefined,
       rawOutput: undefined,
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s2', 'item-2', {
       clientId: getManagedClientId(provider.storageKey),

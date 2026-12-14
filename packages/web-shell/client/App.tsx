@@ -30437,10 +30437,7 @@ export function App({
                             suppressFailedPromptRetryStreaming ? null : (
                               <StreamingStatus
                                 showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
-                                startedAt={
-                                  failedPromptRetry?.startedAt ??
-                                  activeTurnStartedAt
-                                }
+                                startedAt={failedPromptRetry?.startedAt ?? activeTurnStartedAt}
                                 hasActivePrompt={sessionHasActivePrompt}
                                 onCancel={() => {
                                   handleCancel();
@@ -30458,6 +30455,7 @@ export function App({
                                   connection.backgroundTurn?.label ??
                                   connection.backgroundTurn?.kind
                                 }
+                                backgroundKind={connection.backgroundTurn?.kind}
                                 trailing={
                                   <WaitingMinigameButton
                                     open={waitingMinigameOpen}

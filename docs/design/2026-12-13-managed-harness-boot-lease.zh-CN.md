@@ -2,7 +2,7 @@
 
 [English](2026-12-13-managed-harness-boot-lease.md) | [简体中文](2026-12-13-managed-harness-boot-lease.zh-CN.md)
 
-状态：提案，2026-12-13，尚未实现。现状描述基于 `main` 的 `c25990053e` 核对。本文是 #20215 中写租约续期一项。它修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的存活规则，[journal 租约恢复](2026-10-18-managed-journal-lease-recovery.zh-CN.md) 的 journal fencing 保持不变。
+状态：提案，2026-12-13。实施中：存活判断辅助方法、它的表和各读方先行合入，目前还没有代码写入 boot 记录。现状描述基于 `main` 的 `c25990053e` 核对。本文是 #20215 中写租约续期一项。它修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的存活规则，[journal 租约恢复](2026-10-18-managed-journal-lease-recovery.zh-CN.md) 的 journal fencing 保持不变。
 
 2026-12-13 根据 #20274 的审阅修订。初版声称现有 Store 客户端会在 boot 过期时重新获取租约；实际上它只在自己的租约按本地时钟到期后才会这样做。现在 boot 过期有独立的拒绝码，客户端收到后让本地 grant 立即过期并重新获取；当 poll 应答显示新的 boot epoch 时，Harness 会立即续期它持有的 writer（§4.5）。客户端按实际获得的租约推导续期阈值（§4.4）。`lease_epoch` 的递增按 MySQL 从左到右求值 `SET` 的规则排序（§4.2）。§1 和 §7 正确列出了读方，包括已归档的 Kubernetes 模块；§6 补上了 boot 条件对后台扫描的开销。修订本身的审阅（#20283）又补充了几点：客户端在把拒绝转成错误的地方让 grant 过期，于是每处租约判断都自动跟上；epoch 触发的续期会清掉停滞规则设置的锁存标志；获得的租约变化时重新设定 activation 定时器；没有独立拒绝码时，boot 过期可能让重新获取晚整整一个已获得的租约，而不是 240 秒。
 
@@ -74,7 +74,7 @@ F 让每个已存的租约仍是真实的上限，只是再加一个更早的上
 
 ### 4.1 boot 租约记录
 
-新表 `ma_harness_boot` 每个 Harness 进程一行：`boot_id`（主键）、`instance_id`、按数据库时钟计的毫秒时间戳 `lease_until`、`lease_epoch`，以及创建和修改时间。只有协商了 `boot-lease/1`（§4.6）的 boot 才有这一行。`ma_session_head` 新增 `writer_boot_epoch`：boot 约束的 writer 获取租约时，把它设为所属 boot 当前的 `lease_epoch`，其他情况下为 `NULL`。按首个正式发布前的 schema 规则，直接修改 V1 基线。
+新表 `ma_harness_boot` 每个 Harness 进程一行：`boot_id`（唯一业务键）、`instance_id`、按数据库时钟计的毫秒时间戳 `lease_until`、`lease_epoch`，以及创建和修改时间。只有协商了 `boot-lease/1`（§4.6）的 boot 才有这一行。`ma_session_head` 新增 `writer_boot_epoch`：boot 约束的 writer 获取租约时，把它设为所属 boot 当前的 `lease_epoch`，其他情况下为 `NULL`。按首个正式发布前的 schema 规则，直接修改 V1 基线。
 
 ### 4.2 由 work poll 续期
 
@@ -97,7 +97,7 @@ boot 条件只作用于由 boot 约束的 writer 获取的 head。Hosted Harness
 
 epoch 让过期变得持久。一个 boot 的行一旦过期，它获取过的每个 head 都保持过期，即使该 boot 之后恢复轮询也一样，因为那次 poll 让该行进入新的 epoch。每个这样的 writer 都要先重新获取租约才能提交，与今天租约过期的 writer 完全相同，而这次获取会记录新的 epoch。因此，基于这次过期采取行动的继任者 claim、恢复动作或生命周期操作，不会被回来的 boot 抢先。
 
-§1 中的每处读取都改用这个辅助方法。`JournalFencing.requireWriter` 也用它判断 writer 自己的提交和续期，并在已有的 head 读取中通过 join 取得 boot 租约，所以提交不多一条语句。当 head 只是不满足 boot 条件时，拒绝使用独立的错误码 409 `managed_session_writer_boot_lapsed`，而不是 `managed_session_writer_conflict`。boot 行无效时，boot 约束的 writer 获取租约也以同一错误码被拒。generation、token 或 writer 不符时仍是 `managed_session_writer_conflict`。一个守护测试会在生产代码于辅助方法之外把 `writer_lease_until` 或 `activation_expires_at` 与时钟比较时失败，无论比较写在 SQL 里，还是把时钟值作为参数绑定。今天唯一绑定 JVM 时钟的地方改用辅助方法，因而改用数据库时钟。
+§1 中的每处读取都改用这个辅助方法。`JournalFencing.requireWriter` 也用它判断 writer 自己的提交和续期，并在已有的 head 读取中通过标量子查询取得 boot 租约，所以提交不多一条语句。用子查询而不用 join，是因为加锁读会锁住所有 join 表的行，那样同一个 boot 的所有 Session 都会排队等这个 boot 的行。若加锁读的结果会放行针对该 writer 的动作，例如 placement claim 或 Turn 取消，它和比较已存租约一样，在 Java 中用加锁之后读取的数据库时钟比较 boot 租约：语句自身的时钟在等锁之前读取，等锁期间失效的 boot 仍会被当作存活。Workspace 生命周期检查和 Session 退役中只在 writer 存活时拒绝或等待的语句，以及延长存活 writer 已存租约的 lifecycle v2 交接延长，和它们比较已存租约时一样，在语句内比较。等锁期间 boot 失效时，前两者只是推迟到重试；交接延长则延长了一个仍受已失效 boot 约束的已存租约，head 仍判为失效。当 head 只是不满足 boot 条件时，拒绝使用独立的错误码 409 `managed_session_writer_boot_lapsed`，而不是 `managed_session_writer_conflict`。boot 行无效时，boot 约束的 writer 获取租约也以同一错误码被拒。generation、token 或 writer 不符时仍是 `managed_session_writer_conflict`。一个守护测试会在生产代码于辅助方法之外把 `writer_lease_until` 或 `activation_expires_at` 与时钟比较时失败，无论比较写在 SQL 里，还是把时钟值作为参数绑定。今天唯一绑定 JVM 时钟的地方改用辅助方法，因而改用数据库时钟。
 
 ### 4.4 租约时长
 
