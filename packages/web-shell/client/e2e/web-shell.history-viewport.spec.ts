@@ -62,7 +62,7 @@ async function historyScenario(
     'session_transcript_pagination',
   );
   const daemon = await installMockDaemon(page, scenario, { baseURL });
-  const requests: Array<{ start: number; end: number; anchored: boolean }> = [];
+  const requests: Array<{ limit: number; anchored: boolean }> = [];
   let hold = false;
   let release: (() => void) | undefined;
   await page.route(`${baseURL}/**`, async (route) => {
@@ -123,7 +123,10 @@ async function historyScenario(
       const end = backward
         ? boundary
         : Math.min(count + 40, start + pageRecords);
-      requests.push({ start, end, anchored: !!at });
+      requests.push({
+        limit: Number(url.searchParams.get('limit')),
+        anchored: !!at,
+      });
       if (hold && !at)
         await new Promise<void>((resolve) => {
           release = resolve;
@@ -181,8 +184,8 @@ test('continuous history preserves the original upward loader with global naviga
   await scroll.hover();
   await page.mouse.wheel(0, -100000);
   await expect
-    .poll(() => requests.filter((request) => !request.anchored).length)
-    .toBeGreaterThan(0);
+    .poll(() => requests.find((request) => !request.anchored)?.limit)
+    .toBe(40);
   await expect(page.locator('[data-history-viewport="live"]')).toBeVisible();
 });
 
@@ -224,8 +227,8 @@ for (const pageRecords of [16, 200]) {
     const viewport = page.locator('[data-history-viewport="historical"]');
     await expect(viewport).toBeVisible();
     await expect
-      .poll(() => fixture.requests.filter((request) => request.anchored).length)
-      .toBe(1);
+      .poll(() => fixture.requests.filter((request) => request.anchored))
+      .toEqual([{ anchored: true, limit: 200 }]);
     const scroll = viewport.locator('[data-web-shell-message-list]');
     await expect(scroll).toContainText(`HISTORY ${ordinal * 2}`);
     for (const direction of [

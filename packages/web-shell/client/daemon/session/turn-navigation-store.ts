@@ -14,9 +14,9 @@ import type {
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import {
-  WEB_SHELL_HISTORY_PAGE_SIZE,
   WEB_SHELL_HISTORICAL_MAX_BYTES,
   WEB_SHELL_HISTORICAL_MAX_PAGES,
+  WEB_SHELL_NAVIGATION_PAGE_SIZE,
   WEB_SHELL_TURN_INDEX_MAX_BYTES,
   WEB_SHELL_TURN_INDEX_MAX_PAGES,
   WEB_SHELL_TURN_INDEX_PAGE_SIZE,
@@ -942,7 +942,7 @@ export function createDaemonTurnNavigationStore(
     let page = await activeClient.getTranscriptPage({
       atRecordId: nextTurn.turnId,
       snapshot: searchSnapshot,
-      limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+      limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
     });
     let lastRecordId: string | undefined;
     let lastMatchedRecordId: string | undefined;
@@ -1084,7 +1084,7 @@ export function createDaemonTurnNavigationStore(
       previousCursor = page.nextCursor;
       page = await activeClient.getTranscriptPage({
         cursor: page.nextCursor,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
     }
   }
@@ -1114,7 +1114,7 @@ export function createDaemonTurnNavigationStore(
     let response = await activeClient.getTranscriptPage({
       atRecordId: hit.turnId,
       snapshot: entry.page.snapshot,
-      limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+      limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
     });
     let previousCursor: string | undefined;
     while (valid()) {
@@ -1204,7 +1204,7 @@ export function createDaemonTurnNavigationStore(
       previousCursor = response.nextCursor;
       response = await activeClient.getTranscriptPage({
         cursor: previousCursor,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
     }
     throw new Error('Conversation search result expired');
@@ -1382,7 +1382,7 @@ export function createDaemonTurnNavigationStore(
       const response = await activeClient.getTranscriptPage({
         atRecordId: entryWithSnapshot.entry.turnId,
         snapshot: entryWithSnapshot.page.snapshot,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
       if (
         generation !== selectionGeneration ||
@@ -1536,7 +1536,7 @@ export function createDaemonTurnNavigationStore(
             ? { beforeRecordId: request.anchorRecordId }
             : { atRecordId: request.anchorRecordId }),
           snapshot: request.snapshot,
-          limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+          limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
         });
         let fromAnchor = true;
         let newerCandidate: DaemonSessionTranscriptPage | undefined;
@@ -1588,7 +1588,7 @@ export function createDaemonTurnNavigationStore(
           response = await activeClient.getTranscriptPage({
             beforeRecordId: firstRecordId,
             snapshot: request.snapshot,
-            limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+            limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
           });
           fromAnchor = false;
         }
@@ -1598,9 +1598,9 @@ export function createDaemonTurnNavigationStore(
             ? {
                 beforeRecordId: request.beforeRecordId,
                 snapshot: request.snapshot,
-                limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+                limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
               }
-            : { cursor: request.cursor, limit: WEB_SHELL_HISTORY_PAGE_SIZE },
+            : { cursor: request.cursor, limit: WEB_SHELL_NAVIGATION_PAGE_SIZE },
         );
       }
       if (!isCurrentBoundary()) return;
@@ -1680,7 +1680,7 @@ export function createDaemonTurnNavigationStore(
     let response = await activeClient.getTranscriptPage({
       beforeRecordId,
       snapshot: head.snapshot,
-      limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+      limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
     });
     let previousCursor: string | undefined;
     while (current()) {
@@ -1704,7 +1704,7 @@ export function createDaemonTurnNavigationStore(
       previousCursor = response.nextCursor;
       response = await activeClient.getTranscriptPage({
         cursor: response.nextCursor,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
     }
     throw new Error('History view changed');
