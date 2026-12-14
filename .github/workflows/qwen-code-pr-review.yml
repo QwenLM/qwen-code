@@ -206,6 +206,7 @@ jobs:
           echo "bot_login=${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}" >> "$GITHUB_OUTPUT"
 
   review-trust:
+    needs: ['authorize']
     # Trust resolution only gates a review request, so it runs on the triggers
     # that can start review-pr — never on a review verdict someone (or the
     # bot) posts. On a `pull_request_review` event GitHub runs THIS workflow
@@ -217,7 +218,11 @@ jobs:
     # branches), and keep this filter a superset: a review-pr whose trust
     # job was skipped never runs.
     if: |-
+      always() &&
       !cancelled() &&
+      (needs.authorize.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' &&
+        needs.authorize.result == 'skipped')) &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'pull_request_target' &&
         github.event.pull_request.state == 'open' &&
@@ -252,6 +257,7 @@ jobs:
         env:
           GH_TOKEN: '${{ github.token }}'
           GITHUB_EVENT_JSON: '${{ toJSON(github.event) }}'
+          VERIFIED_WRITE_PERMISSION: '${{ needs.authorize.outputs.verified_write_permission }}'
         run: |-
           config_dir="$(mktemp -d "${RUNNER_TEMP:?}/review-trust-gh.XXXXXX")"
           trap 'rm -rf "$config_dir"' EXIT
