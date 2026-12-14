@@ -147,6 +147,9 @@ export function useLocalWorkspaceManagedImport({
   linksRef.current = links;
   const sessionImportedIdsRef = useRef(sessionImportedIds);
   sessionImportedIdsRef.current = sessionImportedIds;
+  const sessionImportCatalogRef = useRef<
+    readonly ManagedAgentWorkspace[] | undefined
+  >(undefined);
   const managedWorkspacesRef = useRef(managedWorkspaces);
   managedWorkspacesRef.current = managedWorkspaces;
   const catalogLoadedRef = useRef(managedCatalogLoaded);
@@ -159,6 +162,7 @@ export function useLocalWorkspaceManagedImport({
     lifecycleAbortRef.current = controller;
     setLinks(readStoredManagedImportLinks(storageKey));
     setSessionImportedIds(new Set());
+    sessionImportCatalogRef.current = undefined;
     setErrorsByPath({});
     return () => {
       controller.abort();
@@ -244,7 +248,11 @@ export function useLocalWorkspaceManagedImport({
       const linkedId = normalized
         ? currentLinks[normalized]?.workspaceId
         : undefined;
-      return linkedId && currentSessionIds.has(linkedId) ? linkedId : undefined;
+      return linkedId &&
+        sessionImportCatalogRef.current === currentManaged &&
+        currentSessionIds.has(linkedId)
+        ? linkedId
+        : undefined;
     },
     [],
   );
@@ -448,8 +456,15 @@ export function useLocalWorkspaceManagedImport({
         );
         linksRef.current = updatedLinks;
         setLinks(updatedLinks);
-        const nextSessionIds = new Set(sessionImportedIdsRef.current);
+        const currentManaged = managedWorkspacesRef.current;
+        const nextSessionIds = new Set<string>();
+        if (sessionImportCatalogRef.current === currentManaged) {
+          for (const id of sessionImportedIdsRef.current) {
+            nextSessionIds.add(id);
+          }
+        }
         nextSessionIds.add(importedWorkspace.workspaceId);
+        sessionImportCatalogRef.current = currentManaged;
         sessionImportedIdsRef.current = nextSessionIds;
         setSessionImportedIds(nextSessionIds);
         notifyManagedWorkspaceRefresh(storageKey);

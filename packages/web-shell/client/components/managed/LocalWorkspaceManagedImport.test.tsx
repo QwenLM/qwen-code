@@ -176,6 +176,44 @@ describe('LocalWorkspaceManagedImport', () => {
     unsub();
   });
 
+  it('expires the session import fallback once the Managed catalog refreshes without the workspace', async () => {
+    const createdWs = makeManagedWorkspace('mws-gone', 'gone');
+    const provider = {
+      storageKey: 'test-managed-local-gone',
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list: vi.fn(async () => ({
+          data: [],
+          supported: true,
+          canImportLocalDirectory: true,
+        })),
+        get: vi.fn(async () => createdWs),
+        createWorkspace: vi.fn(async () => createdWs),
+        createEmpty: vi.fn(),
+      },
+    } as unknown as ManagedAgentProvider;
+    const repo = makeLocalWorkspace({ cwd: '/work/gone' });
+    const { result, rerender } = renderHook(
+      ({ managedWorkspaces }: { managedWorkspaces: ManagedAgentWorkspace[] }) =>
+        useLocalWorkspaceManagedImport({
+          managedAgentProvider: provider,
+          managedWorkspaces,
+          managedCatalogLoaded: true,
+          localWorkspaces: [repo],
+          onSelectManagedWorkspace: vi.fn(),
+        }),
+      { initialProps: { managedWorkspaces: [] as ManagedAgentWorkspace[] } },
+    );
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await act(async () => {
+      await result.current.openOrImportWorkspace(repo);
+    });
+    expect(result.current.getActionState(repo.cwd)).toBe('open');
+
+    rerender({ managedWorkspaces: [makeManagedWorkspace('other', 'other')] });
+    expect(result.current.getActionState(repo.cwd)).toBe('import');
+  });
+
   it('uses check-directory + register + poll when an active registration runtime node admits the path', async () => {
     const registeredWs = makeManagedWorkspace('mws-reg-1', 'service-x');
     const checkDirectory = vi.fn(async () => ({

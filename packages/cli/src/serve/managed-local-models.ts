@@ -106,9 +106,7 @@ export function matchesHostedConfiguredModel(
   return entry.id === requestedModelId;
 }
 
-export function hasCachedQwenOAuthCredentials(
-  now: number = Date.now(),
-): boolean {
+export function hasCachedQwenOAuthCredentials(): boolean {
   const filePath = path.join(Storage.getGlobalQwenDir(), 'oauth_creds.json');
   let fd: number | undefined;
   try {
@@ -126,22 +124,32 @@ export function hasCachedQwenOAuthCredentials(
       return false;
     }
     const record = parsed as Record<string, unknown>;
-    const refreshToken =
-      typeof record['refresh_token'] === 'string'
-        ? record['refresh_token'].trim()
-        : '';
-    if (refreshToken.length > 0) return true;
     const accessToken =
       typeof record['access_token'] === 'string'
         ? record['access_token'].trim()
         : '';
-    if (accessToken.length === 0) return false;
+    const refreshToken =
+      typeof record['refresh_token'] === 'string'
+        ? record['refresh_token'].trim()
+        : '';
+    const tokenType =
+      typeof record['token_type'] === 'string'
+        ? record['token_type'].trim()
+        : '';
     const expiryDate = record['expiry_date'];
-    if (expiryDate === undefined) return true;
+    if (
+      accessToken.length === 0 ||
+      refreshToken.length === 0 ||
+      tokenType.length === 0
+    ) {
+      return false;
+    }
+    // Mirrors SharedTokenManager.validateCredentials: a fresh access token or
+    // a valid refresh token string is required before the harness may switch.
     return (
       typeof expiryDate === 'number' &&
       Number.isFinite(expiryDate) &&
-      expiryDate > now
+      expiryDate > 0
     );
   } catch {
     return false;

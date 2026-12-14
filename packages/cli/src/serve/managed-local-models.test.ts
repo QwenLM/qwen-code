@@ -142,6 +142,7 @@ describe('local Managed model catalog', () => {
       JSON.stringify({
         access_token: 'tok-live',
         refresh_token: 'ref-live',
+        token_type: 'Bearer',
         expiry_date: Date.now() + 60_000,
       }),
       { mode: 0o600 },
@@ -161,24 +162,74 @@ describe('local Managed model catalog', () => {
     });
   });
 
-  it('rejects expired non-refreshable OAuth credentials and symlinked credential files', () => {
-    const expiredPath = path.join(isolatedQwenHome, 'oauth_creds.json');
+  it('rejects incomplete, expired non-refreshable, and symlinked OAuth credential files', () => {
+    const credsPath = path.join(isolatedQwenHome, 'oauth_creds.json');
     writeFileSync(
-      expiredPath,
+      credsPath,
       JSON.stringify({
         access_token: 'tok-expired',
+        token_type: 'Bearer',
         expiry_date: Date.now() - 5_000,
       }),
     );
     expect(hasCachedQwenOAuthCredentials()).toBe(false);
     expect(loadManagedLocalModels().models).toEqual([]);
 
+    writeFileSync(
+      credsPath,
+      JSON.stringify({
+        access_token: 'tok-missing-refresh',
+        token_type: 'Bearer',
+        expiry_date: Date.now() + 60_000,
+      }),
+    );
+    expect(hasCachedQwenOAuthCredentials()).toBe(false);
+
+    writeFileSync(
+      credsPath,
+      JSON.stringify({
+        access_token: 'tok-missing-token-type',
+        refresh_token: 'ref',
+        expiry_date: Date.now() + 60_000,
+      }),
+    );
+    expect(hasCachedQwenOAuthCredentials()).toBe(false);
+
+    writeFileSync(
+      credsPath,
+      JSON.stringify({
+        access_token: 'tok-missing-expiry',
+        refresh_token: 'ref',
+        token_type: 'Bearer',
+      }),
+    );
+    expect(hasCachedQwenOAuthCredentials()).toBe(false);
+
+    writeFileSync(
+      credsPath,
+      JSON.stringify({
+        access_token: 'tok-expired-with-refresh',
+        refresh_token: 'ref-live',
+        token_type: 'Bearer',
+        expiry_date: Date.now() - 5_000,
+      }),
+    );
+    expect(hasCachedQwenOAuthCredentials()).toBe(true);
+
     const outside = path.join(isolatedQwenHome, 'outside');
     mkdirSync(outside);
     const realFile = path.join(outside, 'creds.json');
-    writeFileSync(realFile, JSON.stringify({ refresh_token: 'ref-token' }));
-    rmSync(expiredPath);
-    symlinkSync(realFile, expiredPath);
+    writeFileSync(
+      realFile,
+      JSON.stringify({
+        access_token: 'tok-live',
+        refresh_token: 'ref-token',
+        token_type: 'Bearer',
+        expiry_date: Date.now() + 60_000,
+      }),
+    );
+    rmSync(credsPath);
+    symlinkSync(realFile, credsPath);
     expect(hasCachedQwenOAuthCredentials()).toBe(false);
   });
 

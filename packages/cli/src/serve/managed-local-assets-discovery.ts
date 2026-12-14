@@ -122,6 +122,23 @@ function safeUrlHostSummary(rawUrl: string): string {
   }
 }
 
+function sanitizeMcpConfigForInspection(
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...config };
+  for (const key of ['url', 'httpUrl']) {
+    const value = out[key];
+    if (typeof value !== 'string') continue;
+    try {
+      const parsed = new URL(value);
+      out[key] = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    } catch {
+      out[key] = '[invalid-url]';
+    }
+  }
+  return out;
+}
+
 export function discoverUserMcpServers(
   settings: Record<string, unknown>,
   tenantId: string,
@@ -139,7 +156,9 @@ export function discoverUserMcpServers(
   for (const name of Object.keys(rawMap).sort()) {
     const raw = rawMap[name];
     const redactedConfig = isPlainObject(redactedAll[name])
-      ? (redactedAll[name] as Record<string, unknown>)
+      ? sanitizeMcpConfigForInspection(
+          redactedAll[name] as Record<string, unknown>,
+        )
       : {};
     if (!isPlainObject(raw)) {
       candidates.push({

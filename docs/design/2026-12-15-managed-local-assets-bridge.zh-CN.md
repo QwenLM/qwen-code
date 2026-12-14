@@ -106,7 +106,7 @@
 #### 方案
 
 - **真实缓存凭据门控**：
-  - `hasCachedQwenOAuthCredentials()`：以 `O_NOFOLLOW` 只读检查 `<globalQwenDir>/oauth_creds.json`，合法 JSON 中含非空 `access_token` 或 `refresh_token` 时返回 `true`。
+  - `hasCachedQwenOAuthCredentials()`：以 `O_NOFOLLOW` 只读检查 `<globalQwenDir>/oauth_creds.json`，仅当 JSON 满足与 `SharedTokenManager.validateCredentials` 一致的 schema（`access_token`、`refresh_token`、`token_type` 均为非空字符串且 `expiry_date` 为正有限数字）时返回 `true`。
   - `hasCachedQwenSubscriptionCredentials()`：复用 `new QwenSubscriptionSession().isSignedIn()` 并安全兜底返回 `false`。
   - 过滤 `fastOnly`、`voiceOnly`、`visionOnly`、`imageOnly`、`realtimeOnly` 及 `subscriptionChatModel === false`。
 - **确定性消歧编码（`qwen-route:m1:`）**：

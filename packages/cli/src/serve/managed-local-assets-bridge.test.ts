@@ -529,4 +529,45 @@ describe('managed-local-assets-bridge', () => {
       'remoteApi',
     ]);
   });
+
+  it('redacts URL credentials, query tokens, and fragments from inspected MCP configs', async () => {
+    await writeFile(
+      path.join(userQwenDir, 'settings.json'),
+      JSON.stringify({
+        mcpServers: {
+          credUrl: {
+            url: 'https://alice:topsecretpw@mcp.example.com/v1?api_key=querysupersecret#frag',
+          },
+          queryUrl: {
+            url: 'https://mcp.example.com/v2?token=leakme#section',
+          },
+        },
+      }),
+    );
+    const snapshot = await inspectManagedLocalAssets(
+      {
+        dataDirectory: dataDir,
+        tenantId: 'local-tenant',
+        userQwenDir,
+        userSkillsDirs: [userSkillsDir],
+      },
+      { workspaceId: 'ws-redact' },
+    );
+    const serialized = JSON.stringify(snapshot);
+    expect(serialized).not.toContain('topsecretpw');
+    expect(serialized).not.toContain('querysupersecret');
+    expect(serialized).not.toContain('leakme');
+    expect(serialized).not.toContain('alice');
+    const credUrl = snapshot.mcpServers.find((m) => m.name === 'credUrl');
+    const queryUrl = snapshot.mcpServers.find((m) => m.name === 'queryUrl');
+    expect(credUrl).toMatchObject({
+      compatible: false,
+      redactedConfig: { url: 'https://mcp.example.com/v1' },
+    });
+    expect(queryUrl).toMatchObject({
+      compatible: true,
+      summary: 'https://mcp.example.com/v2',
+      redactedConfig: { url: 'https://mcp.example.com/v2' },
+    });
+  });
 });

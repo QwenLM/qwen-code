@@ -107,7 +107,7 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
 #### Solution
 
 - **Credential-aware gating**:
-  - `hasCachedQwenOAuthCredentials()`: `O_NOFOLLOW` regular-file read of `<globalQwenDir>/oauth_creds.json`; returns `true` iff valid JSON contains a non-empty `access_token` or `refresh_token`.
+  - `hasCachedQwenOAuthCredentials()`: `O_NOFOLLOW` regular-file read of `<globalQwenDir>/oauth_creds.json`; returns `true` iff the JSON satisfies the same schema `SharedTokenManager.validateCredentials` requires (`access_token`, `refresh_token`, and `token_type` non-empty strings plus a positive finite numeric `expiry_date`).
   - `hasCachedQwenSubscriptionCredentials()`: delegates to `new QwenSubscriptionSession().isSignedIn()` with safe fallback to `false`.
   - Filter out `fastOnly`, `voiceOnly`, `visionOnly`, `imageOnly`, `realtimeOnly`, and `subscriptionChatModel === false`.
 - **Deterministic disambiguation (`qwen-route:m1:`)**:
