@@ -176,7 +176,8 @@ export function SessionRowMeta({
     needsContinuation,
     worktreeLabel: branchLabel,
   });
-  const shortTime = hasSecondaryMeta ? activity?.short : undefined;
+  const shortTime =
+    hasSecondaryMeta || Boolean(stackMarker) ? activity?.short : undefined;
   const showSecondary = Boolean(details) || hasSecondaryMeta;
 
   return (
