@@ -227,6 +227,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.refresh': '重新整理',
   'managed.empty': '暫無託管任務。',
   'managed.loading': '載入中…',
+  'managed.toolDetails.inputTooLarge': '參數過大，無法顯示。',
+  'managed.toolDetails.mediaOmitted': '結果中的圖片和檔案未顯示。',
   'managed.listLoadFailed': '託管會話載入失敗。',
   'managed.listRetry': '重新載入會話',
   'managed.errorDetails': (v) =>

@@ -16,7 +16,7 @@ import type { Content, Part } from '@google/genai';
 import {
   SYSTEM_REMINDER_OPEN,
   SYSTEM_REMINDER_CLOSE,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import {
   isRewindableTurn,
   rewindableTurns,
