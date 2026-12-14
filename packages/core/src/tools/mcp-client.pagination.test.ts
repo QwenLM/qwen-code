@@ -10,6 +10,7 @@ import {
   listMcpPrompts,
   listMcpResources,
   MCP_MAX_TOOL_LIST_PAGES,
+  discoveryPageOptions,
 } from './mcp-client.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
@@ -229,5 +230,35 @@ describe('MCP prompts/list and resources/list pagination', () => {
     expect(mockDebugLogger.warn).toHaveBeenCalledWith(
       expect.stringContaining('failed on a later page'),
     );
+  });
+
+  it('counts the page budget from the earliest start and in whole ms', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const cfg = { httpUrl: 'http://x', discoveryTimeoutMs: 4096 };
+      // A teardown before connect started the timer 1.5 s earlier.
+      const { deadline } = discoveryPageOptions(cfg, [8_500, 9_900]);
+      expect(deadline).toBe(8_500 + 3276);
+      // A start older than the whole budget is ignored.
+      expect(discoveryPageOptions(cfg, [1_000]).deadline).toBe(10_000 + 3276);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fetches page 2 with a fractional-budget timeout', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ prompts: [{ name: 'a' }], nextCursor: 'p2' })
+      .mockResolvedValueOnce({ prompts: [{ name: 'b' }] });
+    const result = await listMcpPrompts(
+      'custom',
+      legacyClient({ prompts: {} }, request),
+      discoveryPageOptions({ httpUrl: 'http://x', discoveryTimeoutMs: 4096 }, [
+        undefined,
+      ]),
+    );
+    expect(result.map((p) => p.name)).toEqual(['a', 'b']);
   });
 });

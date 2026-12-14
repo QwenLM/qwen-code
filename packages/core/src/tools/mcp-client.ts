@@ -708,7 +708,7 @@ export class McpClient {
    */
   async discover(
     cliConfig: Config,
-    opts?: { preserveStatusOnFailure?: boolean },
+    opts?: { preserveStatusOnFailure?: boolean; discoveryStartedAt?: number },
   ): Promise<void> {
     // legacy
     // `discover()` path (used by non-pool sessions and any direct
@@ -726,7 +726,10 @@ export class McpClient {
     // to applying filters; pool callers explicitly opt out.
     const { tools, prompts, resources } = await this.discoverAndReturn(
       cliConfig,
-      { preserveStatusOnFailure: opts?.preserveStatusOnFailure },
+      {
+        preserveStatusOnFailure: opts?.preserveStatusOnFailure,
+        discoveryStartedAt: opts?.discoveryStartedAt,
+      },
     );
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
@@ -787,12 +790,15 @@ export class McpClient {
    *   inconsistently across sessions).
    * @param opts.preserveStatusOnFailure Skip the DISCONNECTED flip.
    *   See `discover()`. Defaults to `false`.
+   * @param opts.discoveryStartedAt When the caller's discovery timer
+   *   started, if before `connect()`; paging counts from it.
    */
   async discoverAndReturn(
     cliConfig: Config,
     opts?: {
       applyConfigFilters?: boolean;
       preserveStatusOnFailure?: boolean;
+      discoveryStartedAt?: number;
     },
   ): Promise<{
     tools: DiscoveredMCPTool[];
@@ -809,10 +815,10 @@ export class McpClient {
       // requests by JSON-RPC id) to save round-trips per server at startup.
       // Each helper retries transient errors internally, then swallows
       // permanent errors and returns [], so Promise.all never rejects here.
-      const pageOptions = discoveryPageOptions(
-        this.serverConfig,
+      const pageOptions = discoveryPageOptions(this.serverConfig, [
+        opts?.discoveryStartedAt,
         this.connectStartedAt,
-      );
+      ]);
       const [prompts, resources, toolDiscovery] = await Promise.all([
         listMcpPrompts(this.serverName, this.client, pageOptions),
         listMcpResources(this.serverName, this.client, pageOptions),
@@ -1575,7 +1581,7 @@ export async function connectAndDiscover(
     };
 
     // Attempt to discover prompts, resources, and tools
-    const pageOptions = discoveryPageOptions(mcpServerConfig, startedAt);
+    const pageOptions = discoveryPageOptions(mcpServerConfig, [startedAt]);
     const prompts = await discoverPrompts(
       mcpServerName,
       mcpClient,
@@ -2032,22 +2038,25 @@ export interface ListPagesOptions {
 }
 
 /**
- * Discovery runs under `discoveryTimeoutFor(cfg)`, timed from before the
- * connect, and a timeout drops the whole server, tools included. Later
- * prompt/resource pages must finish by 80% of that budget, counted from
- * `startedAt`, so registration still fits; a partial list is better than a
- * disconnected server. A `startedAt` older than the budget can't be under
- * the same timer, so the walk counts from now instead.
+ * Discovery runs under `discoveryTimeoutFor(cfg)`, timed by the caller from
+ * before the connect, and a timeout drops the whole server, tools included.
+ * Later prompt/resource pages must finish by 80% of that budget, counted
+ * from the earliest known start, so registration still fits; a partial list
+ * is better than a disconnected server. A start older than the whole budget
+ * can't be under the same timer and is ignored.
  */
-function discoveryPageOptions(
+export function discoveryPageOptions(
   cfg: MCPServerConfig,
-  startedAt: number | undefined,
+  startedAt: Array<number | undefined>,
 ): ListPagesOptions {
   const budgetMs = discoveryTimeoutFor(cfg);
   const now = Date.now();
-  const anchor =
-    startedAt !== undefined && now - startedAt < budgetMs ? startedAt : now;
-  return { deadline: anchor + budgetMs * 0.8 };
+  const starts = startedAt.filter(
+    (t): t is number => t !== undefined && now - t < budgetMs,
+  );
+  const anchor = starts.length > 0 ? Math.min(...starts) : now;
+  // Whole milliseconds: `AbortSignal.timeout` rejects fractional delays.
+  return { deadline: anchor + Math.floor(budgetMs * 0.8) };
 }
 
 /**

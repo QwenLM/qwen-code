@@ -389,6 +389,8 @@ export interface McpClientManagerOptions {
  */
 export class McpClientManager {
   private clients: Map<string, McpClient> = new Map();
+  /** When each server's current discovery timer started. */
+  private discoveryTimerStarts = new Map<string, number>();
   private readonly toolRegistry: ToolRegistry;
   private readonly cliConfig: Config;
   private discoveryState: MCPDiscoveryState = MCPDiscoveryState.NOT_STARTED;
@@ -1437,7 +1439,9 @@ export class McpClientManager {
 
     try {
       await client.connect();
-      await client.discover(cliConfig);
+      await client.discover(cliConfig, {
+        discoveryStartedAt: this.discoveryTimerStarts.get(serverName),
+      });
       // Record the connected-config key of the config this client is now
       // connected with, so the incremental reconcile can detect a later
       // in-place config change and reconnect (mirrors the pool path's
@@ -2432,6 +2436,7 @@ export class McpClientManager {
   ): Promise<T> {
     const timeoutMs = this.discoveryTimeoutFor(serverConfig);
     let timedOut = false;
+    this.discoveryTimerStarts.set(serverName, Date.now());
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(async () => {
         timedOut = true;
