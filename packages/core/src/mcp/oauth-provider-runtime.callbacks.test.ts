@@ -574,20 +574,26 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     );
   });
 
-  it('rejects a portless loopback redirectUri instead of advertising a port nothing binds', async () => {
-    const listenCalls = stubListenWithoutBinding();
-    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
-    await expect(
-      provider.authenticate('portless-server', {
-        enabled: true,
-        clientId: 'pl-client',
-        authorizationUrl: 'https://auth.example.com/authorize',
-        tokenUrl: 'https://auth.example.com/token',
-        redirectUri: 'http://localhost/oauth/callback',
-      }),
-    ).rejects.toThrow(/must include an explicit port/i);
-    expect(listenCalls).toHaveLength(0);
-  });
+  it.each([
+    'http://localhost/oauth/callback',
+    'http://localhost:0/oauth/callback',
+  ])(
+    'rejects a loopback redirectUri with no usable port: %s',
+    async (redirectUri) => {
+      const listenCalls = stubListenWithoutBinding();
+      const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+      await expect(
+        provider.authenticate('portless-server', {
+          enabled: true,
+          clientId: 'pl-client',
+          authorizationUrl: 'https://auth.example.com/authorize',
+          tokenUrl: 'https://auth.example.com/token',
+          redirectUri,
+        }),
+      ).rejects.toThrow(/must include an explicit port/i);
+      expect(listenCalls).toHaveLength(0);
+    },
+  );
 
   it.each([
     [

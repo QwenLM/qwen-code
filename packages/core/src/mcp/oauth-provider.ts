@@ -359,9 +359,10 @@ function resolveCallbackBinding(
         explicitRedirectUri: config.redirectUri,
       };
     }
-    if (!parsed.port) {
+    if (!parsed.port || Number(parsed.port) === 0) {
       // Binding 7777 while advertising :80/:443 sends the browser somewhere
-      // nothing listens, and the flow dies on the callback timeout.
+      // nothing listens, and the flow dies on the callback timeout. :0 parses
+      // as an explicit port but is equally unusable in a browser.
       throw new Error(
         `OAuth redirectUri "${config.redirectUri}" must include an explicit port ` +
           `(for example http://localhost:${OAUTH_REDIRECT_PORT}${OAUTH_REDIRECT_PATH}); ` +
