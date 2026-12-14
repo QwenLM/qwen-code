@@ -4392,7 +4392,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.compressing': 'Compressing…',
   'contextUsage.compressed': 'Compression completed. Context usage refreshed.',
   'contextUsage.compressedUnknown':
-    'Compression completed. Context usage will be observed on the next turn.',
+    'Compression completed. Context usage refreshed.',
   'managed.compression.unconfirmed':
     'Compression is unconfirmed. Check its status before continuing.',
   'managed.compression.recoveryBlocked': 'Compression is waiting for recovery.',
