@@ -90,7 +90,7 @@ function isBatchLimitRejectedError(error: unknown): boolean {
 function resolveBatchChunkLimit(configured: number | undefined): number {
   return typeof configured === 'number' &&
     Number.isInteger(configured) &&
-    configured >= 2
+    configured >= 1
     ? configured
     : SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES;
 }

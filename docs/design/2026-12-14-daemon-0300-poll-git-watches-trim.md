@@ -65,7 +65,7 @@ Strictly out of scope (owned by sibling slices):
 
 1. **Linked-worktree Git status cache (`worktree-git-cache.ts` + `workspace-git.ts`)**:
    - Raise `WORKTREE_GIT_CACHE_TTL_MS` from `2_000` to `10_000` and introduce `WORKTREE_SUPPORT_CACHE_TTL_MS = 30_000` for `isBranchWorktreeCreationSupported`.
-   - Extract `packages/cli/src/serve/routes/worktree-git-cache.ts` to compute an async, `O_NOFOLLOW | O_NONBLOCK`, bounded git metadata fingerprint covering `<gitDir>/HEAD`, `<gitDir>/index`, `<gitDir>/logs/HEAD`, `<commonDir>/packed-refs`, `<commonDir>/refs/stash`, the current branch ref, its upstream remote-tracking ref (resolved from `branch.<name>.remote/merge` in the git config), and in-progress operation markers (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG`).
+   - Extract `packages/cli/src/serve/routes/worktree-git-cache.ts` to compute an async, `O_NOFOLLOW | O_NONBLOCK`, bounded git metadata fingerprint covering `<gitDir>/HEAD`, `<gitDir>/index`, `<gitDir>/logs/HEAD`, `<commonDir>/packed-refs`, `<commonDir>/refs/stash`, `<commonDir>/config`, `<gitDir>/config.worktree`, `<commonDir>/info/exclude`, `<commonDir>/reftable/tables.list`, `<gitDir>/reftable/tables.list`, the current branch ref, its upstream remote-tracking ref (resolved from `branch.<name>.remote/merge` in the git config), and in-progress operation markers (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG`).
    - The derived upstream ref path is memoized per `(commonDir, gitDir, headRef)` keyed by the two config files' `statSigAsync` signatures, so warm hits do not re-read or re-parse git config; only the upstream ref stat stays in the per-poll stat set. Config parsing follows Git on case-insensitive section names with case-sensitive subsections, legacy `[branch.x]`, first `branch.<name>.merge` wins, unquoted inline comment stripping, `remote = .` local upstreams, and per-worktree `config.worktree`.
    - Capture the fingerprint **before** calling `getGitWorkingTreeStatus(gitCwd)` so mid-flight git mutations cannot poison the cache. Any metadata fingerprint mismatch (including a background fetch advancing the upstream remote-tracking ref) invalidates immediately within the 10s TTL window; `wait=1` always bypasses cache.
    - Expose `invalidateWorktreeGitCache(cwd)` and invoke it alongside `invalidateGitBranchesCache(cwd)` from git write routes in `workspace-git-branches.ts` (checkout, create branch, push, pull, commit).
@@ -87,19 +87,20 @@ Strictly out of scope (owned by sibling slices):
    - Advertise `limits.maxSessionLiveStateBatchWorkspaces` from `GET /capabilities` (`packages/cli/src/serve/routes/capabilities.ts`, `packages/cli/src/serve/types.ts`, `packages/sdk-typescript/src/daemon/capabilities-types.ts`).
    - Update `docs/developers/qwen-serve-protocol.md`, `docs/developers/daemon/13-sdk-daemon-client.md`, and contract tests accordingly.
 2. **Capability-aware Web Shell chunking with safe downgrade**:
-   - Add optional `maxBatchWorkspaces?: number` to `useWorkspaceSessionLiveState` and wire `capabilities?.limits?.maxSessionLiveStateBatchWorkspaces` from `WebShellSidebar.tsx`, `use-app-workspace-live-state.ts`, and `SessionOverviewPanel.tsx`.
+   - Add optional `maxBatchWorkspaces?: number` to `useWorkspaceSessionLiveState` and wire `capabilities?.limits?.maxSessionLiveStateBatchWorkspaces` from `WebShellSidebar.tsx`, `use-app-workspace-live-state.ts`, and `SessionOverviewPanel.tsx`. Any configured value `>= 1` is honored (`1` disables batching and uses single-workspace reads).
    - Default to `SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES = 20` when the field is absent (older daemons remain 100% compatible).
    - If a chunk larger than 20 ever receives HTTP 400 `invalid_session_live_state_batch_request`, dynamically downgrade the effective batch limit to 20 and retry the split chunks without failing the poll cycle.
 
 ### 4. Expected `generation/start` Abort Log Downgrade
 
-1. Extract `packages/cli/src/acp-integration/generation-cancel.ts` with `isExpectedGenerationAbort(controllerSignal, error)`:
-   - Returns `true` **only** when `controllerSignal.aborted === true` (client/session-initiated cancel, never `AbortSignal.timeout`) **and** `error` matches `controllerSignal.reason`, `isAbortError(error)`, or an abort error in its `.cause` chain (bounded depth 4).
+1. Extract `packages/cli/src/acp-integration/generation-cancel.ts` with `isExpectedGenerationAbort(controllerSignal, error)` and `CLIENT_GENERATION_CANCEL_REASON`:
+   - The cancel RPC handlers abort the generation controller with the frozen `CLIENT_GENERATION_CANCEL_REASON` marker; teardown aborts (`beginManagedShutdown`/`closeSession`/`disposeSessions`) keep their original reasons without the marker.
+   - Returns `true` **only** when `controllerSignal.aborted === true` with `controllerSignal.reason === CLIENT_GENERATION_CANCEL_REASON` (client/session-initiated cancel, never `AbortSignal.timeout` or teardown) **and** `error` matches `controllerSignal.reason`, `isAbortError(error)`, or an abort error in its `.cause` chain (bounded depth 4).
 2. In `acpAgent.ts` (`sessionGenerationStart` and `workspaceGenerationStart`):
    - When `isExpectedGenerationAbort(controller.signal, err)` is `true`, log once via `debugLogger.debug(...)` and resolve cleanly with `{ sessionId, requestId, cancelled: true }` / `{ requestId, cancelled: true }` instead of throwing into `@agentclientprotocol/sdk`.
    - All timeouts (`controller.signal.aborted === false`) and non-abort errors continue to reject and log normally.
 3. In `packages/acp-bridge/src/session-control-plane.ts`:
-   - In both `startSessionGeneration` and `startWorkspaceGeneration`, if an unsettled response carries `cancelled === true`, close the queue cleanly without throwing `Malformed generation completion`.
+   - In both `startSessionGeneration` and `generateWorkspaceContent`, if an unsettled response carries `cancelled === true`, close the queue cleanly without throwing the branch's malformed-completion error (`Malformed generation completion` for session, `Malformed workspace generation completion` for workspace).
 
 ## Design Decisions and Rationale
 

@@ -201,6 +201,7 @@ export function registerWorkspaceQualifiedGitRoutes(
               worktreeRoot,
             ]),
             base.repoTop,
+            base.checkoutCwd,
             () => isBranchWorktreeCreationSupported(base, worktreeRoot),
             wait,
           ));

@@ -73,9 +73,15 @@ type SupportSlot =
       kind: 'value';
       value: boolean;
       repoTop: string | null;
+      checkoutCwd: string | null;
       expiresAt: number;
     }
-  | { kind: 'promise'; promise: Promise<boolean> };
+  | {
+      kind: 'promise';
+      promise: Promise<boolean>;
+      repoTop: string | null;
+      checkoutCwd: string | null;
+    };
 
 async function readBoundedTextFile(
   filePath: string,
@@ -370,6 +376,11 @@ export async function readWorktreeGitMetaFingerprint(
     path.join(gitDir, 'logs', 'HEAD'),
     path.join(commonDir, 'packed-refs'),
     path.join(commonDir, 'refs', 'stash'),
+    path.join(commonDir, 'config'),
+    path.join(gitDir, 'config.worktree'),
+    path.join(commonDir, 'info', 'exclude'),
+    path.join(commonDir, 'reftable', 'tables.list'),
+    path.join(gitDir, 'reftable', 'tables.list'),
     ...GIT_OPERATION_SENTINELS.map((name) => path.join(gitDir, name)),
     ...(headRef ? [path.join(commonDir, headRef)] : []),
     ...(upstreamRefPath ? [upstreamRefPath] : []),
@@ -486,6 +497,7 @@ export class WorktreeGitCache {
   getSupport(
     key: string,
     repoTop: string | null,
+    checkoutCwd: string | null,
     load: () => Promise<boolean>,
     force = false,
   ): Promise<boolean> {
@@ -499,7 +511,12 @@ export class WorktreeGitCache {
     }
     const epochBefore = this.epoch;
     const promise = load();
-    const slot: SupportSlot = { kind: 'promise', promise };
+    const slot: SupportSlot = {
+      kind: 'promise',
+      promise,
+      repoTop,
+      checkoutCwd,
+    };
     setBoundedLru(this.supportCache, key, slot, WORKTREE_GIT_CACHE_MAX_ENTRIES);
     void promise.then(
       (value) => {
@@ -514,6 +531,7 @@ export class WorktreeGitCache {
               kind: 'value',
               value,
               repoTop,
+              checkoutCwd,
               expiresAt: Date.now() + WORKTREE_SUPPORT_CACHE_TTL_MS,
             },
             WORKTREE_GIT_CACHE_MAX_ENTRIES,
@@ -559,20 +577,23 @@ export class WorktreeGitCache {
         this.statusCache.delete(key);
       }
     }
-    for (const [key, entry] of this.supportCache.entries()) {
-      if (entry.kind === 'promise') {
-        if (key.includes(resolved) || key.includes(realCwd)) {
-          this.supportCache.delete(key);
-        }
-        continue;
+    const supportSlotMatches = (
+      repoTop: string | null,
+      checkoutCwd: string | null,
+    ): boolean => {
+      if (repoTop !== null && (repoTop === resolved || repoTop === realCwd)) {
+        return true;
       }
-      if (
-        entry.repoTop === null ||
-        entry.repoTop === resolved ||
-        entry.repoTop === realCwd ||
-        key.includes(resolved) ||
-        key.includes(realCwd)
-      ) {
+      if (checkoutCwd !== null) {
+        const candidate = path.resolve(checkoutCwd);
+        if (candidate === resolved || candidate === realCwd) {
+          return true;
+        }
+      }
+      return false;
+    };
+    for (const [key, entry] of this.supportCache.entries()) {
+      if (supportSlotMatches(entry.repoTop, entry.checkoutCwd)) {
         this.supportCache.delete(key);
       }
     }

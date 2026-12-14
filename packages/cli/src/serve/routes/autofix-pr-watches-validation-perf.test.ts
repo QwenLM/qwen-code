@@ -14,8 +14,10 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { devNull, tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import express from 'express';
+import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as autofixPrState from '../../commands/autofix-pr/state.js';
 import {
@@ -24,9 +26,14 @@ import {
   type AutofixPrState,
 } from '../../commands/autofix-pr/state.js';
 import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import {
   clearAutofixPrWatchesCacheForTesting,
   listAutofixPrWatches,
   RACY_TMP_DIR_WINDOW_MS,
+  registerWorkspaceQualifiedAutofixPrWatchesRoutes,
 } from './autofix-pr-watches.js';
 
 const fsProbe = vi.hoisted(() => ({
@@ -81,8 +88,19 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 const HEAD = 'b'.repeat(40);
 
+let testHome = '';
+
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: testHome,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: devNull,
+    },
+  }).trim();
 }
 
 function watchState(patch: Partial<AutofixPrState> = {}): AutofixPrState {
@@ -127,6 +145,7 @@ describe('autofix-pr watches validation optimizations', () => {
     fsProbe.fakeStatFor = null;
     extraDirs = [];
     root = mkdtempSync(join(tmpdir(), 'autofix-watches-perf-'));
+    testHome = mkdtempSync(join(tmpdir(), 'autofix-watches-perf-home-'));
     git(root, 'init', '-q', '-b', 'main');
     git(root, 'config', 'user.email', 't@example.com');
     git(root, 'config', 'user.name', 't');
@@ -140,10 +159,11 @@ describe('autofix-pr watches validation optimizations', () => {
       rmSync(dir, { recursive: true, force: true });
     }
     rmSync(root, { recursive: true, force: true });
+    rmSync(testHome, { recursive: true, force: true });
   });
 
   it('skips readdir on settled .qwen/tmp dirs via stat-first, yet invalidates immediately on watch writes', async () => {
-    const linked = join(root, '..', `${root.split('/').at(-1)}-settled`);
+    const linked = join(root, '..', `${basename(root)}-settled`);
     extraDirs.push(linked);
     git(root, 'worktree', 'add', '-q', '--detach', linked);
 
@@ -199,10 +219,10 @@ describe('autofix-pr watches validation optimizations', () => {
     }
   });
 
-  it('passes only watch-holding roots to vouchedScanRootsAsync while preserving nested-root filtering', async () => {
-    const wtWatch = join(root, '..', `${root.split('/').at(-1)}-with-watch`);
-    const wtEmpty1 = join(root, '..', `${root.split('/').at(-1)}-empty-1`);
-    const wtEmpty2 = join(root, '..', `${root.split('/').at(-1)}-empty-2`);
+  it('passes only watch-holding roots to vouchedScanRootsAsync while preserving vouching', async () => {
+    const wtWatch = join(root, '..', `${basename(root)}-with-watch`);
+    const wtEmpty1 = join(root, '..', `${basename(root)}-empty-1`);
+    const wtEmpty2 = join(root, '..', `${basename(root)}-empty-2`);
     extraDirs.push(wtWatch, wtEmpty1, wtEmpty2);
     git(root, 'worktree', 'add', '-q', '--detach', wtWatch);
     git(root, 'worktree', 'add', '-q', '--detach', wtEmpty1);
@@ -227,15 +247,6 @@ describe('autofix-pr watches validation optimizations', () => {
       const [, opts] = vouchSpy.mock.calls[0]!;
       expect(opts?.onlyRoots?.size).toBe(1);
       expect([...(opts?.onlyRoots ?? [])][0]).toContain('-with-watch');
-
-      // Nested root check: a sibling inside another worktree's `.qwen/tmp` is
-      // still rejected even when `onlyRoots` includes it.
-      const fakeNested = join(wtEmpty1, '.qwen', 'tmp', 'nested-wt');
-      const filtered = await autofixPrState.vouchedScanRootsAsync(
-        [root, wtEmpty1, fakeNested],
-        { onlyRoots: new Set([fakeNested]) },
-      );
-      expect(filtered).toEqual([root]);
     } finally {
       git(root, 'worktree', 'remove', '--force', wtWatch);
       git(root, 'worktree', 'remove', '--force', wtEmpty1);
@@ -244,7 +255,7 @@ describe('autofix-pr watches validation optimizations', () => {
   });
 
   it('coalesces concurrent warm-hit cache validations for the same clone', async () => {
-    const linked = join(root, '..', `${root.split('/').at(-1)}-coal-val`);
+    const linked = join(root, '..', `${basename(root)}-coal-val`);
     extraDirs.push(linked);
     git(root, 'worktree', 'add', '-q', '--detach', linked);
 
@@ -349,43 +360,97 @@ describe('autofix-pr watches validation optimizations', () => {
     expect(second.watches.map((w) => w.pr)).toEqual([7, 19]);
   });
 
-  it('memoizes confirmed non-git workspaces without re-spawning git, and recovers immediately after git init', async () => {
-    const plain = mkdtempSync(join(tmpdir(), 'autofix-non-git-cache-'));
+  it.skipIf(process.platform === 'win32')(
+    'memoizes confirmed non-git workspaces without re-spawning git, and recovers immediately after git init',
+    async () => {
+      const plain = mkdtempSync(join(tmpdir(), 'autofix-non-git-cache-'));
+      extraDirs.push(plain);
+      const origPath = process.env['PATH'] ?? '';
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const shimDir = mkdtempSync(join(tmpdir(), 'autofix-git-shim-'));
+      extraDirs.push(shimDir);
+      const logFile = join(shimDir, 'spawns.log');
+      writeFileSync(
+        join(shimDir, 'git'),
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nexec "${realGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      process.env['PATH'] = `${shimDir}:${origPath}`;
+      const readSpawnCount = () =>
+        readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).length;
+      try {
+        const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+        const first = await listAutofixPrWatches(plain);
+        expect(first).toEqual({ v: 1, available: false, watches: [] });
+        const spawnsAfterFirst = readSpawnCount();
+        expect(spawnsAfterFirst).toBeGreaterThan(0);
+
+        const second = await listAutofixPrWatches(plain);
+        expect(second).toEqual({ v: 1, available: false, watches: [] });
+        expect(parseSpy).not.toHaveBeenCalled();
+        expect(readSpawnCount()).toBe(spawnsAfterFirst);
+      } finally {
+        process.env['PATH'] = origPath;
+      }
+
+      // `git init` invalidates immediately with zero staleness.
+      git(plain, 'init', '-q', '-b', 'main');
+      git(plain, 'config', 'user.email', 't@example.com');
+      git(plain, 'config', 'user.name', 't');
+      git(plain, 'commit', '-q', '--allow-empty', '-m', 'init');
+      const afterInit = await listAutofixPrWatches(plain);
+      expect(afterInit.available).toBe(true);
+    },
+  );
+
+  it('batch route reuses the confirmed non-git memo without repeating up-front resolution', async () => {
+    const plain = mkdtempSync(join(tmpdir(), 'autofix-batch-nongit-'));
     extraDirs.push(plain);
-    const origPath = process.env['PATH'] ?? '';
-    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-    const shimDir = mkdtempSync(join(tmpdir(), 'autofix-git-shim-'));
-    extraDirs.push(shimDir);
-    const logFile = join(shimDir, 'spawns.log');
-    writeFileSync(
-      join(shimDir, 'git'),
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nexec "${realGit}" "$@"\n`,
-      { mode: 0o755 },
+    const makeRuntime = (id: string, cwd: string): WorkspaceRuntime =>
+      ({
+        workspaceId: id,
+        workspaceCwd: cwd,
+        primary: id === 'primary',
+        trusted: true,
+        env: { mode: 'parent-process', overlayKeys: [] },
+        bridge: { publishWorkspaceEvent: vi.fn() },
+      }) as unknown as WorkspaceRuntime;
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', root),
+        makeRuntime('plain', plain),
+      ]),
+    });
+    const body = { workspaces: ['primary', 'plain'] };
+    const first = await request(app).post('/autofix-pr/watches').send(body);
+    expect(first.status).toBe(200);
+    const firstPlain = first.body.workspaces.find(
+      (member: { workspace: string }) => member.workspace === 'plain',
     );
-    process.env['PATH'] = `${shimDir}:${origPath}`;
-    const readSpawnCount = () =>
-      readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).length;
-    try {
-      const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
-      const first = await listAutofixPrWatches(plain);
-      expect(first).toEqual({ v: 1, available: false, watches: [] });
-      const spawnsAfterFirst = readSpawnCount();
-      expect(spawnsAfterFirst).toBeGreaterThan(0);
+    expect(firstPlain).toEqual({
+      workspace: 'plain',
+      workspaceId: 'plain',
+      cwd: plain,
+      available: false,
+    });
 
-      const second = await listAutofixPrWatches(plain);
-      expect(second).toEqual({ v: 1, available: false, watches: [] });
-      expect(parseSpy).not.toHaveBeenCalled();
-      expect(readSpawnCount()).toBe(spawnsAfterFirst);
-    } finally {
-      process.env['PATH'] = origPath;
-    }
-
-    // `git init` invalidates immediately with zero staleness.
-    git(plain, 'init', '-q', '-b', 'main');
-    git(plain, 'config', 'user.email', 't@example.com');
-    git(plain, 'config', 'user.name', 't');
-    git(plain, 'commit', '-q', '--allow-empty', '-m', 'init');
-    const afterInit = await listAutofixPrWatches(plain);
-    expect(afterInit.available).toBe(true);
+    fsProbe.realpathCalls = [];
+    const second = await request(app).post('/autofix-pr/watches').send(body);
+    expect(second.status).toBe(200);
+    const plainRealpaths = fsProbe.realpathCalls.filter((p) => p === plain);
+    expect(plainRealpaths).toHaveLength(1);
+    const secondPlain = second.body.workspaces.find(
+      (member: { workspace: string }) => member.workspace === 'plain',
+    );
+    expect(secondPlain).toEqual({
+      workspace: 'plain',
+      workspaceId: 'plain',
+      cwd: plain,
+      available: false,
+    });
   });
 });

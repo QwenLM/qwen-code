@@ -65,7 +65,7 @@
 
 1. **关联 worktree Git 状态缓存（`worktree-git-cache.ts` + `workspace-git.ts`）**：
    - 将 `WORKTREE_GIT_CACHE_TTL_MS` 从 `2_000` 提升至 `10_000`，并为 `isBranchWorktreeCreationSupported` 单独引入 `WORKTREE_SUPPORT_CACHE_TTL_MS = 30_000`。
-   - 抽离 `packages/cli/src/serve/routes/worktree-git-cache.ts`，使用全异步、`O_NOFOLLOW | O_NONBLOCK` 有界读取计算 git 元数据指纹，覆盖 `<gitDir>/HEAD`、`<gitDir>/index`、`<gitDir>/logs/HEAD`、`<commonDir>/packed-refs`、`<commonDir>/refs/stash`、当前分支 ref、经 git 配置 `branch.<name>.remote/merge` 解析出的 upstream 远程跟踪 ref，以及进行中操作标记（`MERGE_HEAD`、`REBASE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`BISECT_LOG`）。
+   - 抽离 `packages/cli/src/serve/routes/worktree-git-cache.ts`，使用全异步、`O_NOFOLLOW | O_NONBLOCK` 有界读取计算 git 元数据指纹，覆盖 `<gitDir>/HEAD`、`<gitDir>/index`、`<gitDir>/logs/HEAD`、`<commonDir>/packed-refs`、`<commonDir>/refs/stash`、`<commonDir>/config`、`<gitDir>/config.worktree`、`<commonDir>/info/exclude`、`<commonDir>/reftable/tables.list`、`<gitDir>/reftable/tables.list`、当前分支 ref、经 git 配置 `branch.<name>.remote/merge` 解析出的 upstream 远程跟踪 ref，以及进行中操作标记（`MERGE_HEAD`、`REBASE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`BISECT_LOG`）。
    - 解析出的 upstream ref 路径按 `(commonDir, gitDir, headRef)` 并以两个 config 文件的 `statSigAsync` 签名为键做 memo，热命中不再重读或重解析 git 配置，每次轮询只保留 upstream ref 的 stat。配置解析对齐 Git：section 名大小写不敏感、subsection 大小写敏感、兼容旧式 `[branch.x]`、first `branch.<name>.merge` 生效、剥离未加引号的行内注释、支持 `remote = .` 本地 upstream 与 per-worktree `config.worktree`。
    - 在调用 `getGitWorkingTreeStatus(gitCwd)` **之前**采样指纹，防止探测期间的并发变更污染缓存。10 秒 TTL 窗口内一旦元数据指纹变化（包括后台 fetch 推进 upstream 远程跟踪 ref）立即失效；`wait=1` 始终强制跳过缓存。
    - 导出 `invalidateWorktreeGitCache(cwd)`，并在 `workspace-git-branches.ts` 全部 git 写操作路由（checkout、建分支、push、pull、commit）中与 `invalidateGitBranchesCache(cwd)` 同步调用。
@@ -86,19 +86,20 @@
    - `packages/cli/src/serve/routes/session.ts` 的 `POST /sessions/live-state` 校验改用 `MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES`。
    - 通过 `GET /capabilities` 广播 `limits.maxSessionLiveStateBatchWorkspaces`（同步更新 `capabilities.ts`、`serve/types.ts`、`sdk-typescript/src/daemon/capabilities-types.ts`、协议文档与契约测试）。
 2. **Web Shell 基于 capabilities 的自适应分块与安全降级**：
-   - 为 `useWorkspaceSessionLiveState` 增加可选参数 `maxBatchWorkspaces?: number`，并在 `WebShellSidebar.tsx`、`use-app-workspace-live-state.ts` 与 `SessionOverviewPanel.tsx` 透传 `capabilities?.limits?.maxSessionLiveStateBatchWorkspaces`。
+   - 为 `useWorkspaceSessionLiveState` 增加可选参数 `maxBatchWorkspaces?: number`，并在 `WebShellSidebar.tsx`、`use-app-workspace-live-state.ts` 与 `SessionOverviewPanel.tsx` 透传 `capabilities?.limits?.maxSessionLiveStateBatchWorkspaces`。任意 `>= 1` 的配置值都会生效（`1` 表示禁用批量、改用单工作区读取）。
    - 该字段缺失时默认回退至 `SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES = 20`，确保连接旧版 daemon 零 400 报错。
    - 若超过 20 个 workspace 的批次意外收到 HTTP 400 `invalid_session_live_state_batch_request`，运行时自动将有效分块上限降级为 20 并拆分重试，不中断轮询周期。
 
 ### 4. `generation/start` 预期取消日志降级
 
-1. 新增独立小模块 `packages/cli/src/acp-integration/generation-cancel.ts`，导出 `isExpectedGenerationAbort(controllerSignal, error)`：
-   - **仅当** `controllerSignal.aborted === true`（客户端/会话显式取消，不包含 `AbortSignal.timeout` 超时）**且**错误匹配 `controllerSignal.reason`、`isAbortError(error)` 或有界深度（4 层）`.cause` 链中的中止错误时返回 `true`。
+1. 新增独立小模块 `packages/cli/src/acp-integration/generation-cancel.ts`，导出 `isExpectedGenerationAbort(controllerSignal, error)` 与 `CLIENT_GENERATION_CANCEL_REASON`：
+   - 取消 RPC 处理器使用冻结的 `CLIENT_GENERATION_CANCEL_REASON` 标记中止 generation controller；teardown 中止（`beginManagedShutdown`/`closeSession`/`disposeSessions`）保留原 reason 且不带该标记。
+   - **仅当** `controllerSignal.aborted === true` 且 `controllerSignal.reason === CLIENT_GENERATION_CANCEL_REASON`（客户端/会话显式取消，不包含 `AbortSignal.timeout` 超时与 teardown）**且**错误匹配 `controllerSignal.reason`、`isAbortError(error)` 或有界深度（4 层）`.cause` 链中的中止错误时返回 `true`。
 2. 在 `acpAgent.ts` 的 `sessionGenerationStart` 与 `workspaceGenerationStart` 中：
    - 命中 `isExpectedGenerationAbort(controller.signal, err)` 时，仅通过 `debugLogger.debug(...)` 记录调试日志，并正常返回 `{ sessionId, requestId, cancelled: true }` / `{ requestId, cancelled: true }`，避免向 `@agentclientprotocol/sdk` 抛错触发 `console.error("Error handling request", ...)`。
    - 超时（`controller.signal.aborted === false`）及其他所有非中止异常仍按原样抛出并记录告警/错误。
-3. 在 `packages/acp-bridge/src/session-control-plane.ts` 的 `startSessionGeneration` 与 `startWorkspaceGeneration` 中：
-   - 若未结算响应包含 `cancelled === true`，直接正常关闭队列，不抛出 `Malformed generation completion`。
+3. 在 `packages/acp-bridge/src/session-control-plane.ts` 的 `startSessionGeneration` 与 `generateWorkspaceContent` 中：
+   - 若未结算响应包含 `cancelled === true`，直接正常关闭队列，不抛出各自分支的畸形完成错误（会话侧为 `Malformed generation completion`，workspace 侧为 `Malformed workspace generation completion`）。
 
 ## 设计决策与依据
 

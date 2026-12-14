@@ -6,14 +6,16 @@
 
 import { execFileSync } from 'node:child_process';
 import fs, {
+  appendFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { devNull, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitWorkingTreeStatus } from '@qwen-code/qwen-code-core';
 import {
@@ -26,6 +28,7 @@ import {
   readWorktreeGitMetaFingerprint,
   registerWorktreeGitCache,
   WORKTREE_GIT_CACHE_TTL_MS,
+  WORKTREE_SUPPORT_CACHE_TTL_MS,
   WorktreeGitCache,
 } from './worktree-git-cache.js';
 
@@ -33,7 +36,11 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: devNull,
+    },
   }).trim();
 }
 
@@ -61,7 +68,7 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
   beforeEach(() => {
     clearGitIgnoredCacheForTesting();
     repo = mkdtempSync(join(tmpdir(), 'wt-git-cache-repo-'));
-    worktree = join(repo, '..', `${repo.split('/').at(-1)}-wt`);
+    worktree = join(repo, '..', `${basename(repo)}-wt`);
     git(repo, 'init', '-q', '-b', 'main');
     git(repo, 'config', 'user.email', 't@example.com');
     git(repo, 'config', 'user.name', 't');
@@ -157,17 +164,155 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
       computedAt: Date.now(),
     }));
     expect(freshRes.status?.branch).toBe('fresh-2');
+
+    // Un-keyed invalidation (via a subdirectory) keeps the promise slot alive,
+    // so only the epoch guard blocks stale write-back.
+    cache.clear();
+    mkdirSync(join(worktree, 'sub'), { recursive: true });
+    let releaseSlow2!: () => void;
+    let slowStarted2!: () => void;
+    const started2 = new Promise<void>((r) => {
+      slowStarted2 = r;
+    });
+    const gate2 = new Promise<void>((r) => {
+      releaseSlow2 = r;
+    });
+    let call2 = 0;
+    const slow2 = cache.getStatus(worktree, async () => {
+      call2 += 1;
+      slowStarted2();
+      await gate2;
+      return { status: makeStatus(`subslow-${call2}`), computedAt: Date.now() };
+    });
+    await started2;
+    await invalidateWorktreeGitCache(join(worktree, 'sub'));
+    releaseSlow2();
+    const slow2Res = await slow2;
+    expect(slow2Res.status?.branch).toBe('subslow-1');
+    const fresh2 = await cache.getStatus(worktree, async () => ({
+      status: makeStatus(`subfresh-${++call2}`),
+      computedAt: Date.now(),
+    }));
+    expect(fresh2.status?.branch).toBe('subfresh-2');
+  });
+
+  it('caches support verdicts for 30s, reloads after TTL, and invalidates only exact scopes', async () => {
+    const cache = new WorktreeGitCache();
+    let loads = 0;
+    const load = async () => Boolean(++loads % 2);
+    expect(WORKTREE_SUPPORT_CACHE_TTL_MS).toBe(30_000);
+
+    expect(await cache.getSupport('k1', repo, repo, load)).toBe(true);
+    expect(await cache.getSupport('k1', repo, repo, load)).toBe(true);
+    expect(loads).toBe(1);
+
+    const baseNow = Date.now();
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(baseNow + WORKTREE_SUPPORT_CACHE_TTL_MS + 1);
+    try {
+      expect(await cache.getSupport('k1', repo, repo, load)).toBe(false);
+      expect(loads).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Sibling whose path has `repo` as a prefix must survive invalidate(repo).
+    const sibling = `${repo}2`;
+    const siblingLoad = vi.fn().mockResolvedValue(true);
+    expect(await cache.getSupport('k2', sibling, sibling, siblingLoad)).toBe(
+      true,
+    );
+    await cache.invalidate(repo);
+    expect(await cache.getSupport('k2', sibling, sibling, siblingLoad)).toBe(
+      true,
+    );
+    expect(siblingLoad).toHaveBeenCalledTimes(1);
+    // repo's own entry was evicted, so it reloads (loads: 3).
+    expect(await cache.getSupport('k1', repo, repo, load)).toBe(true);
+    expect(loads).toBe(3);
+  });
+
+  it('invalidates on info/exclude edits, config status changes, and reftable tables.list changes', async () => {
+    const cache = new WorktreeGitCache();
+    let loads = 0;
+    const load = async () => ({
+      status: makeStatus(`extra-${++loads}`),
+      computedAt: Date.now(),
+    });
+    await cache.getStatus(repo, load);
+    expect(loads).toBe(1);
+
+    appendFileSync(join(repo, '.git', 'info', 'exclude'), '*.tmp\n');
+    await cache.getStatus(repo, load);
+    expect(loads).toBe(2);
+
+    git(repo, 'config', 'status.showUntrackedFiles', 'no');
+    await cache.getStatus(repo, load);
+    expect(loads).toBe(3);
+
+    const reftableDir = join(repo, '.git', 'reftable');
+    mkdirSync(reftableDir, { recursive: true });
+    const tablesList = join(reftableDir, 'tables.list');
+    writeFileSync(tablesList, 't1\n');
+    await cache.getStatus(repo, load);
+    expect(loads).toBe(4);
+    writeFileSync(tablesList, 't1\nt2\n');
+    await cache.getStatus(repo, load);
+    expect(loads).toBe(5);
+  });
+
+  it('invalidates when refs/stash disappears without touching the index (stash drop)', async () => {
+    const cache = new WorktreeGitCache();
+    let loads = 0;
+    const load = async () => ({
+      status: makeStatus(`stashdrop-${++loads}`),
+      computedAt: Date.now(),
+    });
+    await cache.getStatus(worktree, load);
+    expect(loads).toBe(1);
+
+    writeFileSync(join(worktree, 'a.txt'), 'dirty\n');
+    git(worktree, 'stash', 'push', '-q', '-m', 'wip');
+    await cache.getStatus(worktree, load);
+    expect(loads).toBe(2);
+
+    git(worktree, 'stash', 'drop', '-q');
+    await cache.getStatus(worktree, load);
+    expect(loads).toBe(3);
   });
 
   it('performs zero synchronous fs calls during fingerprint read, status lookup, and invalidation', async () => {
     const cache = new WorktreeGitCache();
-    const syncSpies = [
-      vi.spyOn(fs, 'statSync'),
-      vi.spyOn(fs, 'lstatSync'),
-      vi.spyOn(fs, 'readFileSync'),
-      vi.spyOn(fs, 'realpathSync'),
-      vi.spyOn(fs, 'readdirSync'),
+    const syncNames = [
+      'openSync',
+      'closeSync',
+      'readSync',
+      'writeSync',
+      'statSync',
+      'lstatSync',
+      'fstatSync',
+      'readFileSync',
+      'writeFileSync',
+      'appendFileSync',
+      'existsSync',
+      'accessSync',
+      'realpathSync',
+      'readdirSync',
+      'readlinkSync',
+      'mkdirSync',
+      'rmSync',
+      'unlinkSync',
+      'renameSync',
+      'chmodSync',
+      'copyFileSync',
+      'opendirSync',
     ];
+    const target = fs as unknown as Record<
+      string,
+      (...args: never[]) => unknown
+    >;
+    const spies = syncNames.map((name) => vi.spyOn(target, name));
 
     const fp = await readWorktreeGitMetaFingerprint(worktree);
     expect(fp.kind).toBe('ok');
@@ -177,7 +322,7 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
     }));
     await cache.invalidate(worktree);
 
-    for (const spy of syncSpies) {
+    for (const spy of spies) {
       expect(spy).not.toHaveBeenCalled();
     }
   });
@@ -407,11 +552,21 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
 describe('git-ignored 300s cache & single-flight coalescing', () => {
   let repo: string;
   let shimDir: string;
+  let homeDir: string;
+
+  const baseEnv = (): NodeJS.ProcessEnv => ({
+    ...process.env,
+    HOME: homeDir,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: devNull,
+    PATH: `${shimDir}:${process.env['PATH'] ?? ''}`,
+  });
 
   beforeEach(() => {
     clearGitIgnoredCacheForTesting();
     repo = mkdtempSync(join(tmpdir(), 'git-ignored-coal-'));
     shimDir = mkdtempSync(join(tmpdir(), 'git-ignored-shim-'));
+    homeDir = mkdtempSync(join(tmpdir(), 'git-ignored-home-'));
     git(repo, 'init', '-q', '-b', 'main');
     writeFileSync(join(repo, '.gitignore'), '*.log\n');
     writeFileSync(join(repo, 'a.log'), 'x\n');
@@ -423,6 +578,7 @@ describe('git-ignored 300s cache & single-flight coalescing', () => {
     vi.restoreAllMocks();
     rmSync(repo, { recursive: true, force: true });
     rmSync(shimDir, { recursive: true, force: true });
+    rmSync(homeDir, { recursive: true, force: true });
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -439,10 +595,7 @@ describe('git-ignored 300s cache & single-flight coalescing', () => {
         `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nsleep 0.7\nexec "${realGit}" "$@"\n`,
         { mode: 0o755 },
       );
-      const env = {
-        ...process.env,
-        PATH: `${shimDir}:${process.env['PATH'] ?? ''}`,
-      };
+      const env = baseEnv();
 
       const [r1, r2] = await Promise.all([
         getGitIgnoredPaths(repo, ['a.log', 'b.txt'], env),
@@ -482,10 +635,7 @@ describe('git-ignored 300s cache & single-flight coalescing', () => {
         `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nsleep 1.5\nexec "${realGit}" "$@"\n`,
         { mode: 0o755 },
       );
-      const env = {
-        ...process.env,
-        PATH: `${shimDir}:${process.env['PATH'] ?? ''}`,
-      };
+      const env = baseEnv();
 
       const abortA = new AbortController();
       const pA = getGitIgnoredPaths(
@@ -519,6 +669,49 @@ describe('git-ignored 300s cache & single-flight coalescing', () => {
         .split('\n')
         .filter(Boolean);
       expect(spawns).toHaveLength(1);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'aborts the shared probe child when every waiter aborts',
+    async () => {
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const spawnLog = join(shimDir, 'spawn.log');
+      const marker = join(shimDir, 'term.marker');
+      writeFileSync(
+        join(shimDir, 'git'),
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${spawnLog}"\nsleep 4 &\nchild=$!\ntrap 'kill "$child" 2>/dev/null; printf x >> "${marker}"; exit 143' TERM INT\nwait "$child"\nexec "${realGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      const env = baseEnv();
+      const a = new AbortController();
+      const b = new AbortController();
+      const pa = getGitIgnoredPaths(repo, ['a.log', 'b.txt'], env, a.signal);
+      const pb = getGitIgnoredPaths(repo, ['a.log', 'b.txt'], env, b.signal);
+      const spawnDeadline = Date.now() + 5_000;
+      while (Date.now() < spawnDeadline) {
+        if (
+          existsSync(spawnLog) &&
+          readFileSync(spawnLog, 'utf8').trim() !== ''
+        ) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      a.abort();
+      b.abort();
+      const [ra, rb] = await Promise.all([pa, pb]);
+      expect(ra).toEqual([]);
+      expect(rb).toEqual([]);
+
+      const termDeadline = Date.now() + 1_500;
+      while (Date.now() < termDeadline && !existsSync(marker)) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(existsSync(marker)).toBe(true);
     },
   );
 });

@@ -216,4 +216,39 @@ describe('useWorkspaceSessionLiveState adaptive batch limit', () => {
       ),
     ).toEqual([20, 3]);
   });
+
+  it('routes every workspace to single GETs when capabilities advertise maxBatchWorkspaces=1', async () => {
+    const cwds = ['/work/a', '/work/b', '/work/c'];
+    const getSessionsLiveState = vi.fn();
+    const getSingle = vi
+      .fn()
+      .mockImplementation(async (cwd: string) => makeBatchSnapshot(cwd));
+    const client = makeClient(getSessionsLiveState, getSingle);
+
+    function Probe() {
+      useWorkspaceSessionLiveState(client, {
+        enabled: true,
+        batchEnabled: true,
+        maxBatchWorkspaces: 1,
+        workspaceCwds: cwds,
+        groupWorkspaceCwds: [],
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Probe />);
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+
+    expect(getSessionsLiveState).not.toHaveBeenCalled();
+    const callsAfterMount = getSingle.mock.calls.length;
+    expect(callsAfterMount).toBeGreaterThanOrEqual(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+    });
+    expect(getSessionsLiveState).not.toHaveBeenCalled();
+    expect(getSingle.mock.calls.length).toBe(callsAfterMount + 3);
+  });
 });

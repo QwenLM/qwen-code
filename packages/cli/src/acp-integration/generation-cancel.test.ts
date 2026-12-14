@@ -14,14 +14,15 @@ import {
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CLIENT_GENERATION_CANCEL_REASON,
   isExpectedGenerationAbort,
   runCancellableGeneration,
 } from './generation-cancel.js';
 
 describe('isExpectedGenerationAbort', () => {
-  it('returns true for DOMException AbortError, ABORT_ERR, APIUserAbortError, signal reason, and wrapped causes when controller aborted', () => {
+  it('returns true for DOMException AbortError, ABORT_ERR, APIUserAbortError, marker reason, and wrapped causes when aborted by the client cancel RPC', () => {
     const controller = new AbortController();
-    controller.abort(new Error('client cancelled'));
+    controller.abort(CLIENT_GENERATION_CANCEL_REASON);
 
     expect(
       isExpectedGenerationAbort(controller.signal, controller.signal.reason),
@@ -50,7 +51,7 @@ describe('isExpectedGenerationAbort', () => {
     expect(isExpectedGenerationAbort(controller.signal, wrapped)).toBe(true);
   });
 
-  it('returns false when controller was NOT aborted (e.g. timeout or external abort) or when error is a non-abort bug', () => {
+  it('returns false for teardown aborts, un-aborted controllers, timeouts, or non-abort bugs', () => {
     const liveController = new AbortController();
     expect(
       isExpectedGenerationAbort(
@@ -65,8 +66,26 @@ describe('isExpectedGenerationAbort', () => {
       ),
     ).toBe(false);
 
+    const abortedNoReason = new AbortController();
+    abortedNoReason.abort();
+    expect(
+      isExpectedGenerationAbort(
+        abortedNoReason.signal,
+        new DOMException('aborted', 'AbortError'),
+      ),
+    ).toBe(false);
+
+    const teardownReason = new AbortController();
+    teardownReason.abort(new DOMException('interrupted', 'AbortError'));
+    expect(
+      isExpectedGenerationAbort(
+        teardownReason.signal,
+        new DOMException('aborted', 'AbortError'),
+      ),
+    ).toBe(false);
+
     const cancelledController = new AbortController();
-    cancelledController.abort();
+    cancelledController.abort(CLIENT_GENERATION_CANCEL_REASON);
     expect(
       isExpectedGenerationAbort(
         cancelledController.signal,
@@ -152,6 +171,15 @@ describe('AgentSideConnection generation/start abort vs failure logging', () => 
             if (mode === 'fail') {
               throw new Error('upstream 500');
             }
+            if (mode === 'teardown') {
+              setTimeout(
+                () =>
+                  controller.abort(
+                    new DOMException('interrupted', 'AbortError'),
+                  ),
+                10,
+              );
+            }
             await new Promise<void>((_, reject) => {
               signal.addEventListener('abort', () => reject(signal.reason), {
                 once: true,
@@ -167,7 +195,7 @@ describe('AgentSideConnection generation/start abort vs failure logging', () => 
       if (method === SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel) {
         const requestId = String(params['requestId']);
         const c = controllers.get(requestId);
-        c?.abort();
+        c?.abort(CLIENT_GENERATION_CANCEL_REASON);
         return { requestId, cancelled: Boolean(c) };
       }
       return {};
@@ -212,6 +240,17 @@ describe('AgentSideConnection generation/start abort vs failure logging', () => 
         }),
       ).rejects.toThrow();
       expect(consoleErrorSpy).toHaveBeenCalledTimes(2);
+
+      // 4) Teardown abort (no cancel-RPC marker): still rejects and warns.
+      await expect(
+        client.extMethod(SERVE_CONTROL_EXT_METHODS.sessionGenerationStart, {
+          sessionId: 's1',
+          requestId: 'req-teardown',
+          prompt: 'teardown',
+        }),
+      ).rejects.toThrow();
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(3);
+      expect(debugSpy).toHaveBeenCalledTimes(1);
       expect(controllers.size).toBe(0);
     } finally {
       cleanup();

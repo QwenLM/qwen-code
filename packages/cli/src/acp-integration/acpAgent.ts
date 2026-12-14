@@ -254,7 +254,10 @@ import {
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
-import { runCancellableGeneration } from './generation-cancel.js';
+import {
+  CLIENT_GENERATION_CANCEL_REASON,
+  runCancellableGeneration,
+} from './generation-cancel.js';
 import type { QwenHookConfig, QwenHookDefinition } from './hook-settings.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
@@ -12917,7 +12920,7 @@ class QwenAgent implements Agent {
         const controller = this.workspaceGenerationControllers.get(requestId);
         const cancelled = controller !== undefined;
         if (cancelled) {
-          controller.abort();
+          controller.abort(CLIENT_GENERATION_CANCEL_REASON);
           this.workspaceGenerationControllers.delete(requestId);
         }
         return { requestId, cancelled };
@@ -14482,7 +14485,7 @@ class QwenAgent implements Agent {
         const generation = this.generationControllers.get(requestId);
         const cancelled = generation?.sessionId === sessionId;
         if (cancelled) {
-          generation.controller.abort();
+          generation.controller.abort(CLIENT_GENERATION_CANCEL_REASON);
           this.generationControllers.delete(requestId);
         }
         return { sessionId, requestId, cancelled };
