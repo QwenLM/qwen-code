@@ -315,12 +315,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-// Main 759f8020 and CI's Build unit-test tree both measure 2,147,502 injected
-// JS bytes after #20478 added the built-in OAuth login/session i18n keys to the
-// inline catalogs (2,279 bytes above the 2,145,223 baseline); the build failed
-// with "expected <= 2146936". Re-track the lane/CI measurement with the same
-// 713 / 1,713 margins; FORBIDDEN_DOCUMENT_INPUTS passes and the third-party
-// input mix is unchanged.
+// Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above, all main's own. This branch touches no
+// web-templates/transcript file and none of its changed web-shell identifiers
+// reach the unminified transcript entry, so it contributes 0 bytes. Main alone
+// was not re-measured. This re-track is required, not fidelity: main's own
+// 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
+// with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
+// it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_502;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
