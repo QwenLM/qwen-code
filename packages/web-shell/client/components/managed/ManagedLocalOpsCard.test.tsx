@@ -1,0 +1,370 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { I18nProvider } from '../../i18n';
+import {
+  ManagedLocalOpsCard,
+  type ManagedLocalOpsLogsPayload,
+  type ManagedLocalOpsStatus,
+} from './ManagedLocalOpsCard';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({ baseUrl: '', token: 'test-token' }),
+}));
+
+function makeStatus(
+  overrides: Partial<ManagedLocalOpsStatus> = {},
+): ManagedLocalOpsStatus {
+  return {
+    schemaVersion: 1,
+    generatedAt: '2026-12-15T00:00:20.000Z',
+    overallStatus: 'ok',
+    dataDirectory: '/home/tester/.qwen/managed-local',
+    java: {
+      status: 'up',
+      ready: true,
+      httpStatus: 200,
+      pid: 41001,
+      pidAlive: true,
+      actuatorStatus: 'UP',
+      components: {
+        readinessState: 'UP',
+        db: 'UP',
+        harnessContract: 'UP',
+      },
+      checkedAt: '2026-12-15T00:00:20.000Z',
+      latencyMs: 14,
+    },
+    harness: {
+      status: 'ok',
+      state: 'ACCEPTING',
+      pollStatus: 'ok',
+      pid: 41002,
+      pidAlive: true,
+      instanceId: 'managed-local',
+      startedAt: '2026-12-15T00:00:00.000Z',
+      lastPollAt: '2026-12-15T00:00:19.000Z',
+      updatedAt: '2026-12-15T00:00:19.000Z',
+      stale: false,
+    },
+    storage: {
+      status: 'ok',
+      dataDirectoryBytes: 18 * 1024 * 1024,
+      databaseBytes: 12 * 1024 * 1024,
+      logsBytes: 512 * 1024,
+      diskFreeBytes: 42 * 1024 * 1024 * 1024,
+      diskTotalBytes: 100 * 1024 * 1024 * 1024,
+      diskUsedPercent: 58,
+    },
+    workers: {
+      status: 'ok',
+      total: 3,
+      alive: 2,
+      ready: 2,
+      retiring: 0,
+      retired: 1,
+      stale: 0,
+      items: [
+        {
+          id: 'abcdef012345',
+          state: 'READY',
+          pid: 51001,
+          alive: true,
+          sameBoot: true,
+          version: 1,
+        },
+        {
+          id: 'fedcba987654',
+          state: 'RETIRED',
+          pid: 0,
+          alive: false,
+          sameBoot: true,
+          version: 1,
+        },
+      ],
+    },
+    takeover: {
+      startedAt: '2026-12-15T00:00:00.000Z',
+      uptimeMs: 20_000,
+      writerLeaseDurationMs: 60_000,
+      leaseTakeoverRemainingMs: 40_000,
+      leaseTakeoverActive: true,
+      phase: 'settling',
+      adoptableWorkers: 2,
+    },
+    logs: {
+      sources: [
+        {
+          source: 'server',
+          available: true,
+          sizeBytes: 24_576,
+          updatedAt: '2026-12-15T00:00:19.000Z',
+        },
+        {
+          source: 'harness',
+          available: true,
+          sizeBytes: 8_192,
+          updatedAt: '2026-12-15T00:00:19.000Z',
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+function makeLogsPayload(
+  source: 'server' | 'harness',
+): ManagedLocalOpsLogsPayload {
+  return {
+    schemaVersion: 1,
+    source,
+    tailLines: 200,
+    maxTailLines: 1000,
+    maxBytes: 262_144,
+    sizeBytes: source === 'server' ? 24_576 : 8_192,
+    truncatedByBytes: false,
+    truncatedByLines: false,
+    redactedLines: 1,
+    updatedAt: '2026-12-15T00:00:19.000Z',
+    lines: [
+      `[${source}] boot complete`,
+      `[${source}] Authorization: Bearer <redacted>`,
+    ],
+  };
+}
+
+describe('ManagedLocalOpsCard', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('renders Java/Harness health, storage, workers, live lease takeover countdown, and fetches logs on demand', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T00:00:20.000Z'));
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const requestedPaths: string[] = [];
+    const request = vi.fn(async (reqPath: string) => {
+      requestedPaths.push(reqPath);
+      if (reqPath === '/managed/local/ops/status') {
+        return new Response(JSON.stringify(makeStatus()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (reqPath === '/managed/local/ops/logs?source=server&tailLines=200') {
+        return new Response(JSON.stringify(makeLogsPayload('server')), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (reqPath === '/managed/local/ops/logs?source=harness&tailLines=200') {
+        return new Response(JSON.stringify(makeLogsPayload('harness')), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} />
+        </I18nProvider>,
+      );
+    });
+
+    // Only status should be fetched initially; logs are strictly on-demand.
+    expect(requestedPaths).toEqual(['/managed/local/ops/status']);
+    expect(container.textContent).toContain('Local Managed runtime');
+    expect(container.textContent).toContain('Ready (UP)');
+    expect(container.textContent).toContain('ACCEPTING');
+    expect(container.textContent).toContain('abcdef012345');
+    expect(
+      container.querySelector('[data-managed-local-ops-takeover="settling"]')
+        ?.textContent,
+    ).toContain('40s remaining');
+
+    // Advance 3 seconds and verify client-side takeover countdown ticks down.
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(
+      container.querySelector('[data-managed-local-ops-takeover="settling"]')
+        ?.textContent,
+    ).toContain('37s remaining');
+
+    // Click Load logs -> fetches server.log and displays sanitized lines.
+    const fetchBtn = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-log-fetch="true"]',
+    );
+    expect(fetchBtn).not.toBeNull();
+    await act(async () => {
+      fetchBtn!.click();
+    });
+    expect(requestedPaths).toContain(
+      '/managed/local/ops/logs?source=server&tailLines=200',
+    );
+    const logPre = container.querySelector(
+      '[data-managed-local-log-output="true"]',
+    );
+    expect(logPre?.textContent).toContain('[server] boot complete');
+    expect(logPre?.textContent).toContain('Bearer <redacted>');
+    expect(
+      container.querySelector('[data-managed-local-log-redacted="1"]'),
+    ).not.toBeNull();
+
+    // Copy button writes sanitized lines to clipboard.
+    const copyBtn = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-log-copy="true"]',
+    );
+    await act(async () => {
+      copyBtn!.click();
+    });
+    expect(writeText).toHaveBeenCalledWith(
+      '[server] boot complete\n[server] Authorization: Bearer <redacted>',
+    );
+
+    // Switching log source while open fetches harness.log immediately.
+    const harnessBtn = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-log-source="harness"]',
+    );
+    await act(async () => {
+      harnessBtn!.click();
+    });
+    expect(requestedPaths).toContain(
+      '/managed/local/ops/logs?source=harness&tailLines=200',
+    );
+    expect(
+      container.querySelector('[data-managed-local-log-output="true"]')
+        ?.textContent,
+    ).toContain('[harness] boot complete');
+  });
+
+  it('hides cleanly when the daemon returns 404 for /managed/local/ops/status', async () => {
+    const request = vi.fn(
+      async () => new Response('not found', { status: 404 }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-managed-local-ops="true"]'),
+    ).toBeNull();
+  });
+
+  it('renders localized Simplified Chinese copy cleanly', async () => {
+    const request = vi.fn(
+      async () =>
+        new Response(JSON.stringify(makeStatus()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <ManagedLocalOpsCard request={request} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toContain('本地 Managed 运行态运维');
+    expect(container.textContent).toContain('持久化 Worker 与租约接管');
+    expect(container.textContent).toContain('脱敏尾部日志');
+  });
+
+  it('surfaces per-section sanitized errors instead of empty placeholders when degraded', async () => {
+    const degraded = makeStatus({
+      overallStatus: 'degraded',
+      harness: {
+        status: 'unavailable',
+        state: null,
+        pollStatus: null,
+        pid: null,
+        pidAlive: null,
+        instanceId: null,
+        startedAt: null,
+        lastPollAt: null,
+        updatedAt: null,
+        stale: false,
+        error: 'harness_health_missing',
+      },
+      storage: {
+        status: 'unavailable',
+        dataDirectoryBytes: null,
+        databaseBytes: null,
+        logsBytes: null,
+        diskFreeBytes: null,
+        diskTotalBytes: null,
+        diskUsedPercent: null,
+        error: 'data_directory_symlink_refused',
+      },
+      workers: {
+        status: 'unavailable',
+        total: 0,
+        alive: 0,
+        ready: 0,
+        retiring: 0,
+        retired: 0,
+        stale: 0,
+        items: [],
+        error: 'runtime_directory_symlink_refused',
+      },
+    });
+    const request = vi.fn(
+      async () =>
+        new Response(JSON.stringify(degraded), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toContain('harness_health_missing');
+    expect(container.textContent).toContain('data_directory_symlink_refused');
+    expect(container.textContent).toContain(
+      'runtime_directory_symlink_refused',
+    );
+    expect(container.textContent).not.toContain(
+      'No persisted durable workers recorded yet.',
+    );
+  });
+});

@@ -291,7 +291,7 @@ export async function runManagedLocalServe(
       },
       true,
     );
-    start(
+    const serverChild = start(
       'server',
       runtime.java,
       ['-jar', runtime.serverJar],
@@ -372,6 +372,7 @@ export async function runManagedLocalServe(
     await bootstrap.body?.cancel();
     if (failure) throw failure;
     if (closing) throw new Error('Managed startup interrupted.');
+    const startedAt = new Date().toISOString();
     frontDoor = await runQwenServe(
       {
         port: options.port,
@@ -394,6 +395,20 @@ export async function runManagedLocalServe(
           productScope: `local:${state.installationId}`,
           agentId: 'qwen-code',
           modelPresets,
+          dataDirectory: directory,
+          localOps: {
+            startedAt,
+            javaPid: serverChild.pid,
+            harnessPid: harnessChild.pid,
+            redactedSecrets: [
+              state.publicToken,
+              state.signingKey,
+              state.harnessToken,
+              state.brokerToken,
+              state.writerBindingKey,
+              state.runtimeCredentialKey,
+            ],
+          },
         },
       },
     );

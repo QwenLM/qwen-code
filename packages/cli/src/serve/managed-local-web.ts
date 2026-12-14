@@ -12,6 +12,13 @@ import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
 
+export interface ManagedLocalOpsRuntimeContext {
+  startedAt: string;
+  javaPid?: number;
+  harnessPid?: number;
+  redactedSecrets?: readonly string[];
+}
+
 export interface ManagedLocalWebOptions {
   javaUrl: string;
   signingKey: string;
@@ -25,6 +32,8 @@ export interface ManagedLocalWebOptions {
     label: string;
     modelId?: string;
   }>;
+  dataDirectory?: string;
+  localOps?: ManagedLocalOpsRuntimeContext;
 }
 
 const MANAGED_TERMINAL_UPGRADE_PATH =

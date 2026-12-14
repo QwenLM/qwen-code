@@ -63,6 +63,8 @@ import {
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
+import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
+import { hasManagedAppMarker } from '../../ManagedStandaloneApp';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -928,6 +930,7 @@ function DaemonStatusDialogInner({
   onOpenDaemonSettings,
   onOpenSession,
   currentSessionId,
+  managedLocalOpsEnabled = hasManagedAppMarker(),
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -941,6 +944,7 @@ function DaemonStatusDialogInner({
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   currentSessionId?: string;
+  managedLocalOpsEnabled?: boolean;
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -1100,9 +1104,11 @@ function DaemonStatusDialogInner({
     };
   }, [connectionsOnly, autoRefreshPaused]);
 
+  const [managedOpsRefreshKey, setManagedOpsRefreshKey] = useState(0);
   const refreshAll = useCallback(() => {
     void summaryReload();
     void fullReload();
+    setManagedOpsRefreshKey((count) => count + 1);
   }, [summaryReload, fullReload]);
 
   const opsClient = (workspace as { client?: DaemonOpsClient }).client;
@@ -2321,6 +2327,19 @@ function DaemonStatusDialogInner({
             {connectionCard}
           </div>
 
+          {managedLocalOpsEnabled && (
+            <ErrorBoundary
+              label="managed-local-ops"
+              fallback={
+                <div className={styles.empty}>
+                  {t('managedLocalOps.loadFailed')}
+                </div>
+              }
+            >
+              <ManagedLocalOpsCard refreshKey={managedOpsRefreshKey} />
+            </ErrorBoundary>
+          )}
+
           <StaticConfigCollapsibleSection
             security={security}
             limits={limits}
@@ -2450,6 +2469,7 @@ export function DaemonStatusDialog({
   onOpenDaemonSettings,
   onOpenSession,
   currentSessionId,
+  managedLocalOpsEnabled,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   initialTab?: DaemonTab;
@@ -2461,6 +2481,7 @@ export function DaemonStatusDialog({
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   currentSessionId?: string;
+  managedLocalOpsEnabled?: boolean;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -2485,6 +2506,7 @@ export function DaemonStatusDialog({
         onOpenDaemonSettings={onOpenDaemonSettings}
         onOpenSession={onOpenSession}
         currentSessionId={currentSessionId}
+        managedLocalOpsEnabled={managedLocalOpsEnabled}
       />
     </ErrorBoundary>
   );

@@ -386,6 +386,22 @@ describe('qwen daemon command', () => {
       ]);
     });
 
+    it('refuses plain daemon restart for a managedLocal front door and prints qwen serve --managed guidance', () => {
+      const result = plan(
+        recorded({
+          port: 4178,
+          managedLocal: {
+            enabled: true,
+            dataDirectory: '/tmp/managed-local-data',
+          },
+        }),
+      );
+      expect(result.startArgs).toBeUndefined();
+      expect(result.error).toContain('qwen serve --managed');
+      expect(result.error).toContain('--port 4178');
+      expect(result.error).toContain('/tmp/managed-local-data');
+    });
+
     it('selects one target without advising --all', () => {
       expect(
         selectRestartTarget([entry(4170), entry(4171)], undefined),

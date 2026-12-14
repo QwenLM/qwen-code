@@ -173,7 +173,10 @@ describe('Managed local startup supervision', () => {
         installationId: 'installation',
         publicToken: 'public',
         harnessToken: 'harness',
+        brokerToken: 'broker',
         signingKey: 'signing',
+        writerBindingKey: 'writer',
+        runtimeCredentialKey: 'runtime-key',
         capabilityDigest: `sha256:${'a'.repeat(64)}`,
         javaPort: 5011,
         harnessPort: 5012,
@@ -262,6 +265,20 @@ describe('Managed local startup supervision', () => {
             managedLocalWeb: expect.objectContaining({
               javaUrl: 'http://127.0.0.1:5011',
               productScope: 'local:installation',
+              dataDirectory: directory,
+              localOps: expect.objectContaining({
+                startedAt: expect.any(String),
+                javaPid: children[1]!.pid,
+                harnessPid: children[0]!.pid,
+                redactedSecrets: expect.arrayContaining([
+                  state.publicToken,
+                  state.signingKey,
+                  state.harnessToken,
+                  state.brokerToken,
+                  state.writerBindingKey,
+                  state.runtimeCredentialKey,
+                ]),
+              }),
               modelPresets: defaultModelId
                 ? modelPresets
                 : [
