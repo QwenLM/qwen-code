@@ -627,6 +627,8 @@ describe('fragment credential boundaries', () => {
   it('drops bare-token nested slash routes instead of forwarding outbound credentials', () => {
     const paths = [
       '/session/a&token=RELATIVE_NESTED_SECRET&view=grid',
+      'session/a&token=RELATIVE_PLAIN_NESTED_SECRET&view=grid',
+      './session/a&token=RELATIVE_DOT_NESTED_SECRET&view=grid',
       '//daemon.example/session/a&token=PROTOCOL_NESTED_SECRET&view=grid',
       'https://daemon.example/session/a&token=ABSOLUTE_NESTED_SECRET&view=grid',
     ];
@@ -655,6 +657,7 @@ describe('fragment credential boundaries', () => {
     for (const [nested, retained] of [
       ['/session/a?view=grid&token=removed', '/session/a?view=grid'],
       ['/session/a&view=grid', '/session/a&view=grid'],
+      ['session/a&view=grid', 'session/a&view=grid'],
       [
         '//daemon.example/callback?view=grid&safe=tokenized',
         '//daemon.example/callback?view=grid&safe=tokenized',

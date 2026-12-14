@@ -344,7 +344,7 @@ const createdPanePageHideHandoffs = new Map<
 >();
 
 export function registerCreatedPanePageHideHandoff(opts: {
-  clientId: string | undefined;
+  clientId?: string;
   sessionId: string;
   handoff: () => boolean;
 }): () => void {
@@ -362,7 +362,7 @@ export function registerCreatedPanePageHideHandoff(opts: {
 
 export function claimCreatedPanePageHideHandoff(opts: {
   sessionId: string;
-  clientId: string | undefined;
+  clientId?: string;
 }): boolean {
   if (!opts.clientId) return false;
   const pending = createdPanePageHideHandoffs.get(opts.clientId);
@@ -387,6 +387,10 @@ export function createInFlightSessionGuard<
       owned = session;
       teardown.inFlightSessions.set(session, endpoint);
       rememberSessionEndpoint(teardown, session, endpoint);
+    },
+    attach(session: Session) {
+      this.set(session);
+      claimCreatedPanePageHideHandoff(session);
     },
     take(expectedSession: Session): boolean {
       if (owned === expectedSession) owned = undefined;

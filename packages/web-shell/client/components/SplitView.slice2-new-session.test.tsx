@@ -10,6 +10,15 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
+import {
+  createChatPaneMock,
+  createDaemonReactSdkMock,
+  createDeferred,
+  createSplitViewCreationState,
+  createUseOtherWorkspaceSessionsMock,
+  createUseScopedSessionsMock,
+  resetProviderAttachment,
+} from '../test/split-view-creation-fixtures';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -25,140 +34,28 @@ let workspaceClient: {
 let reloadPrimaryMock: ReturnType<typeof vi.fn>;
 let reloadOtherMock: ReturnType<typeof vi.fn>;
 
-const PaneSessionContext = React.createContext<string | undefined>(undefined);
-
-vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  DaemonSessionProvider: (props: any) => {
-    const lifecycle = React.useMemo(() => {
-      const session = {
-        sessionId: props.sessionId,
-        clientId: props.clientId,
-        detach: (opts?: { keepalive?: boolean }) =>
-          workspaceClient.detachSession(props.sessionId, props.clientId, opts),
-      };
-      const adapterOwnedSessions = new WeakSet<object>();
-      adapterOwnedSessions.add(session);
-      return {
-        sessionRef: { current: session },
-        teardownRef: {
-          current: createSessionPageHideState(
-            'http://pagehide-fixture.invalid',
-            'fixture-token',
-          ),
-        },
-        eventStreamRef: { current: undefined },
-        reconnectAbortRef: { current: undefined },
-        pendingSessionLoadRef: { current: undefined },
-        adapterOwnedSessions,
-      };
-    }, [props.clientId, props.sessionId]);
-    React.useEffect(() => {
-      const { sessionRef, teardownRef } = lifecycle;
-      const session = sessionRef.current;
-      if (!session) return;
-      teardownRef.current.inFlightSessions.set(session, {
-        baseUrl: teardownRef.current.baseUrl,
-        token: teardownRef.current.token,
-      });
-      claimCreatedPanePageHideHandoff({
-        sessionId: props.sessionId,
-        clientId: props.clientId,
-      });
-      return registerSessionPageHideRelease(lifecycle);
-    }, [lifecycle, props.clientId, props.sessionId]);
-    return (
-      <PaneSessionContext.Provider value={props.sessionId}>
-        <div
-          data-provider-session={props.sessionId}
-          data-clientid={props.clientId}
-          data-workspace={props.workspaceCwd}
-        >
-          {props.children}
-        </div>
-      </PaneSessionContext.Provider>
-    );
-  },
-  useConnection: () => connectionState,
-  useWorkspace: () => ({
-    client: workspaceClient,
-    capabilities: connectionState.capabilities,
-    workspaceCwd: connectionState.workspaceCwd,
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () =>
+  createDaemonReactSdkMock({
+    getConnectionState: () => connectionState,
+    getWorkspaceClient: () => workspaceClient,
   }),
-  useSession: () => {
-    const sessionId = React.useContext(PaneSessionContext);
-    return {
-      connection: { status: 'connected', sessionId, error: undefined },
-    };
-  },
-}));
+);
 
-vi.mock('../hooks/useScopedSessions', () => ({
-  useScopedSessions: () => {
-    const [settled, setSettled] = React.useState(false);
-    const [sessions, setSessions] = React.useState<any[]>(() => sessionsState);
-    React.useEffect(() => {
-      setSettled(true);
-      setSessions([...sessionsState]);
-    }, []);
-    const reload = React.useCallback(async () => {
-      reloadPrimaryMock();
-      setSessions([...sessionsState]);
-      return sessionsState;
-    }, []);
-    return {
-      sessions,
-      reload,
-      data: settled ? { sessions } : undefined,
-      nextCursor: undefined,
-      liveMergeFailed: false,
-      truncated: false,
-      error: undefined,
-      stale: false,
-    };
-  },
-}));
-
-vi.mock('../hooks/useOtherWorkspaceSessions', () => ({
-  useOtherWorkspaceSessions: () => ({
-    sessions: otherSessionsState,
-    loading: false,
-    queriedCwds: Array.from(
-      new Set(otherSessionsState.map((s) => s.workspaceCwd)),
-    ),
-    notReadyCwds: [],
-    reload: React.useCallback(async () => {
-      reloadOtherMock();
-    }, []),
+vi.mock('../hooks/useScopedSessions', () =>
+  createUseScopedSessionsMock({
+    getSessionsState: () => sessionsState,
+    getReloadPrimaryMock: () => reloadPrimaryMock,
   }),
-}));
+);
 
-vi.mock('./ChatPane', () => ({
-  ChatPane: (props: any) => {
-    const sessionId = React.useContext(PaneSessionContext);
-    return (
-      <section
-        data-testid="chat-pane"
-        data-pane-id={sessionId}
-        data-pane-active={props.isActive ? '' : undefined}
-        data-maximized={props.isMaximized ? 'true' : 'false'}
-      >
-        <span data-testid="pane-title">{props.title ?? sessionId}</span>
-        {props.onToggleMaximize && (
-          <button
-            type="button"
-            data-testid="pane-maximize"
-            onClick={props.onToggleMaximize}
-          >
-            max
-          </button>
-        )}
-        <button type="button" data-testid="pane-close" onClick={props.onClose}>
-          close
-        </button>
-      </section>
-    );
-  },
-}));
+vi.mock('../hooks/useOtherWorkspaceSessions', () =>
+  createUseOtherWorkspaceSessionsMock({
+    getOtherSessionsState: () => otherSessionsState,
+    getReloadOtherMock: () => reloadOtherMock,
+  }),
+);
+
+vi.mock('./ChatPane', () => createChatPaneMock());
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 import { SplitView, type SplitViewProps } from './SplitView';
@@ -166,11 +63,6 @@ import {
   useSplitViewBridge,
   type SplitViewBridgeParams,
 } from '../hooks/useSplitViewBridge';
-import {
-  claimCreatedPanePageHideHandoff,
-  createSessionPageHideState,
-  registerSessionPageHideRelease,
-} from '../daemon/session/session-event-stream';
 
 function ControlledSplitHarness({
   requestedPaneIds,
@@ -226,29 +118,6 @@ function ControlledSplitHarness({
   );
 }
 
-function makeSession(
-  id: string,
-  displayName: string,
-  workspaceCwd = '/repo/primary',
-) {
-  return {
-    sessionId: id,
-    displayName,
-    workspaceCwd,
-    updatedAt: '2026-12-10T10:00:00Z',
-  };
-}
-
-function createDeferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 describe('SplitView slice 2 in-split new-session creation and trust boundaries', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -256,41 +125,17 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
 
   beforeEach(() => {
     sessionStorage.clear();
+    resetProviderAttachment();
     scrollIntoViewMock.mockReset();
     HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
     reloadPrimaryMock = vi.fn();
     reloadOtherMock = vi.fn();
 
-    workspaceClient = {
-      getStandaloneSession: vi.fn().mockRejectedValue(new Error('not found')),
-      createOrAttachSession: vi.fn(),
-      detachSession: vi.fn().mockResolvedValue(undefined),
-    };
-
-    connectionState = {
-      sessionId: 's1',
-      workspaceCwd: '/repo/primary',
-      capabilities: {
-        features: [],
-        workspaces: [
-          {
-            id: 'ws-primary',
-            cwd: '/repo/primary',
-            primary: true,
-            trusted: true,
-          },
-        ],
-      },
-    };
-    sessionsState = [
-      makeSession('s1', 'One'),
-      makeSession('s2', 'Two'),
-      makeSession('s3', 'Three'),
-      makeSession('s4', 'Four'),
-      makeSession('s5', 'Five'),
-      makeSession('s6', 'Six'),
-    ];
-    otherSessionsState = [];
+    const state = createSplitViewCreationState();
+    connectionState = state.connectionState;
+    sessionsState = state.sessionsState;
+    otherSessionsState = state.otherSessionsState;
+    workspaceClient = state.workspaceClient;
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -303,6 +148,7 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       await Promise.resolve();
       await Promise.resolve();
     });
+    resetProviderAttachment();
     vi.useRealTimers();
     vi.restoreAllMocks();
     container.remove();
@@ -2206,66 +2052,6 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     ]);
     expect(onError).not.toHaveBeenCalled();
     expect(onPanesChange).toHaveBeenCalledOnce();
-  });
-
-  it('keeps a direct split open while its native create is awaiting a result', async () => {
-    const creation = createDeferred<{
-      sessionId: string;
-      clientId: string;
-      workspaceCwd: string;
-    }>();
-    workspaceClient.createOrAttachSession.mockReturnValue(creation.promise);
-    const onExit = vi.fn();
-    const props = { sessionIds: ['s1'], onPanesChange: vi.fn(), onExit };
-    renderSplit(props);
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
-        .click();
-      await Promise.resolve();
-    });
-    renderSplit({ ...props, sessionIds: [] });
-    await act(async () => Promise.resolve());
-    expect(onExit).not.toHaveBeenCalled();
-    await act(async () => {
-      creation.resolve({
-        sessionId: 's-direct-creating',
-        clientId: 'direct-creating-client',
-        workspaceCwd: '/repo/primary',
-      });
-    });
-  });
-
-  it('keeps a direct split open while its controlled adoption is pending', async () => {
-    const onExit = vi.fn();
-    const onPanesChange = vi.fn();
-    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
-      sessionId: 's-direct-empty',
-      clientId: 'direct-empty-client',
-      workspaceCwd: '/repo/primary',
-    });
-    const props = { sessionIds: ['s1'], onPanesChange, onExit };
-    renderSplit(props);
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
-        .click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(onPanesChange).toHaveBeenLastCalledWith(['s1', 's-direct-empty']);
-
-    renderSplit({ ...props, sessionIds: [] });
-    await act(async () => Promise.resolve());
-    expect(onExit).not.toHaveBeenCalled();
-
-    renderSplit({ ...props, sessionIds: ['s1', 's-direct-empty'] });
-    await act(async () => Promise.resolve());
-    expect(onExit).not.toHaveBeenCalled();
-
-    renderSplit({ ...props, sessionIds: [] });
-    await act(async () => Promise.resolve());
-    expect(onExit).toHaveBeenCalledOnce();
   });
 
   it('does not mount a generically attached provider when an old classification revives an abandoned id, but allows a fresh host apply', async () => {

@@ -905,7 +905,7 @@ describe('session-event-stream helpers', () => {
         providerState,
         adapterOwned,
       );
-      const handoff = () => creatorGuard.take(attachment);
+      const handoff = vi.fn(() => creatorGuard.take(attachment));
       const forgetHandoff = registerCreatedPanePageHideHandoff({
         sessionId: attachment.sessionId,
         clientId: attachment.clientId,
@@ -937,14 +937,9 @@ describe('session-event-stream helpers', () => {
         ).toBe(false);
         expect(creatorState.inFlightSessions.has(attachment)).toBe(true);
 
-        providerGuard.set(attachment);
-        expect(creatorState.inFlightSessions.has(attachment)).toBe(true);
-        expect(
-          claimCreatedPanePageHideHandoff({
-            sessionId: attachment.sessionId,
-            clientId: attachment.clientId,
-          }),
-        ).toBe(true);
+        expect(handoff).not.toHaveBeenCalled();
+        providerGuard.attach(attachment);
+        expect(handoff).toHaveBeenCalledOnce();
         expect(creatorState.inFlightSessions.has(attachment)).toBe(false);
         expect(providerState.inFlightSessions.has(attachment)).toBe(true);
 

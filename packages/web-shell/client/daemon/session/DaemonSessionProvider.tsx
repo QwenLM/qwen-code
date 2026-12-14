@@ -72,7 +72,6 @@ import {
 } from './session-create-requests.js';
 import {
   bindSessionEventStream,
-  claimCreatedPanePageHideHandoff,
   clearSessionEventStream,
   createInFlightSessionGuard,
   createSessionEventStreamControls,
@@ -2871,11 +2870,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               productContextFailure = false;
             }
             loadingRequestedSession = false;
-            inFlight.set(nextSession);
-            claimCreatedPanePageHideHandoff({
-              sessionId: nextSession.sessionId,
-              clientId: nextSession.clientId,
-            });
+            inFlight.attach(nextSession);
             if (!legacyClientIdDependency && nextSession.clientId) {
               clientIdRef.current = nextSession.clientId;
               persistStableClientId(

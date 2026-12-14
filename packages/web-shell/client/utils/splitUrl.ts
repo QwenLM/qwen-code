@@ -165,11 +165,7 @@ function sanitizeNestedValue(value: string, depth: number): string | null {
   if (value.startsWith('#')) {
     directlyStructured = true;
     direct = `#${sanitizeFragment(value.slice(1), depth + 1)}`;
-  } else if (
-    URL_SCHEME.test(value) ||
-    value.startsWith('/') ||
-    boundary !== -1
-  ) {
+  } else if (URL_SCHEME.test(value) || value.includes('/') || boundary !== -1) {
     directlyStructured = true;
     // Nested slash routes use the daemon's bare-fragment grammar too.
     // Requiring a literal `?` would forward the credential in `next`.
@@ -180,7 +176,7 @@ function sanitizeNestedValue(value: string, depth: number): string | null {
       return null;
     }
     if (
-      pathname.startsWith('/') &&
+      value.includes('/') &&
       sanitizeFragmentDirect(pathname, depth + 1) === ''
     ) {
       return null;

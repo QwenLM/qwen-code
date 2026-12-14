@@ -804,6 +804,16 @@ export function SplitView({
   const prevCleanupPaneIdsRef = useRef<Set<string>>(new Set(paneIds));
   useEffect(() => {
     const active = new Set(paneIds);
+    for (const pending of Array.from(
+      nativeCreationHandoffsRef.current.values(),
+    )) {
+      if (
+        prevCleanupPaneIdsRef.current.has(pending.sessionId) &&
+        !active.has(pending.sessionId)
+      ) {
+        pending.cancel();
+      }
+    }
     for (const id of prevCleanupPaneIdsRef.current) {
       if (!active.has(id)) {
         createdPaneClientIdsRef.current.delete(id);
