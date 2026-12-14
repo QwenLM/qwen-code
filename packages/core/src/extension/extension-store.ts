@@ -206,6 +206,7 @@ export interface CommitExtensionArtifactInput {
    * bindings idempotently instead of throwing a conflict error.
    */
   idempotent?: boolean;
+  capturePreviousState?: (snapshot: ExtensionStoreSnapshot) => void;
   initialActivation?: InitialExtensionActivation;
   expectedArtifactGeneration?: number;
 }
@@ -1481,6 +1482,8 @@ export class ExtensionStore {
     return async (): Promise<ExtensionStoreSnapshot> => {
       const snapshot =
         (await this.readSnapshotUnlocked()) ?? this.emptySnapshot();
+      // Capture under the same lock as the activation change, before cloning.
+      input.capturePreviousState?.(snapshot);
       const transactionId = crypto.randomUUID();
       const transactionsDir = path.join(this.storeDir, 'transactions');
       const backupDirectory = path.join(
@@ -1946,6 +1949,63 @@ export class ExtensionStore {
         }
       }
     }
+  }
+
+  async rollbackWorkspaceInstall(
+    identity: ExtensionIdentity,
+    workspacePath: string,
+    before: ExtensionStoreSnapshot,
+    committed: ExtensionStoreSnapshot,
+  ): Promise<void> {
+    const workspace = canonicalizeWorkspacePath(workspacePath);
+    await this.withWritableLock(async () => {
+      const current = await this.readSnapshotUnlocked();
+      const incoming = current?.extensions[identity.id];
+      // A later selection or a replacement artifact owns its own binding.
+      if (
+        !current ||
+        !incoming ||
+        incoming.declarationOnly ||
+        incoming.artifactGeneration !==
+          committed.extensions[identity.id]?.artifactGeneration ||
+        incoming.workspaceOverrides[workspace] !== 'enabled'
+      ) {
+        return;
+      }
+
+      setWorkspaceOverride(
+        incoming,
+        workspace,
+        before.extensions[identity.id]?.workspaceOverrides[workspace],
+      );
+      for (const [id, previous] of Object.entries(before.extensions)) {
+        const activation = previous.workspaceOverrides[workspace];
+        const sibling = current.extensions[id];
+        if (
+          id === identity.id ||
+          !previous.versionSlot ||
+          previous.name.toLowerCase() !== identity.name.toLowerCase() ||
+          activation === undefined ||
+          !sibling ||
+          sibling.declarationOnly ||
+          sibling.artifactGeneration !== previous.artifactGeneration ||
+          sibling.workspaceOverrides[workspace] !== undefined
+        ) {
+          continue;
+        }
+        setWorkspaceOverride(sibling, workspace, activation);
+        const skills = previous.skillWorkspaceOverrides?.[workspace];
+        if (skills) {
+          sibling.skillWorkspaceOverrides ??= {};
+          sibling.skillWorkspaceOverrides[workspace] = {
+            ...skills,
+            ...sibling.skillWorkspaceOverrides[workspace],
+          };
+        }
+      }
+      current.generation++;
+      await this.writeSnapshotUnlocked(current, workspace);
+    }, workspace);
   }
 
   async setDefaultActivation(

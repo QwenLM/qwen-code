@@ -33,7 +33,6 @@ import {
   WORKSPACE_MANIFEST_LOCK_FILENAME,
   adoptDeclaredWorkspaceSlots,
   buildWorkspaceExtensionDeclaration,
-  commitWorkspaceInstallDeclaration,
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
   removeWorkspaceManifestDeclarationEntry,
@@ -578,85 +577,6 @@ describe('workspace-extension-manifest', () => {
     expect(markOwned).not.toHaveBeenCalled();
     expect(clearActivation).toHaveBeenCalledWith(loaded[0], ws);
   });
-
-  it.each(['enabled', 'disabled'] as const)(
-    'restores a pre-existing %s workspace activation when the declaration write fails',
-    async (previousActivation) => {
-      const ws = await makeTempDir('qwen-ws-rollback-');
-      // A file at the workspace .qwen path makes the manifest unreadable, so
-      // the declaration write fails deterministically without permission bits
-      // (which root bypasses).
-      await fs.writeFile(path.join(ws, '.qwen'), 'not a directory');
-      const identity = { id: 'local:default:foo@1.0.0', name: 'foo' };
-      const declaration = {
-        source: { type: 'local' as const, source: '/tmp/foo' },
-        versionKey: 'local:default:foo@1.0.0',
-        enabled: true,
-      };
-      const snapshot = {} as ExtensionStoreSnapshot;
-      const setActivation = vi.fn().mockResolvedValue(snapshot);
-      const clearActivation = vi.fn().mockResolvedValue(snapshot);
-      const markOwned = vi.fn().mockResolvedValue(snapshot);
-      const store = {
-        setWorkspaceActivation: setActivation,
-        clearWorkspaceActivation: clearActivation,
-        markDeclarationOwned: markOwned,
-      } as unknown as ExtensionStore;
-
-      await expect(
-        commitWorkspaceInstallDeclaration({
-          extensionStore: store,
-          identity,
-          workspacePath: ws,
-          declaration,
-          snapshot,
-          previousActivation,
-        }),
-      ).rejects.toThrow(/Cannot update|ENOTDIR/i);
-
-      expect(setActivation).toHaveBeenCalledWith(
-        identity,
-        ws,
-        previousActivation,
-      );
-      expect(clearActivation).not.toHaveBeenCalled();
-      expect(markOwned).not.toHaveBeenCalled();
-    },
-  );
-
-  it('clears the just-committed activation when the declaration write fails without a prior selection', async () => {
-    const ws = await makeTempDir('qwen-ws-rollback-clear-');
-    await fs.writeFile(path.join(ws, '.qwen'), 'not a directory');
-    const identity = { id: 'local:default:foo@1.0.0', name: 'foo' };
-    const declaration = {
-      source: { type: 'local' as const, source: '/tmp/foo' },
-      versionKey: 'local:default:foo@1.0.0',
-      enabled: true,
-    };
-    const snapshot = {} as ExtensionStoreSnapshot;
-    const setActivation = vi.fn().mockResolvedValue(snapshot);
-    const clearActivation = vi.fn().mockResolvedValue(snapshot);
-    const markOwned = vi.fn().mockResolvedValue(snapshot);
-    const store = {
-      setWorkspaceActivation: setActivation,
-      clearWorkspaceActivation: clearActivation,
-      markDeclarationOwned: markOwned,
-    } as unknown as ExtensionStore;
-
-    await expect(
-      commitWorkspaceInstallDeclaration({
-        extensionStore: store,
-        identity,
-        workspacePath: ws,
-        declaration,
-        snapshot,
-      }),
-    ).rejects.toThrow(/Cannot update|ENOTDIR/i);
-
-    expect(clearActivation).toHaveBeenCalledWith(identity, ws);
-    expect(setActivation).not.toHaveBeenCalled();
-    expect(markOwned).not.toHaveBeenCalled();
-  });
 });
 
 describe('ExtensionManager workspace manifest selection precedence', () => {
@@ -1022,6 +942,144 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       commitSpy.mockRestore();
       await mgr.disposePreparedExtension(prepared);
     }
+  });
+
+  it.each(['enabled', 'disabled', undefined] as const)(
+    'restores the incoming slot activation (%s) after a failed declaration write',
+    async (activation) => {
+      const { sourcesDir, wsMain, store, makeManager } = await setupHarness();
+      const manager = await makeManager(wsMain);
+      const src = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+      if (activation) {
+        const local = await install(manager, wsMain, src, 'local-only');
+        await store.setWorkspaceActivation(local, wsMain, activation);
+      }
+      failDeclarationWrite(store, wsMain);
+      await expect(install(manager, wsMain, src)).rejects.toThrow(
+        /Cannot update/,
+      );
+      const { extensions } = await store.readSnapshot();
+      const [policy] = Object.values(extensions);
+      expect(
+        policy!.workspaceOverrides[canonicalizeWorkspacePath(wsMain)],
+      ).toBe(activation);
+      expect(policy!.declarationOwned).toBeUndefined();
+    },
+  );
+
+  function failDeclarationWrite(
+    store: ExtensionStore,
+    workspace: string,
+    afterCommit?: (snapshot: ExtensionStoreSnapshot) => Promise<void>,
+  ) {
+    const commit = store.commitArtifact.bind(store);
+    vi.spyOn(store, 'commitArtifact').mockImplementationOnce(
+      async (...args) => {
+        const snapshot = await commit(...args);
+        await afterCommit?.(snapshot);
+        // Block the manifest only after preflight and the real store commit.
+        await fs.mkdir(getWorkspaceExtensionsManifestPath(workspace), {
+          recursive: true,
+        });
+        return snapshot;
+      },
+    );
+  }
+
+  async function setupSiblingInstall() {
+    const { sourcesDir, wsMain, wsWorktree, store, makeManager } =
+      await setupHarness();
+    const manager = await makeManager(wsMain);
+    const v1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const v2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+    const old = await install(manager, wsMain, v1, 'local-only');
+    const policy = (await store.readSnapshot()).extensions[old.id]!;
+    await store.setSkillWorkspaceOverrides(
+      old,
+      wsMain,
+      { review: false },
+      policy.artifactGeneration!,
+    );
+    return { manager, store, old, v2, wsMain, wsWorktree };
+  }
+
+  it('restores the displaced slot and its skills without reverting another workspace on declaration failure', async () => {
+    const { manager, store, old, v2, wsMain, wsWorktree } =
+      await setupSiblingInstall();
+    const workspace = canonicalizeWorkspacePath(wsMain);
+    const other = canonicalizeWorkspacePath(wsWorktree);
+    failDeclarationWrite(store, wsMain, async (snapshot) => {
+      expect(
+        snapshot.extensions[old.id]!.workspaceOverrides[workspace],
+      ).toBeUndefined();
+      expect(
+        snapshot.extensions[old.id]!.skillWorkspaceOverrides,
+      ).toBeUndefined();
+      await store.setWorkspaceActivation(old, wsWorktree, 'enabled');
+      await store.setSkillWorkspaceOverrides(
+        old,
+        wsWorktree,
+        { review: true },
+        snapshot.extensions[old.id]!.artifactGeneration!,
+      );
+    });
+
+    await expect(install(manager, wsMain, v2)).rejects.toThrow(/Cannot update/);
+    const { extensions } = await store.readSnapshot();
+    expect(extensions[old.id]!.workspaceOverrides).toEqual({
+      [workspace]: 'enabled',
+      [other]: 'enabled',
+    });
+    expect(extensions[old.id]!.skillWorkspaceOverrides).toEqual({
+      [workspace]: { review: false },
+      [other]: { review: true },
+    });
+    const incoming = Object.keys(extensions).find((id) => id !== old.id)!;
+    expect(extensions[incoming]!.workspaceOverrides).toEqual({});
+    expect(extensions[incoming]!.declarationOwned).toBeUndefined();
+  });
+
+  it.each(['pruned', 'replaced'])(
+    'does not restore stale bindings on a %s sibling',
+    async (change) => {
+      const { manager, store, old, v2, wsMain } = await setupSiblingInstall();
+      failDeclarationWrite(store, wsMain, async (snapshot) => {
+        if (change === 'pruned') {
+          await store.pruneUnusedVersions();
+        } else {
+          const policy = snapshot.extensions[old.id]!;
+          await store.commitArtifact({
+            operation: 'update',
+            identity: old,
+            stagingDirectory: await store.createStagingDirectory(),
+            destinationDirectory: store.resolveArtifactDirectory(policy),
+            expectedArtifactGeneration: policy.artifactGeneration,
+          });
+        }
+      });
+      await expect(install(manager, wsMain, v2)).rejects.toThrow(
+        /Cannot update/,
+      );
+      const { extensions } = await store.readSnapshot();
+      expect(Object.hasOwn(extensions, old.id)).toBe(change === 'replaced');
+      for (const policy of Object.values(extensions)) {
+        expect(policy.workspaceOverrides).toEqual({});
+        expect(policy.skillWorkspaceOverrides).toBeUndefined();
+      }
+    },
+  );
+
+  it('keeps the displaced slot unbound when the new declaration succeeds', async () => {
+    const { manager, store, old, v2, wsMain } = await setupSiblingInstall();
+    const incoming = await install(manager, wsMain, v2);
+    expect(declaration(wsMain)?.versionKey).toBe(
+      incoming.installMetadata!.versionKey,
+    );
+    const { extensions } = await store.readSnapshot();
+    expect(extensions[old.id]!.workspaceOverrides).toEqual({});
+    expect(extensions[old.id]!.skillWorkspaceOverrides).toBeUndefined();
+    expect(extensions[incoming.id]!.declarationOwned).toBe(true);
+    expect(extensions[incoming.id]!.workspaceOverrides).toEqual({});
   });
 
   it.skipIf(!arePermissionBitsEnforced())(
