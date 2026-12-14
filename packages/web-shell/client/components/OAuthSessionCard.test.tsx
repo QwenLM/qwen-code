@@ -1,0 +1,205 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider, getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
+import { OAuthSessionCard } from './OAuthSessionCard';
+
+const workspaceState = {
+  baseUrl: 'http://localhost:4170',
+  token: undefined as string | undefined,
+  client: undefined,
+};
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => workspaceState,
+}));
+
+vi.mock('../daemon/availability-context.js', () => ({
+  useDaemonAvailability: () => 'available',
+}));
+
+const OAUTH_SESSION_KEYS = [
+  'oauthSession.title',
+  'oauthSession.description',
+  'oauthSession.signedInAs',
+  'oauthSession.viaBearer',
+  'oauthSession.currentDevice',
+  'oauthSession.signOut',
+  'oauthSession.signOutOthers',
+  'oauthSession.revoke',
+  'oauthSession.noSessions',
+  'oauthSession.actionFailed',
+  'oauthSession.provider',
+  'oauthSession.expiresAt',
+] as const;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('OAuthSessionCard', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('pins all oauthSession i18n keys across every supported locale with non-English translations', () => {
+    const en = getTranslator('en');
+    for (const key of OAUTH_SESSION_KEYS) {
+      const enVal = en(key);
+      expect(enVal).not.toBe(key);
+      expect(enVal.length).toBeGreaterThan(0);
+    }
+    for (const lang of WEB_SHELL_LANGUAGES) {
+      if (lang === 'en') continue;
+      const tr = getTranslator(lang);
+      for (const key of OAUTH_SESSION_KEYS) {
+        const val = tr(key);
+        expect(val).not.toBe(key);
+        expect(val).not.toBe(en(key));
+      }
+    }
+  });
+
+  it('renders nothing when the daemon does not expose OAuth sessions', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ error: 'Not found' }, 404)),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(container.textContent).toBe('');
+  });
+
+  it('renders active OAuth sessions in zh-CN, revokes other sessions, and signs out', async () => {
+    const now = Date.now();
+    let sessions = [
+      {
+        id: 'sess-current',
+        providerId: 'github',
+        providerType: 'github',
+        subject: '424242',
+        displayName: 'Alice (@alice)',
+        createdAt: now - 60_000,
+        lastSeenAt: now,
+        expiresAt: now + 3_600_000,
+        idleExpiresAt: now + 1_800_000,
+        userAgent: 'Safari Mobile',
+        current: true,
+      },
+      {
+        id: 'sess-other',
+        providerId: 'corp',
+        providerType: 'oidc',
+        subject: 'sub-1',
+        displayName: 'Alice Corp',
+        createdAt: now - 120_000,
+        lastSeenAt: now - 30_000,
+        expiresAt: now + 3_600_000,
+        idleExpiresAt: now + 1_800_000,
+        userAgent: 'Chrome Desktop',
+      },
+    ];
+
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/auth/oauth/session') && method === 'GET') {
+          return jsonResponse({
+            enabled: true,
+            allowBearer: true,
+            authenticatedVia: 'oauth',
+            currentSession: sessions[0],
+            sessions,
+          });
+        }
+        if (
+          url.endsWith('/auth/oauth/sessions/revoke-all') &&
+          method === 'POST'
+        ) {
+          sessions = sessions.filter((s) => s.current);
+          return jsonResponse({ revoked: 1 });
+        }
+        if (url.endsWith('/auth/oauth/logout') && method === 'POST') {
+          return new Response(null, { status: 204 });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const onSignedOut = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard onSignedOut={onSignedOut} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(container.textContent).toContain('OAuth 登录会话');
+    expect(container.textContent).toContain('Alice (@alice)');
+    expect(container.textContent).toContain('当前会话');
+    expect(container.textContent).toContain('Alice Corp');
+
+    // Revoke other sessions.
+    const revokeOthersBtn = Array.from(
+      container.querySelectorAll('button'),
+    ).find((b) => b.textContent === '退出其他会话');
+    expect(revokeOthersBtn).toBeTruthy();
+    await act(async () => {
+      revokeOthersBtn!.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.textContent).not.toContain('Alice Corp');
+
+    // Sign out current session.
+    const signOutBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === '退出登录',
+    );
+    expect(signOutBtn).toBeTruthy();
+    await act(async () => {
+      signOutBtn!.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(onSignedOut).toHaveBeenCalledTimes(1);
+  });
+});

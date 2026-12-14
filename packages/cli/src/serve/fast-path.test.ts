@@ -847,6 +847,7 @@ describe('serve fast path argument parsing', () => {
       ['enable-session-shell', ['--enable-session-shell']],
       ['tls-cert', ['--tls-cert', '/tmp/cert.pem']],
       ['tls-key', ['--tls-key', '/tmp/key.pem']],
+      ['oauth-config', ['--oauth-config', '/tmp/oauth.json']],
       ['web', ['--no-web']],
       ['open', ['--open']],
       ['open-with-auth', ['--open-with-auth']],

@@ -72,6 +72,11 @@ import {
 } from './local-control/index.js';
 import { registerWorkspaceLocalControlRoutes } from './routes/workspace-local-control.js';
 import { registerWebShellPairingRoutes } from './routes/web-shell-pairing.js';
+import {
+  registerRemoteOAuthPreAuthRoutes,
+  registerRemoteOAuthSessionRoutes,
+  type RemoteOAuthRuntime,
+} from './remote-oauth/routes.js';
 import type {
   DeviceFlowProvider,
   DeviceFlowRegistry,
@@ -596,6 +601,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    * are unaffected.
    */
   webShellDir?: string;
+  remoteOAuth?: RemoteOAuthRuntime;
   /**
    * Qwen Code version advertised to web/SDK clients. Production passes the
    * resolved CLI package version; tests/direct embeds may omit it.
@@ -946,14 +952,15 @@ export function createServeApp(
   }
   const tokenConfigured =
     typeof opts.token === 'string' && opts.token.length > 0;
-  if (opts.requireAuth === true && !tokenConfigured) {
+  const authConfigured = tokenConfigured || deps.remoteOAuth !== undefined;
+  if (opts.requireAuth === true && !authConfigured) {
     throw new Error(
       'createServeApp: requireAuth requires a non-empty bearer token.',
     );
   }
   const trustedLoopbackMode = isTrustedLoopbackMode({
     loopbackBind: isLoopbackBind(opts.hostname),
-    tokenConfigured,
+    tokenConfigured: authConfigured,
     requireAuth: opts.requireAuth === true,
   });
   // Unified admission caps for every long-lived stream surface
@@ -1092,8 +1099,7 @@ export function createServeApp(
       trusted: false,
     });
   const sessionShellCommandEnabled =
-    opts.enableSessionShell === true &&
-    (tokenConfigured || trustedLoopbackMode);
+    opts.enableSessionShell === true && (authConfigured || trustedLoopbackMode);
   // Reverse tool channel (issue #5626, Phase 2). Process-scoped registry that
   // bridges the daemon WS (per-connection `ClientMcpRegistrar`) and the ACP
   // child's `client_mcp/message` ext-method. Prefer the registry `runQwenServe`
@@ -2439,7 +2445,10 @@ export function createServeApp(
   // disable. Re-registering middleware at that point is not an option:
   // Express fixes middleware order when the app is built.
   const originAllowlist = new MutableOriginAllowlist(parsedAllowOrigins);
-  const credentials = new CredentialStore(opts.token);
+  const credentials = new CredentialStore(
+    opts.token,
+    deps.remoteOAuth?.authenticator,
+  );
   const authenticate = bearerAuth(credentials);
   const rateLimiter = installRateLimiter(app, opts, daemonLog, {
     mount: false,
@@ -2476,7 +2485,7 @@ export function createServeApp(
   installRemoteSelfOriginMiddleware(
     app,
     opts.hostname,
-    opts.token ? credentials : undefined,
+    authConfigured ? credentials : undefined,
   );
   app.use(
     allowOriginCors(
@@ -2513,7 +2522,9 @@ export function createServeApp(
     sseAdmissionCaps,
     getRateLimiter: () => rateLimiter,
   });
-  if (healthRoutes.exposeHealthPreAuth) {
+  const exposeHealthPreAuth =
+    healthRoutes.exposeHealthPreAuth && !deps.remoteOAuth;
+  if (exposeHealthPreAuth) {
     app.use('/health', (req, res, next) => {
       if (listenerIdentityOf(req).kind !== 'primary') {
         authenticate(req, res, next);
@@ -2730,6 +2741,10 @@ export function createServeApp(
   if (webShellDir) {
     registerWebShellPairingRoutes(app, credentials, opts.hostname, rateLimiter);
   }
+  registerRemoteOAuthPreAuthRoutes(app, deps.remoteOAuth, {
+    rateLimiter,
+    daemonLog,
+  });
   app.use(authenticate);
 
   // Rate limiter: after auth (only count authenticated requests), except
@@ -2738,7 +2753,7 @@ export function createServeApp(
     app.use(rateLimiter.middleware);
   }
 
-  if (!healthRoutes.exposeHealthPreAuth) {
+  if (!exposeHealthPreAuth) {
     // Non-loopback OR loopback with `--require-auth`: register
     // `/health` AFTER `bearerAuth` so probes must carry the token.
     // Otherwise unauthenticated callers can ping any reachable
@@ -2867,9 +2882,12 @@ export function createServeApp(
   // Mutation-route gate factory. Trusted primary loopback requests have
   // operator authority; strict routes otherwise require verified credentials.
   const mutate = createMutationGate({
-    tokenConfigured,
+    tokenConfigured: authConfigured,
     requireAuth: opts.requireAuth === true,
     trustedLoopbackMode,
+  });
+  registerRemoteOAuthSessionRoutes(app, deps.remoteOAuth, {
+    strictMutationGate: mutate({ strict: true }),
   });
 
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
@@ -2959,6 +2977,7 @@ export function createServeApp(
     getSupportedDeviceFlowProviders,
     deviceFlowRegistry,
     sessionShellCommandEnabled,
+    oauthEnabled: deps.remoteOAuth !== undefined,
     getChannelWorkerSnapshot: deps.getChannelWorkerSnapshot,
     getChannelWorkerSnapshots: deps.getChannelWorkerSnapshots,
     getChannelRestoreFailures: deps.getChannelRestoreFailures,

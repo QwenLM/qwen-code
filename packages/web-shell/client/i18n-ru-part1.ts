@@ -132,6 +132,20 @@ export const RU_PART1: Record<
   'remoteAccess.copied': 'Скопировано.',
   'remoteAccess.copyFailed':
     'Не удалось скопировать. Покажите значение и выделите его, чтобы скопировать вручную.',
+  'oauthSession.title': 'Сессии входа OAuth',
+  'oauthSession.description':
+    'Браузерные сессии, выданные через сторонний OAuth.',
+  'oauthSession.signedInAs': 'Выполнен вход как',
+  'oauthSession.viaBearer':
+    'Эта вкладка использует bearer-токен. Ниже показаны активные OAuth-сессии браузера.',
+  'oauthSession.currentDevice': 'Текущая сессия',
+  'oauthSession.signOut': 'Выйти',
+  'oauthSession.signOutOthers': 'Завершить другие сессии',
+  'oauthSession.revoke': 'Отозвать',
+  'oauthSession.noSessions': 'Активных OAuth-сессий браузера нет.',
+  'oauthSession.actionFailed': 'Не удалось обновить OAuth-сессии.',
+  'oauthSession.provider': 'Провайдер',
+  'oauthSession.expiresAt': 'Истекает',
   'capacityChoice.persistenceUnconfirmed':
     'Сохранение последнего прерванного хода не подтверждено.',
   'capacityChoice.title': 'Выберите рабочую область для остановки',

@@ -190,6 +190,21 @@ const EN: Messages = {
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
 
+  'oauthSession.title': 'OAuth login sessions',
+  'oauthSession.description':
+    'Signed-in browser sessions issued through third-party OAuth.',
+  'oauthSession.signedInAs': 'Signed in as',
+  'oauthSession.viaBearer':
+    'This tab is authenticated with a bearer token. Active OAuth browser sessions are listed below.',
+  'oauthSession.currentDevice': 'Current session',
+  'oauthSession.signOut': 'Sign out',
+  'oauthSession.signOutOthers': 'Sign out other sessions',
+  'oauthSession.revoke': 'Revoke',
+  'oauthSession.noSessions': 'No active OAuth browser sessions.',
+  'oauthSession.actionFailed': 'Could not update OAuth sessions.',
+  'oauthSession.provider': 'Provider',
+  'oauthSession.expiresAt': 'Expires',
+
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
   'capacityChoice.title': 'Choose a workspace to stop',
