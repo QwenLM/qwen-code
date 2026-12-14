@@ -264,6 +264,7 @@ export default {
   'toolDisplayName.RecordSource': '记录来源',
   'toolDisplayName.ReportFindings': '上报评审发现',
   'toolDisplayName.DisplayImage': '显示图片',
+  'toolDisplayName.PruneToolResult': '精简工具结果',
   'toolDisplayName.Skill': '技能',
   'toolDisplayName.EnterPlanMode': '进入计划模式',
   'toolDisplayName.ExitPlanMode': '退出计划模式',

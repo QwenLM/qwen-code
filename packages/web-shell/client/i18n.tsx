@@ -3022,6 +3022,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.searchNavigate': 'Navigate',
   'sidebar.searchOpen': 'Open',
   'sidebar.rename': 'Rename',
+  'sidebar.branch': 'Branch chat',
   'sidebar.export': 'Export conversation record',
   'sidebar.exportFailed': 'Failed to export session',
   'sidebar.delete': 'Delete',
@@ -3278,6 +3279,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'notification.agent.cancelled': (v) =>
     `Background agent "${v?.description ?? ''}" was cancelled.`,
   'branch.failed': 'Failed to branch session.',
+  'branch.openFailed': 'The branch was created. Open it from the session list.',
   'branch.stale':
     'This response is no longer on the active history path. The transcript has been refreshed.',
   'branch.staleRefreshFailed':
@@ -3571,6 +3573,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.goal': 'Set a goal and keep working until it is met',
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
+  'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
