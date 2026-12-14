@@ -1,0 +1,228 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionAgentTaskStatus } from '@qwen-code/sdk/daemon';
+import type { ACPToolCall, Message } from '../../adapters/types';
+import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import {
+  SubagentOverviewBar,
+  findAgentTaskForSubagent,
+  locateToolCallInMessages,
+} from './SubagentOverviewBar';
+
+function makeRootTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
+  return {
+    callId: 'agent-call-1',
+    toolName: 'agent',
+    title: 'Explore codebase',
+    status: 'in_progress',
+    startTime: 10_000,
+    args: { description: 'Explore codebase' },
+    rawOutput: {},
+    ...overrides,
+  };
+}
+
+function makeAgentTask(
+  overrides: Partial<DaemonSessionAgentTaskStatus> = {},
+): DaemonSessionAgentTaskStatus {
+  return {
+    kind: 'agent',
+    id: 'subagent-1',
+    label: 'Explore',
+    description: 'Explore codebase',
+    status: 'running',
+    startTime: 10_000,
+    runtimeMs: 0,
+    isBackgrounded: false,
+    depth: 1,
+    parentName: 'Architect',
+    stats: {
+      totalTokens: 12_400,
+      toolUses: 7,
+      durationMs: 42_000,
+    },
+    recentActivities: [
+      {
+        name: 'grep_search',
+        description: 'Searching ToolGroup usages',
+        at: 20_000,
+      },
+    ],
+    toolUseId: 'agent-call-1',
+    ...overrides,
+  };
+}
+
+describe('SubagentOverviewBar', () => {
+  let root: Root | null = null;
+  let container: HTMLDivElement | null = null;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    container?.remove();
+    container = null;
+  });
+
+  function mount(ui: React.ReactElement, language: WebShellLanguage = 'en') {
+    if (!container) {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+    }
+    act(() => {
+      root!.render(<I18nProvider language={language}>{ui}</I18nProvider>);
+    });
+  }
+
+  it('renders live elapsed timer, tool count, token breakdown, nesting, [blocking], activity hint, and locate button', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000 + 65_000);
+    const onLocate = vi.fn();
+
+    mount(
+      <SubagentOverviewBar
+        rootTool={makeRootTool()}
+        agentTask={makeAgentTask()}
+        effectiveStatus="running"
+        resolutionMetrics={{
+          inputTokens: 9_100,
+          outputTokens: 2_100,
+          cachedTokens: 1_200,
+        }}
+        onLocateInTranscript={onLocate}
+      />,
+    );
+
+    expect(
+      container!.querySelector('[data-testid="subagent-blocking-badge"]')
+        ?.textContent,
+    ).toBe('[blocking]');
+    expect(
+      container!.querySelector('[data-testid="subagent-metric-duration"]')
+        ?.textContent,
+    ).toBe('1m 5s');
+    expect(
+      container!.querySelector('[data-testid="subagent-metric-tools"]')
+        ?.textContent,
+    ).toBe('7 tool calls');
+    expect(
+      container!.querySelector('[data-testid="subagent-metric-tokens"]')
+        ?.textContent,
+    ).toContain('in 9.1k · out 2.1k · cache 1.2k');
+    expect(
+      container!.querySelector('[data-testid="subagent-metric-nesting"]')
+        ?.textContent,
+    ).toContain('Architect');
+    expect(
+      container!.querySelector('[data-testid="subagent-activity-hint"]')
+        ?.textContent,
+    ).toContain('grep_search: Searching ToolGroup usages');
+
+    // Timer advances live while running.
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(
+      container!.querySelector('[data-testid="subagent-metric-duration"]')
+        ?.textContent,
+    ).toBe('1m 10s');
+
+    const locateBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="subagent-locate-in-chat"]',
+    )!;
+    act(() => locateBtn.click());
+    expect(onLocate).toHaveBeenCalledOnce();
+  });
+
+  it('renders paused resumeBlockedReason callout, invokes Abandon, and reports abandon failures', async () => {
+    const onAbandon = vi.fn().mockRejectedValueOnce(new Error('network down'));
+    mount(
+      <SubagentOverviewBar
+        rootTool={makeRootTool({ status: 'completed' })}
+        agentTask={makeAgentTask({
+          status: 'paused',
+          runtimeMs: 90_000,
+          resumeBlockedReason: 'Approval policy requires manual review',
+        })}
+        effectiveStatus="paused"
+        onAbandon={onAbandon}
+      />,
+      'zh-CN',
+    );
+
+    const callout = container!.querySelector(
+      '[data-testid="subagent-paused-callout"]',
+    );
+    expect(callout?.textContent).toContain(
+      'Approval policy requires manual review',
+    );
+    expect(
+      container!.querySelector('[data-testid="subagent-blocking-badge"]')
+        ?.textContent,
+    ).toBe('[阻塞中]');
+
+    const abandonBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="subagent-abandon-button"]',
+    )!;
+    await act(async () => {
+      abandonBtn.click();
+      await Promise.resolve();
+    });
+    expect(onAbandon).toHaveBeenCalledOnce();
+    expect(
+      container!.querySelector('[data-testid="subagent-abandon-error"]')
+        ?.textContent,
+    ).toBe('network down');
+  });
+
+  it('matches agent tasks by toolUseId or subagent session id and locates tool calls in transcript messages', () => {
+    const task = makeAgentTask({ id: 'agent-session-9', toolUseId: 'call-9' });
+    expect(findAgentTaskForSubagent([task], 'call-9')).toEqual(task);
+    expect(
+      findAgentTaskForSubagent([task], 'other-call', 'agent-session-9'),
+    ).toEqual(task);
+
+    const messages: Message[] = [
+      {
+        id: 'msg-group-1',
+        role: 'tool_group',
+        tools: [makeRootTool({ callId: 'call-9' })],
+      },
+    ];
+    const scrollToMessage = vi.fn().mockReturnValue(true);
+    const request = vi.fn();
+    const cancel = vi.fn();
+
+    expect(
+      locateToolCallInMessages(messages, 'call-9', scrollToMessage, {
+        request,
+        cancel,
+      }),
+    ).toBe(true);
+    expect(request).toHaveBeenCalledWith('call-9');
+    expect(scrollToMessage).toHaveBeenCalledWith('msg-group-1', 'call-9');
+    expect(cancel).not.toHaveBeenCalled();
+
+    // If scroll fails, cancel the reveal request.
+    scrollToMessage.mockReturnValue(false);
+    expect(
+      locateToolCallInMessages(messages, 'call-9', scrollToMessage, {
+        request,
+        cancel,
+      }),
+    ).toBe(false);
+    expect(cancel).toHaveBeenCalledWith('call-9');
+  });
+});

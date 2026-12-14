@@ -238,3 +238,133 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+.chipRich {
+  max-width: min(360px, 100%);
+  min-width: 0;
+}
+
+.chip[data-background-idle='true'] {
+  border-color: var(--warning-border, var(--warning-color, var(--border)));
+}
+
+.bgIdleTag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--warning-color, #b45309);
+  background: color-mix(
+    in srgb,
+    var(--warning-color, #d29922) 16%,
+    transparent
+  );
+}
+
+.stopButton {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.stopButton svg {
+  width: 11px;
+  height: 11px;
+}
+
+.stopButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--destructive, #dc2626) 14%, transparent);
+  color: var(--destructive, #b91c1c);
+}
+
+.stopButton:focus-visible,
+.chipConfirmStop:focus-visible,
+.rowConfirmStop:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--ring, var(--border)) 70%, transparent);
+}
+
+.stopButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chipStop {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+
+.rowStop {
+  align-self: stretch;
+  width: 30px;
+  height: auto;
+}
+
+.confirmGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.chipConfirmStop,
+.rowConfirmStop {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid
+    color-mix(in srgb, var(--destructive, #dc2626) 45%, var(--border));
+  background: color-mix(
+    in srgb,
+    var(--destructive, #dc2626) 12%,
+    var(--background)
+  );
+  color: var(--destructive, #b91c1c);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chipConfirmStop:hover:not(:disabled),
+.rowConfirmStop:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--destructive, #dc2626) 20%,
+    var(--background)
+  );
+}
+
+/* Expand touch hitboxes on coarse pointers without adding layout shift. */
+@media (pointer: coarse) {
+  .chipStop,
+  .rowStop {
+    width: 44px;
+    height: 44px;
+    padding: 9px;
+    margin: -9px;
+    background-clip: content-box;
+  }
+
+  .chipRich {
+    max-width: min(260px, 72vw);
+  }
+}

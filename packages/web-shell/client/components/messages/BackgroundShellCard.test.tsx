@@ -1,0 +1,279 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionShellTaskStatus } from '@qwen-code/sdk/daemon';
+import type { ACPToolCall } from '../../adapters/types';
+import { I18nProvider } from '../../i18n';
+import { ShellDetailsProvider } from '../../shellDetailsContext';
+import {
+  BackgroundShellCard,
+  parseBackgroundShellMeta,
+} from './BackgroundShellCard';
+import {
+  BackgroundShellCard as StubBackgroundShellCard,
+  BackgroundShellSummaryBadge as StubBackgroundShellSummaryBadge,
+} from './BackgroundShellCard.transcript-stub';
+import { ToolGroup } from './ToolGroup';
+
+const CLI_BOILERPLATE_OUTPUT = [
+  'Background shell started.',
+  'id: bg_watch01',
+  'pid: 98765',
+  'output file: /tmp/qwen-shell-bg_watch01.log',
+  'Status file (JSON, updated on exit): /tmp/qwen-shell-bg_watch01.status.json',
+  'To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.',
+].join('\n');
+
+function makeBgShellTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
+  return {
+    callId: 'call-bg-shell-1',
+    toolName: 'run_shell_command',
+    title: 'Watch PR #20346',
+    status: 'completed',
+    args: {
+      command:
+        'export PATH="/opt/node/bin:$PATH" && node ~/.qwen/scripts/gh-pr-watch.mjs 20346',
+      description: 'Watch PR #20346 CI',
+      is_background: true,
+    },
+    rawOutput: CLI_BOILERPLATE_OUTPUT,
+    ...overrides,
+  };
+}
+
+function makeLiveShellTask(
+  overrides: Partial<DaemonSessionShellTaskStatus> = {},
+): DaemonSessionShellTaskStatus {
+  return {
+    kind: 'shell',
+    id: 'bg_watch01',
+    label: 'gh-pr-watch',
+    description: 'Watch PR #20346 CI',
+    command: 'node ~/.qwen/scripts/gh-pr-watch.mjs 20346',
+    cwd: '/tmp/repo',
+    status: 'running',
+    startTime: 10_000,
+    runtimeMs: 9_660_000,
+    pid: 98765,
+    outputFile: '/tmp/qwen-shell-bg_watch01.log',
+    ...overrides,
+  };
+}
+
+describe('BackgroundShellCard & ToolGroup integration', () => {
+  let root: Root | null = null;
+  let container: HTMLDivElement | null = null;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    container?.remove();
+    container = null;
+  });
+
+  it('extracts id, pid, output file and strips CLI TUI boilerplate instructions', () => {
+    const meta = parseBackgroundShellMeta(makeBgShellTool());
+    expect(meta).toEqual({
+      taskId: 'bg_watch01',
+      pid: '98765',
+      outputFile: '/tmp/qwen-shell-bg_watch01.log',
+      summary: 'Watch PR #20346 CI',
+      command:
+        'export PATH="/opt/node/bin:$PATH" && node ~/.qwen/scripts/gh-pr-watch.mjs 20346',
+      remainingOutput: '',
+    });
+  });
+
+  it('renders live running elapsed time, updates on timer ticks, hides CLI boilerplate, and opens ShellTaskDetail', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000 + 2 * 3_600_000 + 41 * 60_000);
+    const liveTask = makeLiveShellTask();
+    const onOpen = vi.fn().mockResolvedValue(true);
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ShellDetailsProvider
+            onOpen={onOpen}
+            getTask={(id) => (id === liveTask.id ? liveTask : undefined)}
+          >
+            <ToolGroup tools={[makeBgShellTool()]} />
+          </ShellDetailsProvider>
+        </I18nProvider>,
+      );
+    });
+
+    // Summary row immediately shows live status without expanding.
+    const summaryBadge = container.querySelector(
+      '[data-testid="bg-shell-summary-badge"]',
+    );
+    expect(summaryBadge?.textContent).toContain('Running');
+    expect(summaryBadge?.textContent).toContain('2h 41m');
+
+    // Expand tool group to inspect BackgroundShellCard.
+    const summaryButton = container.querySelector(
+      'button',
+    ) as HTMLButtonElement;
+    act(() => summaryButton.click());
+
+    const card = container.querySelector('[data-testid="bg-shell-card"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain('bg_watch01');
+    expect(card?.textContent).toContain('98765');
+    expect(card?.textContent).toContain('/tmp/qwen-shell-bg_watch01.log');
+    expect(card?.textContent).not.toContain('focus the footer');
+    expect(card?.textContent).not.toContain('/tasks (text)');
+
+    // Advance one minute and verify ticking runtime updates.
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(
+      container.querySelector('[data-testid="bg-shell-status-badge"]')
+        ?.textContent,
+    ).toContain('2h 42m');
+
+    // Click direct button to open ShellTaskDetail.
+    const openBtn = container.querySelector(
+      '[data-testid="bg-shell-open-details"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      openBtn.click();
+      await Promise.resolve();
+    });
+    expect(onOpen).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'bg_watch01' }),
+    );
+  });
+
+  it('renders completed exit code, failed, cancelled, and graceful unknown fallback states', async () => {
+    const onOpen = vi.fn().mockResolvedValue(false);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const renderWithTask = (
+      task: DaemonSessionShellTaskStatus | undefined,
+      language: 'en' | 'zh-CN' = 'en',
+    ) => {
+      act(() => {
+        root!.render(
+          <I18nProvider language={language}>
+            <ShellDetailsProvider
+              onOpen={onOpen}
+              getTask={(id) => (task && id === task.id ? task : undefined)}
+            >
+              <BackgroundShellCard tool={makeBgShellTool()} />
+            </ShellDetailsProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderWithTask(
+      makeLiveShellTask({
+        status: 'completed',
+        exitCode: 0,
+        runtimeMs: 65_000,
+      }),
+    );
+    expect(
+      container.querySelector('[data-testid="bg-shell-status-badge"]')
+        ?.textContent,
+    ).toContain('Completed · exit 0');
+
+    renderWithTask(
+      makeLiveShellTask({ status: 'failed', exitCode: 2, runtimeMs: 4_000 }),
+    );
+    expect(
+      container.querySelector('[data-testid="bg-shell-status-badge"]')
+        ?.textContent,
+    ).toContain('Failed · exit 2');
+
+    renderWithTask(
+      makeLiveShellTask({ status: 'cancelled', runtimeMs: 3_000 }),
+    );
+    expect(
+      container.querySelector('[data-testid="bg-shell-status-badge"]')
+        ?.textContent,
+    ).toContain('Stopped');
+
+    // Unavailable snapshot degrades gracefully without falsely claiming running.
+    renderWithTask(undefined);
+    const fallbackText =
+      container.querySelector('[data-testid="bg-shell-status-badge"]')
+        ?.textContent ?? '';
+    expect(fallbackText).toBe('Background shell · bg_watch01');
+    expect(fallbackText).not.toContain('Running');
+
+    // Non-English zh-CN rendering uses localized copy.
+    renderWithTask(undefined, 'zh-CN');
+    expect(
+      container.querySelector('[data-testid="bg-shell-status-badge"]')
+        ?.textContent,
+    ).toBe('后台 Shell · bg_watch01');
+    expect(
+      container.querySelector('[data-testid="bg-shell-open-details"]')
+        ?.textContent,
+    ).toContain('查看输出与控制');
+
+    // When onOpen returns false, show unavailable feedback.
+    const openBtn = container.querySelector(
+      '[data-testid="bg-shell-open-details"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      openBtn.click();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="bg-shell-unavailable"]')
+        ?.textContent,
+    ).toBe('实时 Shell 详情不可用');
+  });
+
+  it('degrades cleanly to plain-text metadata in documentMode and transcript-stub', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <BackgroundShellCard tool={makeBgShellTool()} documentMode />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('button')).toBeNull();
+    expect(container.textContent).toContain('Shell · bg_watch01 · PID 98765');
+    expect(container.textContent).toContain('/tmp/qwen-shell-bg_watch01.log');
+    expect(container.textContent).not.toContain('focus the footer');
+
+    // Verify transcript stub renders lightweight static output without boilerplate.
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StubBackgroundShellSummaryBadge tool={makeBgShellTool()} />
+          <StubBackgroundShellCard tool={makeBgShellTool()} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelector('button')).toBeNull();
+    expect(container.textContent).toContain('Shell · bg_watch01 · PID 98765');
+    expect(container.textContent).not.toContain('/tasks');
+  });
+});

@@ -144,10 +144,12 @@ describe('ComposerTaskChips', () => {
       workflow('wf-3', 'completed'),
     ]);
 
-    expect(chips().map((chip) => chip.textContent)).toEqual([
-      '2 workflows',
-      '1 shell',
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'workflow',
+      'shell',
     ]);
+    expect(chips()[0]!.textContent).toBe('2 workflows');
+    expect(chips()[1]!.textContent).toContain('npm run dev');
   });
 
   it('shows a message sent to another session while it runs there', () => {
@@ -156,10 +158,12 @@ describe('ComposerTaskChips', () => {
       sent('kid-1'),
       sent('kid-2', 'completed'),
     ]);
-    expect(chips().map((chip) => chip.textContent)).toEqual([
-      '1 other session',
-      '1 shell',
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'session',
+      'shell',
     ]);
+    expect(chips()[0]!.textContent).toBe('1 other session');
+    expect(chips()[1]!.textContent).toContain('npm run dev');
     act(() => chips()[0]!.click());
     expect(onSelectTask).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'session', sessionId: 'kid-1' }),
@@ -319,10 +323,16 @@ describe('ComposerTaskChips', () => {
 
   it('keeps a pausing or paused workflow as unfinished work', () => {
     render([workflow('wf-1', 'pausing')]);
-    expect(chips().map((chip) => chip.textContent)).toEqual(['1 workflow']);
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'workflow',
+    ]);
+    expect(chips()[0]!.textContent).toContain('run wf-1');
 
     render([workflow('wf-1', 'paused')]);
-    expect(chips().map((chip) => chip.textContent)).toEqual(['1 workflow']);
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'workflow',
+    ]);
+    expect(chips()[0]!.textContent).toBe('run wf-11m 5s');
   });
 
   it('opens the task directly when its chip stands for one task', () => {
@@ -528,7 +538,10 @@ describe('ComposerTaskChips', () => {
 
     render([workflow('wf-1', 'completed'), shell('shell-1')]);
 
-    expect(chips().map((chip) => chip.textContent)).toEqual(['1 shell']);
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'shell',
+    ]);
+    expect(chips()[0]!.textContent).toContain('npm run dev');
   });
 
   it('closes only when focus leaves the list and chips', () => {
@@ -812,9 +825,12 @@ describe('ComposerTaskChips', () => {
     it('keeps the aria label short for a multi-KB command label', () => {
       const onExplainTask = vi.fn();
       const command = 'echo ' + 'x'.repeat(4_000);
-      render([{ ...shell('shell-1'), label: command, command }], {
-        onExplainTask,
-      });
+      render(
+        [{ ...shell('shell-1'), label: command, description: '', command }],
+        {
+          onExplainTask,
+        },
+      );
       const aria = explainButtons()[0].getAttribute('aria-label') ?? '';
       expect(aria.length).toBeLessThanOrEqual(150);
       expect(aria).toContain('…');

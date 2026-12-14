@@ -1,0 +1,174 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
+import type { ComposerChipTask } from '../../utils/composerTasks';
+import { formatRuntime } from '../../utils/formatRuntime';
+
+const SHELL_BOILERPLATE_LINE_RE =
+  /^(?:export\s+\S|set\s+[-+]|shopt\s+[-+]|unset\s+\S|umask\s+\S)/;
+const LEADING_ENV_ASSIGNMENT_RE =
+  /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s]+)\s+)+/;
+const LEADING_BOILERPLATE_SEGMENT_RE =
+  /^(?:export\s+.+|set\s+[-+].+|shopt\s+[-+].+|unset\s+.+|cd\s+.+)$/;
+
+function splitChainedSegments(line: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < line.length) {
+        current += line[++i]!;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '&' && line[i + 1] === '&') {
+      segments.push(current.trim());
+      current = '';
+      i += 1;
+      continue;
+    }
+    if (ch === ';') {
+      segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments.filter(Boolean);
+}
+
+function collapseSpaces(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+export function formatShellTaskSummary(
+  command: string,
+  description?: string,
+): string {
+  const trimmedCommand = command.trim();
+  const trimmedDesc = description?.trim() ?? '';
+  if (trimmedDesc && trimmedDesc !== trimmedCommand) {
+    return collapseSpaces(trimmedDesc);
+  }
+  const source = trimmedCommand || trimmedDesc;
+  if (!source) return '';
+
+  const lines = source
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'));
+
+  for (const rawLine of lines) {
+    const segments = splitChainedSegments(rawLine);
+    const meaningful = segments.find(
+      (segment) => !LEADING_BOILERPLATE_SEGMENT_RE.test(segment),
+    );
+    if (!meaningful) continue;
+    if (segments.length === 1 && SHELL_BOILERPLATE_LINE_RE.test(meaningful)) {
+      continue;
+    }
+    const stripped = meaningful.replace(LEADING_ENV_ASSIGNMENT_RE, '').trim();
+    if (stripped) return collapseSpaces(stripped);
+  }
+
+  return collapseSpaces(lines[0] ?? source);
+}
+
+export function getComposerTaskTitle(task: ComposerChipTask): string {
+  switch (task.kind) {
+    case 'shell':
+      return formatShellTaskSummary(task.command, task.description) || task.id;
+    case 'monitor': {
+      const desc = task.description?.trim();
+      return desc || formatShellTaskSummary(task.command) || task.id;
+    }
+    case 'agent': {
+      const desc = task.description?.trim();
+      return desc || task.label;
+    }
+    case 'workflow':
+      return task.label;
+    case 'session':
+      return task.daemonLink
+        ? `${task.daemonLink} · ${task.label}`
+        : task.label;
+    case 'remote-run':
+      return task.label;
+  }
+}
+
+export type StoppableComposerTask = Extract<
+  DaemonSessionTaskWithWorkflowStatus,
+  { kind: 'shell' | 'monitor' | 'agent' | 'workflow' }
+>;
+
+export function canStopComposerTask(
+  task: ComposerChipTask,
+): task is StoppableComposerTask {
+  if (task.kind === 'shell' || task.kind === 'monitor') {
+    return task.status === 'running';
+  }
+  if (task.kind === 'agent') {
+    return task.status === 'running' || task.status === 'paused';
+  }
+  if (task.kind === 'workflow') {
+    return (
+      task.status === 'running' ||
+      task.status === 'pausing' ||
+      task.status === 'paused'
+    );
+  }
+  return false;
+}
+
+export function isBlockingAgentTask(task: ComposerChipTask): boolean {
+  return task.kind === 'agent' && task.isBackgrounded === false;
+}
+
+export function requiresStopConfirmation(task: ComposerChipTask): boolean {
+  return (
+    (task.kind === 'agent' || task.kind === 'workflow') &&
+    task.isBackgrounded === false
+  );
+}
+
+export function formatComposerTaskDuration(
+  task: ComposerChipTask,
+  now: number,
+): string | undefined {
+  if (task.kind === 'session' || task.kind === 'remote-run') return undefined;
+  if (task.status === 'running' && task.startTime !== undefined) {
+    const elapsed = Math.max(task.runtimeMs ?? 0, now - task.startTime);
+    return formatRuntime(elapsed);
+  }
+  if (task.runtimeMs !== undefined) {
+    return formatRuntime(task.runtimeMs);
+  }
+  return undefined;
+}
+
+export async function cancelComposerTask(
+  actions: Pick<DaemonSessionActions, 'cancelTask'> | undefined,
+  task: ComposerChipTask,
+  onMutated?: () => void,
+): Promise<void> {
+  if (!actions?.cancelTask || !canStopComposerTask(task)) return;
+  await actions.cancelTask(task.id, task.kind);
+  onMutated?.();
+}

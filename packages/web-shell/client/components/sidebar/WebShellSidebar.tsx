@@ -15,6 +15,11 @@ import {
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
 import {
+  classifySessionBackgroundState,
+  getSidebarBackgroundTagKeys,
+  getSidebarBackgroundTagVariant,
+} from '../../utils/session-background-status';
+import {
   Fragment,
   forwardRef,
   useCallback,
@@ -78,6 +83,7 @@ import {
   FolderClosedIcon,
   GitBranchIcon,
   PencilIcon,
+  TerminalIcon,
   PinIcon,
   Trash2Icon,
   PlusIcon,
@@ -7386,12 +7392,24 @@ export function WebShellSidebar({
       // Archiving closes the live session daemon-side, which would end the
       // running work; keep the action visible but inert while it runs.
       const running = hasLiveWork(session);
-      const backgroundRunning =
-        !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+      const bgStatus = classifySessionBackgroundState(session);
+      const backgroundRunning = bgStatus.backgroundOnly;
       // The status dot is prompt-gated, so a turn in flight hides the background
       // dot. The busy marker must not be: it is the only place left that can
       // still say this row is running background work.
-      const backgroundTasks = session.hasRunningBackgroundTasks === true;
+      const backgroundTasks = bgStatus.hasBackgroundTasks;
+      const bgTagVariant = getSidebarBackgroundTagVariant({
+        status: bgStatus,
+        useActionSheet,
+        detailed,
+        hasAttention: Boolean(
+          session.isWaitingForPermission || session.isWaitingForUserQuestion,
+        ),
+        liveStarting,
+      });
+      const bgTagKeys = bgTagVariant
+        ? getSidebarBackgroundTagKeys(bgTagVariant)
+        : null;
       const busyLabel = backgroundRunning
         ? t('background.running')
         : sessionWorkActive
@@ -7617,6 +7635,21 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
+              {bgTagVariant && bgTagKeys && (
+                <span
+                  className={cx(
+                    styles.sessionBackgroundTag,
+                    bgTagVariant === 'concurrent' &&
+                      styles.sessionBackgroundTagConcurrent,
+                  )}
+                  data-web-shell-session-background-tag={bgTagVariant}
+                  aria-label={t(bgTagKeys.ariaKey)}
+                  title={t(bgTagKeys.ariaKey)}
+                >
+                  <TerminalIcon size={10} aria-hidden="true" />
+                  <span>{t(bgTagKeys.shortKey)}</span>
+                </span>
+              )}
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}

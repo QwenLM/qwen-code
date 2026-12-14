@@ -1,0 +1,152 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonSessionAgentTaskStatus,
+  DaemonSessionShellTaskStatus,
+} from '@qwen-code/sdk/daemon';
+import {
+  cancelComposerTask,
+  canStopComposerTask,
+  formatComposerTaskDuration,
+  formatShellTaskSummary,
+  getComposerTaskTitle,
+  isBlockingAgentTask,
+  requiresStopConfirmation,
+} from './composerTaskHelpers';
+
+function makeShell(
+  overrides: Partial<DaemonSessionShellTaskStatus> = {},
+): DaemonSessionShellTaskStatus {
+  return {
+    kind: 'shell',
+    id: 'bg_1',
+    label: 'shell',
+    description: '',
+    command: 'npm run dev',
+    cwd: '/tmp/repo',
+    status: 'running',
+    startTime: 1_000,
+    runtimeMs: 5_000,
+    ...overrides,
+  };
+}
+
+function makeAgent(
+  overrides: Partial<DaemonSessionAgentTaskStatus> = {},
+): DaemonSessionAgentTaskStatus {
+  return {
+    kind: 'agent',
+    id: 'agent-1',
+    label: 'Explore',
+    description: 'Audit PR comments',
+    status: 'running',
+    startTime: 1_000,
+    runtimeMs: 2_000,
+    isBackgrounded: true,
+    ...overrides,
+  };
+}
+
+describe('composerTaskHelpers', () => {
+  it('prefers trimmed shell description over raw command when distinct', () => {
+    expect(
+      formatShellTaskSummary(
+        'export PATH="/opt/node/bin:$PATH" && node ~/.qwen/scripts/gh-pr-watch.mjs 20346',
+        '  Watch PR #20346 CI  ',
+      ),
+    ).toBe('Watch PR #20346 CI');
+  });
+
+  it('strips leading export, set, cd, comment lines, and env assignments when no description is given', () => {
+    const multiLine = [
+      '# watch script',
+      'set -euo pipefail',
+      'export PATH="/home/u/opt/node/bin:$PATH"',
+      'NODE_ENV=production node ~/.qwen/scripts/gh-pr-watch.mjs 20346',
+    ].join('\n');
+    expect(formatShellTaskSummary(multiLine)).toBe(
+      'node ~/.qwen/scripts/gh-pr-watch.mjs 20346',
+    );
+
+    const chained =
+      'export PATH="/a/b:$PATH" && cd /work/repo && FOO="a && b" npm test -- foo';
+    expect(formatShellTaskSummary(chained)).toBe('npm test -- foo');
+
+    // When description merely copies raw command, still strip boilerplate.
+    expect(formatShellTaskSummary(chained, chained)).toBe('npm test -- foo');
+  });
+
+  it('falls back to original text when a command contains only boilerplate', () => {
+    expect(formatShellTaskSummary('export FOO=bar')).toBe('export FOO=bar');
+  });
+
+  it('resolves readable titles across task kinds', () => {
+    expect(
+      getComposerTaskTitle(
+        makeShell({
+          description: 'Watch PR #20346',
+          command: 'export PATH=/x && gh-pr-watch',
+        }),
+      ),
+    ).toBe('Watch PR #20346');
+    expect(getComposerTaskTitle(makeAgent())).toBe('Audit PR comments');
+    expect(
+      getComposerTaskTitle(makeAgent({ description: '', label: 'Explore' })),
+    ).toBe('Explore');
+  });
+
+  it('distinguishes stoppable tasks and blocking agents', () => {
+    expect(canStopComposerTask(makeShell({ status: 'running' }))).toBe(true);
+    expect(canStopComposerTask(makeShell({ status: 'completed' }))).toBe(false);
+    expect(canStopComposerTask(makeAgent({ status: 'paused' }))).toBe(true);
+    expect(canStopComposerTask(makeAgent({ status: 'failed' }))).toBe(false);
+
+    expect(isBlockingAgentTask(makeAgent({ isBackgrounded: false }))).toBe(
+      true,
+    );
+    expect(isBlockingAgentTask(makeAgent({ isBackgrounded: true }))).toBe(
+      false,
+    );
+    expect(isBlockingAgentTask(makeShell())).toBe(false);
+    expect(requiresStopConfirmation(makeAgent({ isBackgrounded: false }))).toBe(
+      true,
+    );
+    expect(requiresStopConfirmation(makeAgent({ isBackgrounded: true }))).toBe(
+      false,
+    );
+    expect(requiresStopConfirmation(makeShell())).toBe(false);
+  });
+
+  it('computes live ticking durations for running tasks and static snapshots for paused tasks', () => {
+    expect(
+      formatComposerTaskDuration(
+        makeShell({ status: 'running', startTime: 10_000, runtimeMs: 2_000 }),
+        10_000 + 2 * 3_600_000 + 41 * 60_000,
+      ),
+    ).toBe('2h 41m');
+
+    expect(
+      formatComposerTaskDuration(
+        makeAgent({ status: 'paused', startTime: 10_000, runtimeMs: 65_000 }),
+        999_999,
+      ),
+    ).toBe('1m 5s');
+  });
+
+  it('delegates cancellation to actions.cancelTask and invokes onMutated', async () => {
+    const cancelTask = vi.fn().mockResolvedValue({ cancelled: true });
+    const onMutated = vi.fn();
+    await cancelComposerTask(
+      { cancelTask },
+      makeShell({ id: 'bg_watch' }),
+      onMutated,
+    );
+    expect(cancelTask).toHaveBeenCalledWith('bg_watch', 'shell');
+    expect(onMutated).toHaveBeenCalledOnce();
+  });
+});

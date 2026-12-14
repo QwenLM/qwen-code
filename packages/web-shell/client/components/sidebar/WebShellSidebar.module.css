@@ -3675,6 +3675,31 @@ button.livePendingSession:hover {
   color: var(--warning-color, #d29922);
 }
 
+.sessionBackgroundTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--warning-color, #b45309);
+  background: color-mix(
+    in srgb,
+    var(--warning-color, #d29922) 15%,
+    transparent
+  );
+}
+
+.sessionBackgroundTagConcurrent {
+  color: var(--muted-foreground);
+  background: var(--sidebar-accent);
+}
+
 /* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on
    the background dot must not hide the always-visible row actions. */
 @media (hover: hover) and (pointer: fine) {

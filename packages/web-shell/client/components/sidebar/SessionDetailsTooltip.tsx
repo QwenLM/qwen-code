@@ -30,8 +30,14 @@ import {
   ListTreeIcon,
   RadioTowerIcon,
   RefreshCwIcon,
+  TerminalIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { relativeTimeLabels } from '../../utils/formatRelativeTime';
+import {
+  classifySessionBackgroundState,
+  resolveLastChatTimestamp,
+} from '../../utils/session-background-status';
 import type { SessionStackDetails } from './SessionTreeControls';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { writeClipboardText } from '../../utils/clipboard';
@@ -364,13 +370,21 @@ export function SessionDetailsContent({
   // The status dot mirrors the sidebar row's cues and must follow the same
   // precedence as the status text above: blocked states and the unread dot
   // outrank the running dot, and a turn in flight hides the background dot.
+  const bgStatus = classifySessionBackgroundState(session);
   const waiting =
     session.isWaitingForPermission || session.isWaitingForUserQuestion;
-  const backgroundOnly =
-    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+  const backgroundOnly = bgStatus.backgroundOnly;
   const runningDot =
     !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
   const backgroundDot = !waiting && backgroundOnly;
+  const resolvedLastChatStamp = resolveLastChatTimestamp(session);
+  const lastChatTimeText =
+    time ||
+    (resolvedLastChatStamp
+      ? relativeTimeLabels(resolvedLastChatStamp, t, Date.now()).full
+      : '');
+  const splitTimeBasis =
+    bgStatus.hasBackgroundTasks && Boolean(lastChatTimeText);
   const isSheet = variant === 'sheet';
   const renderPrGroup = ({
     catalogPr,
@@ -548,14 +562,30 @@ export function SessionDetailsContent({
           >
             {label}
           </span>
-          {time && <span className={styles.sessionDetailsTime}>{time}</span>}
+          {time && !splitTimeBasis && (
+            <span className={styles.sessionDetailsTime}>{time}</span>
+          )}
         </div>
       )}
-      {isSheet && time && (
-        <div className={styles.sessionDetailsRow}>
+      {splitTimeBasis ? (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-last-chat-time=""
+        >
           <Clock3Icon aria-hidden="true" />
-          <span>{time}</span>
+          <span>
+            {t('bgStatus.details.lastChat', { time: lastChatTimeText })}
+            {backgroundOnly ? ` · ${t('bgStatus.details.mainChatIdle')}` : ''}
+          </span>
         </div>
+      ) : (
+        isSheet &&
+        time && (
+          <div className={styles.sessionDetailsRow}>
+            <Clock3Icon aria-hidden="true" />
+            <span>{time}</span>
+          </div>
+        )
       )}
       <div className={styles.sessionDetailsRow}>
         <FolderClosedIcon aria-hidden="true" />
@@ -788,7 +818,26 @@ export function SessionDetailsContent({
         <span>
           {statusLabel ? `${statusLabel}${backgroundSuffix}` : status}
         </span>
+        {bgStatus.concurrentBackground && !waiting && (
+          <span
+            className={`${styles.sessionBackgroundTag} ${styles.sessionBackgroundTagConcurrent}`}
+            data-web-shell-session-details-concurrent-bg=""
+            aria-hidden="true"
+          >
+            <TerminalIcon size={10} aria-hidden="true" />
+            <span>{t('bgStatus.sidebar.concurrentShort')}</span>
+          </span>
+        )}
       </div>
+      {backgroundOnly && !splitTimeBasis && !waiting && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-main-chat-idle=""
+        >
+          <TerminalIcon aria-hidden="true" />
+          <span>{t('bgStatus.details.mainChatIdle')}</span>
+        </div>
+      )}
       {details}
       <div className={styles.sessionDetailsIdRow}>
         <span

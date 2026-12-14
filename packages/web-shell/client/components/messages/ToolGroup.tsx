@@ -19,10 +19,15 @@ import type {
 } from '../../adapters/types';
 import type { SessionContentGenerator } from './AssistantMessage';
 import {
+  backgroundShellTaskId,
   hasActiveAgents,
   isBackgroundSubAgentToolCall,
   isSubAgentToolCall,
 } from '../../adapters/toolClassification';
+import {
+  BackgroundShellCard,
+  BackgroundShellSummaryBadge,
+} from './BackgroundShellCard';
 // Circular import with SubAgentPanel (its SubToolLine renders ToolLine
 // from this module). Safe only while both modules dereference each
 // other's exports at render time — never in top-level code.
@@ -924,6 +929,7 @@ function SingleToolSummary({
   workspaceCwd?: string;
 }) {
   const { t } = useI18n();
+  const documentMode = useTranscriptRenderMode() === 'document';
   const isAskUserQuestion = isAskUserQuestionToolName(tool.toolName);
   const isActive = isActiveToolStatus(tool.status);
   const isBackgroundAgent = isBackgroundSubAgentToolCall(tool);
@@ -969,6 +975,7 @@ function SingleToolSummary({
           <span className={styles.lineName}>{info.displayName}</span>
         )}
         <ToolHeaderExtra info={info} />
+        <BackgroundShellSummaryBadge tool={tool} documentMode={documentMode} />
       </span>
     </>
   );
@@ -1685,6 +1692,7 @@ export const ToolLine = memo(function ToolLine({
     ? todoItems.filter((td) => td.status === 'completed').length
     : 0;
   const isShell = isShellToolName(name);
+  const isBackgroundShell = isShell && Boolean(backgroundShellTaskId(tool));
   const isSearch =
     name === 'grep' ||
     name === 'grep_search' ||
@@ -1854,6 +1862,12 @@ export const ToolLine = memo(function ToolLine({
               workspaceCwd,
             }}
           />
+          {isBackgroundShell && (
+            <BackgroundShellSummaryBadge
+              tool={tool}
+              documentMode={transcriptRenderMode === 'document'}
+            />
+          )}
           {interactive && (
             <span
               className={
@@ -1930,6 +1944,7 @@ export const ToolLine = memo(function ToolLine({
       )}
       {!mcpApp &&
         !isTodo &&
+        !isBackgroundShell &&
         !hideCollapsedOutput &&
         result &&
         !showExpandedSummaryPanel &&
@@ -1973,7 +1988,14 @@ export const ToolLine = memo(function ToolLine({
                     result={result}
                   />
                 ) : isShell ? (
-                  <ShellToolOutput tool={tool} />
+                  isBackgroundShell ? (
+                    <BackgroundShellCard
+                      tool={tool}
+                      documentMode={transcriptRenderMode === 'document'}
+                    />
+                  ) : (
+                    <ShellToolOutput tool={tool} />
+                  )
                 ) : isRead ? (
                   <ToolExpandedCard
                     title={displayName}

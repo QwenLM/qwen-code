@@ -1,6 +1,7 @@
 import {
   forwardRef,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -20,8 +21,10 @@ import {
   ClockIcon,
   LoaderCircleIcon,
   SquareActivityIcon,
+  SquareIcon,
   SquareTerminalIcon,
   WorkflowIcon,
+  XIcon,
 } from 'lucide-react';
 import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../i18n';
@@ -34,6 +37,12 @@ import {
   type ComposerTaskChipGroup,
   type ComposerTaskChipKind,
 } from '../utils/composerTasks';
+import {
+  canStopComposerTask,
+  formatComposerTaskDuration,
+  getComposerTaskTitle,
+  requiresStopConfirmation,
+} from './composer/composerTaskHelpers';
 import { formatRuntime } from '../utils/formatRuntime';
 import styles from './ComposerTaskChips.module.css';
 
@@ -52,6 +61,10 @@ export interface ComposerTaskChipsProps {
   isTaskOpen?: (task: ComposerChipTask) => boolean;
   /** Ask the model to explain the task as a side question, without opening it. */
   onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
+  /** Stop or abandon a running/paused task directly from the chip or list row. */
+  onCancelTask?: (task: ComposerChipTask) => Promise<void> | void;
+  /** True when the main chat prompt is idle and only background work remains. */
+  mainPromptIdle?: boolean;
   /** Hand focus back to the composer, optionally with a typed character. */
   onReturnToInput?: (text?: string) => void;
   /** Count of active in-memory session-scoped cron jobs and pending wakeups. */
@@ -98,20 +111,7 @@ function kindIcon(kind: ComposerTaskChipKind): ReactNode | undefined {
 }
 
 function taskLabel(task: ComposerChipTask): string {
-  switch (task.kind) {
-    case 'shell':
-      return task.command;
-    case 'monitor':
-      return task.description;
-    case 'session':
-      return task.daemonLink
-        ? `${task.daemonLink} · ${task.label}`
-        : task.label;
-    case 'agent':
-    case 'remote-run':
-    case 'workflow':
-      return task.label;
-  }
+  return getComposerTaskTitle(task);
 }
 
 /** Only the session's own background tasks can be explained. */
@@ -170,6 +170,8 @@ export const ComposerTaskChips = forwardRef<
     onSelectTask,
     isTaskOpen,
     onExplainTask,
+    onCancelTask,
+    mainPromptIdle = false,
     onReturnToInput,
     activeScheduledCount = 0,
     onOpenScheduledTasks,
@@ -178,11 +180,18 @@ export const ComposerTaskChips = forwardRef<
   ref,
 ) {
   const { t, isRtl } = useI18n();
+  const descIdPrefix = useId();
   const groups = useMemo(
     () => getComposerTaskChipGroups(tasks, { includeAgents }),
     [includeAgents, tasks],
   );
   const [openKind, setOpenKind] = useState<ComposerTaskChipKind | null>(null);
+  const [confirmingStopKey, setConfirmingStopKey] = useState<string | null>(
+    null,
+  );
+  const [stoppingKeys, setStoppingKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const openGroup: ComposerTaskChipGroup | undefined = groups.find(
     (group) => group.kind === openKind && group.tasks.length > 1,
   );
@@ -195,11 +204,20 @@ export const ComposerTaskChips = forwardRef<
     null,
   );
   const pointerDownInsideRef = useRef(false);
+  const hasSingleRunningLocal = groups.some(
+    (group) =>
+      group.tasks.length === 1 &&
+      isChildTask(group.tasks[0]) &&
+      isMoving(group.tasks[0]) &&
+      !isWaiting(group.tasks[0]),
+  );
   const now = useSharedNow(
-    openGroup?.tasks.some(
-      (task) =>
-        task.kind !== 'remote-run' && isMoving(task) && !isWaiting(task),
-    ) ?? false,
+    hasSingleRunningLocal ||
+      (openGroup?.tasks.some(
+        (task) =>
+          task.kind !== 'remote-run' && isMoving(task) && !isWaiting(task),
+      ) ??
+        false),
   );
 
   useImperativeHandle(
@@ -224,6 +242,18 @@ export const ComposerTaskChips = forwardRef<
   }, [openGroup, openKind]);
 
   useEffect(() => {
+    if (!confirmingStopKey) return;
+    const stillExists = groups.some((group) =>
+      group.tasks.some(
+        (task) =>
+          `${task.kind}:${task.id}` === confirmingStopKey &&
+          canStopComposerTask(task),
+      ),
+    );
+    if (!stillExists) setConfirmingStopKey(null);
+  }, [confirmingStopKey, groups]);
+
+  useEffect(() => {
     if (openKind) {
       listRef.current?.querySelector('button')?.focus({ preventScroll: true });
     }
@@ -234,12 +264,11 @@ export const ComposerTaskChips = forwardRef<
     if (!focused || focused.element.isConnected) return;
     focusedElementRef.current = null;
     if (!isFocusUnclaimed(focused.root)) return;
-    // A chip "?" unmounts when its group grows; reclaim focus to the owning
-    // group's chip, not to whichever group happens to sort first — and not
-    // to a different group whose list happens to be open. Row "?" buttons
-    // carry no kind attribute, so openKind stays as their fallback.
+    // A chip "?" or stop button unmounts when its group grows; reclaim focus
+    // to the owning group's chip, not to whichever group happens to sort first.
     const focusedKind =
       focused.element.getAttribute('data-explain-kind') ??
+      focused.element.getAttribute('data-stop-kind') ??
       focused.element.getAttribute('data-kind');
     const chip =
       (focusedKind &&
@@ -252,15 +281,16 @@ export const ComposerTaskChips = forwardRef<
   }, [groups, openKind, onReturnToInput, showScheduledChip]);
 
   const listOpen = Boolean(openGroup);
+  const dismissibleOpen = listOpen || confirmingStopKey !== null;
   const containsNode = (node: Node | null): boolean =>
     Boolean(
       node &&
         (rootRef.current?.contains(node) || listRef.current?.contains(node)),
     );
 
-  // The list closes on a click anywhere outside the chip row.
+  // The list and any inline stop confirmation close on a click anywhere outside.
   useEffect(() => {
-    if (!listOpen) return;
+    if (!dismissibleOpen) return;
     const closeOnOutsidePointerDown = (event: PointerEvent) => {
       const path = event.composedPath();
       if (
@@ -272,6 +302,7 @@ export const ComposerTaskChips = forwardRef<
       pointerDownInsideRef.current = false;
       focusedElementRef.current = null;
       setOpenKind(null);
+      setConfirmingStopKey(null);
     };
     const clearInsidePointerDown = () => {
       if (!pointerDownInsideRef.current) return;
@@ -281,11 +312,13 @@ export const ComposerTaskChips = forwardRef<
       if (containsNode(activeElement)) return;
       focusedElementRef.current = null;
       setOpenKind(null);
+      setConfirmingStopKey(null);
     };
     const closeOnWindowBlur = () => {
       pointerDownInsideRef.current = false;
       focusedElementRef.current = null;
       setOpenKind(null);
+      setConfirmingStopKey(null);
     };
     document.addEventListener('pointerdown', closeOnOutsidePointerDown);
     document.addEventListener('pointerup', clearInsidePointerDown, true);
@@ -302,7 +335,7 @@ export const ComposerTaskChips = forwardRef<
       );
       window.removeEventListener('blur', closeOnWindowBlur);
     };
-  }, [listOpen]);
+  }, [dismissibleOpen]);
 
   if (groups.length === 0 && !showScheduledChip) return null;
 
@@ -324,10 +357,125 @@ export const ComposerTaskChips = forwardRef<
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
+    if (confirmingStopKey) {
+      setConfirmingStopKey(null);
+      return;
+    }
     setOpenKind(null);
     if (openGroup) {
       chipRefs.current.get(openGroup.kind)?.focus({ preventScroll: true });
     }
+  };
+
+  const invokeStopTask = (task: ComposerChipTask) => {
+    if (!onCancelTask || !canStopComposerTask(task)) return;
+    const key = `${task.kind}:${task.id}`;
+    if (stoppingKeys.has(key)) return;
+    setConfirmingStopKey(null);
+    setStoppingKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    void Promise.resolve()
+      .then(() => onCancelTask(task))
+      .catch(() => undefined)
+      .finally(() => {
+        setStoppingKeys((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      });
+  };
+
+  const stopControls = (
+    task: ComposerChipTask,
+    surface: 'chip' | 'row',
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void,
+    stopKind?: ComposerTaskChipKind,
+  ) => {
+    if (!onCancelTask || !canStopComposerTask(task)) return null;
+    const key = `${task.kind}:${task.id}`;
+    const label = explainDisplayLabel(taskLabel(task));
+    const isStopping = stoppingKeys.has(key);
+    if (confirmingStopKey === key) {
+      return (
+        <span
+          className={styles.confirmGroup}
+          data-testid="composer-task-stop-confirm-group"
+        >
+          <button
+            type="button"
+            className={
+              surface === 'chip'
+                ? styles.chipConfirmStop
+                : styles.rowConfirmStop
+            }
+            data-testid="composer-task-confirm-stop"
+            data-stop-kind={stopKind}
+            data-stop-surface={surface}
+            disabled={isStopping}
+            title={t('tasks.action.confirmHint')}
+            onClick={() => invokeStopTask(task)}
+            onKeyDown={onKeyDown}
+          >
+            {isStopping
+              ? t('bgStatus.composer.stopping')
+              : t('tasks.action.confirmStop')}
+          </button>
+          <button
+            type="button"
+            className={
+              surface === 'chip'
+                ? `${styles.stopButton} ${styles.chipStop}`
+                : `${styles.stopButton} ${styles.rowStop}`
+            }
+            data-testid="composer-task-cancel-confirm"
+            data-stop-kind={stopKind}
+            aria-label={t('bgStatus.composer.cancelConfirmAria')}
+            title={t('bgStatus.composer.cancelConfirmAria')}
+            onClick={() => setConfirmingStopKey(null)}
+            onKeyDown={onKeyDown}
+          >
+            <XIcon aria-hidden="true" />
+          </button>
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        className={
+          surface === 'chip'
+            ? `${styles.stopButton} ${styles.chipStop}`
+            : `${styles.stopButton} ${styles.rowStop}`
+        }
+        data-testid="composer-task-stop"
+        data-stop-kind={stopKind}
+        data-stop-surface={surface}
+        disabled={isStopping}
+        aria-label={
+          isStopping
+            ? t('bgStatus.composer.stopping')
+            : t('bgStatus.composer.stopAria', { label })
+        }
+        title={
+          isStopping ? t('bgStatus.composer.stopping') : t('tasks.action.stop')
+        }
+        onClick={() => {
+          if (requiresStopConfirmation(task)) {
+            setConfirmingStopKey(key);
+            return;
+          }
+          invokeStopTask(task);
+        }}
+        onKeyDown={onKeyDown}
+      >
+        <SquareIcon fill="currentColor" aria-hidden="true" />
+      </button>
+    );
   };
 
   const explainButton = (
@@ -384,6 +532,12 @@ export const ComposerTaskChips = forwardRef<
       const step =
         event.key === 'ArrowRight' ? (isRtl ? -1 : 1) : isRtl ? 1 : -1;
       focusChipAt(index + step);
+      return;
+    }
+    if (event.key === 'Escape' && confirmingStopKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirmingStopKey(null);
       return;
     }
     if (event.key === 'Escape' && openGroup) {
@@ -480,6 +634,7 @@ export const ComposerTaskChips = forwardRef<
               `${styles.explainButton} ${styles.rowExplain}`,
               handleListKeyDown,
             )}
+          {stopControls(task, 'row', handleListKeyDown)}
         </div>
       ))}
     </div>
@@ -514,6 +669,7 @@ export const ComposerTaskChips = forwardRef<
         }
         focusedElementRef.current = null;
         setOpenKind(null);
+        setConfirmingStopKey(null);
       }}
     >
       {listNode &&
@@ -530,6 +686,30 @@ export const ComposerTaskChips = forwardRef<
           const waiting = group.tasks.some(isWaiting);
           const multiple = group.tasks.length > 1;
           const single = multiple ? undefined : group.tasks[0];
+          const isSingleLocal = Boolean(
+            single && isChildTask(single) && !waiting,
+          );
+          const singleSummary = single ? taskLabel(single) : undefined;
+          const singleDuration =
+            single && isSingleLocal
+              ? formatComposerTaskDuration(single, now)
+              : undefined;
+          const backgroundIdleSingle = Boolean(isSingleLocal && mainPromptIdle);
+          const descId = isSingleLocal
+            ? `${descIdPrefix}-${group.kind}`
+            : undefined;
+          const srText =
+            isSingleLocal && singleSummary
+              ? [
+                  singleSummary,
+                  singleDuration,
+                  backgroundIdleSingle
+                    ? t('bgStatus.composer.backgroundIdleAria')
+                    : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : undefined;
           const chip = (
             <button
               ref={(node) => {
@@ -537,9 +717,14 @@ export const ComposerTaskChips = forwardRef<
                 else chipRefs.current.delete(group.kind);
               }}
               type="button"
-              className={styles.chip}
+              className={
+                isSingleLocal
+                  ? `${styles.chip} ${styles.chipRich}`
+                  : styles.chip
+              }
               data-kind={group.kind}
               data-waiting={waiting ? '' : undefined}
+              data-background-idle={backgroundIdleSingle ? 'true' : undefined}
               aria-expanded={
                 multiple
                   ? openGroup === group
@@ -548,10 +733,11 @@ export const ComposerTaskChips = forwardRef<
                     : undefined
               }
               aria-haspopup={multiple ? 'true' : undefined}
+              aria-describedby={descId}
               title={
                 single?.kind === 'remote-run'
                   ? `${single.label} · ${t(REMOTE_STATUS_KEYS[single.status])}`
-                  : single && (taskLabel(single) || undefined)
+                  : single && (singleSummary || undefined)
               }
               onMouseDown={(event) => {
                 if (openGroup) event.preventDefault();
@@ -562,6 +748,8 @@ export const ComposerTaskChips = forwardRef<
               <span className={styles.state} aria-hidden="true">
                 {waiting ? (
                   <CircleAlertIcon />
+                ) : isSingleLocal && kindIcon(group.kind) ? (
+                  kindIcon(group.kind)
                 ) : moving ? (
                   <LoaderCircleIcon className={styles.spinning} />
                 ) : group.tasks[0].status === 'queued' ? (
@@ -570,7 +758,31 @@ export const ComposerTaskChips = forwardRef<
                   <CirclePauseIcon />
                 )}
               </span>
-              <span className={styles.chipLabel}>{groupLabel(group)}</span>
+              {isSingleLocal && singleSummary ? (
+                <>
+                  {backgroundIdleSingle && (
+                    <span
+                      className={styles.bgIdleTag}
+                      data-testid="composer-task-bg-idle-tag"
+                    >
+                      {t('bgStatus.composer.backgroundIdleTag')}
+                    </span>
+                  )}
+                  <span className={styles.chipLabel} dir="auto">
+                    {singleSummary}
+                  </span>
+                  {singleDuration && (
+                    <span
+                      className={styles.elapsed}
+                      data-testid="composer-task-duration"
+                    >
+                      {singleDuration}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className={styles.chipLabel}>{groupLabel(group)}</span>
+              )}
             </button>
           );
           // The wrapper is unconditional so the chip node keeps its identity
@@ -579,12 +791,24 @@ export const ComposerTaskChips = forwardRef<
           return (
             <span key={group.kind} className={styles.chipWrap}>
               {chip}
+              {descId && srText && (
+                <span id={descId} className="sr-only">
+                  {srText}
+                </span>
+              )}
               {!multiple &&
                 onExplainTask &&
                 isChildTask(group.tasks[0]) &&
                 explainButton(
                   group.tasks[0],
                   `${styles.explainButton} ${styles.chipExplain}`,
+                  (event) => handleChipExplainKeyDown(event, group.kind, index),
+                  group.kind,
+                )}
+              {!multiple &&
+                stopControls(
+                  group.tasks[0],
+                  'chip',
                   (event) => handleChipExplainKeyDown(event, group.kind, index),
                   group.kind,
                 )}

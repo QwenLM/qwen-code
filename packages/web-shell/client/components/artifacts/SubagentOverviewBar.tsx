@@ -1,0 +1,585 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PropsWithChildren,
+} from 'react';
+import {
+  ActivityIcon,
+  Clock3Icon,
+  CoinsIcon,
+  CrosshairIcon,
+  LayersIcon,
+  PauseCircleIcon,
+  WrenchIcon,
+} from 'lucide-react';
+import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonSessionAgentTaskStatus } from '@qwen-code/sdk/daemon';
+import type { ACPToolCall, Message } from '../../adapters/types';
+import { isBackgroundSubAgentToolCall } from '../../adapters/toolClassification';
+import { useSharedNow } from '../../hooks/useSharedNow';
+import { formatRuntime } from '../../utils/formatRuntime';
+import { formatContextTokens } from '../../utils/formatTokenCount';
+import {
+  getAgentCurrentToolHint,
+  getTaskExecutionRecord,
+  toolContainsCallId,
+} from '../messages/toolFormatting';
+import { useI18n } from '../../i18n';
+import styles from './SubagentOverviewBar.module.css';
+
+export interface SubagentDetailHostContextValue {
+  agentTasks?: readonly DaemonSessionAgentTaskStatus[];
+  onLocateToolCall?: (toolCallId: string, parentSessionId: string) => void;
+  onCancelAgentTask?: (taskId: string) => Promise<void>;
+}
+
+const SubagentDetailHostContext = createContext<
+  SubagentDetailHostContextValue | undefined
+>(undefined);
+
+export function SubagentDetailHostProvider({
+  value,
+  agentTasks,
+  onLocateToolCall,
+  onCancelAgentTask,
+  children,
+}: PropsWithChildren<
+  SubagentDetailHostContextValue & { value?: SubagentDetailHostContextValue }
+>) {
+  const resolved = useMemo(
+    () => value ?? { agentTasks, onLocateToolCall, onCancelAgentTask },
+    [agentTasks, onCancelAgentTask, onLocateToolCall, value],
+  );
+  return (
+    <SubagentDetailHostContext.Provider value={resolved}>
+      {children}
+    </SubagentDetailHostContext.Provider>
+  );
+}
+
+export function useSubagentDetailHost():
+  | SubagentDetailHostContextValue
+  | undefined {
+  return useContext(SubagentDetailHostContext);
+}
+
+export function locateToolCallInMessages(
+  messages: readonly Message[],
+  callId: string,
+  scrollToMessage:
+    | ((messageId: string, callId?: string) => boolean)
+    | undefined,
+  revealStore?: {
+    request: (callId: string) => void;
+    cancel: (callId: string) => void;
+  },
+): boolean {
+  const match = messages.find(
+    (msg) =>
+      msg.role === 'tool_group' &&
+      msg.tools.some((tool) => toolContainsCallId(tool, callId)),
+  );
+  if (!match || !scrollToMessage) return false;
+  revealStore?.request(callId);
+  if (scrollToMessage(match.id, callId)) return true;
+  revealStore?.cancel(callId);
+  return false;
+}
+
+export function useSubagentDetailHostValue(
+  agentTasks: readonly DaemonSessionAgentTaskStatus[],
+  sessionId: string | undefined,
+  messages: readonly Message[],
+  messageListRef: {
+    current: {
+      scrollToMessage: (messageId: string, callId?: string) => boolean;
+    } | null;
+  },
+  revealStore: {
+    request: (callId: string) => void;
+    cancel: (callId: string) => void;
+  },
+  sessionActions: Pick<DaemonSessionActions, 'cancelTask'>,
+  setTasksRefresh: (updater: (value: number) => number) => void,
+): SubagentDetailHostContextValue {
+  return useMemo(
+    () => ({
+      agentTasks,
+      onLocateToolCall: (callId, parentId) => {
+        if (parentId !== sessionId) return;
+        locateToolCallInMessages(
+          messages,
+          callId,
+          (id, targetCallId) =>
+            Boolean(messageListRef.current?.scrollToMessage(id, targetCallId)),
+          revealStore,
+        );
+      },
+      onCancelAgentTask: async (taskId) => {
+        const result = await sessionActions.cancelTask(taskId, 'agent');
+        if (result && 'cancelled' in result && result.cancelled === false) {
+          throw new Error();
+        }
+        setTasksRefresh((value) => value + 1);
+      },
+    }),
+    [
+      agentTasks,
+      messageListRef,
+      messages,
+      revealStore,
+      sessionActions,
+      sessionId,
+      setTasksRefresh,
+    ],
+  );
+}
+
+export function findAgentTaskForSubagent(
+  agentTasks: readonly DaemonSessionAgentTaskStatus[] | undefined,
+  rootToolCallId: string,
+  subagentSessionId?: string,
+): DaemonSessionAgentTaskStatus | undefined {
+  if (!agentTasks?.length) return undefined;
+  return (
+    agentTasks.find((task) => task.toolUseId === rootToolCallId) ??
+    (subagentSessionId
+      ? agentTasks.find((task) => task.id === subagentSessionId)
+      : undefined)
+  );
+}
+
+export interface SubagentTokenMetrics {
+  total: number;
+  input?: number;
+  output?: number;
+  cached?: number;
+}
+
+export interface SubagentMetrics {
+  durationMs?: number;
+  toolCallCount?: number;
+  tokens?: SubagentTokenMetrics;
+  depth?: number;
+  parentName?: string;
+  isBlocking: boolean;
+  activityHint?: string;
+}
+
+export interface SubagentResolutionMetrics {
+  durationMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedTokens?: number;
+}
+
+function readPositiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function extractTokenMetrics(
+  agentTask: DaemonSessionAgentTaskStatus | undefined,
+  rootTool: ACPToolCall,
+  resolutionMetrics?: SubagentResolutionMetrics,
+): SubagentTokenMetrics | undefined {
+  const taskExec = getTaskExecutionRecord(rootTool.rawOutput);
+  const rawRecord =
+    rootTool.rawOutput && typeof rootTool.rawOutput === 'object'
+      ? (rootTool.rawOutput as Record<string, unknown>)
+      : undefined;
+  const stats =
+    rawRecord?.['stats'] && typeof rawRecord['stats'] === 'object'
+      ? (rawRecord['stats'] as Record<string, unknown>)
+      : taskExec?.['stats'] && typeof taskExec['stats'] === 'object'
+        ? (taskExec['stats'] as Record<string, unknown>)
+        : undefined;
+
+  const input =
+    readPositiveNumber(resolutionMetrics?.inputTokens) ??
+    readPositiveNumber(stats?.['inputTokens']) ??
+    readPositiveNumber(taskExec?.['inputTokens']);
+  const output =
+    readPositiveNumber(resolutionMetrics?.outputTokens) ??
+    readPositiveNumber(stats?.['outputTokens']) ??
+    readPositiveNumber(taskExec?.['outputTokens']);
+  const cached =
+    readPositiveNumber(resolutionMetrics?.cachedTokens) ??
+    readPositiveNumber(stats?.['cachedTokens']) ??
+    readPositiveNumber(stats?.['cacheReadTokens']) ??
+    readPositiveNumber(taskExec?.['cachedTokens']);
+
+  const derivedTotal =
+    input !== undefined || output !== undefined
+      ? (input ?? 0) + (output ?? 0) + (cached ?? 0)
+      : undefined;
+  const total =
+    readPositiveNumber(agentTask?.stats?.totalTokens) ??
+    readPositiveNumber(stats?.['totalTokens']) ??
+    readPositiveNumber(taskExec?.['totalTokens']) ??
+    readPositiveNumber(taskExec?.['tokenCount']) ??
+    derivedTotal;
+
+  if (total === undefined || total <= 0) return undefined;
+  if (input !== undefined && output !== undefined) {
+    return {
+      total,
+      input,
+      output,
+      cached: cached && cached > 0 ? cached : undefined,
+    };
+  }
+  return { total };
+}
+
+export function extractSubagentMetrics(options: {
+  agentTask?: DaemonSessionAgentTaskStatus;
+  rootTool: ACPToolCall;
+  effectiveStatus: string;
+  now: number;
+  t: ReturnType<typeof useI18n>['t'];
+  resolutionMetrics?: SubagentResolutionMetrics;
+  transcriptToolCount?: number;
+}): SubagentMetrics {
+  const {
+    agentTask,
+    rootTool,
+    effectiveStatus,
+    now,
+    t,
+    resolutionMetrics,
+    transcriptToolCount,
+  } = options;
+  const isRunning =
+    effectiveStatus === 'running' || effectiveStatus === 'pending';
+  const taskExec = getTaskExecutionRecord(rootTool.rawOutput);
+
+  let durationMs: number | undefined;
+  if (isRunning) {
+    const startTime = agentTask?.startTime ?? rootTool.startTime;
+    if (startTime !== undefined) {
+      durationMs = Math.max(agentTask?.runtimeMs ?? 0, now - startTime);
+    } else if (agentTask?.runtimeMs !== undefined) {
+      durationMs = agentTask.runtimeMs;
+    } else if (resolutionMetrics?.durationMs !== undefined) {
+      durationMs = resolutionMetrics.durationMs;
+    }
+  } else {
+    durationMs =
+      readPositiveNumber(agentTask?.stats?.durationMs) ??
+      readPositiveNumber(agentTask?.runtimeMs) ??
+      readPositiveNumber(resolutionMetrics?.durationMs) ??
+      (rootTool.startTime !== undefined && rootTool.endTime !== undefined
+        ? Math.max(0, rootTool.endTime - rootTool.startTime)
+        : undefined) ??
+      readPositiveNumber(taskExec?.['durationMs']);
+  }
+
+  const toolCallCount =
+    readPositiveNumber(agentTask?.stats?.toolUses) ??
+    readPositiveNumber(taskExec?.['toolCount']) ??
+    (rootTool.subTools && rootTool.subTools.length > 0
+      ? rootTool.subTools.length
+      : undefined) ??
+    (transcriptToolCount && transcriptToolCount > 0
+      ? transcriptToolCount
+      : undefined);
+
+  const tokens = extractTokenMetrics(agentTask, rootTool, resolutionMetrics);
+
+  const isBlocking = agentTask
+    ? !agentTask.isBackgrounded
+    : !isBackgroundSubAgentToolCall(rootTool);
+
+  let activityHint: string | undefined;
+  if (isRunning) {
+    const latestActivity = agentTask?.recentActivities?.at(-1);
+    if (latestActivity) {
+      activityHint = latestActivity.description?.trim()
+        ? `${latestActivity.name}: ${latestActivity.description.trim()}`
+        : latestActivity.name;
+    } else {
+      const hint = getAgentCurrentToolHint(rootTool, t);
+      if (hint) activityHint = hint;
+    }
+  }
+
+  return {
+    durationMs,
+    toolCallCount,
+    tokens,
+    depth: agentTask?.depth,
+    parentName: agentTask?.parentName,
+    isBlocking,
+    activityHint,
+  };
+}
+
+export interface SubagentOverviewBarProps {
+  rootTool: ACPToolCall;
+  agentTask?: DaemonSessionAgentTaskStatus;
+  effectiveStatus: string;
+  resolutionMetrics?: SubagentResolutionMetrics;
+  transcriptToolCount?: number;
+  onLocateInTranscript?: () => void;
+  onAbandon?: () => Promise<void>;
+}
+
+export function SubagentOverviewBar({
+  rootTool,
+  agentTask,
+  effectiveStatus,
+  resolutionMetrics,
+  transcriptToolCount,
+  onLocateInTranscript,
+  onAbandon,
+}: SubagentOverviewBarProps) {
+  const { t } = useI18n();
+  const isRunning =
+    effectiveStatus === 'running' || effectiveStatus === 'pending';
+  const isPaused = effectiveStatus === 'paused';
+  const now = useSharedNow(isRunning);
+  const [abandoning, setAbandoning] = useState(false);
+  const [abandonError, setAbandonError] = useState<string>();
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setAbandoning(false);
+    setAbandonError(undefined);
+  }, [agentTask?.id, effectiveStatus, rootTool.callId]);
+
+  const metrics = useMemo(
+    () =>
+      extractSubagentMetrics({
+        agentTask,
+        rootTool,
+        effectiveStatus,
+        now,
+        t,
+        resolutionMetrics,
+        transcriptToolCount,
+      }),
+    [
+      agentTask,
+      effectiveStatus,
+      now,
+      resolutionMetrics,
+      rootTool,
+      t,
+      transcriptToolCount,
+    ],
+  );
+
+  const hasNesting =
+    (metrics.depth !== undefined && metrics.depth > 0) ||
+    Boolean(metrics.parentName);
+  const nestingLabel = hasNesting
+    ? metrics.parentName
+      ? t('tasks.detail.nestingValue', {
+          level: (metrics.depth ?? 0) + 1,
+          parent: metrics.parentName,
+        })
+      : t('tasks.detail.nestingLevel', { level: (metrics.depth ?? 0) + 1 })
+    : undefined;
+
+  const showBlocking = metrics.isBlocking && (isRunning || isPaused);
+
+  const tokenText = metrics.tokens
+    ? metrics.tokens.input !== undefined && metrics.tokens.output !== undefined
+      ? t('bgStatus.subagent.tokensBreakdown', {
+          total: formatContextTokens(metrics.tokens.total),
+          input: formatContextTokens(metrics.tokens.input),
+          output: formatContextTokens(metrics.tokens.output),
+          cached: metrics.tokens.cached
+            ? formatContextTokens(metrics.tokens.cached)
+            : '',
+        })
+      : t('tasks.detail.tokens', {
+          count: formatContextTokens(metrics.tokens.total),
+        })
+    : undefined;
+
+  const hasMetricsRow =
+    metrics.durationMs !== undefined ||
+    metrics.toolCallCount !== undefined ||
+    Boolean(tokenText) ||
+    Boolean(nestingLabel) ||
+    showBlocking ||
+    Boolean(onLocateInTranscript);
+
+  const handleAbandon = () => {
+    if (!onAbandon || abandoning) return;
+    setAbandoning(true);
+    setAbandonError(undefined);
+    void onAbandon().then(
+      () => {
+        if (mountedRef.current) setAbandoning(false);
+      },
+      (error: unknown) => {
+        if (!mountedRef.current) return;
+        setAbandoning(false);
+        setAbandonError(
+          error instanceof Error && error.message
+            ? error.message
+            : t('bgStatus.subagent.abandonFailed'),
+        );
+      },
+    );
+  };
+
+  if (!hasMetricsRow && !metrics.activityHint && !isPaused) return null;
+
+  return (
+    <div className={styles.wrapper} data-testid="subagent-overview-bar">
+      {hasMetricsRow && (
+        <div className={styles.metricsRow}>
+          <div className={styles.metricsList}>
+            {showBlocking && (
+              <span
+                className={styles.blockingBadge}
+                data-testid="subagent-blocking-badge"
+                aria-label={t('bgStatus.subagent.blockingAria')}
+                title={t('bgStatus.subagent.blockingAria')}
+              >
+                [{t('bgStatus.subagent.blocking')}]
+              </span>
+            )}
+            {metrics.durationMs !== undefined && (
+              <span
+                className={styles.metric}
+                data-testid="subagent-metric-duration"
+              >
+                <Clock3Icon size={12} aria-hidden="true" />
+                <span>{formatRuntime(metrics.durationMs)}</span>
+              </span>
+            )}
+            {metrics.toolCallCount !== undefined && (
+              <span
+                className={styles.metric}
+                data-testid="subagent-metric-tools"
+              >
+                <WrenchIcon size={12} aria-hidden="true" />
+                <span>
+                  {t('tasks.detail.toolCalls', {
+                    count: metrics.toolCallCount,
+                  })}
+                </span>
+              </span>
+            )}
+            {tokenText && (
+              <span
+                className={styles.metric}
+                data-testid="subagent-metric-tokens"
+              >
+                <CoinsIcon size={12} aria-hidden="true" />
+                <span>{tokenText}</span>
+              </span>
+            )}
+            {nestingLabel && (
+              <span
+                className={styles.metric}
+                data-testid="subagent-metric-nesting"
+              >
+                <LayersIcon size={12} aria-hidden="true" />
+                <span>{nestingLabel}</span>
+              </span>
+            )}
+          </div>
+          {onLocateInTranscript && (
+            <button
+              type="button"
+              className={styles.locateButton}
+              data-testid="subagent-locate-in-chat"
+              onClick={onLocateInTranscript}
+            >
+              <CrosshairIcon size={12} aria-hidden="true" />
+              <span>{t('bgStatus.subagent.locateInChat')}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {metrics.activityHint && (
+        <div
+          className={styles.activityRow}
+          data-testid="subagent-activity-hint"
+          title={metrics.activityHint}
+        >
+          <ActivityIcon
+            size={12}
+            className={styles.activityIcon}
+            aria-hidden="true"
+          />
+          <span className={styles.activityText} dir="auto">
+            {metrics.activityHint}
+          </span>
+        </div>
+      )}
+
+      {isPaused && (
+        <div
+          className={styles.pausedCallout}
+          role="status"
+          data-testid="subagent-paused-callout"
+        >
+          <div className={styles.pausedMessage}>
+            <PauseCircleIcon
+              size={14}
+              className={styles.pausedIcon}
+              aria-hidden="true"
+            />
+            <div className={styles.pausedText}>
+              <span className={styles.pausedLabel}>
+                {t('tasks.detail.resumeBlocked')}:
+              </span>{' '}
+              <span dir="auto">
+                {agentTask?.resumeBlockedReason?.trim() ||
+                  t('bgStatus.subagent.pausedFallback')}
+              </span>
+            </div>
+          </div>
+          {onAbandon && (
+            <button
+              type="button"
+              className={styles.abandonButton}
+              data-testid="subagent-abandon-button"
+              disabled={abandoning}
+              onClick={handleAbandon}
+            >
+              {abandoning
+                ? t('bgStatus.subagent.abandoning')
+                : t('tasks.action.abandon')}
+            </button>
+          )}
+          {abandonError && (
+            <div
+              className={styles.abandonError}
+              role="alert"
+              data-testid="subagent-abandon-error"
+            >
+              {abandonError}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
