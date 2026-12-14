@@ -213,6 +213,7 @@ describe('core root barrel flat-config integration', () => {
     expect(hasTypeSideEffectViolation(inlineTypeOnly)).toBe(true);
     expect(hasViolation(ownerModule)).toBe(false);
     expect(hasViolation(testFile)).toBe(false);
+    expect(hasTypeSideEffectViolation(testFile)).toBe(false);
     expect(hasViolation(legacyFile)).toBe(false);
   });
 
@@ -255,6 +256,16 @@ describe('core root barrel flat-config integration', () => {
         "import { type Config } from '@qwen-code/qwen-code-core/config/config.js';\n",
         false,
       ],
+      [
+        'value import stays with no-restricted-imports',
+        "import { ApprovalMode } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'mixed value and inline type import',
+        "import { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
     ];
     for (const [label, code, expected] of cases) {
       const results = await eslint.lintText(code, { filePath: cliFile });
@@ -265,6 +276,35 @@ describe('core root barrel flat-config integration', () => {
         ),
       );
       expect(flagged, label).toBe(expected);
+    }
+  });
+
+  it('guards inline-type-only core root imports in test, fixture, and allowlisted files', async () => {
+    const eslint = new ESLint({
+      cwd: REPO_ROOT,
+      overrideConfigFile: resolve(REPO_ROOT, 'eslint.config.js'),
+      ruleFilter: ({ ruleId }) =>
+        ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+    });
+    const code = "import { type Config } from '@qwen-code/qwen-code-core';\n";
+    // The legacy allowlist exempts a file from the value-import rule only; an
+    // inline type import emits a hidden side-effect import wherever it lands.
+    const exemptLookingPaths = [
+      'packages/cli/src/ui/fixture-inline.test.ts',
+      'packages/cli/src/ui/fixtures/fixture-inline.ts',
+      legacyCoreBarrelImports[0],
+    ];
+    for (const path of exemptLookingPaths) {
+      const results = await eslint.lintText(code, {
+        filePath: resolve(REPO_ROOT, path),
+      });
+      const flagged = results.some((r) =>
+        r.messages.some(
+          (m) =>
+            m.ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+        ),
+      );
+      expect(flagged, path).toBe(true);
     }
   });
 
