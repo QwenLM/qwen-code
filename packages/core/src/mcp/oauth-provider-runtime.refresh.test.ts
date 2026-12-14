@@ -593,6 +593,55 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
     expect(kinds).toEqual(['transient']);
   });
 
+  it('still reports revoked when the compare-before-delete read throws', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    const tokenServer = await startHttpServer(async (req, res) => {
+      await readBody(req);
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'invalid_grant' }));
+    });
+    cleanups.push(tokenServer.close);
+
+    const token = {
+      accessToken: 'tok-expired',
+      refreshToken: 'rt-dead',
+      tokenType: 'Bearer',
+      expiresAt: Date.now() - 60_000,
+    };
+    const tokenUrl = `${tokenServer.baseUrl}/token`;
+    await storage.saveToken(
+      'delete-read-server',
+      token,
+      'dr-client',
+      tokenUrl,
+      'https://mcp.example/mcp',
+    );
+
+    // Reads: pre-guard, post-lock double-check, then compare-before-delete.
+    // Only the third one fails, so the endpoint's verdict is already known.
+    const realGet = storage.getCredentials.bind(storage);
+    let reads = 0;
+    vi.spyOn(storage, 'getCredentials').mockImplementation(async (name) => {
+      reads += 1;
+      if (reads >= 3) {
+        throw new Error('Keychain is not available');
+      }
+      return realGet(name);
+    });
+
+    const kinds: string[] = [];
+    const provider = new MCPOAuthProvider(storage);
+    await expect(
+      provider.getValidToken(
+        'delete-read-server',
+        { clientId: 'dr-client' },
+        { onRefreshFailure: (kind) => kinds.push(kind) },
+      ),
+    ).resolves.toBeNull();
+    // An unreadable store must not turn a definite revocation into "retry later".
+    expect(kinds).toEqual(['revoked']);
+  });
+
   it('keeps a newer generation written while the token endpoint was answering', async () => {
     const storage = new MCPOAuthTokenStorage();
     let tokenUrl = '';

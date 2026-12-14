@@ -135,20 +135,16 @@ function parseLockMetadata(raw: string): LockMetadata | null {
   return null;
 }
 
-/** Reads metadata, rethrowing anything other than a vanished file. */
+/**
+ * Reads metadata, rethrowing I/O errors including ENOENT. A vanished file and
+ * an unparseable body both yield no metadata, but they mean opposite things to
+ * an owner: gone versus still ours. Callers that only want a hint use
+ * tryReadLockMetadata; checkOwnership must tell them apart.
+ */
 async function readLockMetadata(
   lockPath: string,
 ): Promise<LockMetadata | null> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(lockPath, 'utf-8');
-  } catch (error) {
-    if (getErrnoCode(error) === 'ENOENT') {
-      return null;
-    }
-    throw error;
-  }
-  return parseLockMetadata(raw);
+  return parseLockMetadata(await fs.readFile(lockPath, 'utf-8'));
 }
 
 /** Best-effort read for callers that only need a stale/dead hint. */
@@ -185,7 +181,12 @@ function isLockStale(
   staleMs: number,
   now: number,
 ): boolean {
-  const lastActivityMs = Math.max(stat.mtimeMs, metadata?.createdAt ?? 0);
+  const rawActivityMs = Math.max(stat.mtimeMs, metadata?.createdAt ?? 0);
+  // Both clocks are stamped by the holder, which may be another host. A stamp
+  // ahead of us would keep `now - lastActivity` negative forever, so a crashed
+  // foreign holder could never be reclaimed. Treat a future stamp as ancient;
+  // clamping to `now` instead would pin elapsed at ~0 and never age it out.
+  const lastActivityMs = rawActivityMs > now ? 0 : rawActivityMs;
   if (now - lastActivityMs >= staleMs) {
     return true;
   }
@@ -209,7 +210,13 @@ async function checkOwnership(
   let metadata: LockMetadata | null;
   try {
     metadata = await readLockMetadata(lockPath);
-  } catch {
+  } catch (error) {
+    if (getErrnoCode(error) === 'ENOENT') {
+      // The file vanished after lstat. A peer may already have re-created it,
+      // so treating this as "still ours" would let abandonLock backdate the
+      // peer's live lock.
+      return 'missing';
+    }
     // lstat already proved the inode is ours, so a sustained metadata read
     // failure must not age out a live holder.
     return 'owned-inode-only';
@@ -312,12 +319,20 @@ async function createOwnedLock(
     // A delayed write error (NFS EIO/ENOSPC) surfaces here, after the metadata
     // landed. Without cleanup the file keeps a live pid and a fresh createdAt
     // with no heartbeat, so no contender can reclaim it for a full staleMs.
-    await unlinkIfStillOwned(lockPath, ownerId, ownIno).catch(() => {});
+    // A transiently failing unlink must not leave that orphan either.
+    await unlinkIfStillOwned(lockPath, ownerId, ownIno).catch(async () => {
+      await abandonLock(lockPath, staleMs, ownerId);
+    });
     throw closeError;
   }
 
   let released = false;
-  const heartbeatIntervalMs = Math.max(1_000, Math.floor(staleMs / 3));
+  // The floor must stay below staleMs, or a caller-configured short TTL would
+  // declare a live holder stale before its first beat and let a peer in.
+  const heartbeatIntervalMs = Math.max(
+    50,
+    Math.min(1_000, Math.floor(staleMs / 3)),
+  );
   const heartbeat = setInterval(() => {
     if (released) {
       return;
@@ -478,9 +493,18 @@ async function tryReclaimStaleLock(
       hostname: os.hostname(),
       createdAt: Date.now(),
     };
-    await reclaimHandle
-      .writeFile(JSON.stringify(gateMetadata), 'utf-8')
-      .catch(() => {});
+    try {
+      await reclaimHandle.writeFile(JSON.stringify(gateMetadata), 'utf-8');
+    } catch (error) {
+      // An unrecorded gate reads as "writer died before recording one" and is
+      // dropped on the short TTL, which would let a second contender reclaim
+      // while we are still mid-reclaim. Give up this attempt instead; the
+      // finally below removes the gate so nobody is blocked behind it.
+      debugLogger.warn(
+        `Failed to record MCP OAuth reclaim gate ${reclaimPath}: ${getErrorMessage(error)}`,
+      );
+      return false;
+    }
 
     let currentStat: Awaited<ReturnType<typeof fs.stat>>;
     try {

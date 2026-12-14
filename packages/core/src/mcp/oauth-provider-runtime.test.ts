@@ -740,7 +740,7 @@ process.stdout.write(JSON.stringify({ tok }));
     ).toBe('rt-keep-me');
   });
 
-  it('deletes credentials only on HTTP 400/401 invalid_grant, invalid_client, or unauthorized_client', async () => {
+  it('deletes credentials on any permanent OAuth code below 500 (including a 200 error body) and preserves them on 5xx', async () => {
     const storage = new MCPOAuthTokenStorage();
     let statusToSend = 400;
     let oauthErrorToSend = 'invalid_request';
@@ -902,6 +902,7 @@ process.stdout.write(JSON.stringify({ name, token }));
       'utf-8',
     );
 
+    const children: Array<ReturnType<typeof spawn>> = [];
     const runWorker = (name: string) =>
       new Promise<{ name: string; token: string | null }>((resolve, reject) => {
         const child = spawn(
@@ -912,6 +913,7 @@ process.stdout.write(JSON.stringify({ name, token }));
             stdio: ['ignore', 'pipe', 'pipe'],
           },
         );
+        children.push(child);
         let out = '';
         let err = '';
         child.stdout.on('data', (d) => (out += String(d)));
@@ -925,13 +927,26 @@ process.stdout.write(JSON.stringify({ name, token }));
       });
 
     const both = Promise.all([runWorker('srv-alpha'), runWorker('srv-beta')]);
-    for (let i = 0; i < 800; i++) {
-      const ready = await fs.readFile(readyFile, 'utf-8').catch(() => '');
-      if (ready.trim().split('\n').filter(Boolean).length >= 2) break;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+    let alpha: { name: string; token: string | null };
+    let beta: { name: string; token: string | null };
+    try {
+      // Budget stays inside the 15s test ceiling; racing against the workers
+      // surfaces a child's own stderr instead of an opaque timeout.
+      const bothParked = (async () => {
+        for (let i = 0; i < 320; i++) {
+          const ready = await fs.readFile(readyFile, 'utf-8').catch(() => '');
+          if (ready.trim().split('\n').filter(Boolean).length >= 2) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      })();
+      await Promise.race([bothParked, both]);
+      await fs.writeFile(goFile, 'go', 'utf-8');
+      [alpha, beta] = await both;
+    } finally {
+      for (const child of children) {
+        child.kill('SIGKILL');
+      }
     }
-    await fs.writeFile(goFile, 'go', 'utf-8');
-    const [alpha, beta] = await both;
 
     expect(alpha.token).toBe('tok-rt-srv-alpha');
     expect(beta.token).toBe('tok-rt-srv-beta');

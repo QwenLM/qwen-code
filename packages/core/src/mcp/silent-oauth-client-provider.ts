@@ -199,6 +199,14 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
     }
 
     this.transientFailureForToken = undefined;
+    if (credentials?.token?.accessToken !== accessToken) {
+      // A proactive refresh rotated the token before any request presented it.
+      // Arm the same window onUnauthorized arms, or a sibling still in flight
+      // with the pre-refresh token would force a second rotation of a token no
+      // request ever used.
+      this.lastRefreshedTo = accessToken;
+      this.sawUnauthorizedSinceRefresh = false;
+    }
     this.lastIssuedAccessToken = accessToken;
     return {
       access_token: accessToken,

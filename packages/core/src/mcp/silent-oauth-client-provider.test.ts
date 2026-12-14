@@ -154,6 +154,66 @@ describe('SilentMcpOAuthClientProvider', () => {
     expect(await provider.token()).toBe('tok-2');
   });
 
+  it('absorbs a sibling 401 after a proactive refresh performed by tokens()', async () => {
+    let refreshCount = 0;
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        refreshCount += 1;
+        await readBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: `tok-${refreshCount + 1}`,
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: `rt-${refreshCount + 1}`,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const endpoint = 'https://mcp.example/mcp';
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'proactive-srv',
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'proactive-client',
+      `${oauthServer.baseUrl}/token`,
+      endpoint,
+    );
+
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 'proactive-srv',
+      mcpServerConfig: { httpUrl: endpoint },
+      oauthConfig: { enabled: true, clientId: 'proactive-client' },
+      tokenStorage: storage,
+    });
+
+    // Expiry forces a refresh before any request has presented a token.
+    expect(await provider.token()).toBe('tok-2');
+    expect(refreshCount).toBe(1);
+
+    // A sibling still in flight with the pre-refresh token reports its 401.
+    // Rotating again would burn a refresh token nobody ever presented.
+    await provider.onUnauthorized({
+      response: new Response(null, { status: 401 }),
+      serverUrl: new URL(endpoint),
+      fetchFn: fetch,
+    });
+
+    expect(refreshCount).toBe(1);
+    expect(await provider.token()).toBe('tok-2');
+  });
+
   it('forces a refresh when the refreshed token itself is rejected again', async () => {
     let refreshCount = 0;
     const oauthServer = await startHttpServer(async (req, res) => {

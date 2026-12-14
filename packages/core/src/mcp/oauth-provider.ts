@@ -316,29 +316,54 @@ function getRefreshDedupeKey(serverName: string): string {
   return `${Storage.getMcpOAuthTokensPath()}\0${serverName}`;
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  return (
-    hostname === 'localhost' ||
-    hostname.endsWith('.localhost') ||
-    hostname === '::1' ||
-    hostname === '[::1]' ||
-    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
-  );
-}
+const IPV4_LOOPBACK = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
 /**
+ * The address to bind for a loopback host, or null when the host is public.
+ * Spellings are normalized first: a URL keeps the FQDN root dot (`localhost.`)
+ * and rewrites `::ffff:127.0.0.1` to its hex form, and matching the raw text
+ * would send both down the public branch — pinning the listener to 7777 while
+ * the authorization URL advertises the user's port.
+ *
  * A literal loopback address is bound as given so `[::1]` and `127.0.0.2` work.
  * A name-based loopback host stays on the documented IPv4 target: handing
  * `localhost` to listen() resolves it, and an IPv6-only bind would refuse the
  * IPv4 callback the browser and the reverse proxy both use.
  */
-function loopbackBindHost(hostname: string): string {
-  if (hostname === '[::1]' || hostname === '::1') {
+function loopbackBindHost(hostname: string): string | null {
+  let host = hostname.toLowerCase();
+  if (host.endsWith('.')) {
+    host = host.slice(0, -1);
+  }
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
+  if (host === 'localhost' || host.endsWith('.localhost')) {
+    return OAUTH_REDIRECT_HOST;
+  }
+  if (host === '::1') {
     return '::1';
   }
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
-    ? hostname
-    : OAUTH_REDIRECT_HOST;
+  const mapped = /^::ffff:(.+)$/.exec(host);
+  if (mapped) {
+    host = mapped[1];
+    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+    if (hex) {
+      const hi = parseInt(hex[1], 16);
+      const lo = parseInt(hex[2], 16);
+      host = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+    }
+  }
+  return IPV4_LOOPBACK.test(host) ? host : null;
+}
+
+/** True when the authority text carries a port, even the protocol default. */
+function hasExplicitPort(redirectUri: string, protocol: string): boolean {
+  const authority = redirectUri
+    .slice(protocol.length + 2)
+    .split(/[/?#]/)[0]
+    .replace(/^[^@]*@/, '');
+  return /:\d*$/.test(authority);
 }
 
 function resolveCallbackBinding(
@@ -346,8 +371,28 @@ function resolveCallbackBinding(
   hasPreRegisteredClientId: boolean,
 ): CallbackBinding {
   if (config.redirectUri) {
-    const parsed = new URL(config.redirectUri);
-    if (!isLoopbackHost(parsed.hostname)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(config.redirectUri);
+    } catch {
+      throw new Error(
+        `OAuth redirectUri "${config.redirectUri}" is not a valid absolute URL ` +
+          `(for example http://localhost:${OAUTH_REDIRECT_PORT}${OAUTH_REDIRECT_PATH}).`,
+      );
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      !parsed.hostname
+    ) {
+      // `localhost:7777/oauth/callback` parses as scheme `localhost:` with an
+      // empty host; branching on it would advertise the malformed string.
+      throw new Error(
+        `OAuth redirectUri "${config.redirectUri}" must be an http(s) URL with a host ` +
+          `(for example http://localhost:${OAUTH_REDIRECT_PORT}${OAUTH_REDIRECT_PATH}).`,
+      );
+    }
+    const bindHost = loopbackBindHost(parsed.hostname);
+    if (bindHost === null) {
       // A public redirectUri is reverse-proxied to the local listener (see
       // docs/users/features/mcp.md), which rewrites the path to the documented
       // local one. Requiring the public path here would 404 that rewrite.
@@ -359,7 +404,15 @@ function resolveCallbackBinding(
         explicitRedirectUri: config.redirectUri,
       };
     }
-    if (!parsed.port || Number(parsed.port) === 0) {
+    // WHATWG normalization blanks the protocol-default port, so `:80` on http
+    // reads back as portless. Honour the port the user actually wrote instead
+    // of rejecting the one thing they supplied.
+    const port = parsed.port
+      ? Number(parsed.port)
+      : parsed.protocol === 'https:'
+        ? 443
+        : 80;
+    if (!hasExplicitPort(config.redirectUri, parsed.protocol) || port === 0) {
       // Binding 7777 while advertising :80/:443 sends the browser somewhere
       // nothing listens, and the flow dies on the callback timeout. :0 parses
       // as an explicit port but is equally unusable in a browser.
@@ -370,8 +423,8 @@ function resolveCallbackBinding(
       );
     }
     return {
-      port: Number(parsed.port),
-      bindHost: loopbackBindHost(parsed.hostname),
+      port,
+      bindHost,
       callbackPath: parsed.pathname || OAUTH_REDIRECT_PATH,
       allowDynamicPortFallback: false,
       explicitRedirectUri: config.redirectUri,
@@ -836,9 +889,20 @@ export class MCPOAuthProvider {
           );
           return await bindServer(0);
         }
+        // A public redirectUri is reverse-proxied to the fixed local port, so
+        // editing that URI cannot move the port the bind failed on. Only the
+        // loopback branch can be retargeted through redirectUri.
+        let remedy = `Close the process using port ${binding.port}.`;
+        if (binding.explicitRedirectUri) {
+          // Already parsed successfully to build this binding.
+          const host = new URL(binding.explicitRedirectUri).hostname;
+          remedy =
+            loopbackBindHost(host) !== null
+              ? `Close the process using port ${binding.port}, or point redirectUri at an available port.`
+              : `Close the process using local port ${binding.port}; a public redirectUri is reverse-proxied to that fixed local port, so changing the URI does not move it.`;
+        }
         throw new Error(
-          `OAuth callback port ${binding.port} is already in use (EADDRINUSE). ` +
-            `Close the process using port ${binding.port} or configure an explicit redirectUri on an available port.`,
+          `OAuth callback port ${binding.port} is already in use (EADDRINUSE). ${remedy}`,
           { cause: error },
         );
       }
@@ -1572,9 +1636,21 @@ export class MCPOAuthProvider {
               // Compare-before-delete against the whole generation this attempt
               // started from: a non-rotating IdP keeps the same refresh token,
               // so the refresh token alone cannot identify an untouched store.
-              const currentCredentials =
-                await this.tokenStorage.getCredentials(serverName);
-              const currentToken = currentCredentials?.token;
+              let currentToken: OAuthToken | undefined;
+              try {
+                currentToken = (
+                  await this.tokenStorage.getCredentials(serverName)
+                )?.token;
+              } catch (readError) {
+                // The endpoint already told us the grant is dead. Letting this
+                // read unwind into the outer catch would report 'transient'
+                // and never ask the user to re-authorize.
+                debugLogger.warn(
+                  `Could not re-read credentials before deleting for MCP server ${serverName}: ${getErrorMessage(readError)}`,
+                );
+                reportFailure('revoked');
+                return null;
+              }
               if (
                 isSameGeneration(
                   currentToken,

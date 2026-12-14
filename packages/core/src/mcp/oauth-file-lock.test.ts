@@ -763,6 +763,7 @@ await withMcpOAuthRefreshLock('cross-proc-server', async () => {
     const readyFile = path.join(tempQwenHome, 'ready.log');
     const goFile = path.join(tempQwenHome, 'go.flag');
 
+    const children: Array<ReturnType<typeof spawn>> = [];
     const runWorker = (id: string) =>
       new Promise<void>((resolve, reject) => {
         const child = spawn(
@@ -781,6 +782,7 @@ await withMcpOAuthRefreshLock('cross-proc-server', async () => {
             stdio: ['ignore', 'pipe', 'pipe'],
           },
         );
+        children.push(child);
         let stderr = '';
         child.stderr.on('data', (chunk) => {
           stderr += String(chunk);
@@ -796,14 +798,26 @@ await withMcpOAuthRefreshLock('cross-proc-server', async () => {
       });
 
     const workers = Promise.all([runWorker('A'), runWorker('B')]);
-    // Release both only once both are parked at the barrier.
-    for (let i = 0; i < 800; i++) {
-      const ready = await fs.readFile(readyFile, 'utf-8').catch(() => '');
-      if (ready.trim().split('\n').filter(Boolean).length >= 2) break;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+    try {
+      // Release both only once both are parked at the barrier. The budget stays
+      // well inside the 15s test ceiling, and racing against the workers means
+      // a child that dies before the barrier surfaces its own stderr instead
+      // of an opaque test timeout.
+      const bothParked = (async () => {
+        for (let i = 0; i < 320; i++) {
+          const ready = await fs.readFile(readyFile, 'utf-8').catch(() => '');
+          if (ready.trim().split('\n').filter(Boolean).length >= 2) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      })();
+      await Promise.race([bothParked, workers]);
+      await fs.writeFile(goFile, 'go', 'utf-8');
+      await workers;
+    } finally {
+      for (const child of children) {
+        child.kill('SIGKILL');
+      }
     }
-    await fs.writeFile(goFile, 'go', 'utf-8');
-    await workers;
 
     const lines = (await fs.readFile(traceFile, 'utf-8'))
       .trim()

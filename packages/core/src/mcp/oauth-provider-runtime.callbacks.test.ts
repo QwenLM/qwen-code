@@ -18,6 +18,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   canBindPort,
+  occupyPort,
   readBody,
   startHttpServer,
 } from '../test-utils/mcp-oauth-runtime-fixtures.js';
@@ -152,6 +153,8 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     ['a loopback alias address', '127.0.0.2', '127.0.0.2'],
     ['an IPv6 loopback', '[::1]', '::1'],
     ['a .localhost subdomain', 'app.localhost', '127.0.0.1'],
+    ['an FQDN root-dot localhost', 'localhost.', '127.0.0.1'],
+    ['an IPv4-mapped IPv6 loopback', '[::ffff:127.0.0.1]', '127.0.0.1'],
   ] as const)(
     'honours an explicit port on a loopback redirectUri: %s',
     async (_label, host, expectedBindHost) => {
@@ -184,6 +187,82 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
         port: loopbackPort,
         host: expectedBindHost,
       });
+    },
+  );
+
+  it('honours an explicitly written protocol-default port instead of calling it portless', async () => {
+    // WHATWG normalization blanks :80 on http, so reading parsed.port alone
+    // rejects the one thing the user supplied.
+    const listenCalls = stubListenWithoutBinding();
+    const events = new EventEmitter();
+    const authUrls: string[] = [];
+    events.on(OAUTH_AUTH_URL_EVENT, (url: string) => authUrls.push(url));
+
+    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+    const pending = provider.authenticate(
+      'default-port-server',
+      {
+        enabled: true,
+        clientId: 'dp-client',
+        authorizationUrl: 'https://auth.example.com/authorize',
+        tokenUrl: 'https://auth.example.com/token',
+        redirectUri: 'http://127.0.0.1:80/oauth/callback',
+      },
+      undefined,
+      events,
+    );
+    pending.catch(() => {});
+
+    await vi.waitFor(() => expect(authUrls).toHaveLength(1));
+    expect(listenCalls[0]).toMatchObject({ port: 80, host: '127.0.0.1' });
+  });
+
+  it('names the fixed local port when a public redirectUri cannot bind', async () => {
+    // null means the port was already taken externally, which still satisfies
+    // the EADDRINUSE precondition.
+    const release = await occupyPort(OAUTH_REDIRECT_PORT);
+    try {
+      const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+      let message = '';
+      await provider
+        .authenticate('public-occupied', {
+          enabled: true,
+          clientId: 'po-client',
+          authorizationUrl: 'https://auth.example.com/authorize',
+          tokenUrl: 'https://auth.example.com/token',
+          redirectUri: 'https://gw.example.com/oauth/callback',
+        })
+        .catch((error: Error) => {
+          message = error.message;
+        });
+      expect(message).toMatch(/EADDRINUSE/);
+      expect(message).toContain(`local port ${OAUTH_REDIRECT_PORT}`);
+      // Editing a public URI cannot move the port the bind failed on.
+      expect(message).not.toMatch(/point redirectUri at an available port/);
+    } finally {
+      await release?.();
+    }
+  });
+
+  it.each([
+    'not a url',
+    'localhost:7777/oauth/callback',
+    'ftp://localhost:7777/oauth/callback',
+  ])(
+    'rejects a redirectUri that is not an http(s) URL with a host: %s',
+    async (redirectUri) => {
+      const listenCalls = stubListenWithoutBinding();
+      const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+      await expect(
+        provider.authenticate('malformed-server', {
+          enabled: true,
+          clientId: 'mf-client',
+          authorizationUrl: 'https://auth.example.com/authorize',
+          tokenUrl: 'https://auth.example.com/token',
+          redirectUri,
+        }),
+      ).rejects.toThrow(/redirectUri/i);
+      expect(listenCalls).toHaveLength(0);
     },
   );
 
