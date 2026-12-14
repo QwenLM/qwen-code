@@ -707,6 +707,7 @@ describe('ratchet-step-down CLI', () => {
         ['--step', '0x32'],
         ['--step', '+50'],
         ['--step', '050'],
+        ['--step', '9'.repeat(400)],
         ['--step'],
         ['--summary-file'],
         ['--bogus'],

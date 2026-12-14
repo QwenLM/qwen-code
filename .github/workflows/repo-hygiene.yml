@@ -453,8 +453,8 @@ jobs:
                   "write_file(**/vitest.config.*)",
                   "write_file(**/vite.config.*)",
                   "write_file(**/node_modules/**)",
-                  "write_file(scripts/ratchet-step-down.mjs)",
-                  "write_file(scripts/ts-file-size-ratchet.mjs)"
+                  "write_file(/scripts/ratchet-step-down.mjs)",
+                  "write_file(/scripts/ts-file-size-ratchet.mjs)"
                 ]
               },
               "tools": {

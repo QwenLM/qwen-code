@@ -958,9 +958,12 @@ describe('repo-hygiene ratchet step-down', () => {
       'cp scripts/ratchet-step-down.mjs scripts/ts-file-size-ratchet.mjs',
     );
     // Defense in depth: the agent may not rewrite either script at all.
-    expect(job('fix')).toContain('"write_file(scripts/ratchet-step-down.mjs)"');
+    // Leading slash = project-root-relative, independent of the agent's cwd.
     expect(job('fix')).toContain(
-      '"write_file(scripts/ts-file-size-ratchet.mjs)"',
+      '"write_file(/scripts/ratchet-step-down.mjs)"',
+    );
+    expect(job('fix')).toContain(
+      '"write_file(/scripts/ts-file-size-ratchet.mjs)"',
     );
     expect(stepText).toContain(
       '--summary-file "${WORKDIR}/ratchet-step-down.md"',

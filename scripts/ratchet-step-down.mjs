@@ -198,7 +198,13 @@ function parseArgs(argv) {
       if (!/^[1-9][0-9]*$/.test(raw ?? '')) {
         throw new Error(`--step requires a positive integer (got ${raw})`);
       }
-      options.step = Number(raw);
+      const value = Number(raw);
+      // A 400-digit literal passes the regex but coerces to Infinity, which
+      // would write NaN ceilings into the manifest.
+      if (!Number.isSafeInteger(value)) {
+        throw new Error(`--step requires a positive integer (got ${raw})`);
+      }
+      options.step = value;
     } else if (arg === '--summary-file') {
       const value = argv[++i];
       if (!value) throw new Error('--summary-file requires a path');
@@ -278,7 +284,7 @@ if (isMainModule()) {
     console.log(markdown);
   } else {
     console.log(
-      `Ratchet step-down: ${update.steppedDown.length} stepped down, ${update.removedStale.length} stale removed, ${update.newlyLarge.length} newly large, ${update.drifted.length} drifted (step=${options.step}).${options.write && changed ? ' Wrote scripts/ts-file-size-ratchet.json.' : ''}`,
+      `Ratchet step-down: ${update.steppedDown.length} stepped down, ${update.removedStale.length} stale removed, ${update.newlyLarge.length} newly large, ${update.overGlobal.length} over-global, ${update.drifted.length} drifted (step=${options.step}).${options.write && changed ? ' Wrote scripts/ts-file-size-ratchet.json.' : ''}`,
     );
   }
 }
