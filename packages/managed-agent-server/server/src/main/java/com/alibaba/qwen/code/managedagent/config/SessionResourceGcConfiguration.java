@@ -51,7 +51,8 @@ public class SessionResourceGcConfiguration {
             throw new IllegalStateException("Session resource GC MQ requires endpoints, topic and consumer-group");
         }
         var events = properties.getEventTransport();
-        if (events.isEnabled() && gc.getTopic().equals(events.getTopic())) {
+        if (events.isEnabled()
+                && StringUtils.trimToEmpty(gc.getTopic()).equals(StringUtils.trimToEmpty(events.getTopic()))) {
             throw new IllegalStateException("Session resource GC MQ requires a dedicated delay topic");
         }
         Polling polling = workers.getIfAvailable();

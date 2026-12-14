@@ -23,7 +23,10 @@ import { ARTIFACT_LIBRARY_MESSAGES_RU } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_RU } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-messages.js';
+import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
 // modules (see vite.lib.config.ts). Exported HTML would otherwise ship a
@@ -65,5 +68,8 @@ export const RU: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_RU,
   ...ARCHIVED_SESSIONS_MESSAGES_RU,
   ...PR_ATTENTION_MESSAGES_RU,
+  ...SESSION_STACK_MESSAGES_RU,
+  ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
+  ...OVERVIEW_MESSAGES_RU,
 };

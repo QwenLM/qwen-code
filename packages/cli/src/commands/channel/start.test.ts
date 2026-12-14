@@ -176,6 +176,10 @@ vi.mock('@qwen-code/channel-base', () => ({
   SessionRouter: mockSessionRouter,
 }));
 
+vi.mock('@qwen-code/channel-base/sanitize', () => ({
+  sanitizeLogText: mockSanitizeLogText,
+}));
+
 import {
   BRIDGE_SESSION_RESTORE_TIMEOUT_MS,
   CHANNEL_DISCONNECT_DRAIN_MS,

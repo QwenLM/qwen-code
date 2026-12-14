@@ -152,6 +152,41 @@ class TenantContextFilterTest {
         assertThat(blocked.getRequest()).isNull();
     }
 
+    @Test
+    void exemptsTicketAuthenticatedAcpWebSocketUpgradeButNotPlainAcpOrTicketMint()
+            throws Exception {
+        MockHttpServletRequest ticketUpgrade = new MockHttpServletRequest("GET", "/acp");
+        ticketUpgrade.addHeader("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+        ticketUpgrade.addHeader("Upgrade", "websocket");
+        ticketUpgrade.addHeader("Connection", "keep-alive, Upgrade");
+        ticketUpgrade.addHeader("Sec-WebSocket-Protocol", "qwen-ws, qwen-bearer.sample-ticket");
+        MockFilterChain passed = new MockFilterChain();
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(ticketUpgrade, response, passed);
+        assertThat(passed.getRequest()).isSameAs(ticketUpgrade);
+        assertThat(response.getStatus()).isEqualTo(200);
+
+        MockHttpServletRequest sse = new MockHttpServletRequest("GET", "/acp");
+        sse.addHeader("Upgrade", "websocket");
+        sse.addHeader("Connection", "Upgrade");
+        sse.addHeader("Sec-WebSocket-Protocol", "qwen-ws, qwen-bearer.sample-ticket");
+        MockFilterChain sseBlocked = new MockFilterChain();
+        MockHttpServletResponse sseResponse = new MockHttpServletResponse();
+        filter.doFilter(sse, sseResponse, sseBlocked);
+        assertThat(sseResponse.getStatus()).isEqualTo(400);
+        assertThat(sseResponse.getContentAsString()).contains("invalid_tenant");
+        assertThat(sseBlocked.getRequest()).isNull();
+
+        MockHttpServletRequest mint = new MockHttpServletRequest("POST",
+                "/api/agent/web-shell/v1/acp/ticket");
+        MockFilterChain mintBlocked = new MockFilterChain();
+        MockHttpServletResponse mintResponse = new MockHttpServletResponse();
+        filter.doFilter(mint, mintResponse, mintBlocked);
+        assertThat(mintResponse.getStatus()).isEqualTo(400);
+        assertThat(mintResponse.getContentAsString()).contains("invalid_tenant");
+        assertThat(mintBlocked.getRequest()).isNull();
+    }
+
     private static MockHttpServletRequest request(String tenant) {
         MockHttpServletRequest request = new MockHttpServletRequest(
                 "POST", "/v1/agents/sessions");

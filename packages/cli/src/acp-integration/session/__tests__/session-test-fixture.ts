@@ -34,6 +34,7 @@ const refreshMemoryAfterManagedWriteSpy = vi.hoisted(() => vi.fn());
 const refreshMemoryInstructionSpy = vi.hoisted(() => vi.fn());
 const transcribeVoiceAudioSpy = vi.hoisted(() => vi.fn());
 const startToolSpanSpy = vi.hoisted(() => vi.fn());
+const endToolSpanSpy = vi.hoisted(() => vi.fn());
 const addToolArgumentsAttributesSpy = vi.hoisted(() => vi.fn());
 const addToolCallResultAttributesSpy = vi.hoisted(() => vi.fn());
 const logLoopDetectedSpy = vi.hoisted(() => vi.fn());
@@ -136,6 +137,10 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     startToolSpan: (...args: Parameters<typeof actual.startToolSpan>) => {
       startToolSpanSpy(...args);
       return actual.startToolSpan(...args);
+    },
+    endToolSpan: (...args: Parameters<typeof actual.endToolSpan>) => {
+      endToolSpanSpy(...args);
+      return actual.endToolSpan(...args);
     },
     addToolArgumentsAttributes: (
       ...args: Parameters<typeof actual.addToolArgumentsAttributes>
@@ -434,6 +439,7 @@ let mockLlmClient: {
   stripOrphanedUserEntriesFromHistory: ReturnType<typeof vi.fn>;
   truncateHistory: ReturnType<typeof vi.fn>;
   isInitialized: ReturnType<typeof vi.fn>;
+  refreshStartupContextReminder: ReturnType<typeof vi.fn>;
   refreshSystemInstruction: ReturnType<typeof vi.fn>;
   setTools: ReturnType<typeof vi.fn>;
   tryCompressChat: ReturnType<typeof vi.fn>;
@@ -496,7 +502,6 @@ let mockToolRegistry: {
   registerPermissionDeferredFactory: ReturnType<typeof vi.fn>;
   revealDeferredTool: ReturnType<typeof vi.fn>;
   unrevealDeferredTool: ReturnType<typeof vi.fn>;
-  pinDeferredToolReveal: ReturnType<typeof vi.fn>;
   warmAll: ReturnType<typeof vi.fn>;
   getFunctionDeclarationsFiltered: ReturnType<typeof vi.fn>;
   // Unset by default so the bridge gate stays off; tests that exercise it
@@ -757,6 +762,7 @@ export {
   refreshMemoryInstructionSpy,
   transcribeVoiceAudioSpy,
   startToolSpanSpy,
+  endToolSpanSpy,
   addToolArgumentsAttributesSpy,
   addToolCallResultAttributesSpy,
   logLoopDetectedSpy,
@@ -825,6 +831,7 @@ export function setupSessionTests() {
     originalServeStamp = process.env['QWEN_CODE_SERVE'];
     process.env['QWEN_CODE_SERVE'] = '1';
     startToolSpanSpy.mockClear();
+    endToolSpanSpy.mockClear();
     addToolArgumentsAttributesSpy.mockClear();
     addToolCallResultAttributesSpy.mockClear();
     logLoopDetectedSpy.mockReset();
@@ -918,6 +925,7 @@ export function setupSessionTests() {
         mockChat.truncateHistory(count),
       ),
       isInitialized: vi.fn().mockReturnValue(true),
+      refreshStartupContextReminder: vi.fn().mockResolvedValue(undefined),
       refreshSystemInstruction: vi.fn().mockResolvedValue(undefined),
       setTools: vi.fn().mockResolvedValue(undefined),
       tryCompressChat: vi.fn().mockResolvedValue({
@@ -1107,7 +1115,6 @@ export function setupSessionTests() {
       registerPermissionDeferredFactory: vi.fn(),
       revealDeferredTool: vi.fn(),
       unrevealDeferredTool: vi.fn(),
-      pinDeferredToolReveal: vi.fn(),
       warmAll: vi.fn().mockResolvedValue(undefined),
       getFunctionDeclarationsFiltered: vi.fn((names: string[]) =>
         names.map((name) => ({ name })),
@@ -1121,6 +1128,13 @@ export function setupSessionTests() {
     mockConfig = {
       storage: {
         getRuntimeBaseDir: vi.fn(() => core.Storage.getRuntimeBaseDir()),
+        getWorkflowRunsDir: vi.fn(
+          () => `${core.Storage.getRuntimeBaseDir()}/workflows/runs`,
+        ),
+        getWorkflowRunJournalPath: vi.fn(
+          (runId: string) =>
+            `${core.Storage.getRuntimeBaseDir()}/workflows/runs/${runId}/journal.jsonl`,
+        ),
       },
       setApprovalMode: vi.fn(),
       // #buildInitialSystemReminders branches on ApprovalMode.PLAN on every
@@ -1254,6 +1268,8 @@ export function setupSessionTests() {
           !mockConfig.getDisabledSkillNames().has(skill.name.toLowerCase()),
       ),
       setSubSessionSpawner: vi.fn(),
+      setSubSessionQuerier: vi.fn(),
+      getSubSessionQuerier: vi.fn(),
       getSubSessionSpawner: vi.fn(),
       setCurrentSessionScheduledTaskCreator: vi.fn(),
       getCurrentSessionScheduledTaskCreator: vi.fn(),

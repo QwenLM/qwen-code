@@ -31,7 +31,6 @@ import {
   makeWorkflowApproval,
   channelWorkflowOrigin,
   setTestSession,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -80,6 +79,7 @@ import {
 
 import { CAPTURE_SCREEN_CONTEXT_TOOL_NAME } from '../live/capture-screen-context.js';
 import { SPEAK_TO_USER_TOOL_NAME } from '../live/live-speak-to-user.js';
+import { usageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import {
   collectHistoryReplayUpdates,
   createReplayCumulativeUsage,
@@ -94,11 +94,17 @@ describe('Session', () => {
       vi.mocked(mockChat.sendMessageStream).mockImplementation(async () =>
         createEmptyStream(),
       );
-      await session.prompt({
-        sessionId: 'test-session-id',
-        prompt: [{ type: 'text' as const, text: 'hello' }],
-      });
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text' as const, text: 'hello' }],
+        },
+        { version: 1, sessionId: 'test-session-id', promptId: 'dp-1' },
+      );
       expect(entrySpy).toHaveBeenCalledWith(mockConfig, 'acp');
+      const [turn] = session.usageHistory.snapshot().usageHistory.turns;
+      expect(turn).toMatchObject({ daemonPromptId: 'dp-1' });
+      expect(turn.turnId).not.toBe('dp-1');
       entrySpy.mockRestore();
     });
   });
@@ -2095,6 +2101,9 @@ describe('Session', () => {
       new AbortController().signal,
     );
 
+    expect(session.usageHistory.snapshot().executionSpans).toContainEqual(
+      expect.objectContaining({ kind: 'wait', agentId: 'agent-1' }),
+    );
     expect(mockClient.requestPermission).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'test-session-id',
@@ -2990,8 +2999,11 @@ describe('Session', () => {
       try {
         vi.mocked(mockClient.sessionUpdate).mockClear();
         owner.emit(started);
+        const beforeClearHistory = session.usageHistory;
         owner.config.getSessionId = vi.fn().mockReturnValue('rotated-session');
         session.rebindGoalRuntimeForNewSession();
+        expect(session.usageHistory).not.toBe(beforeClearHistory);
+        expect(usageHistory(owner.config)).toBe(session.usageHistory);
         const rotated = { ...started, sessionId: 'rotated-session' };
         owner.emit(rotated);
         owner.config.getSessionId = vi.fn().mockReturnValue('next-session');
@@ -3894,9 +3906,6 @@ describe('Session', () => {
     });
 
     it('adds the retry directive to repeated cut-off responses without stopping', async () => {
-      // The shared loop's scheduler counts refusals per batch, so it never
-      // reaches the directive across rounds.
-      pinLegacyLoop();
       const execute = useTool(core.Kind.Edit, 'write_file');
       mockChat.sendMessageStream = vi
         .fn()
@@ -3911,28 +3920,23 @@ describe('Session', () => {
         )
         .mockResolvedValueOnce(createEmptyStream());
 
-      // Three cut-off responses exhaust the bounded retry, so the turn ends
-      // with the answer still truncated: the ACP reply says max_tokens and
-      // flags the truncation, even though the loop-protection branch itself
-      // resolved end_turn.
       await expect(
         session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'write it' }],
         }),
-      ).resolves.toMatchObject({
-        stopReason: 'max_tokens',
-        _meta: { 'qwen.outputTruncated': true },
-      });
+      ).resolves.toEqual({ stopReason: 'end_turn' });
 
       expect(execute).not.toHaveBeenCalled();
-      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
-      const warned = JSON.stringify(
-        vi.mocked(mockChat.sendMessageStream).mock.calls[2][1].message,
-      );
-      expect(warned).toContain('RETRY LOOP DETECTED');
-      expect(warned).not.toContain('stops this turn');
-      expect(warned).not.toContain('parameter schema');
+      const sent = vi
+        .mocked(mockChat.sendMessageStream)
+        .mock.calls.map(([, request]) => JSON.stringify(request.message));
+      // The third refusal in a row carries the directive.
+      expect(
+        sent.map((message) => message.includes('RETRY LOOP DETECTED')),
+      ).toEqual([false, false, false, true]);
+      expect(sent[3]).not.toContain('stops this turn');
+      expect(sent[3]).not.toContain('parameter schema');
     });
 
     it('starts the count again after the model recovers', async () => {

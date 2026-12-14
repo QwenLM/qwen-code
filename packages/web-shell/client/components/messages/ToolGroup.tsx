@@ -31,7 +31,7 @@ import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { ShellToolOutput } from './tools/ShellToolOutput';
-import { ToolDetails } from './tools/ToolDetailsContext';
+import { ToolDetails, type ToolDetailsNote } from './tools/ToolDetailsContext';
 import {
   extractTodosFromToolCall,
   isTodoWriteToolName,
@@ -339,7 +339,7 @@ export function fencedCodeBlock(language: string, code: string): string {
 function ExpandedEditContent({ tool }: { tool: ACPToolCall }) {
   const diff = useMemo(() => extractDiff(tool), [tool]);
   const text = useMemo(
-    () => (tool.content ? extractText(tool) || '' : ''),
+    () => (tool.content ? extractText(tool) || '' : savedEditText(tool)),
     [tool],
   );
   if (!diff && !text) return null;
@@ -353,6 +353,65 @@ function ExpandedEditContent({ tool }: { tool: ACPToolCall }) {
         </pre>
       )}
     </div>
+  );
+}
+
+// Hosted cards carry no content blocks; their saved details supply the
+// recorded error of a failed call, or the content a write call wrote.
+function savedEditText(tool: ACPToolCall): string {
+  if (tool.status === 'failed' || tool.wasCancelled)
+    return typeof tool.rawOutput === 'string' ? tool.rawOutput : '';
+  return typeof tool.args?.content === 'string' ? tool.args.content : '';
+}
+
+const TOOL_DETAILS_NOTE_KEYS: Record<ToolDetailsNote, string> = {
+  input_too_large: 'managed.toolDetails.inputTooLarge',
+  result_unavailable: 'shell.result.unavailable',
+  media_omitted: 'managed.toolDetails.mediaOmitted',
+};
+
+function ToolDetailsNotes({
+  notes,
+  result = true,
+}: {
+  notes: readonly ToolDetailsNote[];
+  // Shell and ReadFile cards print their own unavailable-output text.
+  result?: boolean;
+}) {
+  const { t } = useI18n();
+  const shown = notes.filter((note) => result || note !== 'result_unavailable');
+  if (shown.length === 0) return null;
+  return (
+    <>
+      {shown.map((note) => (
+        <p key={note} className={styles.payloadEmpty}>
+          {t(TOOL_DETAILS_NOTE_KEYS[note])}
+        </p>
+      ))}
+    </>
+  );
+}
+
+// A card outside the built-in detail renderers shows the call itself rather
+// than repeating the header summary.
+function hasGenericPayload(tool: ACPToolCall): boolean {
+  const hasContentText =
+    tool.content?.some(
+      (block) =>
+        block.type === 'content' &&
+        typeof block.content?.text === 'string' &&
+        block.content.text.length > 0,
+    ) ?? false;
+  const hasRawOutput =
+    tool.rawOutput !== undefined &&
+    tool.rawOutput !== null &&
+    (typeof tool.rawOutput !== 'string' || tool.rawOutput.length > 0);
+  return (
+    Boolean(tool.args && Object.keys(tool.args).length > 0) ||
+    hasContentText ||
+    hasRawOutput ||
+    isActiveToolStatus(tool.status) ||
+    tool.wasCancelled === true
   );
 }
 
@@ -974,10 +1033,11 @@ function SingleToolSummary({
   );
 }
 
-function formatCompletedToolSummary(
+export function formatCompletedToolSummary(
   tools: ACPToolCall[],
   t: ReturnType<typeof useI18n>['t'],
   summarizeAgents: boolean,
+  compact = false,
 ): string {
   const agents = summarizeAgents ? tools.filter(isSubAgentToolCall).length : 0;
   if (agents > 0) {
@@ -997,10 +1057,13 @@ function formatCompletedToolSummary(
   let todos = 0;
   let askedQuestions = 0;
   let other = 0;
+  let agentCalls = 0;
 
   for (const tool of tools) {
     const name = tool.toolName.toLowerCase();
-    if (isShellToolName(name)) {
+    if (compact && isSubAgentToolCall(tool)) {
+      agentCalls++;
+    } else if (isShellToolName(name)) {
       commands++;
     } else if (
       name === 'edit' ||
@@ -1030,19 +1093,21 @@ function formatCompletedToolSummary(
     }
   }
 
-  const parts = [
-    edited ? t('toolGroup.summary.editedFiles', { count: edited }) : '',
-    commands ? t('toolGroup.summary.ranCommands', { count: commands }) : '',
-    read ? t('toolGroup.summary.readFiles', { count: read }) : '',
-    searched ? t('toolGroup.summary.searched', { count: searched }) : '',
-    todos ? t('toolGroup.summary.updatedTodos', { count: todos }) : '',
-    askedQuestions
-      ? t('toolGroup.summary.askedQuestions', { count: askedQuestions })
-      : '',
-    other ? t('toolGroup.summary.otherTools', { count: other }) : '',
-  ].filter(Boolean);
-
-  return parts.join(' ');
+  const part = (key: string, count: number) =>
+    count &&
+    t(`toolGroup.summary.${key}`, compact ? { count, compact: 1 } : { count });
+  return [
+    part('editedFiles', edited),
+    part('ranCommands', commands),
+    part('readFiles', read),
+    part('searched', searched),
+    part('ranAgents', agentCalls),
+    part('updatedTodos', todos),
+    part('askedQuestions', askedQuestions),
+    part('otherTools', other),
+  ]
+    .filter(Boolean)
+    .join(compact ? ' · ' : ' ');
 }
 
 function getAskUserQuestionCount(tool: ACPToolCall): number {
@@ -1743,31 +1808,6 @@ export const ToolLine = memo(function ToolLine({
   // Contentless tools still get a titled card when the user opens them.
   const showExpandedSummaryPanel =
     expanded && !detailView && (!isTodo || (!hasTodoList && !result));
-  const showGenericDetails = !mcpApp && showExpandedSummaryPanel;
-  // A card outside the built-in detail renderers shows the call itself rather
-  // than repeating the header summary. The values are already redacted at the
-  // daemon boundary and carried by the ACP tool call; no extra read is needed.
-  const hasGenericArguments =
-    showGenericDetails &&
-    Boolean(tool.args && Object.keys(tool.args).length > 0);
-  const hasContentText =
-    tool.content?.some(
-      (block) =>
-        block.type === 'content' &&
-        typeof block.content?.text === 'string' &&
-        block.content.text.length > 0,
-    ) ?? false;
-  const hasRawOutput =
-    tool.rawOutput !== undefined &&
-    tool.rawOutput !== null &&
-    (typeof tool.rawOutput !== 'string' || tool.rawOutput.length > 0);
-  const hasGenericResult =
-    showGenericDetails && (hasContentText || hasRawOutput);
-  const hasGenericPayload =
-    hasGenericArguments ||
-    hasGenericResult ||
-    (showGenericDetails &&
-      (isActiveToolStatus(tool.status) || tool.wasCancelled === true));
 
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
@@ -1899,28 +1939,40 @@ export const ToolLine = memo(function ToolLine({
           </div>
         )}
       {!mcpApp && showExpandedSummaryPanel && (
-        <ToolExpandedCard
-          title={displayName}
-          detail={
-            hasGenericPayload &&
-            !showDescriptionInDetail &&
-            !hideHeader &&
-            !isTodo &&
-            !renderToolHeaderExtra
-              ? undefined
-              : expandedCardDetail
-          }
-          status={tool.status}
-          action={filePreviewAction}
-        >
-          {hasGenericPayload ? (
-            <GenericToolDetails
-              tool={tool}
-              pending={isActiveToolStatus(tool.status)}
-              cancelled={tool.wasCancelled === true}
-            />
-          ) : null}
-        </ToolExpandedCard>
+        <ToolDetails tool={tool} enabled={detailsVisible}>
+          {(tool, notes) => {
+            const hasPayload = hasGenericPayload(tool);
+            return (
+              <ToolExpandedCard
+                title={displayName}
+                detail={
+                  hasPayload &&
+                  !showDescriptionInDetail &&
+                  !hideHeader &&
+                  !isTodo &&
+                  !renderToolHeaderExtra
+                    ? undefined
+                    : expandedCardDetail
+                }
+                status={tool.status}
+                action={filePreviewAction}
+              >
+                {hasPayload || notes.length > 0 ? (
+                  <>
+                    {hasPayload && (
+                      <GenericToolDetails
+                        tool={tool}
+                        pending={isActiveToolStatus(tool.status)}
+                        cancelled={tool.wasCancelled === true}
+                      />
+                    )}
+                    <ToolDetailsNotes notes={notes} />
+                  </>
+                ) : null}
+              </ToolExpandedCard>
+            );
+          }}
+        </ToolDetails>
       )}
       {!mcpApp &&
         !isTodo &&
@@ -1954,20 +2006,23 @@ export const ToolLine = memo(function ToolLine({
                   : styles.lineDetail
             }
           >
-            <ToolDetails
-              tool={tool}
-              enabled={detailsVisible && (isShell || isRead)}
-            >
-              {(tool) =>
+            <ToolDetails tool={tool} enabled={detailsVisible}>
+              {(tool, notes) =>
                 isWorkflow ? (
-                  <WorkflowToolDetail
-                    tool={tool}
-                    displayName={displayName}
-                    detail={expandedCardDetail}
-                    result={result}
-                  />
+                  <>
+                    <WorkflowToolDetail
+                      tool={tool}
+                      displayName={displayName}
+                      detail={expandedCardDetail}
+                      result={result}
+                    />
+                    <ToolDetailsNotes notes={notes} />
+                  </>
                 ) : isShell ? (
-                  <ShellToolOutput tool={tool} />
+                  <>
+                    <ShellToolOutput tool={tool} />
+                    <ToolDetailsNotes notes={notes} result={false} />
+                  </>
                 ) : isRead ? (
                   <ToolExpandedCard
                     title={displayName}
@@ -1983,6 +2038,7 @@ export const ToolLine = memo(function ToolLine({
                     }
                   >
                     <ExpandedReadContent tool={tool} />
+                    <ToolDetailsNotes notes={notes} result={false} />
                   </ToolExpandedCard>
                 ) : (
                   <ToolExpandedCard
@@ -2008,6 +2064,7 @@ export const ToolLine = memo(function ToolLine({
                     {isAdvisor && (
                       <Markdown content={getAdvisorDisplayText(tool) ?? ''} />
                     )}
+                    <ToolDetailsNotes notes={notes} />
                   </ToolExpandedCard>
                 )
               }
