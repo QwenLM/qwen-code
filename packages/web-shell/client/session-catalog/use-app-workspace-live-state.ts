@@ -101,6 +101,8 @@ export function useAppWorkspaceLiveState(
         SESSION_LIVE_STATE_BATCH_FEATURE,
       ) && typeof client.getSessionsLiveState === 'function',
     ),
+    maxBatchWorkspaces:
+      connection.capabilities?.limits?.maxSessionLiveStateBatchWorkspaces,
     workspaceCwds: appLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
   });
