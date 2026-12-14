@@ -52,13 +52,13 @@ public class HarnessRequestStoreTest {
         var h2 = new JdbcDataSource();
         h2.setURL("jdbc:h2:mem:harness-request-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(h2);
         return h2;
     }
 
     @BeforeEach
     void setup() {
         source = source();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         placements = new JdbcHarnessPlacementStore(jdbc);

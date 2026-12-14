@@ -54,13 +54,13 @@ class ManagedActivityDiagnosticsTest {
     protected DataSource dataSource() {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:activity-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ObservedJdbc(source);
         records = new JdbcManagedExtensionRecordStore(jdbc);
         sessions = VerificationFixtures.managedSessionStore(jdbc, records);

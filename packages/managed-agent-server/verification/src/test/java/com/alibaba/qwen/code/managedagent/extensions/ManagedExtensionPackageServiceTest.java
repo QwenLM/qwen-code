@@ -75,7 +75,6 @@ class ManagedExtensionPackageServiceTest {
     @BeforeEach
     void setup() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
         jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id, display_name,"
@@ -96,8 +95,10 @@ class ManagedExtensionPackageServiceTest {
     }
 
     protected javax.sql.DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:extensions-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:extensions-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @Test

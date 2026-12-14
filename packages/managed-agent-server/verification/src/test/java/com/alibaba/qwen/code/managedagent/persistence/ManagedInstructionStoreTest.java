@@ -51,14 +51,15 @@ class ManagedInstructionStoreTest {
     private MockMvc mvc;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:instructions-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:instructions-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         files = mock(WorkspaceFileStore.class);
         store = new ManagedInstructionStore(jdbc, new JdbcManagedWorkspaceRegistry(jdbc), files);
