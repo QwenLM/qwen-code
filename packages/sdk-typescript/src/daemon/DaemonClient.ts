@@ -3413,7 +3413,10 @@ export class DaemonClient {
       `/standalone/sessions${suffix}`,
       'GET /standalone/sessions',
       parseStandaloneListPage,
-      { ...(opts.signal ? { signal: opts.signal } : {}) },
+      {
+        conditionalGet: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
     );
   }
 
@@ -3534,11 +3537,30 @@ export class DaemonClient {
       clientId?: string;
       timeoutMs?: number;
       signal?: AbortSignal;
+      conditionalGet?: boolean;
     } = {},
   ): Promise<T> {
     await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
+    const { conditionalGet, ...requestOptions } = options;
+    if (
+      conditionalGet &&
+      requestOptions.body === undefined &&
+      (!requestOptions.method || requestOptions.method.toUpperCase() === 'GET')
+    ) {
+      return await this.fetchConditionalJson<T>(
+        `${this.baseUrl}${path}`,
+        route,
+        {
+          clientId: requestOptions.clientId,
+          timeoutMs: requestOptions.timeoutMs,
+          mode: 'rest',
+          signal: requestOptions.signal,
+          validate: (value) => parse(value, route),
+        },
+      );
+    }
     const response = await this.jsonRequest<unknown>(path, route, {
-      ...options,
+      ...requestOptions,
       mode: 'rest',
     });
     return parse(response, route);
