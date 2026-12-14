@@ -88,18 +88,12 @@ export function formatTaskTooltip(
   task: DaemonSessionTaskWithWorkflowStatus,
   displayLabel: string,
 ): string {
-  if (task.kind === 'shell') {
+  if (task.kind === 'shell' || task.kind === 'monitor') {
     const command = task.command?.trim();
-    if (command && command !== displayLabel) {
-      return `${displayLabel}\n${command}`;
-    }
-    return command || displayLabel;
-  }
-  if (task.kind === 'monitor') {
-    const command = task.command?.trim();
-    if (command && command !== displayLabel) {
-      return `${displayLabel}\n${command}`;
-    }
+    if (!command) return displayLabel;
+    if (command === displayLabel) return command;
+    if (displayLabel === firstShellLine(command)) return command;
+    return `${displayLabel}\n${command}`;
   }
   return displayLabel;
 }

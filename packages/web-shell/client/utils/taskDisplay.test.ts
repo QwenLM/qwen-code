@@ -193,6 +193,16 @@ describe('formatTaskDisplayLabel & formatTaskTooltip', () => {
     ).toBe(cmd);
   });
 
+  it('does not duplicate a label derived from a multiline command in the tooltip', () => {
+    const task = shellTask({
+      description: '',
+      command: 'echo a \\\n  echo b',
+    });
+    const label = formatTaskDisplayLabel(task);
+    expect(label).toBe('echo a echo b');
+    expect(formatTaskTooltip(task, label)).toBe(task.command.trim());
+  });
+
   it('preserves monitor, workflow, and agent label precedence', () => {
     expect(formatTaskDisplayLabel(monitorTask())).toBe('Watch PR checks');
     expect(
