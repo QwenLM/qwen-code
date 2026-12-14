@@ -424,6 +424,7 @@ import {
   useHostFanout,
 } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
+import { AutoRecapHint } from './components/composer/AutoRecapHint';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import {
   CollapsedComposerBar,
@@ -538,6 +539,7 @@ import {
 import {
   isItemVisible,
   isSettingVisible,
+  SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from './settings';
 import {
@@ -5383,6 +5385,12 @@ export function App({
   const [recapMessage, setRecapMessage] = useState<LocalAnchoredMessage | null>(
     null,
   );
+  const [autoRecap, setAutoRecap] = useState<string | null>(null);
+  const autoRecapVersionRef = useRef(0);
+  const dismissAutoRecap = useCallback(() => {
+    autoRecapVersionRef.current += 1;
+    setAutoRecap(null);
+  }, []);
   const [btwMessage, setBtwMessage] = useState<Message | null>(null);
   const nextRecapMessageIdRef = useRef(1);
   const nextBtwMessageIdRef = useRef(1);
@@ -14928,6 +14936,7 @@ export function App({
       if (opts?.ownerRef) opts.ownerRef.current = sessionOwnerGuard.capture();
       if (!preserveComposer) {
         clearFollowup();
+        dismissAutoRecap();
         if (opts?.commitComposerAccepted || opts?.clearComposerOnPromptStart) {
           markPastedImagesSubmitted(images);
         }
@@ -15113,6 +15122,7 @@ export function App({
     [
       beginPromptPreparation,
       clearFollowup,
+      dismissAutoRecap,
       pushToast,
       t,
       disarmSubmittedPromptRetry,
@@ -15861,6 +15871,7 @@ export function App({
         );
         if (result !== false) {
           clearFollowup();
+          dismissAutoRecap();
           markPastedImagesSubmitted(images);
           if (commitComposerAccepted) {
             commitComposerAccepted();
@@ -15973,6 +15984,7 @@ export function App({
     },
     [
       clearFollowup,
+      dismissAutoRecap,
       getComposerWorkspaceCwd,
       reportError,
       rawEnqueuePrompt,
@@ -16040,7 +16052,6 @@ export function App({
     setRecapMessage(null);
     setBtwMessage(null);
     closeTasksPanel();
-    lastRecapBlockCountRef.current = 0;
   }, [closeTasksPanel, connection.sessionId, connection.workspaceCwd]);
 
   useEffect(() => {
@@ -16059,42 +16070,24 @@ export function App({
     }
   }, [connection.sessionId, connection.workspaceCwd]);
 
-  // A recap is one local annotation shared by both triggers: the latest request
-  // owns it, so a newer recap replaces the previous one instead of accumulating
-  // in the transcript. Each request writes under the generation it was issued
-  // with, so a slow answer cannot replace a newer recap.
   const recapRequestRef = useRef(0);
 
   const showRecapMessage = useCallback(
     (
       requestId: number,
       content: string,
-      anchor?: {
+      anchor: {
         messageId: string;
         anchorAfterId?: string;
         anchorIndex: number;
       },
     ) => {
-      // A superseded request must not write, but it must still drop the row it
-      // owns: an answer that never lands would otherwise strand the manual
-      // path's "Generating recap" placeholder in the transcript.
-      const ownMessageId = anchor?.messageId;
-      if (requestId !== recapRequestRef.current) {
-        if (ownMessageId) {
-          setRecapMessage((previous) =>
-            previous?.message.id === ownMessageId ? null : previous,
-          );
-        }
-        return;
-      }
-      const currentMessages = messagesRef.current;
+      if (requestId !== recapRequestRef.current) return;
       setRecapMessage({
-        anchorAfterId: anchor
-          ? anchor.anchorAfterId
-          : currentMessages.at(-1)?.id,
-        anchorIndex: anchor ? anchor.anchorIndex : currentMessages.length,
+        anchorAfterId: anchor.anchorAfterId,
+        anchorIndex: anchor.anchorIndex,
         message: {
-          id: ownMessageId ?? `local-recap-${nextRecapMessageIdRef.current++}`,
+          id: anchor.messageId,
           role: 'system',
           content,
           variant: 'info',
@@ -16108,6 +16101,7 @@ export function App({
   const runVisibleRecap = useCallback(() => {
     if (sessionWriteBlocked) return;
     if (!requireActiveSessionForLocalCommand()) return;
+    dismissAutoRecap();
     recapRequestRef.current += 1;
     const requestId = recapRequestRef.current;
     const messageId = `local-recap-${nextRecapMessageIdRef.current++}`;
@@ -16155,6 +16149,7 @@ export function App({
   }, [
     connection.sessionId,
     connection.workspaceCwd,
+    dismissAutoRecap,
     requireActiveSessionForLocalCommand,
     sessionWriteBlocked,
     sessionActions,
@@ -16781,17 +16776,43 @@ export function App({
     reloadQualifiedWorkspaceSettings,
     reloadWorkspaceSettings,
   ]);
+  const recapNeedsQualifiedSettings =
+    workspaceContextActive && mainVoiceTarget?.route !== 'legacy-primary';
+  const qualifiedRecapSetting = qualifiedWorkspaceSettings?.settings.find(
+    (setting) => setting.key === SESSION_RECAP_SETTING_KEY,
+  );
+  const recapSetting =
+    qualifiedRecapSetting ??
+    workspaceSettings.find(
+      (setting) => setting.key === SESSION_RECAP_SETTING_KEY,
+    );
+  const recapUsesUserSetting =
+    sessionIsStandalone ||
+    (recapNeedsQualifiedSettings && !qualifiedRecapSetting);
+  const recapPreference = recapUsesUserSetting
+    ? (recapSetting?.values.user ?? recapSetting?.default)
+    : recapSetting?.values.effective;
   const targetedWorkspaceSettings = useMemo(() => {
     if (mainView !== 'split' && mainVoiceTarget?.route === 'legacy-primary') {
       return workspaceSettings;
     }
+    const replaceRecapSetting = recapUsesUserSetting || !!qualifiedRecapSetting;
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
+        (setting.key !== SESSION_RECAP_SETTING_KEY || !replaceRecapSetting) &&
         (setting.key !== 'imageModel' || sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
           (sessionIsStandalone && setting.key === 'visionModel')),
     );
+    if (recapSetting && replaceRecapSetting) {
+      const { user } = recapSetting.values;
+      settings.push(
+        recapUsesUserSetting
+          ? { ...recapSetting, values: { user, effective: recapPreference } }
+          : recapSetting,
+      );
+    }
     if (mainView === 'split') return settings;
     if (sessionIsStandalone) {
       const timeout = workspaceSettings.find(
@@ -16816,8 +16837,12 @@ export function App({
   }, [
     mainView,
     mainVoiceTarget?.route,
+    qualifiedRecapSetting,
     qualifiedVoiceSetting,
     qualifiedWorkspaceSettings,
+    recapPreference,
+    recapSetting,
+    recapUsesUserSetting,
     sessionIsStandalone,
     voiceModelSettingsSupported,
     workspaceSettings,
@@ -16839,12 +16864,44 @@ export function App({
     isVisionBridgeSetting,
     unavailableMessage: t('session.workspaceActionUnavailable'),
   });
+  const getRecapWorkspaceClient = (
+    scope: 'workspace' | 'user',
+    key: string,
+  ) => {
+    if (
+      scope !== 'workspace' ||
+      key !== SESSION_RECAP_SETTING_KEY ||
+      !(recapNeedsQualifiedSettings || sessionIsStandalone)
+    ) {
+      return undefined;
+    }
+    const client =
+      !recapUsesUserSetting &&
+      mainVoiceTarget &&
+      qualifiedWorkspaceClient(workspace.client, mainVoiceTarget);
+    if (!client) throw new Error(t('session.workspaceActionUnavailable'));
+    return client;
+  };
   const targetedWorkspaceSettingsState = {
     ...workspaceSettingsState,
     settings: targetedWorkspaceSettings,
+    workspaceRecapWritable: !recapUsesUserSetting,
     reload: reloadTargetedWorkspaceSettings,
-    setValue: setTargetedSettingValue,
-    unsetValue: unsetTargetedSettingValue,
+    setValue: async (
+      scope: 'workspace' | 'user',
+      key: string,
+      value: unknown,
+    ) =>
+      getRecapWorkspaceClient(scope, key)?.setWorkspaceSetting(
+        'workspace',
+        key,
+        value,
+      ) ?? setTargetedSettingValue(scope, key, value),
+    unsetValue: async (scope: 'workspace' | 'user', key: string) =>
+      getRecapWorkspaceClient(scope, key)?.unsetWorkspaceSetting(
+        'workspace',
+        key,
+      ) ?? unsetTargetedSettingValue(scope, key),
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
   };
   const themeSetting = workspaceSettings.find(
@@ -17314,14 +17371,13 @@ export function App({
       ]);
       return;
     }
-    autoRecapVersionRef.current += 1;
-    // Clearing the screen wipes the transcript, so it also drops every recap:
-    // the one on screen and any request still in flight.
+    dismissAutoRecap();
+    // A pending manual recap also belongs to the cleared transcript.
     recapRequestRef.current += 1;
     setRecapMessage(null);
     lastRecapBlockCountRef.current = 0;
     store.reset();
-  }, [store, t]);
+  }, [dismissAutoRecap, store, t]);
 
   const [modeControlsBusy, setModeControlsBusy] = useState(false);
   const modeTransitionRef = useRef<{
@@ -17967,14 +18023,20 @@ export function App({
   // Auto-recap: fire when the user returns after being away ≥ 3 minutes
   const hiddenAtRef = useRef<number | null>(null);
   const lastRecapBlockCountRef = useRef(0);
-  const autoRecapVersionRef = useRef(0);
-  useEffect(() => {
+  const autoRecapEnabled =
+    connection.capabilities?.features.includes('session_recap') === true &&
+    recapPreference === true;
+  useLayoutEffect(() => {
     lastRecapBlockCountRef.current = 0;
-    autoRecapVersionRef.current += 1;
-  }, [logicalSessionKey]);
+    hiddenAtRef.current = null;
+    dismissAutoRecap();
+  }, [dismissAutoRecap, logicalSessionKey]);
   useEffect(() => {
-    // OpenAPI and Managed hosts may not expose the daemon's recap route.
-    if (!connection.capabilities?.features.includes('session_recap')) return;
+    if (!autoRecapEnabled) {
+      hiddenAtRef.current = null;
+      dismissAutoRecap();
+      return;
+    }
     const AWAY_THRESHOLD_MS = 3 * 60 * 1000;
     const MIN_NEW_BLOCKS = 4;
     function onVisibilityChange() {
@@ -17994,13 +18056,11 @@ export function App({
         return;
       lastRecapBlockCountRef.current = currentCount;
       const sessionId = connection.sessionId;
-      const version = autoRecapVersionRef.current;
+      const version = ++autoRecapVersionRef.current;
       const owner = sessionOwnerGuard.capture();
       // Local-only commands also append user blocks. Treat any new visible user
       // activity as invalidating the recap rather than risk placing it too late.
       const userBlockId = getLatestUserBlockId(store.getSnapshot().blocks);
-      recapRequestRef.current += 1;
-      const recapRequestId = recapRequestRef.current;
       sessionActions.recapSession().then(
         (result) => {
           const currentUserBlockId = getLatestUserBlockId(
@@ -18029,12 +18089,7 @@ export function App({
             });
             return;
           }
-          if (result.recap) {
-            showRecapMessage(
-              recapRequestId,
-              `※ ${t('recap.label')}: ${result.recap}`,
-            );
-          }
+          if (result.recap) setAutoRecap(result.recap);
         },
         (error: unknown) => {
           console.error('[auto-recap] failed:', error);
@@ -18045,14 +18100,13 @@ export function App({
     return () =>
       document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [
-    connection.capabilities,
+    autoRecapEnabled,
     connection.sessionId,
+    dismissAutoRecap,
     sessionActions,
     sessionOwnerGuard,
     sessionWriteBlocked,
-    showRecapMessage,
     store,
-    t,
   ]);
 
   const handleCycleMode = useCallback(() => {
@@ -26152,6 +26206,14 @@ export function App({
     () => JSON.parse(recordedMentionTextsKey) as string[],
     [recordedMentionTextsKey],
   );
+  const handleAgentMentionAccepted = useCallback(
+    (sessionId: string) => {
+      if (connectionRef.current.sessionId !== sessionId) return;
+      clearFollowup();
+      dismissAutoRecap();
+    },
+    [clearFollowup, dismissAutoRecap],
+  );
   const agentChatEntry = useAgentChatEntry({
     enabled: collaborationAvailable,
     t,
@@ -26162,6 +26224,7 @@ export function App({
     sessionApi: sessionAgentsApi,
     ensureSession: ensureAgentMentionSession,
     onSubmit: handleEditorSubmit,
+    onMentionAccepted: handleAgentMentionAccepted,
     onError: handleAgentCollaborationError,
     sessionId: connection.sessionId,
     recordedMentionTexts,
@@ -26178,7 +26241,7 @@ export function App({
   const submitComposerInput = useCallback(
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
-      const [text, images, files, commit, metadata] = args;
+      const [text] = args;
       if (
         !collaborationAvailable ||
         (/^\/send(?:\s|$)/i.test(text) &&
@@ -26187,25 +26250,9 @@ export function App({
       ) {
         return handleEditorSubmit(...args);
       }
-      // `handleEditorSubmit` already clears follow-up hints via `sendPrompt`;
-      // only an `@agent` mention handled by `submitAgentChat` bypasses
-      // `sendPrompt` and relies on the deferred `commit` callback to clear.
-      if (/^@/.test(text.trim())) {
-        const submitSessionId = connectionRef.current.sessionId;
-        const commitAndClear = commit
-          ? () => {
-              if (connectionRef.current.sessionId === submitSessionId) {
-                clearFollowup();
-              }
-              commit();
-            }
-          : undefined;
-        return submitAgentChat(text, images, files, commitAndClear, metadata);
-      }
       return submitAgentChat(...args);
     },
     [
-      clearFollowup,
       collaborationAvailable,
       handleEditorSubmit,
       sendCommandAvailable,
@@ -30147,6 +30194,10 @@ export function App({
                           </button>
                         </div>
                       )}
+                      <AutoRecapHint
+                        recap={autoRecapEnabled ? autoRecap : null}
+                        onDismiss={dismissAutoRecap}
+                      />
                       {effectiveComposerCollapsed && (
                         <CollapsedComposerBar
                           expandLabel={collapsedComposerExpandLabel}

@@ -29,6 +29,7 @@ import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -3395,6 +3396,7 @@ export const ZH: Messages = {
   'local.goal': '设置目标并持续工作直到完成',
   'local.recap': '生成会话摘要',
   'recap.label': '回顾',
+  'recap.dismiss': '关闭回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',
@@ -5491,4 +5493,5 @@ export const ZH: Messages = {
   ...SESSION_STACK_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...OVERVIEW_MESSAGES_ZH,
 };
