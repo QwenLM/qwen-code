@@ -810,6 +810,7 @@ export async function enrichWorktreeSidecars(
       if (summary.worktree) {
         const updated = { ...summary };
         delete updated.worktree;
+        delete updated.dependsOnSessionIds;
         bySessionId.set(sessionId, updated);
       }
       continue;
@@ -861,6 +862,7 @@ export async function enrichWorktreeSidecars(
         if (summary.worktree) {
           const stripped = { ...summary };
           delete stripped.worktree;
+          delete stripped.dependsOnSessionIds;
           bySessionId.set(sessionId, stripped);
         }
         continue;
@@ -945,10 +947,21 @@ export async function enrichWorktreeSidecars(
       worktree.worktreeRemoved = removed;
       worktree.canRestore = canRestore;
     }
-    bySessionId.set(sessionId, {
-      ...summary,
-      worktree,
-    });
+    // The sidecar owns the stack metadata: a cached scan snapshot may predate
+    // the binding, and a cleared binding must not leave a stale link behind.
+    const dependsOnSessionIds = sidecar.dependsOnSessionIds;
+    if (dependsOnSessionIds) {
+      worktree.dependsOnSessionIds = dependsOnSessionIds;
+    } else {
+      delete worktree.dependsOnSessionIds;
+    }
+    const enriched: BridgeSessionSummary = { ...summary, worktree };
+    if (dependsOnSessionIds) {
+      enriched.dependsOnSessionIds = dependsOnSessionIds;
+    } else {
+      delete enriched.dependsOnSessionIds;
+    }
+    bySessionId.set(sessionId, enriched);
   }
 }
 
@@ -1095,6 +1108,10 @@ function mergeLiveSessionSummary(
     // Immutable lineage; the persisted transcript is authoritative, and a live
     // entry only carries it when spawned this run.
     parentSessionId: existing.parentSessionId ?? live.parentSessionId,
+    // Stack metadata is durable on the worktree sidecar; the live entry only
+    // carries it for a session spawned this run.
+    dependsOnSessionIds:
+      existing.dependsOnSessionIds ?? live.dependsOnSessionIds,
     sourceType: existing.sourceType ?? live.sourceType,
     sourceId:
       existing.sourceType !== undefined ? existing.sourceId : live.sourceId,
@@ -1217,6 +1234,11 @@ function mergeSummaryPrs(
             ...(p.state ? { state: p.state } : {}),
             ...(p.activity ? { activity: p.activity } : {}),
             ...(p.issues ? { issues: p.issues } : {}),
+            // Daemon-derived like activity and issues: the sweep writes them
+            // to the sidecar only, so a live binding that never carried them
+            // must still publish what the sweep learned.
+            ...(p.headRefName ? { headRefName: p.headRefName } : {}),
+            ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
           }
         : p,
     );
@@ -1380,6 +1402,13 @@ async function enrichSingleRowSidecars(
       merged.worktree = worktree.worktree;
     } else {
       delete merged.worktree;
+    }
+    // The stack link is lifted beside the binding, so it has to cross the
+    // same copy-back boundary or the enrichment silently loses it.
+    if (worktree?.dependsOnSessionIds !== undefined) {
+      merged.dependsOnSessionIds = worktree.dependsOnSessionIds;
+    } else {
+      delete merged.dependsOnSessionIds;
     }
   }
   const pr = prRows?.get(session.sessionId);
@@ -1633,6 +1662,8 @@ async function enrichCatalogPage(
     const details = detailsById.get(session.sessionId);
     if (!details) continue;
     if (details.worktree !== undefined) session.worktree = details.worktree;
+    if (details.dependsOnSessionIds !== undefined)
+      session.dependsOnSessionIds = details.dependsOnSessionIds;
     if (details.prs !== undefined) session.prs = details.prs;
     if (details.artifactCount !== undefined)
       session.artifactCount = details.artifactCount;
