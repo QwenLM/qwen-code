@@ -1,0 +1,496 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { buildTimeline } from '../../trajectory/buildTimeline';
+import { buildTrajectory } from '../../trajectory/buildTrajectory';
+import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindow';
+import {
+  applyTrajectorySummarySupplement,
+  summarizeTrajectory,
+} from '../../trajectory/summarizeTrajectory';
+import { ManagedTrajectoryView } from '../../trajectory/ManagedTrajectoryView';
+import { TrajectoryPanel } from '../artifacts/TrajectoryPanel';
+import {
+  createManagedTrajectoryLiveFeed,
+  createManagedTrajectoryTranscriptClient,
+} from './managed-trajectory';
+import { managedStatsSummarySupplement } from './managed-trajectory-stats';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionEvent,
+  ManagedDiagnosticStats,
+} from './managed-agent-provider';
+
+const SESSION_ID = 'sess-v3-1';
+const REQUEST = { clientId: 'client-v3' };
+const MODEL_KEY = 'a'.repeat(64);
+
+function makeStats(): ManagedDiagnosticStats {
+  const bucket = {
+    requests: { total: 2, success: 2, error: 0, cancelled: 0, interrupted: 0 },
+    tokens: {
+      prompt: 3_800,
+      candidates: 830,
+      total: 4_630,
+      cached: 1_200,
+      thoughts: 0,
+    },
+    usageKnown: { prompt: 2, candidates: 2, total: 2, cached: 2, thoughts: 2 },
+    latencyMs: 2_800,
+    timing: {
+      ttftCount: 2,
+      totalTtftMs: 720,
+      generationCount: 2,
+      totalGenerationMs: 2_080,
+      throughputOutputTokens: 830,
+    },
+  };
+  return {
+    schemaVersion: 1,
+    sessionId: SESSION_ID,
+    availability: 'available',
+    statistics: {
+      schemaVersion: 1,
+      totals: bucket,
+      sources: {
+        main: bucket,
+        hook: {
+          ...bucket,
+          requests: {
+            total: 0,
+            success: 0,
+            error: 0,
+            cancelled: 0,
+            interrupted: 0,
+          },
+          latencyMs: 0,
+        },
+        compression: {
+          ...bucket,
+          requests: {
+            total: 0,
+            success: 0,
+            error: 0,
+            cancelled: 0,
+            interrupted: 0,
+          },
+          latencyMs: 0,
+        },
+      },
+      models: [
+        {
+          key: MODEL_KEY,
+          name: 'qwen3.8-max',
+          nameTruncated: false,
+          metrics: bucket,
+        },
+      ],
+      overflow: {
+        ...bucket,
+        requests: {
+          total: 0,
+          success: 0,
+          error: 0,
+          cancelled: 0,
+          interrupted: 0,
+        },
+        latencyMs: 0,
+      },
+      modelBreakdownOmitted: false,
+      recent: [
+        {
+          executionId: '00000000-0000-4000-8000-000000000001',
+          source: 'main',
+          modelKey: MODEL_KEY,
+          at: 2_800,
+          outcome: 'success',
+          durationMs: 1_800,
+          ttftMs: 420,
+          generationMs: 1_380,
+          outputTokens: 540,
+          failureKind: null,
+          statusCode: null,
+          backoffRetryOrdinal: 0,
+        },
+        {
+          executionId: '00000000-0000-4000-8000-000000000002',
+          source: 'main',
+          modelKey: MODEL_KEY,
+          at: 5_400,
+          outcome: 'success',
+          durationMs: 1_000,
+          ttftMs: 300,
+          generationMs: 700,
+          outputTokens: 290,
+          failureKind: null,
+          statusCode: null,
+          backoffRetryOrdinal: 0,
+        },
+      ],
+      samplesTruncated: false,
+    },
+  };
+}
+
+describe('V3 managed trajectory data completeness & lifecycle', () => {
+  let root: Root;
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('projects recorded tool starts, title-only tool pairing, request rows, and session token supplement', async () => {
+    const events: ManagedAgentSessionEvent[] = [
+      {
+        id: 1,
+        sessionId: SESSION_ID,
+        type: 'accepted',
+        at: 1_000,
+        data: {
+          itemId: 'u-1',
+          prompt: [{ type: 'text', text: 'Read note.txt and summarize' }],
+        },
+      },
+      {
+        id: 2,
+        sessionId: SESSION_ID,
+        type: 'tool_requested',
+        at: 2_900,
+        data: {
+          itemId: 't-1',
+          toolCallId: 'call-title-only',
+          // Title-only tool without an explicit name/toolName (or where
+          // projector fell back to title).
+          toolName: 'Inspect workspace note',
+          title: 'Inspect workspace note',
+        },
+      },
+      {
+        id: 3,
+        sessionId: SESSION_ID,
+        type: 'tool_completed',
+        at: 4_300,
+        data: {
+          itemId: 't-1',
+          toolCallId: 'call-title-only',
+          toolName: 'Inspect workspace note',
+          title: 'Inspect workspace note',
+          status: 'completed',
+        },
+      },
+      {
+        id: 4,
+        sessionId: SESSION_ID,
+        type: 'assistant_delta',
+        at: 5_450,
+        data: { itemId: 'a-1', text: 'Done.' },
+      },
+    ];
+    let capturedStats: ManagedDiagnosticStats | undefined;
+    const provider = {
+      storageKey: 'test-managed',
+      getTranscript: vi.fn().mockResolvedValue({
+        events,
+        lastEventId: 4,
+        olderCursor: null,
+      }),
+      diagnostics: {
+        listActivity: vi.fn().mockResolvedValue({
+          sessionId: SESSION_ID,
+          kind: 'tools',
+          hasMore: false,
+          items: [
+            {
+              invocationId: 'inv-1',
+              functionCallId: 'call-title-only',
+              toolName: 'read_file',
+              requestedAt: 2_900,
+              execution: { status: 'succeeded' },
+              measurements: { executionDurationMs: '777' },
+            },
+          ],
+        }),
+        getStatistics: vi.fn().mockResolvedValue(makeStats()),
+      },
+    } as unknown as ManagedAgentProvider;
+
+    const client = createManagedTrajectoryTranscriptClient(provider, REQUEST, {
+      onStatsRead: (stats) => {
+        capturedStats = stats;
+      },
+    });
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+
+    const requests = trajectory.rows.filter((row) => row.kind === 'request');
+    expect(requests.length).toBe(2);
+    expect(requests[0]?.kind === 'request' && requests[0].model).toBe(
+      'qwen3.8-max',
+    );
+    expect(requests[0]?.kind === 'request' && requests[0].timing).toEqual(
+      expect.objectContaining({
+        startedAt: 1_000,
+        durationMs: 1_800,
+        ttftMs: 420,
+      }),
+    );
+
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolName).toBe('read_file');
+    expect(tool?.kind === 'tool' && tool.timing).toEqual({
+      durationMs: 777,
+      startedAt: 2_900,
+    });
+
+    const baseSummary = summarizeTrajectory(trajectory);
+    const statsInfo = managedStatsSummarySupplement(capturedStats);
+    expect(statsInfo.requestRecordsAvailable).toBe(true);
+    const fullSummary = applyTrajectorySummarySupplement(
+      baseSummary,
+      statsInfo.supplement,
+      true,
+    );
+    expect(fullSummary.requestCount).toBe(2);
+    expect(fullSummary.toolCount).toBe(1);
+    expect(fullSummary.mainRequestMs).toBe(2_800);
+    expect(fullSummary.elapsedMs).toBe(4_400);
+    expect(fullSummary.activeMs).toBe(3_577);
+    expect(fullSummary.tokens).toEqual({ input: 3_800, output: 830 });
+
+    const timeline = buildTimeline(trajectory, { mode: 'clock' });
+    expect(timeline).toBeDefined();
+    expect(timeline!.spans.length).toBe(3);
+
+    // History pages must not receive full-session token totals.
+    const historySummary = applyTrajectorySummarySupplement(
+      baseSummary,
+      statsInfo.supplement,
+      false,
+    );
+    expect(historySummary.tokens).toBeUndefined();
+  });
+
+  it('signals live overlay reset on turn settlement when activity measurement is unavailable', async () => {
+    const settledInfos: Array<{ resetLiveOverlays: boolean } | undefined> = [];
+    const provider = {
+      storageKey: 'test-managed',
+      async *subscribeEvents () {
+        yield {
+          id: 10,
+          sessionId: SESSION_ID,
+          type: 'tool_started',
+          at: 1_000,
+          data: { toolCallId: 'call-1', title: 'Run slow check' },
+        };
+        yield {
+          id: 11,
+          sessionId: SESSION_ID,
+          type: 'tool_completed',
+          at: 2_000,
+          data: { toolCallId: 'call-1', status: 'completed' },
+        };
+        yield {
+          id: 12,
+          sessionId: SESSION_ID,
+          type: 'completed',
+          at: 2_100,
+          data: {},
+        };
+      },
+      diagnostics: {
+        listActivity: vi.fn().mockResolvedValue({
+          sessionId: SESSION_ID,
+          kind: 'tools',
+          hasMore: false,
+          items: [],
+        }),
+      },
+    } as unknown as ManagedAgentProvider;
+
+    const feed = createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+      request: REQUEST,
+      onTurnSettled: (info) => settledInfos.push(info),
+    });
+    const frames = [];
+    for await (const frame of feed) frames.push(frame);
+    expect(frames.length).toBeGreaterThan(0);
+    expect(settledInfos).toEqual([{ resetLiveOverlays: true }]);
+  });
+
+  it('stops ManagedTrajectoryView SSE subscription when active becomes false', async () => {
+    let subscribeCalls = 0;
+    let aborted = 0;
+    const provider = {
+      storageKey: 'test-managed',
+      getTranscript: vi.fn().mockResolvedValue({
+        events: [],
+        lastEventId: 0,
+        olderCursor: null,
+      }),
+      subscribeEvents: vi.fn((_sid: string, opts: { signal?: AbortSignal }) => {
+        subscribeCalls += 1;
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: () =>
+                new Promise<{ value: undefined; done: true }>((resolve) => {
+                  if (opts.signal?.aborted) {
+                    aborted += 1;
+                    resolve({ value: undefined, done: true });
+                    return;
+                  }
+                  opts.signal?.addEventListener('abort', () => {
+                    aborted += 1;
+                    resolve({ value: undefined, done: true });
+                  });
+                }),
+            };
+          },
+        };
+      }),
+    } as unknown as ManagedAgentProvider;
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedTrajectoryView
+            provider={provider}
+            sessionId={SESSION_ID}
+            clientId="client-v3"
+            active
+          />
+        </I18nProvider>,
+      );
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(subscribeCalls).toBe(1);
+    expect(aborted).toBe(0);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedTrajectoryView
+            provider={provider}
+            sessionId={SESSION_ID}
+            clientId="client-v3"
+            active={false}
+          />
+        </I18nProvider>,
+      );
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(aborted).toBe(1);
+  });
+
+  it('keeps reader on an older history page when refreshRevision advances', async () => {
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetHeight',
+    );
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetWidth',
+    );
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get: () => 900,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get: () => 600,
+    });
+    try {
+      const loadPage = vi.fn(
+        async ({ cursor }: { cursor?: string; limit?: number }) => {
+          const index = Number(cursor ?? 0);
+          return {
+            events: [
+              {
+                v: 1 as const,
+                type: 'session_update' as const,
+                data: {
+                  sessionId: SESSION_ID,
+                  update: {
+                    sessionUpdate: 'user_message_chunk',
+                    content: { type: 'text', text: `History page ${index}` },
+                    _meta: { 'qwen.session.recordId': `rec-${index}` },
+                  },
+                },
+              },
+            ],
+            hasMore: true,
+            nextCursor: String(index + 1),
+          };
+        },
+      );
+
+      const renderPanel = async (refreshRevision: number) => {
+        await act(async () => {
+          root.render(
+            <I18nProvider language="en">
+              <TrajectoryPanel
+                loadPage={loadPage}
+                refreshRevision={refreshRevision}
+              />
+            </I18nProvider>,
+          );
+          for (let i = 0; i < 40; i++) await Promise.resolve();
+        });
+      };
+
+      await renderPanel(0);
+      const olderBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="trajectory-window-older"]',
+      );
+      expect(olderBtn).toBeTruthy();
+      await act(async () => {
+        olderBtn!.click();
+        for (let i = 0; i < 40; i++) await Promise.resolve();
+      });
+      expect(
+        container.querySelector('[data-testid="trajectory-window-latest"]'),
+      ).toBeTruthy();
+      const callsBefore = loadPage.mock.calls.length;
+
+      await renderPanel(1);
+      expect(loadPage.mock.calls.length).toBe(callsBefore);
+      expect(
+        container.querySelector('[data-testid="trajectory-window-latest"]'),
+      ).toBeTruthy();
+    } finally {
+      if (origOffsetHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'offsetHeight',
+          origOffsetHeight,
+        );
+      }
+      if (origOffsetWidth) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'offsetWidth',
+          origOffsetWidth,
+        );
+      }
+    }
+  });
+});
