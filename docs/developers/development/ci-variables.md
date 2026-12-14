@@ -332,10 +332,15 @@ test regression.
 `QWEN_CI_VITEST_MAX_WORKERS` caps the Vitest processes in the steps listed below
 (`VITEST_MAX_THREADS` / `VITEST_MAX_FORKS`, with the matching minimum forced to
 `1`) on the reserved self-hosted runners whose name starts with `ecs-qwen-`.
-The variable is exported only by the main CI workspace-test step and the
-release `workspace_tests` and `quality_scripts` steps; other
+The `ecs-qwen-` prefix intentionally matches both the shared Linux ECS pool
+(`ecs-qwen-*`) and the self-hosted Windows ECS runners (`ecs-qwen-runner-win-hk-*`,
+labeled `ecs-win`): while `QWEN_CI_VITEST_MAX_WORKERS` is exported only by the
+Linux main CI workspace-test step and the release `workspace_tests` and
+`quality_scripts` steps, the per-workspace Vitest configs and per-test ECS
+timeout branches read `RUNNER_NAME` directly so the Windows ECS lane inherits
+those 60 s ceilings and ECS branches as well. Other
 integration tests running Vitest that land on the same reserved pool in the CI
-and release workflows do not consume it. The release `integration_none` and
+and release workflows do not consume `QWEN_CI_VITEST_MAX_WORKERS`. The release `integration_none` and
 `integration_docker` jobs have their own fork cap,
 `QWEN_RELEASE_INTEGRATION_MAX_FORKS` (default `2`), exported as
 `VITEST_MAX_FORKS`.
@@ -358,8 +363,9 @@ without the `prepare` build and unpack the tree `test_build` built once.
 pass.
 
 The [Linux unit sharding design](../../design/2026-12-12-linux-unit-sharding.md)
-describes how CLI and core pair expensive files using checked-in JUnit weights.
-Each shard's job summary lists first-attempt Vitest durations by workspace.
+describes how CLI, core and web-shell pair expensive files using checked-in
+JUnit weights. Each shard's job summary lists first-attempt Vitest durations by
+workspace.
 The two lanes overlap, so adding those durations overstates elapsed time.
 
 `test_build` is the only job that builds. It builds through

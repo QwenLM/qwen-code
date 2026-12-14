@@ -10353,6 +10353,7 @@ describe('useLlmStream', () => {
         mockConfig.getGoalRuntimeReady = vi.fn(async () => goalRuntime);
       }
       mockConfig.getSessionId = () => sessionId;
+      mockConfig.dropSessionWatchTasks = vi.fn();
       mockConfig.startNewSession = vi.fn(() => {
         sessionId = 'new-session';
         recorder = { recordToolResult: vi.fn() };

@@ -136,6 +136,8 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['ProposeGoalTool', undefined],
   ['display_image', undefined],
   ['DisplayImage', undefined],
+  ['prune_tool_result', undefined],
+  ['PruneToolResult', undefined],
   ['omni_downsample_image', undefined],
   ['DownsampleImage', undefined],
   ['omni_downscale_video', undefined],

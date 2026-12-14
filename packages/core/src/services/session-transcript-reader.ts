@@ -12,6 +12,12 @@ import {
 } from './session-sources.js';
 import type { GeneratedUiStateRestore } from './generated-ui-state.js';
 import {
+  SESSION_TRANSCRIPT_CURSOR_VERSION,
+  type SessionTranscriptCursorState,
+  type SessionTranscriptReadPageOptions,
+  type SessionTranscriptRecordPage,
+} from './session-transcript-page-types.js';
+import {
   clearSideRecordUnavailableCache,
   forEachAggregatedRecordFromSegments as forEachAggregatedRecordFromSegmentsInFile,
   getSideRecordUnavailableCacheStatsForTest,
@@ -214,14 +220,13 @@ import {
   buildCompactTurnHookProjectionFromIndex,
   buildHookTurnAggregate,
   clearTurnProjectionCache,
+  createTurnIndexPreview,
   getCachedProjectionHookTurn,
   getCachedTurnProjection,
   getTurnProjectionCacheStatsForTest,
   isAssistantPreviewCandidate,
   managedNavigationTurns,
   navigationKindForRecord,
-  projectNavigationDetail,
-  projectNavigationLabel,
   putCachedTurnProjection,
   resolveCompactTurnProjectionSnapshot,
   setCachedProjectionHookTurn,
@@ -231,6 +236,7 @@ import {
   type CompactTurnHookProjection,
   type TurnProjectionModeEvent,
 } from './session-transcript-turn-projection.js';
+import type { SessionTurnChapter } from './session-turn-chapters.js';
 
 import {
   backwardPageBytesFit,
@@ -251,6 +257,12 @@ export {
   findBoundaryAtOrBefore,
   isReplayTurnStartType,
   navigationKindForRecord,
+  SESSION_TRANSCRIPT_CURSOR_VERSION,
+};
+export type {
+  SessionTranscriptCursorState,
+  SessionTranscriptReadPageOptions,
+  SessionTranscriptRecordPage,
 };
 
 // `limit` counts active ChatRecords (replay uuids), not replay events: one
@@ -258,7 +270,6 @@ export {
 // `limit` to keep turn and tool-call/result boundaries intact.
 export const SESSION_TRANSCRIPT_DEFAULT_LIMIT = 100;
 export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
-export const SESSION_TRANSCRIPT_CURSOR_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_TURN_INDEX_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
@@ -352,20 +363,6 @@ export class SessionTranscriptPageTooLargeError extends Error {
   }
 }
 
-export interface SessionTranscriptCursorState {
-  v: typeof SESSION_TRANSCRIPT_CURSOR_VERSION;
-  sessionId: string;
-  fileIdentity: SessionTranscriptFileIdentity;
-  snapshotSize: number;
-  position: number;
-  /** Omitted for legacy oldest-to-newest cursors. */
-  direction?: 'backward';
-  leafUuid: string;
-  startTime: string;
-  lastUpdated: string;
-  replay?: unknown;
-}
-
 export interface SessionTranscriptSnapshotState {
   v: typeof SESSION_TRANSCRIPT_TURN_INDEX_VERSION;
   kind: 'turn_index';
@@ -398,6 +395,7 @@ export interface SessionTranscriptReadTurnIndexOptions {
   start?: number;
   limit?: number;
   signal?: AbortSignal;
+  chapterTimeZone?: string;
 }
 
 export interface SessionTranscriptTurnIndexPage {
@@ -407,39 +405,9 @@ export interface SessionTranscriptTurnIndexPage {
   totalTurns: number;
   start: number;
   turns: SessionTranscriptNavigationTurn[];
+  chapters?: SessionTurnChapter[];
   startTime?: string;
   lastUpdated?: string;
-}
-
-export interface SessionTranscriptReadPageOptions {
-  cursor?: string;
-  /** Start a forward page containing this navigation turn record. */
-  atRecordId?: string;
-  /** Freeze an explicit anchor to a turn-index snapshot. */
-  snapshot?: string;
-  /** Start a newest-to-oldest snapshot immediately before this active record. */
-  beforeRecordId?: string;
-  /** Start at the persisted tail and page newest-to-oldest. */
-  direction?: 'backward';
-  limit?: number;
-  maxBytes?: number;
-  signal?: AbortSignal;
-}
-
-export interface SessionTranscriptRecordPage {
-  sessionId: string;
-  filePath: string;
-  records: ChatRecord[];
-  gaps: HistoryGap[];
-  hasMore: boolean;
-  direction?: 'backward';
-  nextCursorState?: SessionTranscriptCursorState;
-  replay?: unknown;
-  startTime: string;
-  lastUpdated: string;
-  branchPointsByAssistantUuid?: Readonly<Record<string, string>>;
-  targetRecordId?: string;
-  hasOlder?: boolean;
 }
 
 export type SessionRestoreReplaySelection =
@@ -1795,6 +1763,7 @@ function estimateUuidIndexEntryBytes(
     estimateStringBytes(uuid) +
     estimateStringBytes(entry.parentUuid) +
     estimateStringBytes(entry.lastUserPromptAt) +
+    estimateStringBytes(entry.navigationTimestamp) +
     estimateStringBytes(entry.type) +
     estimateStringBytes(entry.subtype) +
     estimateStringBytes(entry.navigationKind) +
@@ -1861,6 +1830,7 @@ function estimateIndexCacheBytes(index: TranscriptIndex): number {
       INDEX_CONTAINER_SLOT_BYTES +
       estimateStringBytes(turn.turnId) +
       estimateStringBytes(turn.kind) +
+      estimateStringBytes(turn.timestamp) +
       estimateStringBytes(turn.promptId) +
       estimateStringBytes(turn.finalAssistantRecordId);
   }
@@ -2598,7 +2568,9 @@ function newIndexEntry(
     uiTelemetryCandidate: isRestoreUiTelemetryCandidate(record),
     goalRecoveryCandidate: isGoalRecoveryCandidate(record),
     turnHint: getSessionTurnRecordHint(record, sessionId),
-    ...(navigationKind ? { navigationKind } : {}),
+    ...(navigationKind
+      ? { navigationKind, navigationTimestamp: record.timestamp ?? '' }
+      : {}),
     ...(typeof record.daemonPromptId === 'string'
       ? { daemonPromptId: record.daemonPromptId }
       : {}),
@@ -2924,6 +2896,13 @@ async function buildIndex(params: {
             INDEX_CONTAINER_SLOT_BYTES + INDEX_SEGMENT_BYTES;
           target.sessionIdMatchesFile &&= record.sessionId === sessionId;
           target.navigationKind ??= navigationKindForRecord(fragmentRecord);
+          if (
+            target.navigationTimestamp !== undefined &&
+            typeof record.timestamp === 'string' &&
+            record.timestamp > target.navigationTimestamp
+          ) {
+            target.navigationTimestamp = record.timestamp;
+          }
           target.assistantPreviewCandidate ||=
             isAssistantPreviewCandidate(fragmentRecord);
           target.uiTelemetryCandidate ||= isRestoreUiTelemetryCandidate({
@@ -3189,6 +3168,9 @@ async function buildIndex(params: {
           turnId: uuid,
           replayPosition: position,
           kind: entry.navigationKind,
+          ...(entry.navigationTimestamp !== undefined
+            ? { timestamp: entry.navigationTimestamp }
+            : {}),
           ...(entry.daemonPromptId ? { promptId: entry.daemonPromptId } : {}),
         };
         const ordinal = navigationTurns.length;
@@ -5606,87 +5588,42 @@ export class SessionTranscriptReader {
     if (start > totalTurns) {
       throw new InvalidSessionTranscriptCursorError();
     }
-    const selectedTurns = navigationTurns.slice(start, start + limit);
-    const selectedUuids = selectedTurns.flatMap((turn) => [
-      turn.turnId,
-      ...(turn.finalAssistantRecordId ? [turn.finalAssistantRecordId] : []),
-    ]);
-    const selectedKinds = new Map(
-      selectedTurns.map((turn) => [turn.turnId, turn.kind]),
+    const preview = createTurnIndexPreview(
+      navigationTurns,
+      start,
+      limit,
+      options.start === undefined ? options.chapterTimeZone : undefined,
+      options.signal,
     );
-    const selectedAssistantUuids = new Set(
-      selectedTurns.flatMap((turn) =>
-        turn.finalAssistantRecordId ? [turn.finalAssistantRecordId] : [],
-      ),
-    );
-    const labels = new Map<string, { label: string; timestamp?: string }>();
-    const details = new Map<string, string>();
-    const collectPreview = (record: ChatRecord): void => {
-      const kind = selectedKinds.get(record.uuid);
-      if (kind) {
-        labels.set(record.uuid, {
-          label: projectNavigationLabel(record, kind),
-          ...(record.timestamp ? { timestamp: record.timestamp } : {}),
-        });
-      }
-      if (selectedAssistantUuids.has(record.uuid)) {
-        const detail = projectNavigationDetail(record);
-        if (detail) details.set(record.uuid, detail);
-      }
-    };
     options.signal?.throwIfAborted();
     if (projection) {
-      const seen = new Set<string>();
-      const items: Array<{ uuid: string; segments: readonly RecordSegment[] }> =
-        [];
-      for (const turn of projection.navigationTurns.slice(
-        start,
-        start + limit,
-      )) {
-        if (!seen.has(turn.turnId) && turn.turnSegments.length > 0) {
-          seen.add(turn.turnId);
-          items.push({ uuid: turn.turnId, segments: turn.turnSegments });
-        }
-        if (
-          turn.finalAssistantRecordId &&
-          turn.finalAssistantSegments &&
-          !seen.has(turn.finalAssistantRecordId)
-        ) {
-          seen.add(turn.finalAssistantRecordId);
-          items.push({
-            uuid: turn.finalAssistantRecordId,
-            segments: turn.finalAssistantSegments,
-          });
-        }
-      }
       await forEachAggregatedRecordFromSegments(
         projection.filePath,
-        items,
-        collectPreview,
+        preview.projectionSegments(projection),
+        preview.collect,
         options.signal,
       );
     } else if (projected) {
-      const wanted = new Set(selectedUuids);
       for (const record of projected) {
-        if (wanted.has(record.uuid)) collectPreview(record);
+        if (preview.recordIds.has(record.uuid)) preview.collect(record);
       }
     } else if (index) {
       await forEachAggregatedRecord(
         index,
-        [...new Set(selectedUuids)],
-        collectPreview,
+        [...preview.recordIds],
+        preview.collect,
       );
     }
     options.signal?.throwIfAborted();
-    const turns = selectedTurns.map((turn, offset) => {
-      const preview = labels.get(turn.turnId);
+    const turns = preview.selectedTurns.map((turn, offset) => {
+      const label = preview.labels.get(turn.turnId);
       const historyPromptId = projection
         ? projection.navigationTurns[start + offset]?.historyPromptId
         : projected
           ? undefined
           : index?.byUuid.get(turn.turnId)?.turnHint.turnPromptId;
       const detail = turn.finalAssistantRecordId
-        ? details.get(turn.finalAssistantRecordId)
+        ? preview.details.get(turn.finalAssistantRecordId)
         : undefined;
       return {
         ordinal: start + offset,
@@ -5694,9 +5631,9 @@ export class SessionTranscriptReader {
         kind: turn.kind,
         ...(turn.promptId ? { promptId: turn.promptId } : {}),
         ...(historyPromptId ? { historyPromptId } : {}),
-        ...(preview?.timestamp ? { timestamp: preview.timestamp } : {}),
-        label: preview
-          ? preview.label
+        ...(label?.timestamp ? { timestamp: label.timestamp } : {}),
+        label: label
+          ? label.label
           : turn.kind === 'scheduled'
             ? 'Scheduled prompt'
             : turn.kind === 'realtime'
@@ -5713,6 +5650,7 @@ export class SessionTranscriptReader {
       totalTurns,
       start,
       turns,
+      ...preview.chapters(),
       startTime,
       lastUpdated,
     };
@@ -7002,7 +6940,9 @@ export class SessionTranscriptReader {
       snapshot?.lastUpdated ??
       new Date(stats.mtimeMs).toISOString();
     if (
-      await canUseColdNativeSelect(
+      !options.validateFirstRecord &&
+      !options.includeCurrentCursor &&
+      (await canUseColdNativeSelect(
         filePath,
         fileIdentity,
         snapshotSize,
@@ -7010,7 +6950,7 @@ export class SessionTranscriptReader {
         this.allowPersistedIndexCache
           ? this.storage.getRuntimeBaseDir()
           : undefined,
-      )
+      ))
     ) {
       const nativeDirection =
         cursor?.direction ??
@@ -7049,6 +6989,14 @@ export class SessionTranscriptReader {
       signal: options.signal,
     });
     options.signal?.throwIfAborted();
+    if (options.validateFirstRecord) {
+      const [first] = await readAggregatedRecords(physicalIndex, [
+        physicalIndex.firstRecordUuid,
+      ]);
+      if (!first || !(await options.validateFirstRecord(first))) {
+        throw makeSessionTranscriptNotFoundError(sessionId);
+      }
+    }
     // The physical lines of a Managed log are the authority's wrapper records,
     // so paging that index would hand a client those envelopes as if they were
     // the conversation. Page the projection instead, the way the restore and
@@ -7145,21 +7093,17 @@ export class SessionTranscriptReader {
       direction === 'backward'
         ? nextPosition > 0
         : nextPosition < index.replayUuids.length;
-    const nextCursorState: SessionTranscriptCursorState | undefined = hasMore
-      ? {
-          v: SESSION_TRANSCRIPT_CURSOR_VERSION,
-          sessionId,
-          fileIdentity,
-          snapshotSize,
-          position: nextPosition,
-          ...(direction === 'backward'
-            ? { direction: 'backward' as const }
-            : {}),
-          leafUuid: index.leafUuid,
-          startTime: index.startTime,
-          lastUpdated: index.lastUpdated,
-        }
-      : undefined;
+    const cursorState: SessionTranscriptCursorState = {
+      v: SESSION_TRANSCRIPT_CURSOR_VERSION,
+      sessionId,
+      fileIdentity,
+      snapshotSize,
+      position,
+      ...(direction === 'backward' ? { direction } : {}),
+      leafUuid: index.leafUuid,
+      startTime: index.startTime,
+      lastUpdated: index.lastUpdated,
+    };
 
     debugLogger.debug(
       `read page session=${sessionId} position=${position} ` +
@@ -7174,7 +7118,10 @@ export class SessionTranscriptReader {
       gaps: index.gaps,
       hasMore,
       ...(direction === 'backward' ? { direction: 'backward' as const } : {}),
-      ...(nextCursorState ? { nextCursorState } : {}),
+      ...(options.includeCurrentCursor && { currentCursorState: cursorState }),
+      ...(hasMore && {
+        nextCursorState: { ...cursorState, position: nextPosition },
+      }),
       ...(backwardGoalState
         ? {
             replay: {
