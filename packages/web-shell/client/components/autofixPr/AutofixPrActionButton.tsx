@@ -7,6 +7,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircleIcon,
+  CheckCircle2Icon,
+  ClockIcon,
   EyeIcon,
   RotateCwIcon,
   WrenchIcon,
@@ -19,6 +21,7 @@ import {
   isPrOpenForAutofix,
   isWatchActivePhase,
   nonEmptyCwd,
+  normalizePrUrlKey,
   parseAutofixPrInput,
   resolveSessionAutofixPrAction,
   resumeCommand,
@@ -30,6 +33,10 @@ import {
   useAutofixPrOptional,
 } from './AutofixPrContext';
 import { AutofixPrWatchDetails } from './AutofixPrWatchDetails';
+import {
+  classifyPrDecisionBucket,
+  type WatchFleetPrActivityInput,
+} from './watch-fleet-model';
 import styles from './AutofixPrActionButton.module.css';
 
 export interface AutofixPrTargetSession {
@@ -42,6 +49,8 @@ export interface AutofixPrActionButtonProps {
   prNumber: number;
   prUrl: string;
   prState?: string;
+  /** Optional PR review/CI/mergeable metadata to surface a Ready to Merge badge. */
+  prActivity?: WatchFleetPrActivityInput;
   workspaceCwd?: string;
   /**
    * When present, dispatch autofix/resume into this session in place (matching
@@ -69,6 +78,7 @@ export function AutofixPrActionButton({
   prNumber,
   prUrl,
   prState,
+  prActivity,
   workspaceCwd,
   targetSession,
   prominent = false,
@@ -92,11 +102,21 @@ export function AutofixPrActionButton({
   const parsedPrUrl = parseAutofixPrInput(prUrl);
   if (!parsedPrUrl || parsedPrUrl.kind !== 'url') return null;
   const canonicalPrUrl = parsedPrUrl.url;
+  const prKey = normalizePrUrlKey(canonicalPrUrl);
 
   const surfaceCwd = nonEmptyCwd(workspaceCwd);
+  const fleet = ctx.fleet;
+  const fleetItem = prKey
+    ? fleet?.snapshot?.items.find((item) => item.prKey === prKey)
+    : undefined;
+  const isFleetPending = Boolean(prKey && fleet?.pendingPrKeys.has(prKey));
+  const isFleetQueued = Boolean(
+    (prKey && fleet?.queuedPrKeys.has(prKey)) || fleetItem?.state === 'queued',
+  );
+  const isBusy = busy || isFleetPending;
 
   const runAction = (work: () => Promise<void>) => {
-    if (busy) return;
+    if (isBusy) return;
     setBusy(true);
     onTriggered?.();
     void work()
@@ -145,13 +165,25 @@ export function AutofixPrActionButton({
     } else {
       decision = {
         kind: 'start',
-        hint: t('autofixPr.action.startInSessionHint', { number: prNumber }),
-        dispatch: () =>
-          ctx.startInSession({
-            prompt: resolved.prompt,
-            sessionId: targetSessionId,
-            workspaceCwd: surfaceCwd,
-          }),
+        hint: fleet
+          ? t('watchFleet.action.startDirectHint', { number: prNumber })
+          : t('autofixPr.action.startInSessionHint', { number: prNumber }),
+        dispatch: fleet
+          ? async () => {
+              await fleet.startWatchNonPreemptive({
+                prUrl: canonicalPrUrl,
+                prNumber,
+                sessionId: targetSessionId,
+                workspaceCwd: surfaceCwd,
+                fallbackPrompt: resolved.prompt,
+              });
+            }
+          : () =>
+              ctx.startInSession({
+                prompt: resolved.prompt,
+                sessionId: targetSessionId,
+                workspaceCwd: surfaceCwd,
+              }),
       };
     }
   } else {
@@ -194,27 +226,71 @@ export function AutofixPrActionButton({
         : buildAutofixPrStartCommand({ pr: canonicalPrUrl });
       decision = {
         kind: 'start',
-        hint: t('autofixPr.action.startHint', { number: prNumber }),
-        dispatch: () =>
-          ctx.startInNewSession({
-            prompt: startPrompt,
-            workspaceCwd: startCwd,
-            sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
-          }),
+        hint: fleet
+          ? t('watchFleet.action.startDirectHint', { number: prNumber })
+          : t('autofixPr.action.startHint', { number: prNumber }),
+        dispatch: fleet
+          ? async () => {
+              await fleet.startWatchNonPreemptive({
+                prUrl: canonicalPrUrl,
+                prNumber,
+                workspaceCwd: startCwd,
+                fallbackPrompt: startPrompt,
+                sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
+              });
+            }
+          : () =>
+              ctx.startInNewSession({
+                prompt: startPrompt,
+                workspaceCwd: startCwd,
+                sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
+              }),
       };
     }
   }
 
+  const bucket = classifyPrDecisionBucket({
+    activity: prActivity,
+    watchEntry: decision.kind === 'open' ? decision.entry : undefined,
+    fleetItem,
+    pendingStart: isFleetPending,
+    localQueued: isFleetQueued,
+  });
+  const isReadyToMerge = bucket === 'ready_to_merge';
+  const showAutoTag = Boolean(
+    fleet && (fleetItem?.autonomous ?? fleet.preferences.mode === 'auto'),
+  );
+
+  const readyBadge = isReadyToMerge ? (
+    <span className={styles.readyBadge} data-autofix-pr-badge="ready-to-merge">
+      <CheckCircle2Icon className={styles.icon} aria-hidden="true" />
+      <span>{t('watchFleet.badge.readyToMerge')}</span>
+    </span>
+  ) : null;
+
   if (decision.kind === 'open') {
     const { entry } = decision;
-    const needsHumanCount = entry.needsHumanCount;
+    const needsHumanCount = Math.max(
+      entry.needsHumanCount,
+      fleetItem?.needsHumanCount ?? 0,
+      fleetItem?.needsHuman ? 1 : 0,
+    );
+    const isFleetProblem =
+      fleetItem?.state === 'blocked' || fleetItem?.state === 'failed';
     let toneClass = styles.watching;
     let label = t('autofixPr.action.watching');
     let Icon = EyeIcon;
+    let stateAttr: string = entry.phase;
     if (needsHumanCount > 0) {
       toneClass = styles.attention;
       label = t('autofixPr.action.needsHuman', { count: needsHumanCount });
       Icon = AlertCircleIcon;
+      stateAttr = 'needsHuman';
+    } else if (isFleetProblem) {
+      toneClass = styles.attention;
+      label = t('watchFleet.badge.needsHuman');
+      Icon = AlertCircleIcon;
+      stateAttr = 'needsHuman';
     } else if (entry.phase === 'fixing') {
       toneClass = styles.fixing;
       label = t('autofixPr.action.fixing');
@@ -225,7 +301,7 @@ export function AutofixPrActionButton({
       Icon = RotateCwIcon;
     }
     const hint = t('autofixPr.action.openWatchHint', { number: prNumber });
-    return (
+    const trigger = (
       <AutofixPrWatchDetails
         key={`${entry.workspaceKey}:${surfaceCwd ?? ''}:${targetSession?.sessionId ?? ''}:${entry.watch.url}:${entry.watch.session}:${entry.watch.watch?.task}`}
         entry={entry}
@@ -237,31 +313,42 @@ export function AutofixPrActionButton({
         <button
           type="button"
           tabIndex={tabIndex}
-          disabled={busy}
+          disabled={isBusy}
           className={`${styles.button} ${toneClass}${compact ? ` ${styles.compact}` : ''}`}
           data-testid="autofix-pr-action"
-          data-autofix-pr-state={
-            needsHumanCount > 0 ? 'needsHuman' : entry.phase
-          }
+          data-autofix-pr-state={stateAttr}
           aria-label={`${label} — ${hint}`}
           title={hint}
           onClick={(event) => event.stopPropagation()}
         >
           <Icon className={styles.icon} aria-hidden="true" />
           <span>{label}</span>
+          {showAutoTag && stateAttr !== 'needsHuman' && (
+            <span className={styles.modeTag} data-autofix-pr-badge="auto">
+              {t('watchFleet.badge.auto')}
+            </span>
+          )}
         </button>
       </AutofixPrWatchDetails>
+    );
+    return readyBadge ? (
+      <span className={styles.actionGroup}>
+        {readyBadge}
+        {trigger}
+      </span>
+    ) : (
+      trigger
     );
   }
 
   if (decision.kind === 'resume') {
     const label = t('autofixPr.action.resume');
     const { hint, dispatch } = decision;
-    return (
+    const btn = (
       <button
         type="button"
         tabIndex={tabIndex}
-        disabled={busy}
+        disabled={isBusy}
         className={`${styles.button} ${styles.attention}${compact ? ` ${styles.compact}` : ''}`}
         data-testid="autofix-pr-action"
         data-autofix-pr-state="idle"
@@ -277,18 +364,55 @@ export function AutofixPrActionButton({
         <span>{label}</span>
       </button>
     );
+    return readyBadge ? (
+      <span className={styles.actionGroup}>
+        {readyBadge}
+        {btn}
+      </span>
+    ) : (
+      btn
+    );
   }
 
-  const label = t('autofixPr.action.start');
+  if (isFleetQueued && !isFleetPending) {
+    const queuedLabel = fleetItem?.queuePosition
+      ? t('watchFleet.badge.queuedPosition', {
+          position: fleetItem.queuePosition,
+        })
+      : t('watchFleet.badge.queued');
+    return (
+      <button
+        type="button"
+        tabIndex={tabIndex}
+        disabled
+        className={`${styles.button} ${styles.queued}${compact ? ` ${styles.compact}` : ''}`}
+        data-testid="autofix-pr-action"
+        data-autofix-pr-state="queued"
+        aria-label={`${queuedLabel} PR #${prNumber}`}
+      >
+        <ClockIcon className={styles.icon} aria-hidden="true" />
+        <span>{queuedLabel}</span>
+        {showAutoTag && (
+          <span className={styles.modeTag} data-autofix-pr-badge="auto">
+            {t('watchFleet.badge.auto')}
+          </span>
+        )}
+      </button>
+    );
+  }
+
+  const label = isFleetPending
+    ? t('watchFleet.badge.starting')
+    : t('autofixPr.action.start');
   const { hint, dispatch } = decision;
-  return (
+  const startButton = (
     <button
       type="button"
       tabIndex={tabIndex}
-      disabled={busy}
-      className={`${styles.button}${prominent ? ` ${styles.prominent}` : ''}${compact ? ` ${styles.compact}` : ''}`}
+      disabled={isBusy}
+      className={`${styles.button}${isFleetPending ? ` ${styles.queued}` : prominent ? ` ${styles.prominent}` : ''}${compact ? ` ${styles.compact}` : ''}`}
       data-testid="autofix-pr-action"
-      data-autofix-pr-state="start"
+      data-autofix-pr-state={isFleetPending ? 'starting' : 'start'}
       aria-label={`${label} PR #${prNumber}`}
       title={hint}
       onClick={(event) => {
@@ -297,8 +421,20 @@ export function AutofixPrActionButton({
         runAction(dispatch);
       }}
     >
-      <WrenchIcon className={styles.icon} aria-hidden="true" />
+      {isFleetPending ? (
+        <ClockIcon className={styles.icon} aria-hidden="true" />
+      ) : (
+        <WrenchIcon className={styles.icon} aria-hidden="true" />
+      )}
       <span>{label}</span>
     </button>
+  );
+  return readyBadge ? (
+    <span className={styles.actionGroup}>
+      {readyBadge}
+      {startButton}
+    </span>
+  ) : (
+    startButton
   );
 }

@@ -1,0 +1,352 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { arPlural, ruPlural } from '../../utils/plural.js';
+
+type MessageEntry =
+  | string
+  | ((vars?: Record<string, string | number>) => string);
+
+export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
+  'watchFleet.regionLabel': 'Watch & Fix fleet controls',
+  'watchFleet.filterLabel': 'Filter PRs by decision state',
+  'watchFleet.filter.all': 'All open',
+  'watchFleet.filter.readyToMerge': 'Ready to Merge',
+  'watchFleet.filter.needsHuman': 'Needs Human',
+  'watchFleet.filter.active': 'Active',
+  'watchFleet.filter.unwatched': 'Unwatched',
+  'watchFleet.queue.status': (v) =>
+    `Running ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · Queued ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.paused': 'Paused',
+  'watchFleet.action.watchAll': (v) =>
+    `Watch all open PRs (${v?.['count'] ?? 0})`,
+  'watchFleet.action.watchAllEmpty': 'All open PRs watched',
+  'watchFleet.action.watchAllRunning': (v) =>
+    `Starting ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
+  'watchFleet.action.pauseAll': 'Pause all',
+  'watchFleet.action.pausing': 'Pausing…',
+  'watchFleet.action.resumeAll': 'Resume all',
+  'watchFleet.action.resuming': 'Resuming…',
+  'watchFleet.mode.label': 'Watch automation mode',
+  'watchFleet.mode.auto': 'Auto',
+  'watchFleet.mode.autoHint':
+    'Run fix rounds autonomously without waiting for confirmation',
+  'watchFleet.mode.ask': 'Ask',
+  'watchFleet.mode.askHint':
+    'Ask for confirmation before applying changes each round',
+  'watchFleet.option.auditOnStart': 'Audit on start',
+  'watchFleet.option.auditOnStartHint':
+    'Run an initial self-audit when starting a watch',
+  'watchFleet.badge.readyToMerge': 'Ready to Merge',
+  'watchFleet.badge.needsHuman': 'Needs Human',
+  'watchFleet.badge.needsHumanCount': (v) =>
+    `Needs Human (${v?.['count'] ?? 0})`,
+  'watchFleet.badge.queued': 'Queued',
+  'watchFleet.badge.queuedPosition': (v) => `Queued #${v?.['position'] ?? 1}`,
+  'watchFleet.badge.auto': 'Auto',
+  'watchFleet.badge.ask': 'Ask',
+  'watchFleet.badge.fixing': 'Fixing',
+  'watchFleet.badge.watching': 'Watching',
+  'watchFleet.badge.unwatched': 'Unwatched',
+  'watchFleet.badge.starting': 'Starting…',
+  'watchFleet.badge.conflict': 'Merge conflict',
+  'watchFleet.badge.blocked': 'Blocked',
+  'watchFleet.badge.failed': 'Failed',
+  'watchFleet.notice.batchStarted': (v) => {
+    const count = Number(v?.['started'] ?? 0);
+    return count === 1
+      ? 'Started watching 1 open PR.'
+      : `Started watching ${count} open PRs.`;
+  },
+  'watchFleet.notice.batchStartedWithQueue': (v) => {
+    const started = Number(v?.['started'] ?? 0);
+    const queued = Number(v?.['queued'] ?? 0);
+    return `Started watching ${started} open ${started === 1 ? 'PR' : 'PRs'} (${queued} queued).`;
+  },
+  'watchFleet.notice.batchDegraded': (v) =>
+    `Background direct start is unavailable on this daemon; dispatched ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} PRs sequentially via session fallback.`,
+  'watchFleet.notice.batchPartialFailure': (v) =>
+    `Started ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} PRs; ${v?.['failed'] ?? 0} failed.`,
+  'watchFleet.notice.singleDegraded': (v) =>
+    `Direct background start is unavailable on this daemon; started PR #${v?.['pr'] ?? ''} via session fallback.`,
+  'watchFleet.notice.paused': 'All PR watches are paused.',
+  'watchFleet.notice.resumed': 'PR watches have resumed.',
+  'watchFleet.notice.fleetActionFailed': (v) =>
+    `Fleet action failed: ${v?.['error'] ?? ''}`,
+  'watchFleet.notice.dismiss': 'Dismiss notice',
+  'watchFleet.empty.filtered': 'No open PRs match this decision view.',
+  'watchFleet.action.startDirectHint': (v) =>
+    `Start watching PR #${v?.['number'] ?? ''} in the background without leaving this view`,
+};
+
+export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'watchFleet.regionLabel': 'PR 监视与修复机群控制',
+  'watchFleet.filterLabel': '按决策状态筛选 PR',
+  'watchFleet.filter.all': '全部开放',
+  'watchFleet.filter.readyToMerge': '可合并',
+  'watchFleet.filter.needsHuman': '需人工介入',
+  'watchFleet.filter.active': '进行中',
+  'watchFleet.filter.unwatched': '未监视',
+  'watchFleet.queue.status': (v) =>
+    `运行中 ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · 排队 ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.paused': '已暂停',
+  'watchFleet.action.watchAll': (v) =>
+    `一键监视全部开放 PR (${v?.['count'] ?? 0})`,
+  'watchFleet.action.watchAllEmpty': '全部开放 PR 已在监视中',
+  'watchFleet.action.watchAllRunning': (v) =>
+    `正在启动 ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
+  'watchFleet.action.pauseAll': '全部暂停',
+  'watchFleet.action.pausing': '暂停中…',
+  'watchFleet.action.resumeAll': '全部恢复',
+  'watchFleet.action.resuming': '恢复中…',
+  'watchFleet.mode.label': '监视自动化模式',
+  'watchFleet.mode.auto': '自动',
+  'watchFleet.mode.autoHint': '无人值守自动推进每轮修复，无需逐轮确认',
+  'watchFleet.mode.ask': '询问',
+  'watchFleet.mode.askHint': '每轮应用改动前先询问确认',
+  'watchFleet.option.auditOnStart': '启动时自审',
+  'watchFleet.option.auditOnStartHint': '启动监视时先执行一轮初始化自审',
+  'watchFleet.badge.readyToMerge': '可合并',
+  'watchFleet.badge.needsHuman': '需人工介入',
+  'watchFleet.badge.needsHumanCount': (v) => `需人工 (${v?.['count'] ?? 0})`,
+  'watchFleet.badge.queued': '排队中',
+  'watchFleet.badge.queuedPosition': (v) => `排队 #${v?.['position'] ?? 1}`,
+  'watchFleet.badge.auto': '自动',
+  'watchFleet.badge.ask': '询问',
+  'watchFleet.badge.fixing': '修复中',
+  'watchFleet.badge.watching': '监视中',
+  'watchFleet.badge.unwatched': '未监视',
+  'watchFleet.badge.starting': '启动中…',
+  'watchFleet.badge.conflict': '合并冲突',
+  'watchFleet.badge.blocked': '已阻塞',
+  'watchFleet.badge.failed': '失败',
+  'watchFleet.notice.batchStarted': (v) =>
+    `已启动监视 ${v?.['started'] ?? 0} 个开放 PR。`,
+  'watchFleet.notice.batchStartedWithQueue': (v) =>
+    `已启动监视 ${v?.['started'] ?? 0} 个开放 PR（${v?.['queued'] ?? 0} 个已进入队列）。`,
+  'watchFleet.notice.batchDegraded': (v) =>
+    `当前守护进程暂不支持后台直启，已降级为会话顺序投递 ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 个 PR。`,
+  'watchFleet.notice.batchPartialFailure': (v) =>
+    `已启动 ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 个 PR；${v?.['failed'] ?? 0} 个失败。`,
+  'watchFleet.notice.singleDegraded': (v) =>
+    `当前守护进程暂不支持后台直启，已降级在会话中启动 PR #${v?.['pr'] ?? ''}。`,
+  'watchFleet.notice.paused': '已暂停全部 PR 监视。',
+  'watchFleet.notice.resumed': '已恢复 PR 监视。',
+  'watchFleet.notice.fleetActionFailed': (v) =>
+    `机群操作失败：${v?.['error'] ?? ''}`,
+  'watchFleet.notice.dismiss': '关闭提示',
+  'watchFleet.empty.filtered': '当前决策视图下没有符合条件的开放 PR。',
+  'watchFleet.action.startDirectHint': (v) =>
+    `在后台直接启动 PR #${v?.['number'] ?? ''} 的监视与修复，不离开当前界面`,
+};
+
+export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'watchFleet.regionLabel': 'PR 監視與修復機群控制',
+  'watchFleet.filterLabel': '依決策狀態篩選 PR',
+  'watchFleet.filter.all': '全部開放',
+  'watchFleet.filter.readyToMerge': '可合併',
+  'watchFleet.filter.needsHuman': '需人工介入',
+  'watchFleet.filter.active': '進行中',
+  'watchFleet.filter.unwatched': '未監視',
+  'watchFleet.queue.status': (v) =>
+    `執行中 ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · 排隊 ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.paused': '已暫停',
+  'watchFleet.action.watchAll': (v) =>
+    `一鍵監視全部開放 PR (${v?.['count'] ?? 0})`,
+  'watchFleet.action.watchAllEmpty': '全部開放 PR 皆在監視中',
+  'watchFleet.action.watchAllRunning': (v) =>
+    `正在啟動 ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
+  'watchFleet.action.pauseAll': '全部暫停',
+  'watchFleet.action.pausing': '暫停中…',
+  'watchFleet.action.resumeAll': '全部恢復',
+  'watchFleet.action.resuming': '恢復中…',
+  'watchFleet.mode.label': '監視自動化模式',
+  'watchFleet.mode.auto': '自動',
+  'watchFleet.mode.autoHint': '無人值守自動推進每輪修復，無須逐輪確認',
+  'watchFleet.mode.ask': '詢問',
+  'watchFleet.mode.askHint': '每輪套用變更前先詢問確認',
+  'watchFleet.option.auditOnStart': '啟動時自審',
+  'watchFleet.option.auditOnStartHint': '啟動監視時先執行一輪初始自審',
+  'watchFleet.badge.readyToMerge': '可合併',
+  'watchFleet.badge.needsHuman': '需人工介入',
+  'watchFleet.badge.needsHumanCount': (v) => `需人工 (${v?.['count'] ?? 0})`,
+  'watchFleet.badge.queued': '排隊中',
+  'watchFleet.badge.queuedPosition': (v) => `排隊 #${v?.['position'] ?? 1}`,
+  'watchFleet.badge.auto': '自動',
+  'watchFleet.badge.ask': '詢問',
+  'watchFleet.badge.fixing': '修復中',
+  'watchFleet.badge.watching': '監視中',
+  'watchFleet.badge.unwatched': '未監視',
+  'watchFleet.badge.starting': '啟動中…',
+  'watchFleet.badge.conflict': '合併衝突',
+  'watchFleet.badge.blocked': '已阻塞',
+  'watchFleet.badge.failed': '失敗',
+  'watchFleet.notice.batchStarted': (v) =>
+    `已啟動監視 ${v?.['started'] ?? 0} 個開放 PR。`,
+  'watchFleet.notice.batchStartedWithQueue': (v) =>
+    `已啟動監視 ${v?.['started'] ?? 0} 個開放 PR（${v?.['queued'] ?? 0} 個已進入佇列）。`,
+  'watchFleet.notice.batchDegraded': (v) =>
+    `目前背景服務暫不支援背景直啟，已降級為工作階段順序派發 ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 個 PR。`,
+  'watchFleet.notice.batchPartialFailure': (v) =>
+    `已啟動 ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 個 PR；${v?.['failed'] ?? 0} 個失敗。`,
+  'watchFleet.notice.singleDegraded': (v) =>
+    `目前背景服務暫不支援背景直啟，已降級於工作階段中啟動 PR #${v?.['pr'] ?? ''}。`,
+  'watchFleet.notice.paused': '已暫停全部 PR 監視。',
+  'watchFleet.notice.resumed': '已恢復 PR 監視。',
+  'watchFleet.notice.fleetActionFailed': (v) =>
+    `機群操作失敗：${v?.['error'] ?? ''}`,
+  'watchFleet.notice.dismiss': '關閉提示',
+  'watchFleet.empty.filtered': '目前決策檢視下沒有符合條件的開放 PR。',
+  'watchFleet.action.startDirectHint': (v) =>
+    `於背景直接啟動 PR #${v?.['number'] ?? ''} 的監視與修復，不離開目前畫面`,
+};
+
+export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
+  'watchFleet.regionLabel': 'Управление флотом наблюдения PR',
+  'watchFleet.filterLabel': 'Фильтр PR по статусу решения',
+  'watchFleet.filter.all': 'Все открытые',
+  'watchFleet.filter.readyToMerge': 'Готово к слиянию',
+  'watchFleet.filter.needsHuman': 'Нужно решение',
+  'watchFleet.filter.active': 'Активные',
+  'watchFleet.filter.unwatched': 'Без наблюдения',
+  'watchFleet.queue.status': (v) =>
+    `Выполняются ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · В очереди ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.paused': 'На паузе',
+  'watchFleet.action.watchAll': (v) =>
+    `Следить за всеми открытыми PR (${v?.['count'] ?? 0})`,
+  'watchFleet.action.watchAllEmpty': 'Все открытые PR под наблюдением',
+  'watchFleet.action.watchAllRunning': (v) =>
+    `Запуск ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
+  'watchFleet.action.pauseAll': 'Пауза для всех',
+  'watchFleet.action.pausing': 'Приостановка…',
+  'watchFleet.action.resumeAll': 'Возобновить все',
+  'watchFleet.action.resuming': 'Возобновление…',
+  'watchFleet.mode.label': 'Режим автоматизации наблюдения',
+  'watchFleet.mode.auto': 'Авто',
+  'watchFleet.mode.autoHint':
+    'Автономно выполнять раунды исправления без ожидания подтверждения',
+  'watchFleet.mode.ask': 'Спрашивать',
+  'watchFleet.mode.askHint':
+    'Запрашивать подтверждение перед применением изменений в каждом раунде',
+  'watchFleet.option.auditOnStart': 'Аудит при запуске',
+  'watchFleet.option.auditOnStartHint':
+    'Выполнить первичный аудит при запуске наблюдения',
+  'watchFleet.badge.readyToMerge': 'Готово к слиянию',
+  'watchFleet.badge.needsHuman': 'Нужно решение',
+  'watchFleet.badge.needsHumanCount': (v) =>
+    `Нужно решение (${v?.['count'] ?? 0})`,
+  'watchFleet.badge.queued': 'В очереди',
+  'watchFleet.badge.queuedPosition': (v) =>
+    `В очереди #${v?.['position'] ?? 1}`,
+  'watchFleet.badge.auto': 'Авто',
+  'watchFleet.badge.ask': 'Спрашивать',
+  'watchFleet.badge.fixing': 'Исправление',
+  'watchFleet.badge.watching': 'Наблюдение',
+  'watchFleet.badge.unwatched': 'Без наблюдения',
+  'watchFleet.badge.starting': 'Запуск…',
+  'watchFleet.badge.conflict': 'Конфликт слияния',
+  'watchFleet.badge.blocked': 'Заблокировано',
+  'watchFleet.badge.failed': 'Ошибка',
+  'watchFleet.notice.batchStarted': (v) => {
+    const count = v?.['started'] ?? 0;
+    return `Запущено наблюдение за ${count} ${ruPlural(
+      count,
+      'открытым PR',
+      'открытыми PR',
+      'открытыми PR',
+    )}.`;
+  },
+  'watchFleet.notice.batchStartedWithQueue': (v) =>
+    `Запущено наблюдение для ${v?.['started'] ?? 0} PR (${v?.['queued'] ?? 0} в очереди).`,
+  'watchFleet.notice.batchDegraded': (v) =>
+    `Прямой фоновый запуск не поддерживается этим демоном; последовательно отправлено ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} PR через сессию.`,
+  'watchFleet.notice.batchPartialFailure': (v) =>
+    `Запущено ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} PR; ошибок: ${v?.['failed'] ?? 0}.`,
+  'watchFleet.notice.singleDegraded': (v) =>
+    `Прямой фоновый запуск недоступен в этом демоне; PR #${v?.['pr'] ?? ''} запущен через резервный режим сессии.`,
+  'watchFleet.notice.paused': 'Наблюдение за всеми PR приостановлено.',
+  'watchFleet.notice.resumed': 'Наблюдение за PR возобновлено.',
+  'watchFleet.notice.fleetActionFailed': (v) =>
+    `Ошибка управления флотом: ${v?.['error'] ?? ''}`,
+  'watchFleet.notice.dismiss': 'Скрыть уведомление',
+  'watchFleet.empty.filtered': 'Нет открытых PR для выбранного фильтра.',
+  'watchFleet.action.startDirectHint': (v) =>
+    `Запустить наблюдение за PR #${v?.['number'] ?? ''} в фоне без переключения экрана`,
+};
+
+export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
+  'watchFleet.regionLabel': 'عناصر تحكم أسطول مراقبة وإصلاح PR',
+  'watchFleet.filterLabel': 'تصفية طلبات السحب حسب حالة القرار',
+  'watchFleet.filter.all': 'كل المفتوحة',
+  'watchFleet.filter.readyToMerge': 'جاهز للدمج',
+  'watchFleet.filter.needsHuman': 'يحتاج تدخلاً بشرياً',
+  'watchFleet.filter.active': 'نشط',
+  'watchFleet.filter.unwatched': 'غير مراقب',
+  'watchFleet.queue.status': (v) =>
+    `قيد التشغيل ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · في الانتظار ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.paused': 'متوقف مؤقتاً',
+  'watchFleet.action.watchAll': (v) =>
+    `مراقبة جميع طلبات PR المفتوحة (${v?.['count'] ?? 0})`,
+  'watchFleet.action.watchAllEmpty': 'جميع طلبات PR المفتوحة قيد المراقبة',
+  'watchFleet.action.watchAllRunning': (v) =>
+    `جارٍ البدء ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
+  'watchFleet.action.pauseAll': 'إيقاف الكل مؤقتاً',
+  'watchFleet.action.pausing': 'جارٍ الإيقاف المؤقت…',
+  'watchFleet.action.resumeAll': 'استئناف الكل',
+  'watchFleet.action.resuming': 'جارٍ الاستئناف…',
+  'watchFleet.mode.label': 'وضع أتمتة المراقبة',
+  'watchFleet.mode.auto': 'تلقائي',
+  'watchFleet.mode.autoHint': 'تشغيل جولات الإصلاح تلقائياً دون انتظار التأكيد',
+  'watchFleet.mode.ask': 'سؤال',
+  'watchFleet.mode.askHint': 'طلب التأكيد قبل تطبيق التغييرات في كل جولة',
+  'watchFleet.option.auditOnStart': 'تدقيق عند البدء',
+  'watchFleet.option.auditOnStartHint':
+    'تشغيل تدقيق ذاتي أولي عند بدء المراقبة',
+  'watchFleet.badge.readyToMerge': 'جاهز للدمج',
+  'watchFleet.badge.needsHuman': 'يحتاج تدخلاً',
+  'watchFleet.badge.needsHumanCount': (v) =>
+    `يحتاج تدخلاً (${v?.['count'] ?? 0})`,
+  'watchFleet.badge.queued': 'في الانتظار',
+  'watchFleet.badge.queuedPosition': (v) =>
+    `في الانتظار #${v?.['position'] ?? 1}`,
+  'watchFleet.badge.auto': 'تلقائي',
+  'watchFleet.badge.ask': 'سؤال',
+  'watchFleet.badge.fixing': 'قيد الإصلاح',
+  'watchFleet.badge.watching': 'قيد المراقبة',
+  'watchFleet.badge.unwatched': 'غير مراقب',
+  'watchFleet.badge.starting': 'جارٍ البدء…',
+  'watchFleet.badge.conflict': 'تعارض دمج',
+  'watchFleet.badge.blocked': 'محظور',
+  'watchFleet.badge.failed': 'فشل',
+  'watchFleet.notice.batchStarted': (v) => {
+    const count = v?.['started'] ?? 0;
+    return arPlural(
+      count,
+      'تم بدء مراقبة 0 طلب PR مفتوح.',
+      'تم بدء مراقبة طلب PR مفتوح واحد.',
+      'تم بدء مراقبة طلبي PR مفتوحين.',
+      `تم بدء مراقبة ${count} طلبات PR مفتوحة.`,
+      `تم بدء مراقبة ${count} طلب PR مفتوح.`,
+      `تم بدء مراقبة ${count} طلب PR مفتوح.`,
+    );
+  },
+  'watchFleet.notice.batchStartedWithQueue': (v) =>
+    `تم بدء مراقبة ${v?.['started'] ?? 0} طلب PR (${v?.['queued'] ?? 0} في الانتظار).`,
+  'watchFleet.notice.batchDegraded': (v) =>
+    `البدء المباشر في الخلفية غير مدعوم في هذا الخادم؛ تم إرسال ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} طلبات PR بالتتابع عبر الجلسة.`,
+  'watchFleet.notice.batchPartialFailure': (v) =>
+    `تم بدء ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} طلب PR؛ فشل ${v?.['failed'] ?? 0}.`,
+  'watchFleet.notice.singleDegraded': (v) =>
+    `البدء المباشر في الخلفية غير متاح؛ تم بدء PR #${v?.['pr'] ?? ''} عبر الوضع الاحتياطي للجلسة.`,
+  'watchFleet.notice.paused': 'تم إيقاف جميع مراقبات PR مؤقتاً.',
+  'watchFleet.notice.resumed': 'تم استئناف مراقبات PR.',
+  'watchFleet.notice.fleetActionFailed': (v) =>
+    `فشل إجراء الأسطول: ${v?.['error'] ?? ''}`,
+  'watchFleet.notice.dismiss': 'إغلاق الإشعار',
+  'watchFleet.empty.filtered': 'لا توجد طلبات PR مفتوحة تطابق عرض القرار هذا.',
+  'watchFleet.action.startDirectHint': (v) =>
+    `بدء مراقبة PR #${v?.['number'] ?? ''} في الخلفية دون مغادرة هذه الشاشة`,
+};

@@ -495,6 +495,7 @@ import {
   type AutofixPrInSessionRequest,
   type AutofixPrStartSessionRequest,
 } from './components/autofixPr/AutofixPrContext';
+import { useAutofixPrFleet } from './components/autofixPr/use-autofix-pr-fleet';
 import {
   autofixPrWatchesKey,
   useSharedAutofixPrWatches,
@@ -21325,6 +21326,18 @@ export function App({
       workspaceActions,
     ],
   );
+  const autofixPrFleet = useAutofixPrFleet({
+    enabled: autofixPrEnabled,
+    activeView: mainView === 'prWatches' || mainView === 'scheduledTasks',
+    baseUrl: workspace.baseUrl,
+    token: workspace.token,
+    client: workspace.client,
+    workspaces: autofixPrOperableWorkspaces,
+    fallbackPrimaryCwd: workspace.capabilities?.workspaceCwd,
+    reloadWatches: sharedAutofixPrWatches.reload,
+    fallbackStartInSession: startAutofixPrInSession,
+    fallbackStartInNewSession: startAutofixPrFromAction,
+  });
   const autofixPrContextValue = useMemo<AutofixPrContextValue | null>(
     () =>
       autofixPrEnabled
@@ -21341,10 +21354,12 @@ export function App({
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
             openPrLinks: openPrWatches,
+            fleet: autofixPrFleet,
           }
         : null,
     [
       autofixPrEnabled,
+      autofixPrFleet,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
       getAutofixWatchListForWorkspace,

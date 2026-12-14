@@ -1,0 +1,300 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import type { AutofixPrDirectStartRequest } from './AutofixPrContext';
+import {
+  buildStartWatchPath,
+  createAutofixPrStartClient,
+  executeBatchWatchStarts,
+} from './autofix-pr-start-client';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('autofix-pr-start-client', () => {
+  it('posts Slice 1 start payload to encoded workspace/session route and surfaces queued state', async () => {
+    const requestRest = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse({ ok: true, status: 'queued', queued: true }, 202),
+      );
+    const client = createAutofixPrStartClient({ requestRest });
+
+    const result = await client.startWatch({
+      workspaceSelector: '/repo/my project',
+      sessionId: 'sess/1',
+      prUrl: 'https://github.com/acme/widgets/pull/42',
+      prNumber: 42,
+      mode: 'auto',
+      autonomous: true,
+      auditOnStart: true,
+    });
+
+    expect(result).toEqual({ ok: true, queued: true, state: 'queued' });
+    expect(requestRest).toHaveBeenCalledWith(
+      buildStartWatchPath('/repo/my project', 'sess/1'),
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prUrl: 'https://github.com/acme/widgets/pull/42',
+          prNumber: 42,
+          mode: 'auto',
+          autonomous: true,
+          auditOnStart: true,
+        }),
+      }),
+    );
+  });
+
+  it('marks 404/405/501 responses as unsupported while surfacing real 500 errors', async () => {
+    for (const status of [404, 405, 501]) {
+      const client = createAutofixPrStartClient({
+        requestRest: vi
+          .fn()
+          .mockResolvedValue(new Response('Cannot POST', { status })),
+      });
+      const res = await client.startWatch({
+        workspaceSelector: 'ws-1',
+        sessionId: 'sess-1',
+        prUrl: 'https://github.com/acme/widgets/pull/7',
+        prNumber: 7,
+        mode: 'ask',
+        autonomous: false,
+        auditOnStart: false,
+      });
+      expect(res).toEqual({ ok: false, unsupported: true, status });
+    }
+
+    const failingClient = createAutofixPrStartClient({
+      requestRest: vi
+        .fn()
+        .mockResolvedValue(jsonResponse({ error: 'workspace untrusted' }, 403)),
+    });
+    expect(
+      await failingClient.startWatch({
+        workspaceSelector: 'ws-1',
+        sessionId: 'sess-1',
+        prUrl: 'https://github.com/acme/widgets/pull/7',
+        prNumber: 7,
+        mode: 'auto',
+        autonomous: true,
+        auditOnStart: false,
+      }),
+    ).toEqual({
+      ok: false,
+      unsupported: false,
+      status: 403,
+      error: 'workspace untrusted',
+    });
+  });
+
+  it('fetches, pauses, and resumes Slice 3 fleet routes and degrades silently on 404', async () => {
+    const requestRest = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/autofix-pr/fleet' && init?.method === 'GET') {
+        return jsonResponse({
+          paused: false,
+          running: 2,
+          maxConcurrent: 5,
+          queued: 3,
+          items: [
+            {
+              prUrl: 'https://github.com/acme/widgets/pull/99',
+              state: 'queued',
+              queuePosition: 1,
+            },
+          ],
+        });
+      }
+      if (path === '/autofix-pr/fleet/pause') {
+        return jsonResponse({
+          paused: true,
+          running: 2,
+          maxConcurrent: 5,
+          queued: 3,
+          items: [],
+        });
+      }
+      if (path === '/autofix-pr/fleet/resume') {
+        return jsonResponse({
+          paused: false,
+          running: 2,
+          maxConcurrent: 5,
+          queued: 3,
+          items: [],
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const client = createAutofixPrStartClient({ requestRest });
+    const fetched = await client.getFleet();
+    expect(fetched.supported).toBe(true);
+    expect(fetched.snapshot).toMatchObject({
+      paused: false,
+      running: 2,
+      maxConcurrent: 5,
+      queued: 3,
+    });
+
+    const paused = await client.pauseFleet();
+    expect(paused).toMatchObject({
+      ok: true,
+      supported: true,
+      snapshot: expect.objectContaining({ paused: true }),
+    });
+
+    const resumed = await client.resumeFleet();
+    expect(resumed).toMatchObject({
+      ok: true,
+      supported: true,
+      snapshot: expect.objectContaining({ paused: false }),
+    });
+
+    const legacyClient = createAutofixPrStartClient({
+      requestRest: vi
+        .fn()
+        .mockResolvedValue(new Response('Not found', { status: 404 })),
+    });
+    expect(await legacyClient.getFleet()).toEqual({
+      supported: false,
+      snapshot: null,
+    });
+    expect(await legacyClient.pauseFleet()).toEqual({
+      ok: false,
+      supported: false,
+      snapshot: null,
+    });
+    expect(await legacyClient.resumeFleet()).toEqual({
+      ok: false,
+      supported: false,
+      snapshot: null,
+    });
+  });
+
+  it('returns unsupported cleanly when no baseUrl or requestRest is configured', async () => {
+    const client = createAutofixPrStartClient({});
+    expect(await client.getFleet()).toEqual({
+      supported: false,
+      snapshot: null,
+    });
+    expect(
+      await client.startWatch({
+        workspaceSelector: 'ws',
+        sessionId: 's',
+        prUrl: 'https://github.com/acme/widgets/pull/1',
+        prNumber: 1,
+        mode: 'auto',
+        autonomous: true,
+        auditOnStart: false,
+      }),
+    ).toEqual({ ok: false, unsupported: true, status: 404 });
+  });
+});
+
+describe('executeBatchWatchStarts', () => {
+  const makeTarget = (n: number): AutofixPrDirectStartRequest => ({
+    prNumber: n,
+    prUrl: `https://github.com/acme/widgets/pull/${n}`,
+    sessionId: `sess-${n}`,
+    workspaceCwd: '/repo',
+    fallbackPrompt: `/autofix-pr https://github.com/acme/widgets/pull/${n}`,
+  });
+
+  it('runs remaining targets concurrently when first target succeeds via Slice 1 REST', async () => {
+    let active = 0;
+    let peak = 0;
+    const progress: Array<[number, number]> = [];
+    const summary = await executeBatchWatchStarts({
+      targets: [1, 2, 3, 4, 5].map(makeTarget),
+      concurrency: 3,
+      onProgress: (done, total) => progress.push([done, total]),
+      startOne: async (target) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        active -= 1;
+        return {
+          ok: true,
+          transport: 'rest',
+          queued: target.prNumber >= 4,
+        };
+      },
+    });
+
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(summary).toEqual({
+      total: 5,
+      started: 5,
+      queued: 2,
+      degradedCount: 0,
+      failed: [],
+    });
+    expect(progress[0]).toEqual([0, 5]);
+    expect(progress[progress.length - 1]).toEqual([5, 5]);
+  });
+
+  it('runs sequentially when first target degrades to legacy session fallback', async () => {
+    let active = 0;
+    let peak = 0;
+    const order: number[] = [];
+    const summary = await executeBatchWatchStarts({
+      targets: [10, 11, 12].map(makeTarget),
+      startOne: async (target) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        order.push(target.prNumber);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+        return {
+          ok: true,
+          transport: 'legacy_session',
+          degraded: true,
+        };
+      },
+    });
+
+    expect(peak).toBe(1);
+    expect(order).toEqual([10, 11, 12]);
+    expect(summary).toEqual({
+      total: 3,
+      started: 3,
+      queued: 0,
+      degradedCount: 3,
+      failed: [],
+    });
+  });
+
+  it('collects partial failures without aborting remaining targets', async () => {
+    const summary = await executeBatchWatchStarts({
+      targets: [1, 2, 3].map(makeTarget),
+      startOne: async (target) =>
+        target.prNumber === 2
+          ? { ok: false, transport: 'rest', error: 'rate limited' }
+          : { ok: true, transport: 'rest' },
+    });
+
+    expect(summary).toEqual({
+      total: 3,
+      started: 2,
+      queued: 0,
+      degradedCount: 0,
+      failed: [
+        {
+          prNumber: 2,
+          prUrl: 'https://github.com/acme/widgets/pull/2',
+          error: 'rate limited',
+        },
+      ],
+    });
+  });
+});

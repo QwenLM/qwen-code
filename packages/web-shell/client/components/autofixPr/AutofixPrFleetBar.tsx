@@ -1,0 +1,437 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  AlertTriangleIcon,
+  CheckCircle2Icon,
+  ClockIcon,
+  EyeIcon,
+  PauseIcon,
+  PlayIcon,
+  ShieldCheckIcon,
+  SparklesIcon,
+  WrenchIcon,
+  XIcon,
+} from 'lucide-react';
+import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import type { AutofixPrFleetNotice } from './AutofixPrContext';
+import type {
+  AutofixPrFleetSnapshot,
+  ClassifiedFleetPr,
+  WatchFleetBucketCounts,
+  WatchFleetFilter,
+  WatchFleetMode,
+  WatchFleetPreferences,
+} from './watch-fleet-model';
+import styles from './AutofixPrFleetBar.module.css';
+
+export interface AutofixPrFleetBarProps {
+  counts: WatchFleetBucketCounts;
+  activeFilter: WatchFleetFilter;
+  onFilterChange: (filter: WatchFleetFilter) => void;
+  batchTargetCount: number;
+  onWatchAll: () => void;
+  preferences: WatchFleetPreferences;
+  onModeChange: (mode: WatchFleetMode) => void;
+  onAuditOnStartChange: (enabled: boolean) => void;
+  fleetSnapshot: AutofixPrFleetSnapshot | null;
+  fleetApiAvailable: boolean;
+  busyAction: 'pause' | 'resume' | 'batch' | null;
+  batchProgress: { completed: number; total: number } | null;
+  onPauseAll: () => void;
+  onResumeAll: () => void;
+  notice: AutofixPrFleetNotice | null;
+  onDismissNotice: () => void;
+}
+
+export function AutofixPrFleetBar({
+  counts,
+  activeFilter,
+  onFilterChange,
+  batchTargetCount,
+  onWatchAll,
+  preferences,
+  onModeChange,
+  onAuditOnStartChange,
+  fleetSnapshot,
+  fleetApiAvailable,
+  busyAction,
+  batchProgress,
+  onPauseAll,
+  onResumeAll,
+  notice,
+  onDismissNotice,
+}: AutofixPrFleetBarProps) {
+  const { t } = useI18n();
+  const isBatchBusy = busyAction === 'batch';
+  const isPauseBusy = busyAction === 'pause';
+  const isResumeBusy = busyAction === 'resume';
+  const paused = fleetSnapshot?.paused === true;
+
+  const filters: Array<{
+    id: WatchFleetFilter;
+    label: string;
+    count: number;
+    toneClass?: string;
+    icon?: typeof CheckCircle2Icon;
+  }> = [
+    {
+      id: 'all',
+      label: t('watchFleet.filter.all'),
+      count: counts.all,
+    },
+    {
+      id: 'ready_to_merge',
+      label: t('watchFleet.filter.readyToMerge'),
+      count: counts.readyToMerge,
+      toneClass: styles.filterReady,
+      icon: CheckCircle2Icon,
+    },
+    {
+      id: 'needs_human',
+      label: t('watchFleet.filter.needsHuman'),
+      count: counts.needsHuman,
+      toneClass: styles.filterAttention,
+      icon: AlertTriangleIcon,
+    },
+    {
+      id: 'active',
+      label: t('watchFleet.filter.active'),
+      count: counts.active,
+      icon: EyeIcon,
+    },
+    {
+      id: 'unwatched',
+      label: t('watchFleet.filter.unwatched'),
+      count: counts.unwatched,
+    },
+  ];
+
+  const watchAllLabel =
+    isBatchBusy && batchProgress
+      ? t('watchFleet.action.watchAllRunning', {
+          completed: batchProgress.completed,
+          total: batchProgress.total,
+        })
+      : batchTargetCount > 0
+        ? t('watchFleet.action.watchAll', { count: batchTargetCount })
+        : t('watchFleet.action.watchAllEmpty');
+
+  const noticeText = (() => {
+    if (!notice) return null;
+    switch (notice.kind) {
+      case 'batch_started':
+        return notice.queued > 0
+          ? t('watchFleet.notice.batchStartedWithQueue', {
+              started: notice.started,
+              queued: notice.queued,
+            })
+          : t('watchFleet.notice.batchStarted', { started: notice.started });
+      case 'batch_degraded':
+        return t('watchFleet.notice.batchDegraded', {
+          started: notice.started,
+          total: notice.total,
+        });
+      case 'batch_partial_failure':
+        return t('watchFleet.notice.batchPartialFailure', {
+          started: notice.started,
+          total: notice.total,
+          failed: notice.failed,
+        });
+      case 'single_degraded':
+        return t('watchFleet.notice.singleDegraded', { pr: notice.prNumber });
+      case 'paused':
+        return t('watchFleet.notice.paused');
+      case 'resumed':
+        return t('watchFleet.notice.resumed');
+      case 'error':
+        return t('watchFleet.notice.fleetActionFailed', {
+          error: notice.message,
+        });
+    }
+  })();
+
+  const noticeClass =
+    notice?.kind === 'error' || notice?.kind === 'batch_partial_failure'
+      ? `${styles.notice} ${styles.noticeError}`
+      : notice?.kind === 'batch_degraded' || notice?.kind === 'single_degraded'
+        ? `${styles.notice} ${styles.noticeWarning}`
+        : styles.notice;
+
+  return (
+    <section
+      className={styles.fleetBar}
+      aria-label={t('watchFleet.regionLabel')}
+      data-testid="autofix-pr-fleet-bar"
+    >
+      <div className={styles.topRow}>
+        <div
+          className={styles.filterGroup}
+          role="group"
+          aria-label={t('watchFleet.filterLabel')}
+        >
+          {filters.map(({ id, label, count, toneClass, icon: Icon }) => {
+            const active = activeFilter === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                className={`${styles.filterChip}${toneClass ? ` ${toneClass}` : ''}${active ? ` ${styles.filterChipActive}` : ''}`}
+                aria-pressed={active}
+                data-testid={`watch-fleet-filter-${id}`}
+                onClick={() => onFilterChange(id)}
+              >
+                {Icon && <Icon size={14} aria-hidden="true" />}
+                <span>{label}</span>
+                <span className={styles.countPill}>{count}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {fleetApiAvailable && fleetSnapshot && (
+          <div
+            className={styles.queueCluster}
+            data-testid="watch-fleet-queue-status"
+          >
+            <span className={styles.queueBadge}>
+              <ClockIcon size={13} aria-hidden="true" />
+              <span>
+                {t('watchFleet.queue.status', {
+                  running: fleetSnapshot.running,
+                  max: fleetSnapshot.maxConcurrent,
+                  queued: fleetSnapshot.queued,
+                })}
+              </span>
+            </span>
+            {paused && (
+              <span
+                className={`${styles.queueBadge} ${styles.pausedBadge}`}
+                data-testid="watch-fleet-paused-badge"
+              >
+                <PauseIcon size={12} aria-hidden="true" />
+                <span>{t('watchFleet.queue.paused')}</span>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className={styles.controlsRow}>
+        <Button
+          type="button"
+          size="sm"
+          className={styles.touchControl}
+          disabled={isBatchBusy || batchTargetCount === 0}
+          onClick={onWatchAll}
+          data-testid="watch-fleet-watch-all"
+        >
+          <SparklesIcon className="size-4" aria-hidden="true" />
+          <span>{watchAllLabel}</span>
+        </Button>
+
+        <div
+          className={styles.modeSegment}
+          role="radiogroup"
+          aria-label={t('watchFleet.mode.label')}
+          data-testid="watch-fleet-mode-toggle"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={preferences.mode === 'auto'}
+            title={t('watchFleet.mode.autoHint')}
+            className={`${styles.modeOption}${preferences.mode === 'auto' ? ` ${styles.modeOptionActive}` : ''}`}
+            data-testid="watch-fleet-mode-auto"
+            onClick={() => onModeChange('auto')}
+          >
+            {t('watchFleet.mode.auto')}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={preferences.mode === 'ask'}
+            title={t('watchFleet.mode.askHint')}
+            className={`${styles.modeOption}${preferences.mode === 'ask' ? ` ${styles.modeOptionActive}` : ''}`}
+            data-testid="watch-fleet-mode-ask"
+            onClick={() => onModeChange('ask')}
+          >
+            {t('watchFleet.mode.ask')}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className={`${styles.auditToggle}${preferences.auditOnStart ? ` ${styles.auditToggleActive}` : ''}`}
+          aria-pressed={preferences.auditOnStart}
+          title={t('watchFleet.option.auditOnStartHint')}
+          data-testid="watch-fleet-audit-toggle"
+          onClick={() => onAuditOnStartChange(!preferences.auditOnStart)}
+        >
+          <ShieldCheckIcon size={15} aria-hidden="true" />
+          <span>{t('watchFleet.option.auditOnStart')}</span>
+        </button>
+
+        {fleetApiAvailable && (
+          <Button
+            type="button"
+            size="sm"
+            variant={paused ? 'default' : 'outline'}
+            className={styles.touchControl}
+            disabled={isPauseBusy || isResumeBusy}
+            onClick={paused ? onResumeAll : onPauseAll}
+            data-testid="watch-fleet-pause-resume"
+          >
+            {paused ? (
+              <PlayIcon className="size-4" aria-hidden="true" />
+            ) : (
+              <PauseIcon className="size-4" aria-hidden="true" />
+            )}
+            <span>
+              {paused
+                ? isResumeBusy
+                  ? t('watchFleet.action.resuming')
+                  : t('watchFleet.action.resumeAll')
+                : isPauseBusy
+                  ? t('watchFleet.action.pausing')
+                  : t('watchFleet.action.pauseAll')}
+            </span>
+          </Button>
+        )}
+      </div>
+
+      {noticeText && (
+        <div
+          role="status"
+          className={noticeClass}
+          data-testid="watch-fleet-notice"
+        >
+          <span>{noticeText}</span>
+          <button
+            type="button"
+            className={styles.noticeDismiss}
+            aria-label={t('watchFleet.notice.dismiss')}
+            onClick={onDismissNotice}
+          >
+            <XIcon size={15} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Non-hover semantic status badges for a classified open PR card.
+ */
+export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
+  const { t } = useI18n();
+  return (
+    <div
+      className={styles.badgeRow}
+      data-testid="watch-fleet-pr-badges"
+      data-fleet-bucket={item.bucket}
+    >
+      {item.bucket === 'ready_to_merge' && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeReady}`}
+          data-fleet-badge="ready-to-merge"
+        >
+          <CheckCircle2Icon size={12} aria-hidden="true" />
+          <span>{t('watchFleet.badge.readyToMerge')}</span>
+        </span>
+      )}
+      {item.bucket === 'needs_human' && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeAttention}`}
+          data-fleet-badge="needs-human"
+        >
+          <AlertTriangleIcon size={12} aria-hidden="true" />
+          <span>
+            {item.needsHumanCount > 0
+              ? t('watchFleet.badge.needsHumanCount', {
+                  count: item.needsHumanCount,
+                })
+              : t('watchFleet.badge.needsHuman')}
+          </span>
+        </span>
+      )}
+      {item.hasConflict && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeDanger}`}
+          data-fleet-badge="conflict"
+        >
+          {t('watchFleet.badge.conflict')}
+        </span>
+      )}
+      {item.fleetState === 'blocked' && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeDanger}`}
+          data-fleet-badge="blocked"
+        >
+          {t('watchFleet.badge.blocked')}
+        </span>
+      )}
+      {item.fleetState === 'failed' && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeDanger}`}
+          data-fleet-badge="failed"
+        >
+          {t('watchFleet.badge.failed')}
+        </span>
+      )}
+      {item.bucket === 'fixing' && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeRunning}`}
+          data-fleet-badge="fixing"
+        >
+          <WrenchIcon size={12} aria-hidden="true" />
+          <span>{t('watchFleet.badge.fixing')}</span>
+        </span>
+      )}
+      {item.bucket === 'queued' && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeQueued}`}
+          data-fleet-badge="queued"
+        >
+          <ClockIcon size={12} aria-hidden="true" />
+          <span>
+            {item.pendingStart && !item.isQueued
+              ? t('watchFleet.badge.starting')
+              : item.queuePosition
+                ? t('watchFleet.badge.queuedPosition', {
+                    position: item.queuePosition,
+                  })
+                : t('watchFleet.badge.queued')}
+          </span>
+        </span>
+      )}
+      {item.bucket === 'watching' && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeReady}`}
+          data-fleet-badge="watching"
+        >
+          <EyeIcon size={12} aria-hidden="true" />
+          <span>{t('watchFleet.badge.watching')}</span>
+        </span>
+      )}
+      {item.bucket === 'unwatched' && (
+        <span className={styles.statusBadge} data-fleet-badge="unwatched">
+          {t('watchFleet.badge.unwatched')}
+        </span>
+      )}
+      {(item.isActivelyWatched || item.isQueued) && item.isAutonomous && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeAuto}`}
+          data-fleet-badge="auto"
+        >
+          {t('watchFleet.badge.auto')}
+        </span>
+      )}
+    </div>
+  );
+}
