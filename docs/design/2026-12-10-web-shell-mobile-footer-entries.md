@@ -1135,12 +1135,14 @@ itself are all **byte-identical to main**, and the file is not in this PR's diff
 it grew in `e6d355704580` (`#20296`). So main is red on its own ratchet and this
 branch only inherits it — attributed, not fixed here.
 
-**The renderer warning condition is gone.** Main re-tracked
-`MEASURED_DOCUMENT_RUNTIME_BYTES` to **2,198,703**, which is exactly what this
-tree measures: delta **0 bytes**, 713 below the 2,199,416 warning and 1,713 below
-the 2,200,416 ceiling, so the gate prints no warning. `build.mjs` is byte-identical
-to main. The only remaining build warning is `sdk-typescript`'s browser daemon SDK
-bundle (347,935 bytes over a 221,184 warning), a package this PR does not touch.
+**The renderer warning condition is gone at that round's head.** Main re-tracked
+`MEASURED_DOCUMENT_RUNTIME_BYTES` to **2,198,703**, which is exactly what the tree
+measured at `be2311d0d63a`: delta **0 bytes**, 713 below the 2,199,416 warning and
+1,713 below the 2,200,416 ceiling, so the gate printed no warning. `build.mjs` is
+byte-identical to main. That triple is a snapshot of that head, not a standing
+claim — main re-tracks the baseline as it grows, and §22 records the next shift.
+The only remaining build warning is `sdk-typescript`'s browser daemon SDK bundle
+(347,935 bytes over a 221,184 warning), a package this PR does not touch.
 
 **Verification at this head.** `corepack pnpm install --frozen-lockfile` (`0`),
 full workspace `npm run build` (`0`) and `npm run typecheck` (`0`), 0 `error TS`
@@ -1166,3 +1168,61 @@ with a single harness-level `TimeoutError` on a **base**-arm cell
 (`embedded:rich:arm-no-hints`, waiting 30 s for the relay panel). A base arm is
 pure main, so it cannot be a PR regression, and a clean full re-run produced
 46/406 with no harness error — transient, not attributed to the change.
+
+## 22. Follow-up: verify round 26's stale-figure finding, and a stale-dist measurement caught before it reached the description
+
+A new sandboxed verify report (`issuecomment-7690321577`, run `49226985258`, head
+`5313ba116eb6`) judged **findings**: 204/205 scripted assertions, 504/504 targeted
+tests across 28 files (the report's own header says 507 across 4 suites; the
+itemised 357 + 106 + 41 sums to 504, which is what its coverage section states),
+flakiness gate 9 files × 5 rounds with no divergence, and a
+13-row mutation matrix all KILLED. Its single failed assertion is about the PR
+description, not behaviour.
+
+**F1 confirmed and fixed.** Main re-tracked `MEASURED_DOCUMENT_RUNTIME_BYTES`
+again, to **2,200,117** (warning 2,200,830, ceiling 2,201,830); `build.mjs`'s own
+ledger attributes the shift to `e6d3557045` (+1,414 over that commit's solo
+2,198,703). The description still carried the previous triple, so it was wrong at
+this head. It now states the pin, the measured value and both margins.
+
+**A stale-dist measurement was caught before it was written down.** The first
+local measurement returned **2,198,703** — the _pre-merge_ value — because the
+worktree had been fast-forwarded to `5313ba116eb6` without rebuilding
+`packages/web-shell/dist` (dist built 12:14, merge committed 14:26, and many
+merged sources were newer than dist). Rebuilding `@qwen-code/web-shell` (exit 0)
+and re-running the templates build gives **2,200,606 bytes**: 489 above the pinned
+baseline, **224 below** the 2,200,830 warning and 1,224 below the 2,201,830
+ceiling, exit 0 with no size warning. That matches the report's own measurement
+exactly. The +489 is main's drift, not this PR's — the five mobile-copy keys stay
+transcript-pruned and `build.mjs` is byte-identical to main.
+
+**Delta classification independently re-verified.** Of the 13 production files
+this PR changes, 8 are byte-identical to the previously verified tree and 5 were
+touched by main (`WebShellSidebar.tsx`, `i18n.tsx`, `i18n-zh-cn.ts`,
+`i18n-zh-tw.ts`, `i18n/ar-interactive.ts`). For each of those 5 the PR's own
+added-line set was hashed across the two effective diffs
+(`87934284..e4e183a1` versus `aae61c15..5313ba11`) and **all 5 match**, so the
+external merge re-expressed the same hunks on main's new content. The ratchet
+passes at this head (4,379 production files, 35 pinned) and the advisory file is
+1,093 logical lines by the gate's own `countLogicalLines`.
+
+**Real-browser terminal gate re-run at this head, both engines green.** Real
+Chromium **46 observations / 406 checks** and container `hooks19964-wk:r6` real
+Playwright WebKit **32 observations / 294 checks**, zero failures and zero harness
+errors, arms equal (Chromium 23/23, WebKit 16/16), base `aae61c15ae26`. Re-run
+rather than carried, because main moved into the PR's surface. The first Chromium
+attempt finished 402/402 checks with one harness-level `TimeoutError` on a
+**head**-arm cell (`embedded:rich:empty-uach-linux`, 30 s waiting for the relay
+panel); a clean full re-run produced 46/406 with no harness error, so it is
+recorded as transient rather than attributed to the change.
+
+**CI at this head.** The inherited ratchet red is gone (`#20441` is in this head).
+The remaining `web-shell E2E Smoke` red was shard 1/2 being **cancelled** at the
+75-minute job limit, with `web-shell.navigation-rail.spec.ts:275` timing out at
+60 s; a dual-arm A/B against this merge-base, with all 13 production files
+reverted and the two added files removed, reproduced the 60 s timeout on the
+**base** arm (63.0 s, then 50.1 s on retry) while head passed at 57.2 s. A rerun
+of the failed lane then passed: 28 checks pass, 0 fail, only `Approval gate`
+pending. One A/B pass was discarded as host-contaminated (inotify 5,716/8,192
+consumed, Vite dev server crashed, retries `ERR_CONNECTION_REFUSED`); re-running
+with `CHOKIDAR_USEPOLLING=true` produced the usable numbers.

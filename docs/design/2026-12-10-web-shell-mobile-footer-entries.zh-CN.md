@@ -889,11 +889,13 @@ head 臂根本没跑。重建 `@qwen-code/web-shell`（exit 0，源码与代码 
 一致**，且该文件不在本 PR 的 diff 中；它由 `e6d355704580`（`#20296`）增长。故这是
 main 自身的棘轮红，本分支只是继承——只归因，不在此修复。
 
-**渲染器告警条件已消失。** main 把 `MEASURED_DOCUMENT_RUNTIME_BYTES` 重定为
-**2,198,703**，恰等于本树实测：增量 **0 字节**，距 2,199,416 警告线 713、距
-2,200,416 硬上限 1,713，门禁不再打印告警。`build.mjs` 与 main 逐字节一致。唯一
-残留的构建告警是 `sdk-typescript` 的浏览器 daemon SDK 体积（347,935 字节超
-221,184 警告线），该包不在本 PR 改动面。
+**渲染器告警条件在那一轮的 head 上已消失。** main 把
+`MEASURED_DOCUMENT_RUNTIME_BYTES` 重定为 **2,198,703**，恰等于 `be2311d0d63a`
+当时的实测：增量 **0 字节**，距 2,199,416 警告线 713、距 2,200,416 硬上限 1,713，
+门禁不打印告警。`build.mjs` 与 main 逐字节一致。该三元组是那个 head 的快照而非
+长期声称——main 会随自身增长重新标定基线，下一次移动记在 §22。唯一残留的构建
+告警是 `sdk-typescript` 的浏览器 daemon SDK 体积（347,935 字节超 221,184 警告线），
+该包不在本 PR 改动面。
 
 **本 head 验证。** `corepack pnpm install --frozen-lockfile`（`0`）、全仓
 `npm run build`（`0`）与 `npm run typecheck`（`0`），两份日志 0 条 `error TS`；
@@ -915,3 +917,50 @@ vite、`tsc` 与 notices）。在基线树里手工跑同一条 `build:steps` �
 全过，但有一个 **base** 臂单元格（`embedded:rich:arm-no-hints`，等中继弹层 30 秒）
 报 harness 级 `TimeoutError`。base 臂是纯 main，不可能是本 PR 回归；完整重跑一次
 即得 46/406 且无 harness 错误——属瞬时，不归因于本改动。
+
+## 22. 跟进：verify 第 26 轮的过期数字发现，以及一次在写回正文前被拦下的陈旧产物测量
+
+一份新的沙箱 verify 报告（`issuecomment-7690321577`，run `49226985258`，head
+`5313ba116eb6`）判定 **findings**：脚本断言 204/205、28 个文件 504/504 定向测试
+（报告抬头自写 507／4 套件，但其分项 357 + 106 + 41 合计 504，与其覆盖节一致）、
+抖动门 9 文件 × 5 轮无分歧、13 行变异矩阵全 KILLED。其唯一失败项针对 PR 描述，
+不是行为。
+
+**F1 确认并已修。** main 再次把 `MEASURED_DOCUMENT_RUNTIME_BYTES` 重定为
+**2,200,117**（警告线 2,200,830、上限 2,201,830）；`build.mjs` 自己的账本把这次
+移动归给 `e6d3557045`（相对该提交单独测得的 2,198,703 增加 1,414）。描述里仍带
+上一组三元组，故在本 head 上是错的。现已改为写明 pin 值、实测值与两侧余量。
+
+**一次陈旧产物测量在写回前被拦下。** 本机首次测得 **2,198,703**——那是**合并前**
+的值——因为 worktree 已 `--ff-only` 同步到 `5313ba116eb6` 却没重建
+`packages/web-shell/dist`（dist 构建于 12:14，合并提交于 14:26，多个合并后的源文件
+比 dist 新）。重建 `@qwen-code/web-shell`（exit 0）后重跑 templates 构建得
+**2,200,606 字节**：高于 pin 基线 489、距 2,200,830 警告线 **224**、距 2,201,830
+上限 1,224，exit 0 且不打印体积告警，与报告自己的实测完全一致。这 +489 属 main
+自身漂移而非本 PR——五个移动端文案键仍被 transcript 裁剪，`build.mjs` 与 main
+逐字节一致。
+
+**增量分类独立复核。** 本 PR 改动的 13 个生产文件中，8 个与上轮已验证树逐字节
+相同，5 个被 main 改过（`WebShellSidebar.tsx`、`i18n.tsx`、`i18n-zh-cn.ts`、
+`i18n-zh-tw.ts`、`i18n/ar-interactive.ts`）。对这 5 个逐一在两次有效 diff
+（`87934284..e4e183a1` 对 `aae61c15..5313ba11`）中哈希本 PR 自己的新增行集合，
+**5 个全部一致**，故外部合并只是把同样的 hunk 重新表达在 main 的新内容上。本 head
+棘轮通过（4,379 生产文件、35 pin），advisory 文件按门禁自己的 `countLogicalLines`
+为 1,093 行。
+
+**真实浏览器终门在本 head 重跑，双引擎全绿。** 真实 Chromium **46 观测 / 406
+检查**、容器 `hooks19964-wk:r6` 真实 Playwright WebKit **32 观测 / 294 检查**，
+零失败且零 harness 错误，两臂相等（Chromium 23/23、WebKit 16/16），基线
+`aae61c15ae26`。因 main 动进了本 PR 的面，故重跑而非承接。首次 Chromium 尝试
+402/402 检查全过，但一个 **head** 臂单元格（`embedded:rich:empty-uach-linux`，
+等中继弹层 30 秒）报 harness 级 `TimeoutError`；完整重跑一次即得 46/406 且无
+harness 错误，故记为瞬时，不归因于本改动。
+
+**本 head 的 CI。** 继承的棘轮红已消失（#20441 已在本 head）。剩余的
+`web-shell E2E Smoke` 红是 shard 1/2 在 75 分钟 job 时限处被 **cancelled**，其中
+`web-shell.navigation-rail.spec.ts:275` 60s 超时；按本 merge-base 做双臂 A/B
+（13 个生产文件全部还原、两个新增文件删除）后，**base 臂**复现了该 60s 超时
+（63.0s，重试 50.1s 通过），head 臂 57.2s 通过。随后重跑该失败车道即通过：
+28 项 pass、0 fail，仅 `Approval gate` pending。另有一次 A/B 因宿主污染被丢弃
+（inotify 已用 5,716/8,192，Vite dev server 崩溃，重试 `ERR_CONNECTION_REFUSED`），
+加 `CHOKIDAR_USEPOLLING=true` 重跑才得到可用数字。
