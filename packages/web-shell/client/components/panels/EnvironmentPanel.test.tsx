@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
-import type { DaemonSessionTaskStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSubSessionTaskStatus,
+  DaemonSessionTaskStatus,
+} from '@qwen-code/sdk/daemon';
 import { act, Profiler, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1805,5 +1808,156 @@ describe('EnvironmentPanel', () => {
       container.remove();
       outsideInput.remove();
     }
+  });
+});
+
+describe('EnvironmentPanel sub-sessions', () => {
+  function launch(
+    overrides: Partial<DaemonSessionSubSessionTaskStatus> = {},
+  ): DaemonSessionSubSessionTaskStatus {
+    return {
+      kind: 'session',
+      id: 'sub-1',
+      sessionId: 'child-1',
+      workspaceCwd: '/work/qwen-code',
+      label: 'Investigate the flake',
+      status: 'running',
+      startTime: 1,
+      runtimeMs: 10,
+      byPerson: false,
+      ...overrides,
+    };
+  }
+
+  function subSessionRows(view: HTMLElement): HTMLButtonElement[] {
+    return Array.from(
+      view.querySelectorAll<HTMLButtonElement>(
+        'button[data-testid="environment-sub-session"]',
+      ),
+    );
+  }
+
+  // The composer chip drops a launch as soon as it settles, so the panel is
+  // the only place a finished sub-session stays reachable.
+  it('keeps a settled sub-session listed and opens it on click', () => {
+    const onOpenSubSession = vi.fn();
+    const settled = launch({ status: 'completed', endTime: 5 });
+    const view = mount({
+      subSessions: [settled],
+      onOpenSubSession,
+    });
+
+    expect(view.textContent).toContain('Sub-sessions');
+    expect(view.textContent).toContain('Investigate the flake');
+    expect(view.textContent).toContain('Completed');
+    const rows = subSessionRows(view);
+    expect(rows).toHaveLength(1);
+    act(() => rows[0]!.click());
+    expect(onOpenSubSession).toHaveBeenCalledWith(settled);
+  });
+
+  it('renders no section without launches', () => {
+    expect(mount({ subSessions: [] }).textContent).not.toContain(
+      'Sub-sessions',
+    );
+  });
+
+  it('renders no section when the host omits the item', () => {
+    const view = mount({ subSessions: [launch()], items: ['subagents'] });
+
+    expect(view.textContent).not.toContain('Sub-sessions');
+    expect(subSessionRows(view)).toHaveLength(0);
+  });
+
+  it('names a remote or foreign-workspace launch, not a local one', () => {
+    const view = mount({
+      workspaceCwd: '/work/qwen-code/.qwen/worktrees/wt-1',
+      subSessionWorkspaceCwd: '/work/qwen-code',
+      subSessions: [
+        launch(),
+        launch({
+          id: 'sub-2',
+          workspaceCwd: '/work/other-repo',
+          label: 'Cross workspace',
+        }),
+        launch({
+          id: 'sub-3',
+          daemonLink: 'devbox',
+          workspaceCwd: '/remote/repo',
+          label: 'Remote launch',
+        }),
+      ],
+    });
+
+    const tags = Array.from(
+      view.querySelectorAll<HTMLElement>(
+        '[data-testid="environment-sub-session-location"]',
+      ),
+    ).map((tag) => tag.textContent);
+    expect(tags).toEqual(['other-repo', 'devbox']);
+  });
+
+  // With no workspace of its own the panel cannot tell "beside this session"
+  // from "elsewhere", so it names nothing rather than badging every launch.
+  it('names no local location when the panel has no workspace of its own', () => {
+    const view = mount({
+      workspaceCwd: undefined,
+      subSessions: [
+        launch(),
+        launch({
+          id: 'sub-2',
+          workspaceCwd: '/work/other-repo',
+          label: 'Cross workspace',
+        }),
+        launch({
+          id: 'sub-3',
+          daemonLink: 'devbox',
+          workspaceCwd: '/remote/repo',
+          label: 'Remote launch',
+        }),
+      ],
+    });
+
+    expect(
+      Array.from(
+        view.querySelectorAll<HTMLElement>(
+          '[data-testid="environment-sub-session-location"]',
+        ),
+      ).map((tag) => tag.textContent),
+    ).toEqual(['devbox']);
+  });
+
+  it('reports a launch waiting on an answer instead of its run status', () => {
+    const view = mount({
+      subSessions: [launch({ waitingForInput: true })],
+    });
+
+    expect(view.textContent).toContain('Needs your answer');
+    expect(subSessionRows(view)[0]?.textContent).not.toContain('Running');
+  });
+
+  it('ignores a stale waiting flag once the sub-session has settled', () => {
+    const view = mount({
+      subSessions: [
+        launch({ status: 'completed', endTime: 5, waitingForInput: true }),
+      ],
+    });
+
+    expect(view.textContent).toContain('Completed');
+    expect(view.textContent).not.toContain('Needs your answer');
+  });
+
+  it('falls back to the short session id when the launch label is blank', () => {
+    const view = mount({
+      subSessions: [launch({ sessionId: 'abcdef123456', label: '   ' })],
+    });
+
+    expect(subSessionRows(view)[0]?.textContent).toContain('abcdef12');
+  });
+
+  it('disables rows when the host offers no way to open them', () => {
+    const view = mount({ subSessions: [launch()] });
+
+    expect(subSessionRows(view)[0]?.disabled).toBe(true);
   });
 });

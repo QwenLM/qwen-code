@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -6,6 +6,59 @@ import {
 } from './utils/mockDaemon';
 
 const workspaceCwd = '/tmp/touch-sidebar-workspace';
+
+test('tablet grip spans the divider without covering session menus @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'sess-0',
+    sessions: Array.from({ length: 12 }, (_, i) => ({
+      sessionId: `sess-${i}`,
+      workspaceCwd,
+      displayName: `Conversation ${i}`,
+      updatedAt: '2026-11-28T09:00:00Z',
+      clientCount: 0,
+    })),
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${scenario.sessionId}?lang=en`);
+  const sidebar = page.locator('aside:has(> [role="separator"])');
+  const grip = page.locator('aside + [class*="touchGrip"]');
+  await expect(grip).toBeVisible();
+  const { x, y, width, height } = (await sidebar.boundingBox())!;
+  const edge = x + width;
+  const mid = y + height / 2;
+  await sidebar.getByRole('button', { name: /Show \d+ more/ }).tap();
+  const more = sidebar.getByRole('button', {
+    name: 'More actions',
+    exact: true,
+  });
+  await expect(more).toHaveCount(12);
+  const nearby = await more.evaluateAll(
+    (buttons, mid) =>
+      buttons.flatMap((button) => {
+        const rect = button.getBoundingClientRect();
+        const y = rect.top + rect.height / 2;
+        if (Math.abs(y - mid) >= 32) return [];
+        return [button.contains(document.elementFromPoint(rect.right - 2, y))];
+      }),
+    mid,
+  );
+  expect(nearby).toContain(true);
+  expect(nearby).not.toContain(false);
+  const hits = await grip.evaluate(
+    (el, [x, y]) =>
+      [-6, 0, 20, 24].map((dx) => document.elementFromPoint(x + dx, y) === el),
+    [edge, mid],
+  );
+  expect(hits).toEqual([true, true, true, false]);
+  await page.setViewportSize({ width: 650, height: 820 });
+  await expect(grip).toBeHidden();
+});
 
 test('supports touch single-trigger Action Sheet, details, group subpage, dialog rename, long press, and workspace menu @smoke', async ({
   page,

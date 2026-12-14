@@ -971,7 +971,10 @@ describe('runCliEntry', () => {
     expect(helpText).toContain('Launch Qwen Code CLI');
     expect(helpText).toContain('[default]');
     expect(helpText).toContain('Positional prompt.');
-    expect(helpText).toContain('Manage Qwen Code hooks');
+    expect(helpText).toContain('hooks <command>');
+    expect(helpText).toContain(
+      'List, diagnose, disable, enable and remove hooks.',
+    );
     expect(helpText).toContain('Manage MCP servers');
     expect(helpText).toContain('Run Qwen Code as a local HTTP daemon');
     expect(helpText).toContain('--model');
@@ -1529,15 +1532,18 @@ describe('bootstrap import boundaries', () => {
     expect(source).not.toContain("from './utils/acp-startup-profiler.js'");
   });
 
-  it('keeps the shared option definitions free of runtime imports', () => {
+  it('keeps the shared option definitions off the core package barrel', () => {
     // cli.ts evaluates top-level-options.js in-process on every fast path,
-    // so any runtime import it emits joins the bootstrap entry's static
-    // closure. A value import from @qwen-code/qwen-code-core there was
-    // measured at +10 MB and ~6x slower `qwen --help`/`qwen mcp`; only
-    // erased `import type` statements are allowed in this module.
+    // so only erased `import type` statements and pure leaf core subpaths
+    // are allowed here. The full static bundle closure is also guarded
+    // structurally by checkEntryBootstrapBoundary in
+    // scripts/check-serve-fast-path-bundle.js.
     const source = readFileSync('src/config/top-level-options.ts', 'utf8');
-    for (const line of source.match(/^import .*$/gm) ?? []) {
-      expect(line).toMatch(/^import type /);
+    for (const statement of source.match(/^import[\s\S]*?;/gm) ?? []) {
+      if (statement.startsWith('import type ')) continue;
+      expect(statement).toMatch(
+        /from '@qwen-code\/qwen-code-core\/(config\/approval-mode|utils\/auth-type)\.js';$/,
+      );
     }
   });
 

@@ -1,7 +1,5 @@
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
-import { SplitIcon } from 'lucide-react';
-import { DropdownMenu, DropdownMenuItem } from '../ui/dropdown-menu';
-import type { SessionActionSheetItem } from './SessionActionSheet';
+import { DropdownMenu } from '../ui/dropdown-menu';
 
 export const SESSION_MENU_PORTAL_STYLE: CSSProperties = {
   zIndex: 'calc(var(--web-shell-popover-z-index, 1000) + 1)',
@@ -33,18 +31,5 @@ export function SessionMenu({
     >
       {children}
     </DropdownMenu>
-  );
-}
-
-export function SessionBranchMenuItem({
-  action,
-}: {
-  action: SessionActionSheetItem;
-}) {
-  return (
-    <DropdownMenuItem disabled={action.disabled} onSelect={action.onSelect}>
-      <SplitIcon />
-      {action.label}
-    </DropdownMenuItem>
   );
 }

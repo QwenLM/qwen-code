@@ -17,6 +17,7 @@ const DEFAULT_INLINE_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =
 const DROPDOWN_ONLY_ITEMS: readonly WebShellSidebarSessionActionItem[] = [
   'archive',
   'branch',
+  'copyLink',
   'group',
   'split',
   'move',
@@ -78,6 +79,7 @@ describe('session action visibility matrix', () => {
         'archive',
         'bindPr',
         'branch',
+        'copyLink',
         'delete',
         'export',
         'group',
@@ -126,6 +128,7 @@ describe('session action visibility matrix', () => {
         'archive',
         'bindPr',
         'branch',
+        'copyLink',
         'export',
         'group',
         'move',

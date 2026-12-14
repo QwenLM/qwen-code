@@ -1,4 +1,5 @@
 export type WebShellSidebarSessionActionItem =
+  | 'copyLink'
   | 'details'
   | 'rename'
   | 'branch'
@@ -40,6 +41,7 @@ export interface WebShellSidebarSessionActionsOptions {
 export const DEFAULT_SESSION_ACTION_ITEMS: readonly WebShellSidebarSessionActionItem[] =
   [
     'details',
+    'copyLink',
     'rename',
     'branch',
     'bindPr',

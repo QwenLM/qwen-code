@@ -661,17 +661,15 @@ final class AgentExecutionOperations {
     }
 
     List<OperationTarget> findDeliverableTaskCancels(int limit) {
-        long now = storeRows.lifecycleDatabaseTime();
         List<OperationTarget> targets =
                 new ArrayList<>(
                         jdbc.query(
                                 "SELECT tenant_id, session_id, operation_id FROM ma_operation WHERE"
                                     + " operation_kind = 'TASK_CANCEL' AND state IN ('PENDING',"
                                     + " 'RUNNING') AND delivery_state = 'PENDING' AND available_at"
-                                    + " <= ? ORDER BY available_at"
+                                    + " <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY available_at"
                                     + " LIMIT ?",
                                 lifecycleOperations.operationTargetMapper,
-                                now,
                                 limit));
         if (targets.size() < limit) {
             targets.addAll(jdbc.query(
@@ -687,12 +685,12 @@ final class AgentExecutionOperations {
         return jdbc.query(
                 "SELECT tenant_id, session_id, operation_id, operation_kind FROM ma_operation"
                     + " WHERE operation_kind IN " + ACCEPTANCE_UNKNOWN_KINDS + " AND state ="
-                    + " 'RECOVERY_BLOCKED' AND available_at <= ? AND delivery_state = 'BLOCKED'"
-                    + " ORDER BY available_at LIMIT ?",
+                    + " 'RECOVERY_BLOCKED' AND available_at <= " + ManagedSchemaTime.SQL_NOW
+                    + " AND delivery_state = 'BLOCKED' ORDER BY available_at LIMIT ?",
                 (result, row) -> new ParkedOperation(result.getString("tenant_id"),
                         result.getString("session_id"), result.getString("operation_id"),
                         result.getString("operation_kind")),
-                storeRows.lifecycleDatabaseTime(), limit);
+                limit);
     }
 
     boolean settleParkedOperation(ParkedOperation parked, AcceptanceVerdict verdict, long retryAt) {
