@@ -24,6 +24,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ComponentPropsWithoutRef,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -57,6 +58,7 @@ import {
   SidebarSplitIndicator,
 } from './SidebarSplitIndicator';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
+import type { SplitViewProps } from '../SplitView';
 import {
   ListChecksIcon,
   XIcon,
@@ -734,6 +736,7 @@ interface WebShellSidebarProps {
   onAddSessionToSplitView?: (sessionId: string) => void;
   onFocusSplitPane?: (sessionId: string) => void;
   splitSessionIds?: readonly string[];
+  pendingIntentIdsRef?: SplitViewProps['pendingIntentIdsRef'];
   splitPaneWorkspaceCwds?: ReadonlyMap<string, string>;
   /** Whether to offer the in-window split view (large screens only). */
   canOpenSplitView?: boolean;
@@ -1278,6 +1281,7 @@ export function WebShellSidebar({
   onAddSessionToSplitView,
   onFocusSplitPane,
   splitSessionIds,
+  pendingIntentIdsRef,
   splitPaneWorkspaceCwds,
   canOpenSplitView,
   onNewSession,
@@ -3082,6 +3086,27 @@ export function WebShellSidebar({
       workspaces,
     ],
   );
+  const subscribeToPendingSplitIntents = useCallback(
+    (listener: () => void) =>
+      pendingIntentIdsRef?.subscribe?.(listener) ?? (() => {}),
+    [pendingIntentIdsRef],
+  );
+  const readPendingSplitIntents = useCallback(
+    () => pendingIntentIdsRef?.current?.length,
+    [pendingIntentIdsRef],
+  );
+  const pendingIntentCount = useSyncExternalStore(
+    subscribeToPendingSplitIntents,
+    readPendingSplitIntents,
+    readPendingSplitIntents,
+  );
+  const pendingSplitPaneCount = pendingIntentIdsRef
+    ? Math.max(
+        0,
+        (pendingIntentCount ?? splitSessionIds?.length ?? 0) -
+          (splitSessionIds?.length ?? 0),
+      )
+    : 0;
   const latestSplitFocusRef = useRef({
     splitSessionIds,
     splitPaneWorkspaceCwds,
@@ -6746,6 +6771,7 @@ export function WebShellSidebar({
             isCurrent,
             busy,
             splitSessionIds,
+            pendingPaneCount: pendingSplitPaneCount,
             onFocusSplitPane:
               canFocusExistingPane && onFocusSplitPane
                 ? () => {
@@ -6789,6 +6815,7 @@ export function WebShellSidebar({
           isCurrent,
           splitSessionIds,
           t,
+          pendingSplitPaneCount,
         );
         items.push({
           id: 'split',
@@ -6994,6 +7021,7 @@ export function WebShellSidebar({
       primaryPinnedSessions,
       standaloneSessionIds,
       splitSessionIds,
+      pendingSplitPaneCount,
       splitPaneWorkspaceCwds,
       canRenameSession,
       openRenameDialog,
@@ -7465,7 +7493,8 @@ export function WebShellSidebar({
               hasSplitAction &&
               !useActionSheet &&
               !busy &&
-              splitSessionIds.length < MAX_SPLIT_PANES)),
+              splitSessionIds.length + (pendingSplitPaneCount ?? 0) <
+                MAX_SPLIT_PANES)),
       );
       // Leading badges and quick-add must not move the meta slot on hover.
       const reserveActionsWidth =
@@ -7668,6 +7697,7 @@ export function WebShellSidebar({
                       sessionId={session.sessionId}
                       sessionLabel={label}
                       splitSessionIds={splitSessionIds}
+                      pendingPaneCount={pendingSplitPaneCount}
                       canAddToSplit={hasSplitAction && !useActionSheet && !busy}
                       onFocusSplitPane={onFocusSplitPane}
                       onAddToSplit={onAddSessionToSplitView}
@@ -7925,6 +7955,7 @@ export function WebShellSidebar({
       onAddSessionToSplitView,
       onFocusSplitPane,
       splitSessionIds,
+      pendingSplitPaneCount,
       splitPaneWorkspaceCwds,
       resolveSessionWorkspaceScope,
       saveRename,

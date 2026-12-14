@@ -24,10 +24,12 @@ export function getSidebarSplitMenuState(
   isCurrent: boolean,
   splitSessionIds: readonly string[] | undefined,
   t: (key: string, vars?: Record<string, string | number>) => string,
+  pendingPaneCount = 0,
 ): SidebarSplitMenuState {
   const alreadyOpen = Boolean(splitSessionIds?.includes(sessionId));
   const atCapacity =
-    (splitSessionIds?.length ?? 0) >= MAX_SPLIT_PANES && !alreadyOpen;
+    (splitSessionIds?.length ?? 0) + pendingPaneCount >= MAX_SPLIT_PANES &&
+    !alreadyOpen;
   const currentDisabled = isCurrent && !splitSessionIds;
   const disabledTitle = atCapacity
     ? t('sidebar.splitAtCapacity', { max: MAX_SPLIT_PANES })
@@ -48,6 +50,7 @@ export interface SidebarSplitActionSheetParams {
   busy: boolean;
   showSplit?: boolean;
   splitSessionIds: readonly string[] | undefined;
+  pendingPaneCount?: number;
   onFocusSplitPane?: (sessionId: string) => void;
   onAddSessionToSplitView?: (sessionId: string) => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -65,6 +68,7 @@ export function buildSidebarSplitActionSheetItems({
   busy,
   showSplit,
   splitSessionIds,
+  pendingPaneCount,
   onFocusSplitPane,
   onAddSessionToSplitView,
   t,
@@ -88,6 +92,7 @@ export function buildSidebarSplitActionSheetItems({
       isCurrent,
       splitSessionIds,
       t,
+      pendingPaneCount,
     );
     items.push({
       id: 'split',
@@ -104,6 +109,7 @@ export interface SidebarSplitIndicatorProps {
   sessionId: string;
   sessionLabel?: string;
   splitSessionIds?: readonly string[];
+  pendingPaneCount?: number;
   canAddToSplit?: boolean;
   onFocusSplitPane?: (sessionId: string) => void;
   onAddToSplit?: (sessionId: string) => void;
@@ -121,6 +127,7 @@ export function SidebarSplitIndicator({
   sessionId,
   sessionLabel,
   splitSessionIds,
+  pendingPaneCount = 0,
   canAddToSplit = false,
   onFocusSplitPane,
   onAddToSplit,
@@ -172,7 +179,7 @@ export function SidebarSplitIndicator({
   if (
     canAddToSplit &&
     onAddToSplit &&
-    splitSessionIds.length < MAX_SPLIT_PANES
+    splitSessionIds.length + pendingPaneCount < MAX_SPLIT_PANES
   ) {
     const addLabel = t('sidebar.addToSplitView');
     const accessibleLabel = sessionLabel

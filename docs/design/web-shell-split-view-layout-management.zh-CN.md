@@ -229,6 +229,7 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 ### 3.22 放弃创建后的重绘与 Recent 身份边界
 
 - 移除失败的原生创建时，先更新意图并推进本地接纳 revision，再通知宿主。宿主忽略或拒绝回滚通知、错误处理器只转发通知，都不会让投影数量冻结。30 秒拒绝后第六个名额恢复可用；最后一个待创建失败且没有实际 pane 时，空分屏仍可退出。两条流程都经过真实 bridge 与 Split View，不依赖宿主触发渲染。
+- 外部受控 split 已挂载时，侧栏 quick-add、桌面菜单与触摸操作与原生创建共用同一份完整 intent 计数；尚未接纳的第六个 intent 已经占据最后一个名额。侧栏通过 bridge 原有的 intent ref／listener 订阅只计算额外占位，即使宿主尚未应用提案也可以更新；bridge 本身不增加新的状态源或刷新。未分类 ID 不成为可聚焦 pane。Split View 的 `pendingPaneCount` 保留原有完整 intent 数量的计算和更新时序，不变成新的即时侧栏计数；没有 pending-intent ref 时保持原有的零额外 pending 行为。
 - 有歧义的 Recent scope 不提供可聚焦编号徽标。普通、无歧义的 workspace pane 保留自己的可点击编号和普通行行为；独立 Focus 项仍只通过 workspace 归属明确的触摸 ActionSheet 提供。回归用两条同 ID、不同工作区且带歧义标志的数据，驱动实际 `RecentSessions.renderSession` 回调，保留真实侧栏行装配及正常 workspace 对照；不冒充重新验证了 Recent 自己的分页收集测试。
 - 没有 standalone 会话能力的 daemon 继续接纳 workspace id，但不保留按 id 分类的 Promise。共享分类 helper 的探测行为不变，App 同时恢复原有不写缓存的快路径。能力快照替换仍会清空普通分类缓存；不将外部宿主持有的能力对象原地改写视为合法的 provider 更新。
 - 50 项聚焦 bridge、原生创建、App 意图及路由回归通过，3 个侧栏协同用例全部通过。两个只读 Vitest pre-transform 变异分别移除放弃创建后的 revision、放开歧义徽标；执行日志确认两处目标均实际加载，恰好三条预期用例失败（第六名额、空分屏退出、歧义徽标数量），该对照组另外 43 项仍然通过。

@@ -134,6 +134,67 @@ describe('SidebarSplitIndicator', () => {
     expect(container.innerHTML).toBe('');
   });
 
+  it('counts an unaccepted pane toward capacity for quick-add, menus and touch actions', () => {
+    const actual = Array.from(
+      { length: MAX_SPLIT_PANES - 1 },
+      (_, i) => `s${i + 1}`,
+    );
+    const sessionId = 'candidate';
+    const disabledTitle = getTranslator('en')('sidebar.splitAtCapacity', {
+      max: MAX_SPLIT_PANES,
+    });
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SidebarSplitIndicator
+            sessionId={sessionId}
+            splitSessionIds={actual}
+            pendingPaneCount={1}
+            canAddToSplit
+            onAddToSplit={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="sidebar-split-quick-add"]'),
+    ).toBeNull();
+    expect(
+      getSidebarSplitMenuState(sessionId, false, actual, getTranslator('en')),
+    ).toEqual({
+      disabled: false,
+      disabledTitle: undefined,
+    });
+    expect(
+      getSidebarSplitMenuState(
+        sessionId,
+        false,
+        actual,
+        getTranslator('en'),
+        1,
+      ),
+    ).toEqual({
+      disabled: true,
+      disabledTitle,
+    });
+    const items = buildSidebarSplitActionSheetItems({
+      sessionId,
+      isCurrent: false,
+      busy: false,
+      showSplit: true,
+      splitSessionIds: actual,
+      pendingPaneCount: 1,
+      onAddSessionToSplitView: vi.fn(),
+      t: getTranslator('en'),
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      id: 'split',
+      disabled: true,
+      disabledTitle,
+    });
+  });
+
   it('computes disabled state and title consistently for Add to Split View menu items', () => {
     const t = getTranslator('en');
     const full = Array.from({ length: MAX_SPLIT_PANES }, (_, i) => `s${i + 1}`);

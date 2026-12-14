@@ -274,6 +274,10 @@ export function useSplitViewBridge({
     onPendingPanesChange,
     sidebarProps: {
       onFocusSplitPane: mainView === 'split' ? focusSplitPane : undefined,
+      pendingIntentIdsRef:
+        mainView === 'split' && externalSplitControlled
+          ? externalIntentIdsRef
+          : undefined,
     },
     paneProps: {
       focusPaneRequest,

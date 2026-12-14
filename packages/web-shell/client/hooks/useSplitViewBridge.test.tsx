@@ -332,6 +332,36 @@ describe('useSplitViewBridge', () => {
     expect(latest().paneProps.pendingPaneCount).toBe(6);
   });
 
+  it('shares pending intent with Sidebar through the existing ref and listener', () => {
+    const actual = ['a', 'b', 'c', 'd', 'e'];
+    const { latest } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: actual,
+      splitSessionIdsRef: { current: actual },
+    });
+    const intentRef = latest().sidebarProps.pendingIntentIdsRef;
+    const listener = vi.fn();
+    const unsubscribe = intentRef?.subscribe?.(listener);
+    expect(intentRef?.current).toEqual(actual);
+    expect(latest().paneProps.pendingPaneCount).toBe(5);
+
+    act(() => latest().onPanesChange([...actual, 'pending-sixth']));
+
+    expect(intentRef?.current).toEqual([...actual, 'pending-sixth']);
+    expect(intentRef).toBe(latest().paneProps.pendingIntentIdsRef);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(latest().paneProps.pendingPaneCount).toBe(5);
+    expect(onSplitSessionIdsChange).toHaveBeenCalledExactlyOnceWith([
+      ...actual,
+      'pending-sixth',
+    ]);
+
+    act(() => latest().onPanesChange([...actual, 'seventh']));
+    expect(listener).toHaveBeenCalledOnce();
+    expect(onSplitSessionIdsChange).toHaveBeenCalledOnce();
+    unsubscribe?.();
+  });
+
   it('removes an abandoned creation intent without reviving it on a later close', () => {
     const { latest, rerender } = mount({
       externalSplitControlled: true,

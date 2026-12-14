@@ -91,6 +91,7 @@ vi.mock('./RecentSessions', () => ({
 const { I18nProvider } = await import('../../i18n');
 const { WebShellPortalRootContext } = await import('../../portalRoot');
 const { WebShellSidebar } = await import('./WebShellSidebar');
+const { useSplitViewBridge } = await import('../../hooks/useSplitViewBridge');
 
 installSidebarDomShims();
 
@@ -98,31 +99,35 @@ let root: Root | undefined;
 let container: HTMLDivElement;
 let portalRoot: HTMLDivElement;
 
+function sidebarElement(
+  props: Partial<React.ComponentProps<typeof WebShellSidebar>> = {},
+) {
+  return (
+    <I18nProvider language="en">
+      <WebShellPortalRootContext.Provider value={portalRoot}>
+        <WebShellSidebar
+          collapsed={false}
+          onCollapsedChange={() => {}}
+          onOpenSettings={() => {}}
+          onOpenDaemonStatus={() => {}}
+          onOpenScheduledTasks={() => {}}
+          onOpenGoals={() => {}}
+          onOpenSessions={() => {}}
+          onOpenSplitView={() => {}}
+          onNewSession={() => false}
+          onLoadSession={loadSession}
+          onError={() => {}}
+          {...props}
+        />
+      </WebShellPortalRootContext.Provider>
+    </I18nProvider>
+  );
+}
+
 function renderSidebar(
   props: Partial<React.ComponentProps<typeof WebShellSidebar>> = {},
 ): void {
-  act(() => {
-    root?.render(
-      <I18nProvider language="en">
-        <WebShellPortalRootContext.Provider value={portalRoot}>
-          <WebShellSidebar
-            collapsed={false}
-            onCollapsedChange={() => {}}
-            onOpenSettings={() => {}}
-            onOpenDaemonStatus={() => {}}
-            onOpenScheduledTasks={() => {}}
-            onOpenGoals={() => {}}
-            onOpenSessions={() => {}}
-            onOpenSplitView={() => {}}
-            onNewSession={() => false}
-            onLoadSession={loadSession}
-            onError={() => {}}
-            {...props}
-          />
-        </WebShellPortalRootContext.Provider>
-      </I18nProvider>,
-    );
-  });
+  act(() => root?.render(sidebarElement(props)));
 }
 
 async function expandWorkspace(name: string): Promise<void> {
@@ -250,6 +255,79 @@ describe('WebShellSidebar split coordination', () => {
     ).find((el) => el.textContent?.includes('Candidate session'))!;
     await act(async () => click(candidateText as HTMLElement));
     expect(onLoadSession).toHaveBeenCalledWith('candidate', '/tmp/project');
+  });
+
+  it('uses the pending intent count without inventing focus badges or quick-add', async () => {
+    const paneIds = [
+      'current',
+      'pane-two',
+      'pane-three',
+      'pane-four',
+      'pane-five',
+    ];
+    active.sessions.push(
+      ...paneIds.map((sessionId, index) => ({
+        sessionId,
+        workspaceCwd: '/tmp/project',
+        displayName: `Pane ${index + 1}`,
+      })),
+      {
+        sessionId: 'candidate',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Candidate session',
+      },
+    );
+    const onAddSessionToSplitView = vi.fn();
+    let bridge!: ReturnType<typeof useSplitViewBridge>;
+    function Harness() {
+      bridge = useSplitViewBridge({
+        mainView: 'split',
+        overloadPaused: false,
+        sessionId: paneIds[0],
+        closeUsageTabsRef: { current: vi.fn() },
+        splitSessionIdsRef: { current: paneIds },
+        externalSplitControlled: true,
+        externalSplitRequestedIds: paneIds,
+        setSplitSessionIds: vi.fn(),
+        setOuterSplitPanePending: vi.fn(),
+        reconcileExternalSplitIntentRef: { current: undefined },
+        onSplitSessionIdsChangeRef: { current: vi.fn() },
+      });
+      return sidebarElement({
+        canOpenSplitView: true,
+        splitSessionIds: paneIds,
+        splitPaneWorkspaceCwds: new Map(
+          paneIds.map((sessionId) => [sessionId, '/tmp/project']),
+        ),
+        onFocusSplitPane: vi.fn(),
+        onAddSessionToSplitView,
+        ...bridge.sidebarProps,
+      });
+    }
+    act(() => root?.render(<Harness />));
+    await expandWorkspace('project');
+    const showMore = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Show 1 more');
+    expect(showMore).toBeDefined();
+    await act(async () => click(showMore!));
+    expect(
+      container.querySelector('[data-testid="sidebar-split-quick-add"]'),
+    ).not.toBeNull();
+
+    act(() => bridge.onPanesChange([...paneIds, 'pending-sixth']));
+
+    expect(
+      Array.from(
+        container.querySelectorAll('[data-web-shell-split-pane-index]'),
+      ).map((element) =>
+        element.getAttribute('data-web-shell-split-pane-index'),
+      ),
+    ).toEqual(['1', '2', '3', '4', '5']);
+    expect(
+      container.querySelector('[data-testid="sidebar-split-quick-add"]'),
+    ).toBeNull();
+    expect(onAddSessionToSplitView).not.toHaveBeenCalled();
   });
 
   it('withholds ambiguous Recent badges while keeping a unique workspace pane focusable', async () => {
