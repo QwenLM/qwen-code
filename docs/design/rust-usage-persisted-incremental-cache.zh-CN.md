@@ -2,7 +2,7 @@
 
 [English](rust-usage-persisted-incremental-cache.md) | [简体中文](rust-usage-persisted-incremental-cache.zh-CN.md)
 
-2026-12-13 · W8 · 基于 [#20131](https://github.com/QwenLM/qwen-code/pull/20131) 的待合入方案
+2026-12-13 · W8 · 状态：已实现于 [#20217](https://github.com/QwenLM/qwen-code/pull/20217)（`278d6990f5d9`，基于 [#20131](https://github.com/QwenLM/qwen-code/pull/20131)）；合入后非阻塞跟进见 [#20324](https://github.com/QwenLM/qwen-code/issues/20324)
 
 ## 问题与范围
 

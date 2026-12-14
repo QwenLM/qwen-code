@@ -706,6 +706,9 @@ export const RU_PART3: Record<
   'turnOutputs.closeFileTree': 'Закрыть дерево файлов',
   'turnOutputs.artifactMissing': 'Файл не найден в рабочей области',
   'turnOutputs.artifactChanged': 'Изменён после записи',
+  'turnOutputs.artifactReference': 'Ссылка',
+  'turnOutputs.artifactOversized': 'Слишком большой',
+  'turnOutputs.artifactContentUnavailable': 'Недоступно',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `Файл не найден в рабочей области · ${v.path}`
@@ -771,6 +774,8 @@ export const RU_PART3: Record<
   'sidebar.sessionLinkCopied': 'Ссылка на сессию скопирована',
   'sidebar.sessionLinkCopyFailed': 'Не удалось скопировать ссылку на сессию',
   'sidebar.actionBusy': 'Операция выполняется',
+  'sidebar.pullRequests': 'Запросы на слияние',
+  'sidebar.sessionDetails': 'Сведения о сессии',
   'sidebar.workspaceUntrusted': 'нет доверия',
   'sidebar.manageWorkspaces': 'Управление рабочими областями…',
   'sidebar.collapseAllWorkspaces': 'Свернуть все рабочие области',
