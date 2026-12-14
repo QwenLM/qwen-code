@@ -6,7 +6,8 @@
 
 import { lookup } from 'node:dns/promises';
 import type { Application, Request, Response } from 'express';
-import { isIP } from 'node:net';
+import { isIP, type LookupFunction } from 'node:net';
+import { Agent } from 'undici';
 import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import {
   expandIPv6Groups,
@@ -136,10 +137,16 @@ function redactUrlForLog(raw: string): string {
   }
 }
 
+export interface PinnedTarget {
+  hostname: string;
+  address: string;
+  family: number;
+}
+
 async function assertPublicTarget(
   url: URL,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<PinnedTarget> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error('unsupported protocol');
   }
@@ -148,15 +155,45 @@ async function assertPublicTarget(
     throw new Error('unsupported port');
   }
   const host = url.hostname.replace(/^\[|\]$/g, '');
-  if (isIP(host)) {
+  const kind = isIP(host);
+  if (kind) {
     if (isPrivateAddress(host)) throw new Error('private address');
-    return;
+    return { hostname: host, address: host, family: kind };
   }
   const records = await lookupWithSignal(host, signal);
   if (records.length === 0) throw new Error('unresolvable host');
   for (const { address } of records) {
     if (isPrivateAddress(address)) throw new Error('private address');
   }
+  const selected = records[0]!;
+  return {
+    hostname: host,
+    address: selected.address,
+    family: selected.family,
+  };
+}
+
+// Mirrors packages/network-policy's resolveNetworkTarget pinned lookup: the
+// connect-time lookup only ever yields the validated address, so a second DNS
+// answer (a TTL-0 rebinding responder) cannot steer the socket elsewhere.
+export function createPinnedLookup(pin: PinnedTarget): LookupFunction {
+  return (requestedHostname, options, callback) => {
+    if (requestedHostname.replace(/^\[|\]$/g, '') !== pin.hostname) {
+      const error = Object.assign(
+        new Error('pinned lookup hostname mismatch'),
+        {
+          code: 'ENOTFOUND',
+        },
+      );
+      callback(error, '', 0);
+      return;
+    }
+    if (options.all) {
+      callback(null, [{ address: pin.address, family: pin.family }]);
+    } else {
+      callback(null, pin.address, pin.family);
+    }
+  };
 }
 
 /**
@@ -168,10 +205,12 @@ async function assertPublicTarget(
  * not in the pre-auth static allowlist, so it inherits the daemon's standard
  * bearer policy (loopback without a configured token is locally trusted).
  * SSRF guards: http/https on port 80/443 only, no credentials, every resolved
- * address (and every redirect hop) must be public — delegating core ssrfGuard
- * plus loopback/reserved IPv4 and Global Unicast `2000::/3` IPv6 excluding
- * 6to4/Teredo/reserved ranges — image content types only (SVG excluded), a
- * byte cap (declared and streamed), an absolute acquisition deadline raced
+ * address (and every redirect hop) must be public and is pinned to the
+ * upstream socket through an undici connect lookup, so validation and connect
+ * share one resolution. Delegates core ssrfGuard plus loopback/reserved IPv4
+ * and Global Unicast `2000::/3` IPv6 excluding 6to4/Teredo/reserved ranges;
+ * image content types only (SVG excluded); a byte cap (declared and streamed);
+ * an absolute acquisition deadline raced
  * against DNS lookup and upstream headers, and a progress-resetting idle timer
  * while streaming to the browser. Cross-site fetch metadata is refused; a
  * client disconnect aborts the upstream pull and backpressure is honored.
@@ -194,6 +233,7 @@ export function registerImageProxyRoutes(
     // once 200 headers are sent, the same timer becomes an idle timeout reset
     // on each chunk/drain so slow-but-progressing links can finish large images.
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let dispatcher: Agent | undefined;
     const resetTimer = () => {
       if (timer !== undefined) clearTimeout(timer);
       timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -205,9 +245,10 @@ export function registerImageProxyRoutes(
     try {
       const raw = typeof req.query['url'] === 'string' ? req.query['url'] : '';
       let target: URL;
+      let pin: PinnedTarget;
       try {
         target = new URL(raw);
-        await assertPublicTarget(target, controller.signal);
+        pin = await assertPublicTarget(target, controller.signal);
       } catch (error) {
         if (controller.signal.aborted) throw error;
         debugLogger.debug(
@@ -222,11 +263,21 @@ export function registerImageProxyRoutes(
       let current = target;
       let upstream: globalThis.Response | undefined;
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-        upstream = await fetch(current, {
+        // One pinned dispatcher per validated hop: undici connects to the
+        // validated address instead of resolving the hostname a second time.
+        dispatcher?.destroy();
+        dispatcher = new Agent({
+          connect: { lookup: createPinnedLookup(pin) },
+        });
+        // The DOM lib's RequestInit lacks `dispatcher`, but Node's fetch
+        // honors an undici dispatcher at runtime.
+        const init: RequestInit & { dispatcher: Agent } = {
           redirect: 'manual',
           signal: controller.signal,
           headers: { Accept: 'image/*' },
-        });
+          dispatcher,
+        };
+        upstream = await fetch(current, init);
         if (upstream.status >= 300 && upstream.status < 400) {
           const location = upstream.headers.get('location');
           void upstream.body?.cancel().catch(() => {});
@@ -236,7 +287,7 @@ export function registerImageProxyRoutes(
           }
           current = new URL(location, current);
           try {
-            await assertPublicTarget(current, controller.signal);
+            pin = await assertPublicTarget(current, controller.signal);
           } catch (error) {
             if (controller.signal.aborted) throw error;
             debugLogger.debug(
@@ -336,6 +387,7 @@ export function registerImageProxyRoutes(
       else res.destroy();
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      void dispatcher?.destroy();
       res.off('close', onClose);
     }
   });

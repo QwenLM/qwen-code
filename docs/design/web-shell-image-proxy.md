@@ -21,7 +21,10 @@ bytes, which the existing CSP already permits. No CSP change.
   configured token is locally trusted, exactly like every other API route).
   Guards: http/https
   on port 80/443 only; no URL credentials; every resolved address and every
-  redirect hop (≤3) must be public (delegates core `ssrfGuard.isBlockedAddress`,
+  redirect hop (≤3) must be public, and the validated address is pinned to the
+  upstream socket through an undici `Agent` connect lookup (one pinned
+  dispatcher per validated hop) so validation and connect share a single DNS
+  resolution (delegates core `ssrfGuard.isBlockedAddress`,
   `extractMappedIPv4`, and `expandIPv6Groups`, adding loopback and reserved
   IPv4 ranges `192.0.0.0/24` (Oracle Cloud metadata `192.0.0.192`, NAT64
   discovery `192.0.0.170`), `192.0.2.0/24`, `192.88.99.0/24` (6to4 relay
@@ -53,6 +56,12 @@ bytes, which the existing CSP already permits. No CSP change.
   chat surface carrying the shell CSP); embedded `readonly` transcripts,
   `document`/export mode, and same-origin/data/local images are untouched. On
   proxy failure the existing alt chip remains.
+- Managed gateway: `managed-web-serve.ts` mounts the same lazy route after its
+  mandatory `bearerAuth`, so the Managed Web Shell's interactive transcript
+  relays through the gateway instead of hitting a dead 404. Plain `<img>` loads
+  cannot carry a bearer, so token-configured surfaces (daemon token mode and
+  the Managed gateway) still fall back to the alt chip for remote images; the
+  mount serves authenticated clients and keeps the surface consistent.
 - Copy fidelity: the rendered `<img>` carries `data-markdown-image-src` (the
   original URL); the turndown `image` rule prefers it, so selection copy
   rebuilds the original reference, not the relay URL. The rule mirrors
@@ -67,16 +76,20 @@ bytes, which the existing CSP already permits. No CSP change.
 Process-global route; no workspace/session selector. In remote-daemon mode the
 relay runs on the daemon serving the shell. Under a dev server without the
 route the proxy 404s and the chip fallback applies. No new setting. The address
-check resolves DNS before fetching but does not pin the resolved IP, so a
-rebinding resolver could answer public at check time and private at fetch time.
-The drive-by surface is the default token-less loopback mode: any web page can
-embed `<img src="http://127.0.0.1:<port>/image-proxy?url=…">`, and image loads
+check resolves DNS once and pins the validated address to the upstream socket
+through an undici connect lookup (one pinned dispatcher per validated hop), so
+a rebinding resolver cannot answer public at check time and private at connect
+time. The drive-by surface is the default token-less loopback mode: any web page
+can embed `<img src="http://127.0.0.1:<port>/image-proxy?url=…">`, and image loads
 carry no `Origin`, so the origin wall does not apply. Cross-site `Sec-Fetch-Site`
 is refused to close that surface on browsers that send fetch metadata; legacy
 browsers without the header remain exposed to a blind-GET / reachability oracle
 (response bytes are not exfiltratable: content-type gate, no CORS headers).
-Token-configured deployments block drive-by use with 401. The residual rebinding
-window is accepted given those bounds, not because of the bearer alone. The
+Token-configured deployments block drive-by use with 401. The end-to-end
+rebinding exchange is not wire-reproduced in tests (it needs a controlled
+authoritative resolver); the pin is witnessed by a real-socket connect to a
+hostname system DNS cannot resolve, by per-hop dispatcher freshness, and by a
+real public-image relay through both the daemon and the Managed gateway. The
 reserved-range list mirrors `packages/network-policy` today but is maintained
 locally (the route tolerates plain `http:` and must reject loopback, which the
 shared policy does not); consolidating both into one http-tolerant public
@@ -99,6 +112,15 @@ debug rejection logs redact URL userinfo (including whitespace and malformed
 hosts); TCP socket backpressure, drain-wait idle timeout, and slow-but-progressing
 delivery past `timeoutMs`; cross-site refused / same-origin allowed;
 `interactive` rewrite, `readonly` untouched, scheme-only `https:foo` untouched,
-plus copy fidelity and escaping.
+plus copy fidelity and escaping. Pinned connect: `createPinnedLookup` yields
+only the validated address and refuses other hostnames with `ENOTFOUND`; a real
+undici `Agent` with the pinned lookup reaches a local server for a hostname
+system DNS cannot resolve; aborting the request signal tears down the pinned
+upstream pull; each validated hop receives a fresh dispatcher. Managed gateway:
+the route sits between `bearerAuth` and the catch-all 404 (401 unauthenticated /
+wrong bearer, 400 private and 403 cross-site with the browser token, control
+plane untouched).
 E2E: real daemon + WebKit, assistant markdown with a remote image loads via
-`/image-proxy` with `naturalWidth>0` and zero browser requests to the remote host.
+`/image-proxy` with `naturalWidth>0` and zero browser requests to the remote host;
+real Managed gateway relays a public image with the browser token (200,
+`image/png`, `nosniff`) and refuses unauthenticated / private / cross-site probes.

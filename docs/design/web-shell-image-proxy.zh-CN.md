@@ -16,7 +16,9 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
 - 后端：`GET /image-proxy?url=<encoded>`（`routes/image-proxy.ts`），挂在
   `bearerAuth` 之后、且未加入预鉴权静态白名单，故继承 daemon 标准 bearer
   策略（未配置 token 的回环监听本地信任，与所有 API 路由一致）。防护：仅 http/https 且端口
-  80/443；URL 不带凭据；每个解析地址与每个重定向跳（≤3）必须为公网
+  80/443；URL 不带凭据；每个解析地址与每个重定向跳（≤3）必须为公网，且校验通过的
+  地址经 undici `Agent` connect lookup 固定到上游 socket（每个校验跳一个 pinned
+  dispatcher），使校验与 connect 共用同一次 DNS 解析
   （复用 core `ssrfGuard.isBlockedAddress`、`extractMappedIPv4`、`expandIPv6Groups`，
   并补充回环与保留 IPv4 段 `192.0.0.0/24`（含 Oracle Cloud 元数据 `192.0.0.192`、
   NAT64 发现 `192.0.0.170`）、`192.0.2.0/24`、`192.88.99.0/24`（6to4 中继任播）、
@@ -41,6 +43,10 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
   聊天页）把远程 `http(s)://` src 改写为 `/image-proxy?url=…`；嵌入式 `readonly`
   转写组件、`document`/导出模式以及同源/data/本地图均不变。代理失败仍回退现有 alt
   占位。
+- Managed 网关：`managed-web-serve.ts` 在其强制 `bearerAuth` 之后挂载同一懒路由，
+  Managed Web Shell 的交互转写经网关中继而非打死 404。普通 `<img>` 加载无法携带
+  bearer，故配置 token 的面（daemon token 模式与 Managed 网关）远程图仍回退 alt
+  占位块；挂载服务于带鉴权客户端并保持面的一致。
 - 复制保真：渲染的 `<img>` 带 `data-markdown-image-src`（原始 URL）；
   turndown `image` 规则优先读它，选区复制重建原始引用而非中继 URL。该规则
   镜像 turndown 内置的 escaping/归一化（alt 元字符、目的地空格/括号、引号
@@ -51,14 +57,17 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
 ## 范围与限制
 
 进程级路由，无工作区/会话选择器。远程 daemon 模式下中继跑在提供 shell 的
-daemon 上。开发服务器若无该路由则代理 404，回退占位。不新增设置。地址校验在
-fetch 前解析 DNS 但不固定解析 IP，故 rebinding 解析器可能校验时答公网、fetch
-时答私网。drive-by 面在于默认无 token 的回环模式：任意网页可嵌
+daemon 上。开发服务器若无该路由则代理 404，回退占位。不新增设置。地址校验只解析
+一次 DNS，并经 undici connect lookup 把校验地址固定到上游 socket（每个校验跳一个
+pinned dispatcher），故 rebinding 解析器无法校验时答公网、connect 时答私网。
+drive-by 面在于默认无 token 的回环模式：任意网页可嵌
 `<img src="http://127.0.0.1:<port>/image-proxy?url=…">`，图片加载不带 `Origin`，
 origin 墙不适用。拒绝跨站 `Sec-Fetch-Site` 以在发送 fetch metadata 的浏览器上
 关闭该面；不带该头的遗留浏览器仍暴露于盲 GET/可达性 oracle（响应字节不可
 外泄：content-type 门、无 CORS 头）。配置 token 的部署以 401 阻断 drive-by。
-残余 rebinding 窗口在上述边界下被接受，而非仅因 bearer。保留网段清单目前与
+端到端 rebinding 交换未在测试中做 wire 复现（需受控权威解析器）；pin 的实证为：
+对系统 DNS 无法解析的主机名做真实 socket connect、逐跳 dispatcher 新鲜度、以及
+daemon 与 Managed 网关两侧的真实公网图中继。保留网段清单目前与
 `packages/network-policy` 对齐但本地维护（本路由容忍明文 `http:` 且须拒绝回环，
 共享策略并不如此）；把两者收敛为单一容忍 http 的公网判定属后续工作，故今后仅
 加到 `network-policy` 的网段需在此同步补充。
@@ -75,6 +84,11 @@ site-local、文档段 IPv6 在默认端口与重定向跳被拒绝，公网 IPv
 被中止；debug 拒绝日志脱敏 URL userinfo（含空格与畸形 host）；TCP socket 背压、
 背压空闲超时唤醒与慢但持续推进跨过 `timeoutMs` 完整下发；跨站拒绝/同源放行；
 `interactive` 改写、`readonly` 不改写、无 authority 的 `https:foo` 不代理，以及
-复制保真与 escaping。
+复制保真与 escaping。Pinned connect：`createPinnedLookup` 只产出校验地址、对其余
+主机名以 `ENOTFOUND` 拒绝；带 pinned lookup 的真实 undici `Agent` 能对系统 DNS
+无法解析的主机名连通本地服务器；abort 请求 signal 会终止 pinned 上游拉取；
+每个校验跳获得新鲜 dispatcher。Managed 网关：路由位于 `bearerAuth` 与 catch-all
+404 之间（无鉴权/错 bearer 401，浏览器 token 下私网 400、跨站 403，控制面零触达）。
 E2E：真实 daemon + WebKit，含远程图的助手 markdown 经 `/image-proxy` 加载且
-`naturalWidth>0`，浏览器对远程主机零请求。
+`naturalWidth>0`，浏览器对远程主机零请求；真实 Managed 网关带浏览器 token 中继
+公网图（200、`image/png`、`nosniff`），并拒绝无鉴权/私网/跨站探测。

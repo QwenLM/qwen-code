@@ -9,12 +9,13 @@ import { createServer, type Server } from 'node:http';
 import { connect } from 'node:net';
 import { setTimeout as wait } from 'node:timers/promises';
 import express from 'express';
+import { Agent } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   resetDebugLoggingState,
   setDebugLogSession,
 } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { registerImageProxyRoutes } from './image-proxy.js';
+import { createPinnedLookup, registerImageProxyRoutes } from './image-proxy.js';
 
 vi.mock('node:dns/promises', () => ({
   lookup: vi.fn(async (host: string, _opts?: object) => {
@@ -603,5 +604,150 @@ describe('GET /image-proxy', () => {
       headers: { 'Sec-Fetch-Site': 'same-origin' },
     });
     expect(same.status).toBe(200);
+  });
+
+  it('pins a fresh undici dispatcher per validated hop', async () => {
+    const spy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://example.com/final.png' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(PNG, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      );
+    expect((await get('https://example.com/start.png')).status).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const first = spy.mock.calls[0]![1] as RequestInit & {
+      dispatcher?: unknown;
+    };
+    const second = spy.mock.calls[1]![1] as RequestInit & {
+      dispatcher?: unknown;
+    };
+    expect(first.dispatcher).toBeInstanceOf(Agent);
+    expect(second.dispatcher).toBeInstanceOf(Agent);
+    // Each hop re-validates and re-pins; a shared dispatcher would keep the
+    // first hop's address for later hops.
+    expect(first.dispatcher).not.toBe(second.dispatcher);
+  });
+});
+
+describe('createPinnedLookup', () => {
+  const pin = {
+    hostname: 'rebind.example',
+    address: '93.184.216.34',
+    family: 4,
+  };
+
+  it('yields only the validated address for the validated hostname', async () => {
+    const lookupFn = createPinnedLookup(pin);
+    const one = await new Promise<{ address: string; family: number }>(
+      (resolve, reject) =>
+        lookupFn(pin.hostname, {}, (error, address, family) =>
+          error
+            ? reject(error)
+            : resolve({ address: address as string, family: family as number }),
+        ),
+    );
+    expect(one).toEqual({ address: pin.address, family: 4 });
+    const all = await new Promise<Array<{ address: string; family: number }>>(
+      (resolve, reject) =>
+        lookupFn(pin.hostname, { all: true }, (error, addresses) =>
+          error
+            ? reject(error)
+            : resolve(addresses as Array<{ address: string; family: number }>),
+        ),
+    );
+    expect(all).toEqual([{ address: pin.address, family: 4 }]);
+  });
+
+  it('refuses a hostname other than the validated one', async () => {
+    const lookupFn = createPinnedLookup(pin);
+    const error = await new Promise<NodeJS.ErrnoException>((resolve) =>
+      lookupFn('other.example', {}, (err) =>
+        resolve(err as NodeJS.ErrnoException),
+      ),
+    );
+    expect(error.code).toBe('ENOTFOUND');
+  });
+
+  it('connects to the pinned address even when system DNS cannot resolve', async () => {
+    // Real socket, no egress: the hostname does not exist in system DNS, so
+    // only the pinned connect lookup can reach the local server.
+    const pinServer = createServer((_req, res) => {
+      res.setHeader('content-type', 'image/png');
+      res.end(PNG);
+    });
+    await new Promise<void>((ok) => pinServer.listen(0, '127.0.0.1', ok));
+    const addr = pinServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const dispatcher = new Agent({
+      connect: {
+        lookup: createPinnedLookup({
+          hostname: 'nonexistent.invalid',
+          address: '127.0.0.1',
+          family: 4,
+        }),
+      },
+    });
+    try {
+      const init: RequestInit & { dispatcher: Agent } = { dispatcher };
+      const res = await clientFetch(
+        `http://nonexistent.invalid:${port}/a.png`,
+        init,
+      );
+      expect(res.status).toBe(200);
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(PNG);
+    } finally {
+      await dispatcher.destroy();
+      await new Promise<void>((ok) => pinServer.close(() => ok()));
+    }
+  });
+
+  it('aborts a pinned upstream pull when the request signal fires', async () => {
+    let upstreamClosed = false;
+    const slowServer = createServer((_req, res) => {
+      res.setHeader('content-type', 'image/png');
+      res.write(PNG);
+      res.once('close', () => {
+        upstreamClosed = true;
+      });
+      // Body stays open so the abort, not completion, ends the pull.
+    });
+    await new Promise<void>((ok) => slowServer.listen(0, '127.0.0.1', ok));
+    const addr = slowServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const dispatcher = new Agent({
+      connect: {
+        lookup: createPinnedLookup({
+          hostname: 'nonexistent.invalid',
+          address: '127.0.0.1',
+          family: 4,
+        }),
+      },
+    });
+    const controller = new AbortController();
+    try {
+      const init: RequestInit & { dispatcher: Agent; signal: AbortSignal } = {
+        dispatcher,
+        signal: controller.signal,
+      };
+      const pending = clientFetch(
+        `http://nonexistent.invalid:${port}/slow.png`,
+        init,
+      ).catch(() => null);
+      await wait(50);
+      controller.abort();
+      await pending;
+      await vi.waitFor(() => expect(upstreamClosed).toBe(true));
+    } finally {
+      await dispatcher.destroy();
+      await new Promise<void>((ok) => slowServer.close(() => ok()));
+    }
   });
 });
