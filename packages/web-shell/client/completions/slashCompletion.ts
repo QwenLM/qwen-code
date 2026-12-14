@@ -412,7 +412,15 @@ function compareSlashCommands(
   if (priority !== 0) return priority;
   const order = compareCommandsByCategory(a, b, categoryOrder);
   if (order !== 0) return order;
-  return query ? comparePrefixFirst(a.name, b.name, query) : 0;
+  if (query) return comparePrefixFirst(a.name, b.name, query);
+  // Skills are the one category re-sourced while the menu is open: they arrive
+  // first from the session catalog and then from the workspace snapshot, which
+  // sorts by name. Ranking them by the source array's order instead would move
+  // the rows under a pointer already aimed at one of them. Other categories
+  // keep their curated order.
+  return getCommandDisplayCategory(a) === 'skill'
+    ? a.name.localeCompare(b.name)
+    : 0;
 }
 
 function hasSubcommandPicker(
