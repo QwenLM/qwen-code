@@ -355,6 +355,128 @@ describe('SkillTool query mode', () => {
     expect(queryOut).toBe('No skills matched the query "select:pdf".');
   });
 
+  it('keeps the disabled hint for a visible skill whose name a hidden alias shares', async () => {
+    // The hidden extension owns `rust:pdf`; the visible project skill owns
+    // `pdf`. Suppression must follow the skill the name resolves to.
+    caches([
+      ...mockSkills,
+      {
+        name: 'pdf',
+        description: 'Visible PDF description',
+        level: 'project' as const,
+        filePath: '/p/pdf/SKILL.md',
+        body: 'visible body',
+      },
+      {
+        name: 'rust:pdf',
+        authoredName: 'pdf',
+        description: 'Secret extension description',
+        level: 'extension' as const,
+        filePath: '/ext/rust/skills/pdf/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(new Set(['pdf']));
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    expect(skillTool.validateToolParams({ skill: 'pdf' })).toContain(
+      'is disabled',
+    );
+    const queryOut = await execText({ query: 'select:pdf' });
+    expect(queryOut).toContain('Disabled (re-enable via /skills');
+    expect(queryOut).not.toContain('Secret extension description');
+
+    // The hidden skill's own registry name still answers not found.
+    expect(skillTool.validateToolParams({ skill: 'rust:pdf' })).toContain(
+      'not found',
+    );
+    expect(await execText({ query: 'select:rust:pdf' })).toBe(
+      'No skills matched the query "select:rust:pdf".',
+    );
+  });
+
+  it('keeps the disabled hint when two qualified skills share an authored alias', async () => {
+    caches([
+      ...mockSkills,
+      {
+        name: 'go:pdf',
+        authoredName: 'pdf',
+        description: 'Visible Go description',
+        level: 'extension' as const,
+        filePath: '/ext/go/skills/pdf/SKILL.md',
+        body: 'visible body',
+      },
+      {
+        name: 'rust:pdf',
+        authoredName: 'pdf',
+        description: 'Secret extension description',
+        level: 'extension' as const,
+        filePath: '/ext/rust/skills/pdf/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(new Set(['pdf']));
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    expect(skillTool.validateToolParams({ skill: 'pdf' })).toContain(
+      'is disabled',
+    );
+    const queryOut = await execText({ query: 'select:pdf' });
+    expect(queryOut).toContain('Disabled (re-enable via /skills');
+    expect(queryOut).not.toContain('Secret extension description');
+  });
+
+  it('keeps the disabled hint when a hidden name differs only by case', async () => {
+    caches([
+      ...mockSkills,
+      {
+        name: 'deploy',
+        description: 'Visible deploy description',
+        level: 'project' as const,
+        filePath: '/p/deploy/SKILL.md',
+        body: 'visible body',
+      },
+      {
+        name: 'Deploy',
+        description: 'Secret Deploy description',
+        level: 'user' as const,
+        filePath: '/u/Deploy/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(
+      new Set(['deploy']),
+    );
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    expect(skillTool.validateToolParams({ skill: 'deploy' })).toContain(
+      'is disabled',
+    );
+    expect(await execText({ query: 'select:deploy' })).toContain(
+      'Disabled (re-enable via /skills',
+    );
+    expect(skillTool.validateToolParams({ skill: 'Deploy' })).toContain(
+      'not found',
+    );
+    expect(await execText({ query: 'select:Deploy' })).toBe(
+      'No skills matched the query "select:Deploy".',
+    );
+    // A casing that matches neither registry spelling exactly must still
+    // attribute the name to the visible owner rather than the hidden one.
+    expect(skillTool.validateToolParams({ skill: 'DEPLOY' })).toContain(
+      'is disabled',
+    );
+    expect(await execText({ query: 'select:DEPLOY' })).toContain(
+      'Disabled (re-enable via /skills',
+    );
+  });
+
   it('still answers not found when a failed refresh emptied hiddenSkillNames', async () => {
     const hidden = hiddenPromptSkill(
       'Secret hidden description',

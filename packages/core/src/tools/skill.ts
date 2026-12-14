@@ -132,29 +132,47 @@ function autofixPrInactiveHint(config: Config): string {
 }
 
 /**
- * Lower-cased spellings of every author-hidden skill, for suppression only —
- * never for display. The collected `hiddenSkillNames` alone misses two states
- * that must still answer "not found": a pinned turn snapshot admits only
- * enabled skills, so a hidden skill the user also disabled never reaches it;
- * and `refreshSkills` empties the set when a discovery refresh fails. The live
- * discovery cache covers both, and `skillRestrictionNames` adds the authored
- * spelling so an extension skill disabled as `pdf` is suppressed as well as
- * `rust:pdf`.
+ * Decides whether a requested name belongs to an author-hidden skill, so the
+ * disabled-by-user hint can be withheld for it. Suppression follows the skill
+ * the name resolves to, never a flat set of spellings: an extension's authored
+ * alias (`pdf` for a hidden `rust:pdf`) must not swallow the hint of a visible
+ * skill that owns `pdf`, and a hidden `Deploy` must not swallow `deploy`.
+ *
+ * The live discovery cache is consulted because the collected
+ * `hiddenSkillNames` misses two states that must still answer "not found": a
+ * pinned turn snapshot admits only enabled skills, so a hidden skill the user
+ * also disabled never reaches it, and `refreshSkills` empties the set when a
+ * discovery refresh fails. The collected set remains the fallback for a skill
+ * that left the cache after the last refresh. Matching only — never display.
  */
-function authorHiddenSpellings(
+function authorHiddenResolver(
   skillManager: SkillManager,
   hiddenSkillNames: ReadonlySet<string>,
-): Set<string> {
-  const spellings = new Set(
+): (name: string) => boolean {
+  const cached = skillManager.getCachedSkills?.() ?? [];
+  const collected = new Set(
     [...hiddenSkillNames].map((name) => name.toLowerCase()),
   );
-  for (const skill of skillManager.getCachedSkills?.() ?? []) {
-    if (!skill.disableModelInvocation) continue;
-    for (const spelling of skillRestrictionNames(skill)) {
-      spellings.add(spelling);
+  return (name) => {
+    // Exact registry spelling wins, so `Deploy` and `deploy` stay distinct.
+    const exact = cached.find((skill) => skill.name === name);
+    if (exact) return exact.disableModelInvocation === true;
+    const lower = name.toLowerCase();
+    const owners = cached.filter((skill) => skill.name.toLowerCase() === lower);
+    if (owners.length > 0) {
+      return owners.every((skill) => skill.disableModelInvocation === true);
     }
-  }
-  return spellings;
+    // No skill owns the name. An authored alias hides it only while every
+    // claimant is hidden — a visible `go:pdf` keeps its hint even when a
+    // hidden `rust:pdf` ships the same authored `pdf`.
+    const claimants = cached.filter((skill) =>
+      skillRestrictionNames(skill).includes(lower),
+    );
+    if (claimants.length > 0) {
+      return claimants.every((skill) => skill.disableModelInvocation === true);
+    }
+    return collected.has(lower);
+  };
 }
 
 function logSkillNotRestored(skill: SkillConfig, reason: string): void {
@@ -452,10 +470,10 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // `fileBasedSkillNames` exclusion in `refreshSkills`, a disabled skill
     // no longer shadows a same-named non-skill command, and we don't want
     // this branch to block the legitimate command path.
-    const isAuthorHidden = authorHiddenSpellings(
+    const isAuthorHidden = authorHiddenResolver(
       this.skillManager,
       this.hiddenSkillNames,
-    ).has(params.skill.toLowerCase());
+    )(params.skill);
     if (
       !isAuthorHidden &&
       (this.config.getDisabledSkillNames().has(params.skill.toLowerCase()) ||
@@ -967,7 +985,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     if (notFound.length > 0) {
       const cachedSkills = this.skillManager.getCachedSkills?.();
       const disabledNames = this.config.getDisabledSkillNames?.();
-      const hiddenLower = authorHiddenSpellings(
+      const isAuthorHidden = authorHiddenResolver(
         this.skillManager,
         hiddenSkillNames ?? new Set<string>(),
       );
@@ -975,7 +993,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         if (pendingConditionalSkillNames.has(name)) {
           gated.push(name);
         } else if (
-          !hiddenLower.has(name.toLowerCase()) &&
+          !isAuthorHidden(name) &&
           (disabledNames?.has(name.toLowerCase()) ||
             cachedSkills?.some(
               (s) =>
