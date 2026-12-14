@@ -6,22 +6,22 @@
 
 - Status: In progress — **PR 1** (worktree ownership, worktree handoff, transcript/export routes, shared helper foundation, and route-table parity guard) implemented; **PR 2–5** planned as follow-up extractions.
 - Date: 2026-12-13
-- Baseline: `origin/main` `c5ca64ba534c` (`packages/cli/src/serve/routes/session.ts` at 14,180 lines against ratchet ceiling 14,198; 18 lines of headroom). The split was first authored against `ab4b5d675d7d` and re-derived from main's content on each sync.
+- Baseline: `origin/main` `afe17c296f96` (`packages/cli/src/serve/routes/session.ts` at 14,180 lines). The split was first authored against `ab4b5d675d7d` and re-derived from main's content on each sync.
 - Scope: `packages/cli/src/serve/routes/session.ts` and new internal domain route modules under `packages/cli/src/serve/routes/session/`.
 
 ## Problem
 
-`packages/cli/src/serve/routes/session.ts` is pinned in `scripts/ts-file-size-ratchet.json` (ceiling 14,198 lines, threshold 5,000 lines). Although 16 small helper/sub-route files (`session-*.ts`) have been extracted over time, `registerSessionRoutes()` still spans ~13,490 lines in a single function registering 132 Express routes (including nested sub-registrars) alongside ~2,000 lines of closure helpers.
+`packages/cli/src/serve/routes/session.ts` is a 14,180-line production module, far above the file-size guard's 5,000-line hard limit and 2,000-line soft target. Although 16 small helper/sub-route files (`session-*.ts`) have been extracted over time, `registerSessionRoutes()` still spans ~13,490 lines in a single function registering 132 Express routes (including nested sub-registrars) alongside ~2,000 lines of closure helpers.
 
-Because every session-related daemon PR touches this file and ratchet ceilings only move downward, routine bugfixes and features repeatedly hit the file-size gate in `Lint & Static`, forcing emergency piecemeal extractions (such as `#20305` and the follow-up import fix `#20290`).
+Because every session-related daemon PR touches this file, routine bugfixes and features keep growing it. Under the static-manifest guard that governed this work when it started, ceilings only moved downward, so unrelated PRs repeatedly hit the gate in `Lint & Static` and forced emergency piecemeal extractions (such as `#20305` and the follow-up import fix `#20290`). Upstream has since replaced that manifest with a diff-scoped guard (`#20461`), which budgets per-PR growth instead; the structural problem this design addresses is unchanged.
 
-At the same time, `packages/cli/src/serve/server.ts` is itself at its ratchet ceiling (4,961 lines against 4,962 at `c5ca64ba534c` and at this head — 1 line of headroom), so it cannot absorb the registrations either. The prohibition on moving them up is recorded at the registration site in `routes/session.ts`, above the `registerSessionTitleSuggestionRoutes` call; `server.ts` states the complementary rule that it stays the assembly point for middleware order.
+At the same time, `packages/cli/src/serve/server.ts` is itself a 4,961-line module just under the 5,000-line hard limit, so it cannot absorb the registrations either. The prohibition on moving them up is recorded at the registration site in `routes/session.ts`, above the `registerSessionTitleSuggestionRoutes` call; `server.ts` states the complementary rule that it stays the assembly point for middleware order.
 
 ## Goals and non-goals
 
 Goals:
 
-- Break `registerSessionRoutes()` into cohesive, domain-scoped modules under `packages/cli/src/serve/routes/session/` so every resulting module stays well below 1,500 lines (comfortably under both the current 5,000-line ratchet threshold and future tightening targets).
+- Break `registerSessionRoutes()` into cohesive, domain-scoped modules under `packages/cli/src/serve/routes/session/` so every resulting module stays well below 1,500 lines — under the guard's 2,000-line soft target, not merely its 5,000-line hard limit.
 - Preserve `packages/cli/src/serve/routes/session.ts` as a thin compatibility facade keeping the exact `registerSessionRoutes(app, deps)` signature, return value (`{ resolveSubagentSessionRuntime }`), and testing exports (`workspaceTranscriptCursorExceedsLimitForTesting`, `serializeWorkspaceTranscriptResponseForTesting`), requiring zero edits to `packages/cli/src/serve/server.ts` or existing route-integration tests.
 - Keep behavior, HTTP status/error contracts, route ownership/trust enforcement, middleware (`mutate` / `mutate({ strict: true })`), and Express route registration order 100% identical.
 - Land the decomposition in small, zero-behavior-change PRs to minimize merge-queue conflicts and avoid losing concurrent upstream edits to `routes/session.ts`.
@@ -52,7 +52,7 @@ Only one cross-domain handler delegation exists: `POST /session/:id/worktree-res
 
 ### Target module layout
 
-All extracted internal modules live under `packages/cli/src/serve/routes/session/` (`kebab-case.ts`, ESM with `.js` import specifiers, direct core subpath imports; recursively scanned by `scripts/ts-file-size-ratchet.mjs`):
+All extracted internal modules live under `packages/cli/src/serve/routes/session/` (`kebab-case.ts`, ESM with `.js` import specifiers, direct core subpath imports; scored by the diff-scoped `scripts/ts-file-size-ratchet.mjs`):
 
 1. **PR 1 (implemented in this change)**:
    - `session/shared.ts`: pure helpers shared by two or more modules (`isValidGitBranchName`, `isSessionNotFoundError`, `sendConversationRuntimeError`) and shared multi-consumer callback types (`CaptureRuntimeGenerationAssertion`, `ResolveRuntimeForSessionRestore`, `RunOwnerRuntimeActivity`).
@@ -60,12 +60,11 @@ All extracted internal modules live under `packages/cli/src/serve/routes/session
    - `session/worktree-handoff-routes.ts`: `POST /session/:id/worktree-handoff` and its `HANDOFF_RESTORE_NOTE_*` constants (imports `createWorktreeOwnershipTargetResolver` directly from `worktree-ownership-routes.ts`).
    - `session/transcript-routes.ts`: private cursor-codec cache, `redactSdkSurfaceEvent`, `readDaemonLocalTranscriptPage`, `handleSessionExport`, `workspaceTranscriptCursorExceedsLimit`, nested `registerAgentTranscriptRoute`, and 11 routes (3 export, 2 transcript, 1 agent-transcript, 1 tool-calls, 2 turn-hooks, 2 turn-index). It consumes the shared `withRequestAbortSignal` from `server/request-helpers.ts` rather than defining its own.
    - `packages/cli/src/serve/routes/session-route-table.test.ts`: golden registration guard asserting all 132 routes in exact order, handler count, and `mutate` mode (`none` / `default` / `strict`).
-   - `scripts/ts-file-size-ratchet.json`: lower the `packages/cli/src/serve/routes/session.ts` ceiling to match the reduced line count.
 
 2. **PR 2 (planned)**: `session/topology-routes.ts` (`move`, `subagents`, `branch`, `side-task`, `fork`, `sub-sessions`, `cd`, `retirements`) and `session/discovery-recovery-routes.ts` (`sessions`, `sessions/search`, `live-state`, `sessions/recovery`, `recovery/continue`, `session-info` with private `restartRecoveryCache`).
 3. **PR 3 (planned)**: `session/prompt-attachment-routes.ts` (`attachment-uploads`, `attachments`, `prompt`, `generate`, `heartbeat`, `detach`, `cancel` with private `skillPreparations`), `session/artifact-routes.ts` (`artifact-library`, `/session/:id/artifacts/*` with private `workspaceArtifactCaches`), and `session/inspection-routes.ts` (`status`, `context`, `context-usage`, `stats`, `supported-commands`, `tasks`, `agents`, `agent-trace`, `saved-workflows`, `lsp`, `mcp-app`, `generated-ui`, `resources`, `hooks`, `sources`, `goal`, `continue`).
 4. **PR 4 (planned)**: `session/organization-batch-routes.ts` (`DELETE /session/:id`, batch `delete`/`archive`/`unarchive`, `metadata`, `organization`, `session-groups`) and `session/turn-control-routes.ts` (`model`, `feedback`, `config-option`, `recap`, `mod-row`, `btw` with private `btwStreams`, `mid-turn-messages`, `pending-prompts`, `turns/current`, `turns/:promptId`, `shell`, `message-groups`, `messages/delete`, `rewind`, `approval-mode`, `language`).
-5. **PR 5 (planned)**: extract shared runtime/ownership resolvers (`session/runtime-resolvers.ts`) and `session/lifecycle-routes.ts` (`POST /session`, `/load`, `/resume`), shrinking `routes/session.ts` to a ~150-line facade and removing its pin from `scripts/ts-file-size-ratchet.json`.
+5. **PR 5 (planned)**: extract shared runtime/ownership resolvers (`session/runtime-resolvers.ts`) and `session/lifecycle-routes.ts` (`POST /session`, `/load`, `/resume`), shrinking `routes/session.ts` to a ~150-line facade, well under the guard's soft target.
 
 ### Route ownership and ordering invariants
 
@@ -86,5 +85,5 @@ For PR 1 (and repeated for each follow-up PR):
 1. `packages/cli/src/serve/routes/session-route-table.test.ts` passes. It reads the Express router stack (not wrapped `app.<verb>` calls), so it observes every registration shape, and pins the 132 `(method, path, handlers, mutate)` tuples in order, one terminal handler per route, and both `*ForTesting` exports. The fixture's provenance is recorded in the test file: it was derived from the pre-split monolith at `ab4b5d675d7d` and re-derived from the router stack after each main sync (currently 132 routes, including the `turn-chapter-title` route main added), matching the pre-split table each time. A green run thereafter proves head == fixture; it does not re-derive the base on every run. It also does not fingerprint anonymous handler bodies, so exchanging two distinct inline handlers between paths is outside its reach.
 2. Existing route suites pass without modification: `session-worktree-reset.test.ts`, `session-worktree-restore.test.ts`, `session-worktree-branch.test.ts`, `session-worktree-handoff.test.ts`, `session-worktree-custom-root.test.ts`, `session-persisted-index-trust.test.ts`, `session-pr-refresh-route.test.ts`, `session-telemetry.test.ts`, `multi-workspace-sessions.test.ts`, `server/session-list-worktree-workspace.test.ts`, and `server/telemetry-catalog.test.ts`.
 3. `npm run build && npm run typecheck` passes cleanly across all workspace packages.
-4. `node scripts/ts-file-size-ratchet.mjs` and `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` pass, with `scripts/ts-file-size-ratchet.json` lowered for `packages/cli/src/serve/routes/session.ts` and every new module under 1,500 lines.
+4. `node scripts/ts-file-size-ratchet.mjs --base origin/main --head HEAD` and `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` pass. The guard is diff-scoped (`#20461` removed the static manifest), so it scores this PR's own delta: the session route module shrinks and every new module stays under 1,500 lines. Passing the base explicitly matters — the default merge-base of a branch that has just merged main scores the incoming upstream changes instead of this PR's.
 5. ESLint and Prettier pass on all added and modified files.

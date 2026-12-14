@@ -92,6 +92,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
   type RefObject,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -206,6 +207,8 @@ import {
   type TranscriptViewportProps,
 } from './components/TranscriptViewport';
 import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
+import { SessionPreview } from './components/SessionPreview';
+import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
@@ -708,6 +711,7 @@ import {
   isAcpChildCapacityError,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
+import { branchSavedSession } from './daemon/session/branch-saved-session';
 import { mapSupportedCommands } from './daemon/session/mappers';
 import {
   copyFromLastAssistantMessage,
@@ -1298,6 +1302,7 @@ type LiveMessageListProps = Omit<
   baselineBlocks: readonly DaemonTranscriptBlock[];
   baselineSummary?: DaemonTranscriptBlockChangeSummary;
   baselineMessages: Message[];
+  preview?: ReactNode;
   pendingWelcomeMessage?: Message | null;
   recapMessage: LocalAnchoredMessage | null;
   messagesRef: { current: Message[] };
@@ -1311,6 +1316,7 @@ const LiveMessageList = memo(
       baselineBlocks,
       baselineSummary,
       baselineMessages,
+      preview,
       pendingWelcomeMessage,
       recapMessage,
       messagesRef,
@@ -1360,6 +1366,7 @@ const LiveMessageList = memo(
       onTranscriptChange?.(live.blocks);
     }, [live.blocks, onTranscriptChange]);
 
+    if (preview) return preview;
     return (
       <TranscriptViewport
         {...props}
@@ -4400,8 +4407,11 @@ export function App({
       pendingRewind.recover?.();
     }
   }, [pendingRewind, rewindSyncBlocked, logicalSessionKey]);
+  const transcriptHistory = useTranscriptHistory();
+  const recent = useRecentSession(connection, blocks, transcriptHistory);
   const sessionWriteBlocked =
-    Boolean(connection.loadingTranscript) || rewindSyncBlocked;
+    Boolean(connection.loadingTranscript || recent.preview) ||
+    rewindSyncBlocked;
   const sessionWriteBlockedRef = useRef(sessionWriteBlocked);
   const sessionWriteBlockGenerationRef = useRef(0);
   if (sessionWriteBlocked && !sessionWriteBlockedRef.current) {
@@ -4416,7 +4426,6 @@ export function App({
     };
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
-  const transcriptHistory = useTranscriptHistory();
   const workspace = useWorkspace();
   const modelPreferencesSupported =
     standalone &&
@@ -18222,15 +18231,13 @@ export function App({
           // whether or not the follow-up switch completes.
           if (result.sourceWarnings?.length)
             pushToast('warning', result.sourceWarnings.join(' '));
+          if (sourceWorkspaceCwd) {
+            sessionCatalogController.invalidateWorkspace(sourceWorkspaceCwd);
+          }
           if (
             !result.switchStarted ||
             (await result.switchCompleted) === false
           ) {
-            // The branch metadata was already published even when its
-            // switch was refused or aborted.
-            if (sourceWorkspaceCwd) {
-              sessionCatalogController.invalidateWorkspace(sourceWorkspaceCwd);
-            }
             return;
           }
           store.dispatch([
@@ -18405,6 +18412,8 @@ export function App({
 
   const composerFocusRequestRef = useRef(0);
   const sessionOpenInvocationRef = useRef(0);
+  const workspaceClientRef = useRef(workspace.client);
+  workspaceClientRef.current = workspace.client;
   const scheduleChatFocus = useCallback(
     (focus: () => void, sessionId?: string) => {
       const request = ++composerFocusRequestRef.current;
@@ -19880,6 +19889,83 @@ export function App({
     ],
   );
 
+  const selectCurrentSidebarSession = useCallback(() => {
+    setManagedHome(false);
+    closeMobileDrawer();
+    splitFoldedByShrinkRef.current = false;
+    returnToChat();
+  }, [closeMobileDrawer, returnToChat]);
+
+  const handleSidebarBranchSession = useCallback(
+    async (sessionId: string, workspaceCwd: string) => {
+      const current = connectionRef.current;
+      if (
+        workspaceContextActive &&
+        current.sessionId === sessionId &&
+        current.workspaceCwd === workspaceCwd
+      ) {
+        selectCurrentSidebarSession();
+        await branchCurrentSession({});
+        return;
+      }
+      if (overloadPausedRef.current && !managedModeRef.current) {
+        pushToast(
+          'warning',
+          overloadDetailRef.current ?? t('sidebar.overloadPaused'),
+        );
+        return;
+      }
+      const client = workspace.client;
+      const owner = sessionOwnerGuard.capture();
+      const invocation = sessionOpenInvocationRef.current;
+      const historyRevision = navigationRef.current?.historyRevision;
+      try {
+        await branchSavedSession(
+          client,
+          sessionId,
+          workspaceCwd,
+          async (branch) => {
+            sessionCatalogController.invalidateWorkspace(workspaceCwd);
+            if (
+              !appMountedRef.current ||
+              !owner.isCurrent() ||
+              connectionRef.current.sessionId !== current.sessionId ||
+              client !== workspaceClientRef.current ||
+              invocation !== sessionOpenInvocationRef.current ||
+              historyRevision !== navigationRef.current?.historyRevision
+            )
+              return;
+            if (branch.sourceWarnings?.length) {
+              pushToast('warning', branch.sourceWarnings.join(' '));
+            }
+            showChat();
+            try {
+              await loadSidebarSession(branch.sessionId, workspaceCwd);
+            } catch (error) {
+              if (!isAbortError(error))
+                pushToast('error', t('branch.openFailed'));
+            }
+          },
+        );
+      } catch (error) {
+        sessionCatalogController.invalidateWorkspace(workspaceCwd);
+        throw error;
+      }
+    },
+    [
+      branchCurrentSession,
+      loadSidebarSession,
+      pushToast,
+      selectCurrentSidebarSession,
+      sessionCatalogController,
+      sessionOwnerGuard,
+      showChat,
+      t,
+      workspace.client,
+      workspaceContextActive,
+    ],
+  );
+
   const openSessionFromArtifactLibrary = useCallback(
     (
       sessionId: string,
@@ -19925,6 +20011,15 @@ export function App({
       workspaceActions,
     ],
   );
+
+  const retrySessionPreview = () => {
+    const { sessionId, workspaceCwd, sessionContext } = connection;
+    if (sessionId) {
+      void loadSidebarSession(sessionId, workspaceCwd, sessionContext).catch(
+        () => undefined,
+      );
+    }
+  };
 
   const handleRetryStandaloneSession = useCallback(() => {
     const sessionId = connectionRef.current.sessionId;
@@ -20410,8 +20505,6 @@ export function App({
   // rejects if the bound session can't be opened (archived/deleted), supersedes,
   // or times out — so the caller only records the run after it truly happened,
   // never on a failed session switch. Only one bound run waits at a time.
-  const boundRunRuntimeClientRef = useRef(workspace.client);
-  boundRunRuntimeClientRef.current = workspace.client;
   const pendingBoundRunRef = useRef<{
     sessionId: string;
     logicalSessionKey?: string;
@@ -20502,7 +20595,7 @@ export function App({
         let targetSessionId: string | undefined;
         let sawTargetSessionConnected = false;
         const scheduledScopeIsCurrent = () => {
-          if (taskRuntimeClient !== boundRunRuntimeClientRef.current) {
+          if (taskRuntimeClient !== workspaceClientRef.current) {
             return false;
           }
           if (scheduledScope) {
@@ -20705,7 +20798,7 @@ export function App({
     const pending = pendingBoundRunRef.current;
     const conn = connectionRef.current;
     if (!pending || pending.dispatchStarted) return;
-    if (pending.runtimeClient !== boundRunRuntimeClientRef.current) {
+    if (pending.runtimeClient !== workspaceClientRef.current) {
       clearPendingBoundRun(pending.sessionId);
       pending.reject(
         createScheduledTaskCancellation('Bound run runtime was replaced'),
@@ -20973,7 +21066,7 @@ export function App({
     const conn = connectionRef.current;
     if (!pending) return;
     if (
-      pending.runtimeClient !== boundRunRuntimeClientRef.current ||
+      pending.runtimeClient !== workspaceClientRef.current ||
       sessionOpenInvocationRef.current !== pending.invocation ||
       pendingSessionContextRef.current?.kind !== 'workspace' ||
       pendingSessionContextRef.current.cwd !== pending.targetCwd
@@ -21211,7 +21304,7 @@ export function App({
             prompt: request.prompt,
             targetCwd,
             invocation,
-            runtimeClient: boundRunRuntimeClientRef.current,
+            runtimeClient: workspaceClientRef.current,
             carriedManualTitleToken,
             resolve,
             reject,
@@ -21278,7 +21371,7 @@ export function App({
   const openAutofixPrWatch = useCallback(
     async (entry: IndexedAutofixPrWatch): Promise<void> => {
       const openSeq = sessionOpenInvocationRef.current;
-      const startClient = boundRunRuntimeClientRef.current;
+      const startClient = workspaceClientRef.current;
       const taskLists = await Promise.all(
         autofixPrWatchWorkspaceIds.map(async (id, index) => {
           const key = autofixPrWatchesKey(id);
@@ -21295,7 +21388,7 @@ export function App({
       );
       if (
         sessionOpenInvocationRef.current !== openSeq ||
-        boundRunRuntimeClientRef.current !== startClient
+        workspaceClientRef.current !== startClient
       ) {
         return;
       }
@@ -28010,6 +28103,7 @@ export function App({
                       historyMode,
                     );
                   }}
+                  onBranchSession={handleSidebarBranchSession}
                   onOpenHostSession={handleOpenHostSession}
                   onLoadStandaloneSession={(sessionId, displayName) => {
                     sidebarStandaloneTitleRef.current = { sessionId, displayName, client: workspace.client };
@@ -28021,12 +28115,7 @@ export function App({
                     pushToast('info', message)
                   }
                   projectFeaturesEnabled={projectFeaturesAvailable}
-                  onSelectCurrentSession={() => {
-                    setManagedHome(false);
-                    closeMobileDrawer();
-                    splitFoldedByShrinkRef.current = false;
-                    returnToChat();
-                  }}
+                  onSelectCurrentSession={selectCurrentSidebarSession}
                   onSessionRenameConfirmed={reconcileCatalogRename}
                   onSessionsDeleted={(sessionIds, meta) => {
                     closeUsageTabs(sessionIds);
@@ -29899,6 +29988,18 @@ export function App({
                               <LiveMessageList
                                 ref={messageListRef}
                                 sessionKey={connection.sessionId}
+                                sessionReading={recent.reading}
+                                preview={recent.preview && (
+                                  <SessionPreview
+                                    snapshot={recent.preview}
+                                    onRetry={
+                                      connection.loadingTranscript ||
+                                      connection.status === 'connected'
+                                        ? undefined
+                                        : retrySessionPreview
+                                    }
+                                  />
+                                )}
                                 baselineBlocks={blocks}
                                 baselineSummary={blockChangeSummary}
                                 baselineMessages={messages}
