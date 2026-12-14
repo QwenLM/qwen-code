@@ -289,6 +289,7 @@ export function buildNeedsHumanPruneContext(
     !options?.lagging &&
     commit !== undefined &&
     commit.oid === pr.headRefOid &&
+    pr.headRefOid === state.lastKnownHeadSha &&
     rollup?.contexts.pageInfo?.hasNextPage !== true;
 
   if (checksLoaded) {

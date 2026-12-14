@@ -42,7 +42,7 @@
    - 非机器人作者继续沿用既有 `classify()` 关联度判定：不可信外部 `User` 粘贴 `<!-- qwen-verify-pr -->` 仍为 `'untrusted'`，绝不提权。
    - 对 `Bot` 的 `issue_comment`，调用 `isActionableTrustedBotReportComment(body, trustedMarkers)`：
      - 默认受信任标记：`<!-- qwen-verify-pr`、`<!-- qwen-triage:verify`、`<!-- qwen-review`，外加经校验的用户配置 `autofixPr.trustedBotReportMarkers`（去空白、长度 `>= 4`、上限 32 条）。
-     - 噪声/生命周期忽略标记优先级最高（在剔除代码块与行内反引号后匹配）：`<!-- td-patrol-ci-fail`、`<!-- qwen-triage lifecycle`、`<!-- qwen-review-ack`、`<!-- qwen-review-fixed-ruling`、`<!-- qwen-review-suggestion-summary`、`<!-- qwen-review-salvaged`、`<!-- qwen-review-deferred`、`<!-- qwen-review docs-only-medium`、`<!-- autofix-eval|rearm|base-updated|milestone`、`<!-- pr-force-push-reminder`。
+     - 噪声/生命周期忽略标记优先级最高（在剔除代码块与行内反引号后匹配）：`<!-- td-patrol-ci-fail`、`<!-- qwen-triage lifecycle`、`<!-- qwen-review-ack`、`<!-- qwen-review-fixed-ruling`、`<!-- qwen-review-suggestion-summary`、`<!-- qwen-review-salvaged`、`<!-- qwen-review-deferred`、`<!-- qwen-review docs-only-medium`、`<!-- autofix-eval|rearm|base-updated|milestone`、`<!-- pr-force-push-reminder`。行首优先级刻意保守：受信任报告若在代码围栏外的行首引用忽略标记，会被按忽略处理，以极端情况下漏唤醒一次换取绝不产生误唤醒。
      - 过滤运行中占位符：头部连续 HTML 注释中含 `<!-- qwen-triage:verify-state=running -->` / `:running` 标记、可见正文为空、或仅含运行中占位文案且无实质 Findings/verdict；正文里引用到的 `verify-state=running` 不会误判已完成报告。
      - 头部含无需行动的终态结论（`passed:merge_ready`、`incomplete:skipped`、`incomplete:cancelled`）返回 `'ignore'`，避免绿灯或取消态误唤醒。
      - 普通机器人（codecov、CLA、dependabot、常规 workflow 摘要）不含受信任标记，保持 `'ignore'`。
@@ -51,6 +51,7 @@
    - `isSameCommentRevision(recorded, current)` 在正文哈希一致且时间戳相等（或单侧因旧 GHES 缺省时间戳）时判等；当双侧均有时间戳且时间戳前进（例如重跑验证后产出相同失败正文）时判为新修订。
    - `AutofixPrState` 与 `AutofixPrGateCursor` 均增加可选字段 `commentRevisions?: Record<string, string>`，并通过 `pruneCommentRevisions()` 保留全部在页 ID 并有界截断离页历史。
    - 在 `buildGateSnapshot()` 与 `buildSnapshot()` 中，受识别的可操作报告评论只要修订水位变化，即使其 `id` 已在 `reportedCommentIds` / `handledCommentIds` 中仍会触发新事件；写入新水位后未再编辑则恢复静默，绝不死循环。
+   - `buildSnapshot()` 默认使用内置标记常量（`buildGateSnapshot()` 同理），保证直接调用不受宿主用户配置影响；真实运行入口（`takeSnapshot`、门控 `runSnapshot`、`replyLocked`）各读取一次 watch profile 并显式传入配置标记。
    - 在 `reply.ts` 中，允许对 `offer.comments` 里的新修订评论重新记录处理，同时对 `handledCommentIds` 去重并同步推进 `state.commentRevisions`。
 
 ### 3.2 `needsHuman` 稳定键去重与自动清出（`needs-human-dedup.ts`）
@@ -90,7 +91,7 @@
    - `round.ts`（`round-begin`）：
      - `auditOnStart` 开启且首轮无外部红灯/评论（`pushCount === 0`、无历史 summary/已处理项、`action === 'wait'` 且非滞后）时输出 `proactiveAuditDue: true`。
      - 对失败 check 名称或已抓取 CI 日志命中已知外部噪声时输出 `ciNoiseHints`（`Check lint gate freshness` 提示优先合并 base branch；`Host load gate` / runner 断连提示非 PR 代码故障避免盲烧 push 预算）。
-     - 输出 `autoCompressRecommended: { threshold, recommended, contextRatio?, hint }`，结合 `autoCompressContextRatio` 与可选 `--context-ratio` / `QWEN_AUTOFIX_PR_CONTEXT_RATIO` 给运行时与前端参考。
+     - 输出 `autoCompressRecommended: { threshold, recommended, contextRatio?, hint }`，结合 `autoCompressContextRatio` 与可选 `--context-ratio` / `QWEN_AUTOFIX_PR_CONTEXT_RATIO` 给运行时与前端参考。该字段刻意在每次 `round-begin` 都输出（未显式配置时报告默认阈值 `0.65` 与静态提示），以便运行时/前端始终拿到当前生效阈值；仅当传入观测上下文占用达到阈值时 `recommended` 才变为 `true`。
 
 ## 4. 约束与验收标准
 

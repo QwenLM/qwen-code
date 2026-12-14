@@ -42,7 +42,7 @@ Field telemetry from the local 4170 daemon running long-lived `/autofix-pr` watc
    - `classify()` continues to evaluate non-bot authors with unchanged association rules — an untrusted external `User` pasting `<!-- qwen-verify-pr -->` remains `'untrusted'` and is never promoted.
    - For `Bot` `issue_comment` nodes, `classify()` consults `isActionableTrustedBotReportComment(body, trustedMarkers)`:
      - Default trusted markers: `<!-- qwen-verify-pr`, `<!-- qwen-triage:verify`, `<!-- qwen-review`, plus validated user markers from `autofixPr.trustedBotReportMarkers` (trimmed, length `>= 4`, capped).
-     - Always-ignored bot markers take precedence (outside fenced/inline code): `<!-- td-patrol-ci-fail`, `<!-- qwen-triage lifecycle`, `<!-- qwen-review-ack`, `<!-- qwen-review-fixed-ruling`, `<!-- qwen-review-suggestion-summary`, `<!-- qwen-review-salvaged`, `<!-- qwen-review-deferred`, `<!-- qwen-review docs-only-medium`, `<!-- autofix-eval|rearm|base-updated|milestone`, and `<!-- pr-force-push-reminder`.
+     - Always-ignored bot markers take precedence (outside fenced/inline code): `<!-- td-patrol-ci-fail`, `<!-- qwen-triage lifecycle`, `<!-- qwen-review-ack`, `<!-- qwen-review-fixed-ruling`, `<!-- qwen-review-suggestion-summary`, `<!-- qwen-review-salvaged`, `<!-- qwen-review-deferred`, `<!-- qwen-review docs-only-medium`, `<!-- autofix-eval|rearm|base-updated|milestone`, and `<!-- pr-force-push-reminder`. Line-start precedence is intentionally conservative: a trusted report quoting an ignored marker at the start of a line outside code fences is treated as ignored, trading at worst a missed wake for never producing a spurious wake.
      - Running placeholders are ignored: leading header `<!-- qwen-triage:verify-state=running -->` / `:running` markers, empty visible bodies, or short in-progress placeholder prose without substantive findings/verdicts. Quoted `verify-state=running` lines inside report prose do not suppress a finished report.
      - Clean terminal verify verdicts in the leading header (`passed:merge_ready`, `incomplete:skipped`, `incomplete:cancelled`) return `'ignore'` so green or cancelled runs do not wake Watch.
      - Ordinary bots (codecov, CLA, dependabot, generic workflow summaries) lack trusted markers and remain `'ignore'`.
@@ -51,6 +51,7 @@ Field telemetry from the local 4170 daemon running long-lived `/autofix-pr` watc
    - `isSameCommentRevision(recorded, current)` treats two revisions as equal when their hashes match and either timestamps match or one side omitted `updatedAt` (older GHES fallback); if both sides carry timestamps and the timestamp advanced (e.g., a fresh verify run producing the same failure text), it treats the revision as new.
    - Both `AutofixPrState` and `AutofixPrGateCursor` store optional `commentRevisions?: Record<string, string>`, bounded via `pruneCommentRevisions()` (keeping all on-page IDs plus newest off-page entries up to cap).
    - In `buildGateSnapshot()` and `buildSnapshot()`, an actionable trusted report comment wakes whenever its current revision differs from the recorded revision even if its `id` is already in `reportedCommentIds` / `handledCommentIds`, and stays quiet once that revision is recorded.
+   - `buildSnapshot()` defaults to the built-in marker constant (with `buildGateSnapshot()` likewise) so direct calls are independent of host user settings; real runtime entrypoints (`takeSnapshot`, gate `runSnapshot`, `replyLocked`) load the watch profile once and pass configured markers explicitly.
    - In `reply.ts`, actionable comments in `offer.comments` are allowed to be re-handled at their new revision without duplicating IDs in `handledCommentIds`, and `state.commentRevisions` advances atomically with handled state.
 
 ### 3.2 `needsHuman` Stable-Key Deduplication & Auto-Pruning (`needs-human-dedup.ts`)
@@ -90,7 +91,7 @@ Field telemetry from the local 4170 daemon running long-lived `/autofix-pr` watc
    - `round.ts` (`round-begin`):
      - Emits `proactiveAuditDue: true` when `auditOnStart` is enabled on a fresh first round (`pushCount === 0`, no prior summary/handled items, `action === 'wait'`, not lagging).
      - Emits `ciNoiseHints` for known external CI noise matched in failed check names or fetched CI logs (`Check lint gate freshness` -> `merge_base`; `Host load gate` / runner disconnect -> `rerun_or_wait`).
-     - Emits `autoCompressRecommended: { threshold, recommended, contextRatio?, hint }` using configured `autoCompressContextRatio` and optional `--context-ratio` / `QWEN_AUTOFIX_PR_CONTEXT_RATIO`.
+     - Emits `autoCompressRecommended: { threshold, recommended, contextRatio?, hint }` using configured `autoCompressContextRatio` and optional `--context-ratio` / `QWEN_AUTOFIX_PR_CONTEXT_RATIO`. This field is intentionally emitted on every `round-begin` even without explicit configuration (reporting the default `0.65` threshold and static guidance) so runtime/UI consumers always receive the active threshold; `recommended` flips to `true` only when a supplied context ratio reaches that threshold.
 
 ## 4. Constraints & Acceptance Criteria
 

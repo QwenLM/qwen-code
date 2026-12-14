@@ -53,6 +53,7 @@ import { appendActivity } from './activity.js';
 import {
   computeCommentRevision,
   isActionableTrustedBotReportComment,
+  isSameCommentRevision,
   pruneCommentRevisions,
 } from './bot-report-comments.js';
 import {
@@ -912,7 +913,7 @@ function replyLocked(
     const next: Record<string, string> = { ...(state.commentRevisions ?? {}) };
     for (const id of ids) {
       const rev = liveReportRevisions.get(id);
-      if (rev !== undefined && next[id] !== rev) {
+      if (rev !== undefined && !isSameCommentRevision(next[id], rev)) {
         next[id] = rev;
         changed = true;
       }

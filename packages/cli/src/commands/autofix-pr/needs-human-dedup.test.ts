@@ -296,6 +296,42 @@ describe('pruneNeedsHuman & pruneNeedsHumanIfChanged', () => {
     ];
     expect(pruneNeedsHuman(items, ctx)).toEqual(items);
 
+    // API head lags the watch's known head (even with branchHead lookup null):
+    // stale head's green check must not prune a current-head needsHuman item.
+    const staleHeadPr = basePr({
+      headRefOid: SHA1,
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid: SHA1,
+              statusCheckRollup: {
+                contexts: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [
+                    {
+                      __typename: 'CheckRun',
+                      name: 'e2e',
+                      status: 'COMPLETED',
+                      conclusion: 'SUCCESS',
+                      databaseId: 300,
+                    },
+                  ],
+                },
+              },
+              status: null,
+            },
+          },
+        ],
+      },
+    });
+    const staleCtx = buildNeedsHumanPruneContext(staleHeadPr, {
+      lastKnownHeadSha: SHA2,
+      pushedShas: [SHA2],
+    });
+    expect(staleCtx.checksLoaded).toBe(false);
+    expect(pruneNeedsHuman(items, staleCtx)).toEqual(items);
+
     // Lagging PR also preserves conflict and check items.
     const laggingResult = pruneNeedsHumanIfChanged(
       {

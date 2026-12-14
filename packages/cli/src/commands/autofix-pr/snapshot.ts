@@ -3090,12 +3090,8 @@ export function takeSnapshot(
   // The comments' bodies run past what a line of tool output shows on a PR
   // with any history: the snapshot goes to a file the round reads, and the
   // line says what to do and where it is.
-  const built = buildSnapshot(
-    pr,
-    current,
-    branchHead,
-    loadWatchProfile().trustedBotReportMarkers,
-  );
+  const markers = loadWatchProfile().trustedBotReportMarkers;
+  const built = buildSnapshot(pr, current, branchHead, markers);
   // A failed check on a branch behind its base may be the base's fault:
   // one lazy compare tells the brief to merge the base first. A workflow
   // that never started has no log to blame on the base, a check left for a
