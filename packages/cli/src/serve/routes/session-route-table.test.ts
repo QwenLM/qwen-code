@@ -25,9 +25,11 @@ type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 type MutateMode = 'none' | 'default' | 'strict';
 type RouteEntry = readonly [HttpMethod, string, number, MutateMode];
 
-// Provenance: derived from the pre-split monolith at ab4b5d675d7d, then
-// re-derived from the Express router stack at the split head; the two tables
-// were identical. A green run proves head == this fixture, not head == base.
+// Provenance: derived from the pre-split monolith at ab4b5d675d7d, re-derived
+// from the Express router stack after each main sync (currently 132 routes,
+// including the turn-chapter-title route main added), and identical to the
+// pre-split table each time. A green run proves head == this fixture, not
+// head == base.
 const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   ['POST', '/session/:id/title/suggest', 2, 'strict'],
   ['POST', '/workspaces/:workspace/session/:id/title/suggest', 2, 'strict'],
@@ -112,6 +114,7 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   ['GET', '/session/:id/attachments/:attachmentId', 1, 'none'],
   ['DELETE', '/session/:id/attachments/:attachmentId', 2, 'default'],
   ['POST', '/session/:id/prompt', 2, 'default'],
+  ['POST', '/session/:id/turn-chapter-title', 2, 'default'],
   ['POST', '/session/:id/generate', 2, 'default'],
   ['POST', '/session/:id/heartbeat', 3, 'default'],
   ['POST', '/session/:id/detach', 3, 'default'],
@@ -258,7 +261,7 @@ function deriveRouteTable(
 }
 
 describe('registerSessionRoutes route table parity', () => {
-  it('registers the exact 131 routes in order with matching handler counts and mutate guards', () => {
+  it('registers the exact 132 routes in order with matching handler counts and mutate guards', () => {
     const stack = routerStackOf(buildApp());
 
     // Every layer must be a route: middleware or a mounted Router would mean

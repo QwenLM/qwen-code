@@ -4,70 +4,70 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as path from 'node:path';
-import type { Application, Request, RequestHandler, Response } from 'express';
-import type { WorktreeSession } from '@qwen-code/qwen-code-core';
+import {
+  type AcpSessionBridge,
+  BranchWhilePromptActiveError,
+  SessionConflictError,
+  SessionNotFoundError,
+  SystemOverloadedError,
+} from '../../acp-session-bridge.js';
 import {
   GitWorktreeService,
   WorktreeMarkerCommittedError,
   readWorktreeSessionMarkerStrict,
   transferWorktreeSessionMarkerOwner,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import type { Application, Request, RequestHandler, Response } from 'express';
+import type { WorkspaceRuntime } from '../../workspace-registry.js';
 import {
-  clearWorktreeSession,
-  readWorktreeSessionStrict,
-  writeWorktreeSession,
-} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
-import {
-  BranchWhilePromptActiveError,
-  SessionConflictError,
-  SessionNotFoundError,
-  SystemOverloadedError,
-  type AcpSessionBridge,
-} from '../../acp-session-bridge.js';
-import type { DaemonLogger } from '../../daemon-logger.js';
-import type { LoadAdmissionSnapshot } from '../../load-admission.js';
-import { isClientDisconnected } from '../../server/client-disconnect.js';
-import type { SendBridgeError } from '../../server/error-response.js';
-import { requireSessionId, safeBody } from '../../server/request-helpers.js';
-import {
-  deleteDaemonSessionIfOrphan,
-  resolveSessionIdForRestore,
-  type SessionArchiveCoordinator,
-} from '../../server/session-archive.js';
+  WorktreeResetActiveError,
+  WorktreeResetInvalidStateError,
+  WorktreeResetUnsupportedError,
+} from '../../server/worktree-reset-errors.js';
 import type { WorktreeRestoreHandoff } from '../../server/session-restore.js';
 import {
   WorktreeRestoreUnavailableError,
   assertNotRetirementFenced,
   restoreWorktreeFromSessionSnapshot,
 } from '../../server/session-worktree-restore.js';
+import type { WorktreeSession } from '@qwen-code/qwen-code-core';
 import { acquireWorktreeOwnershipOp } from '../../server/worktree-ownership-op.js';
-import {
-  WorktreeResetActiveError,
-  WorktreeResetInvalidStateError,
-  WorktreeResetUnsupportedError,
-} from '../../server/worktree-reset-errors.js';
 import {
   assertAnyManagedRootContained,
   isWorktreePathInManagedRoots,
   readRuntimeWorktreeRootForRoute,
 } from '../../server/worktree-root.js';
-import { parseVirtualSubagentSessionId } from '../../virtual-subagent-sessions.js';
-import type { WorkspaceRuntime } from '../../workspace-registry.js';
-import { realpathAsync } from '../../workspace-route-runtime.js';
+import {
+  clearWorktreeSession,
+  readWorktreeSessionStrict,
+  writeWorktreeSession,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../../workspace-runtime-storage.js';
-import { isInternalWorkspaceRuntime } from '../../workspace-runtime-visibility.js';
+import {
+  deleteDaemonSessionIfOrphan,
+  resolveSessionIdForRestore,
+  type SessionArchiveCoordinator,
+} from '../../server/session-archive.js';
+import type { SendBridgeError } from '../../server/error-response.js';
+import type { LoadAdmissionSnapshot } from '../../load-admission.js';
+import type { DaemonLogger } from '../../daemon-logger.js';
 import type { ParsedSessionRestoreFields } from '../restore-request-fields.js';
 import { invalidateSessionListsAndMarkCatalog } from '../session-catalog.js';
+import { isClientDisconnected } from '../../server/client-disconnect.js';
+import { isInternalWorkspaceRuntime } from '../../workspace-runtime-visibility.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import {
   parseOptionalApprovalMode,
   parseRequestedSessionSource,
   parseSessionRestoreFields,
 } from '../session-request-parsers.js';
+import { parseVirtualSubagentSessionId } from '../../virtual-subagent-sessions.js';
+import * as path from 'node:path';
+import { realpathAsync } from '../../workspace-route-runtime.js';
+import { requireSessionId, safeBody } from '../../server/request-helpers.js';
 import * as wtInit from '../worktree-initial-cwd.js';
 import {
   isSessionNotFoundError,

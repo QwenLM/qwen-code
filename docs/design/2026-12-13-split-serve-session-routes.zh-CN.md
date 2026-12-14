@@ -6,16 +6,16 @@
 
 - 状态：进行中 —— **PR 1**（worktree 所有权操作、worktree handoff、transcript/export 路由、共享辅助底座及路由表等价守卫）已实施；**PR 2–5** 作为后续纯搬运拆分计划推进。
 - 日期：2026-12-13
-- 基线：`origin/main` `ab4b5d675d7d`（`packages/cli/src/serve/routes/session.ts` 共 14,149 行，棘轮上限 14,198 行，仅剩 49 行余量）。
+- 基线：`origin/main` `c5ca64ba534c`（`packages/cli/src/serve/routes/session.ts` 共 14,180 行，棘轮上限 14,198 行，仅剩 18 行余量）。拆分最初基于 `ab4b5d675d7d`，每次同步 main 后均按 main 的内容重新推导。
 - 范围：`packages/cli/src/serve/routes/session.ts` 及 `packages/cli/src/serve/routes/session/` 下新建的内部域路由模块。
 
 ## 问题背景
 
-`packages/cli/src/serve/routes/session.ts` 在 `scripts/ts-file-size-ratchet.json` 中被钉住（上限 14,198 行，新文件门槛 5,000 行）。尽管此前已陆续抽出 16 个较小的 `session-*.ts` 辅助与子路由文件，核心函数 `registerSessionRoutes()` 仍长达约 13,460 行，在单个函数体内注册了 131 条 Express 路由（含嵌套子注册器）并包裹约 2,000 行闭包辅助函数。
+`packages/cli/src/serve/routes/session.ts` 在 `scripts/ts-file-size-ratchet.json` 中被钉住（上限 14,198 行，新文件门槛 5,000 行）。尽管此前已陆续抽出 16 个较小的 `session-*.ts` 辅助与子路由文件，核心函数 `registerSessionRoutes()` 仍长达约 13,490 行，在单个函数体内注册了 132 条 Express 路由（含嵌套子注册器）并包裹约 2,000 行闭包辅助函数。
 
 由于大量 daemon 会话功能与修复 PR 都会改动此文件，且棘轮上限只降不升，日常 PR 频繁在 `Lint & Static` 阶段撞上文件体积门禁，被迫反复做零星应急抽离（例如 `#20305` 及随后补导入的 `#20290`）。
 
-与此同时，`packages/cli/src/serve/server.ts` 自身也已逼近棘轮上限（在 `ab4b5d675d7d` 与本 head 上均为 4,937 行，对上限 4,962 行，余量 25 行），因此也无法承接这些注册。「不得上移」这条约束记录在 `routes/session.ts` 的注册现场（`registerSessionTitleSuggestionRoutes` 调用上方）；`server.ts` 写的是与之互补的规则——它保持为中间件顺序的装配点。
+与此同时，`packages/cli/src/serve/server.ts` 自身已顶到棘轮上限（在 `c5ca64ba534c` 与本 head 上均为 4,961 行，对上限 4,962 行，余量仅 1 行），因此也无法承接这些注册。「不得上移」这条约束记录在 `routes/session.ts` 的注册现场（`registerSessionTitleSuggestionRoutes` 调用上方）；`server.ts` 写的是与之互补的规则——它保持为中间件顺序的装配点。
 
 ## 目标与非目标
 
@@ -59,7 +59,7 @@
    - `session/worktree-ownership-routes.ts`：`createWorktreeOwnershipTargetResolver` 以及 `POST /session/:id/worktree-reset`、`POST /session/:id/worktree-restore`、`POST /session/:id/worktree-branch`。
    - `session/worktree-handoff-routes.ts`：`POST /session/:id/worktree-handoff` 及其 `HANDOFF_RESTORE_NOTE_*` 常量（直接从 `worktree-ownership-routes.ts` 复用 `createWorktreeOwnershipTargetResolver`）。
    - `session/transcript-routes.ts`：私有 cursor 编解码缓存、`redactSdkSurfaceEvent`、`withRequestAbortSignal`、`readDaemonLocalTranscriptPage`、`handleSessionExport`、`workspaceTranscriptCursorExceedsLimit`、嵌套的 `registerAgentTranscriptRoute` 以及 10 条 transcript/export/tool-calls/turn-hooks/turn-index 路由。
-   - `packages/cli/src/serve/routes/session-route-table.test.ts`：路由表黄金顺序守卫单测，逐条钉住全部 131 条路由的顺序、handler 数量和 `mutate` 模式（`none` / `default` / `strict`）。
+   - `packages/cli/src/serve/routes/session-route-table.test.ts`：路由表黄金顺序守卫单测，逐条钉住全部 132 条路由的顺序、handler 数量和 `mutate` 模式（`none` / `default` / `strict`）。
    - `scripts/ts-file-size-ratchet.json`：按实际缩减后的行数下调 `packages/cli/src/serve/routes/session.ts` 的棘轮上限。
 
 2. **PR 2（计划中）**：`session/topology-routes.ts`（`move`、`subagents`、`branch`、`side-task`、`fork`、`sub-sessions`、`cd`、`retirements`）与 `session/discovery-recovery-routes.ts`（`sessions`、`sessions/search`、`live-state`、`sessions/recovery`、`recovery/continue`、`session-info`，内置私有 `restartRecoveryCache`）。
@@ -70,7 +70,7 @@
 ### 路由所有权与注册顺序不变量
 
 - 每个抽离出的路由继续完全复用 `registerSessionRoutes` 定义的统一所有权与信任边界解析器（`resolveRuntimeForSessionRestore`、`runOwnerRuntimeActivity`、`resolveQualifiedSessionTarget`、`resolveQualifiedSessionRuntime`、`resolveTranscriptSessionRuntime`、`captureRuntimeGenerationAssertion`），严禁引入裸 `workspaceRegistry` 查询或静默回落到 primary runtime。
-- 每个子注册器都在 `registerSessionRoutes` 中原内联路由所在的精确位置被调用，原样保持 131 条路由的注册顺序（包括顺序敏感对如 `GET /session/:id/turns/current` 先于 `GET /session/:id/turns/:promptId`）。
+- 每个子注册器都在 `registerSessionRoutes` 中原内联路由所在的精确位置被调用，原样保持 132 条路由的注册顺序（包括顺序敏感对如 `GET /session/:id/turns/current` 先于 `GET /session/:id/turns/:promptId`）。
 - 每个子注册器只接收自己实际读取的窄依赖接口，不提前声明无消费方的冗余字段或开关。
 
 ## 约束与风险
@@ -83,7 +83,7 @@
 
 PR 1 及后续每个拆分 PR 均须满足：
 
-1. `packages/cli/src/serve/routes/session-route-table.test.ts` 通过。它读取 Express router stack（而非包装 `app.<verb>` 调用），因此能观测到全部注册形态，并按顺序钉住 131 条 `(method, path, handlers, mutate)` 元组、每条路由各自独立的终止 handler，以及两处 `*ForTesting` 导出。fixture 的出处记录在测试文件中：它由 `ab4b5d675d7d` 上拆分前的单体推导而来，并在本 head 上按 router stack 重新推导，两者完全一致。此后一次绿运行证明的是 head == fixture，并不会每次重新推导基线。它也不对匿名 handler 函数体做指纹，因此把两个不同的内联 handler 在路径之间对调不在其覆盖范围内。
+1. `packages/cli/src/serve/routes/session-route-table.test.ts` 通过。它读取 Express router stack（而非包装 `app.<verb>` 调用），因此能观测到全部注册形态，并按顺序钉住 132 条 `(method, path, handlers, mutate)` 元组、每条路由各自独立的终止 handler，以及两处 `*ForTesting` 导出。fixture 的出处记录在测试文件中：它由 `ab4b5d675d7d` 上拆分前的单体推导而来，并在每次同步 main 后按 router stack 重新推导（当前 132 条，含 main 新增的 `turn-chapter-title` 路由），每次都拆分前的表一致。此后一次绿运行证明的是 head == fixture，并不会每次重新推导基线。它也不对匿名 handler 函数体做指纹，因此把两个不同的内联 handler 在路径之间对调不在其覆盖范围内。
 2. 既有路由单测套件未经修改直接通过：`session-worktree-reset.test.ts`、`session-worktree-restore.test.ts`、`session-worktree-branch.test.ts`、`session-worktree-handoff.test.ts`、`session-worktree-custom-root.test.ts`、`session-persisted-index-trust.test.ts`、`session-pr-refresh-route.test.ts`、`session-telemetry.test.ts`、`multi-workspace-sessions.test.ts`、`server/session-list-worktree-workspace.test.ts` 与 `server/telemetry-catalog.test.ts`。
 3. 全仓 `npm run build && npm run typecheck` 零报错通过。
 4. `node scripts/ts-file-size-ratchet.mjs` 与 `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` 通过，`scripts/ts-file-size-ratchet.json` 中 `packages/cli/src/serve/routes/session.ts` 上限已同步下调，且所有新增模块均低于 1,500 行。

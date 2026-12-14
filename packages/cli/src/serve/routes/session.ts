@@ -20,7 +20,10 @@ import {
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
-import { SESSION_TRANSCRIPT_DEFAULT_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+  SessionTranscriptReader,
+} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { parseGoalControlRequest } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
 import {
@@ -84,6 +87,7 @@ import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import {
@@ -140,6 +144,10 @@ import {
   mediaBlockParseError,
 } from './session-media-blocks.js';
 import {
+  parseChapterTitleRange,
+  readClosedChapterTitleInput,
+} from './session-chapter-title.js';
+import {
   parseOptionalApprovalMode,
   parseOptionalPlanMode,
   parseReplayMode,
@@ -180,6 +188,7 @@ import {
   requireSessionId,
   safeBody,
   safeLogValue,
+  withRequestAbortSignal,
 } from '../server/request-helpers.js';
 import {
   InvalidCursorError,
@@ -312,7 +321,6 @@ import {
   sendUntrustedWorkspaceResponse,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
-import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
@@ -7181,6 +7189,54 @@ export function registerSessionRoutes(
         });
       },
       { promptAdmission: true },
+    ),
+  );
+
+  app.post(
+    '/session/:id/turn-chapter-title',
+    mutate(),
+    withOwnerReadSession(
+      'POST /session/:id/turn-chapter-title',
+      async (req, res, sessionId, runtime) => {
+        const range = parseChapterTitleRange(safeBody(req), res);
+        if (!range) return;
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        const generateTitle = runtime.bridge.generateSessionChapterTitle;
+        if (!runtime.trusted || !generateTitle) {
+          res.json({ title: null });
+          return;
+        }
+        const assertOpen = captureRuntimeGenerationAssertion(runtime);
+        assertOpen?.();
+        runtime.bridge.getSessionSummary(sessionId);
+        const title = await withRequestAbortSignal(req, res, async (signal) => {
+          const chapter = await runWithWorkspaceRuntimeStorage(runtime, () =>
+            archiveCoordinator.runSharedMany([sessionId], async () => {
+              assertOpen?.();
+              return readClosedChapterTitleInput(
+                new SessionTranscriptReader(runtime.workspaceCwd),
+                sessionId,
+                range,
+                signal,
+              );
+            }),
+          );
+          if (!chapter) return null;
+          signal.throwIfAborted();
+          assertOpen?.();
+          const generated = await generateTitle.call(
+            runtime.bridge,
+            sessionId,
+            chapter,
+            clientId ? { clientId } : undefined,
+          );
+          assertOpen?.();
+          return generated;
+        });
+        if (title !== undefined && !res.destroyed)
+          res.set('Cache-Control', 'no-store').json({ title });
+      },
     ),
   );
 

@@ -4,61 +4,51 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as crypto from 'node:crypto';
 import type { Application, Request, Response } from 'express';
-import type { SessionArchiveState } from '@qwen-code/qwen-code-core';
 import {
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptCursorCodec,
+  type SessionTranscriptCursorState,
   SessionTranscriptReader,
   SessionTranscriptSnapshotUnavailableError,
   encodeSessionTranscriptCursor,
-  type SessionTranscriptCursorState,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
-import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { summarizeReplay } from '@qwen-code/acp-bridge';
-import { replayTranscriptRecordPage } from '../../../acp-integration/session/history-replay-page.js';
+import type { SessionArchiveState } from '@qwen-code/qwen-code-core';
 import {
   SessionArchivedError,
   SessionConflictError,
   SessionNotFoundError,
   canonicalizeWorkspaceAsync,
 } from '../../acp-session-bridge.js';
+import {
+  SessionToolCallsLimitError,
+  SessionToolCallsReplayError,
+  readSessionToolCalls,
+} from '../../session-tool-calls.js';
+import type {
+  WorkspaceEntry,
+  WorkspaceRuntime,
+} from '../../workspace-registry.js';
 import type { SendBridgeError } from '../../server/error-response.js';
-import { requireSessionId } from '../../server/request-helpers.js';
 import {
   assertSessionArchived,
   assertSessionLoadable,
   type SessionArchiveCoordinator,
 } from '../../server/session-archive.js';
 import {
+  createWorkspaceRuntimeSessionService,
+  runWithWorkspaceRuntimeStorage,
+} from '../../workspace-runtime-storage.js';
+import * as crypto from 'node:crypto';
+import {
   exportSessionTranscript,
   parseSessionExportFormat,
   sessionExportFormatValues,
   writeSessionExportBody,
 } from '../../server/session-export.js';
-import { resolveRuntimeWorktreeRootSetting } from '../../server/worktree-root.js';
-import {
-  SessionToolCallsLimitError,
-  SessionToolCallsReplayError,
-  readSessionToolCalls,
-} from '../../session-tool-calls.js';
 import { omitSkillDetailsForSdkSurface } from '../../skill-details-redaction.js';
-import { redactWorkflowsFromAvailableCommandsEvent } from '../../workflow-session-gate.js';
-import type {
-  WorkspaceEntry,
-  WorkspaceRuntime,
-} from '../../workspace-registry.js';
 import {
-  createWorkspaceRuntimeSessionService,
-  runWithWorkspaceRuntimeStorage,
-} from '../../workspace-runtime-storage.js';
-import {
-  registerAgentTranscriptRoute,
-  serializeWorkspaceTranscriptResponse,
-} from '../agent-transcript.js';
-import { parseReplayMode } from '../session-request-parsers.js';
-import {
+  parseChapterTimeZoneQuery,
   parseTranscriptCursorQuery,
   parseTranscriptDirectionQuery,
   parseTranscriptLimitQuery,
@@ -67,6 +57,20 @@ import {
   parseTranscriptStartQuery,
   parseTranscriptTurnAnchorQuery,
 } from '../session-transcript-query.js';
+import { parseReplayMode } from '../session-request-parsers.js';
+import { redactWorkflowsFromAvailableCommandsEvent } from '../../workflow-session-gate.js';
+import {
+  registerAgentTranscriptRoute,
+  serializeWorkspaceTranscriptResponse,
+} from '../agent-transcript.js';
+import { replayTranscriptRecordPage } from '../../../acp-integration/session/history-replay-page.js';
+import {
+  requireSessionId,
+  withRequestAbortSignal,
+} from '../../server/request-helpers.js';
+import { resolveRuntimeWorktreeRootSetting } from '../../server/worktree-root.js';
+import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { summarizeReplay } from '@qwen-code/acp-bridge';
 import type { CaptureRuntimeGenerationAssertion } from './shared.js';
 
 const WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES = 64 * 1024;
@@ -184,37 +188,6 @@ export function registerSessionTranscriptRoutes(
   // runtime resolution before this helper runs; the loadable re-check here
   // mirrors the workspace route and tolerates an active conflict the caller
   // already admitted.
-  const withRequestAbortSignal = async <T>(
-    req: Request,
-    res: Response,
-    fn: (signal: AbortSignal) => Promise<T>,
-  ): Promise<T | undefined> => {
-    const controller = new AbortController();
-    const onRequestAborted = () => {
-      controller.abort(new DOMException('Request aborted', 'AbortError'));
-    };
-    const onResponseClosed = () => {
-      if (!res.writableEnded) {
-        controller.abort(new DOMException('Response closed', 'AbortError'));
-      }
-    };
-    req.once('aborted', onRequestAborted);
-    res.once('close', onResponseClosed);
-    if (req.aborted || res.destroyed) onRequestAborted();
-    try {
-      controller.signal.throwIfAborted();
-      const value = await fn(controller.signal);
-      if (controller.signal.aborted || res.destroyed) return undefined;
-      return value;
-    } catch (err) {
-      if (controller.signal.aborted || res.destroyed) return undefined;
-      throw err;
-    } finally {
-      req.off('aborted', onRequestAborted);
-      res.off('close', onResponseClosed);
-    }
-  };
-
   const readDaemonLocalTranscriptPage = async (
     runtime: WorkspaceRuntime,
     sessionId: string,
@@ -1125,6 +1098,9 @@ export function registerSessionTranscriptRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -1198,6 +1174,7 @@ export function registerSessionTranscriptRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();
@@ -1256,6 +1233,9 @@ export function registerSessionTranscriptRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -1315,6 +1295,7 @@ export function registerSessionTranscriptRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();

@@ -4,22 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import type { Application, Request, RequestHandler, Response } from 'express';
-import {
-  GitWorktreeService,
-  WorktreeDirtyCarryConflictError,
-  createWorktreeSessionMarkerExclusive,
-  readWorktreeSessionMarkerStrict,
-  worktreeBranchForSlug,
-} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import {
-  clearWorktreeSessionDurable,
-  readWorktreeSessionStrict,
-  writeWorktreeSession,
-} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import type { ParsedWorktreeRoot } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
@@ -28,29 +12,45 @@ import {
   BridgeTimeoutError,
   CdWhilePromptActiveError,
 } from '../../acp-session-bridge.js';
-import type { DaemonLogger } from '../../daemon-logger.js';
-import type { SendBridgeError } from '../../server/error-response.js';
+import {
+  GitWorktreeService,
+  WorktreeDirtyCarryConflictError,
+  createWorktreeSessionMarkerExclusive,
+  readWorktreeSessionMarkerStrict,
+  worktreeBranchForSlug,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import type { ParsedWorktreeRoot } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import type { Application, Request, RequestHandler, Response } from 'express';
+import type { WorkspaceRuntime } from '../../workspace-registry.js';
+import { WorktreeResetInvalidStateError } from '../../server/worktree-reset-errors.js';
+import { WorktreeRestoreUnavailableError } from '../../server/session-worktree-restore.js';
+import { acquireWorktreeOwnershipOp } from '../../server/worktree-ownership-op.js';
+import {
+  assertAnyManagedRootContained,
+  readRuntimeWorktreeRootForRoute,
+} from '../../server/worktree-root.js';
+import {
+  clearWorktreeSessionDurable,
+  readWorktreeSessionStrict,
+  writeWorktreeSession,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { createWorkspaceRuntimeSessionService } from '../../workspace-runtime-storage.js';
+import * as fs from 'node:fs';
 import {
   getHeadCommit,
   isCommitAncestor,
   probeCommitAncestry,
 } from '../../server/git-branch-ops.js';
+import { parseVirtualSubagentSessionId } from '../../virtual-subagent-sessions.js';
+import * as path from 'node:path';
+import { realpathAsync } from '../../workspace-route-runtime.js';
 import { requireSessionId, safeBody } from '../../server/request-helpers.js';
 import {
   resolveSessionIdForRestore,
   type SessionArchiveCoordinator,
 } from '../../server/session-archive.js';
-import { WorktreeRestoreUnavailableError } from '../../server/session-worktree-restore.js';
-import { acquireWorktreeOwnershipOp } from '../../server/worktree-ownership-op.js';
-import { WorktreeResetInvalidStateError } from '../../server/worktree-reset-errors.js';
-import {
-  assertAnyManagedRootContained,
-  readRuntimeWorktreeRootForRoute,
-} from '../../server/worktree-root.js';
-import { parseVirtualSubagentSessionId } from '../../virtual-subagent-sessions.js';
-import type { WorkspaceRuntime } from '../../workspace-registry.js';
-import { realpathAsync } from '../../workspace-route-runtime.js';
-import { createWorkspaceRuntimeSessionService } from '../../workspace-runtime-storage.js';
+import type { SendBridgeError } from '../../server/error-response.js';
+import type { DaemonLogger } from '../../daemon-logger.js';
 import * as wtInit from '../worktree-initial-cwd.js';
 import {
   isValidGitBranchName,

@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ConversationRuntimeOwnershipError } from '../../conversations/conversation-runtime-errors.js';
 import type { Response } from 'express';
 import { SessionNotFoundError } from '../../acp-session-bridge.js';
-import { ConversationRuntimeOwnershipError } from '../../conversations/conversation-runtime-errors.js';
 import type { WorkspaceRuntime } from '../../workspace-registry.js';
 
 // `HEAD` is the most prominent ref name git rejects as a branch name.

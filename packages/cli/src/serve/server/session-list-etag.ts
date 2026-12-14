@@ -611,6 +611,12 @@ export async function recordSessionListResponseEtag(
 ): Promise<void> {
   if (result.liveMergeFailed || result.truncated || !ctx.usePersisted) return;
   if (observedCatalogVersions === undefined) return;
+  // A run can change visibility without touching the transcript or live state.
+  if (
+    result.sessions.some((session) => session.sourceType === 'scheduled_task')
+  ) {
+    return;
+  }
 
   const pageSessionIds = result.sessions.map((s) => s.sessionId);
   const liveFingerprintWithFence = hashLiveSessions(
