@@ -14,6 +14,7 @@ import {
   session,
   currentModel,
   mockBackgroundTaskRegistry,
+  mockChatRecordingService,
   mockToolRegistry,
   mockGoalRuntime,
   boundGoalHost,
@@ -28,6 +29,11 @@ import {
   type GoalSnapshotV2,
   type GoalTurnPermit,
 } from '@qwen-code/qwen-code-core';
+import * as core from '@qwen-code/qwen-code-core';
+import {
+  GetGoalTool,
+  UpdateGoalTool,
+} from '@qwen-code/qwen-code-core/goals/goal-tools.js';
 
 function activeGoalSnapshot(
   activity: GoalSnapshotV2['activity'] = 'idle',
@@ -657,6 +663,175 @@ describe('Session automatic turns while a Goal is active on the shared loop', ()
       });
     });
     expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
+  });
+
+  it('attempts a queued Goal continuation when the priority cron drain is refused admission', async () => {
+    const permit: GoalTurnPermit = {
+      goalId: 'goal-1',
+      revision: 1,
+      turnId: 'goal-turn-cron-refused',
+    };
+    mockGoalRuntime.getSnapshot.mockReturnValue(activeGoalSnapshot('idle'));
+    mockGoalRuntime.permitForTurn.mockImplementation((turnKey: string) =>
+      turnKey === `goal-runtime:${permit.turnId}` ? permit : undefined,
+    );
+    mockConfig.assertCanStartTurn = vi
+      .fn()
+      .mockRejectedValue(new Error('chat recording write barrier latched'));
+    const fireCron = await setupCronScheduler();
+    fireCron({ prompt: 'blocked cron', cronExpr: '* * * * *' });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+
+    await boundGoalHost!.startGoalTurn({
+      permit,
+      continuationContext: 'check weather',
+    });
+
+    await vi.waitFor(() => {
+      expect(mockGoalRuntime.releaseTurn).toHaveBeenCalledWith(
+        `goal-runtime:${permit.turnId}`,
+      );
+    });
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+    expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
+  });
+
+  it('drops a cancelled cron tick still awaiting loop.md resolution instead of re-queueing it', async () => {
+    const permit: GoalTurnPermit = {
+      goalId: 'goal-1',
+      revision: 1,
+      turnId: 'goal-turn-cancel-before-lease',
+    };
+    let snapshot: GoalSnapshotV2 = activeGoalSnapshot('idle');
+    mockGoalRuntime.getSnapshot.mockImplementation(() => snapshot);
+    mockGoalRuntime.permitForTurn.mockImplementation((turnKey: string) =>
+      turnKey === `goal-runtime:${permit.turnId}` ? permit : undefined,
+    );
+    const subscriber = mockGoalRuntime.subscribe.mock.calls[0]?.[0] as (
+      next: GoalSnapshotV2,
+      cause?: string,
+    ) => void;
+    let releaseResolve!: (value: unknown) => void;
+    const pendingResolve = new Promise((resolve) => {
+      releaseResolve = resolve;
+    });
+    const resolveSpy = vi
+      .spyOn(core.LoopTickResolver.prototype, 'resolve')
+      .mockReturnValue(pendingResolve as never);
+    mockChat.sendMessageStream = vi.fn().mockResolvedValue(createEmptyStream());
+
+    const fireCron = await setupCronScheduler();
+    fireCron({ prompt: '<<loop.md>>', cronExpr: '* * * * *' });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await boundGoalHost!.startGoalTurn({
+      permit,
+      continuationContext: 'check weather',
+    });
+    await vi.waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+    });
+
+    await session.cancelPendingPrompt();
+    releaseResolve({
+      modelText: 'loop tasks from loop.md',
+      full: true,
+      sourceLabel: 'project loop.md',
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    snapshot = activeGoalSnapshot('idle', 'paused');
+    subscriber(snapshot, 'pause');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+    expect(emittedTexts().some((t) => t.includes('Loop tick'))).toBe(false);
+    expect(emittedTexts().some((t) => t.includes('loop tasks'))).toBe(false);
+  });
+
+  it('does not lend the leased Goal permit to goal tools in an automatic turn', async () => {
+    const permit: GoalTurnPermit = {
+      goalId: 'goal-1',
+      revision: 1,
+      turnId: 'goal-turn-automatic-authority',
+    };
+    mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
+    mockGoalRuntime.getSnapshot.mockReturnValue(activeGoalSnapshot('running'));
+    mockGoalRuntime.permitForTurn.mockImplementation((turnKey: string) =>
+      turnKey === `goal-runtime:${permit.turnId}` ? permit : undefined,
+    );
+    const goalRuntimeWithTools = mockGoalRuntime as unknown as {
+      getGoalForWorker: ReturnType<typeof vi.fn>;
+      getSnapshotForPermit: ReturnType<typeof vi.fn>;
+      recordTerminalProposal: ReturnType<typeof vi.fn>;
+    };
+    goalRuntimeWithTools.getGoalForWorker = vi.fn().mockResolvedValue({
+      goalId: 'goal-1',
+      revision: 1,
+      objective: 'check weather',
+      evidenceCursor: { recordId: 'cursor-1' },
+    });
+    goalRuntimeWithTools.getSnapshotForPermit = vi
+      .fn()
+      .mockReturnValue(activeGoalSnapshot('running'));
+    goalRuntimeWithTools.recordTerminalProposal = vi.fn().mockReturnValue({
+      recorded: true,
+      readyForVerification: true,
+    });
+    mockToolRegistry.getTool.mockImplementation((name: string) => {
+      if (name === 'get_goal') return new GetGoalTool(mockConfig);
+      if (name === 'update_goal') return new UpdateGoalTool(mockConfig);
+      return undefined;
+    });
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(
+        createStreamWithChunks([
+          {
+            type: StreamEventType.CHUNK,
+            value: {
+              functionCalls: [
+                { id: 'call-get-goal', name: 'get_goal', args: {} },
+                {
+                  id: 'call-update-goal',
+                  name: 'update_goal',
+                  args: {
+                    status: 'complete',
+                    reason: 'background finished it',
+                  },
+                },
+              ],
+            },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(createEmptyStream());
+
+    getNotificationCallback()(
+      'Background task completed.',
+      'background result',
+      {
+        agentId: 'agent-goal-tools',
+        status: 'completed',
+      },
+    );
+    await boundGoalHost!.startGoalTurn({
+      permit,
+      continuationContext: 'check weather',
+    });
+
+    await vi.waitFor(() => {
+      expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+    });
+    expect(goalRuntimeWithTools.recordTerminalProposal).not.toHaveBeenCalled();
+    expect(goalRuntimeWithTools.getGoalForWorker).not.toHaveBeenCalled();
+    const recorded = JSON.stringify(
+      mockChatRecordingService.recordToolResult.mock.calls,
+    );
+    expect(recorded).toContain('\\"active\\":false');
+    expect(recorded).not.toContain('check weather');
   });
 
   it('does not attach _meta.goalTurnId to permission requests from a cron turn running under a claimed Goal permit', async () => {

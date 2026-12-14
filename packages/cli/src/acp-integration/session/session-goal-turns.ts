@@ -28,7 +28,6 @@ import {
   goalPauseReasonForFailure,
   goalRequiresExactPermit,
 } from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
-import { goalTurnContext } from '@qwen-code/qwen-code-core/goals/goal-turn-context.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('ACP_SESSION');
@@ -419,11 +418,4 @@ export function acquireAutomaticGoalTurnLease(params: {
       },
     },
   };
-}
-
-export function runWithOptionalGoalContext<T>(
-  goalTurn: AcpGoalTurn | undefined,
-  run: () => T,
-): T {
-  return goalTurn ? goalTurnContext.run(goalTurn.permit, run) : run();
 }

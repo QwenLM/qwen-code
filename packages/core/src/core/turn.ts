@@ -256,6 +256,13 @@ export interface ToolCallRequestInfo {
   streamingReady?: boolean;
   goalContext?: GoalTurnPermit;
   /**
+   * When true, `goalContext` is kept only to attribute the call's result to
+   * the Goal; it must not authorize goal tools (get_goal/update_goal) for
+   * this call. Used by background/cron turns that run under a leased Goal
+   * permit for admission but are not Goal turns themselves.
+   */
+  goalContextForAttributionOnly?: boolean;
+  /**
    * Provenance of this request. Only set by in-process callers; absent on
    * every request materialized from model output or a wire protocol.
    * Consumers treat a missing value as `{ kind: 'model' }` (fail closed).
@@ -842,6 +849,7 @@ export class Turn {
     private readonly isSessionTurn?: boolean,
     private readonly ledgerTurnKey?: string,
     private readonly retractToolCallsOnRetry?: boolean,
+    private readonly goalContextForAttributionOnly = false,
   ) {
     this.goalContext = goalContext ? { ...goalContext } : undefined;
   }
@@ -1166,7 +1174,14 @@ export class Turn {
         : isFunctionCallStreamingReady(fnCall)
           ? { streamingReady: true }
           : {}),
-      ...(this.goalContext ? { goalContext: { ...this.goalContext } } : {}),
+      ...(this.goalContext
+        ? {
+            goalContext: { ...this.goalContext },
+            ...(this.goalContextForAttributionOnly
+              ? { goalContextForAttributionOnly: true }
+              : {}),
+          }
+        : {}),
     };
 
     this.pendingToolCalls.push(toolCallRequest);

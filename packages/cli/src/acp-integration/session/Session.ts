@@ -52,7 +52,6 @@ import {
   canStartAutomaticTurnUnderGoal,
   claimGoalTurn,
   isGoalTurnHeld,
-  runWithOptionalGoalContext,
   sameGoalPermit,
   settleAcpGoalTurn,
   shouldWakeAutomaticQueuesForGoalSnapshot,
@@ -1707,6 +1706,7 @@ interface CronQueueItem {
   firedAt?: number;
   deliveryTargets?: Array<CronTaskDelivery['target']>;
   todoWorkChainId?: string;
+  admissionRetries?: number;
 }
 
 interface PromptChannelDelivery {
@@ -2262,6 +2262,8 @@ export class Session implements SessionContext {
   private cronProcessing = false;
   private pendingCronChildren = 0;
   private cronAbortController: AbortController | null = null;
+  private cronAdmissionDeferred = false;
+  private cronAdmissionRetry: ReturnType<typeof setTimeout> | undefined;
   // Resolves the `<<loop.md>>` / `<<loop.md-dynamic>>` sentinels at fire time.
   // Lazily created on the first loop tick; its content cache is reset on
   // compaction (see #sendMessageStreamWithAutoCompression) and it is rebuilt if
@@ -5177,6 +5179,7 @@ export class Session implements SessionContext {
     this.hardSuspendTodoStopGuard();
     this.notificationQueue = [];
     this.droppedNotifications.clear();
+    this.#resetCronAdmissionDeferral();
     this.cronQueue = [];
     for (const turn of this.goalQueue.splice(0)) {
       turn.controller.abort(SESSION_DISPOSE_ABORT_REASON);
@@ -5700,6 +5703,7 @@ export class Session implements SessionContext {
     if (this.cronAbortController) {
       this.cronAbortController.abort(abortReason);
       this.cronAbortController = null;
+      this.#resetCronAdmissionDeferral();
       this.cronQueue = [];
       this.cronProcessing = false;
     }
@@ -6155,6 +6159,8 @@ export class Session implements SessionContext {
           item.admissionRetries = 0;
           delete item.turn;
         }
+        this.#resetCronAdmissionDeferral();
+        for (const item of this.cronQueue) item.admissionRetries = 0;
       }
     };
 
@@ -6170,6 +6176,7 @@ export class Session implements SessionContext {
     if (this.cronAbortController) {
       this.cronAbortController.abort(NEW_PROMPT_ABORT_REASON);
       this.cronAbortController = null;
+      this.#resetCronAdmissionDeferral();
       this.cronQueue = [];
       this.cronProcessing = false;
     }
@@ -9396,6 +9403,7 @@ export class Session implements SessionContext {
                 turn.goalTurn,
                 responseInterrupt.signal,
               )),
+            ...(turn.goalTurn && { goalContextForAttributionOnly: true }),
           },
           stopPolicies,
           sharedToolBatch,
@@ -13086,6 +13094,12 @@ export class Session implements SessionContext {
       debugLogger.warn(
         `Cron turn rejected [session ${this.sessionId}]: ${error instanceof Error ? error.message : String(error)}`,
       );
+      const index = this.#nextCronQueueIndex();
+      if (index >= 0) {
+        const [item] = this.cronQueue.splice(index, 1);
+        if (item) this.#deferCronAdmission(item);
+      }
+      void this.#drainGoalQueue();
       return;
     }
     if (
@@ -13110,7 +13124,7 @@ export class Session implements SessionContext {
     });
 
     try {
-      while (this.cronQueue.length > 0) {
+      while (this.cronProcessing && this.cronQueue.length > 0) {
         if (!this.#canStartAutomaticTurnUnderGoal()) break;
         const nextIndex = this.#nextCronQueueIndex();
         if (nextIndex < 0) break;
@@ -13141,12 +13155,45 @@ export class Session implements SessionContext {
   }
 
   #nextCronQueueIndex(): number {
+    if (this.cronAdmissionDeferred) return -1;
     if (this.cronQueue.length === 0 || this.midTurnHandoff) return -1;
     if (this.todoStopGuardQueuedPromptPriority) return -1;
     if (!this.todoStopGuard.blocksUnrelatedAutomaticTurns) return 0;
     return this.cronQueue.findIndex((item) =>
       this.#cronContinuesTodoStopGuardWorkChain(item),
     );
+  }
+
+  #resetCronAdmissionDeferral(): void {
+    clearTimeout(this.cronAdmissionRetry);
+    this.cronAdmissionRetry = undefined;
+    this.cronAdmissionDeferred = false;
+  }
+
+  #deferCronAdmission(item: CronQueueItem): void {
+    if (this.disposed) return;
+    this.cronQueue.unshift(item);
+    this.cronAdmissionDeferred = true;
+    const attempt = item.admissionRetries ?? 0;
+    item.admissionRetries = attempt + 1;
+    if (attempt >= 3) {
+      void this.#emitAgentDiagnosticMessageSafely(
+        'Cron prompt retained after repeated start failures. Send a message to retry.',
+        'Failed to display deferred cron prompt',
+      );
+      return;
+    }
+    clearTimeout(this.cronAdmissionRetry);
+    this.cronAdmissionRetry = setTimeout(
+      () => {
+        this.cronAdmissionRetry = undefined;
+        if (this.disposed) return;
+        this.cronAdmissionDeferred = false;
+        void this.#drainCronQueue();
+      },
+      1000 * 2 ** attempt,
+    );
+    this.cronAdmissionRetry.unref?.();
   }
 
   #getLoopTickResolver(): LoopTickResolver {
@@ -13362,6 +13409,13 @@ export class Session implements SessionContext {
                       // autonomous branch above, so there is no "not present" echo.
                       'Loop tick — loop.md temporarily unavailable';
 
+              // Cancellation or preemption may have happened while the tick
+              // was resolving loop.md (or elsewhere before the lease): the
+              // queue is cleared and this controller detached, so this tick
+              // must not re-queue itself or echo/send anything.
+              if (ac.signal.aborted || this.cronAbortController !== ac) {
+                return;
+              }
               const acquiredGoal = this.#acquireAutomaticGoalTurnLease(ac);
               if (acquiredGoal.status === 'unavailable') {
                 this.cronQueue.unshift(item);
@@ -13369,8 +13423,7 @@ export class Session implements SessionContext {
               }
               if (acquiredGoal.status === 'acquired') {
                 goalLease = acquiredGoal.lease;
-                if (ac.signal.aborted) {
-                  this.cronQueue.unshift(item);
+                if (ac.signal.aborted || this.cronAbortController !== ac) {
                   return;
                 }
               }
@@ -13394,35 +13447,31 @@ export class Session implements SessionContext {
                   message: [{ text: modelText }],
                   displayText: echoText,
                 };
-                const result = await runWithOptionalGoalContext(
-                  goalLease?.turn,
-                  () =>
-                    this.#runAutomaticTurnOnSharedLoop({
-                      message: { role: 'user', parts: [{ text: modelText }] },
-                      type: SendMessageType.Cron,
-                      options: {
-                        userTurn: { promptId },
-                        todoWorkChainId: item.todoWorkChainId,
-                      },
-                      interactionSpan: getActiveInteractionSpan(promptId),
-                      promptId,
-                      signal: ac.signal,
-                      responseCapture,
-                      label: 'cron/loop tick',
-                      ...(goalLease ? { goalTurn: goalLease.turn } : {}),
-                      onMessageKept: (sent) => {
-                        recordUserTurn(this.config, cronRecord);
-                        // Committed once the block reached the model, so the next
-                        // tick can tell it unchanged.
-                        if (sent && loopTick) {
-                          this.loopTickResolver?.markDelivered();
-                        }
-                      },
-                      onRound: () => {
-                        turnCount++;
-                      },
-                    }),
-                );
+                const result = await this.#runAutomaticTurnOnSharedLoop({
+                  message: { role: 'user', parts: [{ text: modelText }] },
+                  type: SendMessageType.Cron,
+                  options: {
+                    userTurn: { promptId },
+                    todoWorkChainId: item.todoWorkChainId,
+                  },
+                  interactionSpan: getActiveInteractionSpan(promptId),
+                  promptId,
+                  signal: ac.signal,
+                  responseCapture,
+                  label: 'cron/loop tick',
+                  ...(goalLease ? { goalTurn: goalLease.turn } : {}),
+                  onMessageKept: (sent) => {
+                    recordUserTurn(this.config, cronRecord);
+                    // Committed once the block reached the model, so the next
+                    // tick can tell it unchanged.
+                    if (sent && loopTick) {
+                      this.loopTickResolver?.markDelivered();
+                    }
+                  },
+                  onRound: () => {
+                    turnCount++;
+                  },
+                });
                 cronGoalResult = { stopReason: result.stopReason };
                 if (result.stopReason === 'max_tokens') {
                   this.#stopCronAfterTokenLimit();
@@ -13767,6 +13816,7 @@ export class Session implements SessionContext {
   #stopCronAfterTokenLimit(): void {
     this.todoStopGuard.suspend();
     this.cronDisabledByTokenLimit = true;
+    this.#resetCronAdmissionDeferral();
     this.cronQueue = [];
     if (!this.config.isCronEnabled()) return;
     // disable() (not stop()): the breaker is permanent for the session, so
@@ -15001,26 +15051,22 @@ export class Session implements SessionContext {
           logAgentLoopEntry(this.config, 'acp');
           if (this.config.isUnifiedAgentLoopEnabled?.('acp') === true) {
             const initialMessage = nextMessage;
-            const result = await runWithOptionalGoalContext(
-              goalLease?.turn,
-              () =>
-                this.#runAutomaticTurnOnSharedLoop({
-                  message: initialMessage,
-                  type: SendMessageType.Notification,
-                  options: {
-                    userTurn: { promptId },
-                    todoWorkChainId: item.todoWorkChainId,
-                  },
-                  promptId,
-                  signal: ac.signal,
-                  responseCapture: {
-                    agentOutput: new AgentOutputMessageCapture(this.config),
-                    backgroundResponse: emitBackgroundResponse,
-                  },
-                  label: 'background notification',
-                  ...(goalLease ? { goalTurn: goalLease.turn } : {}),
-                }),
-            );
+            const result = await this.#runAutomaticTurnOnSharedLoop({
+              message: initialMessage,
+              type: SendMessageType.Notification,
+              options: {
+                userTurn: { promptId },
+                todoWorkChainId: item.todoWorkChainId,
+              },
+              promptId,
+              signal: ac.signal,
+              responseCapture: {
+                agentOutput: new AgentOutputMessageCapture(this.config),
+                backgroundResponse: emitBackgroundResponse,
+              },
+              label: 'background notification',
+              ...(goalLease ? { goalTurn: goalLease.turn } : {}),
+            });
             notificationGoalResult = { stopReason: result.stopReason };
             await finishBackgroundNotificationTurn(
               ac.signal.aborted ? 'cancelled' : result.stopReason,

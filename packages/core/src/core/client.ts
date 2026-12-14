@@ -515,6 +515,11 @@ export interface SendMessageOptions {
   modelOverride?: string;
   /** Exact runtime permit authorizing this Goal-bound turn. */
   goalPermit?: GoalTurnPermit;
+  /**
+   * The permit is for admission and result attribution only; tool calls from
+   * this turn must not be authorized as Goal tools (get_goal/update_goal).
+   */
+  goalContextForAttributionOnly?: boolean;
   /** Stable key used by the runtime to bind recursive segments to one permit. */
   goalTurnKey?: string;
   /** Permit-owned cancellation signal, combined with the caller signal. */
@@ -5303,6 +5308,7 @@ export class LlmClient {
           !this.backgroundInteractionPromptIds.has(prompt_id),
         options?.ledgerTurnKey,
         options?.retractToolCallsOnRetry,
+        options?.goalContextForAttributionOnly,
       );
 
       // Assemble the outgoing request. IDE context is merged into the

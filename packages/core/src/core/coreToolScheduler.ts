@@ -325,6 +325,7 @@ import {
 import { evaluateToolInvocationGuard } from './tool-invocation-guard.js';
 import { releaseInvocation } from './invocation-release.js';
 import { goalTurnContext } from '../goals/goal-turn-context.js';
+import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
   codeModeToolResultStamp,
   goalToolResultProvenance,
@@ -362,12 +363,21 @@ function dedupeRequestsByCallId(
   return deduped;
 }
 
+function requestGoalContext(
+  request: ToolCallRequestInfo,
+): GoalTurnPermit | undefined {
+  return request.goalContext && request.goalContextForAttributionOnly !== true
+    ? request.goalContext
+    : undefined;
+}
+
 function runInRequestGoalContext<T>(
   request: ToolCallRequestInfo,
   callback: () => T,
 ): T {
-  return request.goalContext
-    ? goalTurnContext.run(request.goalContext, callback)
+  const goalContext = requestGoalContext(request);
+  return goalContext
+    ? goalTurnContext.run(goalContext, callback)
     : goalTurnContext.exit(callback);
 }
 
@@ -2153,6 +2163,7 @@ export class CoreToolScheduler {
       parentCallId: parent.callId,
       source: 'code_mode',
       goalContext: parent.goalContext,
+      goalContextForAttributionOnly: parent.goalContextForAttributionOnly,
     };
     const timing = this.codeModeTimings.get(parent);
     const settled = new Promise<CodeModeToolResult>((resolve, reject) => {
@@ -5487,7 +5498,7 @@ export class CoreToolScheduler {
       return;
     }
 
-    if (goalTurnContext.getStore() !== toolCall.request.goalContext) {
+    if (goalTurnContext.getStore() !== requestGoalContext(toolCall.request)) {
       return runInRequestGoalContext(toolCall.request, () =>
         this.handleConfirmationResponse(
           callId,
@@ -6128,7 +6139,7 @@ export class CoreToolScheduler {
   ): Promise<void> {
     if (toolCall.status !== 'scheduled') return;
 
-    if (goalTurnContext.getStore() !== toolCall.request.goalContext) {
+    if (goalTurnContext.getStore() !== requestGoalContext(toolCall.request)) {
       return runInRequestGoalContext(toolCall.request, () =>
         this.executeSingleToolCall(toolCall, signal),
       );
