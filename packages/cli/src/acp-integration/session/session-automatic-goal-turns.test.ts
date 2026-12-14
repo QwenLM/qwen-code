@@ -84,11 +84,33 @@ function notify(modelText = 'background result') {
   });
 }
 
+function mockCronScheduler() {
+  let onCronFire!: (job: { prompt: string; cronExpr: string }) => void;
+  const scheduler = {
+    hasPendingWork: true,
+    enableDurable: vi.fn().mockResolvedValue(undefined),
+    start: vi.fn((callback: typeof onCronFire) => {
+      onCronFire = callback;
+    }),
+    stop: vi.fn(),
+    list: vi.fn().mockReturnValue([]),
+    getExitSummary: vi.fn().mockReturnValue(undefined),
+  };
+  mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+  mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+  return {
+    start: scheduler.start,
+    fire: (prompt: string) => onCronFire({ prompt, cronExpr: '* * * * *' }),
+  };
+}
+
 /**
  * Binds a new session to a real Goal runtime and creates a Goal, then waits
  * for its first continuation. `started` collects every continuation permit.
  */
-async function startGoal() {
+async function startGoal(
+  runExclusive?: ConstructorParameters<typeof Session>[4],
+) {
   const runtime = createGoalRuntime({
     journal: {
       getTranscriptCursor: () => ({ recordId: 'cursor-1' }),
@@ -113,7 +135,13 @@ async function startGoal() {
     getUserContentPushCount: vi.fn(() => chatSends().length),
   });
   setTestSession(
-    new Session('test-session-id', mockConfig, mockClient, mockSettings),
+    new Session(
+      'test-session-id',
+      mockConfig,
+      mockClient,
+      mockSettings,
+      runExclusive,
+    ),
   );
   await runtime.dispatch({ action: 'create', objective: 'ship' });
   await vi.waitFor(() => {
@@ -260,19 +288,7 @@ describe('Session automatic turns under a Goal', () => {
   });
 
   it("runs a cron fire as the Goal's next turn", async () => {
-    let fireCron!: (job: { prompt: string; cronExpr: string }) => void;
-    const scheduler = {
-      hasPendingWork: true,
-      enableDurable: vi.fn().mockResolvedValue(undefined),
-      start: vi.fn((callback: typeof fireCron) => {
-        fireCron = callback;
-      }),
-      stop: vi.fn(),
-      list: vi.fn().mockReturnValue([]),
-      getExitSummary: vi.fn().mockReturnValue(undefined),
-    };
-    mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
-    mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+    const scheduler = mockCronScheduler();
     const first = gate();
     mockChat.sendMessageStream = vi
       .fn()
@@ -283,7 +299,7 @@ describe('Session automatic turns under a Goal', () => {
     session.startCronScheduler();
     await vi.waitFor(() => expect(scheduler.start).toHaveBeenCalled());
 
-    fireCron({ prompt: 'cron work', cronExpr: '* * * * *' });
+    scheduler.fire('cron work');
     await settle();
     expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
     first.open();
@@ -295,6 +311,117 @@ describe('Session automatic turns under a Goal', () => {
     expect(sent(1)).not.toContain(CONTINUE);
     expect(sentPermit(1)).toEqual(started[1]);
     expect(sentPermit(2)).toEqual(started[2]);
+  });
+
+  it('runs cron next when it fires during a background result that took a Goal turn', async () => {
+    // ACP serializes automatic drains on one FIFO history lock.
+    let historyTail: Promise<unknown> = Promise.resolve();
+    const runExclusive = <T>(operation: () => Promise<T>) => {
+      const turn = historyTail.then(operation);
+      historyTail = turn.catch(() => undefined);
+      return turn;
+    };
+    const scheduler = mockCronScheduler();
+    const first = gate();
+    const notification = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockResolvedValueOnce(gatedStream(notification.promise))
+      .mockResolvedValueOnce(createEmptyStream())
+      .mockImplementation(openStream);
+    const { started } = await startGoal(runExclusive);
+    session.startCronScheduler();
+    await vi.waitFor(() => expect(scheduler.start).toHaveBeenCalled());
+
+    notify();
+    first.open();
+    await vi.waitFor(() => expect(chatSends()).toHaveLength(2));
+    expect(sent(1)).toContain('background result');
+    expect(sentPermit(1)).toEqual(started[1]);
+
+    scheduler.fire('cron after background result');
+    notification.open();
+    await vi.waitFor(() => expect(chatSends()).toHaveLength(4));
+    expect(sent(2)).toContain('cron after background result');
+    expect(sentPermit(2)).toEqual(started[2]);
+    expect(sent(3)).toContain(CONTINUE);
+    expect(sentPermit(3)).toEqual(started[3]);
+  });
+
+  it('keeps nested tool approvals on the cron turn when it takes a Goal permit', async () => {
+    const scheduler = mockCronScheduler();
+    const events = new core.AgentEventEmitter();
+    const approval = gate();
+    const respond = vi.fn(async () => approval.open());
+    const execute = vi.fn(async () => {
+      events.emit(core.AgentEventType.TOOL_WAITING_APPROVAL, {
+        subagentId: 'agent-1',
+        round: 1,
+        callId: 'nested-tool',
+        name: core.ToolNames.SHELL,
+        description: 'Run nested tool',
+        args: {},
+        confirmationDetails: {
+          type: 'info',
+          title: 'Run nested tool',
+          prompt: 'Allow this tool?',
+        },
+        respond,
+        timestamp: Date.now(),
+      });
+      await approval.promise;
+      return { llmContent: 'ok', returnDisplay: 'ok' };
+    });
+    mockToolRegistry.getTool.mockReturnValue({
+      name: core.ToolNames.AGENT,
+      kind: core.Kind.Other,
+      build: () => ({
+        eventEmitter: events,
+        params: {},
+        getDefaultPermission: async () => 'allow',
+        getDescription: () => 'agent',
+        toolLocations: () => [],
+        execute,
+      }),
+    });
+    const first = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockResolvedValueOnce(
+        createStreamWithChunks([
+          {
+            type: core.StreamEventType.CHUNK,
+            value: {
+              functionCalls: [
+                { id: 'agent-call', name: core.ToolNames.AGENT, args: {} },
+              ],
+            },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(createEmptyStream())
+      .mockImplementation(openStream);
+    const { started } = await startGoal();
+    session.startCronScheduler();
+    await vi.waitFor(() => expect(scheduler.start).toHaveBeenCalled());
+    scheduler.fire('run a foreground agent');
+    first.open();
+
+    await vi.waitFor(() =>
+      expect(mockClient.requestPermission).toHaveBeenCalledOnce(),
+    );
+    const [request] = vi.mocked(mockClient.requestPermission).mock.calls[0];
+    expect(request.toolCall.toolCallId).toBe('nested-tool');
+    expect(request._meta?.['goalTurnId']).toBeUndefined();
+    expect(sentPermit(1)).toEqual(started[1]);
+    await vi.waitFor(() =>
+      expect(respond).toHaveBeenCalledWith(
+        core.ToolConfirmationOutcome.ProceedOnce,
+        expect.any(Object),
+      ),
+    );
   });
 
   it('pauses the Goal when a background result running as its turn is cancelled', async () => {

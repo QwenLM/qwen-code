@@ -3045,6 +3045,8 @@ export class Session implements SessionContext {
     ) {
       await this.#drainCronQueueExclusive();
       await this.#drainNotificationQueueExclusive();
+      // Let the drains already queued for a new permit recheck waiting work.
+      if (this.goalQueue[0] !== next) return;
       return this.#drainGoalQueueExclusive(true);
     }
     const turn = this.goalQueue.shift();
@@ -15697,7 +15699,12 @@ export class Session implements SessionContext {
       };
     }
     const goalTurnId = goalTurnContext.getStore()?.turnId;
-    if (goalTurnId && goalTurnId === this.activeGoalTurn?.permit.turnId) {
+    // Only the regular Goal drain announces its turn ID to the client.
+    if (
+      this.goalProcessing &&
+      goalTurnId &&
+      goalTurnId === this.activeGoalTurn?.permit.turnId
+    ) {
       return { ...params, _meta: { ...params._meta, goalTurnId } };
     }
     return params;
