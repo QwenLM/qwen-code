@@ -10,7 +10,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
-import { Config } from '@qwen-code/qwen-code-core';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   AgentEventEmitter,
   AgentEventType,

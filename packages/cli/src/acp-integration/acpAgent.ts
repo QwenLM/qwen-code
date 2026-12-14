@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
+import { handleChapterTitle } from './chapter-title.js';
 import {
   proposeMemoryImport,
   type MemoryImportModelInput,
@@ -253,6 +254,7 @@ import {
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
+import type { QwenHookConfig, QwenHookDefinition } from './hook-settings.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
   CHANNEL_PROMPT_META_KEY,
@@ -455,6 +457,7 @@ import {
   degradeReplayEnvelopeAppHtml,
   HistoryReplayLimitError,
   replayTranscriptRecordPage,
+  validateLoadReplayEnvelope,
 } from './session/history-replay-page.js';
 import {
   ACP_ROUTE_ID_PREFIX,
@@ -1409,25 +1412,6 @@ function assertLoadResponseFitsFrame(
   }
 }
 
-function validateLoadReplayEnvelope(
-  sessionId: string,
-  envelope: BridgeLoadReplayEnvelope,
-  maxBytes: number = LOAD_REPLAY_MAX_BYTES,
-): void {
-  if (envelope.updates.length > LOAD_REPLAY_MAX_UPDATES) {
-    throw new HistoryReplayLimitError(
-      sessionId,
-      'updates',
-      envelope.updates.length,
-      LOAD_REPLAY_MAX_UPDATES,
-    );
-  }
-  const pageBytes = Buffer.byteLength(JSON.stringify(envelope), 'utf8');
-  if (pageBytes > maxBytes) {
-    throw new HistoryReplayLimitError(sessionId, 'bytes', pageBytes, maxBytes);
-  }
-}
-
 /**
  * Append the Goal updates a load publishes after its replayed page, unless
  * that would take the page over the limits it was cut to. Returns whether
@@ -1744,32 +1728,6 @@ type QwenMcpServerConfig = {
   includeTools?: string[];
   excludeTools?: string[];
   extensionName?: string;
-};
-
-type QwenHookConfig = {
-  type: 'command' | 'http';
-  command?: string;
-  /** The settings read returns null for invalid configured args. */
-  args?: string[] | null;
-  invalidReason?: string;
-  url?: string;
-  headers?: Record<string, string>;
-  allowedEnvVars?: string[];
-  name?: string;
-  description?: string;
-  timeout?: number;
-  env?: Record<string, string>;
-  async?: boolean;
-  once?: boolean;
-  if?: string;
-  statusMessage?: string;
-  shell?: 'bash' | 'powershell';
-};
-
-type QwenHookDefinition = {
-  matcher?: string;
-  sequential?: boolean;
-  hooks: QwenHookConfig[];
 };
 
 const QWEN_CORE_SETTING_DEFINITIONS = {
@@ -2855,6 +2813,10 @@ function normalizeHookConfig(
     if (typeof input['once'] === 'boolean') config.once = input['once'];
   }
   if (typeof input['if'] === 'string' && input['if']) config.if = input['if'];
+  const onFailure = input['onFailure'];
+  if (onFailure === 'continue' || onFailure === 'block') {
+    config.onFailure = onFailure;
+  }
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;
   for (const key of ['name', 'description', 'statusMessage'] as const) {
@@ -14398,6 +14360,8 @@ class QwenAgent implements Agent {
 
         return { language: resolvedLanguage, sessions, failed };
       }
+      case SERVE_CONTROL_EXT_METHODS.sessionChapterTitle:
+        return handleChapterTitle(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionRecap:
         return await handleSessionRecap(
           { sessionOrThrow: (id) => this.sessionOrThrow(id) },
