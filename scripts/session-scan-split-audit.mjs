@@ -150,9 +150,7 @@ function maskComments(lines, documentation = []) {
   const assertSupportedDocumentationPrefix = (out, i, lineIndex) => {
     const prefix = out.slice(0, i).join('');
     if (!prefix.trim()) return;
-    const state = scanCodeLine(
-      [...lines.slice(0, lineIndex), prefix].join('\n'),
-    );
+    const state = scanCodeLine([...maskedLines, prefix].join('\n'));
     if (state.braces <= 0 && state.parens <= 0 && state.squareBrackets <= 0)
       throw new Error(
         `unsupported inline documentation at line ${lineIndex + 1}`,
@@ -164,14 +162,17 @@ function maskComments(lines, documentation = []) {
   let inStr = false;
   let esc = false;
   let rawHashes = -1;
+  const maskedLines = [];
   return lines.map((line, lineIndex) => {
     if (
       depth === 0 &&
       !inStr &&
       rawHashes < 0 &&
       line.trimStart().startsWith('///')
-    )
+    ) {
+      maskedLines.push(line);
       return line;
+    }
     const out = line.split('');
     for (let i = 0; i < line.length; i++) {
       const ch = line[i];
@@ -272,7 +273,9 @@ function maskComments(lines, documentation = []) {
     // continuation), so the escape never survives the line end. Carrying it
     // made the next line's closing quote read as escaped and blanked the file.
     esc = false;
-    return out.join('');
+    const maskedLine = out.join('');
+    maskedLines.push(maskedLine);
+    return maskedLine;
   });
 }
 
@@ -762,7 +765,7 @@ function items(lines) {
         curCode = '';
         break;
       }
-      cur = lines[j].slice(close + 1);
+      cur = cur.slice(close + 1);
       curCode = rem;
       curDecl = maskGenerics(rem);
       l = cur.trim();
@@ -833,19 +836,40 @@ function items(lines) {
         statement += ' ' + code[++i];
       if (scanCodeLine(statement).top.semi === null)
         throw new Error(`use statement at line ${i + 1} has no terminator`);
-      const visibility = curDecl.match(/^\s*(pub(?:\([^)]*\))?)\s+use\b/)?.[1];
-      for (const name of importNames(statement.split('\n'), true)) {
-        const key = `use ${visibility ? `${visibility} ` : ''}${name}`;
-        const arr = out.get(key) ?? [];
-        arr.push({
-          attrs,
-          line: i + 1,
-          sourceLine: sourceLineAt(lines, i + 1),
-          indent: '',
-          ordinal: undefined,
-          scope: enclosingScope(i + 1),
-        });
-        out.set(key, arr);
+      const collectImports = (statement, attributes) => {
+        const visibility = statement.match(
+          /^\s*(pub(?:\([^)]*\))?)\s+use\b/,
+        )?.[1];
+        for (const name of importNames(statement.split('\n'), true)) {
+          const key = `use ${visibility ? `${visibility} ` : ''}${name}`;
+          const arr = out.get(key) ?? [];
+          arr.push({
+            attrs: attributes,
+            line: i + 1,
+            sourceLine: sourceLineAt(lines, i + 1),
+            indent: '',
+            ordinal: undefined,
+            scope: enclosingScope(i + 1),
+          });
+          out.set(key, arr);
+        }
+      };
+      collectImports(statement, attrs);
+      const semicolon = scanCodeLine(curCode).top.semi;
+      if (semicolon !== null && curCode.slice(semicolon + 1).trim()) {
+        for (const [key, entries] of items([cur.slice(semicolon + 1)])) {
+          if (!key.startsWith('use ')) continue;
+          const arr = out.get(key) ?? [];
+          for (const entry of entries) {
+            arr.push({
+              ...entry,
+              line: i + 1,
+              sourceLine: sourceLineAt(lines, i + 1),
+              scope: enclosingScope(i + 1),
+            });
+          }
+          out.set(key, arr);
+        }
       }
       stack = [];
       continue;
@@ -883,7 +907,10 @@ function items(lines) {
         stack = [];
         continue;
       }
-      if (s.top.semi !== null) {
+      if (
+        s.top.semi !== null &&
+        !(pending.inEnum && pending.depth.braces > 0)
+      ) {
         // `struct S;` and `struct S<T>(u32) where T: Clone;` end here with no
         // field body to compare.
         pending = null;
@@ -898,6 +925,7 @@ function items(lines) {
       };
       if (
         pending.inEnum &&
+        pending.depth.braces <= 0 &&
         (s.top.comma !== null || depth.braces < 0 || VARIANT_RE.test(curDecl))
       ) {
         // A unit variant ends at its comma or at the enum's own closing brace;
@@ -1449,7 +1477,7 @@ function tally(lines) {
 // and then be silently ignored.
 const ALLOW_KINDS = new Set(['line', 'item']);
 const ALLOWED_KEYS = {
-  line: new Set(['kind', 'key', 'reason']),
+  line: new Set(['kind', 'key', 'reason', 'maxMissing']),
   item: new Set(['kind', 'key', 'reason', 'stack', 'file']),
 };
 
@@ -1511,6 +1539,14 @@ export function validateAllow(allow) {
       throw new Error(
         `line allow entry cannot name a stack or file: ${JSON.stringify(a)}`,
       );
+    if (
+      a.kind === 'line' &&
+      'maxMissing' in a &&
+      (!Number.isInteger(a.maxMissing) || a.maxMissing < 1)
+    )
+      throw new Error(
+        `line allow maxMissing must be a positive integer: ${JSON.stringify(a)}`,
+      );
     const known = ALLOWED_KEYS[a.kind];
     for (const k of Object.keys(a))
       if (!known.has(k))
@@ -1540,6 +1576,7 @@ function sourceNamespaces(files) {
           position: JSON.stringify([file, moduleScope, ordinal]),
           binding: JSON.stringify([moduleScope, ordinal]),
           attributes,
+          value: entry.value === undefined ? undefined : norm(entry.value),
         });
       }
       namespaces.set(key, list);
@@ -1571,15 +1608,25 @@ function unmatchedSourceOwners(expected, actual) {
           (entry) => !entry.matched && entry.position === base.position,
         ) ??
         mine.find(
+          (entry) =>
+            !entry.matched &&
+            entry.file === base.file &&
+            entry.binding === base.binding,
+        ) ??
+        mine.find(
           (entry) => !entry.matched && entry.binding === base.binding,
         ) ??
-        mine.find((entry) => !entry.matched) ??
-        mine[0];
+        mine.find((entry) => !entry.matched && entry.file === base.file) ??
+        mine.find((entry) => !entry.matched);
+      if (candidate) candidate.matched = true;
       mismatches.push({
         key,
         file: candidate?.file ?? base.file,
         line: candidate?.line ?? base.line,
         position: candidate?.position ?? base.position,
+        value: base.value,
+        candidateValue: candidate?.value,
+        hasCandidate: candidate !== undefined,
         actualStack: candidate?.attributes ?? '',
         stack: base.attributes,
       });
@@ -1599,9 +1646,10 @@ export function audit({
   // Deliberate post-migration corrections are exempted by an explicit, reasoned
   // entry; everything else still has to match the monolith byte for byte.
   const used = new Set();
-  const allowed = (kind, key, stack, file) => {
+  const allowed = (kind, key, stack, file, missing = 0) => {
     for (const [i, a] of allow.entries()) {
       if (a.kind !== kind || a.key !== key) continue;
+      if (kind === 'line' && missing > (a.maxMissing ?? 1)) continue;
       if (kind === 'item' && (a.stack !== stack || a.file !== file)) continue;
       used.add(i);
       return true;
@@ -1625,7 +1673,7 @@ export function audit({
   for (const [k, n] of up) {
     const have = our.get(k) ?? 0;
     // Import statements are redistributed across modules by design.
-    if (have < n && !allowed('line', k))
+    if (have < n && !allowed('line', k, null, null, n - have))
       add(
         'line-multiset',
         k,
@@ -1664,6 +1712,9 @@ export function audit({
       .map((row) => row.attrs.slice().sort().join('|'))
       .sort()
       .join('\n');
+  const reportedDrifts = new Set();
+  const driftKey = (key, file, line, attributes) =>
+    JSON.stringify([key, file, line, attributes]);
   for (const [key, entries] of upItems) {
     const mine = ourItems.get(key);
     if (!mine) {
@@ -1688,6 +1739,14 @@ export function audit({
           exempted++;
         } else {
           drifted++;
+          reportedDrifts.add(
+            driftKey(
+              key,
+              e.file,
+              e.sourceLine ?? e.line,
+              e.attrs.slice().sort().join('|'),
+            ),
+          );
           add(
             'attribute-stack',
             key,
@@ -1912,9 +1971,36 @@ export function audit({
   if (monolithModuleMap) {
     const expected = sourceNamespaces(monolithModuleMap);
     const actual = sourceNamespaces(moduleMap);
+    const coveredDeductions = new Set();
+    const signature = (mismatch) =>
+      /^(?:const|static|type) /.test(mismatch.key)
+        ? JSON.stringify([mismatch.key, mismatch.stack, mismatch.value])
+        : null;
     for (const mismatch of unmatchedSourceOwners(expected, actual)) {
-      if (allowed('item', mismatch.key, mismatch.actualStack, mismatch.file))
+      const deduction = signature(mismatch);
+      if (!mismatch.hasCandidate && coveredDeductions.has(deduction)) continue;
+      if (
+        reportedDrifts.has(
+          driftKey(
+            mismatch.key,
+            mismatch.file,
+            mismatch.line,
+            mismatch.actualStack,
+          ),
+        )
+      )
         continue;
+      if (allowed('item', mismatch.key, mismatch.actualStack, mismatch.file)) {
+        // One actual declaration can absorb multiple baseline copies only
+        // when their scalar declarations, apart from visibility, are identical.
+        if (
+          mismatch.hasCandidate &&
+          mismatch.value !== undefined &&
+          mismatch.value === mismatch.candidateValue
+        )
+          coveredDeductions.add(deduction);
+        continue;
+      }
       add(
         'attribute-stack',
         mismatch.key,

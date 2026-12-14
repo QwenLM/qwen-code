@@ -12,6 +12,7 @@
   {
     "kind": "line",
     "key": "const USAGE_READ_BUF_SIZE: usize = 256 * 1024;",
+    "maxMissing": 1,
     "reason": "De-duplicated: the constant is declared once as pub(crate) in platform.rs instead of once per capability module."
   },
   {

@@ -448,6 +448,54 @@ fn two() {}`;
     ).toThrow('unsupported inline documentation');
   });
 
+  it('indexes every same-line use statement without retagging the next item', () => {
+    const baseline =
+      'use a::b; #[cfg(unix)] use c::d; use e::f;\nfn f() -> usize { 1 }';
+    expect(findings(baseline, baseline)).toEqual([]);
+    const dropped = 'use a::b;\nfn f() -> usize { 1 }';
+    const result = findings(baseline, dropped);
+    expect(result).toContain('attribute-stack: item use c::d absent');
+    expect(result).toContain('attribute-stack: item use e::f absent');
+    expect(result).not.toContain('attribute-stack: fn f differs');
+  });
+
+  it('does not derive inline doc depth from an earlier raw comment', () => {
+    const statement =
+      'fn one() { let x = 1; /// Contract\nconst Y: usize = 2; }';
+    expect(findings(`use std::fs; // note\n${statement}`, statement)).toEqual([
+      'attribute-stack: item use std::fs absent',
+      'import-name: std::fs not imported',
+    ]);
+    expect(findings(statement, statement)).toEqual([]);
+    const comment = '/* { */\nfn one() {} /// Contract';
+    expect(() => findings(comment, comment)).toThrow(
+      'unsupported inline documentation at line 2',
+    );
+  });
+
+  it('preserves raw declaration text across repeated same-line attributes', () => {
+    const impls = (a, b) =>
+      [
+        '#[cfg(unix)] #[allow(dead_code)] impl A {',
+        ` fn f() -> u8 { ${a} }`,
+        '}',
+        '#[cfg(unix)] #[allow(dead_code)] impl B {',
+        ` fn f() -> u8 { ${b} }`,
+        '}',
+      ].join('\n');
+    expect(
+      findings(impls(1, 2), impls(2, 1)).filter((finding) =>
+        finding.startsWith('fn-body: f'),
+      ),
+    ).toHaveLength(2);
+    const scalar =
+      '#[cfg(unix)] #[allow(dead_code)] #[must_use] const A: &str = "#[allow(dead_code)]";';
+    expect(findings(scalar, scalar)).toEqual([]);
+    expect(
+      findings(scalar, scalar.replace('#[allow(dead_code)]', '#[deprecated]')),
+    ).toContain('attribute-stack: const A @ s.rs:1 differs');
+  });
+
   it('binds swapped cfg gates on bodyless foreign functions', () => {
     const baseline = [
       'trait A {',
@@ -501,6 +549,41 @@ fn two() {}`;
       'attribute-stack: fn get @ lib.rs:2 binds the attributes to a different source module',
       'attribute-stack: fn get @ lib.rs:6 binds the attributes to a different source module',
     ]);
+  });
+
+  it('deduplicates only equivalent normalized scalar declarations', () => {
+    const allowEntry = {
+      kind: 'item',
+      key: 'const A',
+      file: 'c.rs',
+      stack: '',
+      reason:
+        'two private baseline constants become one shared pub(crate) constant',
+    };
+    const baseFiles = new Map([
+      ['a.rs', ['const A: u8 = 1;']],
+      ['b.rs', ['const A: u8 = 1;']],
+    ]);
+    const run = (value) =>
+      audit({
+        monolithLines: [...baseFiles.values()].flat(),
+        moduleMap: new Map([['c.rs', [`pub(crate) const A: u8 = ${value};`]]]),
+        monolithModuleMap: baseFiles,
+        allow: [
+          {
+            kind: 'line',
+            key: 'const A: u8 = 1;',
+            maxMissing: 1,
+            reason: 'one duplicate source line is intentionally removed',
+          },
+          allowEntry,
+        ],
+        stats: {},
+      });
+    expect(run(1)).toEqual([]);
+    expect(run(2).some((finding) => finding.startsWith('line-multiset:'))).toBe(
+      true,
+    );
   });
 
   it('keeps four-slash comments out of the documentation stack', () => {

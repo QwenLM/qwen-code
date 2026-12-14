@@ -838,6 +838,38 @@ describe('session-scan split audit declarations', () => {
     expect(attrKeys(wrapped, wrapped)).toEqual([]);
   });
 
+  it('keeps later variants indexed after a statement-bearing discriminant block', () => {
+    const discriminated = (expression) => [
+      '#[repr(usize)]',
+      'enum E {',
+      ' A = {',
+      `    ${expression}`,
+      ' },',
+      ' /// First.',
+      ' Data,',
+      ' /// Second.',
+      ' More,',
+      '}',
+    ];
+    for (const expression of ['1', 'const N: usize = 1; N']) {
+      const baseline = discriminated(expression);
+      expect(attrKeys(baseline, baseline)).toEqual([]);
+      expect(attrKeys(baseline, swapDocs(baseline))).toEqual([
+        'variant E::Data',
+        'variant E::More',
+      ]);
+    }
+    const baseline = discriminated('const N: usize = 1; N');
+    const withoutMore = baseline.filter((line) => line !== ' More,');
+    const absent = audit({
+      monolithLines: baseline,
+      moduleMap: new Map([['json.rs', withoutMore]]),
+      stats: {},
+    });
+    expect(absent).toContain('attribute-stack: item variant E::More absent');
+    expect(absent).toContain('order: variant E::More ordinal 2 missing 1x');
+  });
+
   it('reads the where keyword from code, not from names, strings or comments', () => {
     // `r#where` is a legal declaration name; treating it as the clause keyword
     // would suppress the tuple body opener and leave the fields unindexed.

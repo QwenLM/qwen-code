@@ -575,6 +575,92 @@ describe('session-scan split audit CLI', () => {
     }
   });
 
+  it('consumes allocated mismatches and reports the relocation target', () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-relocate-'),
+    );
+    const baseline = path.join(root, 'baseline');
+    const crate = path.join(root, 'crate');
+    const empty = path.join(root, 'empty');
+    fs.mkdirSync(baseline, { recursive: true });
+    fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(empty, 'scripts'), { recursive: true });
+    const allowed = {
+      kind: 'item',
+      key: 'struct S',
+      file: 'c.rs',
+      stack: '#[cfg(unix)]',
+      reason: 'the declaration moves to a new module',
+    };
+    fs.writeFileSync(
+      path.join(
+        empty,
+        'scripts',
+        'session-scan-split-audit.reverse-allow.json',
+      ),
+      `[${JSON.stringify(allowed)}]`,
+    );
+    fs.writeFileSync(
+      path.join(baseline, 'a.rs'),
+      '#[cfg(unix)]\nstruct S { value: u8 }\n',
+    );
+    fs.writeFileSync(
+      path.join(baseline, 'b.rs'),
+      '#[cfg(unix)]\nstruct S { value: u8 }\n',
+    );
+    fs.writeFileSync(
+      path.join(crate, 'src', 'a.rs'),
+      '#[cfg(windows)]\nstruct S { value: u8 }\n',
+    );
+    fs.writeFileSync(
+      path.join(crate, 'src', 'c.rs'),
+      '#[cfg(unix)]\nstruct S { value: u8 }\n',
+    );
+    const evaluate = (useExemption) => {
+      const output = [];
+      const code = runCli(
+        ['--monolith-dir', baseline, '--crate-dir', crate, '--json'],
+        {
+          root: useExemption ? empty : root,
+          stdout: (line) => output.push(line),
+          stderr: () => {},
+        },
+      );
+      return { code, report: JSON.parse(output.join('\n')) };
+    };
+    try {
+      const withoutExemption = evaluate(false);
+      expect(withoutExemption.code).toBe(1);
+      expect(withoutExemption.report.used).toEqual([]);
+      expect(withoutExemption.report.findings).toContainEqual({
+        kind: 'attribute-stack',
+        key: 'struct S',
+        file: 'c.rs',
+        stack: '#[cfg(unix)]',
+        position: '["c.rs","",0]',
+      });
+
+      const granted = evaluate(true);
+      expect(granted.code).toBe(1);
+      const bindings = granted.report.findings.filter(
+        (finding) =>
+          finding.kind === 'attribute-stack' && finding.key === 'struct S',
+      );
+      expect(bindings).toEqual([
+        {
+          kind: 'attribute-stack',
+          key: 'struct S',
+          file: 'a.rs',
+          stack: '#[cfg(windows)]',
+        },
+      ]);
+      expect(granted.report.used).toEqual([allowed]);
+      expect(granted.report.unused).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('fails closed when --monolith-dir or --crate-dir/src has no .rs files', () => {
     const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
     const opts = { cwd: repoRoot, encoding: 'utf8' };

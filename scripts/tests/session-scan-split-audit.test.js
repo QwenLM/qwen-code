@@ -421,4 +421,37 @@ describe('session-scan split audit', () => {
       stack: null,
     });
   });
+
+  it('bounds line exemptions by the documented missing-copy count', () => {
+    const baseline = ['marker_re', 'marker_re'];
+    const run = (port, cap) => {
+      const entry = {
+        kind: 'line',
+        key: 'marker_re',
+        ...(cap === undefined ? {} : { maxMissing: cap }),
+        reason: 'one duplicate line was deliberately consolidated',
+      };
+      return audit({
+        monolithLines: baseline,
+        moduleMap: new Map([['json.rs', port]]),
+        allow: [entry],
+        stats: {},
+      });
+    };
+    expect(run(['marker_re'])).toEqual([]);
+    expect(run(['rewritten'])).toEqual([
+      'line-multiset: missing 2x "marker_re"',
+    ]);
+    expect(run(['rewritten'], 2)).toEqual([]);
+    expect(() =>
+      validateAllow([
+        {
+          kind: 'line',
+          key: 'marker_re',
+          maxMissing: 0,
+          reason: 'zero is not a valid tolerance',
+        },
+      ]),
+    ).toThrow('maxMissing must be a positive integer');
+  });
 });
