@@ -30,6 +30,19 @@ import {
   probeSoftRevalidationDrift,
   type SoftRevalidationProbeResult,
 } from './persisted-session-list-soft-refresh.js';
+import {
+  abortUnwatchedHotProbe,
+  capturePreRefreshFileStamps,
+  createUnwatchedFingerprintState,
+  recordPinnedHotFile,
+  renewUnwatchedValueInPlace,
+  runUnwatchedHotProbeSingleFlight,
+  runUnwatchedLookupFlow,
+  runUnwatchedPeekFlow,
+  syncUnwatchedIncrementalStamps,
+  type UnwatchedFingerprintState,
+  type UnwatchedHotProbeLoad,
+} from './persisted-session-list-unwatched-revalidation.js';
 
 export { isSessionCatalogRelevantFilename };
 
@@ -377,6 +390,8 @@ export interface PersistedSessionListFreshVersion {
   sidecarVersion: number;
   hasHealthyWatcher: boolean;
   recordedAt: number;
+  fingerprintBacked?: boolean;
+  fingerprintVerified?: boolean;
 }
 
 export type PersistedSessionListCacheStatus =
@@ -406,6 +421,7 @@ interface CachedSnapshot {
   lightweightDirStat?: LightweightDirStat;
   softWatchedMode?: boolean;
   softRevalidateStamps?: Map<string, CatalogDirFileStamp>;
+  unwatchedState?: UnwatchedFingerprintState;
   expiryTimer: ReturnType<typeof setTimeout>;
 }
 
@@ -467,6 +483,7 @@ interface QueuedFollowUp extends SessionListLoad<PersistedSessionListSnapshot> {
 interface RevalidationOutcome {
   freshness: DirectoryFreshness;
   fullVerified: boolean;
+  dirClockChanged?: boolean;
 }
 
 interface InFlightRevalidation extends SessionListLoad<RevalidationOutcome> {
@@ -539,6 +556,7 @@ interface CacheSlot {
   queuedFollowUp?: QueuedFollowUp;
   revalidation?: InFlightRevalidation;
   softRevalidation?: InFlightSoftRevalidation;
+  hotProbe?: UnwatchedHotProbeLoad;
   watcher?: SlotWatcher;
 }
 
@@ -659,6 +677,18 @@ export class PersistedSessionListCache {
     );
   }
 
+  private isUnwatchedSoftFingerprint(
+    slot: CacheSlot,
+    value: CachedSnapshot,
+  ): boolean {
+    return (
+      slot.watcher === undefined &&
+      !value.lightweightWatcherMode &&
+      value.unwatchedState !== undefined &&
+      this.isSoftWatched(slot, value)
+    );
+  }
+
   getCurrentVersions(
     scope: PersistedSessionListScope,
   ): PersistedSessionListFreshVersion | undefined {
@@ -669,7 +699,8 @@ export class PersistedSessionListCache {
       slot.inFlightRefresh !== undefined ||
       slot.softRevalidation !== undefined ||
       (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0) ||
-      slot.value.lightweightDirStat?.pendingDirReconcile === true
+      slot.value.lightweightDirStat?.pendingDirReconcile === true ||
+      slot.value.unwatchedState?.pendingDirReconcile === true
     ) {
       return undefined;
     }
@@ -680,6 +711,7 @@ export class PersistedSessionListCache {
     ) {
       return undefined;
     }
+    const unwatchedSoft = this.isUnwatchedSoftFingerprint(slot, slot.value);
     return {
       contentVersion: slot.contentVersion,
       sidecarVersion: slot.sidecarVersion,
@@ -687,6 +719,7 @@ export class PersistedSessionListCache {
         slot.watcher !== undefined &&
         slot.value.lightweightWatcherMode === true,
       recordedAt: slot.value.lastRevalidatedAt,
+      ...(unwatchedSoft ? { fingerprintBacked: true } : {}),
     };
   }
 
@@ -694,6 +727,7 @@ export class PersistedSessionListCache {
     scope: PersistedSessionListScope,
     watchDir: string | undefined,
     signal?: AbortSignal,
+    focusSessionIds?: readonly string[],
   ): Promise<PersistedSessionListFreshVersion | undefined> {
     signal?.throwIfAborted();
     if (!watchDir) return undefined;
@@ -711,9 +745,10 @@ export class PersistedSessionListCache {
     const value = slot.value;
     const generation = slot.generation;
     const now = Date.now();
+    const isUnwatchedSoft = this.isUnwatchedSoftFingerprint(slot, value);
     if (
       this.isValueHardExpired(slot, value, now) ||
-      this.isSoftRevalidationDue(slot, value, now) ||
+      (!isUnwatchedSoft && this.isSoftRevalidationDue(slot, value, now)) ||
       value.watchDir !== watchDir ||
       value.dirMissingAtScan
     ) {
@@ -767,6 +802,40 @@ export class PersistedSessionListCache {
         contentVersion: slot.contentVersion,
         sidecarVersion: slot.sidecarVersion,
         hasHealthyWatcher: true,
+        recordedAt: value.lastRevalidatedAt,
+      };
+    }
+    if (isUnwatchedSoft) {
+      const isCurrent = () =>
+        this.slots.get(key) === slot &&
+        slot.value === value &&
+        slot.generation === generation &&
+        slot.inFlight === undefined &&
+        slot.inFlightRefresh === undefined &&
+        this.isUnwatchedSoftFingerprint(slot, value);
+      const fresh = await runUnwatchedPeekFlow({
+        slot,
+        value,
+        shortTtlMs: this.ttlMs,
+        idleEvictMs: this.watchedIdleEvictMs!,
+        now,
+        focusSessionIds,
+        signal,
+        isStillCurrent: isCurrent,
+        runFullRevalidate: (at, s) =>
+          this.revalidateCachedDirectory(key, slot, value, at, true, s),
+        runBaselineHotProbe: (s) =>
+          this.runUnwatchedBaselineHotProbe(key, slot, value, s),
+        markDirtyFiles: (names) =>
+          this.markUnwatchedDirtyFiles(key, slot, value, generation, names),
+      });
+      if (!fresh || !isCurrent()) return undefined;
+      return {
+        contentVersion: slot.contentVersion,
+        sidecarVersion: slot.sidecarVersion,
+        hasHealthyWatcher: false,
+        fingerprintBacked: true,
+        fingerprintVerified: true,
         recordedAt: value.lastRevalidatedAt,
       };
     }
@@ -852,6 +921,71 @@ export class PersistedSessionListCache {
           ) {
             this.closeWatcher(slot);
           }
+        } else if (
+          this.isUnwatchedSoftFingerprint(slot, value) &&
+          (options.watchDir === undefined ||
+            options.watchDir === value.watchDir)
+        ) {
+          const isCurrent = () =>
+            this.slots.get(key) === slot &&
+            slot.value === value &&
+            slot.generation === generation;
+          const action = await runUnwatchedLookupFlow({
+            value,
+            shortTtlMs: this.ttlMs,
+            idleEvictMs: this.watchedIdleEvictMs!,
+            now,
+            hasRefreshFiles: options.refreshFiles !== undefined,
+            shouldInvalidateFilename: this.shouldInvalidateFilename,
+            signal: options.signal,
+            isStillCurrent: isCurrent,
+            hasActiveRefreshOrDirty: () =>
+              this.hasActiveIncrementalRefresh(slot, value, generation) ||
+              (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0),
+            runFullRevalidate: (at, s) =>
+              this.revalidateCachedDirectory(key, slot, value, at, true, s),
+            runBaselineHotProbe: (s) =>
+              this.runUnwatchedBaselineHotProbe(key, slot, value, s),
+            runIncrementalRefresh: (syncStamps) =>
+              this.runIncrementalRefresh(
+                key,
+                slot,
+                value,
+                generation,
+                options.refreshFiles!,
+                options.signal,
+                syncStamps,
+              ),
+            tryFingerprintIncrementalRefresh: () =>
+              this.tryFingerprintIncrementalRefresh(
+                key,
+                slot,
+                value,
+                generation,
+                options.refreshFiles!,
+                options.signal,
+              ),
+          });
+          options.signal?.throwIfAborted();
+          if (action.kind === 'cache_hit') {
+            return {
+              status: 'cache_hit',
+              promise: Promise.resolve().then(() => {
+                options.signal?.throwIfAborted();
+                return action.snapshot;
+              }),
+              cacheAgeMs: action.cacheAgeMs,
+            };
+          }
+          if (action.kind === 'retry_loop' || !isCurrent()) {
+            continue;
+          }
+          this.removeValue(slot);
+        } else if (
+          this.isUnwatchedSoftFingerprint(slot, value) &&
+          options.watchDir !== value.watchDir
+        ) {
+          this.removeValue(slot);
         } else if (
           value.lightweightWatcherMode &&
           value.lightweightDirStat !== undefined &&
@@ -1877,6 +2011,13 @@ export class PersistedSessionListCache {
     const slot = this.slots.get(key);
     if (!slot) return;
     const value = slot.value;
+    const isWatchedIncremental =
+      value !== undefined &&
+      slot.watcher !== undefined &&
+      value.lightweightWatcherMode === true &&
+      value.lightweightDirStat !== undefined;
+    const isUnwatchedIncremental =
+      value !== undefined && this.isUnwatchedSoftFingerprint(slot, value);
     if (
       !value ||
       this.isValueHardExpired(slot, value, Date.now()) ||
@@ -1884,10 +2025,8 @@ export class PersistedSessionListCache {
       slot.inFlightRefresh !== undefined ||
       slot.revalidation !== undefined ||
       slot.softRevalidation !== undefined ||
-      slot.watcher === undefined ||
-      !value.lightweightWatcherMode ||
       !value.supportsIncrementalRefresh ||
-      !value.lightweightDirStat
+      (!isWatchedIncremental && !isUnwatchedIncremental)
     ) {
       if (slot.inFlight !== undefined) {
         const sessionIds = options?.sessionIds;
@@ -1903,12 +2042,24 @@ export class PersistedSessionListCache {
       this.invalidateSlot(key, slot, slot.watcher !== undefined);
       return;
     }
+    abortUnwatchedHotProbe(slot);
     slot.sidecarVersion = this.nextVersion();
-    value.lightweightDirStat.pendingDirReconcile = true;
-    value.lightweightDirStat.reconcileEpoch += 1;
+    if (isWatchedIncremental) {
+      value.lightweightDirStat!.pendingDirReconcile = true;
+      value.lightweightDirStat!.reconcileEpoch += 1;
+    } else {
+      value.unwatchedState!.pendingDirReconcile = true;
+      value.unwatchedState!.reconcileEpoch += 1;
+    }
     const sessionIds = options?.sessionIds;
     if (sessionIds !== undefined && sessionIds.length > 0) {
       slot.dirtyFiles ??= new Set<string>();
+      const addDirty = (fileName: string): void => {
+        slot.dirtyFiles!.add(fileName);
+        if (isUnwatchedIncremental) {
+          recordPinnedHotFile(value.unwatchedState!, fileName);
+        }
+      };
       for (const sessionId of sessionIds) {
         if (
           !sessionId ||
@@ -1922,21 +2073,21 @@ export class PersistedSessionListCache {
         const storageMetaById = value.snapshot.storageMetaById;
         const existingMeta = storageMetaById?.get(sessionId);
         if (existingMeta !== undefined) {
-          slot.dirtyFiles.add(existingMeta.fileName);
+          addDirty(existingMeta.fileName);
         } else if (storageMetaById !== undefined) {
           const lower = sessionId.toLowerCase();
           let matched = false;
           for (const [metaId, meta] of storageMetaById) {
             if (metaId.toLowerCase() === lower) {
-              slot.dirtyFiles.add(meta.fileName);
+              addDirty(meta.fileName);
               matched = true;
             }
           }
           if (!matched) {
-            slot.dirtyFiles.add(`${sessionId}.jsonl`);
+            addDirty(`${sessionId}.jsonl`);
           }
         } else {
-          slot.dirtyFiles.add(`${sessionId}.jsonl`);
+          addDirty(`${sessionId}.jsonl`);
         }
         this.onSidecarDirty?.(value.snapshot, sessionId);
         this.onSidecarMaskDirty?.(value.snapshot, sessionId);
@@ -1950,7 +2101,7 @@ export class PersistedSessionListCache {
         deleteRecencyEntry(value.snapshot, sessionId);
       }
       if (slot.dirtyFiles.size > MAX_INCREMENTAL_DIRTY_FILES) {
-        this.invalidateSlot(key, slot, true);
+        this.invalidateSlot(key, slot, slot.watcher !== undefined);
       }
     } else {
       this.onSidecarMaskDirty?.(value.snapshot, null);
@@ -2022,17 +2173,36 @@ export class PersistedSessionListCache {
       started.promise = Promise.resolve()
         .then(async (): Promise<RevalidationOutcome> => {
           controller.signal.throwIfAborted();
+          const prevDirMtimeMs = value.dirFingerprint?.dirMtimeMs;
+          const prevDirCtimeMs = value.dirFingerprint?.dirCtimeMs;
+          const isCurrent = () =>
+            !started.invalidated &&
+            this.slots.get(key) === slot &&
+            slot.value === value &&
+            slot.generation === generation;
           const freshness = await this.checkTrackedDirectoryFreshnessAsync(
             value,
             now,
             forceFullStat,
             controller.signal,
-            () =>
-              this.slots.get(key) === slot &&
-              slot.value === value &&
-              slot.generation === generation,
+            isCurrent,
           );
-          return { freshness, fullVerified: forceFullStat };
+          const dirClockChanged =
+            value.dirFingerprint !== undefined &&
+            (value.dirFingerprint.dirMtimeMs !== prevDirMtimeMs ||
+              value.dirFingerprint.dirCtimeMs !== prevDirCtimeMs);
+          if (freshness === 'fresh' && isCurrent()) {
+            if (dirClockChanged) {
+              slot.sidecarVersion = this.nextVersion();
+              if (slot.scope) {
+                this.onPromptTimeDirty?.(slot.scope, null, 'sidecar');
+              }
+            }
+            if (forceFullStat && value.unwatchedState !== undefined) {
+              renewUnwatchedValueInPlace(value, now);
+            }
+          }
+          return { freshness, fullVerified: forceFullStat, dirClockChanged };
         })
         .catch((error: unknown): RevalidationOutcome => {
           if (started.invalidated) {
@@ -2057,7 +2227,59 @@ export class PersistedSessionListCache {
     });
   }
 
+  private markUnwatchedDirtyFiles(
+    key: string,
+    slot: CacheSlot,
+    value: CachedSnapshot,
+    generation: number,
+    names: readonly string[],
+  ): void {
+    if (
+      this.slots.get(key) !== slot ||
+      slot.value !== value ||
+      slot.generation !== generation
+    ) {
+      return;
+    }
+    slot.dirtyFiles ??= new Set<string>();
+    for (const name of names) {
+      slot.dirtyFiles.add(name);
+      if (slot.scope && isCatalogTranscriptFilename(name)) {
+        const changedId = extractCatalogFilenameSessionId(name);
+        if (changedId) {
+          this.onPromptTimeDirty?.(slot.scope, changedId, 'transcript');
+        }
+      }
+    }
+    if (slot.dirtyFiles.size > MAX_INCREMENTAL_DIRTY_FILES) {
+      this.removeValue(slot);
+    }
+  }
+
+  private runUnwatchedBaselineHotProbe(
+    key: string,
+    slot: CacheSlot,
+    value: CachedSnapshot,
+    signal?: AbortSignal,
+  ) {
+    const generation = slot.generation;
+    return runUnwatchedHotProbeSingleFlight({
+      holder: slot,
+      generation,
+      value,
+      signal,
+      isStillCurrent: () =>
+        this.slots.get(key) === slot &&
+        slot.value === value &&
+        slot.generation === generation,
+      onChanged: (names) =>
+        this.markUnwatchedDirtyFiles(key, slot, value, generation, names),
+      waitForLoad: waitForSessionListLoad,
+    });
+  }
+
   private abortRevalidationAsInvalidated(slot: CacheSlot): void {
+    abortUnwatchedHotProbe(slot);
     const revalidation = slot.revalidation;
     if (revalidation) {
       revalidation.invalidated = true;
@@ -2584,6 +2806,7 @@ export class PersistedSessionListCache {
     generation: number,
     refreshFiles: PersistedSessionListRefreshFiles,
     signal?: AbortSignal,
+    syncUnwatchedStamps = false,
   ): Promise<PersistedSessionListSnapshot | undefined> {
     let existing = slot.inFlightRefresh;
     if (
@@ -2625,6 +2848,19 @@ export class PersistedSessionListCache {
     };
     started.promise = Promise.resolve()
       .then(async (): Promise<PersistedSessionListSnapshot | undefined> => {
+        controller.signal.throwIfAborted();
+        const shouldSyncStamps =
+          syncUnwatchedStamps &&
+          value.unwatchedState !== undefined &&
+          value.dirFingerprint !== undefined &&
+          value.watchDir !== undefined;
+        const preStamps = shouldSyncStamps
+          ? await capturePreRefreshFileStamps(
+              value.watchDir!,
+              batch,
+              controller.signal,
+            )
+          : undefined;
         controller.signal.throwIfAborted();
         const rawResult = await refreshFiles(
           batch,
@@ -2715,6 +2951,25 @@ export class PersistedSessionListCache {
             }
           }
         }
+        if (shouldSyncStamps) {
+          await syncUnwatchedIncrementalStamps({
+            watchDir: value.watchDir!,
+            fp: value.dirFingerprint!,
+            state: value.unwatchedState!,
+            preStamps,
+            coarseClockTickMs: COARSE_FS_CLOCK_TICK_MS,
+            retryFilenames,
+            signal: controller.signal,
+            isStillCurrent: () =>
+              this.slots.get(key) === slot &&
+              slot.value === value &&
+              slot.generation === generation,
+            requeueDirty: (names) => {
+              slot.dirtyFiles ??= new Set<string>();
+              for (const name of names) slot.dirtyFiles.add(name);
+            },
+          });
+        }
         return updated;
       })
       .catch((error: unknown) => {
@@ -2760,8 +3015,31 @@ export class PersistedSessionListCache {
     signal?: AbortSignal,
   ): Promise<PersistedSessionListSnapshot | undefined> {
     const watchDir = value.watchDir;
+    if (!watchDir || !value.dirFingerprint) return undefined;
+    if (this.hasActiveIncrementalRefresh(slot, value, generation)) {
+      const prior = await this.runIncrementalRefresh(
+        key,
+        slot,
+        value,
+        generation,
+        refreshFiles,
+        signal,
+      );
+      signal?.throwIfAborted();
+      if (
+        prior === undefined ||
+        this.slots.get(key) !== slot ||
+        slot.value !== value ||
+        slot.generation !== generation ||
+        !value.dirFingerprint
+      ) {
+        return undefined;
+      }
+    }
     const prevFp = value.dirFingerprint;
-    if (!watchDir || !prevFp) return undefined;
+    const reconcileEpochBefore = value.unwatchedState?.reconcileEpoch;
+    const prevSnapshot = value.snapshot;
+    const captureStartedAt = Date.now();
     const nextState = await captureCatalogDirStateAsync(
       watchDir,
       this.shouldInvalidateFilename,
@@ -2807,8 +3085,23 @@ export class PersistedSessionListCache {
       slot.value === value &&
       slot.generation === generation
     ) {
+      const dirClockChanged =
+        prevFp.dirMtimeMs !== nextState.fingerprint.dirMtimeMs ||
+        prevFp.dirCtimeMs !== nextState.fingerprint.dirCtimeMs;
       value.dirFingerprint = nextState.fingerprint;
-      value.lastVerifiedAt = Date.now();
+      value.lastVerifiedAt = captureStartedAt;
+      if (dirClockChanged && refreshed === prevSnapshot) {
+        slot.sidecarVersion = this.nextVersion();
+        if (slot.scope) {
+          this.onPromptTimeDirty?.(slot.scope, null, 'sidecar');
+        }
+      }
+      if (value.unwatchedState !== undefined) {
+        renewUnwatchedValueInPlace(value, captureStartedAt);
+        if (value.unwatchedState.reconcileEpoch === reconcileEpochBefore) {
+          value.unwatchedState.pendingDirReconcile = false;
+        }
+      }
     }
     return refreshed;
   }
@@ -3355,6 +3648,13 @@ export class PersistedSessionListCache {
       ? this.watchedIdleEvictMs!
       : Math.max(0, effectiveTtlMs - (Date.now() - completedAt));
     const expiryTimer = this.scheduleExpiry(key, slot, remainingTtlMs);
+    const unwatchedState =
+      softWatchedMode &&
+      slot.watcher === undefined &&
+      lightweightDirStat === undefined &&
+      dirFingerprint !== undefined
+        ? createUnwatchedFingerprintState(dirFingerprint)
+        : undefined;
     const value: CachedSnapshot = {
       snapshot,
       completedAt,
@@ -3373,6 +3673,7 @@ export class PersistedSessionListCache {
         ? { lightweightWatcherMode: true, lightweightDirStat }
         : {}),
       ...(softWatchedMode ? { softWatchedMode: true } : {}),
+      ...(unwatchedState !== undefined ? { unwatchedState } : {}),
       expiryTimer,
     };
     slot.value = value;
