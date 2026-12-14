@@ -484,10 +484,10 @@ export function networkGitEnv(): NodeJS.ProcessEnv {
 }
 
 /** Runs a git command that reaches a remote; throws when it fails. */
-export function networkGit(args: string[]): string {
+export function networkGit(args: string[], timeoutMs = GIT_TIMEOUT_MS): string {
   return execFileSync('git', args, {
     encoding: 'utf8',
-    timeout: GIT_TIMEOUT_MS,
+    timeout: timeoutMs,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: networkGitEnv(),
   }).trim();
@@ -504,15 +504,14 @@ export function remoteRef(
   target: string,
   ref: string,
   cwd?: string,
+  timeoutMs?: number,
 ): string | null | undefined {
   let listed: string;
   try {
-    listed = networkGit([
-      ...(cwd ? ['-C', cwd] : []),
-      'ls-remote',
-      target,
-      ref,
-    ]);
+    listed = networkGit(
+      [...(cwd ? ['-C', cwd] : []), 'ls-remote', target, ref],
+      timeoutMs,
+    );
   } catch {
     return undefined;
   }
