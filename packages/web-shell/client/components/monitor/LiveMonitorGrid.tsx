@@ -74,9 +74,9 @@ export interface LiveMonitorGridProps {
   onOpenSplit?: (sessionIds: string[]) => void;
   workspaceCwd?: string;
   /**
-   * When false, assumes the parent shell already manages batched live-state
-   * coverage for the active monitor view. Defaults to true when rendered
-   * standalone without host coverage.
+   * When false (the default), assumes the parent shell already manages
+   * batched live-state coverage for the active monitor view. Set true only
+   * when rendering standalone without a host live-state coordinator.
    */
   manageLiveState?: boolean;
 }
