@@ -624,6 +624,51 @@ describe('fragment credential boundaries', () => {
     expect(controlled).toBe('https://host/?split=s1#token=controlled-token');
   });
 
+  it('drops bare-token nested slash routes instead of forwarding outbound credentials', () => {
+    const paths = [
+      '/session/a&token=RELATIVE_NESTED_SECRET&view=grid',
+      '//daemon.example/session/a&token=PROTOCOL_NESTED_SECRET&view=grid',
+      'https://daemon.example/session/a&token=ABSOLUTE_NESTED_SECRET&view=grid',
+    ];
+    for (const path of paths) {
+      for (let depth = 0; depth <= 3; depth++) {
+        let nested = path;
+        for (let i = 0; i < depth; i++) nested = encodeURIComponent(nested);
+        const href =
+          'https://host/session/current?next=' + encodeURIComponent(nested);
+        const outputs = [
+          buildShareableSplitUrl(['s1'], href),
+          buildSplitUrl(['s1'], href),
+          buildSplitUrl(['s1'], href, 'controlled-token'),
+        ];
+        for (const output of outputs) {
+          const url = new URL(output);
+          expect(url.searchParams.get('next')).toBeNull();
+          expect(url.search).not.toContain('NESTED_SECRET');
+          expect(output).not.toContain('NESTED_SECRET');
+        }
+      }
+    }
+  });
+
+  it('preserves safe nested slash routes and their benign query fields', () => {
+    for (const [nested, retained] of [
+      ['/session/a?view=grid&token=removed', '/session/a?view=grid'],
+      ['/session/a&view=grid', '/session/a&view=grid'],
+      [
+        '//daemon.example/callback?view=grid&safe=tokenized',
+        '//daemon.example/callback?view=grid&safe=tokenized',
+      ],
+    ]) {
+      const href =
+        'https://host/session/current?next=' + encodeURIComponent(nested);
+      const shared = buildShareableSplitUrl(['s1'], href);
+      const fresh = buildSplitUrl(['s1'], href);
+      expect(new URL(shared).searchParams.get('next')).toBe(retained);
+      expect(new URL(fresh).searchParams.get('next')).toBe(retained);
+    }
+  });
+
   it('preserves benign encoded fragments through bounded follow-up', () => {
     const fragments = [
       '#section%20one',

@@ -52,10 +52,20 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
         adapterOwnedSessions,
       };
     }, [props.clientId, props.sessionId]);
-    React.useEffect(
-      () => registerSessionPageHideRelease(lifecycle),
-      [lifecycle],
-    );
+    React.useEffect(() => {
+      const { sessionRef, teardownRef } = lifecycle;
+      const session = sessionRef.current;
+      if (!session) return;
+      teardownRef.current.inFlightSessions.set(session, {
+        baseUrl: teardownRef.current.baseUrl,
+        token: teardownRef.current.token,
+      });
+      claimCreatedPanePageHideHandoff({
+        sessionId: props.sessionId,
+        clientId: props.clientId,
+      });
+      return registerSessionPageHideRelease(lifecycle);
+    }, [lifecycle, props.clientId, props.sessionId]);
     return (
       <PaneSessionContext.Provider value={props.sessionId}>
         <div
@@ -157,6 +167,7 @@ import {
   type SplitViewBridgeParams,
 } from '../hooks/useSplitViewBridge';
 import {
+  claimCreatedPanePageHideHandoff,
   createSessionPageHideState,
   registerSessionPageHideRelease,
 } from '../daemon/session/session-event-stream';
@@ -2195,6 +2206,66 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     ]);
     expect(onError).not.toHaveBeenCalled();
     expect(onPanesChange).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a direct split open while its native create is awaiting a result', async () => {
+    const creation = createDeferred<{
+      sessionId: string;
+      clientId: string;
+      workspaceCwd: string;
+    }>();
+    workspaceClient.createOrAttachSession.mockReturnValue(creation.promise);
+    const onExit = vi.fn();
+    const props = { sessionIds: ['s1'], onPanesChange: vi.fn(), onExit };
+    renderSplit(props);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+    });
+    renderSplit({ ...props, sessionIds: [] });
+    await act(async () => Promise.resolve());
+    expect(onExit).not.toHaveBeenCalled();
+    await act(async () => {
+      creation.resolve({
+        sessionId: 's-direct-creating',
+        clientId: 'direct-creating-client',
+        workspaceCwd: '/repo/primary',
+      });
+    });
+  });
+
+  it('keeps a direct split open while its controlled adoption is pending', async () => {
+    const onExit = vi.fn();
+    const onPanesChange = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-direct-empty',
+      clientId: 'direct-empty-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const props = { sessionIds: ['s1'], onPanesChange, onExit };
+    renderSplit(props);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).toHaveBeenLastCalledWith(['s1', 's-direct-empty']);
+
+    renderSplit({ ...props, sessionIds: [] });
+    await act(async () => Promise.resolve());
+    expect(onExit).not.toHaveBeenCalled();
+
+    renderSplit({ ...props, sessionIds: ['s1', 's-direct-empty'] });
+    await act(async () => Promise.resolve());
+    expect(onExit).not.toHaveBeenCalled();
+
+    renderSplit({ ...props, sessionIds: [] });
+    await act(async () => Promise.resolve());
+    expect(onExit).toHaveBeenCalledOnce();
   });
 
   it('does not mount a generically attached provider when an old classification revives an abandoned id, but allows a fresh host apply', async () => {

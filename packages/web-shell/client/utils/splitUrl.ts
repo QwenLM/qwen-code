@@ -171,6 +171,20 @@ function sanitizeNestedValue(value: string, depth: number): string | null {
     boundary !== -1
   ) {
     directlyStructured = true;
+    // Nested slash routes use the daemon's bare-fragment grammar too.
+    // Requiring a literal `?` would forward the credential in `next`.
+    let pathname: string;
+    try {
+      pathname = new URL(value, 'https://split.invalid/base/').pathname;
+    } catch {
+      return null;
+    }
+    if (
+      pathname.startsWith('/') &&
+      sanitizeFragmentDirect(pathname, depth + 1) === ''
+    ) {
+      return null;
+    }
     direct = sanitizeUrlReference(value, depth);
   } else if (/[=&]/.test(value)) {
     directlyStructured = true;

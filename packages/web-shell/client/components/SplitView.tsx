@@ -61,6 +61,7 @@ import {
 import {
   createInFlightSessionGuard,
   createSessionPageHideState,
+  registerCreatedPanePageHideHandoff,
   registerSessionPageHideRelease,
   useSuspendDaemonSessionEventStream,
 } from '../daemon/session/session-event-stream.js';
@@ -659,7 +660,14 @@ export function SplitView({
     onTerminalPageHide: () => cancelUnmountedNativeCreationRef.current(),
   }));
   const nativeCreationHandoffsRef = useRef(
-    new Map<string, { sessionId: string; handoff: () => boolean }>(),
+    new Map<
+      string,
+      {
+        sessionId: string;
+        handoff: () => boolean;
+        cancel: () => void;
+      }
+    >(),
   );
   useEffect(
     () => registerSessionPageHideRelease(nativeCreationPageHide),
@@ -725,6 +733,11 @@ export function SplitView({
     [],
   );
   cancelUnmountedNativeCreationRef.current = () => {
+    for (const pending of Array.from(
+      nativeCreationHandoffsRef.current.values(),
+    )) {
+      pending.cancel();
+    }
     cancelPendingPanePreparation();
     settleControlledPane(false, true);
   };
@@ -736,6 +749,11 @@ export function SplitView({
   }, []);
   useEffect(
     () => () => {
+      for (const pending of Array.from(
+        nativeCreationHandoffsRef.current.values(),
+      )) {
+        pending.cancel();
+      }
       cancelPendingPanePreparation();
       settleControlledPane(false);
     },
@@ -780,11 +798,8 @@ export function SplitView({
     acknowledgeControlledPane,
     settleControlledPane,
   ]);
-  useEffect(() => {
-    for (const pending of nativeCreationHandoffsRef.current.values()) {
-      if (paneIds.includes(pending.sessionId)) pending.handoff();
-    }
-  }, [paneIds]);
+  // Ownership transfers only when DaemonSessionProvider registers the actual
+  // attachment. A pane id alone does not prove that its async load completed.
 
   const prevCleanupPaneIdsRef = useRef<Set<string>>(new Set(paneIds));
   useEffect(() => {
@@ -1007,10 +1022,21 @@ export function SplitView({
   useEffect(() => {
     if (paneIds.length > 0) {
       hadPanesRef.current = true;
-    } else if (hadPanesRef.current && (pendingPaneCount ?? 0) === 0) {
+    } else if (
+      hadPanesRef.current &&
+      (pendingPaneCount ?? 0) === 0 &&
+      !pendingControlledPaneId &&
+      !creatingPane
+    ) {
       onExit();
     }
-  }, [paneIds, onExit, pendingPaneCount]);
+  }, [
+    paneIds,
+    onExit,
+    pendingPaneCount,
+    pendingControlledPaneId,
+    creatingPane,
+  ]);
 
   // Mirror the live pane set up to the parent so it outlives this component
   // unmounting when the user switches views. On re-entry the parent reseeds
@@ -1023,6 +1049,11 @@ export function SplitView({
     (sessionId: string) => {
       const currentPaneIds = paneIdsRef.current;
       if (!currentPaneIds.includes(sessionId)) return;
+      for (const pending of Array.from(
+        nativeCreationHandoffsRef.current.values(),
+      )) {
+        if (pending.sessionId === sessionId) pending.cancel();
+      }
       const next = currentPaneIds.filter((id) => id !== sessionId);
       if (sessionIdsControlled) {
         onPanesChange?.(next);
@@ -1089,6 +1120,11 @@ export function SplitView({
   readOnlyPaneListRef.current = readOnlyPaneList;
   useEffect(() => {
     if (!readOnlyPaneList) return;
+    for (const pending of Array.from(
+      nativeCreationHandoffsRef.current.values(),
+    )) {
+      pending.cancel();
+    }
     cancelPendingPanePreparation();
     settleControlledPane(false, true);
   }, [readOnlyPaneList, cancelPendingPanePreparation, settleControlledPane]);
@@ -1151,7 +1187,8 @@ export function SplitView({
               nativeCreationHandoffsRef.current.delete(paneClientId);
               return pageHideGuard.take(pageHideSession);
             };
-            nativeCreationHandoffsRef.current.set(paneClientId, {
+            const unregisterHandoff = registerCreatedPanePageHideHandoff({
+              clientId: attachedClientId,
               sessionId: created.sessionId,
               handoff,
             });
@@ -1160,6 +1197,7 @@ export function SplitView({
             const detachCreated = () => {
               if (detached) return;
               detached = true;
+              unregisterHandoff();
               if (handoff()) {
                 const detach = nativeCreationPageHide.teardownRef.current
                   .pageHidden
@@ -1180,6 +1218,11 @@ export function SplitView({
               pendingCreatedPaneIdsRef.current.delete(created.sessionId);
               pendingPaneFocusEpochsRef.current.delete(created.sessionId);
             };
+            nativeCreationHandoffsRef.current.set(paneClientId, {
+              sessionId: created.sessionId,
+              handoff,
+              cancel: detachCreated,
+            });
             const newPaneIsStillAdmissible = () => {
               const currentPaneIds = paneIdsRef.current;
               const otherPendingCount = (

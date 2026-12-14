@@ -19,6 +19,7 @@ import {
 } from '../availability.js';
 import {
   abortSessionEventStream,
+  claimCreatedPanePageHideHandoff,
   clearSessionEventStream,
   createInFlightSessionGuard,
   createSessionEventStreamControls,
@@ -27,6 +28,7 @@ import {
   detachOutgoingSession,
   isReconnectSuperseded,
   isSessionEventStreamLive,
+  registerCreatedPanePageHideHandoff,
   registerSessionPageHideRelease,
   restartSessionEventStream,
   waitForSessionEventStreamReconnect,
@@ -876,6 +878,92 @@ describe('session-event-stream helpers', () => {
         expect(restoredDetach).toHaveBeenCalledWith({ keepalive: true });
       } finally {
         unregister();
+      }
+    });
+
+    it('transfers creation ownership only after the provider registers its attachment', async () => {
+      const adapterOwned = new WeakSet<DaemonSessionClient>();
+      const attachment = {
+        sessionId: 'created-provider-pending',
+        clientId: 'created-provider-client',
+        detach: vi.fn(async () => undefined),
+      } as unknown as DaemonSessionClient;
+      adapterOwned.add(attachment);
+      const creatorState = createSessionPageHideState(
+        'http://creator.invalid',
+        'creator-token',
+      );
+      const providerState = createSessionPageHideState(
+        'http://provider.invalid',
+        'provider-token',
+      );
+      const creatorGuard = createInFlightSessionGuard(
+        creatorState,
+        adapterOwned,
+      );
+      const providerGuard = createInFlightSessionGuard(
+        providerState,
+        adapterOwned,
+      );
+      const handoff = () => creatorGuard.take(attachment);
+      const forgetHandoff = registerCreatedPanePageHideHandoff({
+        sessionId: attachment.sessionId,
+        clientId: attachment.clientId,
+        handoff,
+      });
+      creatorGuard.set(attachment);
+      const releaseCreator = registerSessionPageHideRelease({
+        sessionRef: { current: undefined },
+        teardownRef: { current: creatorState },
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        pendingSessionLoadRef: { current: undefined },
+        adapterOwnedSessions: adapterOwned,
+      });
+      const releaseProvider = registerSessionPageHideRelease({
+        sessionRef: { current: undefined },
+        teardownRef: { current: providerState },
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        pendingSessionLoadRef: { current: undefined },
+        adapterOwnedSessions: adapterOwned,
+      });
+      try {
+        expect(
+          claimCreatedPanePageHideHandoff({
+            sessionId: 'another-session',
+            clientId: attachment.clientId,
+          }),
+        ).toBe(false);
+        expect(creatorState.inFlightSessions.has(attachment)).toBe(true);
+
+        providerGuard.set(attachment);
+        expect(creatorState.inFlightSessions.has(attachment)).toBe(true);
+        expect(
+          claimCreatedPanePageHideHandoff({
+            sessionId: attachment.sessionId,
+            clientId: attachment.clientId,
+          }),
+        ).toBe(true);
+        expect(creatorState.inFlightSessions.has(attachment)).toBe(false);
+        expect(providerState.inFlightSessions.has(attachment)).toBe(true);
+
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new Event('pagehide'));
+        await Promise.resolve();
+        expect(attachment.detach).toHaveBeenCalledExactlyOnceWith({
+          keepalive: true,
+        });
+        expect(
+          claimCreatedPanePageHideHandoff({
+            sessionId: attachment.sessionId,
+            clientId: attachment.clientId,
+          }),
+        ).toBe(false);
+      } finally {
+        forgetHandoff();
+        releaseCreator();
+        releaseProvider();
       }
     });
   });

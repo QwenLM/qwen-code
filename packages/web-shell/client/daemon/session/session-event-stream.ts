@@ -336,6 +336,41 @@ export function detachOutgoingSession(
     .finally(releaseRetained);
 }
 
+// The creator and provider have different page-hide registries. Link them by
+// the daemon's attachment identity, never merely by a pane becoming visible.
+const createdPanePageHideHandoffs = new Map<
+  string,
+  { sessionId: string; handoff: () => boolean }
+>();
+
+export function registerCreatedPanePageHideHandoff(opts: {
+  clientId: string | undefined;
+  sessionId: string;
+  handoff: () => boolean;
+}): () => void {
+  const { clientId, sessionId, handoff } = opts;
+  if (!clientId || createdPanePageHideHandoffs.has(clientId)) {
+    return () => undefined;
+  }
+  createdPanePageHideHandoffs.set(clientId, { sessionId, handoff });
+  return () => {
+    if (createdPanePageHideHandoffs.get(clientId)?.handoff === handoff) {
+      createdPanePageHideHandoffs.delete(clientId);
+    }
+  };
+}
+
+export function claimCreatedPanePageHideHandoff(opts: {
+  sessionId: string;
+  clientId: string | undefined;
+}): boolean {
+  if (!opts.clientId) return false;
+  const pending = createdPanePageHideHandoffs.get(opts.clientId);
+  if (!pending || pending.sessionId !== opts.sessionId) return false;
+  createdPanePageHideHandoffs.delete(opts.clientId);
+  return pending.handoff();
+}
+
 export function createInFlightSessionGuard<
   Session extends DetachableDaemonSession,
 >(

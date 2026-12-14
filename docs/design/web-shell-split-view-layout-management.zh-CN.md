@@ -253,6 +253,7 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - 对含义不明的 slash/协议相对或绝对路径形式，把整串按普通 query 序列化会编码分隔符并改变 URI 语义。清理后仍有歧义的 fragment 应整段丢弃，不部分重建成可能携带凭据的 URL，也不生成地点已变形的新地址。普通的良性锚点、daemon/base path 与无需歧义重写的安全 `view` 值不会因此被删除。
 
 - 发生变化的直接 URL/fragment 结果也会进入有界百分号解码，直接清理不等于豁免下一层检查。二次处理没有新的变化时保留原本的安全转义；如果部分结构化解释解码后仍继续变化，则删除所在参数，不让隐藏的编码 token 泄漏。fragment 自递归——包括不经过 `sanitizeNestedValue`、由普通 `#` 组成的长链——也消耗同一深度预算，超限后按不安全内容删除，不能依赖捕获栈溢出代替预算。
+- 嵌套的 slash-routed 值（包括绝对形式与协议相对形式）还必须在 `URL.pathname` 上复用既有 slash-route / bare-fragment 读取器。没有字面量 `?`，不代表 `/session/a&token=...` 就是无害路径：后续 callback 使用或有界解码时仍可应用 daemon 的裸参数凭据语法。若该读法判定整条路由不安全，就删除其所在的 callback 参数（例如 `next`），不让其进入外发 query。安全的 canonical 路由仍可在仅去除凭据后保留原始路径和良性查询字段；没有充分理由时也不把不透明良性值当作凭据序列化。此约束直接解决 URL／访问日志的泄漏，不声称识别所有自定义路由器或不透明值。
 - 嵌套解析有明确上限。超出深度、编码畸形或无法确定的结构化值，删除所在的不安全参数，而不是原样输出。这里的 fail-closed 处理适用于可识别的 URI/query 嵌套，不声称能够绝对判定任意不透明字符串或所有自定义编码。
 
 ### 3.25 创建之前的即时意图 Admission
@@ -262,6 +263,7 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - 新返回的 attachment 此时尚未发布自己的 intent。如果它的 ID 已在 pending 集合中，该 ID 属于更早的提案。只立即释放这次返回的重复 attachment，不能撤销旧 intent、替换它的 clientId 或转移其归属。在这道碰撞检查后，再按其他 pending 计数判断是否超限，所以新的合法第六个创建仍可正常接纳。没有共享 ref 的直接组件调用仍回退到 `pendingPaneCount`。
 - 放弃、回滚、分类剔除与 tombstone 收敛的删除依旧更新同一个 intent，不引入第二份可能漂移的计数。writer handler 撤销仍是独立的只读禁止条件。发生溢出时不能通过丢弃重排或无关 pending pane 名额外放行，必须由本次创建或待接纳值承担拒绝与清理。
 - 新建 intent 被放弃时会留下负向 tombstone，即使 writer 回调已经撤销，较旧的分类响应仍保留该 ID，也不能将它重新附着。渲染窗格时，App 只写入 reconcile 结果中属于宿主本次请求接纳的集合，不能直接写回原始分类 IDs，也不能挂载宿主尚未接纳的提案。显式重新选择可以清除该 ID 的 tombstone 并推进接纳修订，允许合法的独立新提案，而不是永久封禁这个会话。
+- 直接受控使用 `SplitView` 时，即使没有 App／bridge 提供的 pending 计数，也能识别自身的在途创建。`creatingPane` 与内部待接纳状态在宿主下发合法的空中间列表时同样阻止提前退出；只有这些意图都已结束、且外部没有 pending pane，才允许退出。用户显式移除尚未由 provider 接管的 pane 时，先释放创建方归属，不遗留无人负责的 attachment。
 
 ### 3.26 共享宿主创建生命周期
 
@@ -269,7 +271,7 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - 宿主回调开始前，为当前创建操作登记独立 preparation owner。卸载、只读切换或当前不可接纳的 intent 集合会结束本地等待，只将这次返回的 attachment 恰好释放一次，不发布 pane 提案，也不因取消产生 timeout 错误。迟到的宿主 resolve/reject 不得重新接纳 pane 或重复释放；宿主 Promise 的外部工作仍由宿主负责，因为公开回调没有取消协议。本地 `AbortSignal` 只改变共享封装的等待，不改变公开回调签名。
 - 未被取消的回调拒绝或超时时通过既有本地化错误通路报错并只释放本次 attachment。异步回调前后都重新校验准入，所以迟到的容量变化或 ID 碰撞也不会把 attachment 泄漏到后续接纳。preparation 与 controlled adoption 是独立的归属阶段；不支持的自定义 sessionAdapter 仍禁止原生 daemon 创建。
 - 只读切换或真正的 page hide 在恰好一次释放后产生静默的 `cancelled`，而不是错误的「宿主未接纳」提示。卸载还由组件已卸载状态抑制报错。真正的接纳超时、分类拒绝、提案异常、宿主回调拒绝或接纳后的撤回仍是真正的 rejection，沿用既有错误提示。
-- daemon 在 provider 挂载前返回的 attachment 会在宿主创建回调等待之前立即登记到共享的 page-hide tracker，记录创建它的原 daemon 端点。真正离开页面（`persisted=false`）请求 `keepalive` 回收，之后立即的取消清理同样只释放一次；真实 pane ID 包含该 session 时，归属交接给 provider 自己的 pending-load / page-hide 注册表。这里的 keepalive 是尽力而为，不保证每个关闭中的浏览器都返回 HTTP 204，后台 idle eviction 仍是最后的回收兜底。
+- daemon 在 provider 挂载前返回的 attachment 会在宿主创建回调等待之前立即登记到共享的 page-hide tracker，记录创建它的原 daemon 端点。真正离开页面（`persisted=false`）请求 `keepalive` 回收，之后立即的取消清理同样只释放一次。props 中出现 pane ID **不等于**归属交接：provider 仍在等待 attachment 时，创建方继续保留 owner 登记；显式移除、只读取消或卸载会同时取消该登记。只有 provider 把返回的 `DaemonSessionClient` 登记到自己的 in-flight 注册表后，才按匹配的 `sessionId`／`clientId` 认领并移除原记录，让 provider 的 page-hide 清理接续处理，避免异步加载窗口无人负责或重复 detach。身份未知或不匹配时不猜测交接。这里的 keepalive 是尽力而为，不保证每个关闭中的浏览器都返回 HTTP 204，后台 idle eviction 仍是最后的回收兜底。
 
 ## 4. 无障碍、i18n 与 CSS 规范
 
