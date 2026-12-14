@@ -48,14 +48,15 @@ function grant(writerGeneration: number, leaseMs: number, bootLease: boolean) {
 
 /**
  * A Store that grants each request's lease and refuses renewals with
- * `refuseRenewal` and commits with `refuseCommit`; `bootLease` is what its
- * grants advertise.
+ * `refuseRenewal` and commits with `refuseCommit`; while `unavailable` is
+ * set, renewals fail with a 503. `bootLease` is what its grants advertise.
  */
 function bootLeaseStore(sessionKey: ManagedSessionKey = SESSION_KEY) {
   const state = {
     bootLease: true,
     refuseRenewal: undefined as unknown,
     refuseCommit: undefined as unknown,
+    unavailable: false,
     generation: 0,
     acquires: 0,
     renewals: [] as number[],
@@ -74,6 +75,11 @@ function bootLeaseStore(sessionKey: ManagedSessionKey = SESSION_KEY) {
     }
     if (url.endsWith('/writers:renew')) {
       state.renewals.push(body['leaseMillis'] as number);
+      if (state.unavailable)
+        return jsonResponse(
+          { error: { code: 'store_unavailable', message: 'Unavailable.' } },
+          503,
+        );
       if (state.refuseRenewal !== undefined)
         return jsonResponse(state.refuseRenewal, 409);
       return jsonResponse(
@@ -112,21 +118,73 @@ describe('HTTP Managed Session store boot lease', () => {
         sessionKey: SESSION_KEY,
       });
       expect(journal.bootLeaseDurationMs?.()).toBe(300_000);
-      expect(stores.longestWriterLeaseMs()).toBe(300_000);
-      // The acquire asked for the configured 60s; the first renewal, before
-      // that lease runs out, asks for 300s.
-      await vi.advanceTimersByTimeAsync(59_500);
+      expect(stores.longestWriterLeaseMs()).toBe(60_000);
+      // Paced by the 60s the acquire was granted, not the 300s it may take:
+      // no renewal before an operation, and the first one at half that lease,
+      // asking for 300s.
+      await journal.read().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(state.renewals).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
       expect(state.renewals).toEqual([300_000]);
-      // Paced by the 300s lease: half of it before the next renewal.
+      expect(stores.longestWriterLeaseMs()).toBe(300_000);
+      // Then paced by the 300s granted: half of it before the next renewal.
       await vi.advanceTimersByTimeAsync(149_000);
       expect(state.renewals).toHaveLength(1);
       state.bootLease = false;
       await vi.advanceTimersByTimeAsync(1_000);
       expect(state.renewals).toEqual([300_000, 300_000]);
       expect(journal.bootLeaseDurationMs?.()).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(30_000);
+      // That renewal was still granted 300s; the next asks for 60s, and the
+      // one after it comes half of 60s later.
+      await vi.advanceTimersByTimeAsync(150_000);
       expect(state.renewals).toEqual([300_000, 300_000, 60_000]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(state.renewals).toEqual([300_000, 300_000, 60_000, 60_000]);
       expect(stores.longestWriterLeaseMs()).toBe(300_000);
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+
+  it('renews a paused writer whose grant still runs once, keeping its generation', async () => {
+    vi.useFakeTimers();
+    const { state, stores } = bootLeaseStore();
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      stores.pauseWriterRenewal();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(state.renewals).toEqual([]);
+      await expect(stores.resumeWriterRenewal()).resolves.toBe(true);
+      expect(state.renewals).toEqual([300_000]);
+      expect(state.acquires).toBe(1);
+      await vi.advanceTimersByTimeAsync(150_000);
+      expect(state.renewals).toHaveLength(2);
+      expect(state.acquires).toBe(1);
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+
+  it('keeps renewing after a resume meets a transient failure', async () => {
+    vi.useFakeTimers();
+    const { state, stores } = bootLeaseStore();
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      stores.pauseWriterRenewal();
+      state.unavailable = true;
+      const resumed = stores.resumeWriterRenewal();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(resumed).resolves.toBe(true);
+      const failed = state.renewals.length;
+      expect(failed).toBeGreaterThan(0);
+      // The timer retries on its own; once the Store answers, it renews.
+      state.unavailable = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(state.renewals.length).toBeGreaterThan(failed);
+      expect(state.acquires).toBe(1);
+      await vi.advanceTimersByTimeAsync(150_000);
+      expect(state.renewals.at(-1)).toBe(300_000);
     } finally {
       await stores.stopLocal();
     }
@@ -137,9 +195,9 @@ describe('HTTP Managed Session store boot lease', () => {
     const { state, stores } = bootLeaseStore();
     try {
       await stores.journalStore.open({ sessionKey: SESSION_KEY });
-      // Past the 59.5s renewal the timer would have sent, inside the lease.
+      // Past the 30s renewal the timer would have sent, inside the lease.
       stores.pauseWriterRenewal();
-      await vi.advanceTimersByTimeAsync(59_800);
+      await vi.advanceTimersByTimeAsync(40_000);
       expect(state.renewals).toEqual([]);
 
       state.refuseRenewal = BOOT_LAPSED;
@@ -148,7 +206,7 @@ describe('HTTP Managed Session store boot lease', () => {
       expect(state.acquires).toBe(2);
       // The new grant renews on its own timer again.
       state.refuseRenewal = undefined;
-      await vi.advanceTimersByTimeAsync(59_500);
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(state.renewals).toHaveLength(2);
       // A stop is a fence, which a resume does not undo.
       stores.stopWriterRenewal();
@@ -179,13 +237,13 @@ describe('HTTP Managed Session store boot lease', () => {
       const journal = await stores.journalStore.open({
         sessionKey: fixture.sessionKey,
       });
-      // The renewal before the commit succeeds; only the commit is refused,
-      // against a grant whose own lease still runs.
+      // Only the commit is refused, against a grant whose own lease still
+      // runs; a fresh grant needs no renewal before it.
       state.refuseCommit = BOOT_LAPSED;
       await expect(
         journal.appendTransaction(fixture.genesisTransaction.records),
       ).rejects.toBeInstanceOf(ManagedSessionAppendUnsettledError);
-      expect(state.renewals).toEqual([300_000]);
+      expect(state.renewals).toEqual([]);
       await expect(stores.resumeWriterRenewal()).resolves.toBe(true);
       expect(state.acquires).toBe(2);
     } finally {

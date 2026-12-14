@@ -1087,14 +1087,22 @@ describe('idle suspension', () => {
       expect(renewActivation).toHaveBeenCalledTimes(callsAfterStop);
       expect(statsOf(server).cleanSuspensions).toBe(0);
       expect(statsOf(server).blockedTeardowns).toBe(0);
-      // A boot lease at a new epoch resumes both loops; the spread is pinned
-      // to its start.
+      // A boot lease at a new epoch resumes both loops, except the activation
+      // of a writer that is fenced; the spread is pinned to its start.
       const random = vi.spyOn(Math, 'random').mockReturnValue(0);
-      try {
+      const renewWriters = () =>
         (
           registration as unknown as { renewWriters: () => void }
         ).renewWriters();
+      try {
+        state.writerRenewalFenced = true;
+        renewWriters();
         await vi.waitFor(() => expect(state.writerRenewalResumes).toBe(1));
+        await sleep(1_000);
+        expect(renewActivation).toHaveBeenCalledTimes(callsAfterStop);
+        state.writerRenewalFenced = false;
+        renewWriters();
+        await vi.waitFor(() => expect(state.writerRenewalResumes).toBe(2));
         await vi.waitFor(
           () =>
             expect(renewActivation.mock.calls.length).toBeGreaterThan(

@@ -296,7 +296,8 @@ export interface HttpManagedSessionStores {
   pauseWriterRenewal(): void;
   /**
    * Clears a pause and renews at once; a writer whose boot lease lapsed is
-   * refused and re-acquires. False when the writer is fenced or closed.
+   * refused and re-acquires, and a transient failure is retried. False when
+   * the writer is fenced or closed.
    */
   resumeWriterRenewal(): Promise<boolean>;
   /** The longest writer lease this client may hold, for gates that must outlast it. */
@@ -1302,6 +1303,11 @@ class ManagedSessionStoreHttpClient {
   /** The work poll stalled; unlike renewalStopped this is no fence. */
   private renewalPaused = false;
   private longestLeaseMs: number;
+  /**
+   * The lease the current grant was issued for, which paces its renewals: a
+   * grant may advertise the boot lease while it still carries a shorter one.
+   */
+  private grantedLeaseMs: number;
   private retirementJoin?: Promise<void>;
   private readonly writerRenewalFailures: unknown[] = [];
   private messageBatchUnavailable = false;
@@ -1758,6 +1764,7 @@ class ManagedSessionStoreHttpClient {
     }
     this.leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
     this.longestLeaseMs = this.leaseDurationMs;
+    this.grantedLeaseMs = this.leaseDurationMs;
     if (
       !Number.isInteger(this.leaseDurationMs) ||
       this.leaseDurationMs <
@@ -1822,6 +1829,7 @@ class ManagedSessionStoreHttpClient {
       }),
     );
     this.grant = grant;
+    this.grantedLeaseMs = this.leaseDurationMs;
     // Sanitized writer-grant observation (review #14522): the boot id and
     // generation, never the lease token.
     debugLogger.debug(
@@ -2244,12 +2252,13 @@ class ManagedSessionStoreHttpClient {
       }
       await this.ensureWriter();
       const grant = this.requireGrant();
+      const leaseMillis = this.leaseMs();
       const renewed = parseWriterGrant(
         await this.json('/writers:renew', 'POST', {
           workspaceId: this.sessionKey.workspaceId,
           writerId: this.writerId,
           writerGeneration: grant.writerGeneration,
-          leaseMillis: this.leaseMs(),
+          leaseMillis,
           activation,
         }),
       );
@@ -2263,6 +2272,7 @@ class ManagedSessionStoreHttpClient {
       )
         throw corrupt('activation renewal changed the journal head.');
       this.grant = renewed;
+      this.grantedLeaseMs = leaseMillis;
       this.scheduleRenewal();
       return renewed.activationLease;
     } catch (error) {
@@ -3703,15 +3713,22 @@ class ManagedSessionStoreHttpClient {
       this.retirementJoin
     )
       return false;
-    if (grant.leaseUntil > Date.now()) {
-      try {
-        await this.renewWriter();
-        return true;
-      } catch (error) {
-        if (!isBootLapsed(error)) throw error;
+    try {
+      if (grant.leaseUntil > Date.now()) {
+        try {
+          await this.renewWriter();
+          return true;
+        } catch (error) {
+          if (!isBootLapsed(error)) throw error;
+        }
       }
+      await this.reacquireWriter();
+    } catch (error) {
+      // A transient failure leaves the retry to the renewal timer and to the
+      // activation renewal, which re-acquires a lapsed writer itself.
+      if (!isUncertainStoreFailure(error)) throw error;
+      this.scheduleRenewal(true);
     }
-    await this.reacquireWriter();
     return true;
   }
 
@@ -3727,8 +3744,8 @@ class ManagedSessionStoreHttpClient {
   }
 
   /**
-   * The lease this writer asks for and paces its renewals by: the longest one
-   * while its grant carries a boot lease, otherwise the configured one.
+   * The lease this writer asks for: the longest one while its grant carries a
+   * boot lease, otherwise the configured one.
    */
   private leaseMs(): number {
     const lease = this.bootLeaseMs() ?? this.leaseDurationMs;
@@ -3756,7 +3773,7 @@ class ManagedSessionStoreHttpClient {
     if (this.acquirePromise !== undefined)
       await this.acquirePromise.catch(() => undefined);
     const grant = this.requireGrant();
-    if (grant.leaseUntil - Date.now() <= this.leaseMs() / 3) {
+    if (grant.leaseUntil - Date.now() <= this.grantedLeaseMs / 3) {
       await this.renewWriter();
     }
   }
@@ -3861,12 +3878,13 @@ class ManagedSessionStoreHttpClient {
       ? { ...this.lifecycleAuthority }
       : undefined;
     const renewal = (async () => {
+      const leaseMillis = this.leaseMs();
       const renewed = parseWriterGrant(
         await this.json('/writers:renew', 'POST', {
           workspaceId: this.sessionKey.workspaceId,
           writerId: this.writerId,
           writerGeneration: grant.writerGeneration,
-          leaseMillis: this.leaseMs(),
+          leaseMillis,
         }),
       );
       if (renewed.writerGeneration !== grant.writerGeneration) {
@@ -3885,6 +3903,7 @@ class ManagedSessionStoreHttpClient {
         bootLease: renewed.bootLease,
         actionParkIdleMs: renewed.actionParkIdleMs,
       };
+      this.grantedLeaseMs = leaseMillis;
       this.scheduleRenewal();
     })();
     const noted = renewal.catch(async (error: unknown) => {
@@ -3954,7 +3973,7 @@ class ManagedSessionStoreHttpClient {
     const delay = Math.max(
       250,
       Math.min(
-        retrying ? 1000 : Math.floor(this.leaseMs() / 2),
+        retrying ? 1000 : Math.floor(this.grantedLeaseMs / 2),
         this.grant.leaseUntil - Date.now() - 500,
       ),
     );
