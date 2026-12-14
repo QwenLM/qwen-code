@@ -5,7 +5,6 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,61 +18,23 @@ import {
   GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE,
   parseGhPrCommentActivity,
 } from './github-prs.js';
+import {
+  emptyCommentNode,
+  extractAliasedNumbers,
+  fakeGhOnPath,
+  getFieldArg,
+  makeGhBatchTmpDir,
+  type GhExecCallback,
+} from '../test-utils/github-prs-batch-fixtures.js';
 
 const mockExecFile = vi.mocked(execFile);
-
-type ExecCallback = (err: Error | null, stdout: string, stderr: string) => void;
-
-function makeTmpDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'github-prs-comment-batch-'));
-}
-
-function fakeGhOnPath(dir: string): Record<string, string> {
-  const bin = path.join(dir, 'bin');
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 0\n', {
-    mode: 0o755,
-  });
-  return { PATH: bin };
-}
-
-function extractAliasedNumbers(query: string): Array<[string, number]> {
-  const matches: Array<[string, number]> = [];
-  for (const m of query.matchAll(
-    /\b(pr\d+):\s*pullRequest\(number:\s*(\d+)\)/g,
-  )) {
-    matches.push([m[1]!, Number(m[2]!)]);
-  }
-  return matches;
-}
-
-function getFieldArg(args: string[], key: string): string | undefined {
-  for (let i = 0; i < args.length - 1; i += 1) {
-    if (
-      (args[i] === '-f' || args[i] === '-F') &&
-      args[i + 1]!.startsWith(`${key}=`)
-    ) {
-      return args[i + 1]!.slice(key.length + 1);
-    }
-  }
-  return undefined;
-}
-
-function emptyCommentNode() {
-  return {
-    comments: { nodes: [] },
-    reviews: { nodes: [] },
-    latestOpinionatedReviews: { nodes: [] },
-    reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-  };
-}
 
 describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
   let tmpDir: string;
   let baseEnv: Record<string, string>;
 
   beforeEach(() => {
-    tmpDir = makeTmpDir();
+    tmpDir = makeGhBatchTmpDir('github-prs-comment-batch-');
     baseEnv = fakeGhOnPath(tmpDir);
     mockExecFile.mockReset();
   });
@@ -170,7 +131,7 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
       for (const [alias] of extractAliasedNumbers(query)) {
         repoObj[alias] = samplePrNode;
       }
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         JSON.stringify({ data: { repository: repoObj } }),
         '',
@@ -211,7 +172,7 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       expect(getFieldArg(args, 'number')).toBe('42');
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         JSON.stringify({
           data: { repository: { pullRequest: emptyCommentNode() } },
@@ -237,7 +198,7 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
   it('isolates per-PR NOT_FOUND, short-circuits same-host rate limits, and falls back on schema drift', async () => {
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
       const exitErr = Object.assign(new Error('exit 1'), { code: 1 });
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         exitErr,
         JSON.stringify({
           data: { repository: { pr0: emptyCommentNode(), pr1: null } },
@@ -277,14 +238,14 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
       const args = rawArgs as string[];
       const host = args[args.indexOf('--hostname') + 1];
       if (host === 'github.com') {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           Object.assign(new Error('exit 1'), { code: 1 }),
           '',
           'HTTP 429: secondary rate limit',
         );
         return {} as ReturnType<typeof execFile>;
       }
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         null,
         JSON.stringify({
           data: {
@@ -325,7 +286,7 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
       const args = rawArgs as string[];
       const query = getFieldArg(args, 'query')!;
       if (query.includes('pr0: pullRequest')) {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           Object.assign(new Error('exit 1'), { code: 1 }),
           JSON.stringify({
             errors: [
@@ -335,7 +296,7 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
           '',
         );
       } else {
-        (cb as ExecCallback)(
+        (cb as GhExecCallback)(
           null,
           JSON.stringify({
             data: { repository: { pullRequest: emptyCommentNode() } },
@@ -358,7 +319,7 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
 
   it('short-circuits cli_unavailable on ENOENT and stops on AbortSignal', async () => {
     mockExecFile.mockImplementation((_cmd, _args, _opts, cb) => {
-      (cb as ExecCallback)(
+      (cb as GhExecCallback)(
         Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }),
         '',
         '',

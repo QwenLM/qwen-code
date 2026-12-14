@@ -168,6 +168,7 @@
 }
 
 .sessionItemReadOnly {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -176,6 +177,14 @@
   border-radius: 8px;
   color: var(--muted-foreground);
   cursor: default;
+}
+
+.sessionItemReadOnly:where([data-session-reorder]) {
+  background: var(--session-reorder-bg, var(--sidebar-background));
+}
+
+.sessionItemReadOnly:where([data-session-reorder='promoted']) {
+  z-index: 1;
 }
 
 .sessionName {

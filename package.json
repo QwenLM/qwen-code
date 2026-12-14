@@ -202,6 +202,7 @@
     "@qwen-code/qwen-code": "file:packages/cli",
     "@qwen-code/qwen-code-core": "file:packages/core",
     "@qwen-code/sdk": "file:packages/sdk-typescript",
+    "@qwen-code/sdk-protocol": "link:packages/sdk-protocol",
     "@qwen-code/web-shell": "file:packages/web-shell",
     "@qwen-code/web-templates": "file:packages/web-templates",
     "@types/chrome": "^0.1.32",

@@ -322,6 +322,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.unavailable': '儲存的位元組當前不可用。',
   'managed.result.downloadUnsupported':
     '此瀏覽器需要宿主接入，才能儲存流式下載。',
+  'managed.result.downloadTooLarge': (v) =>
+    `超過 ${v?.limit ?? ''} 的輸出需要支援流式下載的瀏覽器或宿主環境。`,
   'managed.result.previous': '上一頁',
   'managed.result.next': '下一頁',
   'managed.result.expired': '此輸出版本已過期。',
@@ -2519,6 +2521,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.closeFileTree': '關閉檔案樹',
   'turnOutputs.artifactMissing': '工作區中未找到該檔案',
   'turnOutputs.artifactChanged': '登記後已被修改',
+  'turnOutputs.artifactReference': '參考',
+  'turnOutputs.artifactOversized': '檔案過大',
+  'turnOutputs.artifactContentUnavailable': '內容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作區中未找到該檔案 · ${v.path}` : '工作區中未找到該檔案',
   'sidebar.label': '工作區側邊欄',
@@ -2584,6 +2589,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionLinkCopied': '會話連結已複製',
   'sidebar.sessionLinkCopyFailed': '複製會話連結失敗',
   'sidebar.actionBusy': '操作進行中',
+  'sidebar.pullRequests': '拉取請求',
+  'sidebar.sessionDetails': '會話詳情',
   'sidebar.workspaceUntrusted': '未信任',
   'sidebar.manageWorkspaces': '管理工作區…',
   'sidebar.collapseAllWorkspaces': '收起所有工作區',
@@ -3891,6 +3898,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'reasoning.effort.max': '最高',
   'reasoning.updateFailed': '更新思考選項失敗',
   'model.setFast': '設定 Fast Model',
+  'model.setCompaction': '設定壓縮模型',
   'model.setVoice': '設定語音模型',
   'auth.purpose.label': '模型用途',
   'auth.purpose.chat': '對話',
@@ -4180,18 +4188,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.tool': '工具',
   'timeline.agent': 'Agent',
   'timeline.gap': '無活動記錄',
+  'timeline.summary': (v) => `${v?.spans ?? 0} 個區間 · ${v?.duration ?? ''}`,
+  'timeline.backgroundMemory': (v) =>
+    `背景記憶整理 · ${v?.runs ?? 0} 個任務 · ${v?.spans ?? 0} 個區間`,
   'timeline.truncated': '時間軸僅顯示近期的執行區間。',
   'timeline.note':
     '工作時間累加模型與工具耗時，包括並行呼叫，可能含審批。明確記錄的等待不重複計算，可與工作重疊。空檔狀態未知。',
   'tokenUsage.history.title': '即時歷史 · 分鐘',
+  'tokenUsage.history.minutesSection': '按分鐘',
   'tokenUsage.history.cache': '快取命中',
   'tokenUsage.history.context': '末次輸入',
-  'tokenUsage.history.avg': '平均毫秒',
+  'tokenUsage.history.avg': '平均',
   'tokenUsage.history.requests': '請求',
   'tokenUsage.history.errors': '失敗',
   'tokenUsage.history.tools': '工具',
   'tokenUsage.history.turns': '使用者輪次',
-  'tokenUsage.history.slow': '最慢（毫秒）',
+  'tokenUsage.history.slow': '最慢',
   'tokenUsage.history.truncated': '較早資料已截斷',
   'tokenUsage.history.retry': '重試',
   'tokenUsage.history.compression': '壓縮',
@@ -4249,6 +4261,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次計時請求`,
   'tokenUsage.trendTitle': '速度趨勢',
+  'tokenUsage.trendMode': '速度指標',
   'tokenUsage.trendSeconds': '秒',
   'tokenUsage.trendRange': '截至最新事件的時間範圍',
   'tokenUsage.trendAll': '全部',
@@ -4261,7 +4274,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.failureLimit': (v) =>
     `失敗記錄可能不完整（每模型 ${v?.count ?? 0} 筆）。`,
   'tokenUsage.trendNote': (v) =>
-    `截至最新事件，分 ${v?.count ?? 0} 段。× 失敗，— 資料不足。選擇速度切換圖表。下方分佈使用全部保留樣本。`,
+    `${v?.count ?? 0} 段截至最新 · 樣本視窗口徑 · × 失敗 · — 暫無樣本`,
+  'tokenUsage.trendTooltipHint': '懸停或拖曳時間軸檢視單段明細。',
+  'tokenUsage.trendNoSamplesInBin': '該時段暫無樣本。',
   'tokenUsage.trendFailure': (v) => `失敗 · ${v?.kind ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
@@ -4332,6 +4347,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.turnPartial': (v) => `第 ${v?.index ?? 0} 輪（接上文）`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} 次請求 · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
   'trajectory.request': '模型請求',
   'trajectory.requestFailed': '請求失敗',
   'trajectory.toolFailed': '工具失敗',
@@ -4619,6 +4636,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'environment.history': '提交歷史',
   'environment.agents': '子智慧體',
   'environment.unnamedAgent': (v) => `智慧體（${v?.index ?? 0}）`,
+  'environment.subSessions': '子會話',
   'workflow.open': '開啟智慧體工作流',
   'workflow.mainAgent': '主智慧體',
   'workflow.empty': '此工作流中暫無子智慧體',
@@ -5758,6 +5776,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.openSettings': '開啟設定',
   'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
+  'welcome.placeholder': '描述任務，或用 @ 引用檔案',
   'welcome.prompt': '你想構建什麼？',
   'welcome.taskSuggestions': '任務建議',
   'welcome.titlePrefix': '歡迎使用',
@@ -6269,9 +6288,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
   'settings.models.saved': '已儲存',
   'settings.label.advisorModel': '顧問模型',
+  'settings.label.compactionModel': '壓縮模型',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',
   'settings.description.advisorModel': '用於複查近期對話進展，預設使用主模型。',
+  'settings.description.compactionModel':
+    '用於壓縮對話上下文，留空則使用主模型（推薦，優先共用提示詞快取）。',
   'settings.description.imageModel':
     '用於生成圖片。新增自定義模型時選擇“生圖”用途，再在這裡選擇。',
   'settings.description.voiceModel':

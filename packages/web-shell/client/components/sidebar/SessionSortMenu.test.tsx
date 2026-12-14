@@ -2,7 +2,10 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { SIDEBAR_NESTED_OVERLAY_SELECTOR } from './sidebar-drawer-overlays';
 import {
@@ -10,6 +13,7 @@ import {
   readSessionGroupBy,
   readSessionSort,
   resolveSessionSort,
+  sessionSortStamp,
   readWorkspaceFilter,
   writeSessionGroupBy,
   writeSessionSort,
@@ -386,6 +390,42 @@ describe('recency sorting compatibility', () => {
     ).toBe('lastUserPromptAt');
     writeSessionSort('old', 'recencyAt');
     expect(resolveSessionSort('old', [])).toBe('updatedAt');
+  });
+
+  it('picks the timestamp matching the active sort key with safe fallbacks', () => {
+    const full = {
+      sessionId: 's1',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-03T00:00:00Z',
+      recencyAt: '2026-12-04T00:00:00Z',
+      lastUserPromptAt: '2026-12-02T00:00:00Z',
+    } as DaemonSessionSummary;
+    expect(sessionSortStamp(full, 'createdAt')).toBe('2026-12-01T00:00:00Z');
+    expect(sessionSortStamp(full, 'recencyAt')).toBe('2026-12-04T00:00:00Z');
+    expect(sessionSortStamp(full, 'lastUserPromptAt')).toBe(
+      '2026-12-02T00:00:00Z',
+    );
+    expect(sessionSortStamp(full, 'updatedAt')).toBe('2026-12-03T00:00:00Z');
+
+    const missingOptional = {
+      sessionId: 's2',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-03T00:00:00Z',
+    } as DaemonSessionSummary;
+    expect(sessionSortStamp(missingOptional, 'recencyAt')).toBe(
+      '2026-12-03T00:00:00Z',
+    );
+    expect(sessionSortStamp(missingOptional, 'lastUserPromptAt')).toBe(
+      '2026-12-03T00:00:00Z',
+    );
+
+    const archived = { ...full, isArchived: true } as DaemonSessionSummary;
+    expect(sessionSortStamp(archived, 'createdAt')).toBe(
+      '2026-12-03T00:00:00Z',
+    );
+    expect(sessionSortStamp(archived, 'recencyAt')).toBe(
+      '2026-12-03T00:00:00Z',
+    );
   });
 });
 

@@ -18,12 +18,13 @@ export function sessionSortStamp(
   session: DaemonSessionSummary,
   sortBy?: SessionSort,
 ) {
-  if (!session.isArchived && sortBy === 'createdAt') return session.createdAt;
-  return (
-    (!session.isArchived && sortBy === 'recencyAt'
-      ? session.recencyAt
-      : session.updatedAt) || session.createdAt
-  );
+  if (!session.isArchived && sortBy === 'createdAt')
+    return session.createdAt || session.updatedAt;
+  if (!session.isArchived && sortBy === 'lastUserPromptAt')
+    return session.lastUserPromptAt || session.updatedAt || session.createdAt;
+  if (!session.isArchived && sortBy === 'recencyAt')
+    return session.recencyAt || session.updatedAt || session.createdAt;
+  return session.updatedAt || session.createdAt;
 }
 
 /** Owned by both the desktop dropdown and the touch Bottom Sheet, without a
