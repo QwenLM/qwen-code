@@ -14,7 +14,7 @@ import {
   computeResumedUserTurnCount,
 } from './resumeHistoryUtils.js';
 import { MessageType, ToolCallStatus } from '../types.js';
-import { buildApiHistoryFromConversation } from '@qwen-code/qwen-code-core';
+import { buildApiHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { computeApiTruncationIndex } from './historyMapping.js';
 import { SUPERSEDED_FINDINGS_MESSAGE } from './findings-coalescing.js';
 import type {
