@@ -36,8 +36,9 @@ update both lists and the workflow tests together.
 Use complete pairs from at least three distinct successful full Linux PR runs
 on ECS. Check both jobs' runners before downloading. The offline script reads
 each run's metadata alongside the ZIPs and rejects mismatched IDs, non-PR
-events and unsuccessful runs. The initial sample used 48967206410, 48972596238
-and 48973548381. Download while the seven-day artifacts exist.
+events, unsuccessful runs and any archive missing a tracked package report.
+The initial sample used 48967206410, 48972596238 and 48973548381. Download
+while the seven-day artifacts exist.
 
 ```bash
 dir=$(mktemp -d)
