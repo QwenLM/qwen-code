@@ -175,6 +175,32 @@ describe('localizeBuiltinDescriptions (commands)', () => {
     expect(localizedEn[1].autoSubmit).toBe(true);
   });
 
+  it('withholds the /compress hint on backend compressContext hosts', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'compress',
+        description: 'Compresses the context by replacing it with a summary.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+      {
+        name: 'compress-fast',
+        description: 'Fast context compression without AI.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+    ];
+    const localized = localizeBuiltinDescriptions(commands, en, {
+      allowCompressInstructions: false,
+    });
+    expect(localized[0].description).toBe(
+      'Compress the context into a summary',
+    );
+    expect(localized[0].argumentHint).toBeUndefined();
+    expect(localized[0].autoSubmit).toBe(true);
+    expect(localized[1].argumentHint).toBeUndefined();
+  });
+
   it('leaves a custom command named compress untouched', () => {
     const commands: CommandInfo[] = [
       {

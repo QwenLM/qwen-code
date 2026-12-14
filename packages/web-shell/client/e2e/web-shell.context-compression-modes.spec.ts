@@ -69,8 +69,15 @@ async function setupContextPopover(page: Page, testInfo: TestInfo) {
     route.fulfill({ json: reading() }),
   );
   const submitted: Array<Record<string, unknown>> = [];
+  let failPrompt = false;
   await page.route(/\/session\/[^/]+\/prompt$/, (route) => {
     submitted.push(route.request().postDataJSON());
+    if (failPrompt) {
+      return route.fulfill({
+        status: 500,
+        json: { error: { message: 'Compression route failed' } },
+      });
+    }
     return route.fulfill({
       status: 202,
       json: { promptId: `compression-${submitted.length}`, lastEventId: 20 },
@@ -105,6 +112,9 @@ async function setupContextPopover(page: Page, testInfo: TestInfo) {
     setUsed(value: number) {
       used = value;
     },
+    failPrompt() {
+      failPrompt = true;
+    },
   };
 }
 
@@ -117,8 +127,11 @@ test('context ring click pins the popover and fast compression settles noop @smo
   // Click pins regardless of pointer leave; Escape closes and restores focus.
   await ring.click();
   await expect(popover).toBeVisible();
+  await ring.evaluate((element) => (element as HTMLElement).blur());
   await page.mouse.move(5, 5);
+  await page.waitForTimeout(250);
   await expect(popover).toBeVisible();
+  await ring.focus();
   await page.keyboard.press('Escape');
   await expect(popover).toBeHidden();
   await expect(ring).toBeFocused();
@@ -128,7 +141,9 @@ test('context ring click pins the popover and fast compression settles noop @smo
   await ring.hover();
   await expect(popover).toBeVisible();
   await ring.click();
+  await ring.evaluate((element) => (element as HTMLElement).blur());
   await page.mouse.move(5, 5);
+  await page.waitForTimeout(250);
   await expect(popover).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath('context-popover-pinned.png'),
@@ -259,4 +274,36 @@ test('focus instructions pin the form, submit one /compress line, and slash hint
     .getByRole('button', { name: 'View details', exact: true })
     .click();
   await expect(page.locator('aside[aria-label="Right panel"]')).toBeVisible();
+});
+
+test('failed compression keeps the focus instructions and open form @smoke', async ({
+  page,
+}, testInfo) => {
+  const { submitted, ring, popover, failPrompt } = await setupContextPopover(
+    page,
+    testInfo,
+  );
+  failPrompt();
+  await ring.click();
+  await expect(popover).toBeVisible();
+  await popover
+    .getByRole('button', {
+      name: '+ Add focus instructions (optional)',
+      exact: true,
+    })
+    .click();
+  const textarea = popover.getByRole('textbox', {
+    name: 'Focus instructions',
+  });
+  await textarea.fill('Keep the API notes');
+  await textarea.press('Enter');
+  await expect.poll(() => submitted.length).toBe(1);
+  await expect(popover.getByRole('alert')).toHaveText(
+    'Compression failed. You can try again.',
+  );
+  await expect(textarea).toBeVisible();
+  await expect(textarea).toHaveValue('Keep the API notes');
+  await expect(
+    popover.getByRole('button', { name: 'Hide focus instructions' }),
+  ).toHaveAttribute('aria-expanded', 'true');
 });

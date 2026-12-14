@@ -182,6 +182,7 @@ export function useAppContextUsageRegistry({
   backendCapabilities,
   supportsContextUsage,
   blocks,
+  getTranscriptBlocks,
   mainView,
   splitSessionIds,
 }: {
@@ -194,6 +195,7 @@ export function useAppContextUsageRegistry({
   backendCapabilities?: WebShellBackendCapabilities;
   supportsContextUsage: boolean;
   blocks: readonly DaemonTranscriptBlock[];
+  getTranscriptBlocks: () => readonly DaemonTranscriptBlock[];
   mainView: string;
   splitSessionIds: readonly string[];
 }): {
@@ -209,7 +211,7 @@ export function useAppContextUsageRegistry({
     busy,
     writeBlocked,
     backendCapabilities,
-    getTranscriptBlocks: () => blocks,
+    getTranscriptBlocks,
   });
   const { contextUsageSync } =
     resolveWebShellBackendCapabilities(backendCapabilities);

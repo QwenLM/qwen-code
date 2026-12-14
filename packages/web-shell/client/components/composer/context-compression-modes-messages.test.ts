@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { getTranslator } from '../../i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
@@ -18,6 +20,28 @@ const catalogs = {
   ar: CONTEXT_COMPRESSION_MODES_MESSAGES_AR,
 } as const;
 
+const CONFIG_PATH = fileURLToPath(
+  new URL('../../../vite.lib.config.ts', import.meta.url),
+);
+const MODULE =
+  './client/components/composer/context-compression-modes-messages.ts';
+const STUB =
+  './client/components/composer/context-compression-modes-messages.transcript-stub.ts';
+
+function transcriptStubPairs(): string[][] {
+  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
+  if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
+  const end = source.indexOf('\n);', start);
+  if (end < 0) throw new Error('TRANSCRIPT_STUBS map is not closed');
+  const body = source.slice(start, end);
+  const pairs: string[][] = [];
+  for (const match of body.matchAll(/\[\s*'([^']+)',\s*'([^']+)',\s*\]/g)) {
+    pairs.push([match[1]!, match[2]!]);
+  }
+  return pairs;
+}
+
 describe('context compression modes messages', () => {
   const keys = Object.keys(CONTEXT_COMPRESSION_MODES_MESSAGES_EN);
 
@@ -31,6 +55,12 @@ describe('context compression modes messages', () => {
     expect(transcriptStub.CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW).toEqual({});
     expect(transcriptStub.CONTEXT_COMPRESSION_MODES_MESSAGES_RU).toEqual({});
     expect(transcriptStub.CONTEXT_COMPRESSION_MODES_MESSAGES_AR).toEqual({});
+  });
+
+  it('maps the catalog module to its empty stub for transcript builds', () => {
+    const pairs = transcriptStubPairs();
+    expect(pairs.length).toBeGreaterThan(0);
+    expect(pairs.filter(([from]) => from === MODULE)).toEqual([[MODULE, STUB]]);
   });
 
   it('translates every key without falling back and preserves the counter interpolation', () => {

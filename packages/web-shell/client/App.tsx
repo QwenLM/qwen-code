@@ -25726,6 +25726,7 @@ export function App({
         [...additionalSlashCommands],
       ),
       t,
+      { allowCompressInstructions: !backendCompressContext },
     )
       .filter(
         (command) =>
@@ -25765,6 +25766,7 @@ export function App({
   }, [
     additionalSlashCommands,
     subscriptionAvailable,
+    backendCompressContext,
     resolvedBackendCaps,
     modelManagementPolicy.allowAdd,
     connection.commands,
@@ -26921,6 +26923,7 @@ export function App({
     backendCapabilities,
     supportsContextUsage,
     blocks: transcriptSummary.compressionReconcileBlocks,
+    getTranscriptBlocks: getLatestBlocks,
     mainView,
     splitSessionIds,
   });

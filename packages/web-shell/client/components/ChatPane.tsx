@@ -2057,6 +2057,7 @@ export function ChatPane({
         getLocalCommands(t, { subscriptionAvailable }),
       ),
       t,
+      { allowCompressInstructions: !backendCompressContext },
     )
       .filter(
         (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
@@ -2084,6 +2085,7 @@ export function ChatPane({
   }, [
     connection.commands,
     backendCaps,
+    backendCompressContext,
     modelManagementPolicy.allowAdd,
     subscriptionAvailable,
     t,
@@ -2261,7 +2263,7 @@ export function ChatPane({
       Boolean(connection.loadingTranscript) ||
       approvalActive ||
       modeControlsBusy,
-    getTranscriptBlocks: () => blocksRef.current,
+    getTranscriptBlocks: readCurrentBlocks,
   });
   contextUsageControlsRef.current = contextUsageControls;
   useEffect(() => {

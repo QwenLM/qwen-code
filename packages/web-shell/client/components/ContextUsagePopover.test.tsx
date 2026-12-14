@@ -21,7 +21,7 @@ const advance = (ms: number) =>
 async function mount({
   shadowPortal = false,
   withDetails = true,
-  withSnapshot = false,
+  withSnapshot = true,
   readOnly = false,
   known,
   tokenCount = 60_000,
@@ -73,7 +73,9 @@ async function mount({
                 known={known}
                 controls={readOnly ? undefined : controls}
                 onOpenDetails={withDetails ? details : undefined}
-                onShowSnapshot={withSnapshot ? snapshot : undefined}
+                onShowSnapshot={
+                  !readOnly && withSnapshot ? snapshot : undefined
+                }
               >
                 <Button
                   ref={triggerRef}
@@ -364,7 +366,12 @@ describe('ContextUsagePopover', () => {
       const h = await mount();
       pointer(h.trigger, 'pointerdown');
       if (ending === 'cancel') pointer(h.trigger, 'pointercancel');
-      else await act(async () => h.trigger.click());
+      else {
+        await act(async () => h.trigger.click());
+        expect(h.card).not.toBeNull();
+        await act(async () => h.trigger.click());
+        expect(h.card).toBeNull();
+      }
       await act(async () => h.trigger.focus());
       expect(h.card).not.toBeNull();
     },
@@ -412,7 +419,9 @@ describe('ContextUsagePopover', () => {
         const active = shadowPortal
           ? (h.portalRoot as ShadowRoot).activeElement
           : document.activeElement;
-        expect(active?.textContent).toBe('View details');
+        expect(active?.textContent).toBe(
+          shift ? 'View snapshot' : 'View details',
+        );
       }
     },
   );
@@ -520,7 +529,7 @@ describe('ContextUsagePopover', () => {
   it.each(['ArrowDown', 'Tab'])(
     'does not consume %s when the card has no enabled action',
     async (entry) => {
-      const h = await mount({ withDetails: false });
+      const h = await mount({ withDetails: false, withSnapshot: false });
       await h.update({ canCompress: false });
       await act(async () => h.trigger.focus());
       expect(key(h.trigger, entry).defaultPrevented).toBe(false);
@@ -609,7 +618,10 @@ describe('ContextUsagePopover', () => {
     const h = await mount({ shadowPortal: true });
     await act(async () => h.trigger.focus());
     key(h.trigger, 'ArrowDown');
-    const [first, last] = h.card!.querySelectorAll('button');
+    const buttons = Array.from(h.card!.querySelectorAll('button'));
+    const first = buttons[0]!;
+    const last = buttons[buttons.length - 1]!;
+    expect(last.textContent).toBe('View snapshot');
     await act(async () => last.focus());
     expect(key(last, 'Tab').defaultPrevented).toBe(true);
     expect((h.portalRoot as ShadowRoot).activeElement).toBe(first);
@@ -628,7 +640,7 @@ describe('ContextUsagePopover', () => {
   });
 
   it('dismisses with Tab when a focused card loses its only enabled action', async () => {
-    const h = await mount({ withDetails: false });
+    const h = await mount({ withDetails: false, withSnapshot: false });
     await act(async () => h.trigger.focus());
     key(h.trigger, 'ArrowDown');
     await act(async () => h.card!.querySelector('button')!.click());
@@ -641,7 +653,7 @@ describe('ContextUsagePopover', () => {
   });
 
   it('opens details and snapshot from popover actions independently', async () => {
-    const h = await mount({ withSnapshot: true });
+    const h = await mount();
     await act(async () => h.trigger.focus());
     const button = Array.from(h.card!.querySelectorAll('button')).find(
       (b) => b.textContent === 'View details',

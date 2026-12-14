@@ -261,12 +261,16 @@ export function skillDescriptionKey(name: string): string | undefined {
 export function localizeBuiltinDescriptions(
   commands: CommandInfo[],
   t: Translate,
+  options: { allowCompressInstructions?: boolean } = {},
 ): CommandInfo[] {
+  const allowCompressInstructions = options.allowCompressInstructions ?? true;
   return commands.map((command) => {
     const key = BUILTIN_COMMAND_DESCRIPTION_KEYS[command.name];
     if (!key) return command;
     if (command.source && command.source !== 'builtin-command') return command;
-    const hintKey = BUILTIN_COMMAND_ARGUMENT_HINT_KEYS[command.name];
+    const hintKey = allowCompressInstructions
+      ? BUILTIN_COMMAND_ARGUMENT_HINT_KEYS[command.name]
+      : undefined;
     return {
       ...command,
       description: t(key),

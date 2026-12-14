@@ -12,7 +12,10 @@ import {
   type ChangeEvent,
   type KeyboardEvent,
 } from 'react';
-import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
+import type {
+  CompressOutcome,
+  ContextCompressionControls,
+} from '../../hooks/useContextUsageControls';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import styles from './ContextCompressionActions.module.css';
@@ -42,6 +45,8 @@ export function ContextCompressionActions({
   const [submitting, setSubmitting] = useState(false);
   const composing = useRef(false);
   const mounted = useRef(true);
+  const latestInstructions = useRef(instructions);
+  latestInstructions.current = instructions;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
 
@@ -70,18 +75,29 @@ export function ContextCompressionActions({
     ) {
       return;
     }
+    const submitted = trimmedInstructions;
     setSubmitting(true);
-    preserveFocus?.();
     try {
-      await controls.compress({
-        mode: 'summarize',
-        instructions: trimmedInstructions,
-      });
-      if (mounted.current) {
-        setInstructions('');
-        setInstructionsOpen(false);
-        toggleRef.current?.focus();
+      let outcome: CompressOutcome | void;
+      try {
+        outcome = await controls.compress({
+          mode: 'summarize',
+          instructions: submitted,
+        });
+      } catch {
+        return;
       }
+      if (!mounted.current) return;
+      const succeeded =
+        outcome === undefined ||
+        outcome === 'completed' ||
+        outcome === 'compressed' ||
+        outcome === 'noop';
+      if (!succeeded) return;
+      if (latestInstructions.current.trim() !== submitted) return;
+      setInstructions('');
+      setInstructionsOpen(false);
+      toggleRef.current?.focus();
     } finally {
       if (mounted.current) setSubmitting(false);
     }
@@ -166,7 +182,7 @@ export function ContextCompressionActions({
             variant="secondary"
             size="sm"
             className={styles.actionButton}
-            disabled={!controls.canCompress}
+            aria-describedby={`${id}-fast-hint`}
             onClick={() => {
               preserveFocus?.();
               void controls.compress({ mode: 'fast' });
@@ -174,7 +190,7 @@ export function ContextCompressionActions({
           >
             {t('contextCompressionModes.fastCompress')}
           </Button>
-          <span className={styles.fastHint}>
+          <span id={`${id}-fast-hint`} className={styles.fastHint}>
             {t('contextCompressionModes.fastCompressHint')}
           </span>
         </div>
@@ -188,7 +204,7 @@ export function ContextCompressionActions({
             size="sm"
             className={`${styles.actionButton} ${styles.instructionsToggle}`}
             aria-expanded={instructionsOpen}
-            aria-controls={`${id}-instructions`}
+            aria-controls={instructionsOpen ? `${id}-instructions` : undefined}
             disabled={!controls.canCompress && !instructionsOpen}
             onClick={() => {
               if (instructionsOpen) {
@@ -215,6 +231,7 @@ export function ContextCompressionActions({
                 id={`${id}-input`}
                 className={styles.instructionsInput}
                 data-web-shell-context-instructions
+                aria-describedby={`${id}-instructions-hint`}
                 rows={3}
                 maxLength={MAX_COMPRESS_INSTRUCTIONS_CHARS}
                 value={instructions}
@@ -238,7 +255,9 @@ export function ContextCompressionActions({
                 onKeyDown={handleInstructionsKeyDown}
               />
               <div className={styles.instructionsMeta}>
-                <span>{t('contextCompressionModes.instructionsHint')}</span>
+                <span id={`${id}-instructions-hint`}>
+                  {t('contextCompressionModes.instructionsHint')}
+                </span>
                 {showCounter && (
                   <span
                     className={atLimit ? styles.counterAtLimit : styles.counter}

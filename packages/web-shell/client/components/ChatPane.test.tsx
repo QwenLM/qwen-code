@@ -1039,7 +1039,7 @@ describe('ChatPane', () => {
     const onBeforeContextCompress = vi.fn();
     sendPrompt.mockReturnValue(command.promise);
     render({ registerContextUsageControls, onBeforeContextCompress });
-    let pending!: Promise<void>;
+    let pending!: Promise<unknown>;
     act(() => {
       pending = registerContextUsageControls.mock.calls.at(-1)![0].compress();
     });
@@ -1060,6 +1060,36 @@ describe('ChatPane', () => {
       command.resolve({ stopReason: 'cancelled' });
       await pending;
     });
+  });
+
+  it('settles /compress-fast noop from the live store when the render snapshot lags behind', async () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+      { name: 'compress-fast', source: 'builtin-command' },
+    ];
+    let controls!: ContextUsageControls;
+    const register = (value: ContextUsageControls) => (
+      (controls = value),
+      () => {}
+    );
+    const base = { id: 'b', kind: 'assistant', text: '' };
+    const meta = { contextCompression: { phase: 'noop' } };
+    blocksState = [base];
+    const command = deferred<{ stopReason: 'end_turn' }>();
+    sendPrompt.mockReturnValue(command.promise);
+    render({ registerContextUsageControls: register });
+    let pending!: Promise<unknown>;
+    act(() => void (pending = controls.compress({ mode: 'fast' })));
+    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress-fast', {
+      suppressInputHistory: true,
+    });
+    blocksState = [base, { id: 'r', kind: 'assistant', text: '', meta }];
+    await act(async () => {
+      command.resolve({ stopReason: 'end_turn' });
+      await pending;
+    });
+    expect(controls.result).toEqual({ kind: 'noop' });
+    expect(getContextUsage).not.toHaveBeenCalled();
   });
 
   it('exposes the selected pane without confusing it with a running session', () => {

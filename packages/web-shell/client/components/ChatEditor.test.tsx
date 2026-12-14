@@ -1948,6 +1948,7 @@ describe('ChatEditor context usage ring', () => {
       tokenCount: 100,
       contextWindow: 1000,
       onOpenContextUsage: vi.fn(),
+      onShowContextUsage: vi.fn(),
     });
 
     await act(async () => {

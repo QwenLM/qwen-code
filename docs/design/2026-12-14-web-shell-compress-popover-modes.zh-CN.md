@@ -19,7 +19,7 @@
 - 固定状态下指针移开与失焦不自动关闭；点击外部区域、按 `Escape` 或再次点击圆环关闭。
 - 将“查看详情”（`onOpenDetails`）与“查看快照”（`onShowSnapshot`）移入浮层作为次级按钮；点击后先关闭浮层再触发对应动作。当没有任何压缩控件或次级动作时，仍保留只读固定浮层作为兼容回退。
 - 当 daemon 广播内置 `compress-fast` 命令且走 daemon 压缩路径时，展示次级“快速压缩”（`/compress-fast`）按钮，并附清晰说明：不调用模型，快速清理旧工具输出。
-- 提供默认收起的“+ 添加保留说明（可选）”表单：展开时自动把浮层升级为固定态；提交时去除首尾空白并把内部换行压为空格后发送 `/compress <instructions>`；输入上限 2000 字符，接近上限（1600 起）显示 `n / 2000` 计数，达到 2000 时标红并显示上限提示；支持 `Enter` 提交、`Shift+Enter` 换行，严格处理 IME 组合态避免误提交；提交成功后清空并收起，且不吞掉外层输入框草稿。
+- 提供默认收起的“+ 添加保留说明（可选）”表单：展开时自动把浮层升级为固定态；提交时去除首尾空白并把内部换行压为空格后发送 `/compress <instructions>`；输入上限 2000 字符，接近上限（1600 起）显示 `n / 2000` 计数，达到 2000 时标红并显示上限提示；支持 `Enter` 提交、`Shift+Enter` 换行，严格处理 IME 组合态避免误提交；提交成功后清空并收起，失败/取消或提交期间继续编辑时保留已输入文字与展开表单，且不吞掉外层输入框草稿。
 - 保持键盘无障碍：`ArrowDown` / `Tab` 进入浮层动作，`Tab` / `Shift+Tab` 在浮层控件（含说明输入框）内循环，`Escape` 关闭并恢复焦点，Shadow DOM portal 行为不变。
 - 为内置 `/compress` 在五语种 Web Shell 目录中补齐多语言斜杠参数提示，并确认 `/compress-fast` 明确不带参数提示。
 - 所有新增用户文案放入独立消息模块，接入 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 目录及 transcript 构建 stub 映射。
@@ -27,7 +27,7 @@
 ### 非目标
 
 - 一次性压缩模型选择器：`compactionModel` 属于会话级配置，临时切换模型会破坏主模型 KV Cache 共享。
-- 修改浮层外的压缩运行态 UI：`ContextCompressionFeedback`、`ContextUsagePanel`、`ComposerStatusStack`、`App.tsx` 由并行切片负责。
+- 修改浮层外的压缩运行态 UI：`ContextCompressionFeedback`、`ContextUsagePanel`、`ComposerStatusStack` 由并行切片负责。本改动对 App/ChatPane 的修改仅限上下文用量接线（实时 transcript 读取器与提示门控）。
 - 修改圆环 SVG 视觉动画（由并行切片负责）。
 - 为压缩 hook 增加异常透传、具体禁用原因或取消控制（由并行切片负责）。
 - 让 `/compress-fast` 接受保留说明；快速路径只清理旧工具输出，不调用模型。
@@ -62,18 +62,18 @@
 
 - `canFastCompress?: boolean` — 当 daemon 广播内置 `compress-fast` 命令、宿主走 daemon `/compress` 路径（不是自定义 `backendCompressContext` 或 Managed 默认实现）且当前可压缩（不在压缩中）时为真。
 - `supportsCustomInstructions?: boolean` — daemon `/compress` 路径为真；自定义 `backendCompressContext` 与 Managed 控件为 `false`/省略。
-- `compress(options?: { mode?: 'summarize' | 'fast'; instructions?: string }): Promise<void>`：
+- `compress(options?: { mode?: 'summarize' | 'fast'; instructions?: string }): Promise<CompressOutcome | void>`（既有返回 `Promise<void>` 的实现保持兼容；daemon hook 返回结算结果，使保留说明表单能够区分成功与失败）：
   - 无参调用等价于 `{ mode: 'summarize' }`，以 `suppressInputHistory: true` 发送 `/compress`。
   - `mode: 'fast'` 以 `suppressInputHistory: true` 发送 `/compress-fast`；daemon 未广播该命令时为 no-op。
   - 摘要模式带非空 `instructions` 时，去除首尾空白并把内部换行压为空格，再以 `suppressInputHistory: true` 发送 `/compress <instructions>`。虽然 `parseSlashCommand` 与 `compressCommand` 当前支持多行参数，单行化仍可规避斜杠解析与框架层的边界差异。
   - Managed/自定义后端压缩忽略 instructions，也不会暴露 daemon 专属模式。
-  - 快速压缩通过可选的 `getTranscriptBlocks` getter（由应用注册表与 ChatPane 接线）检查新增 transcript 块。若末尾压缩元数据为 `noop`，hook 结算 `{ kind: 'noop' }`，不显示常规“压缩完成”状态，也不强制刷新用量。
+  - 快速压缩通过可选的 `getTranscriptBlocks` getter 检查新增 transcript 块；两个接线点都读取实时 transcript store（应用注册表用 `getLatestBlocks`，ChatPane 用 `readCurrentBlocks`），而不是节流的渲染快照。若快速命令后的末尾压缩元数据为 `noop`，hook 结算 `{ kind: 'noop' }`，不显示常规“压缩完成”状态，也不强制刷新用量；摘要压缩会忽略更早的快速 noop 块，快速压缩出现 `done` 块时按常规刷新用量。
 
 保留说明输入对齐后端上限 `MAX_COMPRESS_INSTRUCTIONS_CHARS = 2000`：输入被截断到 2000 字符；从 1600 字符起显示 `n / 2000` 计数；达到 2000 时计数标红并显示可见上限提示。
 
 ## 5. 斜杠补全参数提示
 
-`localizeBuiltinDescriptions` 新增内置命令名到参数提示键的映射。内置 `/compress` 在英文下显示 `[focus instructions]`，并在 `zh-CN`、`zh-TW`、`ru`、`ar` 下显示对应本地化提示；由于 daemon 把无参数内置命令标为自动提交，同一映射也会清除 `autoSubmit`，让补全行显示参数提示并为输入参数留出空间。内置 `/compress-fast` 没有映射，因此不显示参数提示并保留自动提交。名为 `compress` 的自定义命令保持原样。
+`localizeBuiltinDescriptions` 新增内置命令名到参数提示键的映射。内置 `/compress` 在英文下显示 `[focus instructions]`，并在 `zh-CN`、`zh-TW`、`ru`、`ar` 下显示对应本地化提示；由于 daemon 把无参数内置命令标为自动提交，同一映射也会清除 `autoSubmit`，让补全行显示参数提示并为输入参数留出空间。使用自定义 `backendCompressContext` 的宿主传入 `allowCompressInstructions: false`，在参数会被忽略的路径不显示提示也不改动自动提交。内置 `/compress-fast` 没有映射，因此不显示参数提示并保留自动提交。名为 `compress` 的自定义命令保持原样。
 
 ## 6. 国际化
 
@@ -81,27 +81,27 @@
 
 ## 7. 设计决策与依据
 
-| 决策项                         | 选择                                                                | 依据                                                                            |
-| ------------------------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| 分离悬停与固定状态             | 单个 `open` 状态加 `pinned` ref；只有显式关闭或外部关闭会清除固定态 | 保留既有悬停预览时序测试，同时让桌面与触屏点击固定行为确定。                    |
-| 圆环点击不再调用宿主动作       | `ChatEditor` 只阻止冒泡，由浮层负责切换                             | 将改动控制在 +10 行预算内，并消除宿主详情跳过浮层的竞态。                       |
-| 详情/快照作为浮层次级按钮      | `ContextCompressionActions` 渲染它们，并在派发前先关闭浮层          | 为触屏用户提供详情入口，并保留键盘焦点归还，无需圆环隐式动作。                  |
-| 快速压缩按能力门控             | 仅当 daemon 在 daemon 路径广播内置 `compress-fast` 时展示           | 避免 Managed/自定义后端出现死按钮，同时兼容非 daemon 宿主。                     |
-| 保留说明默认收起               | 主按钮一键仍发 `/compress`；展开才进入表单并固定浮层                | 默认零额外点击成本，同时避免打字时因指针移开丢失浮层。                          |
-| 保留说明单行化                 | 发送前 trim 并把 `\r?\n` 连续换行压为空格                           | 当前斜杠解析器虽支持多行参数，单行可规避 framing/解析边界并把命令压成单条提示。 |
-| 快速压缩 transcript noop 识别  | `/compress-fast` 完成后检查可选 block getter                        | 防止快速 no-op 被展示成常规摘要压缩完成；无 blocks 时平滑回退。                 |
-| 独立消息模块与 transcript stub | composer 下新模块覆盖五语种并接入 vite stub 映射                    | 避免主目录膨胀并保持 transcript 包精简；一致性测试覆盖全部五语种。              |
+| 决策项                         | 选择                                                                | 依据                                                                                    |
+| ------------------------------ | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| 分离悬停与固定状态             | 单个 `open` 状态加 `pinned` ref；只有显式关闭或外部关闭会清除固定态 | 保留既有悬停预览时序测试，同时让桌面与触屏点击固定行为确定。                            |
+| 圆环点击不再调用宿主动作       | `ChatEditor` 只阻止冒泡，由浮层负责切换                             | 将改动控制在 +10 行预算内，并消除宿主详情跳过浮层的竞态。                               |
+| 详情/快照作为浮层次级按钮      | `ContextCompressionActions` 渲染它们，并在派发前先关闭浮层          | 为触屏用户提供详情入口，并保留键盘焦点归还，无需圆环隐式动作。                          |
+| 快速压缩按能力门控             | 仅当 daemon 在 daemon 路径广播内置 `compress-fast` 时展示           | 避免 Managed/自定义后端出现死按钮，同时兼容非 daemon 宿主。                             |
+| 保留说明默认收起               | 主按钮一键仍发 `/compress`；展开才进入表单并固定浮层                | 默认零额外点击成本，同时避免打字时因指针移开丢失浮层。                                  |
+| 保留说明单行化                 | 发送前 trim 并把 `\r?\n` 连续换行压为空格                           | 当前斜杠解析器虽支持多行参数，单行可规避 framing/解析边界并把命令压成单条提示。         |
+| 快速压缩 transcript noop 识别  | `/compress-fast` 完成后检查可选实时 store block getter              | 避免与节流渲染快照竞态，防止快速 no-op 被展示成常规摘要压缩完成；无 blocks 时平滑回退。 |
+| 独立消息模块与 transcript stub | composer 下新模块覆盖五语种并接入 vite stub 映射                    | 避免主目录膨胀并保持 transcript 包精简；一致性测试覆盖全部五语种。                      |
 
 ## 8. 下游消费方与边界
 
 - `ContextUsagePopover` 消费新的 `ContextCompressionActions` 组件与 `onShowSnapshot` 回调；`ChatEditor` 提供不再冒泡宿主动作的圆环按钮以及快照/详情 props。
-- `useContextUsageControls` 提供 `canFastCompress`、`supportsCustomInstructions` 与支持选项的 `compress`；`useBackendContextUsageSync` 与 `ChatPane` 传入 transcript 块 getter 以识别 noop。Managed/自定义后端继续使用既有控件，新增字段均为可选所以无需改动。
-- `localCommands` 在所有本地化命令列表处（AddMenu、斜杠菜单、Help 对话框）本地化 `/compress` 参数提示。
-- 并行切片保持隔离：反馈渲染、右侧上下文面板、状态栈、App 接线、圆环 SVG 动画与压缩错误/取消行为不在本切片修改。
+- `useContextUsageControls` 提供 `canFastCompress`、`supportsCustomInstructions` 与支持选项的 `compress`；应用注册表与 `ChatPane` 传入实时 transcript store 块读取器以识别 noop。Managed/自定义后端继续使用既有控件，新增字段均为可选所以无需改动。
+- `localCommands` 在所有本地化命令列表处（AddMenu、斜杠菜单、Help 对话框）本地化 `/compress` 参数提示，并对自定义后端压缩宿主关闭该提示。
+- 并行切片保持隔离：反馈渲染、右侧上下文面板、状态栈、圆环 SVG 动画与压缩错误/取消行为不在本切片修改。App 接线修改仅限传入 `getLatestBlocks` 以读取实时快速 noop，以及传入 `allowCompressInstructions` 对后端宿主关闭参数提示。
 
 ## 9. 验证与验收标准
 
-- 单元测试覆盖：悬停预览与固定打开、悬停态点击升级为固定、触屏轻触开合、外部点击/Escape/二次点击关闭、详情与快照次级动作、只读回退、快速压缩能力门控与 `/compress-fast` 发送、transcript noop 结算、保留说明展开固定/2000 字符上限与计数、IME 与 Shift+Enter 守卫、提交后清空收起，以及 `/compress` 斜杠参数提示且 `/compress-fast` 不新增提示。
+- 单元测试覆盖：悬停预览与固定打开、悬停态点击升级为固定、触屏轻触开合、外部点击/Escape/二次点击关闭、详情与快照次级动作、只读回退、快速压缩能力门控与 `/compress-fast` 发送、实时 store noop 结算（含同 tick turn complete）、摘要压缩忽略快速 noop 块、`done` 块快速完成、保留说明展开固定/2000 字符上限与计数、IME/Shift+Enter/keyCode-229 守卫、成功后清空收起、提交期间编辑与失败/取消时保留文字和展开表单、后端宿主提示门控、aria-controls/aria-describedby 接线，以及 `/compress` 斜杠参数提示且 `/compress-fast` 不新增提示。
 - 五语种目录与 transcript stub 校验键集合一致、翻译完整、插值保留与繁体字形纯净。
 - `ChatEditor.tsx` 净增保持在 +10 行预算内，本地通过 TypeScript 文件体积棘轮。
 - Playwright E2E 更新覆盖圆环点击 → 浮层 → 详情/导航，既有悬停/键盘压缩流程适配新增的保留说明按钮参与 Tab 循环，斜杠提示渲染，并新增真实浏览器用例覆盖固定浮层、快速压缩、保留说明输入与移动端触控热区尺寸。

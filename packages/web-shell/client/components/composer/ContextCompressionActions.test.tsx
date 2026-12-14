@@ -3,7 +3,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
+import type {
+  CompressOutcome,
+  ContextCompressionControls,
+} from '../../hooks/useContextUsageControls';
 import {
   ContextCompressionActions,
   MAX_COMPRESS_INSTRUCTIONS_CHARS,
@@ -23,7 +26,7 @@ async function mount({
   supportsCustomInstructions = false,
   onOpenDetails,
   onShowSnapshot,
-  compress = vi.fn().mockResolvedValue(undefined),
+  compress = vi.fn().mockResolvedValue('completed'),
   preserveFocus = vi.fn(),
   onRequestPin = vi.fn(),
 }: {
@@ -41,39 +44,45 @@ async function mount({
   document.body.append(host);
   const root = createRoot(host);
   roots.push(root);
-  const controls: ContextCompressionControls = {
+  let controls: ContextCompressionControls = {
     canCompress,
     compressing,
     canFastCompress,
     supportsCustomInstructions,
     compress,
   };
-  await act(async () => {
-    root.render(
-      <I18nProvider language="en">
-        <ContextCompressionActions
-          controls={controls}
-          onOpenDetails={onOpenDetails}
-          onShowSnapshot={onShowSnapshot}
-          preserveFocus={preserveFocus}
-          onRequestPin={onRequestPin}
-        />
-      </I18nProvider>,
-    );
-  });
+  const render = () =>
+    act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ContextCompressionActions
+            controls={controls}
+            onOpenDetails={onOpenDetails}
+            onShowSnapshot={onShowSnapshot}
+            preserveFocus={preserveFocus}
+            onRequestPin={onRequestPin}
+          />
+        </I18nProvider>,
+      );
+    });
+  await render();
   return {
     host,
     controls,
     compress,
     preserveFocus,
     onRequestPin,
+    async update(next: Partial<ContextCompressionControls>) {
+      controls = { ...controls, ...next };
+      await render();
+    },
     button(name: string) {
       return Array.from(host.querySelectorAll('button')).find(
         (b) => b.textContent === name,
       )!;
     },
     get toggle() {
-      return host.querySelector<HTMLButtonElement>('button[aria-controls]')!;
+      return host.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
     },
     get textarea() {
       return host.querySelector<HTMLTextAreaElement>(
@@ -100,7 +109,8 @@ function key(
   {
     shiftKey = false,
     isComposing = false,
-  }: { shiftKey?: boolean; isComposing?: boolean } = {},
+    keyCode,
+  }: { shiftKey?: boolean; isComposing?: boolean; keyCode?: number } = {},
 ) {
   const event = new KeyboardEvent('keydown', {
     key: value,
@@ -109,6 +119,9 @@ function key(
     cancelable: true,
     isComposing,
   });
+  if (keyCode !== undefined) {
+    Object.defineProperty(event, 'keyCode', { value: keyCode });
+  }
   act(() => node.dispatchEvent(event));
   return event;
 }
@@ -142,7 +155,7 @@ describe('ContextCompressionActions', () => {
     expect(onShowSnapshot).toHaveBeenCalledOnce();
   });
 
-  it('offers fast compression with its hint only when the daemon supports it', async () => {
+  it('offers fast compression with its associated hint only when supported', async () => {
     const h = await mount({ canFastCompress: false });
     expect(h.host.textContent).not.toContain('Fast compress');
     expect(h.host.textContent).not.toContain('No model call');
@@ -151,18 +164,16 @@ describe('ContextCompressionActions', () => {
     expect(fast.host.textContent).toContain(
       'No model call — quickly clears old tool output',
     );
-    const fastButton = fast.button('Fast compress');
+    const fastButton = fast.button('Fast compress') as HTMLButtonElement;
+    const describedBy = fastButton.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toContain(
+      'No model call — quickly clears old tool output',
+    );
+    expect(fastButton.disabled).toBe(false);
     await act(async () => fastButton.click());
     expect(fast.preserveFocus).toHaveBeenCalledOnce();
     expect(fast.compress).toHaveBeenCalledExactlyOnceWith({ mode: 'fast' });
-  });
-
-  it('disables fast compression while compression is unavailable', async () => {
-    const h = await mount({ canCompress: false, canFastCompress: true });
-    const fastButton = h.button('Fast compress') as HTMLButtonElement;
-    expect(fastButton.disabled).toBe(true);
-    await act(async () => fastButton.click());
-    expect(h.compress).not.toHaveBeenCalled();
   });
 
   it('expands the focus instructions form, pins the card and focuses the textarea', async () => {
@@ -170,14 +181,22 @@ describe('ContextCompressionActions', () => {
     expect(h.textarea).toBeNull();
     const toggle = h.toggle;
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.hasAttribute('aria-controls')).toBe(false);
     expect(toggle.textContent).toBe('+ Add focus instructions (optional)');
     await act(async () => toggle.click());
     expect(h.onRequestPin).toHaveBeenCalledOnce();
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(toggle.textContent).toBe('Hide focus instructions');
+    const controlsId = toggle.getAttribute('aria-controls');
+    expect(controlsId).toBeTruthy();
+    expect(document.getElementById(controlsId!)?.contains(h.textarea)).toBe(
+      true,
+    );
     expect(h.textarea).not.toBeNull();
     expect(document.activeElement).toBe(h.textarea);
-    expect(h.host.textContent).toContain(
+    const describedBy = h.textarea!.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toContain(
       'Enter to compress · Shift+Enter for a new line',
     );
   });
@@ -199,7 +218,7 @@ describe('ContextCompressionActions', () => {
   });
 
   it('submits custom instructions with Enter, ignores IME composition, and collapses on success', async () => {
-    const deferred = Promise.withResolvers<void>();
+    const deferred = Promise.withResolvers<'completed'>();
     const compress = vi.fn().mockReturnValue(deferred.promise);
     const h = await mount({ supportsCustomInstructions: true, compress });
     await act(async () => h.toggle.click());
@@ -238,15 +257,95 @@ describe('ContextCompressionActions', () => {
       mode: 'summarize',
       instructions: 'Keep the latest diff',
     });
-    expect(h.preserveFocus).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(h.textarea);
 
     await act(async () => {
-      deferred.resolve();
+      deferred.resolve('completed');
       await deferred.promise;
     });
     expect(h.textarea).toBeNull();
     expect(h.toggle.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(h.toggle);
+  });
+
+  it('ignores an Enter keydown with legacy keyCode 229 after composition', async () => {
+    const compress = vi.fn().mockResolvedValue('completed');
+    const h = await mount({ supportsCustomInstructions: true, compress });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('composing');
+    const event = key(h.textarea!, 'Enter', { keyCode: 229 });
+    expect(event.defaultPrevented).toBe(false);
+    expect(compress).not.toHaveBeenCalled();
+  });
+
+  it('keeps edits typed while compression is pending and does not collapse', async () => {
+    const deferred = Promise.withResolvers<CompressOutcome>();
+    const compress = vi.fn().mockReturnValue(deferred.promise);
+    const h = await mount({ supportsCustomInstructions: true, compress });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('keep the API notes');
+    key(h.textarea!, 'Enter');
+    expect(compress).toHaveBeenCalledExactlyOnceWith({
+      mode: 'summarize',
+      instructions: 'keep the API notes',
+    });
+    await h.setInstructions('keep the API notes AND the migration steps');
+    await act(async () => {
+      deferred.resolve('completed');
+      await deferred.promise;
+    });
+    expect(h.textarea).not.toBeNull();
+    expect(h.textarea!.value).toBe(
+      'keep the API notes AND the migration steps',
+    );
+    expect(h.toggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it.each([
+    'failed',
+    'cancelled',
+    'refreshFailed',
+    'interrupted',
+    'skipped',
+  ] as const)(
+    'keeps the instructions open and intact when compression settles %s',
+    async (outcome) => {
+      const deferred = Promise.withResolvers<CompressOutcome>();
+      const compress = vi.fn().mockReturnValue(deferred.promise);
+      const h = await mount({ supportsCustomInstructions: true, compress });
+      await act(async () => h.toggle.click());
+      await h.setInstructions('keep the API notes');
+      key(h.textarea!, 'Enter');
+      await act(async () => {
+        deferred.resolve(outcome);
+        await deferred.promise;
+      });
+      expect(h.textarea).not.toBeNull();
+      expect(h.textarea!.value).toBe('keep the API notes');
+      expect(h.toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(
+        (h.button('Compress with instructions') as HTMLButtonElement).disabled,
+      ).toBe(false);
+    },
+  );
+
+  it('keeps the open instructions intact when compress rejects', async () => {
+    const deferred = Promise.withResolvers<CompressOutcome>();
+    const compress = vi.fn().mockReturnValue(deferred.promise);
+    const h = await mount({ supportsCustomInstructions: true, compress });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('keep the API notes');
+    key(h.textarea!, 'Enter');
+    await act(async () => {
+      deferred.reject(new Error('network failed'));
+      await deferred.promise.catch(() => undefined);
+    });
+    expect(h.textarea).not.toBeNull();
+    expect(h.textarea!.value).toBe('keep the API notes');
+    expect(h.toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      (h.button('Compress with instructions') as HTMLButtonElement).disabled,
+    ).toBe(false);
   });
 
   it('disables submitting empty instructions and keeps the form open on dismiss', async () => {
@@ -261,8 +360,25 @@ describe('ContextCompressionActions', () => {
     expect(h.textarea).toBeNull();
   });
 
+  it('disables the instructions toggle while compression is unavailable', async () => {
+    const h = await mount({
+      supportsCustomInstructions: true,
+      canCompress: false,
+    });
+    expect(h.toggle.disabled).toBe(true);
+  });
+
+  it('keeps an open form collapsible after compression becomes unavailable', async () => {
+    const h = await mount({ supportsCustomInstructions: true });
+    await act(async () => h.toggle.click());
+    await h.update({ canCompress: false });
+    expect(h.toggle.disabled).toBe(false);
+    await act(async () => h.toggle.click());
+    expect(h.textarea).toBeNull();
+  });
+
   it('hides the custom instructions affordance for managed/custom backends', async () => {
     const h = await mount({ supportsCustomInstructions: false });
-    expect(h.host.querySelector('button[aria-controls]')).toBeNull();
+    expect(h.host.querySelector('button[aria-expanded]')).toBeNull();
   });
 });

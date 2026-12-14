@@ -30,8 +30,18 @@ export interface ContextCompressionControls {
   result?: CompressionResult | { kind: 'compressed' | 'noop' };
   canFastCompress?: boolean;
   supportsCustomInstructions?: boolean;
-  compress(options?: CompressContextOptions): Promise<void>;
+  compress(options?: CompressContextOptions): Promise<CompressOutcome | void>;
 }
+
+export type CompressOutcome =
+  | 'completed'
+  | 'compressed'
+  | 'noop'
+  | 'failed'
+  | 'cancelled'
+  | 'refreshFailed'
+  | 'interrupted'
+  | 'skipped';
 
 export interface ContextUsageControls extends ContextCompressionControls {
   sessionId: string;
@@ -134,11 +144,11 @@ export function useContextUsageControls({
         latest.current.scope !== scope ||
         pending.current === scope
       ) {
-        return;
+        return 'skipped';
       }
       const mode = options?.mode ?? 'summarize';
       if (mode === 'fast' && !latest.current.fastCompressAvailable) {
-        return;
+        return 'skipped';
       }
       let prompt = '/compress';
       if (mode === 'fast') {
@@ -156,22 +166,24 @@ export function useContextUsageControls({
       pending.current = scope;
       setOperation({ scope });
       const isCurrent = () => mounted.current && latest.current.scope === scope;
-      const settle = (result: CompressionResult) => {
+      let outcome: CompressOutcome = 'skipped';
+      const settle = (result: CompressionResult): CompressOutcome => {
+        const finalResult: CompressionResult = owner.isCurrent()
+          ? result
+          : { kind: 'interrupted' };
+        outcome = finalResult.kind;
         if (isCurrent()) {
-          setOperation({
-            scope,
-            result: owner.isCurrent() ? result : { kind: 'interrupted' },
-          });
+          setOperation({ scope, result: finalResult });
         }
+        return outcome;
       };
       try {
         onBeforeCompress();
         if (backendCompressContext && sessionId) {
           const compressed = await backendCompressContext(sessionId);
-          if (!isCurrent()) return;
+          if (!isCurrent()) return outcome;
           if (!owner.isCurrent()) {
-            settle({ kind: 'interrupted' });
-            return;
+            return settle({ kind: 'interrupted' });
           }
           if (compressed.outcome === 'noop') {
             void actions
@@ -181,21 +193,18 @@ export function useContextUsageControls({
                 syncCounters: true,
               })
               .catch(() => undefined);
-            settle({ kind: 'noop' });
-            return;
+            return settle({ kind: 'noop' });
           }
         } else {
           const result = await actions.sendPrompt(prompt, {
             suppressInputHistory: true,
           });
-          if (!isCurrent()) return;
+          if (!isCurrent()) return outcome;
           if (!owner.isCurrent()) {
-            settle({ kind: 'interrupted' });
-            return;
+            return settle({ kind: 'interrupted' });
           }
           if (result.stopReason === 'cancelled') {
-            settle({ kind: 'cancelled' });
-            return;
+            return settle({ kind: 'cancelled' });
           }
           if (
             mode === 'fast' &&
@@ -204,8 +213,7 @@ export function useContextUsageControls({
               previousBlockId,
             ) === 'noop'
           ) {
-            settle({ kind: 'noop' });
-            return;
+            return settle({ kind: 'noop' });
           }
         }
         try {
@@ -215,16 +223,16 @@ export function useContextUsageControls({
             syncCounters: true,
             ...(backendCompressContext ? { syncContextWindow: true } : {}),
           });
-          settle(
+          return settle(
             usage.sessionId === sessionId && usage.usage.contextWindowSize > 0
               ? { kind: 'completed', usage }
               : { kind: 'refreshFailed' },
           );
         } catch {
-          settle({ kind: 'refreshFailed' });
+          return settle({ kind: 'refreshFailed' });
         }
       } catch {
-        settle({ kind: 'failed' });
+        return settle({ kind: 'failed' });
       } finally {
         if (pending.current === scope) pending.current = undefined;
       }
