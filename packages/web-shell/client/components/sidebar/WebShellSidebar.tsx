@@ -273,7 +273,10 @@ import {
   useSessionCatalogQueries,
   useWebShellSessions,
 } from '../../session-catalog/session-catalog-hooks';
-import { type SessionCatalogQuery } from '../../session-catalog/session-catalog-store';
+import {
+  mergeWorkspacePageSessions,
+  type SessionCatalogQuery,
+} from '../../session-catalog/session-catalog-store';
 import {
   hasLiveWork,
   sessionBlocksDelete,
@@ -8251,24 +8254,20 @@ export function WebShellSidebar({
               .listWorkspaceSessionsPage(pageOptions)
           : workspace.client.listWorkspaceSessionsPage(cwd, pageOptions));
         if (archivedPaginationGenerationRef.current !== generation) return;
-        const normalized = page.sessions.map((session) =>
-          session.workspaceCwd ? session : { ...session, workspaceCwd: cwd },
-        );
-        setArchivedExtraPagesByCwd((current) => {
-          const prev = current[cwd];
-          const merged = new Map<string, DaemonSessionSummary>();
-          for (const session of [...(prev?.sessions ?? []), ...normalized]) {
-            merged.set(getIdentityForSession(session), session);
-          }
-          return {
-            ...current,
-            [cwd]: {
-              sessions: [...merged.values()],
-              nextCursor: page.nextCursor,
-              loading: false,
-            },
-          };
-        });
+        setArchivedExtraPagesByCwd((current) => ({
+          ...current,
+          [cwd]: {
+            sessions: mergeWorkspacePageSessions(
+              workspace.client,
+              current[cwd]?.sessions,
+              page.sessions,
+              cwd,
+              getIdentityForSession,
+            ),
+            nextCursor: page.nextCursor,
+            loading: false,
+          },
+        }));
       } catch (err) {
         if (archivedPaginationGenerationRef.current !== generation) return;
         setArchivedExtraPagesByCwd((current) => ({

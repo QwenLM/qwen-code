@@ -565,8 +565,8 @@ describe('createDiskSpaceMonitor', () => {
     failAll = true;
     await monitor.refresh();
 
-    // The departed path returns with a failing stat() and no sibling target.
-    // Neither its old state nor its carried mount may resurrect on this tick.
+    // Both paths return while every stat() fails: the device is attempted
+    // again, but neither its old state nor its carried mount may resurrect.
     includeDeparted = true;
     const returnedWhileFailing = await monitor.refresh();
     expect(returnedWhileFailing.level).toBe('ok');
@@ -705,8 +705,8 @@ it('keeps the unsampled sentinel when only a healthy sibling was read', async ()
 
   const partialTick = await monitor.refresh();
   expect(partialTick.level).toBe('ok');
-  // /tmp is genuinely healthy, but the previously critical /home was never
-  // read at all: that cannot move sampledAtMs past the sentinel.
+  // /tmp is genuinely healthy, but /home has never been read on this monitor:
+  // an unread device cannot move sampledAtMs past the sentinel.
   expect(partialTick.sampledAtMs).toBe(0);
   failingHome = false;
   const completeTick = await monitor.refresh();
