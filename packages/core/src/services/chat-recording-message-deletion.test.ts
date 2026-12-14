@@ -677,9 +677,12 @@ it.each(['before', 'read', 'replace', 'after'] as const)(
     } as UiEvent);
     await recorder.flush();
     const text = await fs.readFile(transcriptPath, 'utf8');
-    expect(text).not.toContain('private deleted response');
+    // response_text is no longer persisted on the telemetry mirror (it
+    // duplicates the assistant message), so assert deletion/retention by the
+    // stable response_id identity instead of the response body content.
+    expect(text).not.toContain('"response_id":"response"');
     expect(text).not.toContain('deleted-hook-execution');
-    expect(text).toContain('retained response');
+    expect(text).toContain('"response_id":"kept"');
     expect(
       prepareTranscriptRecords(parseMessageGroupTranscript(text)).gaps,
     ).toEqual([]);
