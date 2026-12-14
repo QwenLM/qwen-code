@@ -166,6 +166,18 @@ public class SessionResourceCollectionCollectorTest extends ToolPublicationReten
     }
 
     @Test
+    void retirementClearsTheBootEpochThatItsCompletionCheckRefuses() {
+        initSession();
+        head(session);
+        jdbc.update("UPDATE ma_session_head SET writer_boot_epoch = 1 WHERE tenant_id = ? AND session_id = ?",
+                tenant, session);
+        retire();
+        assertThat(collector(true, Duration.ZERO).runOnce()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT is_resource_gc_completed FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ?", Boolean.class, tenant, session)).isTrue();
+    }
+
+    @Test
     void collectionWaitsForJournalPackPutClosureAndDeletion() {
         initSession();
         head(session);
