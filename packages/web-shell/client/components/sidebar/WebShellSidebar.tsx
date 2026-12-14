@@ -7496,13 +7496,6 @@ export function WebShellSidebar({
               splitSessionIds.length + (pendingSplitPaneCount ?? 0) <
                 MAX_SPLIT_PANES)),
       );
-      // Leading badges and quick-add must not move the meta slot on hover.
-      const reserveActionsWidth =
-        hasSplitIndicator ||
-        hasPrBadge ||
-        hasGoalMarker ||
-        Boolean(stackInfo) ||
-        Boolean(tree && tree.childCount > 0);
       const showMoreActions = menuActions.length > 0;
       const sessionActionCount =
         (recent ? 2 : inlineActions.length) + Number(showMoreActions);
@@ -7553,6 +7546,18 @@ export function WebShellSidebar({
               branch: session.branch?.name,
             }
           : undefined;
+      // Interactive controls and structural pills right before the meta slot
+      // need the slot held at the hover actions' width at rest so hover reveal
+      // never slides them under the pointer. In detailed rows PR, goal, and
+      // stack badges move to the second line, leaving only the tree toggle
+      // and any split badge adjacent to the slot.
+      const reserveActionsWidth = details
+        ? hasSplitIndicator || Boolean(tree && tree.childCount > 0)
+        : hasSplitIndicator ||
+          hasPrBadge ||
+          hasGoalMarker ||
+          Boolean(stackInfo) ||
+          Boolean(tree && tree.childCount > 0);
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({

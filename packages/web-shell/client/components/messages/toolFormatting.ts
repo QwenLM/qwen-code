@@ -91,6 +91,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   omni_understand_video_segments: 'UnderstandVideoSegments',
   omni_recall_media_memory: 'RecallMediaMemory',
   display_image: 'DisplayImage',
+  prune_tool_result: 'PruneToolResult',
   bash: 'Shell',
   shell: 'Shell Command',
   read: 'ReadFile',
