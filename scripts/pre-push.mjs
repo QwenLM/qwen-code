@@ -23,8 +23,8 @@ import { pathToFileURL } from 'node:url';
 
 const ZERO_SHA_RE = /^0+$/;
 const BASE_REF_CANDIDATES = [
-  { ref: 'origin/main', rev: 'refs/remotes/origin/main^{commit}' },
-  { ref: 'main', rev: 'refs/heads/main^{commit}' },
+  'refs/remotes/origin/main^{commit}',
+  'refs/heads/main^{commit}',
 ];
 const GUARD_SCRIPTS = [
   'scripts/ts-file-size-ratchet.mjs',
@@ -67,18 +67,10 @@ export function selectTargetHeads(refs, currentBranch = '') {
   const seen = new Set();
   for (const ref of refs) {
     if (ZERO_SHA_RE.test(ref.localSha)) continue;
-    if (
-      ref.localRef === 'refs/heads/main' ||
-      ref.remoteRef === 'refs/heads/main'
-    ) {
-      continue;
-    }
-    if (
-      ref.localRef.startsWith('refs/tags/') ||
-      ref.remoteRef.startsWith('refs/tags/')
-    ) {
-      continue;
-    }
+    // Eligibility follows the remote destination only: `git push origin
+    // main:feat/x` updates a feature branch and must still be checked.
+    if (ref.remoteRef === 'refs/heads/main') continue;
+    if (ref.remoteRef.startsWith('refs/tags/')) continue;
     if (!seen.has(ref.localSha)) {
       seen.add(ref.localSha);
       heads.push(ref.localSha);
@@ -105,10 +97,11 @@ function makeGitRunner(cwd) {
 }
 
 export function resolveBaseRef(runGit) {
-  for (const candidate of BASE_REF_CANDIDATES) {
+  for (const rev of BASE_REF_CANDIDATES) {
     try {
-      runGit('rev-parse', '--verify', '--quiet', candidate.rev);
-      return candidate.ref;
+      // Returns the resolved commit, not a short name: the guards resolve the
+      // base again themselves, where a same-named tag shadows the branch.
+      return runGit('rev-parse', '--verify', '--quiet', rev);
     } catch {
       // Try next fallback candidate
     }

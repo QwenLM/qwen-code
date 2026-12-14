@@ -126,26 +126,64 @@ describe('pre-push helper unit tests', () => {
     expect(selectTargetHeads([], 'feat/work')).toEqual(['HEAD']);
   });
 
-  it('prefers origin/main over main and returns null when neither exists', () => {
+  it('checks pushes whose destination is a feature branch even when the source is main or a tag', () => {
+    expect(
+      selectTargetHeads([
+        {
+          localRef: 'refs/heads/main',
+          localSha: 'c'.repeat(40),
+          remoteRef: 'refs/heads/feat/from-main',
+          remoteSha: ZERO_SHA,
+        },
+        {
+          localRef: 'refs/tags/v1.0.0',
+          localSha: 'e'.repeat(40),
+          remoteRef: 'refs/heads/feat/from-tag',
+          remoteSha: ZERO_SHA,
+        },
+      ]),
+    ).toEqual(['c'.repeat(40), 'e'.repeat(40)]);
+  });
+
+  it('resolves the base to a commit SHA and returns null when neither ref exists', () => {
     expect(
       resolveBaseRef((...args) => {
         if (args.includes('refs/remotes/origin/main^{commit}')) return 'abc';
         throw new Error('missing');
       }),
-    ).toBe('origin/main');
+    ).toBe('abc');
 
     expect(
       resolveBaseRef((...args) => {
         if (args.includes('refs/heads/main^{commit}')) return 'def';
         throw new Error('missing');
       }),
-    ).toBe('main');
+    ).toBe('def');
 
     expect(
       resolveBaseRef(() => {
         throw new Error('missing');
       }),
     ).toBeNull();
+  });
+
+  it('resolves the base to the branch commit when a same-named tag shadows it', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'pre-push-ambiguous-base-'));
+    try {
+      const { git } = setupFixtureRepo(tmp);
+      const tagged = git('rev-parse', 'HEAD');
+      writeFileSync(
+        join(tmp, 'packages/cli/src/small.ts'),
+        makeLines(12, 'export const s'),
+      );
+      git('commit', '-am', 'branch tip');
+      const branchTip = git('rev-parse', 'HEAD');
+      git('tag', 'main', tagged);
+      expect(branchTip).not.toBe(tagged);
+      expect(resolveBaseRef((...args) => git(...args))).toBe(branchTip);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('strips GitHub/CI environment variables so child guards stay offline', () => {
