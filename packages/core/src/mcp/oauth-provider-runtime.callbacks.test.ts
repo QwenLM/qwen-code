@@ -17,6 +17,7 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  canBindPort,
   readBody,
   startHttpServer,
 } from '../test-utils/mcp-oauth-runtime-fixtures.js';
@@ -570,6 +571,60 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     );
     expect(res.status).toBe(200);
     await expect(flow).resolves.toMatchObject({ accessToken: 'ipv6-token' });
+  });
+
+  it('releases the bound port when the setup deadline fires during a hung registration', async () => {
+    let arrived!: () => void;
+    const arrivedPromise = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/register') {
+        await readBody(req);
+        arrived();
+        // Never answers: only the setup safety net can end this flow.
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const probe = await startHttpServer((_, res) => res.end());
+    const port = probe.port;
+    await probe.close();
+
+    const realSetTimeout = globalThis.setTimeout;
+    let setupFire: (() => void) | undefined;
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      cb: (...args: unknown[]) => void,
+      ms?: number,
+      ...rest: unknown[]
+    ) => {
+      if (ms === 5 * 60 * 1000 && setupFire === undefined) {
+        setupFire = cb as () => void;
+        return realSetTimeout(() => {}, 0);
+      }
+      return realSetTimeout(cb, ms, ...rest);
+    }) as unknown as typeof setTimeout);
+
+    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+    const flow = provider.authenticate('hung-dcr', {
+      enabled: true,
+      authorizationUrl: `${oauthServer.baseUrl}/authorize`,
+      tokenUrl: `${oauthServer.baseUrl}/token`,
+      registrationUrl: `${oauthServer.baseUrl}/register`,
+      redirectUri: `http://localhost:${port}/oauth/callback`,
+    });
+    flow.catch(() => {});
+    await arrivedPromise;
+    await vi.waitFor(() => expect(setupFire).toBeDefined());
+    setupFire!();
+    spy.mockRestore();
+    // The deadline guarantees the listener is gone. It does not abort an
+    // in-flight registration fetch, so the flow promise is not asserted here.
+    await vi.waitFor(async () => expect(await canBindPort(port)).toBe(true));
+    expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
   });
 
   it('starts the user callback window after dynamic registration, not at bind', async () => {
