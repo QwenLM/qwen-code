@@ -7,6 +7,9 @@
 import {
   prepareTranscriptRecords,
   TranscriptRecordPreparationError,
+  validateTranscriptRecord,
+  type TranscriptRecordInput,
+  type TranscriptReplayGapInput,
 } from '@qwen-code/qwen-code-core/transcriptRecords';
 import { createTranscriptReplayMachine } from '@qwen-code/acp-bridge/transcriptReplay';
 import type { DaemonEvent } from '../types.js';
@@ -71,40 +74,30 @@ export class TranscriptProjectionInputError extends TypeError {
   }
 }
 
-function initChatRecordProjection(
-  records: readonly unknown[],
-  options: ChatRecordTranscriptOptions,
-) {
-  if (!Array.isArray(records)) {
-    throw new TranscriptProjectionInputError(
-      'invalid_records',
-      'Transcript records must be an array.',
-    );
-  }
+export interface StreamingChatRecordProjector {
+  addRecord(record: unknown): void;
+  finalize(): ChatRecordTranscriptProjection;
+}
+
+function assertMaxBlocksOption(maxBlocks: number | undefined): void {
   if (
-    options.maxBlocks !== undefined &&
-    (!Number.isSafeInteger(options.maxBlocks) || options.maxBlocks <= 0)
+    maxBlocks !== undefined &&
+    (!Number.isSafeInteger(maxBlocks) || maxBlocks <= 0)
   ) {
     throw new TranscriptProjectionInputError(
       'invalid_max_blocks',
       'maxBlocks must be a positive safe integer.',
     );
   }
+}
 
-  let prepared: ReturnType<typeof prepareTranscriptRecords>;
-  try {
-    prepared = prepareTranscriptRecords(records, {
-      ...(options.leafUuid !== undefined ? { leafUuid: options.leafUuid } : {}),
-    });
-  } catch (error) {
-    if (error instanceof TranscriptRecordPreparationError) {
-      throw new TranscriptProjectionInputError(error.code, error.message);
-    }
-    throw error;
-  }
-
+function createTranscriptProjectionCore(options: {
+  readonly maxBlocks?: number;
+  readonly gaps?: readonly TranscriptReplayGapInput[];
+  readonly initialDiagnostics?: readonly TranscriptProjectionDiagnostic[];
+}) {
   const diagnostics: TranscriptProjectionDiagnostic[] = [
-    ...prepared.diagnostics,
+    ...(options.initialDiagnostics ?? []),
   ];
   const diagnosticKeys = new Set(
     diagnostics.map((item) => diagnosticKey(item)),
@@ -149,7 +142,7 @@ function initChatRecordProjection(
     },
   });
   const machine = createTranscriptReplayMachine({
-    gaps: prepared.gaps,
+    gaps: options.gaps ?? [],
     onDiagnostic: addDiagnostic,
   });
 
@@ -188,10 +181,70 @@ function initChatRecordProjection(
   };
 
   return {
-    records: prepared.records,
-    projectRecord: (record: (typeof prepared.records)[number]) =>
+    addDiagnostic,
+    projectRecord: (record: TranscriptRecordInput) =>
       consume(machine.project(record)),
     finalize,
+  };
+}
+
+export function createStreamingChatRecordProjector(
+  options: Pick<ChatRecordTranscriptOptions, 'maxBlocks'> = {},
+): StreamingChatRecordProjector {
+  assertMaxBlocksOption(options.maxBlocks);
+  const core = createTranscriptProjectionCore({ maxBlocks: options.maxBlocks });
+  let recordIndex = 0;
+  return {
+    addRecord(record: unknown): void {
+      const validated = validateTranscriptRecord(record, recordIndex);
+      recordIndex += 1;
+      for (const diagnostic of validated.diagnostics) {
+        core.addDiagnostic(diagnostic);
+      }
+      if (validated.record) {
+        core.projectRecord(validated.record);
+      }
+    },
+    finalize(): ChatRecordTranscriptProjection {
+      return core.finalize();
+    },
+  };
+}
+
+function initChatRecordProjection(
+  records: readonly unknown[],
+  options: ChatRecordTranscriptOptions,
+) {
+  if (!Array.isArray(records)) {
+    throw new TranscriptProjectionInputError(
+      'invalid_records',
+      'Transcript records must be an array.',
+    );
+  }
+  assertMaxBlocksOption(options.maxBlocks);
+
+  let prepared: ReturnType<typeof prepareTranscriptRecords>;
+  try {
+    prepared = prepareTranscriptRecords(records, {
+      ...(options.leafUuid !== undefined ? { leafUuid: options.leafUuid } : {}),
+    });
+  } catch (error) {
+    if (error instanceof TranscriptRecordPreparationError) {
+      throw new TranscriptProjectionInputError(error.code, error.message);
+    }
+    throw error;
+  }
+
+  const core = createTranscriptProjectionCore({
+    maxBlocks: options.maxBlocks,
+    gaps: prepared.gaps,
+    initialDiagnostics: prepared.diagnostics,
+  });
+
+  return {
+    records: prepared.records,
+    projectRecord: core.projectRecord,
+    finalize: core.finalize,
   };
 }
 

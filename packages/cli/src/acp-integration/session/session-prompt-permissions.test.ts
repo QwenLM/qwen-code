@@ -28,6 +28,7 @@ import {
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -324,6 +325,7 @@ describe('Session', () => {
       ])(
         'discards preparation and stale function calls on %s before accepting the next attempt',
         async (resetEvent) => {
+          pinLegacyLoop();
           const staleExecute = vi.fn();
           const currentExecute = vi.fn().mockResolvedValue({
             llmContent: 'current result',
@@ -413,6 +415,7 @@ describe('Session', () => {
       ])(
         'continues after preparation cleanup fails during %s',
         async (resetEvent) => {
+          pinLegacyLoop();
           debugLoggerWarnSpy.mockClear();
           const execute = vi.fn().mockResolvedValue({
             llmContent: 'current result',
@@ -721,6 +724,7 @@ describe('Session', () => {
       });
 
       it('does not record a tool-using cron fire again when turn two is cancelled', async () => {
+        pinLegacyLoop();
         const execute = vi.fn().mockResolvedValue({
           llmContent: 'file contents',
           returnDisplay: 'file contents',
@@ -1304,6 +1308,7 @@ describe('Session', () => {
     ] as const)(
       'stamps shell approval provenance for %s',
       async (_label, args, title, machine) => {
+        pinLegacyLoop();
         const invocation = {
           params: args,
           getDefaultPermission: vi.fn().mockResolvedValue('ask'),
@@ -1367,6 +1372,7 @@ describe('Session', () => {
     );
 
     it('keeps the amend approval human-only in ACP', async () => {
+      pinLegacyLoop();
       const command = 'git commit --amend --no-edit';
       const onConfirm = vi.fn();
       const invocation = {
@@ -1581,6 +1587,7 @@ describe('Session', () => {
     });
 
     it('emits terminalSequence returned by permission notification hooks over ACP', async () => {
+      pinLegacyLoop();
       const notificationHookSpy = vi
         .spyOn(core, 'fireNotificationHook')
         .mockResolvedValue({ terminalSequence: '\x07' });
@@ -1872,6 +1879,7 @@ describe('Session', () => {
     ])(
       'requires Plan confirmation with $policy and reports plan to hooks (fail=$fail, hookApproves=$hookApproves)',
       async ({ policy, fail, hookApproves }) => {
+        pinLegacyLoop();
         const command = "bash -c 'sed -i s/a/b/ file.txt'";
         const persistRule = vi.fn().mockResolvedValue(undefined);
         const execute = vi
@@ -2091,6 +2099,7 @@ describe('Session', () => {
     });
 
     it('routes unknown resolved shell aliases to exact one-off ACP approval', async () => {
+      pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const executeSpy = vi.fn().mockResolvedValue({
@@ -2174,6 +2183,7 @@ describe('Session', () => {
     });
 
     it('reports ACP Plan shell approval request failures accurately', async () => {
+      pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const executeSpy = vi.fn();
@@ -2241,6 +2251,7 @@ describe('Session', () => {
     });
 
     it('preserves parent cancellation while unknown Plan shell approval is pending', async () => {
+      pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const executeSpy = vi.fn();
@@ -2375,6 +2386,7 @@ describe('Session', () => {
     it.each(['ordinary', 'standalone'] as const)(
       'adds permitted rules from a PermissionRequest hook in a %s session',
       async (sourceType) => {
+        pinLegacyLoop();
         if (sourceType === 'standalone') {
           session.dispose();
           vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
@@ -2495,6 +2507,7 @@ describe('Session', () => {
     );
 
     it('rejects permission-hook rewrites of unknown Plan shell commands', async () => {
+      pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
       const persistRule = vi.fn().mockResolvedValue(undefined);
       const hookSpy = vi
@@ -2577,6 +2590,7 @@ describe('Session', () => {
     });
 
     it('rejects ACP shell args mutated while building the invocation', async () => {
+      pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
       const executeSpy = vi.fn();
       const getConfirmationDetails = vi.fn();
@@ -2636,6 +2650,7 @@ describe('Session', () => {
     });
 
     it('cancels forged ACP outcomes that were not offered', async () => {
+      pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const executeSpy = vi.fn();
@@ -2705,6 +2720,7 @@ describe('Session', () => {
     });
 
     it('keeps ambient Shell cwd fixed after ACP approval is consumed', async () => {
+      pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
       const modelArgs = { command: rawCommand };
       let targetDir = '/workspace/one';
@@ -2772,6 +2788,7 @@ describe('Session', () => {
     });
 
     it('invalidates ACP approval when ambient Shell cwd moves while pending', async () => {
+      pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
       let targetDir = '/workspace/one';
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
@@ -2844,6 +2861,7 @@ describe('Session', () => {
     });
 
     it('revalidates Plan shell context after a pending permission hook', async () => {
+      pinLegacyLoop();
       const rawCommand = "python -c 'print(1)'";
       let revision = 4;
       const hookSpy = vi
@@ -3045,6 +3063,7 @@ describe('Session', () => {
     );
 
     it('threads MCP permission aliases into the L1 isToolEnabled gate', async () => {
+      pinLegacyLoop();
       // A legacy-spelled MCP deny can only name the registered provider-safe
       // tool through the tool's advertised permissionAliases. The ACP L1 gate
       // must resolve the same channel the scheduler's gate does (#10199);
@@ -3100,6 +3119,7 @@ describe('Session', () => {
     });
 
     it('respects permission-request hook allow decisions without opening ACP permission dialog', async () => {
+      pinLegacyLoop();
       const hookSpy = vi
         .spyOn(core, 'firePermissionRequestHook')
         .mockResolvedValue({
@@ -3507,6 +3527,7 @@ describe('Session', () => {
     );
 
     it('rechecks a revision-bound plan exit after the invocation guard', async () => {
+      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       let resolveGuard!: (decision: { allowed: boolean }) => void;
@@ -3564,6 +3585,7 @@ describe('Session', () => {
     });
 
     it('clears the captured revision when enter_plan_mode execution enters plan mode', async () => {
+      pinLegacyLoop();
       let mode = ApprovalMode.DEFAULT;
       const executeSpy = vi.fn().mockImplementation(async () => {
         mode = ApprovalMode.PLAN;
@@ -4096,6 +4118,7 @@ describe('Session', () => {
     });
 
     it('resets AUTO denial counters when the user approves a denialTracking fallback prompt', async () => {
+      pinLegacyLoop();
       const executeSpy = vi.fn().mockResolvedValue({
         llmContent: 'ok',
         returnDisplay: 'ok',
@@ -4221,6 +4244,7 @@ describe('Session', () => {
     ])(
       'keeps ACP manual approval for $label',
       async ({ command, state, updatedInput, allow, asks }) => {
+        pinLegacyLoop();
         const { execute, onConfirm } = configureAutoModeShellFallback({
           callId: 'destructive-fallback',
           command,

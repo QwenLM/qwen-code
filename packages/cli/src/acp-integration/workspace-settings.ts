@@ -13,6 +13,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import type { LoadedSettings } from '../config/settings.js';
 import { loadSettings, reloadEnvironment } from '../config/settings.js';
 import { loadSettingsCached } from '../config/settings-cache.js';
+import { isContainedRelative } from '../utils/path-containment.js';
 
 const debugLogger = createDebugLogger('WORKSPACE_SETTINGS');
 
@@ -75,6 +76,13 @@ export function canonicalWorkspacePath(workspacePath: string): string {
 }
 
 /**
+ * Re-exported so the env boundary and the `session/cd` containment gates keep
+ * one escape test. The implementation lives in a dependency-free module the
+ * serve package can import as well.
+ */
+export { isContainedRelative };
+
+/**
  * Strict identity: `dir` IS the daemon's bootstrap workspace root.
  *
  * Distinct from {@link isDaemonOwnWorkspace}, which is subtree-aware because a
@@ -116,15 +124,7 @@ export function isDaemonOwnWorkspace(daemonRoot: string, dir: string): boolean {
   const target = canonicalWorkspacePath(dir);
   if (target === root) return true;
   const rel = path.relative(root, target);
-  // `..` alone or a `../` prefix escapes the root; a child whose NAME starts
-  // with `..` (e.g. `..foo`) is still inside it, so a bare startsWith('..')
-  // would silently drop that directory's own `.env`.
-  if (
-    !rel ||
-    rel === '..' ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
+  if (!isContainedRelative(rel)) {
     return false;
   }
   let cursor = root;

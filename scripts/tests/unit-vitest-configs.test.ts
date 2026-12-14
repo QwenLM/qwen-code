@@ -38,6 +38,7 @@ import nodeReplConfig from '../../packages/node-repl/vitest.config.js';
 import qwenConfig from '../../packages/qwen/vitest.config.js';
 import sdkTypescriptConfig from '../../packages/sdk-typescript/vitest.config.js';
 import serveConfig from '../../packages/serve/vitest.config.js';
+import settingsConfig from '../../packages/settings/vitest.config.js';
 import vscodeCompanionConfig from '../../packages/vscode-ide-companion/vitest.config.js';
 import webShellConfig from '../../packages/web-shell/vitest.config.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
@@ -132,6 +133,7 @@ const configs: Record<string, ExemptionConfig> = {
   'packages/qwen': qwenConfig,
   'packages/sdk-typescript': sdkTypescriptConfig,
   'packages/serve': serveConfig,
+  'packages/settings': settingsConfig,
   'packages/vscode-ide-companion': vscodeCompanionConfig,
   'packages/web-shell': webShellConfig,
   'scripts/tests': scriptsTestsConfig,
@@ -251,9 +253,8 @@ describe('JUnit report upload paths', () => {
     ).toEqual([]);
     const laneReports = laneWorkspaces.map((name) => `${name}/junit.xml`);
     const declaredReports = declared.map((dir) => `${dir}/junit.xml`);
-    // Cover the whole declared workspace set, not only the lane ones: the
-    // artifact step reaches all of them through `packages/**`, so the badge
-    // must agree with the raw evidence a workspace reports into.
+    // The badge and raw XML upload share these patterns. Keep every
+    // declared workspace in reach even before it enables test:ci.
     expect(
       declaredReports.filter(
         (path) => !segments.some((segment) => matchesGlob(path, segment)),
@@ -357,6 +358,7 @@ const configModules: Record<
   'packages/sdk-typescript': () =>
     import('../../packages/sdk-typescript/vitest.config.js'),
   'packages/serve': () => import('../../packages/serve/vitest.config.js'),
+  'packages/settings': () => import('../../packages/settings/vitest.config.js'),
   'packages/vscode-ide-companion': () =>
     import('../../packages/vscode-ide-companion/vitest.config.js'),
   'packages/web-shell': () =>
@@ -432,6 +434,7 @@ describe('shared-pool test timeout', () => {
     'packages/chrome-extension',
     'packages/qwen',
     'packages/serve',
+    'packages/settings',
     'packages/web-shell',
   ] as const;
 

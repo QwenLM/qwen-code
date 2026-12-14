@@ -346,9 +346,17 @@ export function parseGitHubRepoForReleases(source: string): {
   // `.git`, e.g. GitHub Pages repos named `<user>.github.io`.
   const repo = parts[1].replace(/\.git$/, '');
 
-  if (owner.startsWith('git@github.com')) {
+  if (owner.toLowerCase().startsWith('git@github.com:')) {
     throw new Error(
       `GitHub release-based extensions are not supported for SSH. You must use an HTTPS URI with a personal access token to download releases from private repositories. You can set your personal access token in the GITHUB_TOKEN environment variable and install the extension via SSH.`,
+    );
+  }
+  // SCP-style SSH remotes on non-GitHub hosts (e.g. `git@gitlab.com:org/repo.git`)
+  // parse as relative paths against `https://github.com`, leaving `user@host:org`
+  // in `owner`. Reject them instead of querying GitHub for a non-GitHub host.
+  if (owner.includes(':') || owner.includes('@')) {
+    throw new Error(
+      `Invalid GitHub repository source: ${redactUrlCredentials(source)}. Expected "owner/repo" or a github repo uri.`,
     );
   }
 

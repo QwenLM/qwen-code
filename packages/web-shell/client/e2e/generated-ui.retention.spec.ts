@@ -14,7 +14,7 @@ import {
   type Page,
   type Route,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -1639,7 +1639,7 @@ test('maximizing another split pane revokes hidden tool RPCs without recreating 
   await expect(split).toBeVisible();
   await split.getByRole('button', { name: 'Add session' }).click();
   await split
-    .getByRole('button', { name: 'Previous Session', exact: true })
+    .getByRole('option', { name: 'Previous Session', exact: true })
     .click();
   await daemon.sse.waitForConnection('previous-session');
   await daemon.sendEvent(

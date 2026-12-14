@@ -22,11 +22,14 @@ import {
 import {
   PERSISTED_INDEX_CACHE_VERSION,
   VALID_PERSISTED_UUID_FLAGS_MASK,
+  decodeChunkDigestFields,
+  encodeChunkDigestFields,
   flushPersistedTranscriptIndexMaintenanceForTest,
   lookupPersistedTranscriptIndex,
   parsePersistedTranscriptIndex,
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
+  persistedTranscriptTurnProjectionCachePath,
   resetPersistedTranscriptIndexCacheConfigForTest,
   serializePersistedTranscriptIndex,
   setPersistedTranscriptIndexBeforePublishLockHookForTest,
@@ -47,6 +50,7 @@ import {
   type PersistedTranscriptIndex,
 } from './session-transcript-index-cache.js';
 import {
+  PREFIX_CHUNK_SIZE,
   PrefixChunkAccumulator,
   Sha256Incremental,
 } from './session-transcript-prefix-hash.js';
@@ -226,7 +230,7 @@ function makeSampleIncrementalState(
   sampleBuf[sampleBuf.length - 1] = 0x0a;
   const linear = Sha256Incremental.create();
   linear.update(sampleBuf);
-  const chunker = PrefixChunkAccumulator.create(1024);
+  const chunker = PrefixChunkAccumulator.create(PREFIX_CHUNK_SIZE);
   chunker.update(sampleBuf);
   return {
     branchPointRecords: new Map([
@@ -316,23 +320,44 @@ describe('session-transcript-index-cache', () => {
     expect(serialized).not.toContain(tailBuf.toString('base64'));
     expect(serialized).not.toContain(tailBuf.join(','));
     expect(serialized).not.toContain('"lm"');
-    expect(serialized).not.toContain('"cs"');
+    expect(serialized).not.toContain('"tm"');
+    expect(serialized).not.toContain('tailMidstate');
 
     // Structurally enforce the persisted incremental-state key allowlist so no
-    // tail bytes can be smuggled under a new key or encoding (R1-6).
+    // raw tail bytes can be smuggled under a new key or encoding (R1-6).
+    // One-way chunk hashes (`cs`, `cr`, `fch`) carry zero raw transcript bytes.
     const parsedBody = JSON.parse(serialized.trimEnd().split('\n')[1]!) as {
       inc?: Record<string, unknown>;
     };
     expect(parsedBody.inc).toBeDefined();
     for (const key of Object.keys(parsedBody.inc!)) {
-      expect(['sha', 'nl', 'leb', 'frt', 'rst', 'ee', 'bpr']).toContain(key);
+      expect([
+        'sha',
+        'cs',
+        'cr',
+        'fch',
+        'nl',
+        'leb',
+        'frt',
+        'rst',
+        'ee',
+        'bpr',
+      ]).toContain(key);
     }
 
     const hydrated = parsePersistedTranscriptIndex(serialized, filePath);
     expect(hydrated).toBeDefined();
     expect(hydrated!.index).toEqual(index);
-    const { linearMidstate: _lm, chunkState: _cs, ...expectedInc } = inc;
-    expect(hydrated!.incrementalState).toEqual(expectedInc);
+    const { linearMidstate: _lm, chunkState, ...expectedInc } = inc;
+    expect(hydrated!.incrementalState).toEqual({
+      ...expectedInc,
+      chunkDigest: {
+        chunkSize: chunkState!.chunkSize,
+        totalLength: chunkState!.totalLength,
+        fullChunkHashes: chunkState!.fullChunkHashes,
+        chunkRoot: chunkState!.chunkRoot,
+      },
+    });
 
     // Also verify unavailable executionEngine round-trips losslessly (D4).
     const unverifiedIdx = makeSampleIndex(filePath, {
@@ -3551,5 +3576,283 @@ describe('session-transcript-index-cache', () => {
         process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogFile;
       }
     }
+  });
+
+  it('v4 codec reconstructs bijective physicalRecords via pl/po overrides, rejects rt decompression bombs, and round-trips chunk-only incremental states', async () => {
+    const filePath = path.join(tmpDir, 'v4-compact.jsonl');
+    await fs.writeFile(filePath, 'x'.repeat(2048), 'utf8');
+    const st = await fs.stat(filePath);
+    const idx = makeSampleIndex(filePath, {
+      snapshotSize: 2048,
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      lastUpdated: new Date(st.mtimeMs).toISOString(),
+    });
+    // Make physicalRecords bijective with all 4 segments (sequence 0..3), with
+    // segment 2 (a1's second fragment) carrying a different parentUuid/subtype
+    // to exercise sparse `po` overrides!
+    idx.physicalRecords = [
+      { uuid: 'u1', parentUuid: null, type: 'user' },
+      { uuid: 'a1', parentUuid: 'u1', type: 'assistant' },
+      {
+        uuid: 'a1',
+        parentUuid: 'u1-alt',
+        type: 'assistant',
+        subtype: 'ui_telemetry',
+      },
+      {
+        uuid: 'cp1',
+        parentUuid: 'a1',
+        type: 'system',
+        subtype: 'branch_checkpoint',
+      },
+    ];
+    // Exercise rt !== rp and chunk-only incremental state (sha = '').
+    idx.replayUuids = ['u1', 'a1'];
+    idx.navigationTurns = [
+      {
+        turnId: 'u1',
+        replayPosition: 0,
+        kind: 'prompt',
+        promptId: 'dp-1',
+        finalAssistantRecordId: 'a1',
+      },
+    ];
+    idx.goalStatePositions = [];
+
+    const chunkInc = makeSampleIncrementalState(2048, 'chunk-only-secret');
+    chunkInc.prefixSha256 = '';
+
+    const serialized = serializePersistedTranscriptIndex(idx, chunkInc, 12345);
+    const bodyObj = JSON.parse(serialized.trimEnd().split('\n')[1]!) as Record<
+      string,
+      unknown
+    >;
+    expect(bodyObj['pl']).toBe(4);
+    expect(bodyObj['phys']).toBeUndefined();
+    expect(Array.isArray(bodyObj['po'])).toBe(true);
+    expect((bodyObj['po'] as unknown[]).length).toBe(1);
+    expect((bodyObj['inc'] as Record<string, unknown>)['sha']).toBeUndefined();
+    expect((bodyObj['inc'] as Record<string, unknown>)['cr']).toBe(
+      chunkInc.chunkState!.chunkRoot,
+    );
+
+    const hydrated = parsePersistedTranscriptIndex(serialized, filePath);
+    expect(hydrated).toBeDefined();
+    expect(hydrated!.index).toEqual(idx);
+    expect(hydrated!.incrementalState?.prefixSha256).toBe('');
+    expect(hydrated!.incrementalState?.chunkDigest).toEqual({
+      chunkSize: chunkInc.chunkState!.chunkSize,
+      totalLength: chunkInc.chunkState!.totalLength,
+      fullChunkHashes: chunkInc.chunkState!.fullChunkHashes,
+      chunkRoot: chunkInc.chunkState!.chunkRoot,
+    });
+
+    // Decompression-bomb guard: crafted huge run count in `rt` is rejected even
+    // with a recomputed valid SHA-256.
+    const bombBody = { ...bodyObj, rt: [[0, 999_999_999]] };
+    const bombBodyStr = JSON.stringify(bombBody);
+    const bombHeader = JSON.parse(serialized.split('\n')[0]!) as Record<
+      string,
+      unknown
+    >;
+    const canonicalHdr = JSON.stringify({
+      v: bombHeader['v'],
+      fp: bombHeader['fp'],
+      id: bombHeader['id'],
+      sz: bombHeader['sz'],
+      lu: bombHeader['lu'],
+      est: bombHeader['est'],
+    });
+    bombHeader['sha256'] = crypto
+      .createHash('sha256')
+      .update(`${canonicalHdr}\n${bombBodyStr}`, 'utf8')
+      .digest('hex');
+    expect(
+      parsePersistedTranscriptIndex(
+        `${JSON.stringify(bombHeader)}\n${bombBodyStr}\n`,
+        filePath,
+      ),
+    ).toBeUndefined();
+
+    // Allocation-bomb guard (R1-1): crafted huge `pl` (2**32) must fail closed
+    // to undefined / { kind: 'miss' } rather than throwing RangeError.
+    const plBombBodyStr = JSON.stringify({ ...bodyObj, pl: 2 ** 32 });
+    const plBombHeader = { ...bombHeader };
+    plBombHeader['sha256'] = crypto
+      .createHash('sha256')
+      .update(`${canonicalHdr}\n${plBombBodyStr}`, 'utf8')
+      .digest('hex');
+    const plBombRaw = `${JSON.stringify(plBombHeader)}\n${plBombBodyStr}\n`;
+    expect(parsePersistedTranscriptIndex(plBombRaw, filePath)).toBeUndefined();
+    const bombCachePath = persistedTranscriptIndexCachePath(tmpDir, filePath);
+    await fs.mkdir(path.dirname(bombCachePath), { recursive: true });
+    await fs.writeFile(bombCachePath, plBombRaw, 'utf8');
+    expect(
+      await lookupPersistedTranscriptIndex({
+        runtimeBaseDir: tmpDir,
+        filePath,
+        fileIdentity: { dev: st.dev, ino: st.ino },
+        snapshotSize: 2048,
+        lastUpdated: new Date(st.mtimeMs).toISOString(),
+      }),
+    ).toEqual({ kind: 'miss' });
+
+    // Decoder/encoder symmetry: decodeChunkDigestFields rejects non-canonical chunk sizes
+    // (e.g. 64 or 1024) while accepting canonical PREFIX_CHUNK_SIZE (1 MiB) including non-empty fch.
+    const smallChunker = PrefixChunkAccumulator.create(1024);
+    smallChunker.update(Buffer.alloc(2048, 0x61));
+    const smallState = smallChunker.finalizeState();
+    expect(encodeChunkDigestFields(smallState, 2048)).toBeUndefined();
+    expect(
+      decodeChunkDigestFields(
+        {
+          cs: 1024,
+          cr: smallState.chunkRoot,
+          fch: smallState.fullChunkHashes.toString('hex'),
+        },
+        2048,
+      ),
+    ).toBeNull();
+    expect(
+      decodeChunkDigestFields(
+        {
+          cs: 64,
+          cr: 'a'.repeat(64),
+          fch: '00'.repeat(32 * (2048 / 64)),
+        },
+        2048,
+      ),
+    ).toBeNull();
+    const fullChunkSize = PREFIX_CHUNK_SIZE + 512;
+    const fullChunker = PrefixChunkAccumulator.create(PREFIX_CHUNK_SIZE);
+    fullChunker.update(Buffer.alloc(fullChunkSize, 0x62));
+    const fullState = fullChunker.finalizeState();
+    const encodedCanonical = encodeChunkDigestFields(fullState, fullChunkSize);
+    expect(encodedCanonical?.fch).toHaveLength(64);
+    expect(decodeChunkDigestFields(encodedCanonical!, fullChunkSize)).toEqual({
+      chunkSize: PREFIX_CHUNK_SIZE,
+      totalLength: fullChunkSize,
+      fullChunkHashes: fullState.fullChunkHashes,
+      chunkRoot: fullState.chunkRoot,
+    });
+
+    // Chunk-only persisted cache yields a valid prefix lookup when file grows.
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir: tmpDir,
+        index: idx,
+        incrementalState: chunkInc,
+        estimatedIndexBytes: 12345,
+      }),
+    ).toBe(true);
+    const lookup = await lookupPersistedTranscriptIndex({
+      runtimeBaseDir: tmpDir,
+      filePath,
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      snapshotSize: 4096,
+      lastUpdated: new Date(st.mtimeMs + 1000).toISOString(),
+    });
+    expect(lookup.kind).toBe('prefix');
+    if (lookup.kind === 'prefix') {
+      expect(lookup.base.state.prefixSha256).toBe('');
+      expect(lookup.base.state.chunkDigest?.chunkRoot).toBe(
+        chunkInc.chunkState!.chunkRoot,
+      );
+    }
+  });
+
+  it('prunes .v4.json and .v4.proj.json in independent maxFiles buckets while protecting sibling pairs via keepPrefix (R1-5)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 2,
+      maxTotalBytes: 64 * 1024 * 1024,
+    });
+    const cacheDir = persistedTranscriptIndexCacheDir(tmpDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+
+    const files = [
+      path.join(tmpDir, 'prune-pair-a.jsonl'),
+      path.join(tmpDir, 'prune-pair-b.jsonl'),
+      path.join(tmpDir, 'prune-pair-c.jsonl'),
+    ];
+    for (const fp of files) {
+      await createBackingFile(fp, 2048);
+    }
+
+    // Write .v4.json for B (older) and C (middle) first.
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const [idxPos, mtimeOffset] of [
+      [1, 200],
+      [2, 100],
+    ] as const) {
+      const fp = files[idxPos]!;
+      const st = await fs.stat(fp);
+      const index = makeSampleIndex(fp, {
+        snapshotSize: st.size,
+        lastUpdated: new Date(st.mtimeMs).toISOString(),
+        fileIdentity: { dev: st.dev, ino: st.ino },
+      });
+      const incrementalState = makeSampleIncrementalState(st.size);
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir: tmpDir,
+          index,
+          incrementalState,
+          estimatedIndexBytes: 4096,
+        }),
+      ).toBe(true);
+      await flushPersistedTranscriptIndexMaintenanceForTest();
+      const p = persistedTranscriptIndexCachePath(tmpDir, fp);
+      const t = nowSec - mtimeOffset;
+      await fs.utimes(p, t, t);
+    }
+
+    // Seed sibling .v4.proj.json files for all three sessions right before
+    // writing session A's .v4.json, with session A's projection oldest and C's
+    // newest. Writing A's .v4.json triggers prune with keepPrefix = A, which
+    // must protect BOTH A's .v4.json AND A's oldest .v4.proj.json while evicting
+    // B's .v4.json and B's .v4.proj.json.
+    const projPaths = files.map((fp) =>
+      persistedTranscriptTurnProjectionCachePath(tmpDir, fp),
+    );
+    for (let i = 0; i < projPaths.length; i++) {
+      await fs.writeFile(projPaths[i]!, `{"proj":${i}}\n`, 'utf8');
+      const t = nowSec - (300 - i * 60);
+      await fs.utimes(projPaths[i]!, t, t);
+    }
+
+    const stA = await fs.stat(files[0]!);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir: tmpDir,
+        index: makeSampleIndex(files[0]!, {
+          snapshotSize: stA.size,
+          lastUpdated: new Date(stA.mtimeMs).toISOString(),
+          fileIdentity: { dev: stA.dev, ino: stA.ino },
+        }),
+        incrementalState: makeSampleIncrementalState(stA.size),
+        estimatedIndexBytes: 4096,
+      }),
+    ).toBe(true);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
+
+    const remaining = await fs.readdir(cacheDir);
+    const remainingIdx = remaining.filter(
+      (n) =>
+        n.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.json`) &&
+        !n.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.proj.json`),
+    );
+    const remainingProj = remaining.filter((n) =>
+      n.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.proj.json`),
+    );
+    // Independent buckets: maxFiles=2 retains 2 .v4.json AND 2 .v4.proj.json (4 total).
+    expect(remainingIdx).toHaveLength(2);
+    expect(remainingProj).toHaveLength(2);
+    // Sibling protection: session A's .v4.proj.json survived despite having the oldest mtime,
+    // while session B's .v4.proj.json was evicted instead.
+    expect(remainingProj).toContain(path.basename(projPaths[0]!));
+    expect(remainingProj).toContain(path.basename(projPaths[2]!));
+    expect(remainingProj).not.toContain(path.basename(projPaths[1]!));
   });
 });

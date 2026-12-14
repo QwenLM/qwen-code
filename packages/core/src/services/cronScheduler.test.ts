@@ -710,15 +710,32 @@ describe('CronScheduler', () => {
 
     it('cancelWakeup removes a pending wakeup', () => {
       const fired = collectFires();
+      expect(scheduler.hasPendingWakeups).toBe(false);
       const w = wake(300);
+      expect(scheduler.hasPendingWakeups).toBe(true);
 
       expect(scheduler.cancelWakeup(w.id)).toBe(true);
+      expect(scheduler.hasPendingWakeups).toBe(false);
       expect(scheduler.sessionSize).toBe(0);
       expect(scheduler.hasPendingWork).toBe(false);
 
       scheduler.tick(at(10, 35));
       expect(fired).toHaveLength(0);
       expect(scheduler.cancelWakeup(w.id)).toBe(false);
+    });
+
+    it('clears hasPendingWakeups when a wakeup fires or stop() runs', () => {
+      const fired = collectFires();
+      const w = wake(300);
+      expect(scheduler.hasPendingWakeups).toBe(true);
+      scheduler.tick(new Date(w.scheduledFor));
+      expect(fired).toHaveLength(1);
+      expect(scheduler.hasPendingWakeups).toBe(false);
+
+      wake(300);
+      expect(scheduler.hasPendingWakeups).toBe(true);
+      scheduler.stop();
+      expect(scheduler.hasPendingWakeups).toBe(false);
     });
 
     it('cancels a same-id session cron without selecting its wakeup or durable sibling', () => {

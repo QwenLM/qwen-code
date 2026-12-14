@@ -93,9 +93,25 @@ Shell 执行。卡片区分执行、捕获与交付状态，面板按固定版�
 支持 `showSaveFilePicker` 的浏览器默认把下载流直接写入用户选择的文件。其他宿主
 可提供 `saveArtifact(artifact, { signal, openStream })` 回调，在用户操作中取得
 可写目标后调用 `openStream()`，再用带 `signal` 的 `pipeTo` 保存。导出的
-`ManagedArtifactSave` 定义这一接口。回调必须传播取消和失败，并保持背压；不要用
-`blob()`/`arrayBuffer()` 聚合完整下载，也不要把 token 放进 URL。没有流式保存能力
-时只提供有界读取，并明确显示下载不可用。
+`ManagedArtifactSave` 定义这一接口。自定义宿主回调必须传播取消和失败，并保持背压；
+不要用 `blob()`/`arrayBuffer()` 聚合无界下载，也不要把 token 放进 URL。在不支持
+`showSaveFilePicker` 且未提供自定义 `saveArtifact` 的浏览器中，Web Shell 仅对不超过
+16 MiB（`MAX_MANAGED_BROWSER_BLOB_DOWNLOAD_BYTES`）的产物提供受长度校验与取消控制的
+内存 Blob 回退下载；超过 16 MiB 的产物会保留分页阅读并提示需要流式保存能力。没有任意
+浏览器/宿主保存能力时则继续明确显示下载不可用。
+
+## 最近会话排序
+
+本地 daemon 宣告 `session_recency_sort` 时，未设置排序偏好的侧栏默认请求
+`sortBy: 'recencyAt'`，按新一轮执行开始时间排序。后续回复、工具结果、恢复和普通
+写盘不会再次顶起旧会话；日期分组和搜索的最近顺序也使用这个时间。显式保存的
+“最近活动” (`updatedAt`) 或“最近提问”偏好继续保留，归档页的“更新时间”排序
+保持不变。旧 daemon 不接收新排序参数，继续使用既有更新时间排序；多主机列表
+按每个主机自己的能力和偏好选择。
+
+主机宣告 `session_created_at_sort` 时，可选择按创建时间倒序排列 (`createdAt`)。
+给已有会话发消息只更新状态，不改变它的位置。连接不支持该选项的主机时，
+侧栏保留已保存的偏好，并临时使用该主机的默认排序。
 
 ## 更新
 
@@ -498,10 +514,11 @@ export function QwenCodePanel() {
 ```
 
 嵌入宿主可以通过 `sessionAdapter` 接管独立会话的创建、恢复和常规 prompt 提交。
+工作区会话由宿主传入工作区选择器和显式声明 `supportsWorkspace: true` 的 `WebShellWorkspaceSessionAdapter`。
 适配器客户端必须提供 `capabilities()`，可按需提供品牌。宿主通过实时事件和恢复历史
 提供已受理的用户消息，并在最后一批会话事件发出后结束 `completion`。导航离开后的
-提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，工作区会话沿用
-daemon 路由。详见[独立会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
+提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，未启用适配器的工作区会话沿用
+daemon 路由。详见[会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
 
 ### 2. 共享 Provider 接入（纯消费者）
 

@@ -957,17 +957,31 @@ export class BaseLlmClient {
     // the generator that sends the request, even when the target differs.
     const fellBackToSessionGenerator =
       contentGeneratorConfig === mainGeneratorConfig;
+    const isForeignRouteFallback =
+      fellBackToSessionGenerator &&
+      ((resolvedModel !== undefined &&
+        (resolvedModel.authType !== mainAuthType ||
+          (resolvedModel.baseUrl || undefined) !==
+            (mainBaseUrl || undefined))) ||
+        (selector?.authType !== undefined &&
+          mainAuthType !== undefined &&
+          selector.authType !== mainAuthType) ||
+        (requested.baseUrl !== undefined && requested.baseUrl !== mainBaseUrl));
+    const effectiveModel =
+      isForeignRouteFallback && this.config.getModel()
+        ? mainModel
+        : targetModel;
 
     return {
       contentGenerator,
       contentGeneratorConfig,
       retryAuthType,
       retryErrorCodes,
-      model: targetModel,
+      model: effectiveModel,
       contextWindowSize: fellBackToSessionGenerator
         ? undefined
         : (contentGeneratorConfig?.contextWindowSize ??
-          knownTokenLimit(targetModel, 'input')),
+          knownTokenLimit(effectiveModel, 'input')),
     };
   }
 

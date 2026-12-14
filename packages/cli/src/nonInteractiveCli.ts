@@ -7,6 +7,10 @@
 import { t } from './i18n/index.js';
 import { isWrappedSystemReminderPart } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { getLastApiPromptCancellation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import {
+  getErrorStatus,
+  UnauthorizedError,
+} from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import {
   runAgentLoop,
@@ -16,6 +20,11 @@ import {
   type AgentLoopToolExecutor,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import type { SendMessageOptions } from '@qwen-code/qwen-code-core/core/client.js';
+import {
+  getStructuredErrorCause,
+  type StructuredError,
+} from '@qwen-code/qwen-code-core/core/turn.js';
+import { isContextLengthExceededError } from '@qwen-code/qwen-code-core/utils/contextLengthError.js';
 import type { CompletedToolCall } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { WorkflowRunHandle } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
 
@@ -87,7 +96,12 @@ import {
   getActiveInteractionSpan,
   buildGoalContinuationParts,
 } from '@qwen-code/qwen-code-core';
-import type { Content, Part, PartListUnion } from '@google/genai';
+import {
+  FinishReason,
+  type Content,
+  type Part,
+  type PartListUnion,
+} from '@google/genai';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
 import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
@@ -153,6 +167,98 @@ const STRUCTURED_SHUTDOWN_HOLDBACK_MS = 500;
  */
 const ONE_SHOT_MEMORY_WAIT_TIMEOUT_MS = 5_000;
 
+function completedTurnReason(reason: FinishReason | undefined): string {
+  switch (reason) {
+    case FinishReason.SAFETY:
+    case FinishReason.RECITATION:
+    case FinishReason.BLOCKLIST:
+    case FinishReason.PROHIBITED_CONTENT:
+    case FinishReason.SPII:
+    case FinishReason.IMAGE_SAFETY:
+    case FinishReason.IMAGE_RECITATION:
+    case FinishReason.IMAGE_PROHIBITED_CONTENT:
+    case FinishReason.IMAGE_OTHER:
+      return 'model_refusal';
+    case FinishReason.MAX_TOKENS:
+      return 'max_tokens';
+    default:
+      return 'completed';
+  }
+}
+
+function isStructuredError(error: unknown): error is StructuredError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof (error as { message?: unknown }).message === 'string'
+  );
+}
+
+function classifyThrownErrorReason(
+  error: unknown,
+): 'prompt_too_long' | 'api_error' | 'execution_error' {
+  const cause = isStructuredError(error)
+    ? (getStructuredErrorCause(error) ?? error)
+    : error;
+  if (isContextLengthExceededError(cause)) {
+    return 'prompt_too_long';
+  }
+  if (
+    getErrorStatus(cause) !== undefined ||
+    (cause instanceof Error &&
+      /^API.*Error$/.test(cause.constructor?.name ?? ''))
+  ) {
+    return 'api_error';
+  }
+  return 'execution_error';
+}
+
+/**
+ * Tracks the finish reason of the round whose text the adapter finalizes.
+ * Each `runOnSharedLoop` call site gets its own tracker: a drained round
+ * delivers its own text, so labelling it with the foreground round's reason
+ * would misreport the outcome the delivered text actually had.
+ */
+function createFinishReasonTracker() {
+  let finishReason: FinishReason | undefined;
+  let authoredText = false;
+  const reasonFor = (stopReason: AgentLoopResult['reason']): string =>
+    stopReason === 'completed' ? completedTurnReason(finishReason) : stopReason;
+  return {
+    saw(event: ServerLlmStreamEvent) {
+      if (event.type === LlmEventType.Finished) {
+        finishReason = event.value.reason;
+      } else if (
+        event.type === LlmEventType.Retry ||
+        event.type === LlmEventType.ModelFallback
+      ) {
+        finishReason = undefined;
+        if (
+          event.type === LlmEventType.ModelFallback ||
+          event.isContinuation !== true
+        ) {
+          authoredText = false;
+        }
+      } else if (event.type === LlmEventType.Content && event.value !== '') {
+        authoredText = true;
+      }
+    },
+    reasonFor,
+    /**
+     * A drained round that authored no text leaves the adapter holding the
+     * previous round's answer, so it may not classify that answer. Explicit
+     * terminal outcomes are run-level rather than text attribution and still
+     * apply.
+     */
+    reasonForDrain(stopReason: AgentLoopResult['reason']): string | undefined {
+      return stopReason !== 'completed' || authoredText
+        ? reasonFor(stopReason)
+        : undefined;
+    },
+  };
+}
+
 function isHeadlessLoopSentinel(prompt: string): boolean {
   return (
     detectLoopSentinel(prompt) !== null ||
@@ -187,6 +293,7 @@ function suppressedOutputBody(structuredCaptured: boolean): string {
 import { normalizePartList } from './utils/normalize-part-list.js';
 import {
   extractPartsFromUserMessage,
+  fireStopFailure,
   buildSystemMessage,
   createToolProgressHandler,
   createAgentToolProgressHandler,
@@ -600,6 +707,7 @@ export async function runNonInteractive(
       ).finally(() => clearTimeout(oneShotMemoryWindowTimer));
     };
     let resultEmitted = false;
+    let modelErrorReason: 'prompt_too_long' | 'api_error' | undefined;
     const emitResult = async (
       result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
     ): Promise<void> => {
@@ -1888,6 +1996,7 @@ export async function runNonInteractive(
       let plainTextPreview = '';
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
+      let terminalReason: string | undefined;
       let loopDetectedMessage = formatLoopDetectedMessage(undefined);
 
       // Shared terminal block for the structured-output success
@@ -1959,6 +2068,7 @@ export async function runNonInteractive(
           usage,
           stats,
           structuredResult: structuredSubmission,
+          terminalReason: 'completed',
         });
         return 0;
       };
@@ -1999,6 +2109,7 @@ export async function runNonInteractive(
           apiDurationMs: totalApiDurationMs,
           numTurns: turnCount,
           errorMessage: loopDetectedMessage,
+          terminalReason: 'loop_detected',
           usage,
           stats,
         });
@@ -2106,6 +2217,9 @@ export async function runNonInteractive(
       // Once a provider id reaches this set, seeing it again is terminal for
       // the current tool batch so we do not send partial tool responses.
       const duplicateProviderToolCallResponseIds = new Set<string>();
+      // The main turn runs each round as its own loop call, so the run keeps
+      // the validation retry counts a retry loop builds across rounds.
+      const validationRetryCounts = new Map<string, number>();
 
       logAgentLoopEntry(config, 'headless');
       type SharedLoopScope = {
@@ -2218,6 +2332,10 @@ export async function runNonInteractive(
           client: llmClient,
           config,
           useEventBus: config.isEventBusAgentLoopEnabled?.('headless') === true,
+          // Finite headless tool budgets (including 0) cap actual executions,
+          // so a speculative start cannot be undone by dropping it later.
+          streamingToolDispatch:
+            config.getMaxToolCalls() < 0 && !modSession?.hasToolHooks,
           signal: abortController.signal,
           ...(activeGoalTurn && {
             toolSignal: AbortSignal.any([
@@ -2233,6 +2351,7 @@ export async function runNonInteractive(
           },
           scheduler: {
             onToolResultFullTurnModel,
+            validationRetryCounts,
             ...(toolCallUpdateCallback && {
               onToolCallsUpdate: toolCallUpdateCallback,
             }),
@@ -2295,11 +2414,18 @@ export async function runNonInteractive(
                 loopDetected = true;
               }
               if (event.type === LlmEventType.Error) {
+                modelErrorReason = isContextLengthExceededError(
+                  getStructuredErrorCause(event.value.error) ??
+                    event.value.error,
+                )
+                  ? 'prompt_too_long'
+                  : 'api_error';
                 const errorText = parseAndFormatApiError(
                   event.value.error,
                   config.getContentGeneratorConfig()?.authType,
                   outputFormat === OutputFormat.TEXT ? t : undefined,
                 );
+                fireStopFailure(config, event.value.error);
                 if (outputFormat === OutputFormat.TEXT) {
                   process.stderr.write(`${errorText}\n`);
                 }
@@ -2406,7 +2532,16 @@ export async function runNonInteractive(
               suppressedOutputBody(structuredSubmission !== undefined),
             endsOnTerminateTurn: scope.endsOnTerminateTurn,
           },
-        }).then(ended);
+        }).then(ended, (error: unknown) => {
+          // Turn.run rethrows authentication failures instead of emitting Error.
+          if (
+            error instanceof UnauthorizedError &&
+            !abortController.signal.aborted
+          ) {
+            fireStopFailure(config, error);
+          }
+          throw error;
+        });
       };
 
       let currentPromptId = prompt_id;
@@ -2595,6 +2730,7 @@ export async function runNonInteractive(
           isFirstTurn = false;
           shouldFinalizeTurn = true;
         } else {
+          const finish = createFinishReasonTracker();
           const result = await runOnSharedLoop(
             {
               parts: currentMessages[0]?.parts || [],
@@ -2623,10 +2759,14 @@ export async function runNonInteractive(
                 isFirstTurn = false;
                 isFirstGoalSegment = false;
               },
-              onEvent: (event) => modTurn?.saw(event),
+              onEvent: (event) => {
+                finish.saw(event);
+                modTurn?.saw(event);
+              },
               tracksPreview: true,
             },
           );
+          terminalReason = finish.reasonFor(result.reason);
           switch (result.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.
@@ -2879,6 +3019,7 @@ export async function runNonInteractive(
                   todoWorkChainId: item.todoWorkChainId,
                 };
 
+            const itemFinish = createFinishReasonTracker();
             const result = await runOnSharedLoop(
               {
                 parts: itemParts,
@@ -2911,10 +3052,15 @@ export async function runNonInteractive(
                   flushQueuedNotificationsToSdk(localQueue);
                   finalizeOneShotMonitors();
                 },
-                onEvent: (event) => itemTurn?.saw(event),
+                onEvent: (event) => {
+                  itemFinish.saw(event);
+                  itemTurn?.saw(event);
+                },
                 tracksPreview: false,
               },
             );
+            terminalReason =
+              itemFinish.reasonForDrain(result.reason) ?? terminalReason;
             if (result.reason === 'duplicate_provider_call') {
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,
@@ -3176,6 +3322,7 @@ export async function runNonInteractive(
             });
             await emitResult({
               isError: true,
+              terminalReason: 'structured_output_missing',
               durationMs: Date.now() - startTime,
               apiDurationMs: totalApiDurationMs,
               numTurns: turnCount,
@@ -3188,6 +3335,7 @@ export async function runNonInteractive(
 
           await emitResult({
             isError: false,
+            terminalReason,
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
@@ -3293,6 +3441,11 @@ export async function runNonInteractive(
           // and continue to the exit handler.
           await emitResult({
             isError: true,
+            terminalReason: budgetExceeded
+              ? 'budget_exceeded'
+              : abortController.signal.aborted
+                ? 'cancelled'
+                : (modelErrorReason ?? classifyThrownErrorReason(error)),
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,

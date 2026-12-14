@@ -20,7 +20,7 @@ import {
   WebTerminalRegistry,
   WEB_TERMINAL_FAILURE_EXIT_CODE,
 } from '@qwen-code/qwen-code-core/services/web-terminal-registry.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
 const IDENTITY = {
   token: 'test-token',

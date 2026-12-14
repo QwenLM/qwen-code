@@ -8,6 +8,7 @@ import type {
   DaemonClient,
   DaemonSessionCatalogVersion,
   DaemonSessionGroupCatalog,
+  DaemonSessionLiveState,
   DaemonSessionLiveStateBatchError,
   DaemonSessionLiveStateBatchSnapshot,
   DaemonWorkspaceSessionLiveState,
@@ -35,6 +36,7 @@ export const SESSION_LIVE_STATE_RECONCILE_COOLDOWN_MS = 10_000;
 interface WorkspacePollState {
   workspaceCwd: string;
   acceptedVersion?: DaemonSessionCatalogVersion;
+  lastLiveSessionsDigest?: string;
   inFlight: boolean;
   liveRetryAt: number;
   reconcileRetryAt: number;
@@ -52,6 +54,7 @@ interface WorkspaceSessionLiveStateOptions {
   pollIntervalMs?: number;
   workspaceCwds: readonly string[];
   groupWorkspaceCwds: readonly string[];
+  onCatalogVersionChange?: (workspaceCwd: string) => void;
 }
 
 interface ActivePollContext {
@@ -75,6 +78,31 @@ function versionsEqual(
 ): boolean {
   return (
     left?.generation === right?.generation && left?.revision === right?.revision
+  );
+}
+
+// Canonical digest of UI-visible volatile live-state fields (omitting
+// `clientCount`, which does not affect sidebar status, sorting, or archive
+// guards) so consumers like RecentSessions wake promptly on running/permission/
+// error/activity changes that do not advance `catalogVersion`.
+function liveSessionsDigest(
+  sessions: readonly DaemonSessionLiveState[],
+): string {
+  return JSON.stringify(
+    [...sessions]
+      .sort((a, b) => a.sessionId.localeCompare(b.sessionId))
+      .map((s) => [
+        s.sessionId,
+        s.hasActivePrompt,
+        s.activeWorkState ?? null,
+        s.hasRunningBackgroundTasks ?? false,
+        s.backgroundTurn ?? null,
+        s.isWaitingForPermission,
+        s.isWaitingForUserQuestion,
+        s.hasTurnError ?? false,
+        s.updatedAt ?? null,
+        s.recencyAt ?? null,
+      ]),
   );
 }
 
@@ -109,6 +137,7 @@ export function useWorkspaceSessionLiveState(
     pollIntervalMs: configuredPollIntervalMs,
     workspaceCwds,
     groupWorkspaceCwds,
+    onCatalogVersionChange,
   }: WorkspaceSessionLiveStateOptions,
 ): ReadonlyMap<string, DaemonSessionGroupCatalog> {
   const available = useDaemonAvailability() === 'available';
@@ -117,6 +146,8 @@ export function useWorkspaceSessionLiveState(
   availableRef.current = available;
   const batchEnabledRef = useRef(batchEnabled);
   batchEnabledRef.current = batchEnabled;
+  const onCatalogVersionChangeRef = useRef(onCatalogVersionChange);
+  onCatalogVersionChangeRef.current = onCatalogVersionChange;
   const catalogStore = useMemo(() => getSessionCatalogStore(client), [client]);
   const pollIntervalMs = resolveSessionLiveStatePollInterval(
     configuredPollIntervalMs,
@@ -290,10 +321,22 @@ export function useWorkspaceSessionLiveState(
           liveB.sessions,
           liveB.requestStartedAt,
         );
+        const previousAcceptedVersion = state.acceptedVersion;
+        const previousLiveDigest = state.lastLiveSessionsDigest;
+        const nextLiveDigest = liveSessionsDigest(liveB.sessions);
         state.acceptedVersion = liveB.catalogVersion;
+        state.lastLiveSessionsDigest = nextLiveDigest;
         state.reconcileRequested = false;
         state.invalidationRequested = false;
         publishGroups(state.workspaceCwd, groups);
+        if (
+          (previousAcceptedVersion !== undefined &&
+            !versionsEqual(previousAcceptedVersion, liveB.catalogVersion)) ||
+          (previousLiveDigest !== undefined &&
+            previousLiveDigest !== nextLiveDigest)
+        ) {
+          onCatalogVersionChangeRef.current?.(state.workspaceCwd);
+        }
         return;
       }
       if (allowTrailing) await reconcile(state, liveB, false);
@@ -417,6 +460,10 @@ export function useWorkspaceSessionLiveState(
         }
       }
       consumeRefreshRequest(state);
+      const nextLiveDigest = liveSessionsDigest(live.sessions);
+      const liveDigestChanged =
+        state.lastLiveSessionsDigest !== undefined &&
+        state.lastLiveSessionsDigest !== nextLiveDigest;
       const bypassReconcileRetry =
         bypassRetry || state.interactiveRefreshRequested;
       state.interactiveRefreshRequested = false;
@@ -425,6 +472,10 @@ export function useWorkspaceSessionLiveState(
         !state.invalidationRequested &&
         versionsEqual(state.acceptedVersion, live.catalogVersion)
       ) {
+        state.lastLiveSessionsDigest = nextLiveDigest;
+        if (liveDigestChanged) {
+          onCatalogVersionChangeRef.current?.(state.workspaceCwd);
+        }
         finishPoll(state);
         return;
       }
@@ -440,6 +491,10 @@ export function useWorkspaceSessionLiveState(
             : Date.now() - state.lastReconcileAt) <
             SESSION_LIVE_STATE_RECONCILE_COOLDOWN_MS)
       ) {
+        state.lastLiveSessionsDigest = nextLiveDigest;
+        if (liveDigestChanged) {
+          onCatalogVersionChangeRef.current?.(state.workspaceCwd);
+        }
         finishPoll(state);
         return;
       }
@@ -452,9 +507,14 @@ export function useWorkspaceSessionLiveState(
       } catch (error) {
         if (
           !disposed &&
+          availableRef.current &&
           !isDaemonUnavailableError(error) &&
           (!controller || controller.getSnapshot() === 'available')
         ) {
+          if (liveDigestChanged) {
+            state.lastLiveSessionsDigest = nextLiveDigest;
+            onCatalogVersionChangeRef.current?.(state.workspaceCwd);
+          }
           state.reconcileRetryAt =
             Date.now() + SESSION_LIVE_STATE_ERROR_RETRY_MS;
           console.warn('[session-live-state] reconciliation failed:', error);

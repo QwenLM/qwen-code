@@ -4,8 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect } from 'vitest';
-import { meetsMinimumSessionRequirements } from './useFeedbackDialog.js';
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { StreamingState } from '../types.js';
+import {
+  meetsMinimumSessionRequirements,
+  useFeedbackDialog,
+  type UseFeedbackDialogProps,
+} from './useFeedbackDialog.js';
 import type {
   SessionStatsState,
   SessionMetrics,
@@ -26,6 +34,35 @@ const statsWith = (overrides: {
       tools: { totalCalls: overrides.toolCalls ?? 0 },
     } as unknown as SessionMetrics,
   }) as unknown as SessionStatsState;
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/loggers.js', () => ({
+  logUserFeedback: vi.fn(),
+}));
+
+it('accepts only the first rating in an input burst and resets on reopen', () => {
+  const setValue = vi.fn();
+  const props = {
+    config: { getModel: () => 'test', getApprovalMode: () => 'default' },
+    settings: { merged: {}, setValue },
+    streamingState: StreamingState.Idle,
+    history: [],
+    sessionStats: statsWith({ userPromptCount: 6, promptCount: 6 }),
+  } as unknown as UseFeedbackDialogProps;
+  const { result } = renderHook(() => useFeedbackDialog(props));
+  act(() => result.current.openFeedbackDialog());
+  act(() => {
+    result.current.submitFeedback(1);
+    result.current.submitFeedback(2);
+  });
+  expect(logUserFeedback).toHaveBeenCalledExactlyOnceWith(
+    props.config,
+    expect.objectContaining({ rating: 1 }),
+  );
+  expect(setValue).toHaveBeenCalledTimes(1);
+  act(() => result.current.openFeedbackDialog());
+  act(() => result.current.submitFeedback(2));
+  expect(logUserFeedback).toHaveBeenCalledTimes(2);
+});
 
 describe('meetsMinimumSessionRequirements', () => {
   it('reads the user-visible userPromptCount, not the mint counter promptCount', () => {

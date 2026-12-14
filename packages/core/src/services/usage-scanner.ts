@@ -6,13 +6,20 @@
 
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   MAX_EMPTY_STDOUT_LINES,
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
   isRustSessionScanDisabled,
+  recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
+import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from './session-scanner-worker.js';
 import type { TokenUsageRecord } from './tokenUsageService.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
 
@@ -57,10 +64,42 @@ export function setUsageScannerBinaryResolverForTesting(
   resolveBinaryImpl = fn ?? resolveSessionScanner;
 }
 
+let readlineUnicodeSeparatorsOverride: boolean | undefined;
+
+/**
+ * Forces the host readline compatibility flag so both line-boundary modes are
+ * observable on one Node major; `undefined` restores the host-derived rule.
+ */
+export function setUsageReadlineUnicodeSeparatorsForTesting(
+  value: boolean | undefined,
+): void {
+  readlineUnicodeSeparatorsOverride = value;
+}
+
+let hostReadlineUnicodeSeparators: boolean | undefined;
+
+export function usesReadlineUnicodeSeparators(): boolean {
+  if (readlineUnicodeSeparatorsOverride !== undefined) {
+    return readlineUnicodeSeparatorsOverride;
+  }
+  if (hostReadlineUnicodeSeparators === undefined) {
+    // Readline changes can be backported to an LTS release.
+    const input = new PassThrough();
+    const reader = readline.createInterface({ input, crlfDelay: Infinity });
+    let lines = 0;
+    reader.on('line', () => lines++);
+    input.end('a\u2028b\u2029c\n');
+    reader.close();
+    hostReadlineUnicodeSeparators = lines === 3;
+  }
+  return hostReadlineUnicodeSeparators;
+}
+
 export function resetUsageScannerForTesting(): void {
   failedUsageBinaryPaths.clear();
   spawnImpl = spawn;
   resolveBinaryImpl = resolveSessionScanner;
+  readlineUnicodeSeparatorsOverride = undefined;
 }
 
 export function isRustUsageScanDisabled(): boolean {
@@ -145,6 +184,21 @@ function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((item) => typeof item === 'string');
 }
 
+function isDecimalU64String(v: unknown): v is string {
+  return typeof v === 'string' && /^\d{1,20}$/.test(v);
+}
+
+function isHexSha256(v: unknown): v is string {
+  return typeof v === 'string' && /^[0-9a-f]{64}$/i.test(v);
+}
+
+const MAX_TRACKED_EXECUTION_IDS = 10_000;
+
+function compareUtf8(a: string, b: string): number {
+  if (a === b) return 0;
+  return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+
 export interface RustUsageModelTuple {
   readonly name: string;
   readonly requests: number;
@@ -199,24 +253,102 @@ export interface RustUsageTranscriptData {
   readonly linesRemoved: number;
   readonly executionIdsOmitted?: boolean;
   readonly hasRequestExecutionIds?: boolean;
+  readonly seenExecIdEvents?: number;
+  readonly execIdsOverflowed?: boolean;
   readonly requestExecutionIds?: readonly string[];
   readonly successfulRequestExecutionIds?: readonly string[];
   readonly postRunApiEvents?: readonly RustPostRunApiEvent[];
+  readonly prefixFingerprint?: string;
+  readonly fpSize?: number;
+  readonly fpDev?: string;
+  readonly fpIno?: string;
+  readonly fpMtimeSecs?: number;
+  readonly fpMtimeNanos?: number;
+  readonly floatInputAbs?: number;
+}
+
+export interface RustUsageDeltaData {
+  readonly hasRows: boolean;
+  readonly endTimestamp: string | null;
+  readonly lastTsFallback: string | null;
+  readonly hasEvents: boolean;
+  readonly hasUnreadableTime: boolean;
+  readonly maxObservedTime: number | null;
+  readonly firstEventTime: number | null;
+  readonly latestEventTime: number | null;
+  readonly models: readonly RustUsageModelTuple[];
+  readonly toolTotalCalls: number;
+  readonly toolTotalSuccess: number;
+  readonly toolTotalFail: number;
+  readonly toolsByName: readonly RustUsageToolTuple[];
+  readonly linesAdded: number;
+  readonly linesRemoved: number;
+  readonly executionIdsOmitted?: boolean;
+  readonly hasRequestExecutionIds?: boolean;
+  readonly seenExecIdEvents?: number;
+  readonly execIdsOverflowed?: boolean;
+  readonly requestExecutionIds?: readonly string[];
+  readonly successfulRequestExecutionIds?: readonly string[];
+  readonly deltaFloatInputAbs: number;
+  readonly prefixFingerprint?: string;
+  readonly fpSize?: number;
+  readonly fpDev?: string;
+  readonly fpIno?: string;
+  readonly fpMtimeSecs?: number;
+  readonly fpMtimeNanos?: number;
+}
+
+export interface RustUsageIncrementalBase {
+  readonly cachedSize: number;
+  readonly dev: string;
+  readonly ino: string;
+  readonly prefixFingerprint: string;
+  readonly omitExecutionIds: boolean;
+  readonly floatInputAbs: number;
+  readonly seenExecIdEvents: number;
 }
 
 export type RustUsageFileOutcome =
   | { readonly status: 'ok'; readonly data: RustUsageTranscriptData }
+  | { readonly status: 'delta'; readonly data: RustUsageDeltaData }
   | { readonly status: 'empty' }
   | { readonly status: 'skip' }
   | { readonly status: 'fallback' };
 
-function parseRustUsageOkPayload(
+interface ParsedRustUsageCommonPayload {
+  readonly endTimestamp: string | null;
+  readonly lastTsFallback: string | null;
+  readonly hasEvents: boolean;
+  readonly hasUnreadableTime: boolean;
+  readonly maxObservedTime: number | null;
+  readonly firstEventTime: number | null;
+  readonly latestEventTime: number | null;
+  readonly models: readonly RustUsageModelTuple[];
+  readonly toolTotalCalls: number;
+  readonly toolTotalSuccess: number;
+  readonly toolTotalFail: number;
+  readonly toolsByName: readonly RustUsageToolTuple[];
+  readonly linesAdded: number;
+  readonly linesRemoved: number;
+  readonly executionIdsOmitted?: boolean;
+  readonly hasRequestExecutionIds?: boolean;
+  readonly seenExecIdEvents?: number;
+  readonly execIdsOverflowed?: boolean;
+  readonly requestExecutionIds?: readonly string[];
+  readonly successfulRequestExecutionIds?: readonly string[];
+  readonly postRunApiEvents?: readonly RustPostRunApiEvent[];
+  readonly prefixFingerprint?: string;
+  readonly fpSize?: number;
+  readonly fpDev?: string;
+  readonly fpIno?: string;
+  readonly fpMtimeSecs?: number;
+  readonly fpMtimeNanos?: number;
+}
+
+function parseRustUsageCommonPayload(
   obj: Record<string, unknown>,
-): RustUsageTranscriptData | null {
+): ParsedRustUsageCommonPayload | null {
   if (
-    typeof obj['sessionId'] !== 'string' ||
-    typeof obj['cwd'] !== 'string' ||
-    !isOptionalString(obj['headerTimestamp']) ||
     !isOptionalString(obj['endTimestamp']) ||
     !isOptionalString(obj['lastTsFallback']) ||
     typeof obj['hasEvents'] !== 'boolean' ||
@@ -311,9 +443,33 @@ function parseRustUsageOkPayload(
     }
     hasRequestExecutionIds = obj['hasRequestExecutionIds'];
   }
+  let seenExecIdEvents: number | undefined;
+  if (obj['seenExecIdEvents'] !== undefined) {
+    if (
+      !executionIdsOmitted ||
+      typeof obj['seenExecIdEvents'] !== 'number' ||
+      !Number.isInteger(obj['seenExecIdEvents']) ||
+      obj['seenExecIdEvents'] < 0 ||
+      obj['seenExecIdEvents'] > MAX_TRACKED_EXECUTION_IDS
+    ) {
+      return null;
+    }
+    seenExecIdEvents = obj['seenExecIdEvents'];
+  }
+  let execIdsOverflowed = false;
+  if (obj['execIdsOverflowed'] !== undefined) {
+    if (executionIdsOmitted || typeof obj['execIdsOverflowed'] !== 'boolean') {
+      return null;
+    }
+    execIdsOverflowed = obj['execIdsOverflowed'];
+  }
   let requestExecutionIds: string[] | undefined;
   if (obj['requestExecutionIds'] !== undefined) {
-    if (executionIdsOmitted || !isStringArray(obj['requestExecutionIds'])) {
+    if (
+      executionIdsOmitted ||
+      execIdsOverflowed ||
+      !isStringArray(obj['requestExecutionIds'])
+    ) {
       return null;
     }
     requestExecutionIds = obj['requestExecutionIds'];
@@ -322,6 +478,7 @@ function parseRustUsageOkPayload(
   if (obj['successfulRequestExecutionIds'] !== undefined) {
     if (
       executionIdsOmitted ||
+      execIdsOverflowed ||
       !isStringArray(obj['successfulRequestExecutionIds'])
     ) {
       return null;
@@ -331,6 +488,7 @@ function parseRustUsageOkPayload(
   if (obj['allExecutionIdsSuccessful'] !== undefined) {
     if (
       executionIdsOmitted ||
+      execIdsOverflowed ||
       typeof obj['allExecutionIdsSuccessful'] !== 'boolean'
     ) {
       return null;
@@ -349,6 +507,7 @@ function parseRustUsageOkPayload(
   if (obj['failedRequestExecutionIds'] !== undefined) {
     if (
       executionIdsOmitted ||
+      execIdsOverflowed ||
       !requestExecutionIds ||
       successfulRequestExecutionIds !== undefined ||
       !isStringArray(obj['failedRequestExecutionIds'])
@@ -406,10 +565,36 @@ function parseRustUsageOkPayload(
     }
   }
 
+  let prefixFingerprint: string | undefined;
+  let fpSize: number | undefined;
+  let fpDev: string | undefined;
+  let fpIno: string | undefined;
+  let fpMtimeSecs: number | undefined;
+  let fpMtimeNanos: number | undefined;
+  if (obj['prefixFp'] !== undefined) {
+    if (
+      !isHexSha256(obj['prefixFp']) ||
+      typeof obj['fpSize'] !== 'number' ||
+      !Number.isSafeInteger(obj['fpSize']) ||
+      obj['fpSize'] <= 0 ||
+      !isDecimalU64String(obj['fpDev']) ||
+      !isDecimalU64String(obj['fpIno']) ||
+      typeof obj['fpMs'] !== 'number' ||
+      !Number.isSafeInteger(obj['fpMs']) ||
+      typeof obj['fpMn'] !== 'number' ||
+      !Number.isSafeInteger(obj['fpMn'])
+    ) {
+      return null;
+    }
+    prefixFingerprint = obj['prefixFp'].toLowerCase();
+    fpSize = obj['fpSize'];
+    fpDev = obj['fpDev'];
+    fpIno = obj['fpIno'];
+    fpMtimeSecs = obj['fpMs'];
+    fpMtimeNanos = obj['fpMn'];
+  }
+
   return {
-    sessionId: obj['sessionId'],
-    cwd: obj['cwd'],
-    headerTimestamp: obj['headerTimestamp'],
     endTimestamp: obj['endTimestamp'],
     lastTsFallback: obj['lastTsFallback'],
     hasEvents: obj['hasEvents'],
@@ -426,9 +611,322 @@ function parseRustUsageOkPayload(
     linesRemoved: filesRaw[1],
     ...(executionIdsOmitted ? { executionIdsOmitted: true } : {}),
     ...(hasRequestExecutionIds ? { hasRequestExecutionIds: true } : {}),
+    ...(seenExecIdEvents !== undefined ? { seenExecIdEvents } : {}),
+    ...(execIdsOverflowed ? { execIdsOverflowed: true } : {}),
     ...(requestExecutionIds ? { requestExecutionIds } : {}),
     ...(successfulRequestExecutionIds ? { successfulRequestExecutionIds } : {}),
     ...(postRunApiEvents ? { postRunApiEvents } : {}),
+    ...(prefixFingerprint !== undefined
+      ? {
+          prefixFingerprint,
+          fpSize,
+          fpDev,
+          fpIno,
+          fpMtimeSecs,
+          fpMtimeNanos,
+        }
+      : {}),
+  };
+}
+
+function parseRustUsageOkPayload(
+  obj: Record<string, unknown>,
+): RustUsageTranscriptData | null {
+  if (
+    typeof obj['sessionId'] !== 'string' ||
+    typeof obj['cwd'] !== 'string' ||
+    !isOptionalString(obj['headerTimestamp'])
+  ) {
+    return null;
+  }
+  const common = parseRustUsageCommonPayload(obj);
+  if (!common) return null;
+  let floatInputAbs: number | undefined;
+  if (obj['floatAbs'] !== undefined) {
+    if (
+      typeof obj['floatAbs'] !== 'number' ||
+      !Number.isSafeInteger(obj['floatAbs']) ||
+      obj['floatAbs'] < 0
+    ) {
+      return null;
+    }
+    floatInputAbs = obj['floatAbs'];
+  }
+  return {
+    sessionId: obj['sessionId'],
+    cwd: obj['cwd'],
+    headerTimestamp: obj['headerTimestamp'],
+    ...common,
+    ...(floatInputAbs !== undefined ? { floatInputAbs } : {}),
+  };
+}
+
+function parseRustUsageDeltaPayload(
+  obj: Record<string, unknown>,
+): RustUsageDeltaData | null {
+  if (
+    typeof obj['hasRows'] !== 'boolean' ||
+    typeof obj['deltaFloatAbs'] !== 'number' ||
+    !Number.isSafeInteger(obj['deltaFloatAbs']) ||
+    obj['deltaFloatAbs'] < 0
+  ) {
+    return null;
+  }
+  const common = parseRustUsageCommonPayload(obj);
+  if (!common || common.postRunApiEvents !== undefined) return null;
+  return {
+    hasRows: obj['hasRows'],
+    endTimestamp: common.endTimestamp,
+    lastTsFallback: common.lastTsFallback,
+    hasEvents: common.hasEvents,
+    hasUnreadableTime: common.hasUnreadableTime,
+    maxObservedTime: common.maxObservedTime,
+    firstEventTime: common.firstEventTime,
+    latestEventTime: common.latestEventTime,
+    models: common.models,
+    toolTotalCalls: common.toolTotalCalls,
+    toolTotalSuccess: common.toolTotalSuccess,
+    toolTotalFail: common.toolTotalFail,
+    toolsByName: common.toolsByName,
+    linesAdded: common.linesAdded,
+    linesRemoved: common.linesRemoved,
+    ...(common.executionIdsOmitted ? { executionIdsOmitted: true } : {}),
+    ...(common.hasRequestExecutionIds ? { hasRequestExecutionIds: true } : {}),
+    ...(common.seenExecIdEvents !== undefined
+      ? { seenExecIdEvents: common.seenExecIdEvents }
+      : {}),
+    ...(common.execIdsOverflowed ? { execIdsOverflowed: true } : {}),
+    ...(common.requestExecutionIds
+      ? { requestExecutionIds: common.requestExecutionIds }
+      : {}),
+    ...(common.successfulRequestExecutionIds
+      ? { successfulRequestExecutionIds: common.successfulRequestExecutionIds }
+      : {}),
+    deltaFloatInputAbs: obj['deltaFloatAbs'],
+    ...(common.prefixFingerprint !== undefined
+      ? {
+          prefixFingerprint: common.prefixFingerprint,
+          fpSize: common.fpSize,
+          fpDev: common.fpDev,
+          fpIno: common.fpIno,
+          fpMtimeSecs: common.fpMtimeSecs,
+          fpMtimeNanos: common.fpMtimeNanos,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Merges an incremental Rust tail delta into a cached exact-mergeable prefix
+ * summary, preserving first-seen model/tool order, timestamp precedence, and
+ * execution-ID overflow semantics. Returns `null` if any cross-boundary
+ * safety invariant fails so the caller falls back to a full scan.
+ */
+export function mergeRustUsageDelta(
+  prefix: RustUsageTranscriptData,
+  delta: RustUsageDeltaData,
+): RustUsageTranscriptData | null {
+  const prefixOmit = prefix.executionIdsOmitted === true;
+  const deltaOmit = delta.executionIdsOmitted === true;
+  if (prefixOmit !== deltaOmit) return null;
+  if (prefix.postRunApiEvents !== undefined) return null;
+  if (
+    prefix.floatInputAbs === undefined ||
+    !Number.isSafeInteger(prefix.floatInputAbs) ||
+    prefix.floatInputAbs < 0
+  ) {
+    return null;
+  }
+  const combinedFloatAbs = prefix.floatInputAbs + delta.deltaFloatInputAbs;
+  if (!Number.isSafeInteger(combinedFloatAbs)) {
+    return null;
+  }
+
+  let seenExecIdEvents: number | undefined;
+  let hasRequestExecutionIds = false;
+  let execIdsOverflowed = false;
+  let requestExecutionIds: string[] | undefined;
+  let successfulRequestExecutionIds: string[] | undefined;
+
+  if (prefixOmit) {
+    const combinedSeen =
+      (prefix.seenExecIdEvents ?? 0) + (delta.seenExecIdEvents ?? 0);
+    if (combinedSeen > MAX_TRACKED_EXECUTION_IDS) {
+      return null;
+    }
+    seenExecIdEvents = combinedSeen > 0 ? combinedSeen : undefined;
+    hasRequestExecutionIds =
+      prefix.hasRequestExecutionIds === true ||
+      delta.hasRequestExecutionIds === true ||
+      combinedSeen > 0;
+  } else if (prefix.execIdsOverflowed || delta.execIdsOverflowed) {
+    execIdsOverflowed = true;
+  } else {
+    const reqSet = new Set<string>(prefix.requestExecutionIds ?? []);
+    for (const id of delta.requestExecutionIds ?? []) {
+      reqSet.add(id);
+    }
+    if (reqSet.size > MAX_TRACKED_EXECUTION_IDS) {
+      execIdsOverflowed = true;
+    } else if (reqSet.size > 0) {
+      requestExecutionIds = [...reqSet].sort(compareUtf8);
+      const succSet = new Set<string>(
+        prefix.successfulRequestExecutionIds ?? [],
+      );
+      for (const id of delta.successfulRequestExecutionIds ?? []) {
+        succSet.add(id);
+      }
+      if (succSet.size > 0) {
+        successfulRequestExecutionIds = [...succSet].sort(compareUtf8);
+      }
+    }
+  }
+
+  const modelMap = new Map<
+    string,
+    {
+      requests: number;
+      errors: number;
+      inputTokens: number;
+      outputTokens: number;
+      cachedTokens: number;
+      thoughtsTokens: number;
+      totalTokens: number;
+      totalLatencyMs: number;
+      errorLatencyMs: number;
+    }
+  >();
+  for (const m of prefix.models) {
+    modelMap.set(m.name, {
+      requests: m.requests,
+      errors: m.errors,
+      inputTokens: m.inputTokens,
+      outputTokens: m.outputTokens,
+      cachedTokens: m.cachedTokens,
+      thoughtsTokens: m.thoughtsTokens,
+      totalTokens: m.totalTokens,
+      totalLatencyMs: m.totalLatencyMs,
+      errorLatencyMs: m.errorLatencyMs,
+    });
+  }
+  for (const dm of delta.models) {
+    const existing = modelMap.get(dm.name);
+    if (existing) {
+      existing.requests += dm.requests;
+      existing.errors += dm.errors;
+      existing.inputTokens += dm.inputTokens;
+      existing.outputTokens += dm.outputTokens;
+      existing.cachedTokens += dm.cachedTokens;
+      existing.thoughtsTokens += dm.thoughtsTokens;
+      existing.totalTokens += dm.totalTokens;
+      existing.totalLatencyMs += dm.totalLatencyMs;
+      existing.errorLatencyMs += dm.errorLatencyMs;
+    } else {
+      modelMap.set(dm.name, {
+        requests: dm.requests,
+        errors: dm.errors,
+        inputTokens: dm.inputTokens,
+        outputTokens: dm.outputTokens,
+        cachedTokens: dm.cachedTokens,
+        thoughtsTokens: dm.thoughtsTokens,
+        totalTokens: dm.totalTokens,
+        totalLatencyMs: dm.totalLatencyMs,
+        errorLatencyMs: dm.errorLatencyMs,
+      });
+    }
+  }
+  const models: RustUsageModelTuple[] = [];
+  for (const [name, m] of modelMap) {
+    models.push({ name, ...m });
+  }
+
+  const toolMap = new Map<
+    string,
+    {
+      count: number;
+      success: number;
+      fail: number;
+      totalDurationMs: number;
+    }
+  >();
+  for (const t of prefix.toolsByName) {
+    toolMap.set(t.name, {
+      count: t.count,
+      success: t.success,
+      fail: t.fail,
+      totalDurationMs: t.totalDurationMs,
+    });
+  }
+  for (const dt of delta.toolsByName) {
+    const existing = toolMap.get(dt.name);
+    if (existing) {
+      existing.count += dt.count;
+      existing.success += dt.success;
+      existing.fail += dt.fail;
+      existing.totalDurationMs += dt.totalDurationMs;
+    } else {
+      toolMap.set(dt.name, {
+        count: dt.count,
+        success: dt.success,
+        fail: dt.fail,
+        totalDurationMs: dt.totalDurationMs,
+      });
+    }
+  }
+  const toolsByName: RustUsageToolTuple[] = [];
+  for (const [name, t] of toolMap) {
+    toolsByName.push({ name, ...t });
+  }
+
+  const maxOpt = (a: number | null, b: number | null): number | null => {
+    if (a === null) return b;
+    if (b === null) return a;
+    return Math.max(a, b);
+  };
+  const minOpt = (a: number | null, b: number | null): number | null => {
+    if (a === null) return b;
+    if (b === null) return a;
+    return Math.min(a, b);
+  };
+
+  return {
+    sessionId: prefix.sessionId,
+    cwd: prefix.cwd,
+    headerTimestamp: prefix.headerTimestamp,
+    endTimestamp: delta.hasRows ? delta.endTimestamp : prefix.endTimestamp,
+    lastTsFallback:
+      delta.lastTsFallback !== null
+        ? delta.lastTsFallback
+        : prefix.lastTsFallback,
+    hasEvents: prefix.hasEvents || delta.hasEvents,
+    hasUnreadableTime: prefix.hasUnreadableTime || delta.hasUnreadableTime,
+    maxObservedTime: maxOpt(prefix.maxObservedTime, delta.maxObservedTime),
+    firstEventTime: minOpt(prefix.firstEventTime, delta.firstEventTime),
+    latestEventTime: maxOpt(prefix.latestEventTime, delta.latestEventTime),
+    models,
+    toolTotalCalls: prefix.toolTotalCalls + delta.toolTotalCalls,
+    toolTotalSuccess: prefix.toolTotalSuccess + delta.toolTotalSuccess,
+    toolTotalFail: prefix.toolTotalFail + delta.toolTotalFail,
+    toolsByName,
+    linesAdded: prefix.linesAdded + delta.linesAdded,
+    linesRemoved: prefix.linesRemoved + delta.linesRemoved,
+    ...(prefixOmit ? { executionIdsOmitted: true } : {}),
+    ...(hasRequestExecutionIds ? { hasRequestExecutionIds: true } : {}),
+    ...(seenExecIdEvents !== undefined ? { seenExecIdEvents } : {}),
+    ...(execIdsOverflowed ? { execIdsOverflowed: true } : {}),
+    ...(requestExecutionIds ? { requestExecutionIds } : {}),
+    ...(successfulRequestExecutionIds ? { successfulRequestExecutionIds } : {}),
+    floatInputAbs: combinedFloatAbs,
+    ...(delta.prefixFingerprint !== undefined
+      ? {
+          prefixFingerprint: delta.prefixFingerprint,
+          fpSize: delta.fpSize,
+          fpDev: delta.fpDev,
+          fpIno: delta.fpIno,
+          fpMtimeSecs: delta.fpMtimeSecs,
+          fpMtimeNanos: delta.fpMtimeNanos,
+        }
+      : {}),
   };
 }
 
@@ -726,15 +1224,32 @@ export function buildTranscriptSummaryFromRustData(
   };
 }
 
+function isValidIncrementalBase(base: RustUsageIncrementalBase): boolean {
+  return (
+    Number.isSafeInteger(base.cachedSize) &&
+    base.cachedSize > 0 &&
+    isDecimalU64String(base.dev) &&
+    isDecimalU64String(base.ino) &&
+    isHexSha256(base.prefixFingerprint) &&
+    Number.isSafeInteger(base.floatInputAbs) &&
+    base.floatInputAbs >= 0 &&
+    Number.isInteger(base.seenExecIdEvents) &&
+    base.seenExecIdEvents >= 0 &&
+    base.seenExecIdEvents <= MAX_TRACKED_EXECUTION_IDS
+  );
+}
+
 export interface RustUsageCandidate {
   readonly filePath: string;
   readonly size: number;
   readonly afterMs?: number;
   readonly keepExecutionIds?: boolean;
+  readonly incrementalBase?: RustUsageIncrementalBase;
 }
 
 export interface SummarizeUsageTranscriptsOptions {
   readonly omitExecutionIds?: boolean;
+  readonly completingDiscovery?: boolean;
 }
 
 export async function summarizeUsageTranscriptsWithRust(
@@ -746,8 +1261,14 @@ export async function summarizeUsageTranscriptsWithRust(
   if (!binary) return null;
 
   let totalBytes = 0;
-  for (const c of candidates) totalBytes += c.size;
+  let hasIncrementalBase = false;
+  for (const c of candidates) {
+    totalBytes += c.size;
+    if (c.incrementalBase !== undefined) hasIncrementalBase = true;
+  }
   if (
+    !options?.completingDiscovery &&
+    !hasIncrementalBase &&
     candidates.length < getRustUsageReplayMinFiles() &&
     totalBytes < getRustUsageReplayMinBytes()
   ) {
@@ -770,6 +1291,9 @@ export async function summarizeUsageTranscriptsWithRust(
   const args = omitExecutionIds
     ? ['summarize-usage', '--files-stdin', '--omit-execution-ids']
     : ['summarize-usage', '--files-stdin'];
+  if (usesReadlineUnicodeSeparators()) {
+    args.push('--readline-unicode-separators');
+  }
 
   return new Promise<Map<string, RustUsageFileOutcome> | null>((resolve) => {
     let settled = false;
@@ -795,6 +1319,7 @@ export async function summarizeUsageTranscriptsWithRust(
       child,
       () => {
         timedOut = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
       },
       debugLogger,
@@ -810,6 +1335,7 @@ export async function summarizeUsageTranscriptsWithRust(
 
     const failProtocol = (): void => {
       protocolError = true;
+      recordSessionScannerOutcome(binary, 'healthy');
       child.kill('SIGKILL');
       finish(null);
     };
@@ -825,7 +1351,19 @@ export async function summarizeUsageTranscriptsWithRust(
     });
     const stdinPayload = eligible
       .map((c) => {
-        if (omitExecutionIds && c.keepExecutionIds) {
+        const keepFlag = omitExecutionIds && c.keepExecutionIds ? 'k' : '';
+        const inc =
+          c.afterMs === undefined &&
+          c.incrementalBase &&
+          isValidIncrementalBase(c.incrementalBase) &&
+          c.incrementalBase.omitExecutionIds ===
+            (omitExecutionIds && !c.keepExecutionIds)
+            ? c.incrementalBase
+            : undefined;
+        if (inc) {
+          return `${c.filePath}\t\t${keepFlag}\t${inc.cachedSize}\t${inc.dev}\t${inc.ino}\t${inc.prefixFingerprint}\t${inc.floatInputAbs}\t${inc.seenExecIdEvents}`;
+        }
+        if (keepFlag) {
           return `${c.filePath}\t${c.afterMs ?? ''}\tk`;
         }
         return c.afterMs !== undefined
@@ -835,7 +1373,9 @@ export async function summarizeUsageTranscriptsWithRust(
       .join('\n');
     child.stdin?.end(`${stdinPayload}\n`);
 
+    let sawStdout = false;
     rl.on('line', (line) => {
+      sawStdout = true;
       if (settled || protocolError) return;
       if (!line) {
         emptyLineCount += 1;
@@ -915,6 +1455,16 @@ export async function summarizeUsageTranscriptsWithRust(
           watchdog.reset();
           return;
         }
+        if (status === 'delta') {
+          const data = parseRustUsageDeltaPayload(obj);
+          if (!data) {
+            failProtocol();
+            return;
+          }
+          results.set(filePath, { status: 'delta', data });
+          watchdog.reset();
+          return;
+        }
         failProtocol();
         return;
       }
@@ -928,6 +1478,7 @@ export async function summarizeUsageTranscriptsWithRust(
       } else {
         debugLogger.debug(`Rust summarize-usage spawn error: ${err.message}`);
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish(null);
     });
 
@@ -942,6 +1493,7 @@ export async function summarizeUsageTranscriptsWithRust(
           binary,
           `exit code ${code}${stderrChunks.length ? `: ${stderrChunks.join('').trim()}` : ''}`,
         );
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
         return;
       }
@@ -952,12 +1504,22 @@ export async function summarizeUsageTranscriptsWithRust(
         !sawHeader ||
         !sawDone
       ) {
+        if (signal === 'SIGKILL' && !sawStdout) {
+          recordSessionScannerOutcome(
+            binary,
+            'sigkill-empty',
+            'summarize-usage',
+          );
+        } else {
+          recordSessionScannerOutcome(binary, 'healthy');
+        }
         debugLogger.debug(
           `Rust summarize-usage fallback (code=${code}, signal=${signal}, protocolError=${protocolError}, done=${sawDone})`,
         );
         finish(null);
         return;
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish(results);
     });
   });
@@ -968,6 +1530,9 @@ export interface RustUsageCachedFingerprint {
   readonly mtimeMs: number;
   readonly mtimeSecs?: number;
   readonly mtimeNanos?: number;
+  readonly dev?: string;
+  readonly ino?: string;
+  readonly ctimeNs?: string;
 }
 
 export interface RustUsageDiscoveryOptions {
@@ -980,6 +1545,7 @@ export interface RustUsageDiscoveryOptions {
   readonly exemptPaths?: ReadonlySet<string>;
   readonly afterMsByPath?: ReadonlyMap<string, number>;
   readonly cachedFingerprints?: ReadonlyMap<string, RustUsageCachedFingerprint>;
+  readonly incrementalBases?: ReadonlyMap<string, RustUsageIncrementalBase>;
 }
 
 export interface RustUsageDiscoveredMeta {
@@ -989,6 +1555,9 @@ export interface RustUsageDiscoveredMeta {
   readonly mtimeMs: number;
   readonly mtimeSecs: number;
   readonly mtimeNanos: number;
+  readonly dev?: string;
+  readonly ino?: string;
+  readonly ctimeNs?: string;
 }
 
 export type RustUsageDiscoveredEntry =
@@ -1037,6 +1606,15 @@ function parseRustUsageMeta(
   ) {
     return null;
   }
+  let dev: string | undefined;
+  let ino: string | undefined;
+  if (obj['dev'] !== undefined || obj['ino'] !== undefined) {
+    if (!isDecimalU64String(obj['dev']) || !isDecimalU64String(obj['ino'])) {
+      return null;
+    }
+    dev = obj['dev'];
+    ino = obj['ino'];
+  }
   return {
     path: obj['path'],
     isRegularEntry: obj['reg'],
@@ -1044,6 +1622,8 @@ function parseRustUsageMeta(
     mtimeMs: obj['mtimeMs'],
     mtimeSecs: obj['ms'],
     mtimeNanos: obj['mn'],
+    ...(dev !== undefined && ino !== undefined ? { dev, ino } : {}),
+    ...(isDecimalU64String(obj['ctimeNs']) ? { ctimeNs: obj['ctimeNs'] } : {}),
   };
 }
 
@@ -1102,6 +1682,11 @@ export async function discoverAndSummarizeUsageWithRust(
     for (const [p, fp] of options.cachedFingerprints) {
       if (!p || hasControlSeparator(p)) continue;
       if (!Number.isSafeInteger(fp.size) || fp.size < 0) continue;
+      const hasDevIno =
+        isDecimalU64String(fp.dev) && isDecimalU64String(fp.ino);
+      const changeTime = isDecimalU64String(fp.ctimeNs)
+        ? `\t${fp.ctimeNs}`
+        : '';
       if (
         fp.mtimeSecs !== undefined &&
         fp.mtimeNanos !== undefined &&
@@ -1109,11 +1694,27 @@ export async function discoverAndSummarizeUsageWithRust(
         Number.isSafeInteger(fp.mtimeNanos)
       ) {
         manifestLines.push(
-          `C\t${p}\t${fp.size}\t${fp.mtimeSecs}\t${fp.mtimeNanos}`,
+          hasDevIno
+            ? `C\t${p}\t${fp.size}\t${fp.mtimeSecs}\t${fp.mtimeNanos}\t${fp.dev}\t${fp.ino}${changeTime}`
+            : `C\t${p}\t${fp.size}\t${fp.mtimeSecs}\t${fp.mtimeNanos}`,
         );
       } else if (Number.isFinite(fp.mtimeMs)) {
-        manifestLines.push(`C\t${p}\t${fp.size}\t${fp.mtimeMs}`);
+        manifestLines.push(
+          hasDevIno
+            ? `C\t${p}\t${fp.size}\t${fp.mtimeMs}\t\t${fp.dev}\t${fp.ino}${changeTime}`
+            : `C\t${p}\t${fp.size}\t${fp.mtimeMs}`,
+        );
       }
+    }
+  }
+  if (options.incrementalBases) {
+    for (const [p, base] of options.incrementalBases) {
+      if (!p || hasControlSeparator(p) || !isValidIncrementalBase(base)) {
+        continue;
+      }
+      manifestLines.push(
+        `I\t${p}\t${base.cachedSize}\t${base.dev}\t${base.ino}\t${base.prefixFingerprint}\t${base.omitExecutionIds ? '1' : '0'}\t${base.floatInputAbs}\t${base.seenExecIdEvents}`,
+      );
     }
   }
 
@@ -1128,6 +1729,9 @@ export async function discoverAndSummarizeUsageWithRust(
   }
   if (options.omitExecutionIds) {
     args.push('--omit-execution-ids');
+  }
+  if (usesReadlineUnicodeSeparators()) {
+    args.push('--readline-unicode-separators');
   }
 
   return new Promise<RustUsageDiscoveryResult | null>((resolve) => {
@@ -1157,6 +1761,7 @@ export async function discoverAndSummarizeUsageWithRust(
       child,
       () => {
         timedOut = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
       },
       debugLogger,
@@ -1172,6 +1777,7 @@ export async function discoverAndSummarizeUsageWithRust(
 
     const failProtocol = (): void => {
       protocolError = true;
+      recordSessionScannerOutcome(binary, 'healthy');
       child.kill('SIGKILL');
       finish(null);
     };
@@ -1189,7 +1795,9 @@ export async function discoverAndSummarizeUsageWithRust(
       manifestLines.length > 0 ? `${manifestLines.join('\n')}\n` : '',
     );
 
+    let sawStdout = false;
     rl.on('line', (line) => {
+      sawStdout = true;
       if (settled || protocolError) return;
       if (!line) {
         emptyLineCount += 1;
@@ -1362,6 +1970,20 @@ export async function discoverAndSummarizeUsageWithRust(
           watchdog.reset();
           return;
         }
+        if (status === 'delta') {
+          const data = parseRustUsageDeltaPayload(obj);
+          if (!data) {
+            failProtocol();
+            return;
+          }
+          entriesByIdx.set(idx, {
+            kind: 'scanned',
+            meta,
+            outcome: { status: 'delta', data },
+          });
+          watchdog.reset();
+          return;
+        }
         failProtocol();
         return;
       }
@@ -1377,6 +1999,7 @@ export async function discoverAndSummarizeUsageWithRust(
           `Rust summarize-usage --projects-dir spawn error: ${err.message}`,
         );
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish(null);
     });
 
@@ -1391,6 +2014,7 @@ export async function discoverAndSummarizeUsageWithRust(
           binary,
           `exit code ${code}${stderrChunks.length ? `: ${stderrChunks.join('').trim()}` : ''}`,
         );
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
         return;
       }
@@ -1401,6 +2025,15 @@ export async function discoverAndSummarizeUsageWithRust(
         !sawDone ||
         entriesByIdx.size !== expectedDiscovered
       ) {
+        if (signal === 'SIGKILL' && !sawStdout) {
+          recordSessionScannerOutcome(
+            binary,
+            'sigkill-empty',
+            'summarize-usage-discover',
+          );
+        } else {
+          recordSessionScannerOutcome(binary, 'healthy');
+        }
         debugLogger.debug(
           `Rust summarize-usage --projects-dir fallback (code=${code}, signal=${signal}, done=${sawDone}, entries=${entriesByIdx.size}/${expectedDiscovered})`,
         );
@@ -1411,11 +2044,13 @@ export async function discoverAndSummarizeUsageWithRust(
       for (let i = 0; i < expectedDiscovered; i++) {
         const entry = entriesByIdx.get(i);
         if (!entry) {
+          recordSessionScannerOutcome(binary, 'healthy');
           finish(null);
           return;
         }
         ordered[i] = entry;
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish({ entries: ordered, dirErrors });
     });
   });
@@ -1597,6 +2232,32 @@ export async function aggregateTokenUsageMonthWithRust(
     args.push('--since', sinceLocalDate);
   }
 
+  if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'aggregate-token-ledger',
+      args: args.slice(1),
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      maxOutputBytes: MAX_LEDGER_STDOUT_BYTES,
+    });
+    if (workerResult.kind === 'ok') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return parseRustTokenLedgerResponse(workerResult.stdout);
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retireUsageBinary(binary, `exit code 2: ${workerResult.message}`);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
+  }
+
   return new Promise<RustTokenLedgerResult | null>((resolve) => {
     let settled = false;
     let timedOut = false;
@@ -1615,6 +2276,7 @@ export async function aggregateTokenUsageMonthWithRust(
       child,
       () => {
         timedOut = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
       },
       debugLogger,
@@ -1632,6 +2294,7 @@ export async function aggregateTokenUsageMonthWithRust(
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_LEDGER_STDOUT_BYTES) {
         overflowedStdout = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         child.kill('SIGKILL');
         finish(null);
         return;
@@ -1653,6 +2316,7 @@ export async function aggregateTokenUsageMonthWithRust(
           `Rust aggregate-token-ledger spawn error: ${err.message}`,
         );
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish(null);
     });
 
@@ -1666,16 +2330,27 @@ export async function aggregateTokenUsageMonthWithRust(
           binary,
           `exit code ${code}${stderrChunks.length ? `: ${stderrChunks.join('').trim()}` : ''}`,
         );
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
         return;
       }
       if (code !== 0 || signal !== null) {
+        if (signal === 'SIGKILL' && stdoutBytes === 0) {
+          recordSessionScannerOutcome(
+            binary,
+            'sigkill-empty',
+            'aggregate-token-ledger',
+          );
+        } else {
+          recordSessionScannerOutcome(binary, 'healthy');
+        }
         debugLogger.debug(
           `Rust aggregate-token-ledger fallback (code=${code}, signal=${signal})`,
         );
         finish(null);
         return;
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       const raw = Buffer.concat(stdoutChunks).toString('utf8');
       finish(parseRustTokenLedgerResponse(raw));
     });

@@ -26,6 +26,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { worktreeHasPopulatedGitlink } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
+  WORKTREE_SNAPSHOT_SCHEMA_VERSION,
   selectWorktreeSnapshot,
   verifyRestoredWorktreeSnapshot,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
@@ -359,7 +360,7 @@ async function expectRetainedSnapshot(
     archive.replace(/\.tar\.gz$/, '.json'),
   );
   await expect(fs.promises.lstat(archive)).resolves.toBeDefined();
-  expect(header.version).toBe(2);
+  expect(header.version).toBe(WORKTREE_SNAPSHOT_SCHEMA_VERSION);
   expect(header.sessionId).toBe(session.id);
   expect(header.slug).toBe(session.sidecar.slug);
   expect(header.headCommit).toBe(target.head);
