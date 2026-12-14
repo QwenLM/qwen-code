@@ -28,13 +28,11 @@ export const CareModeSettingsRow = React.forwardRef<
   const { t } = useI18n();
   const careMode = useCareMode({ override: controlledEnabled });
   const isEnabled = careMode.enabled;
+  const controlled = controlledEnabled !== undefined;
 
   const handleCheckedChange = (next: boolean) => {
-    if (onChange) {
-      onChange(next);
-      return;
-    }
-    careMode.setEnabled(next);
+    if (onChange) onChange(next);
+    if (!controlled) careMode.setEnabled(next);
   };
 
   return (
@@ -62,7 +60,7 @@ export const CareModeSettingsRow = React.forwardRef<
             </span>
             <span
               className="text-sm font-semibold text-foreground"
-              data-slot="field-title"
+              data-slot="field-label"
             >
               {t('careMode.title')}
             </span>

@@ -12,7 +12,12 @@
 :is(
   [data-web-shell-root]:where([data-web-shell-shadcn]),
   [data-web-shell-portal-root]:where([data-web-shell-shadcn])
-)[data-web-shell-care-mode='true'] {
+)[data-web-shell-care-mode='true'],
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is([data-web-shell-dialog], [role='dialog'], [role='alertdialog']) {
   /* Compose with Slice 1's --web-shell-font-scale without cyclic references
      or double scaling: honors larger explicit user scales (>= 1.2857) while
      guaranteeing ~18px body text (14px * 1.2857) when Care Mode runs solo. */
@@ -48,6 +53,8 @@
 
   --agent-blue-500: #0038b8;
   --agent-gray-200: #525969;
+  --agent-gray-500: #2b313d;
+  --streaming-label-color: #4a1d80;
   --success-color: #0e5a2a;
   --warning-color: #6b4500;
   --error-color: #a40e26;
@@ -68,7 +75,12 @@
 :is(
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
-  ).dark[data-web-shell-care-mode='true'] {
+  ).dark[data-web-shell-care-mode='true'],
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  ).dark[data-web-shell-care-mode='true']
+  :is([data-web-shell-dialog], [role='dialog'], [role='alertdialog']) {
   --background: #050507;
   --foreground: #ffffff;
   --card: #10131a;
@@ -99,6 +111,8 @@
 
   --agent-blue-500: #8cb8ff;
   --agent-gray-200: #8d98b0;
+  --agent-gray-500: #d6ddf2;
+  --streaming-label-color: #d6c1f5;
   --success-color: #7ee787;
   --warning-color: #ffd666;
   --error-color: #ff9492;
@@ -157,13 +171,15 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 28%, transparent);
 }
 
+/* The composer glow paints on its two direct child divs (aura/halo); neither
+   animation nor box-shadow inherits, so hide the painting nodes themselves. */
 :is(
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
-  [data-web-shell-composer-surface][data-dac-glow] {
-  animation: none;
-  box-shadow: none;
+  [data-web-shell-composer-surface][data-dac-glow]
+  > div[aria-hidden='true'] {
+  display: none;
 }
 
 :is(
@@ -180,7 +196,7 @@
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
   [data-web-shell-context-usage]:not(
-    :has([data-level='warning'], [data-level='danger'])
+    :has([data-level='warning'], [data-level='error'])
   ) {
   opacity: 0.78;
 }
@@ -346,8 +362,21 @@
   font-size: max(16px, calc(13px * var(--web-shell-care-font-scale)));
   line-height: 1.65;
   border: 2px solid var(--border);
-  max-width: 100%;
   overflow-wrap: break-word;
+}
+
+/* Dialog actions use both shadcn Buttons and module-styled plain buttons (for
+   example session-delete confirm); lift every dialog button to the same floor. */
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is([data-web-shell-dialog], [role='dialog'], [role='alertdialog'])
+  button {
+  min-width: 44px;
+  min-height: 44px;
+  height: auto;
+  font-size: max(15px, calc(12px * var(--web-shell-care-font-scale)));
 }
 
 :is(
@@ -373,7 +402,7 @@
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
-  [data-slot='field-title'] {
+  :is([data-slot='field-title'], [data-slot='field-label']) {
   font-size: max(17px, calc(13.5px * var(--web-shell-care-font-scale)));
   line-height: 1.5;
   font-weight: 600;
@@ -431,7 +460,6 @@
   border: 1.5px solid var(--border);
   border-radius: 10px;
   background: var(--card);
-  color: var(--foreground);
   opacity: 1;
   pointer-events: auto;
 }
@@ -583,8 +611,6 @@
   border: 2px solid var(--ring);
   border-radius: 12px;
   background: color-mix(in srgb, var(--ring) 14%, var(--card));
-  color: var(--foreground);
-  opacity: 1;
 }
 
 :is(
@@ -599,12 +625,12 @@
     [data-web-shell-composer-expand],
     [data-web-shell-composer-collapse]
   ) {
+  min-width: 44px;
   min-height: 44px;
   padding-inline: 12px;
   border: 1.5px solid var(--border);
   border-radius: 10px;
   font-size: max(15px, calc(12px * var(--web-shell-care-font-scale)));
-  color: var(--foreground);
 }
 
 :is(
@@ -651,6 +677,7 @@
     [data-web-shell-rail-settings],
     [data-web-shell-sidebar-footer] button
   ) {
+  min-width: 44px;
   min-height: 44px;
   box-sizing: border-box;
   max-width: 100%;
@@ -666,6 +693,7 @@
     [data-slot='select-trigger'],
     [data-slot='tabs-trigger']
   ) {
+  min-width: 44px;
   min-height: 44px;
   font-size: max(15.5px, calc(12.5px * var(--web-shell-care-font-scale)));
   border-width: 1.5px;

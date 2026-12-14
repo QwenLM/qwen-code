@@ -1,6 +1,5 @@
 import { getSourceEntries } from './sources/sourceEntries';
 import '../styles/globals.css';
-import '../care-mode/care-mode.css';
 import { applyCareModeAttribute } from '../care-mode/care-mode.js';
 import 'katex/dist/katex.min.css';
 import {
@@ -85,7 +84,11 @@ export interface WebShellTranscriptProps {
     | 'ru-ru'
     | 'ar'
     | 'ar-sa';
-  /** Enables senior-friendly Care Mode styling on this transcript and its portals. */
+  /**
+   * Sets `data-web-shell-care-mode` on the transcript root and its portals.
+   * The host must load the Care Mode stylesheet (bundled in the main shell
+   * entry); the transcript-only entry omits it to keep HTML exports lean.
+   */
   careMode?: boolean;
   className?: string;
   style?: CSSProperties;

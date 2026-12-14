@@ -29,6 +29,7 @@ export const CareModeQuickToggle = React.forwardRef<
   const { t } = useI18n();
   const careMode = useCareMode({ override: controlledEnabled });
   const isEnabled = careMode.enabled;
+  const controlled = controlledEnabled !== undefined;
 
   if (!isEnabled && !showWhenOff) {
     return null;
@@ -45,7 +46,6 @@ export const CareModeQuickToggle = React.forwardRef<
       size="sm"
       variant={isEnabled ? 'secondary' : 'outline'}
       aria-pressed={isEnabled}
-      aria-label={actionLabel}
       title={actionLabel}
       data-web-shell-care-mode-quick-toggle=""
       data-care-mode-enabled={isEnabled ? 'true' : 'false'}
@@ -56,11 +56,8 @@ export const CareModeQuickToggle = React.forwardRef<
           return;
         }
         const next = !isEnabled;
-        if (onChange) {
-          onChange(next);
-          return;
-        }
-        careMode.setEnabled(next);
+        if (onChange) onChange(next);
+        if (!controlled) careMode.setEnabled(next);
       }}
       {...props}
     >

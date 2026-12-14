@@ -4,12 +4,14 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n.js';
+import { ShadowDomBoundary } from '../components/ShadowDomBoundary.js';
 import { WebShellTranscript } from '../components/WebShellTranscript.js';
 import { ThinkingTranslateButton } from '../components/messages/AssistantMessage.js';
 import {
   CARE_MODE_ATTRIBUTE,
   CARE_MODE_STORAGE_KEY,
   readCareMode,
+  writeCareMode,
 } from './care-mode.js';
 import { CareModeQuickToggle } from './CareModeQuickToggle.js';
 import { CareModeSettingsRow } from './CareModeSettingsRow.js';
@@ -90,14 +92,93 @@ describe('CareModeSettingsRow and CareModeQuickToggle', () => {
     const toggle = host.querySelector<HTMLButtonElement>(
       '[data-web-shell-care-mode-quick-toggle]',
     )!;
-    expect(toggle.getAttribute('aria-label')).toBe('开启关怀模式');
+    // The accessible name comes from the rendered label (no overriding
+    // aria-label), so speech-recognition activation by the visible label works.
+    expect(toggle.hasAttribute('aria-label')).toBe(false);
+    expect(toggle.textContent?.trim()).toBe('关怀模式');
+    expect(toggle.getAttribute('title')).toBe('开启关怀模式');
 
     act(() => {
       toggle.click();
     });
 
-    expect(toggle.getAttribute('aria-label')).toBe('关闭关怀模式');
-    expect(toggle.textContent).toContain('关怀模式 · 已开启');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('关怀模式 · 已开启');
+    expect(toggle.getAttribute('title')).toBe('关闭关怀模式');
+  });
+
+  it('keeps controlled and uncontrolled quick-toggle cells coherent', () => {
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <CareModeQuickToggle enabled={false} />
+        </I18nProvider>,
+      );
+    });
+    const frozen = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-care-mode-quick-toggle]',
+    )!;
+    act(() => {
+      frozen.click();
+    });
+    expect(readCareMode()).toBe(false);
+    expect(frozen.getAttribute('aria-pressed')).toBe('false');
+
+    const onChange = vi.fn();
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <CareModeQuickToggle onChange={onChange} />
+        </I18nProvider>,
+      );
+    });
+    const uncontrolled = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-care-mode-quick-toggle]',
+    )!;
+    act(() => {
+      uncontrolled.click();
+    });
+    expect(onChange).toHaveBeenCalledWith(true);
+    expect(readCareMode()).toBe(true);
+    expect(uncontrolled.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps controlled and uncontrolled settings-row cells coherent', () => {
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <CareModeSettingsRow enabled={false} />
+        </I18nProvider>,
+      );
+    });
+    const frozen = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-care-mode-switch]',
+    )!;
+    act(() => {
+      frozen.click();
+    });
+    expect(readCareMode()).toBe(false);
+    expect(frozen.getAttribute('aria-checked')).toBe('false');
+
+    const onChange = vi.fn();
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <CareModeSettingsRow onChange={onChange} />
+        </I18nProvider>,
+      );
+    });
+    const uncontrolled = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-care-mode-switch]',
+    )!;
+    act(() => {
+      uncontrolled.click();
+    });
+    expect(onChange).toHaveBeenCalledWith(true);
+    expect(readCareMode()).toBe(true);
+    expect(uncontrolled.getAttribute('aria-checked')).toBe('true');
   });
 
   it('respects showWhenOff={false}, forwardRef, and controlled onChange on CareModeQuickToggle', () => {
@@ -172,6 +253,60 @@ describe('CareModeSettingsRow and CareModeQuickToggle', () => {
     expect(explain!.hasAttribute('data-web-shell-thinking-translate')).toBe(
       false,
     );
+  });
+
+  it('applies care mode to the plugin ShadowRoot mount and reapplies it across mount recreation', () => {
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ShadowDomBoundary
+            enabled={true}
+            language="en"
+            themeClassName="themeLight"
+          >
+            <button type="button">plugin panel</button>
+          </ShadowDomBoundary>
+        </I18nProvider>,
+      );
+    });
+    const shadowHost = host.querySelector<HTMLElement>(
+      '[data-web-shell-shadow-host="plugins"]',
+    )!;
+    const findMount = () =>
+      shadowHost.shadowRoot?.querySelector<HTMLElement>(
+        '[data-web-shell-shadow-root="plugins"]',
+      ) ?? null;
+    const firstMount = findMount();
+    expect(firstMount).not.toBeNull();
+    expect(firstMount!.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
+
+    act(() => {
+      writeCareMode(true);
+    });
+    expect(findMount()!.getAttribute(CARE_MODE_ATTRIBUTE)).toBe('true');
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ShadowDomBoundary
+            enabled={true}
+            language="en"
+            themeClassName="themeLight"
+            styles=".plugin-shadow-content { color: rebeccapurple; }"
+          >
+            <button type="button">plugin panel</button>
+          </ShadowDomBoundary>
+        </I18nProvider>,
+      );
+    });
+    expect(findMount()).not.toBe(firstMount);
+    expect(findMount()!.getAttribute(CARE_MODE_ATTRIBUTE)).toBe('true');
+
+    act(() => {
+      writeCareMode(false);
+    });
+    expect(findMount()!.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
   });
 
   it('synchronizes data-web-shell-care-mode onto both WebShellTranscript root and portal-root', () => {

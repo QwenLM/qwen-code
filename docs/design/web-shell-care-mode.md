@@ -13,14 +13,14 @@ For older adults and users who need effortless readability, tuning individual fo
 ## Current State
 
 - Web Shell isolates all styling inside `[data-web-shell-root][data-web-shell-shadcn]` and `[data-web-shell-portal-root][data-web-shell-shadcn]`, both in standalone builds and inside embedded library builds (`vite.lib.config.ts` wraps rules in native `@scope`).
-- Theme selection switches `.dark` on both root and portal-root, while `App.tsx`, `ManagedAgentWebShell.tsx`, and `WebShellTranscript.tsx` synchronize CSS custom properties and root attributes onto portals (including ShadowRoot portals).
+- Theme selection switches `.dark` on both root and portal-root, while `App.tsx`, `ManagedAgentWebShell.tsx`, `WebShellTranscript.tsx`, and `ShadowDomBoundary.tsx` synchronize CSS custom properties and root attributes onto portals and ShadowRoot mounts.
 - Browser-local UI preferences (`builtin:chat-width`, `builtin:browser-notifications`, `builtin:arrow-key-history`) live under the `UI` category in `SettingsMessage.tsx` and are searchable via `settings-search.ts`.
 - Interactive-only UI copy uses modular message files paired with `.transcript-stub.ts` aliases registered in `vite.lib.config.ts` so `packages/web-templates` document exports stay within their JS runtime byte budget.
 
 ## Goals
 
 1. **One-click reversible preset**: Persist Care Mode in `localStorage` under `qwen-code-web-shell-care-mode` (default off), synchronize across browser tabs via `storage` events and within the same window via a custom event, and fail safely when storage is unavailable or throws.
-2. **Dual-root attribute synchronization**: Apply `data-web-shell-care-mode="true"` to both `[data-web-shell-root]` and every `[data-web-shell-portal-root]` (standalone, embedded, ShadowRoot, and host navigation slots) when enabled, and cleanly remove the attribute when disabled.
+2. **Dual-root attribute synchronization**: Apply `data-web-shell-care-mode="true"` to both `[data-web-shell-root]` and every `[data-web-shell-portal-root]` (standalone, embedded, plugin ShadowRoot mounts, and host navigation slots) when enabled, and cleanly remove the attribute when disabled.
 3. **Purely scoped visual overrides (`care-mode.css`)**: Deliver five readability and usability improvements without modifying existing CSS Modules or leaking styles to host pages:
    - **WCAG AAA-oriented contrast & crisp outlines** for both light and dark themes, thick `focus-visible` rings (`>= 2.5px`, rendered at `3px`), clear composer/button borders, and solid static text in thinking headers (disabling low-opacity fades and shimmer gradients).
    - **Senior-friendly typography floor with Slice 1 synergy**: Derive `--web-shell-care-font-scale: max(var(--web-shell-font-scale, 1), 1.2857)` so standalone Care Mode raises message body copy to ~`18px` (`line-height: 1.8`) and scales headings, composer text, sidebar titles, and dialog copy accordingly—while honoring any larger `--web-shell-font-scale` chosen in Slice 1 without overwriting or double-scaling it.
@@ -36,9 +36,9 @@ For older adults and users who need effortless readability, tuning individual fo
 
 - **Included**:
   - New self-contained module `packages/web-shell/client/care-mode/` (`care-mode.ts`, `useCareMode.ts`, `care-mode.css`, `CareModeSettingsRow.tsx`, `CareModeQuickToggle.tsx`, `care-mode-messages.ts`, `care-mode-messages.transcript-stub.ts`, `index.ts`, and collocated unit tests).
-  - Minimal wiring in `settings.ts` (`builtin:care-mode`), `settings-search.ts`, `SettingsMessage.tsx` (net delta `<= 15` lines), `App.tsx` (net delta `<= 15` lines), `ManagedAgentWebShell.tsx`, `WebShellTranscript.tsx`, `vite.lib.config.ts`, and the five `i18n*.ts(x)` catalog files.
+  - Minimal wiring in `settings.ts` (`builtin:care-mode`), `settings-search.ts`, `SettingsMessage.tsx` (net delta `<= 15` lines), `App.tsx` (net delta `<= 15` lines), `ManagedAgentWebShell.tsx`, `WebShellTranscript.tsx`, `ShadowDomBoundary.tsx`, `vite.lib.config.ts`, and the five `i18n*.ts(x)` catalog files.
 - **Explicitly Excluded (Orthogonal to Slices 1 & 2)**:
-  - No edits to `App.module.css`, `globals.css`, `Markdown.module.css`, `UserMessage.module.css`, `AssistantMessage.module.css`, `ChatEditor.tsx`, `ChatEditor.module.css`, `WebShellSidebar.module.css`, `WorkspaceSection.module.css`, `ToolChrome.module.css`, `DiffView.module.css`, `DialogPrimitives.module.css`, `EnhancedMarkdownTable.module.css`, or `terminal-surface.ts`.
+  - No edits to `App.module.css`, `globals.css`, `Markdown.module.css`, `UserMessage.module.css`, `AssistantMessage.module.css`, `ChatEditor.tsx`, `ChatEditor.module.css`, `WebShellSidebar.module.css`, `WorkspaceSection.module.css`, `ToolChrome.module.css`, `DiffView.module.css`, `DialogPrimitives.module.css`, `EnhancedMarkdownTable.module.css`, `terminal-surface.ts`, `VoiceButton.module.css` (owns `.iconBtn`), or `LiveVoiceButton.module.css` (owns `.trigger`).
   - No server-side persistence or daemon API changes (Care Mode is browser-local and works offline or before daemon settings load).
 
 ## Proposed Solution
@@ -63,12 +63,12 @@ Every rule is anchored on:
 ```
 
 - In **standalone Vite builds** (`vite.config.ts`), this selector directly targets any Web Shell root or portal-root with `data-web-shell-care-mode="true"` at specificity `(0, 2, 0)`, safely outranking `.themeLight` / `.themeDark` `(0, 1, 0)` without `!important` on custom properties.
-- In **embedded library builds** (`vite.lib.config.ts`), `scopeComponentCss` recognizes the exact root-scope pattern (`COMPONENT_ROOT_SCOPE_RE`) and compiles it to `:scope[data-web-shell-care-mode='true']` inside `@scope ([data-web-shell-root][data-web-shell-shadcn], [data-web-shell-portal-root][data-web-shell-shadcn])`. Nothing leaks outside Web Shell roots or portals, and ShadowRoot portals work identically.
+- In **embedded library builds** (`vite.lib.config.ts`), `scopeComponentCss` recognizes the exact root-scope pattern (`COMPONENT_ROOT_SCOPE_RE`) and compiles it to `:scope[data-web-shell-care-mode='true']` inside `@scope ([data-web-shell-root][data-web-shell-shadcn], [data-web-shell-portal-root][data-web-shell-shadcn])`. Nothing leaks outside Web Shell roots or portals, and ShadowRoot portals work identically. Care token blocks also declare their values on `[data-web-shell-dialog]` / `[role='dialog']` / `[role='alertdialog']` so DialogShell's own theme token block cannot shadow them; the dialog rule leaves width caps to DialogShell (`sm:max-w-[420px]` etc.) instead of setting an unlayered `max-width`.
 - Font scaling uses `--web-shell-care-font-scale: max(var(--web-shell-font-scale, 1), 1.2857)` to avoid CSS custom-property cycles and compose cleanly with Slice 1.
 
 ### 3. UI Entry Points & Searchability
 
-- `settings.ts` registers `'builtin:care-mode'` in `WEB_SHELL_BUILTIN_SETTINGS`.
+- `settings.ts` registers `'builtin:care-mode'` in the module-private `BUILTIN_IDS` array, which is published through `WEB_SHELL_SETTING_ITEM_IDS`.
 - `settings-search.ts` indexes Care Mode under the `UI` category with localized title, description, key (`ui.careMode`, `builtin:care-mode`), and accessibility/senior keywords (`care mode`, `关怀模式`, `老年`, `大字`, `高对比`, `accessibility`, `senior`, `elderly`, `high contrast`) so families can locate it immediately from the Settings search box.
 - `CareModeSettingsRow` (`React.forwardRef`) renders at the top of the `UI` settings group with clear status badge, feature chips, description, and an accessible `Switch`.
 - `CareModeQuickToggle` (`React.forwardRef`) renders in the Settings filter bar (respecting `presentation` visibility rules) and, with `showWhenOff={false}`, in `App.tsx`'s default chat header whenever Care Mode is active.
@@ -77,18 +77,18 @@ Every rule is anchored on:
 
 - Both `CareModeSettingsRow` and `CareModeQuickToggle` use `React.forwardRef` so React 18 and 19 hosts can attach refs safely.
 - `care-mode-messages.ts` is aliased to `care-mode-messages.transcript-stub.ts` in `vite.lib.config.ts` transcript mode so `@qwen-code/web-templates` HTML export bundles incur zero interactive copy overhead.
-- `WebShellTranscript` accepts an optional `careMode?: boolean` prop that sets/removes `data-web-shell-care-mode` on its root and portal-root without pulling interactive state code into the transcript bundle.
+- `WebShellTranscript` accepts an optional `careMode?: boolean` prop that sets/removes `data-web-shell-care-mode` on its root and portal-root. Its transcript entry does not import `care-mode.css` (only the interactive shell and managed host do), so exported HTML documents carry no unused Care Mode CSS; a host that passes `careMode` loads the main-shell stylesheet.
 
 ## Design Decisions and Rationale
 
 1. **Attribute-driven single stylesheet instead of editing 100+ CSS Modules**: Editing individual CSS Modules would create heavy merge conflicts with concurrent Slices 1 and 2 and scatter accessibility rules across dozens of files. Anchoring all overrides on `[data-web-shell-care-mode='true']` keeps Care Mode completely self-contained, zero-cost when off, and trivially reversible.
 2. **Derived `--web-shell-care-font-scale` via `max()`**: Computing `max(var(--web-shell-font-scale, 1), 1.2857)` prevents cyclic custom-property invalidation, ensures standalone Care Mode delivers ~18px body text immediately, and lets Slice 1 users scale even larger without Care Mode fighting or multiplying their choice.
 3. **Header quick toggle hidden when off (`showWhenOff={false}`)**: Keeping the chat header uncluttered in default mode avoids regressing existing dense developer layouts and tests, while surfacing an unmistakable, always-reachable exit button the moment Care Mode is turned on.
-4. **Stable attribute hooks instead of hashed CSS-Module names**: Message footers, timestamps, thinking chevrons/translate and the sub-agent expand toggle carry dedicated `data-web-shell-*` attributes, so Care Mode never depends on a Vite-generated class name. No CSS Module is edited. The only remaining substring hooks are the two composer buttons owned by `ChatEditor.tsx` (another slice); a build-artifact test pins them, verifies every `data-*` hook is actually set by a production component, and asserts every rule stays behind the Care Mode attribute gate.
+4. **Stable attribute hooks instead of hashed CSS-Module names**: Message footers, timestamps, thinking chevrons/translate and the sub-agent expand toggle carry dedicated `data-web-shell-*` attributes, so Care Mode never depends on a Vite-generated class name. No CSS Module is edited. The only remaining substring hooks are owned by `VoiceButton.module.css` (`.iconBtn`) and `LiveVoiceButton.module.css` (`.trigger`); renaming either class requires updating `care-mode.css` and the build-artifact gate. The gate parses the stylesheet with PostCSS/selector-parser, verifies each selector arm carries the attribute, and matches every `data-*` hook against non-test production components on attribute boundaries.
 
 ## Constraints and Risks
 
-- **File-size ratchet**: `packages/web-shell/client/App.tsx` is pinned at `31354` lines in `scripts/ts-file-size-ratchet.json`. Keeping `App.tsx` net additions `<= 15` lines (and `SettingsMessage.tsx` `<= 15` lines) preserves comfortable headroom.
+- **File-size guard**: `scripts/ts-file-size-ratchet.mjs` enforces `HARD_LIMIT_LINES = 5000` with `HARD_MAX_NET_GROWTH = 30` (no static manifest). This change adds +15 net lines to `App.tsx` (31376 → 31391) and +14 to `SettingsMessage.tsx` (2380 → 2394); `App.tsx` stays inside the 30-line growth cap.
 - **CSS Module class naming**: The two composer substring hooks still rely on Vite's local class name preservation. Mitigated by a build-artifact test that pins both names in `dist/` and by live Chromium computed-style assertions. The turn expand/collapse row is a `div[role=button]`, not a `<button>`, so it has its own hit-target rule.
 - **Horizontal overflow at larger text sizes**: Enlarging typography and button targets to `>= 44px` can cause overflow in narrow sidebars or mobile viewports. Mitigated by bounding widths (`max-width: 100%; min-width: 0; overflow-wrap: break-word`) and verifying `scrollWidth <= clientWidth` in Chromium.
 
@@ -97,7 +97,7 @@ Every rule is anchored on:
 1. **Unit tests (Vitest / jsdom)**:
    - `care-mode.test.tsx`: persistence, default-off behavior, malformed/throwing storage fallback, removal on disable, same-tab custom event, cross-tab `storage` event (including `clear()`), `applyCareModeAttribute` sync/cleanup, and multi-consumer apply/clear through the production `applyTo` path.
    - `care-mode-messages.test.ts`: exact key parity across EN / ZH / ZH_TW / RU / AR, non-empty values, no Simplified-only characters in `zh-TW`, and stub export parity.
-   - `CareModeComponents.test.tsx`: `CareModeSettingsRow` and `CareModeQuickToggle` rendering, toggle behavior, ref forwarding, `showWhenOff`, non-English (`zh-CN`) localization, and `WebShellTranscript` root/portal sync.
+   - `CareModeComponents.test.tsx`: `CareModeSettingsRow` and `CareModeQuickToggle` rendering, accessible-name/state behavior, controlled vs uncontrolled cells, ref forwarding, `showWhenOff`, non-English (`zh-CN`) localization, `ShadowDomBoundary` plugin mount sync across recreation, and `WebShellTranscript` root/portal sync.
    - `care-mode-settings.test.tsx` & `settings.test.ts`: `builtin:care-mode` registration, `UI` category rendering, `includeItems`/`excludeItems` respect, and EN/ZH search queries (`Care mode`, `关怀模式`, `老年`, `accessibility`).
    - `care-mode-managed-sync.test.tsx`, `care-mode-build-artifact.test.ts`, and `build-artifact.test.ts`: `ManagedAgentWebShell` root + host-slot portal sync, plus `@scope` selector rewriting and transcript stub checks in `dist/`.
 2. **Real-browser verification (Playwright / Headless Chromium on an isolated port)**:
@@ -107,9 +107,11 @@ Every rule is anchored on:
    - Verify zero horizontal overflow (`scrollWidth <= clientWidth`) in both chat and settings views.
    - Measure the keyboard `:focus-visible` ring width (`>= 2.5px`) by driving real Tab presses.
    - Measure WCAG text contrast (`>= 7:1`, AAA) for body copy and the footer timestamp in both light and dark themes.
-   - Cover dark theme and RTL Arabic (`dir=rtl`), including mirrored switch-thumb geometry staying inside the track.
+   - Cover dark theme and RTL Arabic (`dir=rtl`), including checked-vs-unchecked switch-thumb travel direction on a live settings switch.
    - Expand the collapsed turn row (`div[role=button]`) and verify its own `>= 43.5px` hit target plus the revealed thinking chevron opacity.
-   - Tag both specs `@smoke` so CI's web-shell E2E job (`--grep @smoke`) re-executes this evidence on every later change.
+   - Verify DialogShell `size="sm"` stays capped (`<= 440px`), carries Care Mode border/token values inside its own theme block (description colour `rgb(43, 49, 61)` and `>= 7:1` contrast), and lifts every dialog action button to a `>= 43.5px` box.
+   - Verify timestamp opacity is `'1'` before measuring its contrast, compositing opacity and parsing modern color spaces through a canvas; verify context usage keeps `error`/`warning` at opacity 1 while `normal` dims; verify composer glow nodes are hidden, `FieldLabel` grows, voice controls render unconditionally with `voice_transcribe`, icon-size buttons, compact composer controls and navigation-rail controls reach `>= 43.5px`, and state colours (active footer mark, danger mode, disabled voice opacity) survive Care Mode.
+   - Tag every test in the Care Mode spec `@smoke` so CI's web-shell E2E job (`--grep @smoke`) re-executes this evidence on every later change.
    - Capture before/after screenshots (normal vs Care Mode in light theme for chat + always-visible actions + settings UI).
 3. **Repository gates**: `npm run build`, `npm run typecheck`, `scripts/tests/ts-file-size-ratchet.test.js`, `npm run lint`, and `@qwen-code/web-templates` export/budget tests.
 
