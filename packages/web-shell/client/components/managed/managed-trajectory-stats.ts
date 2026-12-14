@@ -138,7 +138,6 @@ function requestTimingFrame(
               ? { ttftMs: sample.ttftMs }
               : {}),
             status,
-            ...(sample.source !== 'main' ? { subagentId: sample.source } : {}),
           },
         },
       },
@@ -154,7 +153,7 @@ function singleRequestUsageFrame(
   if (statistics.samplesTruncated || sample.source !== 'main') return undefined;
   const main = statistics.sources.main;
   if (main.requests.total !== 1) return undefined;
-  if (main.usageKnown.prompt !== 1 && main.usageKnown.candidates !== 1) {
+  if (main.usageKnown.prompt !== 1 || main.usageKnown.candidates !== 1) {
     return undefined;
   }
   return {
@@ -171,9 +170,6 @@ function singleRequestUsageFrame(
             outputTokens: main.tokens.candidates,
             ...(main.usageKnown.cached > 0
               ? { cachedReadTokens: main.tokens.cached }
-              : {}),
-            ...(main.tokens.thoughts > 0
-              ? { thoughtTokens: main.tokens.thoughts }
               : {}),
           },
         },
@@ -206,7 +202,10 @@ export function planManagedRequestTimingInsertions(
 ): PositionedRequestFrame[] {
   if (!isUsableStats(stats) || transcriptEvents.length === 0) return [];
   const { statistics } = stats;
-  if (statistics.recent.length === 0) return [];
+  const mainSamples = statistics.recent.filter(
+    (sample) => sample.source === 'main',
+  );
+  if (mainSamples.length === 0) return [];
 
   const timedEvents: Array<{
     at: number;
@@ -238,7 +237,7 @@ export function planManagedRequestTimingInsertions(
   );
   const firstTurnStart = timedEvents.find((entry) => entry.isTurnStart);
 
-  const sorted = [...statistics.recent].sort((a, b) => {
+  const sorted = [...mainSamples].sort((a, b) => {
     const startA = Math.max(0, a.at - a.durationMs);
     const startB = Math.max(0, b.at - b.durationMs);
     return startA - startB || a.at - b.at;
@@ -251,7 +250,7 @@ export function planManagedRequestTimingInsertions(
     const startedAt = Math.max(0, sample.at - sample.durationMs);
     if (!singlePageSession) {
       if (sample.at < pageMinAt) continue;
-      if (!options.isLatestPage && startedAt > pageMaxAt) continue;
+      if (!options.isLatestPage && sample.at > pageMaxAt) continue;
     }
     // Anchor inside the turn that was active when this request started; never
     // place before the first user turn of a single-page session so we do not

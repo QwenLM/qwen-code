@@ -222,7 +222,7 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
               functionCallId: 'call-title-only',
               toolName: 'read_file',
               requestedAt: 2_900,
-              execution: { status: 'succeeded' },
+              execution: 'success',
               measurements: { executionDurationMs: '777' },
             },
           ],
@@ -256,6 +256,7 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
 
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.block.toolName).toBe('read_file');
+    expect(tool?.kind === 'tool' && tool.toolStatus).toBe('success');
     expect(tool?.kind === 'tool' && tool.timing).toEqual({
       durationMs: 777,
       startedAt: 2_900,
@@ -492,5 +493,236 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
         );
       }
     }
+  });
+
+  it('projects only main requests and attaches single-request usage frames when both prompt and candidates are known', async () => {
+    const base = makeStats();
+    const main = base.statistics!.sources.main;
+    const singleMain = {
+      ...main,
+      requests: {
+        total: 1,
+        success: 1,
+        error: 0,
+        cancelled: 0,
+        interrupted: 0,
+      },
+      tokens: {
+        prompt: 100,
+        candidates: 10,
+        total: 110,
+        cached: 20,
+        thoughts: 0,
+      },
+      usageKnown: {
+        prompt: 1,
+        candidates: 1,
+        total: 1,
+        cached: 1,
+        thoughts: 0,
+      },
+      latencyMs: 1_500,
+      timing: {
+        ttftCount: 1,
+        totalTtftMs: 300,
+        generationCount: 1,
+        totalGenerationMs: 1_200,
+        throughputOutputTokens: 10,
+      },
+    };
+    const stats: ManagedDiagnosticStats = {
+      ...base,
+      statistics: {
+        ...base.statistics!,
+        totals: singleMain,
+        sources: { ...base.statistics!.sources, main: singleMain },
+        recent: [
+          {
+            executionId: 'main-exec-1',
+            source: 'main',
+            modelKey: MODEL_KEY,
+            at: 2_500,
+            outcome: 'success',
+            durationMs: 1_500,
+            ttftMs: 300,
+            generationMs: 1_200,
+            outputTokens: 10,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+          {
+            executionId: 'hook-exec-1',
+            source: 'hook',
+            modelKey: MODEL_KEY,
+            at: 2_400,
+            outcome: 'success',
+            durationMs: 500,
+            ttftMs: 100,
+            generationMs: 400,
+            outputTokens: 5,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+        ],
+      },
+    };
+    const events: ManagedAgentSessionEvent[] = [
+      {
+        id: 1,
+        sessionId: SESSION_ID,
+        type: 'accepted',
+        at: 1_000,
+        data: { itemId: 'u-1', prompt: [{ type: 'text', text: 'Ask' }] },
+      },
+      {
+        id: 2,
+        sessionId: SESSION_ID,
+        type: 'assistant_delta',
+        at: 2_600,
+        data: { itemId: 'a-1', text: 'Answer' },
+      },
+    ];
+    const provider = {
+      storageKey: 'test-managed',
+      getTranscript: vi.fn().mockResolvedValue({
+        events,
+        lastEventId: 2,
+        olderCursor: null,
+      }),
+      diagnostics: {
+        getStatistics: vi.fn().mockResolvedValue(stats),
+      },
+    } as unknown as ManagedAgentProvider;
+    const client = createManagedTrajectoryTranscriptClient(provider, REQUEST);
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    expect(JSON.stringify(page.events)).not.toContain('hook-exec-1');
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const requests = trajectory.rows.filter((row) => row.kind === 'request');
+    expect(requests.length).toBe(1);
+    const request = requests[0]!;
+    expect(request.kind === 'request' && request.executionId).toBe(
+      'main-exec-1',
+    );
+    expect(request.kind === 'request' && request.usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 10,
+      cachedTokens: 20,
+    });
+    expect(summarizeTrajectory(trajectory).tokens).toEqual({
+      input: 100,
+      output: 10,
+    });
+  });
+
+  it('owns requests to the page whose time range contains their end time without cross-page duplication', async () => {
+    const base = makeStats();
+    const main = base.statistics!.sources.main;
+    const singleMain = {
+      ...main,
+      requests: {
+        total: 1,
+        success: 1,
+        error: 0,
+        cancelled: 0,
+        interrupted: 0,
+      },
+    };
+    const stats: ManagedDiagnosticStats = {
+      ...base,
+      statistics: {
+        ...base.statistics!,
+        totals: singleMain,
+        sources: { ...base.statistics!.sources, main: singleMain },
+        recent: [
+          {
+            executionId: 'crossing-exec',
+            source: 'main',
+            modelKey: MODEL_KEY,
+            // Starts in the older page range (3500) and ends in the latest
+            // page range (6000): end-time ownership keeps it on latest only.
+            at: 6_000,
+            outcome: 'success',
+            durationMs: 2_500,
+            ttftMs: 420,
+            generationMs: 2_080,
+            outputTokens: 540,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+        ],
+      },
+    };
+    const provider = {
+      storageKey: 'test-managed',
+      getTranscript: vi.fn(async (_sid: string, opts: { before?: string }) => {
+        if (!opts.before) {
+          return {
+            events: [
+              {
+                id: 10,
+                sessionId: SESSION_ID,
+                type: 'accepted',
+                at: 6_000,
+                data: {
+                  itemId: 'u-latest',
+                  prompt: [{ type: 'text', text: 'Latest' }],
+                },
+              },
+              {
+                id: 11,
+                sessionId: SESSION_ID,
+                type: 'assistant_delta',
+                at: 7_000,
+                data: { itemId: 'a-latest', text: 'Done' },
+              },
+            ],
+            lastEventId: 11,
+            olderCursor: 'older-1',
+          };
+        }
+        return {
+          events: [
+            {
+              id: 1,
+              sessionId: SESSION_ID,
+              type: 'accepted',
+              at: 3_000,
+              data: {
+                itemId: 'u-older',
+                prompt: [{ type: 'text', text: 'Older' }],
+              },
+            },
+            {
+              id: 2,
+              sessionId: SESSION_ID,
+              type: 'assistant_delta',
+              at: 4_000,
+              data: { itemId: 'a-older', text: 'Old answer' },
+            },
+          ],
+          lastEventId: 2,
+          olderCursor: null,
+        };
+      }),
+      diagnostics: {
+        getStatistics: vi.fn().mockResolvedValue(stats),
+      },
+    } as unknown as ManagedAgentProvider;
+    const client = createManagedTrajectoryTranscriptClient(provider, REQUEST);
+    const latest = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    expect(latest.nextCursor).toBe('older-1');
+    const older = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+      cursor: 'older-1',
+    });
+    expect(JSON.stringify(latest.events)).toContain('crossing-exec');
+    expect(JSON.stringify(older.events)).not.toContain('crossing-exec');
   });
 });

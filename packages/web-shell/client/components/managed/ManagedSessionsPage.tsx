@@ -2658,6 +2658,13 @@ function ManagedSessionsContent({
       )}
     </nav>
   );
+  const scopedNavigation = (
+    <ManagedSheetContext.Provider
+      value={sidebarHostFilters?.useActionSheet === true}
+    >
+      {navigation}
+    </ManagedSheetContext.Provider>
+  );
   if (hostSessionOnly && !sessionId) {
     return (
       <section
@@ -2863,20 +2870,11 @@ function ManagedSessionsContent({
           ? null
           : home
             ? navigationTarget
-              ? (() => {
-                  const scopedNavigation = (
-                    <ManagedSheetContext.Provider
-                      value={sidebarHostFilters?.useActionSheet === true}
-                    >
-                      {navigation}
-                    </ManagedSheetContext.Provider>
-                  );
-                  return renderNavigation
-                    ? renderNavigation(scopedNavigation)
-                    : createPortal(scopedNavigation, navigationTarget);
-                })()
+              ? renderNavigation
+                ? renderNavigation(scopedNavigation)
+                : createPortal(scopedNavigation, navigationTarget)
               : null
-            : navigation}
+            : scopedNavigation}
         <section
           className={`${shellStyles.chatPane} ${home ? '' : 'gap-3'}`}
           data-managed-home={home || undefined}

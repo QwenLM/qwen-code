@@ -90,11 +90,13 @@ Out of scope for this slice (owned by parallel dogfooding slices):
 - **Model requests and token aggregation from `session-stats/query`**:
   Extract `managed-trajectory-stats.ts` to read `diagnostics.getStatistics`
   alongside transcript pages:
-  - Convert recorded `statistics.recent[]` samples into standard `request`
-    timing frames (`startedAt = Math.max(0, sample.at - sample.durationMs)`,
-    `durationMs`, `ttftMs`, `model` resolved via `statistics.models`, `status`,
-    and `subagentId` for non-`main` sources) and place them chronologically into
-    matching turns within the page's time bounds.
+  - Project recorded `statistics.recent[]` samples with `source === 'main'`
+    into standard `request` timing frames (`startedAt = Math.max(0, sample.at - sample.durationMs)`,
+    `durationMs`, `ttftMs`, `model` resolved via `statistics.models`, `status`),
+    attaching per-row usage only when the session has a single main request with
+    both prompt and candidate token counts known. Samples are owned by the page
+    whose time range contains their end time (`sample.at`) so loading an older
+    page never duplicates a request row already placed on a newer page.
   - Pass a verified session-level `summarySupplement` (real `tokens`
     `{ input, output }`, `mainRequestMs`, `requestCount`, and
     `requestFailures` from `sources.main` / `totals`) when the current window

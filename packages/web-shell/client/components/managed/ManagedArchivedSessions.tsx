@@ -152,10 +152,6 @@ export function ManagedArchivedSessions({
     hasStatusChange,
   ]);
 
-  if (!filteredSessions.length && !page.loading && !page.error) {
-    return null;
-  }
-
   return (
     <div data-managed-archived-sessions>
       {filteredSessions.map((session) => (

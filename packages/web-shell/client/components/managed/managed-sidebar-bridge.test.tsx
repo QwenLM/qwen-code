@@ -226,6 +226,56 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
     ]);
   });
 
+  it('keeps load-more reachable when a filter empties the first archived page and reveals matches from older pages', async () => {
+    const listSessions = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [
+          makeSession('arch-1', 'Unrelated First Page', 'ws-alpha', 'archived'),
+        ],
+        nextCursor: 'archived-cursor-2',
+      })
+      .mockResolvedValueOnce({
+        sessions: [
+          makeSession('arch-2', 'Filtered Match Older', 'ws-alpha', 'archived'),
+        ],
+        nextCursor: undefined,
+      });
+    const provider = { listSessions } as unknown as ManagedAgentProvider;
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedArchivedSessions
+            provider={provider}
+            clientId="c1"
+            active={false}
+            searchQuery="Filtered Match"
+            workspaceFilter="all"
+            onSelectSession={vi.fn()}
+            renderSessionActions={() => null}
+            onSessionsChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      for (let i = 0; i < 15; i++) await Promise.resolve();
+    });
+
+    expect(container.textContent).not.toContain('Unrelated First Page');
+    const loadMore = container.querySelector<HTMLButtonElement>(
+      '[data-managed-archived-sessions] button[aria-label]',
+    );
+    expect(loadMore).toBeTruthy();
+    await act(async () => {
+      loadMore!.click();
+      for (let i = 0; i < 15; i++) await Promise.resolve();
+    });
+    expect(listSessions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: 'archived-cursor-2' }),
+    );
+    expect(container.textContent).toContain('Filtered Match Older');
+  });
+
   it('allows renaming a Managed sidebar session even while viewing a Daemon session (interactive=false)', async () => {
     const renameSession = vi.fn().mockResolvedValue({
       sessionId: 'm-1',
