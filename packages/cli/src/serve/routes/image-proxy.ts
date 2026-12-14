@@ -46,6 +46,7 @@ function isPrivateAddress(address: string): boolean {
       a === 127 ||
       (a === 192 && b === 0 && c === 0) ||
       (a === 192 && b === 0 && c === 2) ||
+      (a === 192 && b === 88 && c === 99) ||
       (a === 198 && (b === 18 || b === 19)) ||
       (a === 198 && b === 51 && c === 100) ||
       (a === 203 && b === 0 && c === 113) ||
@@ -61,23 +62,21 @@ function isPrivateAddress(address: string): boolean {
     if (!groups) return true;
     const g0 = groups[0]!;
     const g1 = groups[1]!;
-    const g2 = groups[2]!;
     // Allow only Global Unicast (2000::/3). This rejects ::/96 (unspecified,
     // loopback, deprecated IPv4-compatible), NAT64 (64:ff9b::/96 &
     // 64:ff9b:1::/48), discard (100::/64), ULA (fc00::/7), link-local
     // (fe80::/10), site-local (fec0::/10), and multicast (ff00::/8) numerically.
     if ((g0 & 0xe000) !== 0x2000) return true;
     // Exclude IPv4-embedding tunnels and reserved/documentation ranges inside
-    // 2000::/3: 6to4 (2002::/16), Teredo (2001::/32 — numeric so WHATWG's
-    // `2001::` canonicalization cannot slip past), benchmarking (2001:2::/48),
-    // ORCHID (2001:10::/28 & 2001:20::/28), and documentation (2001:db8::/32).
+    // 2000::/3, mirroring packages/network-policy: 6to4 (2002::/16), the
+    // 2001::/23 reserved block (Teredo 2001::/32, benchmarking 2001:2::/48,
+    // ORCHID 2001:10::/28 & 2001:20::/28, 2001:1::/32, 2001:3::/32 — numeric so
+    // WHATWG's `2001::` canonicalization cannot slip past), documentation
+    // (2001:db8::/32), and 3fff::/20.
     if (g0 === 0x2002) return true;
-    if (g0 === 0x2001) {
-      if (g1 === 0x0000) return true;
-      if (g1 === 0x0002 && g2 === 0x0000) return true;
-      if (g1 >= 0x0010 && g1 <= 0x002f) return true;
-      if (g1 === 0x0db8) return true;
-    }
+    if (g0 === 0x2001 && g1 <= 0x01ff) return true;
+    if (g0 === 0x2001 && g1 === 0x0db8) return true;
+    if (g0 === 0x3fff && g1 <= 0x0fff) return true;
     return false;
   }
   return true;

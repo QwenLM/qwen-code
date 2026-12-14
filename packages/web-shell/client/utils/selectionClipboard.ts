@@ -208,9 +208,11 @@ markdown.addRule('taskCheckbox', {
 markdown.addRule('imageFallback', {
   filter: (node) => node.hasAttribute('data-markdown-image-alt'),
   replacement: (_content, node) =>
-    `![${node.getAttribute('data-markdown-image-alt') ?? ''}](${
-      node.getAttribute('data-markdown-image-src') ?? ''
-    })`,
+    `![${escapeImageMarkdown(
+      cleanImageAttribute(node.getAttribute('data-markdown-image-alt')),
+    )}](${escapeImageDestination(
+      node.getAttribute('data-markdown-image-src') ?? '',
+    )})`,
 });
 // Mirror turndown's built-in image escaping/normalization: overriding the
 // `image` rule (to prefer data-markdown-image-src) must not drop it.

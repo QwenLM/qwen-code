@@ -644,4 +644,20 @@ describe('image copy fidelity and escaping', () => {
   it('drops an img with an empty src', () => {
     expect(markdownOf('<p><img src="" alt="a"></p>')).toBe('');
   });
+
+  it('escapes the alt-chip fallback reference like a loaded image', () => {
+    expect(
+      markdownOf(
+        '<p><span data-markdown-image-alt="2*3*4" data-markdown-image-src="https://example.com/a.png">2*3*4</span></p>',
+      ),
+    ).toBe('![2\\*3\\*4](https://example.com/a.png)');
+  });
+
+  it('angle-brackets a chip destination containing spaces or parens', () => {
+    expect(
+      markdownOf(
+        '<p><span data-markdown-image-alt="a" data-markdown-image-src="https://example.com/y (1).png">a</span></p>',
+      ),
+    ).toBe('![a](<https://example.com/y \\(1\\).png>)');
+  });
 });
