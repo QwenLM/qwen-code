@@ -1563,7 +1563,9 @@ export class ChatRecordingService {
     if (this.managedSink) return;
     const sessionId = this.getSessionId();
     if (!/^[a-zA-Z0-9._-]+$/.test(sessionId)) return;
-    const chatsDir = path.join(this.config.storage.getProjectDir(), 'chats');
+    const storage = this.config.storage;
+    if (!storage || typeof storage.getProjectDir !== 'function') return;
+    const chatsDir = path.join(storage.getProjectDir(), 'chats');
     const filePath = sessionCwdSidecarPath(chatsDir, sessionId);
     const key = `${filePath}\0${cwd}`;
     if (this.cwdSidecarKey === key) return;
