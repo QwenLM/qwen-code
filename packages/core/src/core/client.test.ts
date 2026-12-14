@@ -14210,6 +14210,24 @@ Other open files:
           expect(runs()).toBe(3);
           expect(stopFlags(mockMessageBus)).toEqual([false, false]);
         });
+
+        it('reports stop_hook_active false after a steer request replaces a hook-forced continuation', async () => {
+          const mockMessageBus = blockOnceThenAllow();
+          mockRunsWithToolCallOn(2);
+          const signal = new AbortController().signal;
+
+          await run([{ text: 'Hi' }], 'prompt-steer-send', undefined, signal);
+          // The host replaces the hook-forced continuation with the user's
+          // input, sent as a steer request under the same prompt id.
+          await run(
+            [{ text: 'do this instead' }],
+            'prompt-steer-send',
+            { type: SendMessageType.Steer },
+            signal,
+          );
+
+          expect(stopFlags(mockMessageBus)).toEqual([false, false]);
+        });
       });
 
       it('reports stop_hook_active false on a next-speaker continuation after an allowed stop', async () => {
