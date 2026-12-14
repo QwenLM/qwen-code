@@ -1004,6 +1004,7 @@ export function SplitView({
       allSessions.filter(
         (session) =>
           !paneIds.includes(session.sessionId) &&
+          !session.scheduledTaskPending &&
           (isSplitViewSessionSource(session.sourceType) ||
             session.sourceType === 'qwen-live'),
       ),

@@ -1087,6 +1087,8 @@ export const ZH: Messages = {
   'timeline.outline': '会话目录',
   'turn.failedCalls': (v) => `失败 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 轮`,
+  'timeline.chapter': '会话章节',
+  'timeline.chapterTurns': (v) => `${v?.count ?? 0} 轮`,
   'timeline.currentTurn': '当前轮次',
   'timeline.kind.thought': '思考',
   'timeline.kind.commentary': '助手更新',
