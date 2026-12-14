@@ -7,7 +7,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { getGlobalQwenDirLite } from '../config/storage-paths-lite.js';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 

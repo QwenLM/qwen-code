@@ -78,6 +78,7 @@ export interface WatchTask {
 const confirmed = new Map<string, Map<number, ConfirmedWatch>>();
 const grants = new Map<string, Map<string, UnattendedFixGrant>>();
 const tasks = new Map<string, Map<number, WatchTask>>();
+const initialSchedules = new Map<string, Set<number>>();
 
 /** A worktree as grants are keyed: its real path, in the file system's case. */
 export function canonicalWorktreePath(p: string): string {
@@ -105,6 +106,29 @@ export function confirmedWatch(
   pr: number,
 ): ConfirmedWatch | undefined {
   return confirmed.get(sessionId)?.get(pr);
+}
+
+/**
+ * Grants a one-shot initial `schedule` right after `prepare` confirms a watch,
+ * before any untrusted PR content is read by a round helper.
+ */
+export function grantInitialSchedule(sessionId: string, pr: number): void {
+  let bySession = initialSchedules.get(sessionId);
+  if (!bySession) {
+    bySession = new Set();
+    initialSchedules.set(sessionId, bySession);
+  }
+  bySession.add(pr);
+}
+
+export function hasInitialSchedule(sessionId: string, pr: number): boolean {
+  return initialSchedules.get(sessionId)?.has(pr) === true;
+}
+
+export function consumeInitialSchedule(sessionId: string, pr: number): void {
+  const bySession = initialSchedules.get(sessionId);
+  bySession?.delete(pr);
+  if (bySession?.size === 0) initialSchedules.delete(sessionId);
 }
 
 /** Whether `skill` is the bundled `/autofix-pr` skill. */
@@ -256,6 +280,7 @@ export function forgetConfirmedWatch(sessionId: string, pr: number): void {
   const byTask = tasks.get(sessionId);
   byTask?.delete(pr);
   if (byTask?.size === 0) tasks.delete(sessionId);
+  consumeInitialSchedule(sessionId, pr);
   revokeUnattendedFixes(sessionId, pr);
 }
 
@@ -366,6 +391,7 @@ export function forgetAutofixPrSession(sessionId: string): void {
   confirmed.delete(sessionId);
   grants.delete(sessionId);
   tasks.delete(sessionId);
+  initialSchedules.delete(sessionId);
 }
 
 /** Test-only: forgets every session. */
@@ -375,6 +401,7 @@ export function resetUnattendedFixGrantsForTests(): void {
   confirmed.clear();
   grants.clear();
   tasks.clear();
+  initialSchedules.clear();
 }
 
 // ── Background fixes (Section 6.14 of the design) ─────────────────────
