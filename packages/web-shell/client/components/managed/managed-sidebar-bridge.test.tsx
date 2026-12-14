@@ -20,6 +20,7 @@ import {
   buildManagedWorkspaceLabelMap,
   filterManagedNavigationSessionsForQuery,
   shouldHideManagedWorkspaces,
+  shouldResetArchivedWorkspaceFilter,
   toManagedWorkspaceFilterValue,
   type ManagedSidebarSearchCandidate,
 } from './managed-sidebar-bridge';
@@ -88,6 +89,21 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
     expect(shouldHideManagedWorkspaces('managed:ws-beta')).toBe(false);
     expect(shouldHideManagedWorkspaces('workspace:/tmp/local')).toBe(true);
     expect(shouldHideManagedWorkspaces('standalone')).toBe(true);
+    expect(shouldResetArchivedWorkspaceFilter('cloud', 'managed:ws-beta')).toBe(
+      false,
+    );
+    expect(
+      shouldResetArchivedWorkspaceFilter('cloud', 'workspace:/tmp/local'),
+    ).toBe(true);
+    expect(shouldResetArchivedWorkspaceFilter('local', 'managed:ws-beta')).toBe(
+      true,
+    );
+    expect(shouldResetArchivedWorkspaceFilter('all', 'managed:ws-beta')).toBe(
+      false,
+    );
+    expect(
+      shouldResetArchivedWorkspaceFilter('channels', '__standalone__'),
+    ).toBe(true);
   });
 
   it('renders Managed candidates as first-class listbox options in SessionSearchDialog with keyboard selection and no conflicting empty state', async () => {

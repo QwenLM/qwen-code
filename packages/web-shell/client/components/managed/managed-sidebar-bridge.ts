@@ -318,6 +318,28 @@ export function shouldHideManagedWorkspaces(workspaceFilter: string): boolean {
   );
 }
 
+export function shouldResetArchivedWorkspaceFilter(
+  effectiveArchiveType: string,
+  archivedWorkspaceFilter: string,
+): boolean {
+  if (
+    effectiveArchiveType === 'channels' &&
+    archivedWorkspaceFilter === '__standalone__'
+  ) {
+    return true;
+  }
+  if (effectiveArchiveType === 'cloud') {
+    return (
+      archivedWorkspaceFilter !== 'all' &&
+      !isManagedWorkspaceFilter(archivedWorkspaceFilter)
+    );
+  }
+  return (
+    effectiveArchiveType !== 'all' &&
+    isManagedWorkspaceFilter(archivedWorkspaceFilter)
+  );
+}
+
 /**
  * Coordinates WebShellSidebar's filter/sheet state with ManagedSessionsPage
  * and retains legacy DOM-slot reparenting when no structured snapshot is supplied.

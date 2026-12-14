@@ -55,6 +55,7 @@ import {
   appendManagedArchivedWorkspaceOptions,
   isManagedWorkspaceFilter,
   shouldHideManagedWorkspaces,
+  shouldResetArchivedWorkspaceFilter,
   useManagedSidebarHostSync,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
@@ -2095,9 +2096,10 @@ export function WebShellSidebar({
   }, [sortHost, primaryWorkspaceCwd]);
   useEffect(() => {
     if (
-      (effectiveArchiveType === 'channels' &&
-        archivedWorkspaceFilter === '__standalone__') ||
-      (effectiveArchiveType === 'cloud' && archivedWorkspaceFilter !== 'all')
+      shouldResetArchivedWorkspaceFilter(
+        effectiveArchiveType,
+        archivedWorkspaceFilter,
+      )
     ) {
       setArchivedWorkspaceFilter('all');
     }
