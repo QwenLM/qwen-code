@@ -304,21 +304,48 @@ class SshConnectionManagerTest {
         var helpInputs = new ArrayList<byte[]>();
         var capability = JsonCodec.encode(Map.of("protocolVersion", 1,
                 "capabilities", Map.of("workspaceFiles", 1, "workspaceFileUpload", 1)));
-        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
-                (command, input, timeout) -> {
-                    if (command.getLast().endsWith("--help")) {
-                        helpInputs.add(input);
-                        return new HostCommandRunner.Result(0, capability);
-                    }
-                    return new HostCommandRunner.Result(0,
-                            JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true,
-                                    "result", Map.of("platform", "linux"))));
-                })) {
+        var runner = new SshConnectionManager.CommandRunner() {
+            @Override
+            public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout) {
+                if (command.getLast().endsWith("--help")) {
+                    helpInputs.add(input);
+                    // Same rule as HostCommandRunner.run: stdout is only captured when input is sent.
+                    return new HostCommandRunner.Result(0, input.length > 0 ? capability : new byte[0]);
+                }
+                return new HostCommandRunner.Result(0,
+                        JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true,
+                                "result", Map.of("platform", "linux"))));
+            }
+
+            @Override
+            public HostCommandRunner.Result probe(List<String> command, Duration timeout) {
+                helpInputs.add(new byte[0]);
+                return new HostCommandRunner.Result(0, capability);
+            }
+        };
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), runner)) {
             assertEquals("linux", manager.upload(NODE, Map.of("operation", "probe", "files", List.of())).get("platform"));
         }
         assertEquals(1, helpInputs.size());
         assertEquals(0, helpInputs.getFirst().length,
                 "The help process already exited, so the probe must not send it a stdin payload");
+    }
+
+    @Test
+    void refusesToProbeThroughARunnerThatCannotCaptureStdout() {
+        var helpRan = new AtomicBoolean();
+        SshConnectionManager.CommandRunner onlyRun = (command, input, timeout) -> {
+            if (command.getLast().endsWith("--help")) {
+                helpRan.set(true);
+            }
+            return success();
+        };
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), onlyRun)) {
+            var failure = assertThrows(UnsupportedOperationException.class,
+                    () -> manager.upload(NODE, Map.of("operation", "probe", "files", List.of())));
+            assertTrue(failure.getMessage().contains("CommandRunner.probe"));
+        }
+        assertFalse(helpRan.get(), "The default probe must fail instead of running a probe whose stdout is dropped");
     }
 
     @Test

@@ -720,8 +720,14 @@ public final class SshConnectionManager implements SshConnections {
     interface CommandRunner {
         Result run(List<String> command, byte[] input, Duration timeout);
 
+        /**
+         * Runs a capability probe whose stdout must be captured even though it reads no stdin.
+         * The default fails closed: {@code run} may legitimately discard stdout for empty input,
+         * which would turn a valid capability response into an empty one. Runners must opt in.
+         */
         default Result probe(List<String> command, Duration timeout) {
-            return run(command, new byte[0], timeout);
+            throw new UnsupportedOperationException(
+                    "CommandRunner.probe must capture stdout and be implemented explicitly");
         }
     }
 
