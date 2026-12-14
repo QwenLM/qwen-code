@@ -34135,7 +34135,13 @@ describe('createServeApp', () => {
         expect(duplicate.body.code).toBe('worktree_create_failed');
         expect(daemonLog.warn).toHaveBeenCalledWith(
           'worktree creation failed',
-          expect.objectContaining({ cause: 'Worktree path already exists' }),
+          {
+            route: 'POST /session/:id/branch',
+            workspaceCwd: repo,
+            slug,
+            error: 'Failed to create worktree',
+            cause: 'Worktree path already exists',
+          },
         );
         expect(
           await fsp.readFile(path.join(worktreePath, '.qwen-session'), 'utf8'),

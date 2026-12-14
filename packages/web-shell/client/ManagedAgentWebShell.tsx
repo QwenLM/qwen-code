@@ -15,6 +15,7 @@ import { BrandProvider, type WebShellBrand } from './brandContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
 import { ManagedAcpConversation } from './components/managed/ManagedAcpConversation';
+import type { ManagedAcpTransportMode } from './components/managed/managed-acp-client';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
 import {
   createJavaManagedAgentProvider,
@@ -99,6 +100,8 @@ export interface ManagedAgentWebShellProps
   baseUrl?: string;
   /** Opt into the text and permission conversation pilot on the MA Java origin. */
   acpConversationCwd?: string;
+  /** Transport mode for `ManagedAcpConversation` (`'http'` default, `'ws'`, or `'auto'`). */
+  acpTransport?: ManagedAcpTransportMode;
   /** Only open the existing Session explicitly selected by the host. */
   hostSessionOnly?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
@@ -168,6 +171,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     style,
     baseUrl,
     acpConversationCwd,
+    acpTransport,
     credentials,
     fetch: fetchImpl,
     getHeaders,
@@ -423,6 +427,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                           key={provider.storageKey}
                           baseUrl={baseUrl}
                           cwd={acpConversationCwd}
+                          transport={acpTransport}
                           credentials={credentials}
                           fetch={fetchImpl}
                           getHeaders={getHeaders}
