@@ -9410,7 +9410,9 @@ class QwenAgent implements Agent {
           ...(model.description !== undefined
             ? { description: model.description }
             : {}),
-          contextLimit: model.contextWindowSize ?? tokenLimit(effectiveModelId),
+          contextLimit:
+            model.contextWindowSize ??
+            tokenLimit(effectiveModelId, 'input', { baseUrl: model.baseUrl }),
           ...(model.modalities !== undefined
             ? { modalities: model.modalities }
             : {}),
@@ -19003,7 +19005,9 @@ class QwenAgent implements Agent {
           model,
           currentModelId === modelId,
         ),
-        contextLimit: model.contextWindowSize ?? tokenLimit(model.id),
+        contextLimit:
+          model.contextWindowSize ??
+          tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
         authType: model.authType,
         baseModelId: model.id,
         ...(model.modalities !== undefined

@@ -2610,7 +2610,9 @@ export class LlmClient {
     const boundedPercent = Math.min(thresholdPercent, 100);
     const contextWindow =
       this.config.getContentGeneratorConfig()?.contextWindowSize ??
-      tokenLimit(this.config.getModel(), 'input');
+      tokenLimit(this.config.getModel(), 'input', {
+        baseUrl: this.config.getContentGeneratorConfig()?.baseUrl,
+      });
     if (!contextWindow || contextWindow <= 0) {
       return;
     }
