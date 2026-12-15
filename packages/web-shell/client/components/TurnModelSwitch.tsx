@@ -221,7 +221,7 @@ export function TurnModelSwitch({
       </Select>
       {failed && (
         <p role="alert" className="text-sm text-destructive">
-          {t('session.recovery.switchFailed')}
+          {t('managed.model.busy')}
         </p>
       )}
     </div>

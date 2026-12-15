@@ -1350,9 +1350,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'session.recovery.switchRetry': '換模型重試',
   'session.recovery.switchContinue': '換模型繼續',
   'session.recovery.switchConfirm': (v) =>
-    `僅為目前會話切換到 ${v?.model}？部分操作可能已執行，再次執行可能造成重複。`,
-  'session.recovery.switchFailed':
-    '已停止恢復。請先檢查目前模型和會話狀態再試。',
+    `僅本會話切換到 ${v?.model}？操作可能重複。`,
   'session.recovery.confirmContinue': '確認並繼續',
   'session.recovery.continuing': '正在繼續…',
   'session.recovery.failed': '無法繼續此會話。',

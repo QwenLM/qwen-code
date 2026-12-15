@@ -236,7 +236,7 @@ describe('session-only recovery', () => {
       expect.stringContaining('Beta · beta(openai)'),
     );
     expect(window.confirm).toHaveBeenCalledWith(
-      expect.stringContaining('可能造成重复'),
+      expect.stringContaining('操作可能重复'),
     );
     expect(client.setSessionModel).toHaveBeenCalledExactlyOnceWith(
       'a',

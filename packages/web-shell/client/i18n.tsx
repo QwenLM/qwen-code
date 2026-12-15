@@ -1477,9 +1477,7 @@ const EN: Messages = {
   'session.recovery.switchRetry': 'Switch model and retry',
   'session.recovery.switchContinue': 'Switch model and continue',
   'session.recovery.switchConfirm': (v) =>
-    `Use ${v?.model} for this session only? Some actions may have already run. Proceeding could repeat them.`,
-  'session.recovery.switchFailed':
-    'Recovery stopped. Check the active model and session status before trying again.',
+    `Switch to ${v?.model} for this session only? Actions may repeat.`,
   'session.recovery.confirmContinue': 'Confirm and continue',
   'session.recovery.continuing': 'Continuing…',
   'session.recovery.failed': 'Could not continue the conversation.',

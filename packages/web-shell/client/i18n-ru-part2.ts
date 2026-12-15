@@ -363,9 +363,7 @@ export const RU_PART2: Record<
   'session.recovery.switchRetry': 'Сменить модель и повторить',
   'session.recovery.switchContinue': 'Сменить модель и продолжить',
   'session.recovery.switchConfirm': (v) =>
-    `Использовать ${v?.model} только в этом сеансе? Некоторые действия уже могли выполниться и могут повториться.`,
-  'session.recovery.switchFailed':
-    'Восстановление остановлено. Проверьте текущую модель и состояние сеанса перед повтором.',
+    `Переключить на ${v?.model} только в этом сеансе? Действия могут повториться.`,
   'session.recovery.confirmContinue': 'Подтвердить и продолжить',
   'session.recovery.continuing': 'Продолжение…',
   'session.recovery.failed': 'Не удалось продолжить разговор.',
