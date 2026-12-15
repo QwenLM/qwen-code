@@ -166,6 +166,30 @@ it('keeps the spinner visible when a pending row remounts after the delay', () =
   remounted.unmount();
 });
 
+it('keeps the original spinner deadline when a pending row remounts early', () => {
+  vi.useFakeTimers();
+  const { result } = renderHook(useRows, { initialProps });
+  act(() => {
+    result.current.begin('/project', 'default', 'Slow');
+  });
+  const view = render(<>{result.current.pending}</>);
+  act(() => {
+    vi.advanceTimersByTime(100);
+  });
+  expect(view.container.querySelector('svg')).toBeNull();
+  view.unmount();
+  const remounted = render(<>{result.current.pending}</>);
+  act(() => {
+    vi.advanceTimersByTime(149);
+  });
+  expect(remounted.container.querySelector('svg')).toBeNull();
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(remounted.container.querySelectorAll('svg')).toHaveLength(1);
+  remounted.unmount();
+});
+
 it('reserves the touch two-line layout for pending rows', () => {
   const { result } = renderHook(() => {
     const { begin, creations } = useSidebarCreations(initialProps.client);
