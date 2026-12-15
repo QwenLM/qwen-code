@@ -565,8 +565,8 @@ for (const theme of THEMES) {
         .getByRole('button', { name: 'Context Usage', exact: true })
         .click();
       const panel = page.locator('[class*="panel"][aria-busy]');
-      await expect(panel).toContainText('Remaining 40.0k');
-      await panel.locator('summary').filter({ hasText: 'Advanced' }).click();
+      await expect(panel).toContainText('Until auto-compression 30.0k');
+      await expect(panel.getByText('Messages', { exact: true })).toBeVisible();
       await expect(
         panel.getByRole('button', { name: 'Compress context', exact: true }),
       ).toBeEnabled();
@@ -629,8 +629,8 @@ for (const theme of THEMES) {
         .getByRole('button', { name: 'Context Usage', exact: true })
         .click();
       const panel = page.locator('[class*="panel"][aria-busy]');
-      await expect(panel).toContainText('Remaining 40.0k');
-      await panel.locator('summary').filter({ hasText: 'Advanced' }).click();
+      await expect(panel).toContainText('Until auto-compression 30.0k');
+      await expect(panel.getByText('Messages', { exact: true })).toBeVisible();
       await panel
         .locator('summary')
         .filter({ hasText: 'Instruction files' })
