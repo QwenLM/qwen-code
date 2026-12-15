@@ -507,6 +507,46 @@ describe('useBackgroundTasks', () => {
     expect(sdkMock.actions.getTasks).not.toHaveBeenCalled();
   });
 
+  it('rearms polling from the durable live flag after a disconnect failure when the task panel closes', async () => {
+    taskActivityKey = '';
+    taskActivityActive = false;
+    hasRunningBackgroundTasks = true;
+    const running = monitor('bg-rearm', 'running');
+    sdkMock.actions.getTasks
+      .mockRejectedValueOnce(
+        new Error('Get tasks failed: Daemon session is not connected'),
+      )
+      .mockResolvedValue(snapshot('session-a', [running]));
+
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(latestTasks).toEqual([]);
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(TASKS_STATUS_ACTIVE_EVENT, {
+          detail: { active: true, sessionId: 'session-a' },
+        }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(TASKS_STATUS_ACTIVE_EVENT, {
+          detail: { active: false, sessionId: 'session-a' },
+        }),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+    expect(latestTasks).toEqual([running]);
+  });
+
   it('keeps polling after a transient task refresh failure', async () => {
     const runningMonitor = monitor('monitor-a', 'running');
     sdkMock.actions.getTasks
