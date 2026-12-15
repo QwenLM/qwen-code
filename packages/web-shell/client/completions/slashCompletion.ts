@@ -779,8 +779,21 @@ function fuzzyRankCommands(
 ): CommandInfo[] {
   try {
     const { fzf, byName } = getCommandFzf(commands);
+    // fzf leaves equal scores in index order, i.e. the source array's order —
+    // the one thing that differs between the session catalog and the workspace
+    // snapshot that replaces it while the menu is open. Break the tie by name
+    // for Skills only: other categories keep their curated order, which also
+    // decides what row 0 pre-selects and therefore what Enter runs.
+    const isSkill = (name: string) => {
+      const command = byName.get(name);
+      return command ? getCommandDisplayCategory(command) === 'skill' : false;
+    };
     const matches: CommandInfo[] = [];
-    for (const result of fzf.find(query)) {
+    for (const result of [...fzf.find(query)].sort(
+      (a, b) =>
+        b.score - a.score ||
+        (isSkill(a.item) && isSkill(b.item) ? a.item.localeCompare(b.item) : 0),
+    )) {
       const command = byName.get(result.item);
       if (command) matches.push(command);
     }
