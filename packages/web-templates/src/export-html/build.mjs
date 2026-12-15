@@ -351,16 +351,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
-// Merging main d987c59ed4c3 (#20622 PR menu filtering/session linking, #20694
-// auto-compression headroom/context usage panel, #20512 workspace model,
-// #20800 ACP test move, #20801 digest re-pin) measures 2,152,202 injected JS
-// bytes on CI Node 22.23.4 x64 (component CSS 1,988,057), +1,716 over the
-// 2,150,486 row above. All of that growth is main's own: this branch's new
-// Web Shell messages are transcript-stubbed and absent from dist/transcript.js
-// (the branch contributes 0 renderer-JS bytes), and FORBIDDEN_DOCUMENT_INPUTS
-// passes. Re-track to the actual merged measurement with the same 713 / 1,713
-// margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_152_202;
+// Merging main 8bc317c6b625 on top of the table readability slice (which adds
+// the 5-locale markdownTable.readability.cellDialogTitle key and the
+// table-value-format module) measures 2,153,787 injected JS bytes on Node
+// 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
+// with the same 713 / 1,713 margins so the hard ceiling clears.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_787;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
