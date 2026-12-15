@@ -175,30 +175,37 @@ export async function settleAcpGoalTurn(params: {
           : turn.controller.signal.reason === USER_CANCEL_ABORT_REASON ||
               turn.controller.signal.reason === INTERRUPTED_PROMPT_ABORT_REASON
             ? GOAL_PAUSE_REASON_USER_INTERRUPT
-            : managedSessionBlock
-              ? GOAL_PAUSE_REASON_MANAGED_SESSION_BLOCKED
-              : undefined;
-      if (
-        pauseReason !== undefined &&
-        runtime.getSnapshot().goal?.status === 'active'
-      ) {
-        try {
-          await runtime.dispatch({
-            action: 'pause',
-            expectedGoalId: turn.permit.goalId,
-            expectedRevision: turn.permit.revision,
-            reason: pauseReason,
-          });
-        } catch (error) {
-          debugLogger.warn(
-            `Failed to record pre-model ACP Goal turn settlement: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
+            : failureMessage !== undefined
+              ? goalFailurePauseReason(config, failureMessage)
+              : managedSessionBlock
+                ? GOAL_PAUSE_REASON_MANAGED_SESSION_BLOCKED
+                : undefined;
+      if (pauseReason !== undefined) {
+        if (runtime.getSnapshot().goal?.status === 'active') {
+          try {
+            await runtime.dispatch({
+              action: 'pause',
+              expectedGoalId: turn.permit.goalId,
+              expectedRevision: turn.permit.revision,
+              reason: pauseReason,
+            });
+            if (failureMessage !== undefined && !managedSessionBlock) {
+              // The runtime's pause already clears currentPermit; this keeps
+              // the pre-model failure settlement releasing the turn key for
+              // runtimes/hosts that hold the permit until releaseTurn.
+              await runtime.releaseTurn(turn.turnKey);
+            }
+          } catch (error) {
+            debugLogger.warn(
+              `Failed to record pre-model ACP Goal turn settlement: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+            await runtime.releaseTurn(turn.turnKey, { requeue: false });
+          }
+        } else {
           await runtime.releaseTurn(turn.turnKey, { requeue: false });
         }
-      } else if (managedSessionBlock) {
-        await runtime.releaseTurn(turn.turnKey, { requeue: false });
       } else {
         await runtime.releaseTurn(turn.turnKey);
       }
