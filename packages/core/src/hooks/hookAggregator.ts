@@ -21,6 +21,8 @@ import {
 import type { HookOutput, HookExecutionResult } from './types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
+import { portableGrant } from '../extension/agent-plugins-v1/hook-protocol.js';
+
 const debugLogger = createDebugLogger('HOOK_AGGREGATOR');
 
 /**
@@ -259,6 +261,17 @@ export class HookAggregator {
         }
       }
 
+      // A top-level native ask must survive aggregation with a portable grant.
+      if (
+        isPreToolUse &&
+        output.decision === 'ask' &&
+        winningPermissionRank < PERMISSION_DECISION_RANK.ask
+      ) {
+        winningPermissionDecision = 'ask';
+        winningPermissionRank = PERMISSION_DECISION_RANK.ask;
+        winningPermissionReasons.length = 0;
+      }
+
       // Collect reasons
       if (typeof output.reason === 'string' && output.reason.trim()) {
         reasons.push(output.reason);
@@ -283,6 +296,9 @@ export class HookAggregator {
         // PreToolUse permission decisions aggregate most-restrictive-first
         // (deny > ask > allow), independent of hook completion/config order.
         if (isPreToolUse) {
+          if (portableGrant in output.hookSpecificOutput) {
+            Object.assign(otherHookSpecificFields, { [portableGrant]: true });
+          }
           const decision = output.hookSpecificOutput['permissionDecision'];
           if (
             decision === 'allow' ||
@@ -373,7 +389,11 @@ export class HookAggregator {
     const hookSpecificOutput: Record<string, unknown> = {
       ...otherHookSpecificFields,
     };
-    if (winningPermissionDecision !== undefined) {
+    // PreToolUse reads permissionDecision before the legacy top-level decision.
+    if (
+      winningPermissionDecision !== undefined &&
+      (!hasBlock || winningPermissionDecision === 'deny')
+    ) {
       hookSpecificOutput['permissionDecision'] = winningPermissionDecision;
       if (winningPermissionReasons.length > 0) {
         hookSpecificOutput['permissionDecisionReason'] =
