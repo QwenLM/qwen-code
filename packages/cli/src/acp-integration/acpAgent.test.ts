@@ -14598,7 +14598,11 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       ],
     });
-    expect(vi.mocked(tokenLimit)).toHaveBeenCalledWith('runtime-qwen-plus');
+    expect(vi.mocked(tokenLimit)).toHaveBeenCalledWith(
+      'runtime-qwen-plus',
+      'input',
+      { baseUrl: undefined },
+    );
     expect(mockConfig.getCurrentModelRegistryBaseUrl).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
