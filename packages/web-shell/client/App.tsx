@@ -441,10 +441,8 @@ import {
 } from './config/host-fanout';
 import { AutoRecapHint } from './components/composer/AutoRecapHint';
 import {
-  fillRecapDraft,
-  hasRecapSource,
-  ManualRecap,
-  recapEvidence,
+  captureManualRecap,
+  type ManualRecap,
   recapFailureKey,
 } from './components/messages/manual-recap';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
@@ -16091,13 +16089,20 @@ export function App({
       anchorIndex: currentMessages.length,
       anchorAfterId: currentMessages.at(-1)?.id,
     };
-    const evidence = recapEvidence(messagesRef.current);
     const sessionId = connection.sessionId;
     const workspaceCwd = connection.workspaceCwd;
     const current = () =>
       requestId === recapRequestRef.current &&
       connectionRef.current.sessionId === sessionId &&
       connectionRef.current.workspaceCwd === workspaceCwd;
+    const recap = captureManualRecap({
+      messages: () => messagesRef.current,
+      current,
+      locate: (id) => !!messageListRef.current?.scrollToMessage(id),
+      canWrite: () =>
+        !sessionWriteBlockedRef.current && !promptPreparationOwnerRef.current,
+      editor: () => editorRef.current,
+    });
     const show = (content: string, data?: ManualRecap) => {
       if (!current()) return;
       showRecapMessage(requestId, content, anchor, data);
@@ -16118,24 +16123,7 @@ export function App({
           );
           return;
         }
-        const valid = (id: string) =>
-          current() &&
-          !!evidence &&
-          hasRecapSource(messagesRef.current, evidence, id);
-        const data =
-          evidence &&
-          new ManualRecap(
-            evidence,
-            (id) => valid(id) && !!messageListRef.current?.scrollToMessage(id),
-            () =>
-              !!evidence.answerId &&
-              valid(evidence.answerId) &&
-              !sessionWriteBlockedRef.current &&
-              !promptPreparationOwnerRef.current &&
-              !!evidence.next &&
-              fillRecapDraft(editorRef.current, evidence.next),
-          );
-        show(result.recap, data);
+        show(result.recap, recap);
       },
       (error: unknown) => {
         if (!current()) return;

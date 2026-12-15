@@ -129,6 +129,29 @@ export function fillRecapDraft(
   return true;
 }
 
+export function captureManualRecap(actions: {
+  messages: () => Message[];
+  current: () => boolean;
+  locate: (id: string) => boolean;
+  canWrite: () => boolean;
+  editor: () => EditorHandle | null;
+}) {
+  const evidence = recapEvidence(actions.messages());
+  if (!evidence) return;
+  const valid = (id: string) =>
+    actions.current() && hasRecapSource(actions.messages(), evidence, id);
+  return new ManualRecap(
+    evidence,
+    (id) => valid(id) && actions.locate(id),
+    () =>
+      !!evidence.answerId &&
+      valid(evidence.answerId) &&
+      actions.canWrite() &&
+      !!evidence.next &&
+      fillRecapDraft(actions.editor(), evidence.next),
+  );
+}
+
 export class ManualRecap {
   constructor(
     readonly evidence: Evidence,
