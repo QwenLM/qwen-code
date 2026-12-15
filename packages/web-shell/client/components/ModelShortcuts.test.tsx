@@ -349,6 +349,19 @@ describe('model shortcuts', () => {
         ?.getAttribute('aria-label'),
     ).toBe('اختصارات النماذج');
   });
+  it('preserves extra host metadata on catalog items', () => {
+    const decorated = [
+      { id: 'decorated', label: 'Decorated', channelKey: 'a'.repeat(64) },
+    ];
+    let retained: { channelKey?: string } | undefined;
+    function Probe() {
+      const { items } = useModelShortcuts(key, decorated, []);
+      retained = items[0] as { channelKey?: string } | undefined;
+      return null;
+    }
+    act(() => root.render(<Probe />));
+    expect(retained?.channelKey).toBe('a'.repeat(64));
+  });
   it('keeps selection available when storage is malformed or blocked', () => {
     localStorage.setItem(key, '{');
     render(key);

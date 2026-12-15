@@ -14,6 +14,19 @@ import {
 } from './test/app-fixture';
 
 describe('App model shortcut recording', () => {
+  it('exposes shortcut scope for a same-origin daemon with an empty baseUrl', async () => {
+    mockWorkspace.baseUrl = '';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    const key = modelShortcutKey({
+      daemonBaseUrl: '',
+      workspaceCwd: '/tmp/project',
+    })!;
+    expect(key).toMatch(/^qwen:model-shortcuts:daemon:[a-f0-9]{64}$/);
+    renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.modelShortcutsKey).toBe(key);
+  });
+
   it('does not promote a failed model selection to recents', async () => {
     mockWorkspace.baseUrl = 'https://daemon.example';
     mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };

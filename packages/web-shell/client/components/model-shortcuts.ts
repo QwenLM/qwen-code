@@ -140,8 +140,21 @@ export function useModelShortcuts(
   );
   return useMemo(() => {
     const { favorites, recent } = parse(raw);
+    type ComposerModel = (typeof available)[number];
+    type UnavailableModel = NonNullable<
+      Parameters<typeof appendUnavailableComposerModels>[1]
+    >[number];
+    const originals = new Map<string, ComposerModel | UnavailableModel>();
+    for (const model of available) {
+      if (!originals.has(model.id)) originals.set(model.id, model);
+    }
+    for (const model of unavailable ?? []) {
+      const id = model.id.trim();
+      if (!originals.has(id)) originals.set(id, model);
+    }
     const catalog = appendUnavailableComposerModels(available, unavailable).map(
       (m) => ({
+        ...originals.get(m.id),
         ...m,
         id: m.id,
         label: getModelDisplayName(m.label || m.id),
