@@ -1,0 +1,17 @@
+# Web Shell Quick Recap
+
+[English](web-shell-quick-recap.md) | [简体中文](web-shell-quick-recap.zh-CN.md)
+
+## Problem and scope
+
+Reading a long running chat should not require a model recap or scrolling. Offer an explicit daemon chat header action, independent of automatic hints and `/recap`. No return listener, Managed, overview, backend, history writes, wakeups or network calls.
+
+## Design
+
+`App.tsx` gates `QuickRecap` on the active loaded session and keys its shared popover by session. Only the open body subscribes to the existing projected messages. Quote the latest ordinary user request and latest settled top-level assistant text as bounded plain text, not verified claims. Show runtime and approval state independently of the excerpts, and recent tool activity without arguments or results. Never derive PR or CI status.
+
+Reuse `session-reading.ts` and `useRecentSession.ts`: a scoped bottom snapshot with a durable tail record can establish a lower bound. Freeze evidence from loaded records on return, before dropping the preview; later streaming must not inflate the interval. Count only recognizable new replies. Missing, evicted, ambiguous or off-bottom evidence means recent progress only. Do not load history for recap.
+
+## Acceptance and open questions
+
+Check synthetic rows, streaming, approval, session isolation, missing and matching boundaries and all five catalogs. Compare desktop and phone browser renders and count requests across open and close. No open decisions; visibility-only returns without a snapshot remain unattributed.

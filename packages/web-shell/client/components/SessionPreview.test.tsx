@@ -97,12 +97,12 @@ function Chat({
   rows: Message[];
   hasMore: boolean;
 }) {
-  const { reading, preview } = useRecentSession(
+  const { reading, preview, replyOnReturn } = useRecentSession(
     connection,
-    rows.map(({ id, sourceRecordIds }) => ({
+    rows.map(({ id, sourceRecordIds, role }) => ({
       id,
       sourceRecordIds,
-      kind: 'user',
+      kind: role === 'assistant' ? 'assistant' : 'user',
       text: id,
       clientReceivedAt: 1,
       createdAt: 1,
@@ -124,13 +124,16 @@ function Chat({
       />
     );
   return (
-    <MessageList
-      key={connection.sessionId}
-      messages={rows}
-      sessionReading={reading}
-      pendingApproval={null}
-      loadingTranscript={connection.loadingTranscript}
-    />
+    <>
+      <output data-returned-reply={replyOnReturn} />
+      <MessageList
+        key={connection.sessionId}
+        messages={rows}
+        sessionReading={reading}
+        pendingApproval={null}
+        loadingTranscript={connection.loadingTranscript}
+      />
+    </>
   );
 }
 
@@ -207,6 +210,50 @@ describe('switching with a read-only preview', () => {
     show('b');
     show('a');
     expect(skeleton()).not.toBeNull();
+  });
+
+  it('freezes the reply at return and clears it on invalidation without paging', () => {
+    const reply = (id: string): Message => ({
+      role: 'assistant',
+      id,
+      content: id,
+      sourceRecordIds: [id],
+    });
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    const rows = [message('tail', 'renumbered'), reply('new')];
+    show('a', [message('tail')]);
+    show('b', rows);
+    expect(evidence()).toBeUndefined();
+    show('a');
+    show('a', rows, {}, 'daemon', true);
+    expect(evidence()).toBe('new');
+    show('a', [...rows, reply('later')]);
+    expect(evidence()).toBe('new');
+    act(() => owner.invalidate({ scopeId: 'daemon', reason: 'auth-failed' }));
+    expect(evidence()).toBeUndefined();
+    expect(loadMore).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a scrolled window as the departure tail', () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(300);
+    show('a', [message('tail')]);
+    const list = container.querySelector<HTMLElement>(
+      '[data-web-shell-message-list]',
+    )!;
+    list.scrollTop = 20;
+    expect(list.scrollHeight - list.clientHeight - list.scrollTop).toBe(180);
+    show('b');
+    show('a', [
+      message('tail'),
+      {
+        role: 'assistant',
+        id: 'new',
+        content: 'new',
+        sourceRecordIds: ['new'],
+      },
+    ]);
+    expect(container.querySelector('[data-returned-reply]')).toBeNull();
   });
 
   it('isolates the same session id across workspaces and daemon credentials', () => {

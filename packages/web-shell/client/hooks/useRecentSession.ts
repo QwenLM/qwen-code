@@ -76,6 +76,34 @@ export class RecentSessions {
   }
 }
 
+export function returnedReplyRecord(
+  blocks: readonly DaemonTranscriptBlock[],
+  tail: string | undefined,
+) {
+  if (!tail) return undefined;
+  let found = false;
+  let reply: string | undefined;
+  for (const block of blocks) {
+    const ids = block.sourceRecordIds;
+    if (ids?.includes(tail)) {
+      if (found) return undefined;
+      found = true;
+    } else if (
+      found &&
+      block.kind === 'assistant' &&
+      !block.streaming &&
+      !block.parentToolCallId &&
+      !block.backgroundTurn &&
+      !block.meta?.['source'] &&
+      ids?.length === 1 &&
+      block.text.trim()
+    ) {
+      reply = ids[0];
+    }
+  }
+  return reply;
+}
+
 export function useRecentSession(
   connection: DaemonConnectionState,
   blocks: readonly DaemonTranscriptBlock[],
@@ -97,7 +125,12 @@ export function useRecentSession(
       initial: preview?.position,
       save: (snapshot) => cache.save(sessionId, context, snapshot),
     };
-    return { reading, preview, pages: 0 };
+    return {
+      reading,
+      preview,
+      pages: 0,
+      replyOnReturn: undefined as string | undefined,
+    };
   }, [cache, context, sessionId]);
 
   useLayoutEffect(
@@ -114,6 +147,7 @@ export function useRecentSession(
         cache.forget(event.sessionId);
         if (visit && (!event.sessionId || event.sessionId === sessionId)) {
           // A terminal event can arrive before React unmounts the outgoing list.
+          visit.replyOnReturn = undefined;
           visit.reading.save = undefined;
           visit.preview = undefined;
           refresh();
@@ -140,18 +174,24 @@ export function useRecentSession(
   }, [history, needsHistory, visit]);
 
   const showPreview = !ready || needsHistory;
+  const replyOnReturn =
+    visit?.preview && !showPreview
+      ? returnedReplyRecord(blocks, visit.preview.tailRecordId)
+      : visit?.replyOnReturn;
   useLayoutEffect(() => {
     if (!visit?.preview || !sessionId) return;
     if (showPreview) {
       cache.save(sessionId, context, visit.preview);
     } else {
       cache.forget(sessionId);
+      visit.replyOnReturn = replyOnReturn;
       visit.preview = undefined;
       visit.reading.initial = undefined;
     }
-  }, [cache, context, sessionId, showPreview, visit]);
+  }, [cache, context, sessionId, showPreview, visit, replyOnReturn]);
 
   return {
+    replyOnReturn,
     reading: ready && blocks.length ? visit?.reading : undefined,
     preview: showPreview ? visit?.preview : undefined,
   };

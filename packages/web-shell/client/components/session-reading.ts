@@ -17,6 +17,7 @@ interface ReadingPosition {
 }
 
 export interface SessionSnapshot {
+  tailRecordId?: string;
   messages: Message[];
   position: ReadingPosition;
 }
@@ -53,7 +54,8 @@ function capture(
 ): SessionSnapshot {
   let anchor: ReadingPosition['anchor'];
   let start = Math.max(0, messages.length - TAIL_MESSAGES);
-  if (list.scrollHeight - list.scrollTop - list.clientHeight > 1) {
+  const atTail = list.scrollHeight - list.scrollTop - list.clientHeight <= 1;
+  if (!atTail) {
     const top = list.getBoundingClientRect().top;
     for (const row of list.querySelectorAll<HTMLElement>(
       '[data-message-row-key^="msg:"][data-source-block-ids]',
@@ -84,6 +86,7 @@ function capture(
     }
   }
   return {
+    tailRecordId: atTail ? messages.at(-1)?.sourceRecordIds?.at(-1) : undefined,
     messages: messages.slice(start, start + READING_MESSAGES),
     position: { anchor, folds },
   };
