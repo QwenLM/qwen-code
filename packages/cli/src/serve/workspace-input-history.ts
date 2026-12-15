@@ -9,6 +9,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { atomicWriteFile } from '@qwen-code/qwen-code-core/atomicFileWrite';
+import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   MAX_INPUT_HISTORY_ENTRIES,
   MAX_INPUT_HISTORY_ENTRY_CHARS,
@@ -374,7 +375,8 @@ export async function appendWorkspaceInputHistory(
   const trimmed = rawEntry.trim();
   if (
     trimmed.length === 0 ||
-    trimmed.length > MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS
+    trimmed.length > MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS ||
+    (kind === 'prompt' && source === 'session' && parseAsyncUserReply(trimmed))
   ) {
     return null;
   }
