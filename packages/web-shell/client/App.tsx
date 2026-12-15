@@ -708,9 +708,11 @@ import {
 import { CapacityRecoveryDialog } from './components/workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from './hooks/useCapacityRecovery';
 import {
+  getWorktreeGitLockedError,
   isAcpChildCapacityError,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
+import { formatWorktreeGitLockedMessage } from './daemon/session/worktree-lock-error.js';
 import { branchSavedSession } from './daemon/session/branch-saved-session';
 import { mapSupportedCommands } from './daemon/session/mappers';
 import {
@@ -14062,6 +14064,13 @@ export function App({
         pushToast('warning', message);
         return;
       }
+      const worktreeGitLock = getWorktreeGitLockedError(error);
+      if (worktreeGitLock) {
+        const message = formatWorktreeGitLockedMessage(t, worktreeGitLock);
+        console.error('[web-shell]', message, error);
+        pushToast(worktreeGitLock.stale ? 'error' : 'warning', message);
+        return;
+      }
       const includeLocalizedContext =
         includeErrorContext &&
         error instanceof Error &&
@@ -15903,7 +15912,9 @@ export function App({
           toastToneFromNotice(notice),
           notice.code === 'acp_child_capacity_exhausted'
             ? t('daemon.capacity.exhausted')
-            : notice.message,
+            : notice.code === 'worktree_git_locked' && notice.gitLock
+              ? formatWorktreeGitLockedMessage(t, notice.gitLock)
+              : notice.message,
         );
       } else if (notice.category !== 'lifecycle') {
         console.warn('[web-shell] daemon notice', notice);
