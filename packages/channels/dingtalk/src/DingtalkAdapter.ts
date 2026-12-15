@@ -109,6 +109,8 @@ interface DingTalkRichTextPart {
 
 interface DingTalkMessageContent {
   text?: string;
+  content?: string;
+  cardContent?: unknown;
   richText?: DingTalkRichTextPart[];
   downloadCode?: string;
   fileName?: string;
@@ -173,6 +175,46 @@ function nonEmptyString(value: unknown): string | undefined {
 
 function richTextPartType(part: DingTalkRichTextPart): string {
   return part.type || part.msgType || 'text';
+}
+
+function collectInteractiveCardText(value: unknown): string {
+  let root = value;
+  if (typeof root === 'string') {
+    try {
+      root = JSON.parse(root);
+    } catch {
+      return '';
+    }
+  }
+  const parts: string[] = [];
+  const stack: unknown[] = [root];
+  let visited = 0;
+  while (stack.length > 0 && visited < 1000) {
+    const node = stack.pop();
+    visited += 1;
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (let index = node.length - 1; index >= 0; index--) {
+        stack.push(node[index]);
+      }
+      continue;
+    }
+    const record = node as Record<string, unknown>;
+    if (record['elementType'] === 'TEXT') {
+      const text =
+        typeof record['value'] === 'string' ? record['value'].trim() : '';
+      if (text) parts.push(text);
+    }
+    const children = record['children'];
+    if (Array.isArray(children)) {
+      for (let index = children.length - 1; index >= 0; index--) {
+        stack.push(children[index]);
+      }
+    } else if (children && typeof children === 'object') {
+      stack.push(children);
+    }
+  }
+  return parts.join('\n').trim();
 }
 
 function parseJsonArray(value: unknown): unknown[] | undefined {
@@ -3319,8 +3361,6 @@ export class DingtalkChannel extends ChannelBase {
       const isReplyToBot =
         !!data.chatbotUserId && replied.senderId === data.chatbotUserId;
 
-      // Note: DingTalk doesn't include content for interactiveCard replies
-      // (bot responses sent via webhook). Only user message quotes have text.
       const text = this.summarizeRepliedContent(replied);
       const media: DingTalkQuotedMedia[] = [];
       const richText = replied.content?.richText;
@@ -3401,9 +3441,19 @@ export class DingtalkChannel extends ChannelBase {
     const msgType = replied.msgType;
     const content = replied.content;
 
-    // Direct text content
+    // Plain-text quotes carry the body in `content.content`; markdown quotes
+    // use `content.text`.
+    if (msgType === 'text' && typeof content?.content === 'string') {
+      const text = content.content.trim();
+      if (text) return text;
+    }
     if (content?.text?.trim()) {
       return content.text.trim();
+    }
+
+    if (msgType === 'interactiveCard') {
+      const cardText = collectInteractiveCardText(content?.cardContent);
+      if (cardText) return cardText;
     }
 
     // RichText: concatenate text parts, placeholder for images

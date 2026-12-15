@@ -7021,6 +7021,36 @@ describe('DingtalkChannel quoted media', () => {
     );
   });
 
+  it.each([
+    ['text', { content: 'compare these numbers' }, 'compare these numbers'],
+    ['markdown', { text: 'quoted **markdown**' }, 'quoted **markdown**'],
+    [
+      'interactiveCard',
+      {
+        cardContent: [
+          { elementType: 'TEXT', value: 'Deploy status' },
+          {
+            elementType: 'BOX',
+            children: [{ elementType: 'TEXT', value: 'OK' }],
+          },
+        ],
+      },
+      'Deploy status\nOK',
+    ],
+  ])(
+    'preserves quoted %s content',
+    async (msgType, content, referencedText) => {
+      const channel = createChannel();
+      replyToMedia(channel, msgType, content);
+      await vi.waitFor(() =>
+        expect(channel.handleInbound).toHaveBeenCalledOnce(),
+      );
+      expect(channel.handleInbound).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'inspect this', referencedText }),
+      );
+    },
+  );
+
   it('downloads a replied picture and attaches it to the prompt', async () => {
     const downloadCodes = mockMediaDownload(
       'image/png',
