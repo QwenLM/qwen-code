@@ -916,6 +916,104 @@ describe('POST /sessions/recovery/dismiss', () => {
     ).toHaveLength(1);
   });
 
+  it('resolves a case-variant session id and rejects it when the stored lowercase session is active', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID().toLowerCase();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    const ledgerPath = fixture.sessionService.getPromptLedgerPath(sessionId);
+    vi.mocked(fixture.runtime.bridge.getSessionSummary).mockImplementation(
+      (candidateId: string) => {
+        if (candidateId === sessionId) {
+          return {
+            hasActivePrompt: true,
+            pendingPromptCount: 0,
+          } as ReturnType<AcpSessionBridge['getSessionSummary']>;
+        }
+        throw new SessionNotFoundError(candidateId);
+      },
+    );
+    const upperSessionId = sessionId.toUpperCase();
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [
+          {
+            workspace: fixture.runtime.workspaceCwd,
+            sessionId: upperSessionId,
+          },
+        ],
+      });
+
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId: upperSessionId,
+      status: 'rejected',
+      code: 'session_active',
+    });
+    const entries = await readPromptLedgerEntriesAsync(ledgerPath);
+    expect(entries).toHaveLength(1);
+    expect(entries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(false);
+  });
+
+  it('dismisses with a case-variant session id using the canonical ledger path and invalidates the warm cache', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID().toLowerCase();
+    const realNow = Date.now();
+    fixture.seed(sessionId, [inFlight('p1', realNow - 5000)]);
+    const upperSessionId = sessionId.toUpperCase();
+
+    const virtualNow = realNow + 60_000;
+    const cache = new RestartRecoveryCache({
+      watchDirectory: null,
+      now: () => virtualNow,
+    });
+    try {
+      const before = await cache.scan({
+        sessionService: fixture.sessionService,
+        sinceMs: virtualNow - 24 * 60 * 60 * 1000,
+      });
+      expect(before.map((item) => item.sessionId)).toEqual([sessionId]);
+
+      const res = await request(fixture.app)
+        .post('/sessions/recovery/dismiss')
+        .send({
+          sessions: [
+            {
+              workspace: fixture.runtime.workspaceCwd,
+              sessionId: upperSessionId,
+            },
+          ],
+        });
+      expect(res.body.results[0]).toEqual({
+        workspace: fixture.runtime.workspaceCwd,
+        sessionId: upperSessionId,
+        status: 'dismissed',
+      });
+
+      const after = await cache.scan({
+        sessionService: fixture.sessionService,
+        sinceMs: virtualNow - 24 * 60 * 60 * 1000,
+      });
+      expect(after).toEqual([]);
+    } finally {
+      cache.close();
+    }
+
+    const scanAfter = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceCwd] });
+    expect(
+      scanAfter.body.workspaces[0].items.map(
+        (item: { sessionId: string }) => item.sessionId,
+      ),
+    ).not.toContain(sessionId);
+    const entries = await readPromptLedgerEntriesAsync(
+      fixture.sessionService.getPromptLedgerPath(sessionId),
+    );
+    expect(entries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(true);
+  });
+
   it('holds the archive shared lock while appending the dismissal watermark', async () => {
     const fixture = makeFixture();
     const sessionId = randomUUID();

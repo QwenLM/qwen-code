@@ -9,13 +9,18 @@ import { z } from 'zod';
 import { appendPromptLedgerRecoveryDismissedAsync } from '@qwen-code/acp-bridge/promptLedger';
 import { addDaemonRequestAttribute } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
-import { SessionArchivingError } from '../acp-session-bridge.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
+import {
+  SessionArchivingError,
+  SessionConflictError,
+} from '../acp-session-bridge.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { notifyRestartRecoveryLedgerChanged } from '../restart-recovery-cache.js';
 import { readRestartRecoveryState } from '../restart-recovery-scan.js';
 import { errorMessage } from '../server/error-response.js';
 import {
   DaemonDrainingError,
+  resolveSessionIdForRestore,
   type SessionArchiveCoordinator,
 } from '../server/session-archive.js';
 import { parseVirtualSubagentSessionId } from '../virtual-subagent-sessions.js';
@@ -97,15 +102,19 @@ export function registerRestartRecoveryDismissRoute(
 
   const isLiveSessionActive = (
     runtime: WorkspaceRuntime,
-    sessionId: string,
+    sessionIds: readonly string[],
   ): boolean => {
-    try {
-      const summary = runtime.bridge.getSessionSummary(sessionId);
-      return summary.hasActivePrompt || (summary.pendingPromptCount ?? 0) > 0;
-    } catch (error) {
-      if (isSessionNotFoundError(error)) return false;
-      throw error;
+    for (const sessionId of sessionIds) {
+      try {
+        const summary = runtime.bridge.getSessionSummary(sessionId);
+        if (summary.hasActivePrompt || (summary.pendingPromptCount ?? 0) > 0) {
+          return true;
+        }
+      } catch (error) {
+        if (!isSessionNotFoundError(error)) throw error;
+      }
     }
+    return false;
   };
 
   app.post(
@@ -190,13 +199,48 @@ export function registerRestartRecoveryDismissRoute(
               code: 'workspace_runtime_unavailable',
             };
           }
-          if (isLiveSessionActive(runtime, requested.sessionId)) {
-            return { ...base, status: 'rejected', code: 'session_active' };
-          }
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
-          const ledgerPath = sessionService.getPromptLedgerPath(
+          let storedSessionId: string | undefined;
+          try {
+            storedSessionId = await resolveSessionIdForRestore(
+              sessionService,
+              requested.sessionId,
+            );
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+            if (error instanceof SessionConflictError) {
+              return {
+                ...base,
+                status: 'rejected',
+                code: 'invalid_session_id',
+              };
+            }
+            throw error;
+          }
+          controller.signal.throwIfAborted();
+          if (!isCurrent()) {
+            return {
+              ...base,
+              status: 'error',
+              code: 'workspace_runtime_unavailable',
+            };
+          }
+          const normalizedSessionId = normalizeSessionIdForLookup(
             requested.sessionId,
           );
+          const resolvedSessionId = storedSessionId ?? normalizedSessionId;
+          const liveCandidateIds = [
+            ...new Set([
+              requested.sessionId,
+              normalizedSessionId,
+              ...(storedSessionId === undefined ? [] : [storedSessionId]),
+            ]),
+          ];
+          if (isLiveSessionActive(runtime, liveCandidateIds)) {
+            return { ...base, status: 'rejected', code: 'session_active' };
+          }
+          const ledgerPath =
+            sessionService.getPromptLedgerPath(resolvedSessionId);
           const state = await readRestartRecoveryState(
             ledgerPath,
             controller.signal,
@@ -213,7 +257,7 @@ export function registerRestartRecoveryDismissRoute(
             await inspectRestartRecoverySession(
               runtime,
               sessionService,
-              requested.sessionId,
+              resolvedSessionId,
               controller.signal,
             );
           if (!isCurrent()) {
@@ -237,7 +281,7 @@ export function registerRestartRecoveryDismissRoute(
               code: 'metadata_unreadable',
             };
           }
-          if (isLiveSessionActive(runtime, requested.sessionId)) {
+          if (isLiveSessionActive(runtime, liveCandidateIds)) {
             return { ...base, status: 'rejected', code: 'session_active' };
           }
           controller.signal.throwIfAborted();
