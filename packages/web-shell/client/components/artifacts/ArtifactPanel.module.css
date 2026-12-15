@@ -1,4 +1,5 @@
 .panel {
+  position: relative;
   flex: 0 0 min(420px, 36vw);
   min-width: 320px;
   border-inline-start: 1px solid var(--border);
