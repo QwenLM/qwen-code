@@ -73,6 +73,32 @@ describe('TaskNotificationLeakFilter', () => {
       stripped: true,
     });
 
+    // A backslash-escaped backtick is a literal character rather than an
+    // inline-code delimiter, so it must not disable candidate detection.
+    const escapedBacktick =
+      'Use \\` here.\n' +
+      '</status>\n<summary>Example task completed.</summary>\n' +
+      '</task-notification>';
+    expect(run([escapedBacktick])).toEqual({
+      output: 'Use \\` here.',
+      stripped: true,
+    });
+    expect(run(byChar(escapedBacktick))).toEqual({
+      output: 'Use \\` here.',
+      stripped: true,
+    });
+
+    // The escape must not swallow a genuine delimiter: a code span holding a
+    // literal backslash still closes, so the tail after it is still a leak.
+    const backslashInsideSpan =
+      'Use `\\` here.\n' +
+      '</status>\n<summary>Example task completed.</summary>\n' +
+      '</task-notification>';
+    expect(run(byChar(backslashInsideSpan))).toEqual({
+      output: 'Use `\\` here.',
+      stripped: true,
+    });
+
     const afterClosedFence =
       'Output:\n```txt\nok\n```\n' +
       '<task-notification>\n<status>completed</status>\n</task-notification>';
@@ -189,6 +215,22 @@ describe('TaskNotificationLeakFilter', () => {
     expect(run(byChar(unindentedAfterHeading))).toEqual({
       output: '# Example',
       stripped: true,
+    });
+
+    // A closed fence likewise leaves no open paragraph to absorb an indented
+    // line, so an indented code block may follow it immediately.
+    const indentedAfterClosedFence =
+      '~~~txt\nok\n~~~\n' +
+      '    <task-notification>\n' +
+      '    <status>completed</status>\n' +
+      '    </task-notification>';
+    expect(run([indentedAfterClosedFence])).toEqual({
+      output: indentedAfterClosedFence,
+      stripped: false,
+    });
+    expect(run(byChar(indentedAfterClosedFence))).toEqual({
+      output: indentedAfterClosedFence,
+      stripped: false,
     });
   });
 

@@ -305,9 +305,10 @@ export class TaskNotificationLeakFilter {
   private pendingTicks = 0;
   private inIndentedCodeBlock = false;
   private currentLineIsHeading = false;
-  // CommonMark lets an indented code block follow a blank line or an ATX
-  // heading, but never a paragraph line.
+  // CommonMark lets an indented code block follow a blank line, an ATX heading
+  // or a closed fenced code block, but never a paragraph line.
   private previousLineAllowsIndentedCode = true;
+  private escapeNext = false;
   private atLineStart = true;
   private currentLineBlank = true;
   private lineIndent = 0;
@@ -656,12 +657,12 @@ export class TaskNotificationLeakFilter {
       if (ch === '\r') continue;
 
       if (ch === '\n') {
+        const closesFence =
+          this.fence !== null &&
+          (this.fenceLineState === 'run' || this.fenceLineState === 'trail') &&
+          this.fenceRunLen >= this.fence.length;
         if (this.fence !== null) {
-          if (
-            (this.fenceLineState === 'run' ||
-              this.fenceLineState === 'trail') &&
-            this.fenceRunLen >= this.fence.length
-          ) {
+          if (closesFence) {
             this.fence = null;
           }
         } else if (
@@ -690,15 +691,32 @@ export class TaskNotificationLeakFilter {
         }
 
         this.previousLineAllowsIndentedCode =
-          this.currentLineBlank || this.currentLineIsHeading;
+          this.currentLineBlank || this.currentLineIsHeading || closesFence;
         this.atLineStart = true;
         this.currentLineBlank = true;
         this.currentLineIsHeading = false;
         this.lineIndent = 0;
+        this.escapeNext = false;
         this.fenceLineState = 'none';
         this.fenceRunChar = null;
         this.fenceRunLen = 0;
         continue;
+      }
+
+      if (this.escapeNext) {
+        this.escapeNext = false;
+        continue;
+      }
+      // Outside code a backslash escapes the next character, so `\` is a
+      // literal backtick rather than an inline-code delimiter. A pending tick
+      // run means a span is opening, where backslashes are literal.
+      if (
+        ch === '\\' &&
+        this.fence === null &&
+        !this.inIndentedCodeBlock &&
+        this.pendingTicks === 0
+      ) {
+        this.escapeNext = true;
       }
 
       if (this.atLineStart) {
