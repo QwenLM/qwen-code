@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
@@ -7239,6 +7240,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
+  ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,

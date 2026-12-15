@@ -433,6 +433,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
     [
+      './client/care-mode/care-mode-messages.ts',
+      './client/care-mode/care-mode-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/artifacts/spreadsheet-messages.ts',
       './client/components/artifacts/spreadsheet-messages.transcript-stub.ts',
     ],

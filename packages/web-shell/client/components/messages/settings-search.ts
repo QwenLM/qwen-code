@@ -17,6 +17,7 @@ import {
 export type SettingsScope = 'workspace' | 'user';
 export type LocalSettingKey =
   | 'chatWidth'
+  | 'careMode'
   | 'arrowKeyHistory'
   | 'browserNotifications';
 export type SectionCardKey = 'live' | 'local-control';
@@ -167,6 +168,31 @@ export function matchesLocalSettingQuery(
   t: TranslateFn,
 ): boolean {
   if (!normalizedQuery) return true;
+  if (localKey === 'careMode') {
+    const terms = [
+      'ui.careMode',
+      'builtin:care-mode',
+      'care mode',
+      '关怀模式',
+      '關懷模式',
+      '老年',
+      '长辈',
+      '适老',
+      '大字',
+      '高对比',
+      'accessibility',
+      'senior',
+      'elderly',
+      'high contrast',
+      t('careMode.title'),
+      t('careMode.description'),
+      t('careMode.feature.largeText'),
+      t('careMode.feature.highContrast'),
+      t('careMode.feature.largeTargets'),
+      t('careMode.feature.visibleActions'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
   if (localKey === 'chatWidth') {
     const terms = [
       'ui.chatWidth',
