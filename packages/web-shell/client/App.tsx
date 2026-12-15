@@ -27138,6 +27138,8 @@ export function App({
     reviewChanges,
     selectedReviewPath,
     workspaceCwd: panelWorkspaceCwd || '',
+    currentSessionId: connection.sessionId ?? undefined,
+    currentModel: currentModel || undefined,
     loading: artifactsLoading,
     restoring: artifactPanelRestoring,
     error: artifactsError,
@@ -31247,6 +31249,7 @@ export function App({
                             sessionId={connection.sessionId}
                             loadStats={loadComposerUsageStats}
                             refreshSignal={connection.tokenCount}
+                            currentModel={currentModel || undefined}
                             running={
                               streamingState !== 'idle' ||
                               sessionHasActivePrompt ||
