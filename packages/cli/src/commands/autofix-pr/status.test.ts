@@ -944,7 +944,10 @@ describe('runStatus', () => {
 
   it('runStatusAsync matches runStatus({ git: false }) across valid watches, gate cursors, fix markers, and unreadable entries', async () => {
     commitBase();
-    const p7 = write(7, { preparedAt: '2026-10-20T00:00:00.000Z' });
+    const p7 = write(7, {
+      preparedAt: '2026-10-20T00:00:00.000Z',
+      autonomous: true,
+    });
     writeGateCursor(p7.gatePath, {
       version: 1,
       host: 'github.com',
