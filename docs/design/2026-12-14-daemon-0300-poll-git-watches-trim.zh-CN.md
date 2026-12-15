@@ -2,7 +2,7 @@
 
 [English](2026-12-14-daemon-0300-poll-git-watches-trim.md) | [简体中文](2026-12-14-daemon-0300-poll-git-watches-trim.zh-CN.md)
 
-状态：已提议（随本 PR 实现）
+状态：已实现并合入 [#20495](https://github.com/QwenLM/qwen-code/pull/20495)（`ef1ea8aed4ac`）。
 日期：2026-12-14
 基线：`d5c5d3df46279bb0c850eea74b6e5ce154845d1e`
 
