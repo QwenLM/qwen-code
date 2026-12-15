@@ -113,6 +113,7 @@ import type {
 import type { Status } from '../core/coreToolScheduler.js';
 import type { AgentResultDisplay, FileDiff } from '../tools/tools.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
+import { slimUiTelemetryEventForPersistence } from './ui-telemetry-persistence-slim.js';
 import type {
   FileHistorySnapshot,
   SerializedFileHistorySnapshot,
@@ -4935,7 +4936,7 @@ export class ChatRecordingService {
         type: 'system',
         subtype: 'ui_telemetry',
         systemPayload: {
-          uiEvent,
+          uiEvent: slimUiTelemetryEventForPersistence(uiEvent),
           ...(rootAgentPromptId ? { rootAgentPromptId } : {}),
           ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
           ...(rootOwner?.legacyLaunchId
