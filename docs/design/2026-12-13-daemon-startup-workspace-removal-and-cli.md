@@ -74,7 +74,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
 
 ## Constraints & Risks
 
-- **File-size guard:** the repo's TS guard is diff-scoped — a production file above 5,000 lines may grow by at most +30 net lines in one PR. Measured at this head, `run-qwen-serve.ts` is 11,968 lines and grows by +21 net, while `WebShellSidebar.tsx` is 11,373 lines and grows by 2 net, so the serve file is the tight one. New logic is placed in `daemon-discovery.ts`, `daemon-identity.ts`, `useWorkspaceRemoval.ts`, `workspaceOverviewModel.ts`, and `daemon-workspace.ts`.
+- **File-size guard:** the repo's TS guard is diff-scoped — a production file above 5,000 lines may grow by at most +30 net lines in one PR. Measured at this head, `run-qwen-serve.ts` is 11,968 lines and grows by +21 net, while `WebShellSidebar.tsx` is 11,358 lines and grows by 2 net, so the serve file is the tight one. New logic is placed in `daemon-discovery.ts`, `daemon-identity.ts`, `useWorkspaceRemoval.ts`, `workspaceOverviewModel.ts`, and `daemon-workspace.ts`.
 - **External supervisor restart:** If an operator runs `qwen serve` under systemd or a wrapper script that still passes `--workspace <removed>`, restarting via that supervisor will re-register the workspace. Both the Web Shell confirmation dialog and CLI stderr output explicitly call this out.
 
 ## Validation Plan & Acceptance Criteria
