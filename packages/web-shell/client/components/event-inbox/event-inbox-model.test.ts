@@ -23,6 +23,7 @@ import {
   MIN_INBOX_SPLIT_RATIO,
   reconcileEventInbox,
   resolveInboxNavigation,
+  resolveNextEventExcludingEntity,
   selectTabItems,
   type EventInboxAckMap,
 } from './event-inbox-model';
@@ -407,5 +408,126 @@ describe('event-inbox-model', () => {
     expect(clampInboxSplitRatio(0.1)).toBe(MIN_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.9)).toBe(MAX_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.45)).toBe(0.45);
+  });
+
+  it('does not stamp baseline items as live edges after an initial loading pass, but marks genuine transitions', () => {
+    const historicalIso = '2026-12-14T08:00:00.000Z';
+    const historicalMs = Date.parse(historicalIso);
+    const now = Date.parse('2026-12-14T10:00:00.000Z');
+
+    // Pass 1: cold loading state (catalog & status not arrived yet).
+    const loadingState = reconcileEventInbox(
+      createInitialEventInboxEngineState(),
+      {
+        cards: [],
+        daemonIssues: [],
+        ackMap: {},
+        now,
+        cardsLoaded: false,
+        issuesLoaded: false,
+      },
+    );
+    expect(loadingState.cardsInitialized).toBe(false);
+    expect(loadingState.issuesInitialized).toBe(false);
+
+    // Pass 2: baseline sessions & pre-existing daemon issue arrive.
+    const hydrated = reconcileEventInbox(loadingState, {
+      cards: [
+        makeCard({
+          sessionId: 'perm-base',
+          status: 'needsApproval',
+          hasActivePrompt: true,
+          updatedAt: historicalIso,
+        }),
+        makeCard({
+          sessionId: 'idle-soon-err',
+          status: 'idle',
+          updatedAt: historicalIso,
+        }),
+      ],
+      daemonIssues: [
+        {
+          code: 'channel_restore_failed',
+          severity: 'error',
+          message: 'Rate limit',
+          section: 'channels',
+        },
+      ],
+      ackMap: {},
+      now: now + 500,
+      cardsLoaded: true,
+      issuesLoaded: true,
+    });
+    const baseItems = selectTabItems(hydrated, 'inbox');
+    expect(baseItems).toHaveLength(2);
+    expect(baseItems.every((item) => item.isLiveEdge === false)).toBe(true);
+    expect(
+      baseItems.find((i) => i.kind === 'permission_requested')?.occurredAt,
+    ).toBe(historicalMs);
+
+    // Pass 3: genuine live transitions fire isLiveEdge=true with current now.
+    const liveTime = now + 10_000;
+    const transitioned = reconcileEventInbox(hydrated, {
+      cards: [
+        makeCard({
+          sessionId: 'perm-base',
+          status: 'needsApproval',
+          hasActivePrompt: true,
+          updatedAt: historicalIso,
+        }),
+        makeCard({
+          sessionId: 'idle-soon-err',
+          status: 'error',
+          updatedAt: historicalIso,
+        }),
+      ],
+      daemonIssues: [
+        {
+          code: 'channel_restore_failed',
+          severity: 'error',
+          message: 'Rate limit',
+          section: 'channels',
+        },
+        {
+          code: 'disk_low',
+          severity: 'warning',
+          message: 'Disk low',
+          section: 'disk',
+        },
+      ],
+      ackMap: {},
+      now: liveTime,
+      cardsLoaded: true,
+      issuesLoaded: true,
+    });
+    const nextItems = selectTabItems(transitioned, 'inbox');
+    const liveErr = nextItems.find((i) => i.kind === 'turn_errored');
+    const liveDisk = nextItems.find((i) => i.daemonIssue?.code === 'disk_low');
+    expect(liveErr?.isLiveEdge).toBe(true);
+    expect(liveErr?.occurredAt).toBe(liveTime);
+    expect(liveDisk?.isLiveEdge).toBe(true);
+    expect(liveDisk?.occurredAt).toBe(liveTime);
+  });
+
+  it('skips sibling events of the same session when resolving the next selection after archive', () => {
+    const items = [
+      { id: 'ws:/repo\0s1\0turn_errored', entityKey: 'ws:/repo\0s1' },
+      { id: 'ws:/repo\0s1\0pr_attention', entityKey: 'ws:/repo\0s1' },
+      { id: 'ws:/repo\0s2\0pr_attention', entityKey: 'ws:/repo\0s2' },
+    ];
+    expect(
+      resolveNextEventExcludingEntity(
+        items,
+        'ws:/repo\0s1\0turn_errored',
+        'ws:/repo\0s1',
+      ),
+    ).toBe('ws:/repo\0s2\0pr_attention');
+    expect(
+      resolveNextEventExcludingEntity(
+        items.slice(0, 2),
+        'ws:/repo\0s1\0turn_errored',
+        'ws:/repo\0s1',
+      ),
+    ).toBeUndefined();
   });
 });

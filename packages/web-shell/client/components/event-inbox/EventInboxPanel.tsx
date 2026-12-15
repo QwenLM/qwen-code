@@ -48,8 +48,6 @@ import { useSuspendDaemonSessionEventStream } from '../../daemon/session/session
 import { useI18n } from '../../i18n';
 import {
   SESSION_LIST_PAGE_SIZE,
-  SESSION_LIVE_STATE_BATCH_FEATURE,
-  SESSION_LIVE_STATE_FEATURE,
   SESSION_ORGANIZATION_FEATURE,
 } from '../../constants/sessions';
 import { useOtherWorkspaceSessions } from '../../hooks/useOtherWorkspaceSessions';
@@ -58,7 +56,6 @@ import {
   useSessionCatalogController,
   useWorkspaceLiveStateCoverage,
 } from '../../session-catalog/session-catalog-hooks';
-import { useWorkspaceSessionLiveState } from '../../session-catalog/workspace-session-live-state';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { workspaceLabelForCwd } from '../../utils/workspace';
 import { SessionPrBadge } from '../SessionPrBadge';
@@ -95,6 +92,7 @@ import {
   readInboxSplitRatio,
   reconcileEventInbox,
   resolveInboxNavigation,
+  resolveNextEventExcludingEntity,
   selectTabItems,
   writeInboxAckMap,
   writeInboxSplitRatio,
@@ -157,7 +155,6 @@ export interface EventInboxPanelProps {
   onOpenDaemonStatus?: () => void;
   includeOtherWorkspaces: boolean;
   workspaceCwd?: string;
-  manageLiveState?: boolean;
   onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
   hostLiveStateWorkspaceCwds?: readonly string[];
   sideSessionHost?: EventInboxSideSessionHost;
@@ -171,7 +168,6 @@ export function EventInboxPanel({
   onOpenDaemonStatus,
   includeOtherWorkspaces,
   workspaceCwd,
-  manageLiveState = false,
   onLiveStateWorkspaceCwdsChange,
   hostLiveStateWorkspaceCwds,
   sideSessionHost,
@@ -267,11 +263,6 @@ export function EventInboxPanel({
       .map((entry) => entry.cwd);
   }, [primaryCwd, visibleWorkspaces, workspaceCwd]);
 
-  const pollableLiveStateWorkspaceCwdSet = useMemo(
-    () => new Set(pollableLiveStateWorkspaceCwds),
-    [pollableLiveStateWorkspaceCwds],
-  );
-
   useLayoutEffect(() => {
     onLiveStateWorkspaceCwdsChange?.(pollableLiveStateWorkspaceCwds);
   }, [onLiveStateWorkspaceCwdsChange, pollableLiveStateWorkspaceCwds]);
@@ -279,26 +270,6 @@ export function EventInboxPanel({
     () => () => onLiveStateWorkspaceCwdsChange?.([]),
     [onLiveStateWorkspaceCwdsChange],
   );
-
-  const liveStateSupported =
-    connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) ??
-    false;
-  const liveStateBatchEnabled = Boolean(
-    connection.capabilities?.features?.includes(
-      SESSION_LIVE_STATE_BATCH_FEATURE,
-    ) && typeof workspace.client.getSessionsLiveState === 'function',
-  );
-  const ownLiveStateActive =
-    manageLiveState &&
-    liveStateSupported &&
-    pollableLiveStateWorkspaceCwds.length > 0;
-  useWorkspaceSessionLiveState(workspace.client, {
-    enabled: ownLiveStateActive,
-    batchEnabled: liveStateBatchEnabled,
-    pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    workspaceCwds: pollableLiveStateWorkspaceCwds,
-    groupWorkspaceCwds: [],
-  });
 
   const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
   const hostLiveStateWorkspaceCwdSet = useMemo(
@@ -308,18 +279,10 @@ export function EventInboxPanel({
   const isWorkspaceCoveredByLiveState = useCallback(
     (cwd: string | undefined): boolean => {
       if (!cwd) return false;
-      if (ownLiveStateActive && pollableLiveStateWorkspaceCwdSet.has(cwd)) {
-        return true;
-      }
       if (hostLiveStateWorkspaceCwdSet.has(cwd)) return true;
       return liveStateCoverage.isEnabled(cwd);
     },
-    [
-      hostLiveStateWorkspaceCwdSet,
-      liveStateCoverage,
-      ownLiveStateActive,
-      pollableLiveStateWorkspaceCwdSet,
-    ],
+    [hostLiveStateWorkspaceCwdSet, liveStateCoverage],
   );
 
   const scopedWorkspaceCwd = workspaceCwd || primaryCwd;
@@ -419,14 +382,23 @@ export function EventInboxPanel({
     };
   }, [reloadStandalone, standaloneSupported]);
 
-  const { report: statusReport, reload: reloadStatus } = useStatusReport({
+  const {
+    report: statusReport,
+    loading: statusLoading,
+    reload: reloadStatus,
+  } = useStatusReport({
     autoLoad: true,
     detail: 'summary',
+    incrementalMetrics: true,
   });
+  const statusLoadingRef = useRef(statusLoading);
+  statusLoadingRef.current = statusLoading;
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden' || statusLoadingRef.current) {
+        return;
+      }
       void reloadStatus();
     }, STATUS_SUMMARY_POLL_MS);
     return () => window.clearInterval(timer);
@@ -516,6 +488,8 @@ export function EventInboxPanel({
     [statusReport?.issues],
   );
 
+  const statusReportLoaded = statusReport !== undefined;
+
   useEffect(() => {
     setEngineState((prev) =>
       reconcileEventInbox(prev, {
@@ -523,9 +497,11 @@ export function EventInboxPanel({
         daemonIssues,
         ackMap,
         now: Date.now(),
+        cardsLoaded: !loading,
+        issuesLoaded: statusReportLoaded,
       }),
     );
-  }, [ackMap, cards, daemonIssues]);
+  }, [ackMap, cards, daemonIssues, loading, statusReportLoaded]);
 
   const [activeTab, setActiveTab] = useState<EventInboxTab>('inbox');
   const [filter, setFilter] = useState<EventInboxFilter>('all');
@@ -585,6 +561,19 @@ export function EventInboxPanel({
       hasStandalone,
     };
   }, [cards]);
+
+  useEffect(() => {
+    if (loading || workspaceFilter === ALL_WORKSPACES_FILTER) return;
+    if (workspaceFilter === STANDALONE_WORKSPACE_FILTER) {
+      if (!workspaceOptions.hasStandalone) {
+        setWorkspaceFilter(ALL_WORKSPACES_FILTER);
+      }
+      return;
+    }
+    if (!workspaceOptions.cwds.includes(workspaceFilter)) {
+      setWorkspaceFilter(ALL_WORKSPACES_FILTER);
+    }
+  }, [loading, workspaceFilter, workspaceOptions]);
 
   const workspaceLabelOf = useCallback(
     (cwd: string) => workspaceLabelForCwd(cwd, registeredWorkspaces),
@@ -763,12 +752,19 @@ export function EventInboxPanel({
       setActionError(null);
       try {
         // Close side pane first when archiving its own session so standalone
-        // archive does not race with an attached client.
+        // archive does not race with an attached client, and skip any sibling
+        // inbox events backed by the same session.
         if (
           mutation === 'archive' &&
           selectedItem?.card?.sessionId === card.sessionId
         ) {
-          selectEventById(navigation.nextId);
+          selectEventById(
+            resolveNextEventExcludingEntity(
+              visibleItems,
+              selectedEventId,
+              getSessionIdentity(card),
+            ),
+          );
         }
         await executeEventInboxSessionMutation(card, mutation, {
           currentClientId: connectionRef.current.clientId,
@@ -813,11 +809,14 @@ export function EventInboxPanel({
           },
         });
         if (mutation === 'archive' && card.isCurrent) {
-          await onCurrentSessionRemoved?.({
+          const cleared = await onCurrentSessionRemoved?.({
             sessionId: card.sessionId,
             workspaceCwd:
               card.sourceType === 'standalone' ? '' : card.workspaceCwd,
           });
+          if (cleared === false && mountedRef.current) {
+            setActionError(t('sidebar.newSessionFailed'));
+          }
         }
       } catch (err) {
         if (mountedRef.current) {
@@ -833,14 +832,15 @@ export function EventInboxPanel({
     [
       actionBusy,
       actions,
-      navigation.nextId,
       onCurrentSessionRemoved,
       primaryCwd,
       reloadStandalone,
       selectEventById,
+      selectedEventId,
       selectedItem?.card?.sessionId,
       sessionCatalogController,
       t,
+      visibleItems,
       workspace.client,
     ],
   );
@@ -848,19 +848,26 @@ export function EventInboxPanel({
   const handleTerminalArchived = useCallback(
     (archivedSessionId: string) => {
       if (selectedItem?.card?.sessionId === archivedSessionId) {
-        selectEventById(navigation.nextId);
+        selectEventById(
+          resolveNextEventExcludingEntity(
+            visibleItems,
+            selectedEventId,
+            getSessionIdentity(selectedItem.card),
+          ),
+        );
       }
       void reload();
       void reloadOther();
       void reloadStandalone();
     },
     [
-      navigation.nextId,
       reload,
       reloadOther,
       reloadStandalone,
       selectEventById,
-      selectedItem?.card?.sessionId,
+      selectedEventId,
+      selectedItem?.card,
+      visibleItems,
     ],
   );
 

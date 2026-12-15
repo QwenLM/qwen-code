@@ -62,7 +62,8 @@ export interface LiveCompletedRecord {
 }
 
 export interface EventInboxEngineState {
-  initialized: boolean;
+  cardsInitialized: boolean;
+  issuesInitialized: boolean;
   previousCards: Record<string, PreviousCardSnapshot>;
   runningSinceByEntity: Record<string, number>;
   liveCompletedByEntity: Record<string, LiveCompletedRecord>;
@@ -97,7 +98,8 @@ const KIND_RANK: Record<EventInboxKind, number> = {
 
 export function createInitialEventInboxEngineState(): EventInboxEngineState {
   return {
-    initialized: false,
+    cardsInitialized: false,
+    issuesInitialized: false,
     previousCards: {},
     runningSinceByEntity: {},
     liveCompletedByEntity: {},
@@ -258,11 +260,22 @@ export interface ReconcileEventInboxInput {
   daemonIssues?: readonly DaemonStatusReportIssue[];
   ackMap: Readonly<EventInboxAckMap>;
   now: number;
+  /** False while the initial session catalog fetch is still in flight. */
+  cardsLoaded?: boolean;
+  /** False while the initial daemon status summary has not arrived yet. */
+  issuesLoaded?: boolean;
 }
 
 export function reconcileEventInbox(
   prev: EventInboxEngineState,
-  { cards, daemonIssues = [], ackMap, now }: ReconcileEventInboxInput,
+  {
+    cards,
+    daemonIssues = [],
+    ackMap,
+    now,
+    cardsLoaded = true,
+    issuesLoaded = true,
+  }: ReconcileEventInboxInput,
 ): EventInboxEngineState {
   const nextPreviousCards: Record<string, PreviousCardSnapshot> = {};
   const nextRunningSince: Record<string, number> = {};
@@ -332,7 +345,7 @@ export function reconcileEventInbox(
     if (currentlyRunningLike || card.status === 'error') {
       completedRecord = undefined;
     } else if (
-      prev.initialized &&
+      prev.cardsInitialized &&
       prevSnap &&
       isRunningLike(prevSnap) &&
       card.status === 'idle'
@@ -352,7 +365,9 @@ export function reconcileEventInbox(
     // 1. P0: Waiting for permission approval.
     if (card.status === 'needsApproval') {
       const edgeTriggered =
-        prev.initialized && prevSnap?.status !== 'needsApproval';
+        prev.cardsInitialized &&
+        prevSnap !== undefined &&
+        prevSnap.status !== 'needsApproval';
       upsertEvent({
         id: makeEventInboxId(entityKey, 'permission_requested'),
         entityKey,
@@ -372,7 +387,9 @@ export function reconcileEventInbox(
     // 2. P0: Waiting for user question answer.
     if (card.status === 'askUserQuestion') {
       const edgeTriggered =
-        prev.initialized && prevSnap?.status !== 'askUserQuestion';
+        prev.cardsInitialized &&
+        prevSnap !== undefined &&
+        prevSnap.status !== 'askUserQuestion';
       upsertEvent({
         id: makeEventInboxId(entityKey, 'question_asked'),
         entityKey,
@@ -394,7 +411,10 @@ export function reconcileEventInbox(
       const kind: EventInboxKind = isChild
         ? 'sub_session_failed'
         : 'turn_errored';
-      const edgeTriggered = prev.initialized && prevSnap?.status !== 'error';
+      const edgeTriggered =
+        prev.cardsInitialized &&
+        prevSnap !== undefined &&
+        prevSnap.status !== 'error';
       upsertEvent({
         id: makeEventInboxId(entityKey, kind),
         entityKey,
@@ -435,7 +455,7 @@ export function reconcileEventInbox(
 
     // 5. P1 / P2: Bound PR signals (needs action, merged cleanup, merge ready).
     const prSignalChanged =
-      prev.initialized &&
+      prev.cardsInitialized &&
       prevSnap !== undefined &&
       prevSnap.prSignalKind !== card.prSummary?.kind;
     if (card.hasPrNeedsAction && card.prSummary) {
@@ -536,7 +556,7 @@ export function reconcileEventInbox(
   for (const issue of daemonIssues) {
     const entityKey = `daemon-issue:${issue.code}:${issue.section ?? ''}`;
     const id = makeEventInboxId(entityKey, 'daemon_issue');
-    const edgeTriggered = prev.initialized && !prev.rawActiveById[id];
+    const edgeTriggered = prev.issuesInitialized && !prev.rawActiveById[id];
     upsertEvent({
       id,
       entityKey,
@@ -558,19 +578,22 @@ export function reconcileEventInbox(
   // Ambient activity entries (`inInbox: false`, such as `background_running`)
   // are omitted so every completed turn does not flood Resolved with noise.
   const newlyResolved: ResolvedInboxItem[] = [];
-  if (prev.initialized) {
-    for (const [id, oldItem] of Object.entries(prev.rawActiveById)) {
-      if (
-        oldItem.inInbox &&
-        !nextRawActiveById[id] &&
-        !isEventAcked(oldItem, ackMap)
-      ) {
-        newlyResolved.push({
-          item: oldItem,
-          resolvedAt: now,
-          reason: 'auto_resolved',
-        });
-      }
+  for (const [id, oldItem] of Object.entries(prev.rawActiveById)) {
+    const domainInitialized =
+      oldItem.kind === 'daemon_issue'
+        ? prev.issuesInitialized
+        : prev.cardsInitialized;
+    if (
+      domainInitialized &&
+      oldItem.inInbox &&
+      !nextRawActiveById[id] &&
+      !isEventAcked(oldItem, ackMap)
+    ) {
+      newlyResolved.push({
+        item: oldItem,
+        resolvedAt: now,
+        reason: 'auto_resolved',
+      });
     }
   }
 
@@ -584,7 +607,9 @@ export function reconcileEventInbox(
     .sort(compareEventInboxItems);
 
   return {
-    initialized: true,
+    cardsInitialized: prev.cardsInitialized || cardsLoaded || cards.length > 0,
+    issuesInitialized:
+      prev.issuesInitialized || issuesLoaded || daemonIssues.length > 0,
     previousCards: nextPreviousCards,
     runningSinceByEntity: nextRunningSince,
     liveCompletedByEntity: nextLiveCompleted,
@@ -806,4 +831,30 @@ export function resolveInboxNavigation(
     previousId: index > 0 ? items[index - 1]?.id : undefined,
     nextId: index + 1 < total ? items[index + 1]?.id : undefined,
   };
+}
+
+/**
+ * Picks the next visible event whose `entityKey` differs from `excludedEntityKey`,
+ * so archiving a session with multiple inbox events never re-mounts the session
+ * being archived.
+ */
+export function resolveNextEventExcludingEntity(
+  items: readonly Pick<EventInboxItem, 'id' | 'entityKey'>[],
+  selectedId: string | undefined,
+  excludedEntityKey: string,
+): string | undefined {
+  const remaining = items.filter(
+    (item) => item.entityKey !== excludedEntityKey,
+  );
+  if (remaining.length === 0) return undefined;
+  const currentIndex = selectedId
+    ? items.findIndex((item) => item.id === selectedId)
+    : -1;
+  if (currentIndex === -1) return remaining[0]?.id;
+  for (let i = currentIndex + 1; i < items.length; i += 1) {
+    if (items[i]!.entityKey !== excludedEntityKey) {
+      return items[i]!.id;
+    }
+  }
+  return remaining[remaining.length - 1]?.id;
 }

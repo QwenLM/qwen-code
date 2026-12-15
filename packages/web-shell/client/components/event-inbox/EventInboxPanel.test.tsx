@@ -119,6 +119,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => mockActions,
   useStatusReport: () => ({
     report: mocks.statusReport,
+    loading: false,
     reload: mocks.reloadStatus,
   }),
   useSession: () => {
@@ -204,10 +205,6 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useWorkspaceLiveStateCoverage: () => mockLiveStateCoverage,
 }));
 
-vi.mock('../../session-catalog/workspace-session-live-state', () => ({
-  useWorkspaceSessionLiveState: () => undefined,
-}));
-
 vi.mock('../ChatPane', () => ({
   ChatPane: ({
     sessionId,
@@ -284,6 +281,8 @@ describe('EventInboxPanel', () => {
       'session_archive',
       STANDALONE_SESSIONS_CAPABILITY,
     ];
+    mocks.outerConnection.sessionId = 'sess-perm';
+    mocks.outerConnection.workspaceCwd = '/repo/alpha';
     mocks.suspendOuterSseCalls = [];
     mocks.mountedProviders = [];
     mocks.unmountedProviders = [];
@@ -688,5 +687,108 @@ describe('EventInboxPanel', () => {
     expect(splitter.getAttribute('aria-valuenow')).toBe('43');
     fireEvent.keyDown(splitter, { key: 'Home' });
     expect(splitter.getAttribute('aria-valuenow')).toBe('40');
+  });
+
+  it('skips sibling events of the same session on archive, reports current-session removal failure, and resets stale workspace filter', async () => {
+    const onCurrentSessionRemoved = vi.fn().mockResolvedValue(false);
+    mocks.outerConnection.sessionId = 'multi-1';
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'multi-1',
+        displayName: 'Multi Event Current',
+        hasTurnError: true,
+        prs: [
+          {
+            number: 20619,
+            url: 'https://github.com/QwenLM/qwen-code/pull/20619',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-14T10:00:00.000Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+    ];
+    mocks.otherSessions = [
+      makeSession({
+        sessionId: 'beta-err',
+        displayName: 'Beta PR Attention',
+        workspaceCwd: '/repo/beta',
+        updatedAt: '2026-12-14T09:00:00.000Z',
+        prs: [
+          {
+            number: 20620,
+            url: 'https://github.com/QwenLM/qwen-code/pull/20620',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-14T09:00:00.000Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+    ];
+
+    const { rerender } = render(
+      <I18nProvider language="en">
+        <EventInboxPanel
+          includeOtherWorkspaces
+          onOpenSession={vi.fn()}
+          onCurrentSessionRemoved={onCurrentSessionRemoved}
+        />
+      </I18nProvider>,
+    );
+
+    const cards = await screen.findAllByTestId('event-inbox-card');
+    expect(cards).toHaveLength(3);
+    // Select multi-1's turn_errored card and archive it from the right pane.
+    const multiErrCard = cards.find(
+      (c) =>
+        c.getAttribute('data-event-kind') === 'turn_errored' &&
+        c.textContent?.includes('Multi Event Current'),
+    )!;
+    fireEvent.click(multiErrCard);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('multi-1');
+    });
+
+    fireEvent.click(screen.getByTestId('event-inbox-side-archive'));
+    // Must skip multi-1's sibling pr_attention card and advance to beta-err.
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('beta-err');
+      expect(onCurrentSessionRemoved).toHaveBeenCalledWith({
+        sessionId: 'multi-1',
+        workspaceCwd: '/repo/alpha',
+      });
+      expect(screen.getByTestId('event-inbox-side-error')).toBeTruthy();
+    });
+
+    // Filter to /repo/beta, then remove /repo/beta sessions -> filter resets to All workspaces.
+    const wsSelect = screen.getByTestId(
+      'event-inbox-workspace-filter',
+    ) as HTMLSelectElement;
+    fireEvent.change(wsSelect, { target: { value: '/repo/beta' } });
+    expect(wsSelect.value).toBe('/repo/beta');
+
+    mocks.otherSessions = [];
+    rerender(
+      <I18nProvider language="en">
+        <EventInboxPanel
+          includeOtherWorkspaces
+          onOpenSession={vi.fn()}
+          onCurrentSessionRemoved={onCurrentSessionRemoved}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(2);
+    });
   });
 });
