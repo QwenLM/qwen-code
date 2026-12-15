@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/settings",
   "private": true,
-  "version": "0.30.2",
+  "version": "0.30.2-nightly.20261215.5091f3fd",
   "description": "The settings layer of Qwen Code",
   "repository": {
     "type": "git",
