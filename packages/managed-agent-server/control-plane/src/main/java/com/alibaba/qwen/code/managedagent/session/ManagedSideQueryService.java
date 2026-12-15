@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryMo
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSideQueries;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import jakarta.annotation.PreDestroy;
@@ -67,7 +68,13 @@ public class ManagedSideQueryService {
     }
 
     public Context context(String tenant, String actor, String session) {
-        var context = queries.context(tenant, actor, session);
+        return context(tenant, actor, null, session);
+    }
+
+    public Context context(String tenant, String actor, SessionPrincipal principal, String session) {
+        var context = principal == null
+                ? queries.context(tenant, actor, session)
+                : queries.context(tenant, actor, principal, session);
         boolean generation = context.generationAvailable() && available();
         String reason = context.unavailableReason();
         if (context.generationAvailable() && !generation) {
@@ -79,7 +86,13 @@ public class ManagedSideQueryService {
     }
 
     public Query create(String tenant, String actor, String session, Create request) {
-        var admitted = queries.admit(tenant, actor, session, request, available());
+        return create(tenant, actor, null, session, request);
+    }
+
+    public Query create(String tenant, String actor, SessionPrincipal principal, String session, Create request) {
+        var admitted = principal == null
+                ? queries.admit(tenant, actor, session, request, available())
+                : queries.admit(tenant, actor, principal, session, request, available());
         if (admitted.dispatch()) {
             Query query = admitted.query();
             try {
@@ -89,7 +102,9 @@ public class ManagedSideQueryService {
                 interrupt(tenant, session, query.queryId(), "side_query_dispatch_interrupted");
             }
         }
-        return queries.get(tenant, actor, session, admitted.query().queryId());
+        return principal == null
+                ? queries.get(tenant, actor, session, admitted.query().queryId())
+                : queries.get(tenant, actor, principal, session, admitted.query().queryId());
     }
 
     private void dispatch(String tenant, String actor, String session, Query query, TraceContext admission) {
@@ -156,15 +171,33 @@ public class ManagedSideQueryService {
     }
 
     public Query get(String tenant, String actor, String session, String query) {
-        return queries.get(tenant, actor, session, query);
+        return get(tenant, actor, null, session, query);
+    }
+
+    public Query get(String tenant, String actor, SessionPrincipal principal, String session, String query) {
+        return principal == null
+                ? queries.get(tenant, actor, session, query)
+                : queries.get(tenant, actor, principal, session, query);
     }
 
     public Page list(String tenant, String actor, String session, String cursor, int limit) {
-        return queries.list(tenant, actor, session, cursor, limit);
+        return list(tenant, actor, null, session, cursor, limit);
+    }
+
+    public Page list(String tenant, String actor, SessionPrincipal principal, String session, String cursor, int limit) {
+        return principal == null
+                ? queries.list(tenant, actor, session, cursor, limit)
+                : queries.list(tenant, actor, principal, session, cursor, limit);
     }
 
     public Query cancel(String tenant, String actor, String session, String query) {
-        Query cancelled = queries.cancel(tenant, actor, session, query);
+        return cancel(tenant, actor, null, session, query);
+    }
+
+    public Query cancel(String tenant, String actor, SessionPrincipal principal, String session, String query) {
+        Query cancelled = principal == null
+                ? queries.cancel(tenant, actor, session, query)
+                : queries.cancel(tenant, actor, principal, session, query);
         var execution = executions.get(query);
         if (execution != null) {
             dispatchAbort(() -> abort(execution));

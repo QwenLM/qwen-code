@@ -6,31 +6,32 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * The immutable, verified owner of a non-Workspace Session: the tenant, the
- * user and the DataAgent business actor subject. It is always constructed at
- * a trusted boundary from the verified request context and never from a
- * client body. A null {@code actorSubjectId} means the caller provably
- * carries no business actor; an empty one is rejected.
+ * user and an optional business actor subject. It is always constructed at a
+ * trusted boundary from the verified request context and never from a client
+ * body. A null {@code actorSubjectId} means the caller carries no business
+ * actor; an empty or blank one is rejected.
  */
 public record SessionPrincipal(String tenantId, String userId,
         String actorSubjectId) {
-    // The ownership columns hold 1024 bytes each. Keep headroom for a
-    // future signed encoding while bounding every principal component.
-    private static final int MAX_COMPONENT_BYTES = 512;
+    private static final int MAX_TENANT_CODE_POINTS = 36;
+    private static final int MAX_USER_CODE_POINTS = 36;
+    private static final int MAX_SUBJECT_CODE_POINTS = 255;
 
     public SessionPrincipal {
         if (tenantId == null || tenantId.isBlank()
                 || userId == null || userId.isBlank()) {
             throw actorRequired();
         }
-        checkComponent("tenant", tenantId);
-        checkComponent("actor", userId);
+        checkComponent("tenant", tenantId, MAX_TENANT_CODE_POINTS);
+        checkComponent("actor", userId, MAX_USER_CODE_POINTS);
         if (actorSubjectId != null) {
             if (actorSubjectId.isBlank()) {
                 throw new ManagedAgentException(400,
                         "invalid_actor",
                         "An actor subject must not be empty or blank.");
             }
-            checkComponent("actor subject", actorSubjectId);
+            checkComponent("actor subject", actorSubjectId,
+                    MAX_SUBJECT_CODE_POINTS);
         }
     }
 
@@ -51,14 +52,11 @@ public record SessionPrincipal(String tenantId, String userId,
     }
 
     /**
-     * The receipt actor stamp for a principal-carried entry. 合并 main 的
-     * de-hash（#18058）后 stamp 必须适配 VARCHAR(36) 的 actor 列：
-     * 无 business actor 的 principal 与 raw twin 完全同形（raw userId 字节，
-     * 滚动部署下两种写入臂互相应答）；携带 subject 的 principal 写入
-     * "p:" + sha256 前 32 位 的定长摘要。携带 subject 的 replay 宽准入
-     * 不再从 stamp 反解 userId，而由 ma_session_principal 所有权行承担
-     * （行本就是唯一权威）；raw actor 与带 subject 的 principal 在所有权
-     * 门禁处本就不能互换，回执层无需再放行。
+     * The receipt actor stamp for a principal-carried entry, sized to fit
+     * {@code VARCHAR(36)} actor columns. A subject-less principal uses the raw
+     * UTF-8 user id so rolling deploys interoperate with raw-actor paths; a
+     * subject-bearing principal writes a fixed-width {@code "p:" + sha256[:32]}
+     * digest, with ownership authority enforced by {@code ma_session_principal}.
      */
     public byte[] receiptActorKey() {
         if (!actorPresent()) {
@@ -105,7 +103,7 @@ public record SessionPrincipal(String tenantId, String userId,
                 break;
             }
         }
-        // 摘要 stamp（"p:" 前缀）不可逆解：带 subject 的宽准入由所有权行承担。
+        // Digest stamps ("p:" prefix) are one-way; ownership rows enforce subject isolation.
         if (stamp.length >= 2 && stamp[0] == 'p' && stamp[1] == ':') {
             return null;
         }
@@ -123,7 +121,8 @@ public record SessionPrincipal(String tenantId, String userId,
         return userId;
     }
 
-    private static void checkComponent(String name, String value) {
+    private static void checkComponent(String name, String value,
+            int maxCodePoints) {
         for (int index = 0; index < value.length(); index++) {
             char character = value.charAt(index);
             if (character <= 0x1f || (character >= 0x7f && character <= 0x9f)) {
@@ -132,8 +131,7 @@ public record SessionPrincipal(String tenantId, String userId,
                         "The " + name + " must not contain control characters.");
             }
         }
-        if (value.getBytes(StandardCharsets.UTF_8).length
-                > MAX_COMPONENT_BYTES) {
+        if (value.codePointCount(0, value.length()) > maxCodePoints) {
             throw new ManagedAgentException(400,
                     "invalid_actor",
                     "The " + name + " is too long.");

@@ -29,21 +29,23 @@ public final class ManagedSessionPrincipal {
             String sessionId, SessionPrincipal principal, long now) {
         Objects.requireNonNull(principal, "principal");
         jdbc.update("INSERT INTO ma_session_principal (tenant_id, session_id,"
-                        + " version, user_id, actor_present, actor_subject_id,"
-                        + " gmt_create) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        + " version, user_id, is_actor_present,"
+                        + " actor_subject_id, gmt_create)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 tenantId, sessionId, VERSION, principal.userId(),
-                principal.actorPresent(), principal.actorSubjectId(), now);
+                principal.actorPresent() ? 1 : 0, principal.actorSubjectId(),
+                now);
     }
 
     /** The ownership row of the Session, or null when none was written. */
     public static Row find(JdbcTemplate jdbc, String tenantId,
             String sessionId) {
         List<Row> rows = jdbc.query(
-                "SELECT version, user_id, actor_present, actor_subject_id"
+                "SELECT version, user_id, is_actor_present, actor_subject_id"
                         + " FROM ma_session_principal WHERE tenant_id = ?"
                         + " AND session_id = ?",
                 (result, index) -> new Row(result.getInt(1),
-                        result.getString(2), result.getBoolean(3),
+                        result.getString(2), result.getInt(3) != 0,
                         result.getString(4)),
                 tenantId, sessionId);
         return rows.isEmpty() ? null : rows.getFirst();
@@ -119,6 +121,25 @@ public final class ManagedSessionPrincipal {
     }
 
     /**
+     * Raw-actor twin of {@link #permits}: a present row only admits an
+     * actor-absent row matching {@code actorId}; a row-less Session is open
+     * unless marked as principal-created.
+     */
+    public static boolean permitsRawActor(JdbcTemplate jdbc, String tenantId,
+            String sessionId, String actorId) {
+        AuthorityRow authority = fetchAuthority(jdbc, tenantId, sessionId);
+        if (authority == null) {
+            return true;
+        }
+        Row row = authority.row();
+        if (row != null) {
+            return row.version() == VERSION && !row.actorPresent()
+                    && Objects.equals(row.userId(), actorId);
+        }
+        return authority.principalCreated() == 0;
+    }
+
+    /**
      * The unified write authority over an unbound Session; identical to the
      * read authority. A legacy Session has no per-actor mutation gate, so the
      * row — when present — is the only authority that distinguishes callers.
@@ -176,22 +197,22 @@ public final class ManagedSessionPrincipal {
 
     private static AuthorityRow fetchAuthority(JdbcTemplate jdbc,
             String tenantId, String sessionId) {
-        // One statement for the whole authority question (R6-6): the row
-        // left-joined with the legacy-creation mark. A present row is the
-        // sole authority; only a row-less Session consults the mark, so the
-        // hot unbound read no longer pays a second round trip. The receipt
-        // subquery binds the raw tenant id so idx_ma_receipt_session
-        // (namespace, tenant_id, session_id) is usable (R1-15)。
+        // One statement for the whole authority question: a present ownership
+        // row is the sole authority, so skip the receipt check entirely when
+        // p.version is present and short-circuit with EXISTS otherwise.
         List<AuthorityRow> rows = jdbc.query(
-                "SELECT p.version, p.user_id, p.actor_present,"
-                        + " p.actor_subject_id, (SELECT COUNT(*) FROM"
-                        + " ma_request_receipt r WHERE r.namespace ="
-                        + " 'SESSION_COMMAND' AND r.tenant_id = ? AND"
-                        + " r.session_id = ? AND r.operation ="
-                        + " 'CREATE_SESSION' AND r.actor_id IS NOT NULL AND"
-                        + " LENGTH(r.actor_id) > 0 AND"
-                        + " (ms.creator_actor_key IS NULL OR"
-                        + " r.actor_id <> ms.creator_actor_key))"
+                "SELECT p.version, p.user_id, p.is_actor_present,"
+                        + " p.actor_subject_id,"
+                        + " CASE WHEN p.version IS NOT NULL THEN 0"
+                        + " WHEN EXISTS (SELECT 1 FROM ma_request_receipt r"
+                        + " WHERE r.namespace = 'SESSION_COMMAND'"
+                        + " AND r.tenant_id = ? AND r.session_id = ?"
+                        + " AND r.operation = 'CREATE_SESSION'"
+                        + " AND r.actor_id IS NOT NULL"
+                        + " AND LENGTH(r.actor_id) > 0"
+                        + " AND (ms.creator_actor_key IS NULL"
+                        + " OR r.actor_id <> ms.creator_actor_key))"
+                        + " THEN 1 ELSE 0 END"
                         + " FROM ma_session ms LEFT JOIN ma_session_principal p"
                         + " ON p.tenant_id = ms.tenant_id AND"
                         + " p.session_id = ms.session_id"
@@ -200,7 +221,7 @@ public final class ManagedSessionPrincipal {
                         result.getObject(1) == null ? null
                                 : new Row(result.getInt(1),
                                         result.getString(2),
-                                        result.getBoolean(3),
+                                        result.getInt(3) != 0,
                                         result.getString(4)),
                         result.getInt(5)),
                 tenantId, sessionId, tenantId, sessionId);

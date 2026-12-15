@@ -1750,73 +1750,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
 
     private CompletionStage<SessionContext> acquireNewSession(
             RuntimeSession session, RuntimeBindingRecord pinned, AtomicBoolean freshlyAcquired) {
-        RuntimeProvisionRequest request = provisionRequest(
-                session.getScope(), session.getHarnessSessionId());
-        CompletionStage<BindingContext> selected = RuntimeBrokerSupport.selectBinding(bindingProvisioning, bindingRegistry, request, pinned);
-        return selected.thenCompose(binding -> {
-            if (pinned != null && !pinned.sameIdentity(binding.record())) {
-                throw conflict("runtime_binding_changed", "The selected Runtime generation changed");
-            }
-            RuntimeSessionRecord candidate = new RuntimeSessionRecord(
-                    session, binding.record().getBindingId(),
-                    binding.record().getGeneration(),
-                    RuntimeSessionRecord.State.ACQUIRING, 0,
-                    clock.instant());
-            RuntimeSessionRecord stored;
-            try {
-                stored = bindingRepository.admitSession(sessionRepository, candidate);
-            } catch (IllegalArgumentException exception) {
-                throw conflict("runtime_session_conflict",
-                        "runtimeSessionId belongs to another Session",
-                        exception);
-            }
-            if (!stored.sameIdentity(candidate)) {
-                throw conflict("runtime_session_conflict",
-                        "runtimeSessionId belongs to another Session");
-            }
-            SessionContext context = new SessionContext(session,
-                    binding.record(), binding.lease());
-            if (stored.getState() == RuntimeSessionRecord.State.READY) {
-                return executionRecovery.scanExecutions(context, stored, null);
-            }
-            if (stored.getState()
-                    != RuntimeSessionRecord.State.ACQUIRING) {
-                throw conflict("runtime_session_not_acquirable",
-                        "Runtime Session is not acquirable");
-            }
-            RuntimeSessionRecord expected = stored;
-            return mapFailure(safeStage(() -> transport.acquire(binding.lease(), session)),
-                    "runtime_session_acquire_failed",
-                    "Runtime Session acquisition failed")
-                    .handle((ignored, error) -> {
-                        if (error != null) {
-                            throw new CompletionException(unwrap(error));
-                        }
-                        RuntimeSessionRecord ready =
-                                sessionRepository.compareAndSet(expected,
-                                        expected.withState(
-                                                RuntimeSessionRecord.State
-                                                        .READY,
-                                                clock.instant()));
-                        if (ready == null) {
-                            RuntimeSessionRecord current = sessionRepository
-                                    .findById(session.getScope(),
-                                            session.getRuntimeSessionId());
-                            if (current == null
-                                    || !current.sameIdentity(candidate)
-                                    || current.getState()
-                                            != RuntimeSessionRecord.State
-                                                    .READY) {
-                                throw conflict(
-                                        "runtime_session_state_conflict",
-                                        "Runtime Session changed while it "
-                                                + "was being acquired");
-                            }
-                        }
-                        freshlyAcquired.set(true);
-                        return context;
-                    });
-        });
+        return RuntimeSessionAcquisition.acquireNewSession(session,
+                provisionRequest(session.getScope(), session.getHarnessSessionId()), pinned, freshlyAcquired,
+                bindingProvisioning, bindingRegistry, bindingRepository, sessionRepository, transport,
+                executionRecovery, clock);
     }
 
     /** Trusted maintenance of the saved generation; never resolves current authorization or provisions a replacement. */
@@ -1824,7 +1761,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return bindingProvisioning.recoverBinding(bindingId, expectedGeneration, false);
     }
 
-    /** 已核原 endpoint 的宿主专用入口；快照版本过期或工具未决时不得进入恢复。 */
+    /** Host-only recovery entry for a verified external endpoint; refuses stale versions or pending tools. */
     public CompletionStage<RuntimeBindingRecord> recoverExternalWorkspaceBinding(
             String bindingId, long expectedGeneration, long expectedVersion) {
         return bindingProvisioning.recoverBinding(bindingId, expectedGeneration, false, expectedVersion);

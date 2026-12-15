@@ -1936,40 +1936,14 @@ public final class JdbcRuntimeBindingRepository
                 result.getString("isolation_class"));
     }
 
-    private static String seedContext(String bindingId) {
-        return "runtime-provision-seed:"
-                + JdbcRepositorySupport.valueKey(bindingId);
+    private static String seedContext(String bindingId) { return "runtime-provision-seed:" + JdbcRepositorySupport.valueKey(bindingId); }
+    private static String leaseTokenContext(String bindingId) { return "runtime-lease-token:" + JdbcRepositorySupport.valueKey(bindingId); }
+    private static void requireRequest(RuntimeProvisionRequest request) { RuntimeBindingValidation.requireRequest(request); }
+    static void requireSlotIdentity(Slot slot, RuntimeProvisionRequest request) {
+        if (!slot.request.equals(request)) { throw new IllegalStateException("Runtime binding request hash collision"); }
     }
-
-    private static String leaseTokenContext(String bindingId) {
-        return "runtime-lease-token:"
-                + JdbcRepositorySupport.valueKey(bindingId);
-    }
-
-    private static void requireRequest(RuntimeProvisionRequest request) {
-        if (request == null) {
-            throw new IllegalArgumentException("request is required");
-        }
-    }
-
-    static void requireSlotIdentity(Slot slot,
-            RuntimeProvisionRequest request) {
-        if (!slot.request.equals(request)) {
-            throw new IllegalStateException(
-                    "Runtime binding request hash collision");
-        }
-    }
-
-    private static void requireReplacement(RuntimeBindingRecord expected,
-            RuntimeBindingRecord replacement) {
-        if (expected == null || replacement == null
-                || !expected.sameIdentity(replacement)
-                || !expected.sameOperation(replacement)
-                || replacement.getVersion() != expected.getVersion()) {
-            throw new IllegalArgumentException(
-                    "replacement must preserve binding identity, "
-                            + "operation claim, and version");
-        }
+    private static void requireReplacement(RuntimeBindingRecord expected, RuntimeBindingRecord replacement) {
+        RuntimeBindingValidation.requireReplacement(expected, replacement);
     }
 
     static final class Slot {

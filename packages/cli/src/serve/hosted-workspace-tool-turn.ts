@@ -2458,7 +2458,8 @@ export class HostedWorkspaceToolTurn {
     signal.throwIfAborted();
     if (
       this.childDispatchRequired ||
-      (this.publicChildren &&
+      (this.externalPackageChildren &&
+        this.publicChildren &&
         this.childDepth === 0 &&
         this.childLaunchEnabled())
     )

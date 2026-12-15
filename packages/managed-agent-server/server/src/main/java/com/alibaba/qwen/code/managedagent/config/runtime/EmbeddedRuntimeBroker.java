@@ -246,10 +246,16 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         registry.validateSelected(properties, dependencies);
         this.childWorkspaces = broker.isChildWorkspacesEnabled()
                 ? childWorkspaces(workspaces, broker) : null;
+        WorkspacePhysicalTransport externalWorker =
+                ExternalRuntimeKinds.isExternal(broker.getProvisioner())
+                        ? dependencies.externalRuntimeTransport().orElse(http)
+                        : null;
         HttpRuntimeTransport provisionerTransport =
-                remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner())
-                        ? new HttpRuntimeTransport() : http;
-        if (provisionerTransport != http) {
+                externalWorker instanceof HttpRuntimeTransport httpExternal
+                        ? httpExternal
+                        : remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner())
+                                ? new HttpRuntimeTransport() : http;
+        if (provisionerTransport != http && !transports.contains(provisionerTransport)) {
             transports.add(provisionerTransport);
         }
         RuntimeProvisioner baseProvisioner = provisioner(properties,
@@ -280,10 +286,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                 primaryProvisioner instanceof ExternalWorkspaceAcquisitionVerifier verifier ? verifier
                         : ignored -> CompletableFuture.failedFuture(
                                 WorkspaceExecutionStore.unavailable());
-        WorkspacePhysicalTransport workerTransport =
-                ExternalRuntimeKinds.isExternal(broker.getProvisioner())
-                        ? dependencies.externalRuntimeTransport().orElse(http)
-                        : http;
+        WorkspacePhysicalTransport workerTransport = externalWorker != null ? externalWorker : http;
         if (workerTransport instanceof HttpRuntimeTransport httpWorker && !transports.contains(httpWorker)) {
             transports.add(httpWorker);
         }

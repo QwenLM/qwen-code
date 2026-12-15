@@ -872,8 +872,8 @@ class ManagedExtensionRecordStoreTest {
                 + " VALUES (?, ?, 'qwen-code', 'ACTIVE', 1, 1)", TENANT,
                 sessionId);
         jdbc.update("INSERT INTO ma_session_principal (tenant_id, session_id,"
-                + " version, user_id, actor_present, actor_subject_id,"
-                + " gmt_create) VALUES (?, ?, 1, ?, FALSE, NULL, 1)",
+                + " version, user_id, is_actor_present, actor_subject_id,"
+                + " gmt_create) VALUES (?, ?, 1, ?, 0, NULL, 1)",
                 TENANT, sessionId, TENANT);
         ExtensionRecordJournal journal = journal(sessionId);
         String taskId = ManagedExtensionProjection.taskId(
@@ -978,8 +978,8 @@ class ManagedExtensionRecordStoreTest {
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', 'ACTIVE', 1, 1)", TENANT,
                 sessionId);
         jdbc.update("INSERT INTO ma_session_principal (tenant_id, session_id,"
-                + " version, user_id, actor_present, actor_subject_id,"
-                + " gmt_create) VALUES (?, ?, 1, ?, FALSE, NULL, 1)",
+                + " version, user_id, is_actor_present, actor_subject_id,"
+                + " gmt_create) VALUES (?, ?, 1, ?, 0, NULL, 1)",
                 TENANT, sessionId, TENANT);
         ExtensionRecordJournal journal = journal(sessionId);
         String taskId = ManagedExtensionProjection.taskId(
@@ -1226,8 +1226,8 @@ class ManagedExtensionRecordStoreTest {
                 + " VALUES (?, ?, 'qwen-code', 'ACTIVE', 1, 1)", TENANT,
                 sessionId);
         jdbc.update("INSERT INTO ma_session_principal (tenant_id, session_id,"
-                + " version, user_id, actor_present, actor_subject_id,"
-                + " gmt_create) VALUES (?, ?, 1, ?, FALSE, NULL, 1)",
+                + " version, user_id, is_actor_present, actor_subject_id,"
+                + " gmt_create) VALUES (?, ?, 1, ?, 0, NULL, 1)",
                 TENANT, sessionId, TENANT);
         ExtensionRecordJournal journal = journal(sessionId);
         commitDomain(journal, "route-task", "channel_route",
@@ -2639,8 +2639,8 @@ class ManagedExtensionRecordStoreTest {
         // carry the same version-1 layout the service writes, matching the
         // ofUser(TENANT, TENANT) principal the query below presents.
         jdbc.update("INSERT INTO ma_session_principal (tenant_id, session_id,"
-                        + " version, user_id, actor_present, actor_subject_id,"
-                        + " gmt_create) VALUES (?, ?, 1, ?, FALSE, NULL, 1)",
+                        + " version, user_id, is_actor_present, actor_subject_id,"
+                        + " gmt_create) VALUES (?, ?, 1, ?, 0, NULL, 1)",
                 TENANT, sessionId, TENANT);
         ExtensionRecordJournal journal = journal(sessionId);
         JsonNode monitor = first.required("monitorRun");
@@ -2691,8 +2691,8 @@ class ManagedExtensionRecordStoreTest {
                         + " gmt_modified) VALUES (?, ?, 'qwen-code', 'ACTIVE', 1, 1)",
                 TENANT, sessionId);
         jdbc.update("INSERT INTO ma_session_principal (tenant_id, session_id,"
-                        + " version, user_id, actor_present, actor_subject_id,"
-                        + " gmt_create) VALUES (?, ?, 1, ?, FALSE, NULL, 1)",
+                        + " version, user_id, is_actor_present, actor_subject_id,"
+                        + " gmt_create) VALUES (?, ?, 1, ?, 0, NULL, 1)",
                 TENANT, sessionId, TENANT);
         ExtensionRecordJournal journal = journal(sessionId);
         JsonNode monitor = first.required("monitorRun");

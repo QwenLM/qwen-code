@@ -1631,6 +1631,81 @@ describe('Managed Tool worker admission seal', () => {
     }
   });
 
+  it('omits deliverable artifact metadata and ambient stat for retained file mutations', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'qwen-retained-artifact-'),
+    );
+    const invoke = vi.fn(async () => ({
+      llmContent: 'owned write',
+      returnDisplay: 'owned write',
+    }));
+    const fileHistory = {
+      directory,
+      ownerSessionId: reference.sessionId,
+      execute: async <T>(_file: string, fn: () => Promise<T>) => fn(),
+    } as unknown as NonNullable<ManagedToolSet['fileHistory']>;
+    const executor = new ManagedToolExecutor(async () => ({
+      sessionId: reference.sessionId,
+      directory,
+      workspaceRoot: directory,
+      retainedFileHistory: {} as NonNullable<
+        ManagedToolSet['retainedFileHistory']
+      >,
+      fileHistory,
+      admitsDirectory: () => true,
+      tools: new Map([
+        [
+          'write_file',
+          {
+            build: () => ({ execute: invoke }),
+          } as unknown as AnyDeclarativeTool,
+        ],
+        [
+          'edit',
+          {
+            build: () => ({ execute: invoke }),
+          } as unknown as AnyDeclarativeTool,
+        ],
+      ]),
+    }));
+    const observations = [
+      vi.spyOn(fs.promises, 'stat'),
+      vi.spyOn(fs.promises, 'realpath'),
+      vi.spyOn(fs.promises, 'lstat'),
+      vi.spyOn(fs.promises, 'readlink'),
+    ];
+    syncBuiltinESMExports();
+    try {
+      const written = await executor.execute(reference, 'write_file', {
+        file_path: 'reports/summary.md',
+        content: '# Summary\n',
+      });
+      expect(written.executionStatus).toBe('success');
+      expect(written.artifacts).toBeUndefined();
+
+      const edited = await executor.execute(
+        { ...reference, callId: 'retained-edit' },
+        'edit',
+        {
+          file_path: 'reports/summary.md',
+          old_string: '# Summary',
+          new_string: '# Updated',
+        },
+      );
+      expect(edited.executionStatus).toBe('success');
+      expect(edited.artifacts).toBeUndefined();
+
+      expect(invoke).toHaveBeenCalledTimes(2);
+      for (const observation of observations)
+        expect(observation).not.toHaveBeenCalled();
+    } finally {
+      await executor.close();
+      for (const observation of observations) observation.mockRestore();
+      syncBuiltinESMExports();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['missing', 'foreign'] as const)(
     'refuses a %s retained composer history before mutation',
     async (fault) => {

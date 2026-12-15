@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -926,5 +927,173 @@ describe('useManagedDeliverables & JavaManagedAgentClient deliverables API', () 
     await waitFor(() =>
       expect(Number(screen.getByTestId('ver').textContent)).toBe(2),
     );
+  });
+
+  it('pauses refreshes and subscriptions when interactive is false and catches up once when reactivated', async () => {
+    const listArtifacts = vi
+      .fn()
+      .mockResolvedValueOnce({
+        artifacts: [
+          toWebShellDeliverableArtifact(makeRawDeliverable({ id: 'd-1' })),
+        ],
+      })
+      .mockResolvedValueOnce({
+        artifacts: [
+          toWebShellDeliverableArtifact(makeRawDeliverable({ id: 'd-2' })),
+        ],
+      });
+    const unsubscribe = vi.fn();
+    const subscribe = vi.fn(() => unsubscribe);
+    const artifactsProvider = { listArtifacts, subscribe };
+
+    function Harness({
+      version,
+      interactive,
+    }: {
+      version: number;
+      interactive: boolean;
+    }) {
+      const state = useManagedDeliverables({
+        sessionId: 'sess-1',
+        clientId: 'client-1',
+        artifactsProvider,
+        version,
+        interactive,
+      });
+      return (
+        <span data-testid="ids">
+          {state.artifacts.map((a) => a.id).join(',')}
+        </span>
+      );
+    }
+
+    const { rerender } = render(<Harness version={0} interactive={false} />);
+    await Promise.resolve();
+    expect(listArtifacts).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+
+    // Background SSE version bumps must not trigger fetches while inactive.
+    rerender(<Harness version={1} interactive={false} />);
+    rerender(<Harness version={2} interactive={false} />);
+    await Promise.resolve();
+    expect(listArtifacts).not.toHaveBeenCalled();
+
+    // Reactivating catches up once immediately and subscribes.
+    rerender(<Harness version={2} interactive={true} />);
+    await waitFor(() =>
+      expect(screen.getByTestId('ids').textContent).toBe('d-1'),
+    );
+    expect(listArtifacts).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+
+    // Deactivating unsubscribes and ignores background bumps; reactivating catches up.
+    rerender(<Harness version={2} interactive={false} />);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    rerender(<Harness version={5} interactive={false} />);
+    await Promise.resolve();
+    expect(listArtifacts).toHaveBeenCalledTimes(1);
+
+    rerender(<Harness version={5} interactive={true} />);
+    await waitFor(() =>
+      expect(screen.getByTestId('ids').textContent).toBe('d-2'),
+    );
+    expect(listArtifacts).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces rapid version bumps and subscribe bursts into a single refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      let triggerSubscribe: (() => void) | undefined;
+      const listArtifacts = vi
+        .fn()
+        .mockResolvedValueOnce({
+          artifacts: [
+            toWebShellDeliverableArtifact(makeRawDeliverable({ id: 'd-init' })),
+          ],
+        })
+        .mockResolvedValueOnce({
+          artifacts: [
+            toWebShellDeliverableArtifact(
+              makeRawDeliverable({ id: 'd-burst' }),
+            ),
+          ],
+        })
+        .mockResolvedValueOnce({
+          artifacts: [
+            toWebShellDeliverableArtifact(makeRawDeliverable({ id: 'd-sub' })),
+          ],
+        });
+      const artifactsProvider = {
+        listArtifacts,
+        subscribe: vi.fn((_sessionId: string, onChange: () => void) => {
+          triggerSubscribe = onChange;
+          return () => {
+            triggerSubscribe = undefined;
+          };
+        }),
+      };
+
+      function Harness({ version }: { version: number }) {
+        const state = useManagedDeliverables({
+          sessionId: 'sess-1',
+          clientId: 'client-1',
+          artifactsProvider,
+          version,
+        });
+        return (
+          <span data-testid="ids">
+            {state.artifacts.map((a) => a.id).join(',')}
+          </span>
+        );
+      }
+
+      const { rerender } = render(<Harness version={0} />);
+      // Initial mount loads immediately without debounce delay.
+      expect(listArtifacts).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByTestId('ids').textContent).toBe('d-init');
+
+      // Rapid burst of 4 SSE version bumps coalesces into one refresh.
+      rerender(<Harness version={1} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40);
+      });
+      rerender(<Harness version={2} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40);
+      });
+      rerender(<Harness version={3} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40);
+      });
+      rerender(<Harness version={4} />);
+      expect(listArtifacts).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(listArtifacts).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('ids').textContent).toBe('d-burst');
+
+      // Rapid burst of subscribe notifications also coalesces into one refresh.
+      await act(async () => {
+        triggerSubscribe?.();
+        await vi.advanceTimersByTimeAsync(40);
+        triggerSubscribe?.();
+        await vi.advanceTimersByTimeAsync(40);
+        triggerSubscribe?.();
+      });
+      expect(listArtifacts).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(listArtifacts).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId('ids').textContent).toBe('d-sub');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

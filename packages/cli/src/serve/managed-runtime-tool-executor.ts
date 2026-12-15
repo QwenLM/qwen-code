@@ -3104,6 +3104,7 @@ export class ManagedToolExecutor {
           entry.toolName === EditTool.Name) &&
         !result.error &&
         !ManagedToolExecutor.isCancelRequested(entry) &&
+        !tools.retainedFileHistory &&
         directory &&
         typeof params['file_path'] === 'string' &&
         (!result.artifacts || result.artifacts.length === 0)

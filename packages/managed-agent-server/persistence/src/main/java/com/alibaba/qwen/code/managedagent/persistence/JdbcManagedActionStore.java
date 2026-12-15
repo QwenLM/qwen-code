@@ -428,9 +428,9 @@ public class JdbcManagedActionStore
     }
 
     @Override
-    public Optional<PackageChildGrant> packageChildGrant(SessionPrincipal principal, String parent, String child) {
-        return packageChildGrants.packageChildGrant(principal, parent, child);
-    }
+    public Optional<PackageChildGrant> packageChildGrant(SessionPrincipal principal, String parent, String child) { return packageChildGrants.packageChildGrant(principal, parent, child); }
+    @Override
+    public Optional<PackageChildGrant> packageChildGrant(String tenantId, SessionPrincipal principal, String actorId, String parent, String child) { return packageChildGrants.packageChildGrant(tenantId, principal, actorId, parent, child); }
 
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public OperationAdmission admit(
@@ -454,7 +454,7 @@ public class JdbcManagedActionStore
                 tenantId,
                 sessionId);
         if (lineage != null) {
-            var grant = packageChildGrants.packageChildGrantLocked(tenantId, sessionId, principal, lineage);
+            var grant = packageChildGrants.packageChildGrantLocked(tenantId, sessionId, principal, actorId, lineage);
             if (find(tenantId, sessionId, actionId).filter(action -> grant.childPromptId()
                     .equals(action.options().path("turnId").textValue())).isEmpty()) {
                 throw new ManagedAgentException(409, "child_action_unavailable", "The parent Turn cannot authorize this child Action.");

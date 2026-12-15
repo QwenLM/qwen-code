@@ -3637,6 +3637,8 @@ class ManagedSessionStoreHttpClient {
     }
     if (!response.ok) {
       const error = await readHttpError(response);
+      if (error.code === 'managed_session_writer_boot_lapsed')
+        this.expireGrant();
       throw new ManagedSessionStoreHttpError(
         response.status,
         error.code,

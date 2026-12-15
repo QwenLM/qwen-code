@@ -100,24 +100,6 @@ public class JdbcChildResultRelayStore
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
-    /** The classification's read locks exactly the record row it mirrors:
-     * a consumption commit that lands between this read and the mirror
-     * write would otherwise leave the stale snapshot behind a row the
-     * correction could not see yet. The parent's consuming revision
-     * updates that same record row first, so the two commits serialize.
-     * The lookup names the record's unique business key; matching only the
-     * session scope would make MySQL lock every row the scan touches. */
-    private String lockedDeliveryState(String tenantId, String parentSessionId, String childRunId) {
-        List<String> rows = jdbc.query(
-                "SELECT delivery_state FROM ma_session_record"
-                        + " WHERE tenant_id = ? AND session_id = ?"
-                        + " AND domain = 'child_run' AND record_id = ?"
-                        + " FOR UPDATE",
-                (result, row) -> result.getString("delivery_state"),
-                tenantId, parentSessionId, childRunId);
-        return rows.isEmpty() ? null : rows.getFirst();
-    }
-
     /** The record's execution line as committed — the give-up's proof
      * of start. The `runtime_state` column is the Runtime projection
      * (`unbound`, `provisioning`, `ready`), never the execution enum, so
@@ -686,7 +668,7 @@ public class JdbcChildResultRelayStore
         }
     }
 
-    private static String operationKey(String kind, String tenant, String parent, String run) {
+    static String operationKey(String kind, String tenant, String parent, String run) {
         return ManagedIdentityRefs.operationRef(OperationKind.valueOf(kind).name(), tenant, "SESSION", parent, run, run);
     }
 
@@ -736,7 +718,7 @@ public class JdbcChildResultRelayStore
         return value == null ? MAPPER.createObjectNode() : JdbcManagedToolResultStore.parse(value);
     }
 
-    private static String resultBody(String child, String error) {
+    static String resultBody(String child, String error) {
         var body = MAPPER.createObjectNode().put("version", 1);
         if (child != null) {
             body.put("childSessionId", child);
@@ -778,97 +760,34 @@ public class JdbcChildResultRelayStore
                 owner, row.claimGeneration(), now);
     }
 
-    /**
-     * Retires the walk under its proven classification and parks the child close it still owes on
-     * its own {@code CHILD_SESSION_CLOSE} row. The classification is the result's truth, never the
-     * host's close capability: a run whose outcome was never witnessed stays {@code unknown} on
-     * both the walk and its delivery row, exactly as when the close is admitted at once (#14165
-     * FG10d found the debt arm writing {@code done}/{@code delivered} for such a run).
-     */
-    public void retainCloseDebt(RelayRow row, String owner, String classification, String childSessionId, long nextRetryAt, String lastError, long leaseUntil, long now) {
-        if (!Set.of("done", "unknown").contains(classification)) {
-            throw new IllegalArgumentException("Unknown close-debt classification " + classification);
-        }
-        if ("CHILD_SESSION_CLOSE".equals(row.operationKind())) {
-            throw new IllegalArgumentException("A close-debt row cannot retain another close debt");
-        }
-        // The close-debt row mirrors the run id into operation_id
-        // VARCHAR(128); keep the operation bound alongside the converged
-        // child-run identity contract.
-        BrokerValues.requireChildRunId(row.childRunId(), "childRunId");
-        BrokerValues.requireOperationId(row.childRunId(), "childRunId");
-        transactions.executeWithoutResult(status -> {
-            int changed = jdbc.update("UPDATE ma_operation SET state = ?, claim_owner = NULL, claim_until = NULL, result_json = ?, gmt_modified = ? WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
-                    classification, resultBody(childSessionId, lastError), now, ManagedSchemaKeys.identity(operationKey(row.operationKind(),
-                            row.tenantId(), row.parentSessionId(), row.childRunId())), owner, row.claimGeneration(), now);
-            if (changed != 1) {
-                return;
-            }
-            String request = MAPPER.createObjectNode().put("version", 1).put("creationKey", row.creationKey()).toString();
-            jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id, tenant_id, session_id, target_kind, target_id, request_digest, request_json, result_json, state, phase, claim_owner, claim_generation, claim_until, available_at, gmt_create, gmt_modified) VALUES (?, ?, ?, 'CHILD_SESSION_CLOSE', ?, ?, ?, 'CHILD_RUN', ?, ?, ?, ?, 'close_debt', 'CLOSING', ?, 1, ?, ?, ?, ?)",
-                    ManagedSchemaKeys.identity(operationKey("CHILD_SESSION_CLOSE", row.tenantId(), row.parentSessionId(), row.childRunId())),
-                    "SESSION", ManagedSchemaKeys.identity(row.parentSessionId()), row.childRunId(), row.tenantId(), row.parentSessionId(),
-                    ManagedSchemaKeys.identity(row.childRunId()), ManagedSchemaKeys.key(request), request,
-                    resultBody(childSessionId, lastError), owner, leaseUntil, nextRetryAt, now, now);
-            recordDelivery(row, childSessionId, "done".equals(classification) ? "delivered" : classification, now);
-        });
+    public void retainCloseDebt(RelayRow row, String owner, String classification, String childSessionId,
+            long nextRetryAt, String lastError, long leaseUntil, long now) {
+        ChildResultRelaySettlement.retainCloseDebt(jdbc, transactions, MAPPER, row, owner, classification,
+                childSessionId, nextRetryAt, lastError, leaseUntil, now);
     }
 
     public void scheduleRetry(RelayRow row, String owner, long nextRetryAt, long leaseUntil, long now) {
-        jdbc.update("UPDATE ma_operation SET available_at = ?, claim_until = ?, gmt_modified = ? WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
-                nextRetryAt, leaseUntil, now, ManagedSchemaKeys.identity(operationKey(row.operationKind(), row.tenantId(),
-                        row.parentSessionId(), row.childRunId())), owner, row.claimGeneration(), now);
+        jdbc.update("UPDATE ma_operation SET available_at = ?, claim_until = ?, gmt_modified = ?"
+                        + " WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
+                nextRetryAt, leaseUntil, now, ManagedSchemaKeys.identity(operationKey(row.operationKind(),
+                        row.tenantId(), row.parentSessionId(), row.childRunId())), owner, row.claimGeneration(), now);
     }
 
     public void defer(RelayRow row, String owner, long nextRetryAt, String lastError, long leaseUntil, long now) {
-        jdbc.update("UPDATE ma_operation SET attempt_count = ?, available_at = ?, result_json = ?, claim_until = ?, gmt_modified = ? WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
+        jdbc.update("UPDATE ma_operation SET attempt_count = ?, available_at = ?, result_json = ?, claim_until = ?,"
+                        + " gmt_modified = ? WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
                 row.attempts() + 1, nextRetryAt, resultBody(row.childSessionId(), lastError), leaseUntil, now,
                 ManagedSchemaKeys.identity(operationKey(row.operationKind(), row.tenantId(), row.parentSessionId(), row.childRunId())),
                 owner, row.claimGeneration(), now);
     }
 
     public void classify(RelayRow row, String owner, String state, String lastError, long now) {
-        if (!Set.of("done", "orphaned", "unknown").contains(state)) {
-            throw new IllegalArgumentException("Unknown child result classification " + state);
-        }
-        transactions.executeWithoutResult(status -> {
-            int changed = jdbc.update("UPDATE ma_operation SET state = ?, result_json = ?, claim_owner = NULL, claim_until = NULL, gmt_modified = ?, completed_at = ? WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
-                    state, resultBody(row.childSessionId(), lastError), now, now,
-                    ManagedSchemaKeys.identity(operationKey(row.operationKind(), row.tenantId(), row.parentSessionId(), row.childRunId())),
-                    owner, row.claimGeneration(), now);
-            if (changed == 1 && !"CHILD_SESSION_CLOSE".equals(row.operationKind())) {
-                recordDelivery(row, row.childSessionId(), "done".equals(state) ? "delivered" : state, now);
-            }
-        });
+        ChildResultRelaySettlement.classify(jdbc, transactions, row, owner, state, lastError, now);
     }
 
-    /**
-     * The parent's consumption revision corrects the classification's
-     * snapshot: classify may commit between acceptance and the wake Turn's
-     * read, and a row left `pending` there would keep claiming a consumed
-     * result never reached the parent. The parent's commit owns the fact,
-     * so it amends the mirror in its own transaction; a row not written
-     * yet is left to its classification, which reads the record's state.
-     */
     public void markConsumed(String tenantId, String parentSessionId, String childRunId, long now) {
-        jdbc.update("UPDATE ma_delivery SET consumption_state = 'consumed',"
-                        + " gmt_modified = ? WHERE delivery_kind = 'CHILD_RESULT'"
-                        + " AND tenant_id = ? AND source_scope_id = ?"
-                        + " AND delivery_id = ?",
+        jdbc.update("UPDATE ma_delivery SET consumption_state = 'consumed', gmt_modified = ?"
+                        + " WHERE delivery_kind = 'CHILD_RESULT' AND tenant_id = ? AND source_scope_id = ? AND delivery_id = ?",
                 now, tenantId, ManagedSchemaKeys.identity(parentSessionId), childRunId);
-    }
-
-    private void recordDelivery(RelayRow row, String child, String transport, long now) {
-        String delivery = lockedDeliveryState(row.tenantId(), row.parentSessionId(), row.childRunId());
-        String reception = Set.of("accepted", "consumed").contains(delivery == null ? "" : delivery) ? "accepted" : "pending";
-        String consumption = "consumed".equals(delivery) ? "consumed" : "pending";
-        jdbc.update("INSERT INTO ma_delivery (delivery_kind, tenant_id, source_scope_id, source_session_id,"
-                        + " target_session_id, delivery_id, creation_key, payload_json, transport_state, reception_state,"
-                        + " consumption_state, gmt_create, gmt_modified) VALUES ('CHILD_RESULT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                        + " ON DUPLICATE KEY UPDATE transport_state = VALUES(transport_state),"
-                        + " reception_state = VALUES(reception_state), consumption_state = VALUES(consumption_state),"
-                        + " gmt_modified = VALUES(gmt_modified)",
-                row.tenantId(), ManagedSchemaKeys.identity(row.parentSessionId()), child == null ? row.parentSessionId() : child, row.parentSessionId(),
-                row.childRunId(), row.creationKey(), resultBody(child, null), transport, reception, consumption, now, now);
     }
 }

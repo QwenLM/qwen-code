@@ -286,7 +286,8 @@ final class AgentSessionQueries {
                 + " r.namespace = 'SESSION_COMMAND' AND"
                 + " r.operation = 'CREATE_SESSION' AND"
                 + " r.actor_id IS NOT NULL AND LENGTH(r.actor_id) > 0 AND"
-                + " r.actor_id <> ma_session.creator_actor_key))";
+                + " (ma_session.creator_actor_key IS NULL OR"
+                + " r.actor_id <> ma_session.creator_actor_key)))";
         String ownershipClause;
         if (actorId != null) {
             // A present ownership row is the sole authority over an unbound
@@ -297,12 +298,12 @@ final class AgentSessionQueries {
                     + " ma_session.tenant_id AND sp.session_id ="
                     + " ma_session.session_id AND sp.version = "
                     + ManagedSessionPrincipal.VERSION
-                    + " AND sp.user_id = ? AND sp.actor_present = ? AND"
+                    + " AND sp.user_id = ? AND sp.is_actor_present = ? AND"
                     + " (sp.actor_subject_id = ? OR"
                     + " (sp.actor_subject_id IS NULL AND ? IS NULL)))"
                     + " OR" + legacyUnbound;
             arguments.add(actorId);
-            arguments.add(actorPresent);
+            arguments.add(actorPresent ? 1 : 0);
             arguments.add(actorSubjectId);
             arguments.add(actorSubjectId);
         } else {

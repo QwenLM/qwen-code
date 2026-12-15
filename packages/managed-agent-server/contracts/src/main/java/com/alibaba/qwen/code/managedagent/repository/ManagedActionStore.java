@@ -39,6 +39,11 @@ public interface ManagedActionStore {
 
     Optional<PackageChildGrant> packageChildGrant(SessionPrincipal principal, String parent, String child);
 
+    default Optional<PackageChildGrant> packageChildGrant(String tenantId, SessionPrincipal principal,
+            String actorId, String parent, String child) {
+        return principal != null ? packageChildGrant(principal, parent, child) : Optional.empty();
+    }
+
     public List<ScopedAction> listWithChildren(String tenant, String parent, Long before,
             String beforeSession, String beforeId, int limit);
 

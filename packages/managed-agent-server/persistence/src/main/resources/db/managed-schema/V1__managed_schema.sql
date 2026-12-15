@@ -92,25 +92,23 @@ CREATE INDEX idx_ma_session_retirement ON ma_session (retired_at, is_recovery_pr
 
 CREATE INDEX idx_ma_session_storage_scope ON ma_session (tenant_id, workspace_storage_id, is_resource_gc_completed, session_id);
 
--- Ownership of a non-Workspace Session: exactly one immutable row per
--- unbound Session, written in the Session creation transaction. The owner is
--- the full verified principal (tenant, user and DataAgent business actor);
--- actor_present distinguishes a present business actor from none. Legacy
--- Sessions without this row remain invisible to ownership-enforcing paths.
--- 列型随 main 的 de-hash（#18058）对齐 ma_session：tenant_id/session_id 与
--- 主表同型以便等值 join 走索引；user_id/actor_subject_id 保留较宽余量。
+-- Ownership of a non-Workspace Session: one immutable row per unbound
+-- Session, written in the Session creation transaction.
 CREATE TABLE ma_session_principal (
-    tenant_id VARCHAR(36) NOT NULL,
-    session_id VARCHAR(64) NOT NULL,
-    version BIGINT NOT NULL,
-    user_id VARCHAR(255) NOT NULL,
-    actor_present BOOLEAN NOT NULL,
-    actor_subject_id VARCHAR(255),
-    gmt_create BIGINT UNSIGNED NOT NULL,
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Unbound Session identity owned by this principal.',
+    version BIGINT UNSIGNED NOT NULL COMMENT 'Ownership row layout version.',
+    user_id VARCHAR(255) NOT NULL COMMENT 'Verified user identity owning the Session.',
+    is_actor_present TINYINT UNSIGNED NOT NULL COMMENT 'Whether the owning principal carries a business actor subject.',
+    actor_subject_id VARCHAR(255) COMMENT 'Optional verified business actor subject identity.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Row creation time in Unix epoch milliseconds.',
+    CONSTRAINT ck_ma_session_principal_actor_present CHECK (is_actor_present >= 0 AND is_actor_present <= 1),
     CONSTRAINT uk_ma_session_principal_business_key UNIQUE (tenant_id, session_id),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_session_principal_id PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Immutable ownership principal for non-Workspace Sessions.';
+
+CREATE INDEX idx_ma_session_principal_owner ON ma_session_principal (tenant_id, user_id, is_actor_present, session_id);
 
 CREATE INDEX idx_ma_session_parent_child_run ON ma_session (tenant_id, parent_session_id, parent_child_run_id);
 

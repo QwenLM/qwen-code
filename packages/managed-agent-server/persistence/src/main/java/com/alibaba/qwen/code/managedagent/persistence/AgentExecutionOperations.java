@@ -89,7 +89,7 @@ final class AgentExecutionOperations {
             String actorId, String actorDigest, String key, String digest,
             long expectedCompactionRevision, boolean supported) {
         SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
-        WorkspaceAccess access = AgentSessionAccess.requireContextCompressionRead(session, actorId, workspaces);
+        WorkspaceAccess access = AgentSessionAccess.requireContextCompressionRead(session, actorId, jdbc, workspaces);
         ContextBinding binding = session.workspace();
         Optional<OperationRecord> replay = lifecycleOperations.replayOperation(tenantId, sessionId,
                 OperationKind.CONTEXT_COMPRESSION, actorDigest, key);

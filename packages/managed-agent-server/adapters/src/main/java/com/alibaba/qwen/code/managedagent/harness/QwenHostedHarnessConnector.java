@@ -1299,6 +1299,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             throw new IllegalStateException("Hosted input attachments are unavailable");
         }
         var turnHostActions = hostActions == null
+                || !WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
                 ? null
                 : hostActions.wireActionsForPrompt(tenantId, sessionId, promptId);
         if (turnHostActions != null && !turnHostActions.isEmpty()) {

@@ -1507,6 +1507,73 @@ describe('HTTP Managed Session store', () => {
     },
   );
 
+  it('expires the writer grant when uploadDeliverableContent receives managed_session_writer_boot_lapsed', async () => {
+    const server = new FakeManagedSessionStore();
+    server.activationLeaseRenewal = true;
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let lapse = true;
+    let acquireCount = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = requestUrl(input);
+      if (url.endsWith('/writers:acquire')) acquireCount += 1;
+      if (url.includes('/deliverables/deliv-1/content:upload')) {
+        if (lapse) {
+          lapse = false;
+          return jsonResponse(
+            {
+              error: {
+                code: 'managed_session_writer_boot_lapsed',
+                message: 'Writer boot lease lapsed.',
+              },
+            },
+            409,
+          );
+        }
+        return jsonResponse({
+          deliverable: {
+            id: 'deliv-1',
+            revision: 1,
+            storage: 'workspace',
+            content_status: 'available',
+          },
+        });
+      }
+      return server.fetch(input, init);
+    });
+    const { stores, authority } = await bootOriginalCsiAuthority(
+      server,
+      fetchFn,
+    );
+    try {
+      expect(acquireCount).toBe(1);
+      await expect(
+        stores.deliverables!.uploadDeliverableContent({
+          deliverableId: 'deliv-1',
+          body: Buffer.from('hello'),
+          expectedRevision: 1,
+        }),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof ManagedSessionStoreHttpError &&
+          error.status === 409 &&
+          error.remoteCode === 'managed_session_writer_boot_lapsed',
+      );
+      // Without advancing the clock, the expired grant forces a re-acquire.
+      await authority.renewActivation({ leaseDurationMs: 120_000 });
+      expect(acquireCount).toBe(2);
+      const uploaded = await stores.deliverables!.uploadDeliverableContent({
+        deliverableId: 'deliv-1',
+        body: Buffer.from('hello'),
+        expectedRevision: 1,
+      });
+      expect(uploaded.content_status).toBe('available');
+      expect(authority.currentActivation!.renewalSeq).toBe(1);
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+
   // reacquireWriter clears the grant for the whole /writers:acquire round
   // trip. A seal that starts inside that window must wait for the acquire
   // and seal the grant handed back, instead of reading the gap as "never

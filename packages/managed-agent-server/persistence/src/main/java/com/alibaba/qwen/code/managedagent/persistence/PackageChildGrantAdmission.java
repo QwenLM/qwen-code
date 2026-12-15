@@ -28,11 +28,21 @@ final class PackageChildGrantAdmission {
         if (principal == null) {
             return Optional.empty();
         }
-        var lineage = sessions.findChildLineage(principal.tenantId(), child);
+        return packageChildGrant(principal.tenantId(), principal, principal.userId(), parent, child);
+    }
+
+    Optional<PackageChildGrant> packageChildGrant(String tenantId, SessionPrincipal principal,
+            String actorId, String parent, String child) {
+        String effectiveActor = principal != null ? principal.userId() : actorId;
+        if (tenantId == null || effectiveActor == null || effectiveActor.isBlank()
+                || (principal != null && !tenantId.equals(principal.tenantId()))) {
+            return Optional.empty();
+        }
+        var lineage = sessions.findChildLineage(tenantId, child);
         if (lineage == null || !parent.equals(lineage.parentSessionId()) || !parent.equals(lineage.rootSessionId()) || lineage.depth() != 1) {
             return Optional.empty();
         }
-        return packageChildGrant(principal, parent, child, lineage.parentChildRunId(), false);
+        return packageChildGrant(tenantId, principal, effectiveActor, parent, child, lineage.parentChildRunId(), false);
     }
 
     SessionLineage lockPackageChildParent(String tenantId, String sessionId) {
@@ -47,20 +57,27 @@ final class PackageChildGrantAdmission {
         return null;
     }
 
-    PackageChildGrant packageChildGrantLocked(String tenantId, String sessionId, SessionPrincipal principal, SessionLineage lineage) {
-        var grant = principal == null || !tenantId.equals(principal.tenantId()) || lineage.depth() != 1
+    PackageChildGrant packageChildGrantLocked(String tenantId, String sessionId, SessionPrincipal principal,
+            String actorId, SessionLineage lineage) {
+        String effectiveActor = principal != null ? principal.userId() : actorId;
+        var grant = effectiveActor == null || effectiveActor.isBlank()
+                || (principal != null && !tenantId.equals(principal.tenantId())) || lineage.depth() != 1
                 || !lineage.parentSessionId().equals(lineage.rootSessionId()) ? Optional.<PackageChildGrant>empty()
-                : packageChildGrant(principal, lineage.parentSessionId(), sessionId, lineage.parentChildRunId(), true);
+                : packageChildGrant(tenantId, principal, effectiveActor, lineage.parentSessionId(), sessionId,
+                        lineage.parentChildRunId(), true);
         return grant.orElseThrow(() -> new ManagedAgentException(409, "child_action_unavailable",
                 "The parent Turn cannot authorize this child Action."));
     }
 
-    Optional<PackageChildGrant> packageChildGrant(SessionPrincipal principal, String parent, String child, String runId, boolean lock) {
-        String tenant = principal.tenantId();
+    Optional<PackageChildGrant> packageChildGrant(String tenant, SessionPrincipal principal, String actorId,
+            String parent, String child, String runId, boolean lock) {
+        boolean principalPermitted = principal != null
+                ? ManagedSessionPrincipal.permits(jdbc, tenant, parent, principal)
+                : ManagedSessionPrincipal.permitsRawActor(jdbc, tenant, parent, actorId);
         if (!ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenant, parent)
                 || !ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenant, child)
-                || !ActionAdmissionGuards.ownerIdentityAdmits(ActionAdmissionGuards.ownerRow(jdbc, tenant, parent), principal.userId())
-                || !ManagedSessionPrincipal.permits(jdbc, tenant, parent, principal)) {
+                || !ActionAdmissionGuards.ownerIdentityAdmits(ActionAdmissionGuards.ownerRow(jdbc, tenant, parent), actorId)
+                || !principalPermitted) {
             return Optional.empty();
         }
         String suffix = lock ? " FOR UPDATE" : "";
