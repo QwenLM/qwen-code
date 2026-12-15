@@ -399,7 +399,7 @@ interface GithubMeta {
   base?: { ref?: string } | null;
 }
 
-interface NotificationContext {
+export interface NotificationContext {
   chatId: string;
   threadId: string;
   issueNumber: number;

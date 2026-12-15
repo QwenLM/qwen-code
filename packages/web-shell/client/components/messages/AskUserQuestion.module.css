@@ -437,6 +437,14 @@
   opacity: 0.65;
 }
 
+[data-web-shell-async-questions] .question:not(:focus-within) .shortcuts,
+[data-web-shell-async-questions]
+  .question:not(:focus-within)
+  .actions
+  > [data-shortcut]::after {
+  display: none;
+}
+
 .submitSpinner {
   width: 14px;
   height: 14px;
