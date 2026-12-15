@@ -22,14 +22,14 @@ import {
   isPrivateProvenanceEnvKey,
   keepsEmptyHomeEnvValue,
   reportRejectedLoaderKeys,
-} from '../config/shared-env-keys.js';
+} from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   getGlobalQwenDirLite,
   getSystemDefaultsPath,
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
-import { getPathComparisonVariants } from '../config/path-comparison.js';
+import { getPathComparisonVariants } from '@qwen-code/settings/config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
   resolveTrustDecision,
@@ -37,7 +37,7 @@ import {
 } from '../config/trust-precedence.js';
 import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
 import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
-import type { Settings } from '../config/settingsSchema.js';
+import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 
 type ServeFastPathPolicy = Pick<

@@ -2844,4 +2844,8 @@ export default {
   'Space or d to toggle · Esc to go back': '空白鍵或 d 切換 · Esc 返回',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     '要添加或修改 Hook，請直接編輯 settings.json 或詢問 Qwen Code。',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    '記憶僅為建議性上下文，並非強制規則。必須強制執行的規則請使用 /permissions。',
+  'advisory context only; use /permissions for enforced rules':
+    '僅為建議性上下文；強制規則請使用 /permissions',
 };

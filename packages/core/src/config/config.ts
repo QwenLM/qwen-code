@@ -104,6 +104,7 @@ import {
   resolveContentGeneratorConfigWithSources,
 } from '../core/contentGenerator.js';
 import { tokenLimit } from '../core/tokenLimits.js';
+import { applyLocalServerContextWindowProbe } from '../providers/model-discovery.js';
 import {
   getRuntimeContentGenerator,
   isTopLevelSession,
@@ -350,6 +351,7 @@ import {
 } from '../utils/sessionIdContext.js';
 import { Storage } from './storage.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
+import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -880,6 +882,8 @@ export interface ExtensionInstallMetadata {
   installId?: string;
   /** Deterministic version locator key for multi-version store entries. */
   versionKey?: string;
+  /** Optional opaque caller-supplied source digest (e.g. archive SHA-256). */
+  sourceDigest?: string;
   credentialPersistence?: 'stored';
   originSource?: ExtensionOriginSource;
   releaseTag?: string; // Only present for github-release and npm installs.
@@ -1126,7 +1130,7 @@ export interface ConfigParameters {
    * `'full'` renders name + description (default for direct Config construction,
    * preserving existing behavior); `'names'` renders names only, with
    * descriptions discovered on demand via the Skill tool's `query` parameter.
-   * Sourced from `settings.skills.listing` (product default `'names'`).
+   * Sourced from `settings.skills.listing` (product default `'full'`).
    */
   skillListingMode?: 'full' | 'names';
   /**
@@ -5389,7 +5393,11 @@ export class Config {
     return (
       this.getContentGeneratorConfig()?.contextWindowSize ??
       this.modelsConfig.getGenerationConfig().contextWindowSize ??
-      tokenLimit(this.getModel(), 'input')
+      tokenLimit(this.getModel(), 'input', {
+        baseUrl:
+          this.getContentGeneratorConfig()?.baseUrl ??
+          this.modelsConfig.getGenerationConfig().baseUrl,
+      })
     );
   }
 
@@ -5832,6 +5840,12 @@ export class Config {
     );
     const newContentGeneratorConfig = config;
     const requestModel = getRequestModel(newContentGeneratorConfig);
+    await applyLocalServerContextWindowProbe(
+      newContentGeneratorConfig,
+      sources,
+      authMethod,
+      requestModel,
+    );
     const deepSeekRoute =
       getBuiltinDeepSeekReasoning({
         ...priorGeneration,
@@ -6845,7 +6859,11 @@ export class Config {
   getModelPreferenceContextLimit(): number {
     return (
       this.modelPreferenceDefaults?.contextWindowSize ??
-      tokenLimit(stripRuntimeSnapshotPrefix(this.getModel()), 'input')
+      tokenLimit(stripRuntimeSnapshotPrefix(this.getModel()), 'input', {
+        baseUrl:
+          this.getContentGeneratorConfig()?.baseUrl ??
+          this.modelsConfig.getGenerationConfig().baseUrl,
+      })
     );
   }
 
@@ -6908,7 +6926,9 @@ export class Config {
       const contextWindow = preference?.contextWindow;
       const contextLimit =
         defaults.contextWindowSize ??
-        tokenLimit(stripRuntimeSnapshotPrefix(config.model), 'input');
+        tokenLimit(stripRuntimeSnapshotPrefix(config.model), 'input', {
+          baseUrl: config.baseUrl,
+        });
       config.contextWindowSize = defaults.contextWindowSize;
       sources['contextWindowSize'] = defaults.contextWindowSource;
       if (
@@ -8008,6 +8028,7 @@ export class Config {
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
       `${this.sessionId}.attribution.json`,
+      `${this.sessionId}${SESSION_CWD_SIDECAR_SUFFIX}`,
     ].map((fileName) => ({
       from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
       to: path.join(newStorage.getProjectDir(), 'chats', fileName),
@@ -8185,6 +8206,13 @@ export class Config {
     }
     this.targetDir = expected;
     this.cwd = expected;
+    const recorder = this.chatRecordingService;
+    if (
+      recorder &&
+      typeof recorder.writeWorkingDirectoryMarker === 'function'
+    ) {
+      recorder.writeWorkingDirectoryMarker(expected);
+    }
     await this.hookSystem?.refreshFileWatchingForWorkingDirectory();
     resetPreloadedContentGenerator(this.contentGenerator);
     await this.refreshCurrentRuntimeStatus(expected);

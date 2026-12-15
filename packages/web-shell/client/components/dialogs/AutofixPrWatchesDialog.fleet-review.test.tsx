@@ -1,0 +1,774 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonAutofixPrWatch } from '@qwen-code/sdk/daemon';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const hoisted = vi.hoisted(() => ({
+  actions: {
+    listAutofixPrWatches: vi.fn(),
+    listAutofixPrWatchesBatch: vi.fn(),
+    listScheduledTasks: vi.fn(),
+    listPrLinks: vi.fn(),
+    changePrLifecycle: vi.fn(),
+  },
+  workspaceClient: { tag: 'workspace-client' },
+  catalog: {
+    sessionsByCwd: new Map<string, unknown[]>(),
+    summaries: new Map<string, unknown>(),
+  },
+}));
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspaceActions: () => hoisted.actions,
+  useWorkspace: () => ({ client: hoisted.workspaceClient }),
+}));
+
+vi.mock('../../session-catalog/session-catalog-store', () => ({
+  peekSessionCatalogWorkspaceSessions: (
+    client: unknown,
+    cwd: string | undefined,
+  ) => (client ? (hoisted.catalog.sessionsByCwd.get(cwd ?? '') ?? []) : []),
+  peekSessionCatalogSummary: (
+    client: unknown,
+    sessionId: string | undefined,
+    cwd: string | undefined,
+  ) =>
+    client && sessionId
+      ? hoisted.catalog.summaries.get(`${cwd ?? ''}\n${sessionId}`)
+      : undefined,
+}));
+
+import { I18nProvider } from '../../i18n';
+import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
+import {
+  AutofixPrContext,
+  type AutofixPrContextValue,
+  type AutofixPrFleetContextValue,
+} from '../autofixPr/AutofixPrContext';
+import { AutofixPrWatchesDialog } from './AutofixPrWatchesDialog';
+
+const NOW = '2026-12-15T00:00:00Z';
+
+function makeWatch(
+  over: Partial<DaemonAutofixPrWatch> = {},
+): DaemonAutofixPrWatch {
+  return {
+    pr: 801,
+    repo: 'acme/widgets',
+    host: 'github.com',
+    url: 'https://github.com/acme/widgets/pull/801',
+    headRefName: 'fix/ci',
+    headSha: 'a'.repeat(40),
+    pushes: 1,
+    maxPushes: 10,
+    session: 'sess-801',
+    preparedAt: NOW,
+    lastCheck: NOW,
+    checkedRecently: false,
+    lastRound: NOW,
+    stopped: 'merged',
+    watch: { every: 2, reply: true, instructions: '', task: 'task-801' },
+    ended: null,
+    needsHuman: [],
+    worktreeExists: true,
+    fix: null,
+    ...over,
+  };
+}
+
+function makeFleet(
+  over: Partial<AutofixPrFleetContextValue> = {},
+): AutofixPrFleetContextValue {
+  return {
+    preferences: { mode: 'auto', auditOnStart: false },
+    setMode: vi.fn(),
+    setAuditOnStart: vi.fn(),
+    snapshot: null,
+    fleetApiAvailable: false,
+    fleetMutationAvailable: true,
+    directStartAvailable: true,
+    pendingPrKeys: new Set(),
+    admittedPrKeys: new Set(),
+    queuedPrKeys: new Set(),
+    busyAction: null,
+    batchProgress: null,
+    lastNotice: null,
+    clearNotice: vi.fn(),
+    startWatchNonPreemptive: vi.fn().mockResolvedValue({
+      ok: true,
+      transport: 'rest',
+      queued: false,
+    }),
+    startBatchWatch: vi.fn().mockResolvedValue({
+      total: 0,
+      started: 0,
+      queued: 0,
+      degradedCount: 0,
+      failed: [],
+    }),
+    pauseFleet: vi.fn().mockResolvedValue(undefined),
+    resumeFleet: vi.fn().mockResolvedValue(undefined),
+    reloadFleet: vi.fn().mockResolvedValue(undefined),
+    ...over,
+  };
+}
+
+function makeCtx(
+  lists: ReadonlyMap<
+    string,
+    { available: boolean; root?: string; watches: DaemonAutofixPrWatch[] }
+  > = new Map(),
+  opts: {
+    loaded?: boolean;
+    error?: string | null;
+    fleet?: AutofixPrFleetContextValue;
+  } = {},
+): AutofixPrContextValue {
+  const typedLists = lists as unknown as ReadonlyMap<
+    string,
+    {
+      available: boolean;
+      root?: string;
+      watches: DaemonAutofixPrWatch[];
+    }
+  >;
+  return {
+    watchIndex: indexAutofixPrWatches(
+      typedLists as never,
+      new Map([['', '/repo']]),
+    ),
+    lists: typedLists as never,
+    error: opts.error ?? null,
+    loaded: opts.loaded ?? true,
+    reload: vi.fn().mockResolvedValue(undefined),
+    canStartInWorkspace: () => true,
+    startInNewSession: vi.fn().mockResolvedValue(undefined),
+    startInSession: vi.fn().mockResolvedValue(undefined),
+    openWatch: vi.fn().mockResolvedValue(undefined),
+    ...(opts.fleet ? { fleet: opts.fleet } : {}),
+  };
+}
+
+const dialogBaseProps = {
+  onRunPrompt: vi.fn(),
+  onOpenSession: vi.fn(),
+  onStartWatch: vi.fn(),
+  defaultWorkspaceCwd: '/repo',
+  workspaces: [
+    {
+      id: 'ws-main',
+      cwd: '/repo',
+      displayName: 'acme/widgets',
+      primary: true,
+      trusted: true,
+    },
+  ],
+  onError: vi.fn(),
+};
+
+describe('AutofixPrWatchesDialog fleet review regressions', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    hoisted.catalog.sessionsByCwd.clear();
+    hoisted.catalog.summaries.clear();
+    hoisted.actions.listScheduledTasks.mockResolvedValue([]);
+    hoisted.actions.listPrLinks.mockResolvedValue({
+      links: [],
+      partial: false,
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  async function renderDialog(
+    ctx: AutofixPrContextValue,
+    extra: Partial<typeof dialogBaseProps> & {
+      targetUrl?: string;
+      targetNonce?: number;
+    } = {},
+  ) {
+    const props = { ...dialogBaseProps, ...extra };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={ctx}>
+            <AutofixPrWatchesDialog {...props} />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  it('disables Watch all open PRs while watch state is not ready (lists empty, loaded false, error set)', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 101,
+            url: 'https://github.com/acme/widgets/pull/101',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    const fleet = makeFleet({ fleetApiAvailable: true });
+    const ctx = makeCtx(new Map(), {
+      loaded: false,
+      error: 'watch load failed',
+      fleet,
+    });
+    await renderDialog(ctx);
+    const watchAll = container.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-watch-all"]',
+    )!;
+    expect(watchAll).not.toBeNull();
+    expect(watchAll.disabled).toBe(true);
+    expect(watchAll.textContent).toContain('No startable open PRs');
+    await act(async () => {
+      watchAll.click();
+      await Promise.resolve();
+    });
+    expect(fleet.startBatchWatch).not.toHaveBeenCalled();
+  });
+
+  it('resets an active decision filter when a deep link re-targets the page', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 601,
+            url: 'https://github.com/acme/widgets/pull/601',
+            state: 'open',
+            activity: {
+              observedAt: NOW,
+              commentsObservedAt: NOW,
+              isDraft: false,
+              reviewDecision: 'approved',
+              checks: 'passing',
+              mergeable: 'mergeable',
+            },
+          },
+          {
+            number: 602,
+            url: 'https://github.com/acme/widgets/pull/602',
+            state: 'open',
+            activity: {
+              observedAt: NOW,
+              checks: 'failing',
+              mergeable: 'conflicting',
+            },
+          },
+        ],
+      },
+    ]);
+    const ctx = makeCtx(new Map(), { fleet: makeFleet() });
+    await renderDialog(ctx);
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-ready_to_merge"]',
+        )!
+        .click();
+    });
+    expect(
+      container.querySelector(
+        '[data-pr-fleet-item="github.com/acme/widgets#601"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-pr-fleet-item="github.com/acme/widgets#602"]',
+      ),
+    ).toBeNull();
+
+    await renderDialog(ctx, {
+      targetUrl: 'https://github.com/acme/widgets/pull/602',
+      targetNonce: 1,
+    });
+    expect(
+      container.querySelector(
+        '[data-pr-fleet-item="github.com/acme/widgets#602"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('keeps terminal watch rows visible after the fleet bar unmounts while a filter was selected', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 610,
+            url: 'https://github.com/acme/widgets/pull/610',
+            state: 'open',
+            activity: {
+              observedAt: NOW,
+              checks: 'failing',
+              mergeable: 'conflicting',
+            },
+          },
+        ],
+      },
+    ]);
+    await renderDialog(makeCtx(new Map(), { fleet: makeFleet() }));
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-needs_human"]',
+        )!
+        .click();
+    });
+    expect(
+      container.querySelector(
+        '[data-pr-fleet-item="github.com/acme/widgets#610"]',
+      ),
+    ).not.toBeNull();
+
+    hoisted.catalog.sessionsByCwd.clear();
+    const mergedWatch = makeWatch({
+      pr: 801,
+      url: 'https://github.com/acme/widgets/pull/801',
+      stopped: 'merged',
+    });
+    const lists = new Map([
+      [
+        '',
+        {
+          available: true,
+          root: '/repo',
+          watches: [mergedWatch],
+        },
+      ],
+    ]);
+    const ctx = makeCtx(lists, { fleet: makeFleet() });
+    await renderDialog(ctx);
+    expect(
+      container.querySelector('[data-pr-link="github.com/acme/widgets#801"]'),
+    ).not.toBeNull();
+  });
+
+  it('skips review-provenance catalog bindings from fleet cards and Watch all', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Review session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 701,
+            url: 'https://github.com/acme/widgets/pull/701',
+            state: 'open',
+            source: 'review',
+          },
+          {
+            number: 702,
+            url: 'https://github.com/acme/widgets/pull/702',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    const fleet = makeFleet({ fleetApiAvailable: true });
+    await renderDialog(makeCtx(new Map(), { fleet }));
+    expect(
+      container.querySelector(
+        '[data-pr-fleet-item="github.com/acme/widgets#701"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-pr-fleet-item="github.com/acme/widgets#702"]',
+      ),
+    ).not.toBeNull();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-watch-all"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
+    const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
+    expect(requests.map((request) => request.prNumber)).toEqual([702]);
+  });
+
+  it('deduplicates a canonical-equivalent link and catalog spelling into one card', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 9,
+            url: 'https://github.com/acme/widgets/pull/9',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    hoisted.actions.listPrLinks.mockResolvedValue({
+      partial: false,
+      links: [
+        {
+          url: 'https://www.github.com.:443/acme/widgets/pull/9',
+          sessionId: 'sess-9',
+          kind: 'binding',
+          role: 'fix',
+        },
+      ],
+    });
+    const fleet = makeFleet({ fleetApiAvailable: true });
+    await renderDialog(makeCtx(new Map(), { fleet }));
+    expect(container.querySelectorAll('[data-pr-fleet-item]').length).toBe(0);
+    expect(container.querySelectorAll('[data-pr-link]').length).toBe(1);
+    expect(
+      container.querySelector('[data-testid="watch-fleet-watch-all"]')
+        ?.textContent,
+    ).toContain('Watch all open PRs (1)');
+  });
+
+  it('keeps a merged watch card and its cleanup action visible under a decision filter', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 702,
+            url: 'https://github.com/acme/widgets/pull/702',
+            state: 'open',
+            activity: {
+              observedAt: NOW,
+              checks: 'failing',
+              mergeable: 'conflicting',
+            },
+          },
+        ],
+      },
+    ]);
+    const mergedWatch = makeWatch({
+      pr: 801,
+      url: 'https://github.com/acme/widgets/pull/801',
+      stopped: 'merged',
+    });
+    const lists = new Map([
+      ['', { available: true, root: '/repo', watches: [mergedWatch] }],
+    ]);
+    await renderDialog(
+      makeCtx(lists, { fleet: makeFleet({ fleetApiAvailable: true }) }),
+    );
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-needs_human"]',
+        )!
+        .click();
+    });
+    const mergedCard = container.querySelector(
+      '[data-pr-link="github.com/acme/widgets#801"]',
+    );
+    expect(mergedCard).not.toBeNull();
+    expect(mergedCard?.textContent).toContain('Clean up');
+  });
+
+  it('does not classify a merged PR link as open/unwatched or include it in Watch all', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 951,
+            url: 'https://github.com/acme/widgets/pull/951',
+            state: 'merged',
+          },
+          {
+            number: 952,
+            url: 'https://github.com/acme/widgets/pull/952',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    hoisted.actions.listPrLinks.mockResolvedValue({
+      partial: false,
+      links: [
+        {
+          url: 'https://github.com/acme/widgets/pull/951',
+          sessionId: 'sess-951',
+          kind: 'binding',
+          role: 'fix',
+        },
+      ],
+    });
+    const fleet = makeFleet({ fleetApiAvailable: true });
+    await renderDialog(makeCtx(new Map(), { fleet }));
+    const mergedCard = container.querySelector(
+      '[data-pr-link="github.com/acme/widgets#951"]',
+    );
+    expect(mergedCard).not.toBeNull();
+    expect(mergedCard?.querySelector('[data-fleet-badge]')).toBeNull();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-watch-all"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
+    const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
+    expect(requests.map((request) => request.prNumber)).toEqual([952]);
+  });
+
+  it('preserves an ended watch options in the batch fallback prompt', async () => {
+    const endedWatch = makeWatch({
+      pr: 901,
+      url: 'https://github.com/acme/widgets/pull/901',
+      stopped: null,
+      ended: { at: NOW, reason: 'stopped' },
+      inPlace: true,
+      watch: {
+        every: 60,
+        reply: false,
+        resolve: false,
+        instructions: 'focus on tests',
+        task: 'task-901',
+      },
+    } as Partial<DaemonAutofixPrWatch>);
+    const lists = new Map([
+      [
+        '',
+        {
+          available: true,
+          root: '/repo',
+          watches: [endedWatch],
+        },
+      ],
+    ]);
+    const fleet = makeFleet({ fleetApiAvailable: true });
+    await renderDialog(makeCtx(lists, { fleet }));
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-watch-all"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
+    const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.prNumber).toBe(901);
+    expect(requests[0]!.fallbackPrompt).toBe(
+      '/autofix-pr https://github.com/acme/widgets/pull/901 --in-place --watch --every 60 --no-reply --no-resolve focus on tests',
+    );
+  });
+
+  it('hoists a catalog-only deep-link target ahead of other catalog-only cards', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 981,
+            url: 'https://github.com/acme/widgets/pull/981',
+            state: 'open',
+          },
+          {
+            number: 982,
+            url: 'https://github.com/acme/widgets/pull/982',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    await renderDialog(makeCtx(new Map(), { fleet: makeFleet() }), {
+      targetUrl: 'https://github.com/acme/widgets/pull/982',
+      targetNonce: 1,
+    });
+    const cards = container.querySelectorAll('[data-pr-fleet-item]');
+    expect(cards.length).toBe(2);
+    expect(cards[0]!.getAttribute('data-pr-fleet-item')).toBe(
+      'github.com/acme/widgets#982',
+    );
+  });
+
+  it('hoists a catalog-only deep-link target ahead of watch cards', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 981,
+            url: 'https://github.com/acme/widgets/pull/981',
+            state: 'open',
+          },
+          {
+            number: 982,
+            url: 'https://github.com/acme/widgets/pull/982',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    const mergedWatch = makeWatch({
+      pr: 801,
+      url: 'https://github.com/acme/widgets/pull/801',
+      stopped: 'merged',
+    });
+    const lists = new Map([
+      ['', { available: true, root: '/repo', watches: [mergedWatch] }],
+    ]);
+    await renderDialog(
+      makeCtx(lists, { fleet: makeFleet({ fleetApiAvailable: true }) }),
+      {
+        targetUrl: 'https://github.com/acme/widgets/pull/982',
+        targetNonce: 1,
+      },
+    );
+    const cards = container.querySelectorAll(
+      '[data-pr-link], [data-pr-fleet-item]',
+    );
+    expect(cards[0]?.getAttribute('data-pr-fleet-item')).toBe(
+      'github.com/acme/widgets#982',
+    );
+  });
+
+  it('skips review-role PR links from fleet classification and Watch all', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 704,
+            url: 'https://github.com/acme/widgets/pull/704',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    hoisted.actions.listPrLinks.mockResolvedValue({
+      partial: false,
+      links: [
+        {
+          url: 'https://github.com/acme/widgets/pull/703',
+          sessionId: 'sess-review',
+          kind: 'binding',
+          role: 'review',
+        },
+      ],
+    });
+    const fleet = makeFleet({ fleetApiAvailable: true });
+    await renderDialog(makeCtx(new Map(), { fleet }));
+    const reviewCard = container.querySelector(
+      '[data-pr-link="github.com/acme/widgets#703"]',
+    );
+    expect(reviewCard).not.toBeNull();
+    expect(reviewCard?.querySelector('[data-fleet-badge]')).toBeNull();
+    expect(
+      reviewCard?.querySelector('[data-testid="autofix-pr-action"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-pr-fleet-item="github.com/acme/widgets#703"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="watch-fleet-watch-all"]')
+        ?.textContent,
+    ).toContain('(1)');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-watch-all"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
+    const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
+    expect(requests.map((request) => request.prNumber)).toEqual([704]);
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-ready_to_merge"]',
+        )!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-pr-link="github.com/acme/widgets#703"]'),
+    ).toBeNull();
+  });
+
+  it('disables the watch-row Resume while the batch has admitted its PR', async () => {
+    const idleWatch = makeWatch({
+      pr: 801,
+      url: 'https://github.com/acme/widgets/pull/801',
+      stopped: null,
+      ended: null,
+      checkedRecently: false,
+    });
+    const lists = new Map([
+      ['', { available: true, root: '/repo', watches: [idleWatch] }],
+    ]);
+    const fleet = makeFleet({
+      fleetApiAvailable: true,
+      admittedPrKeys: new Set(['github.com/acme/widgets#801']),
+    });
+    await renderDialog(makeCtx(lists, { fleet }));
+    const resumeButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Resume watch');
+    expect(resumeButton).toBeTruthy();
+    expect(resumeButton?.disabled).toBe(true);
+    await act(async () => {
+      resumeButton!.click();
+      await Promise.resolve();
+    });
+    expect(dialogBaseProps.onStartWatch).not.toHaveBeenCalled();
+    expect(dialogBaseProps.onRunPrompt).not.toHaveBeenCalled();
+  });
+});

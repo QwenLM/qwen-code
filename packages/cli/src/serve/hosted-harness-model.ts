@@ -79,8 +79,6 @@ import type {
   ManagedHookModelScope,
   ManagedMainModelAttempt,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
-import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
-import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { createHostedPromptHookRunner } from './hosted-hook-model.js';
 import {
   HookEventName,
@@ -113,6 +111,7 @@ export interface HostedHarnessModelResult {
   text: string;
   parts?: Part[];
   model: string;
+  outputCommitted?: boolean;
 }
 
 export const HOSTED_MODEL_API_ERROR_MESSAGES = {
@@ -186,6 +185,8 @@ export class HostedImageInputUnsupportedError extends Error {
 
 export interface HostedHarnessTextDeltas {
   delta(text: string): Promise<void>;
+  /** Streams model reasoning text over ephemeral ingest when supported. */
+  thought?(text: string): Promise<void>;
   /** Commits text that `delta` still buffers. */
   flush(): Promise<void>;
   /**
@@ -973,15 +974,22 @@ async function runPreparedHostedHarnessTextTurn(
       );
       if (memoryContext) effectivePrompt += `\n${memoryContext}`;
     }
-    const textDeltas = input.hooks
-      ?.getCatalog()
-      ?.hooks.some(
-        (hook) =>
-          hook.eventName === HookEventName.Stop ||
-          hook.eventName === HookEventName.MessageDisplay,
-      )
-      ? undefined
-      : input.textDeltas;
+    // Buffer model text only when an eligible MessageDisplay Hook can suppress
+    // the reply before publication (FG13f). Stop Hooks stream optimistically
+    // and retract a blocked draft before continuing.
+    const hasMessageDisplayHook =
+      input.hooks
+        ?.getCatalog()
+        ?.hooks.some(
+          (hook) =>
+            hook.eventName === HookEventName.MessageDisplay &&
+            hook.enabled !== false &&
+            hook.sourceTrusted !== false &&
+            (!hook.owner || hook.owner.sessionId === input.sessionId) &&
+            (!hook.agentScope ||
+              (hook.owner !== undefined && hook.owner.agentId === null)),
+        ) ?? false;
+    const textDeltas = hasMessageDisplayHook ? undefined : input.textDeltas;
     const client = config.getLlmClient();
     const registry = config.getToolRegistry();
     await registry.warmAll();
@@ -1497,6 +1505,8 @@ async function runPreparedHostedHarnessTextTurn(
                 if (event.type === LlmEventType.Content) {
                   text += event.value;
                   await textDeltas?.delta(event.value);
+                } else if (event.type === LlmEventType.Thought) {
+                  if (event.text) await textDeltas?.thought?.(event.text);
                 } else if (event.type === LlmEventType.Finished) {
                   finished = true;
                   finishReason = event.value?.reason;
@@ -1560,7 +1570,6 @@ async function runPreparedHostedHarnessTextTurn(
                   throw new HostedModelRoundLimitError();
                 } else if (
                   event.type !== LlmEventType.ChatCompressed &&
-                  event.type !== LlmEventType.Thought &&
                   event.type !== LlmEventType.Citation
                 ) {
                   modelFailure = false;
@@ -1603,6 +1612,8 @@ async function runPreparedHostedHarnessTextTurn(
             if (event.type === LlmEventType.Content) {
               text += event.value;
               await textDeltas?.delta(event.value);
+            } else if (event.type === LlmEventType.Thought) {
+              if (event.text) await textDeltas?.thought?.(event.text);
             } else if (event.type === LlmEventType.Finished) {
               finished = true;
               finishReason = event.value?.reason;
@@ -1673,7 +1684,6 @@ async function runPreparedHostedHarnessTextTurn(
               throw new HostedModelRoundLimitError();
             } else if (
               event.type !== LlmEventType.ChatCompressed &&
-              event.type !== LlmEventType.Thought &&
               event.type !== LlmEventType.Citation
             ) {
               modelFailure = false;
@@ -1688,10 +1698,8 @@ async function runPreparedHostedHarnessTextTurn(
         if (
           input.completeFinalOutput &&
           completeAttempt &&
-          input.toolTurn &&
-          pendingToolResults &&
+          !pendingToolResults &&
           !input.hooks &&
-          !input.userMessages &&
           calls.length === 0
         ) {
           const output = client.getHistory().at(-1);
@@ -1757,6 +1765,7 @@ async function runPreparedHostedHarnessTextTurn(
         if (continuation !== undefined) {
           stopContinuations.add(stopOccurrence);
           if (stopContinuations.size < stopHookBlockingCap) {
+            await textDeltas?.retract();
             request = [{ text: continuation }];
             continue;
           }
@@ -1774,7 +1783,10 @@ async function runPreparedHostedHarnessTextTurn(
           },
         );
         suppressDisplay = display?.suppressOutput ?? false;
-        if (suppressDisplay) text = '';
+        if (suppressDisplay) {
+          await textDeltas?.retract();
+          text = '';
+        }
       }
       const output = client.getHistory().at(-1);
       if (output?.role !== 'model' || !output.parts)
@@ -1786,10 +1798,11 @@ async function runPreparedHostedHarnessTextTurn(
             ? []
             : await input.userMessages.claim();
         if (waiting.length) {
-          await input.userMessages.commitAssistant(
-            suppressDisplay ? [] : parts,
-            config.getModel(),
-          );
+          if (!finalOutputHandled)
+            await input.userMessages.commitAssistant(
+              suppressDisplay ? [] : parts,
+              config.getModel(),
+            );
           // Keep the final assistant record ahead of newly admitted guidance.
           const original = input.userMessages;
           input.userMessages = { ...original, claim: async () => waiting };
@@ -1818,6 +1831,7 @@ async function runPreparedHostedHarnessTextTurn(
           text,
           parts: suppressDisplay ? [] : parts,
           model: config.getModel(),
+          ...(finalOutputHandled ? { outputCommitted: true } : {}),
         };
       }
       const functions = parts.filter((part) => part.functionCall);
@@ -1835,6 +1849,7 @@ async function runPreparedHostedHarnessTextTurn(
           text,
           parts: suppressDisplay ? [] : parts,
           model: config.getModel(),
+          ...(finalOutputHandled ? { outputCommitted: true } : {}),
         };
       }
       request = await input.toolTurn.execute(
@@ -1845,15 +1860,6 @@ async function runPreparedHostedHarnessTextTurn(
       );
       pendingToolResults = true;
     }
-  } catch (cause) {
-    if (
-      cause instanceof ManagedSessionRecordError ||
-      cause instanceof HostedToolRecoveryRequiredError
-    )
-      throw cause;
-    if (pendingToolResults && input.completeFinalOutput)
-      throw new HostedToolRecoveryRequiredError(cause);
-    throw cause;
   } finally {
     input.hooks?.setMessagesProvider(undefined);
     // The loop classifier is only valid for this turn; clear it so a later

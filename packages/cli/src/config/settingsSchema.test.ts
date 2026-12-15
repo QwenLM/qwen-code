@@ -813,11 +813,11 @@ describe('SettingsSchema', () => {
       ]);
     });
 
-    it('defines skills.listing as a restart-required names/full enum defaulting to names', () => {
+    it('defines skills.listing as a restart-required names/full enum defaulting to full', () => {
       const listing = getSettingsSchema().skills.properties.listing;
 
       expect(listing.type).toBe('enum');
-      expect(listing.default).toBe('names');
+      expect(listing.default).toBe('full');
       expect(listing.requiresRestart).toBe(true);
       expect(listing.options?.map((option) => option.value)).toEqual([
         'names',
