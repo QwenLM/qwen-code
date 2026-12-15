@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import {
   DaemonSessionProvider,
+  useDaemonActions,
   useDaemonConnection,
   type DaemonConnectionState,
   type DaemonSessionProviderProps,
@@ -115,6 +116,7 @@ const sdkMocks = vi.hoisted(() => {
     );
     getSessionTranscriptPage = getSessionTranscriptPage;
     workspaceProviders = workspaceProviders;
+    reloadModelProviders = vi.fn(async () => ({ status: 'applied' }));
     workspaceGit = vi.fn(async () => ({
       v: 1,
       workspaceCwd: '/mock-workspace',
@@ -133,6 +135,7 @@ const sdkMocks = vi.hoisted(() => {
     dispose = vi.fn();
     workspaceByCwd = vi.fn(() => ({
       workspaceProviders,
+      reloadModelProviders: this.reloadModelProviders,
       workspaceGit: this.workspaceGit,
       workspaceConfigSkills: this.workspaceConfigSkills,
       workspaceRuntimeSkills: this.workspaceRuntimeSkills,
@@ -400,5 +403,46 @@ describe('DaemonSessionProvider model switch history refresh', () => {
     });
     await vi.waitFor(() => expect(connection?.currentModel).toBe('beta'));
     expect(context.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it('does not let delayed metadata overwrite a newer model context', async () => {
+    const metadata = createDeferred<ReturnType<typeof modelContextHistory>>();
+    const context = vi
+      .fn()
+      .mockReturnValueOnce(metadata.promise)
+      .mockImplementation(async () => modelContextHistory(true));
+    sdkMocks.sessions.push(
+      makeMockSession({
+        context,
+        events: async function* (options = {}) {
+          await waitForAbort(options.signal);
+          yield* [];
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+    let actions: ReturnType<typeof useDaemonActions> | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      actions = useDaemonActions();
+      return null;
+    }
+    await renderProvider(<Harness />);
+    await act(async () => {
+      await actions!.refreshModels();
+      await flushPromises();
+    });
+    const history = () =>
+      (
+        connection?.context?.state.models as
+          | { _meta?: { modelHistory?: { name?: string }[] } }
+          | undefined
+      )?._meta?.modelHistory;
+    expect(history()?.map((row) => row.name)).toEqual(['alpha', 'beta']);
+    metadata.resolve(modelContextHistory(false));
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(history()?.map((row) => row.name)).toEqual(['alpha', 'beta']);
   });
 });

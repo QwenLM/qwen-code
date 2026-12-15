@@ -89,6 +89,8 @@ it('shows provider and tag separators without rendering address-like names', () 
               _meta: {
                 modelHistory: [
                   { name: 'http://secret.example/v1' },
+                  { name: '//host/share' },
+                  { name: '10.0.0.1' },
                   route,
                   tagged,
                 ],
@@ -104,6 +106,8 @@ it('shows provider and tag separators without rendering address-like names', () 
   expect(toggle().textContent).toContain('openai/gpt-4o → qwen2.5:7b');
   act(() => toggle().click());
   expect(container.innerHTML).not.toContain('secret.example');
+  expect(container.innerHTML).not.toContain('//host');
+  expect(container.innerHTML).not.toContain('10.0.0.1');
 });
 
 it('uses only contiguous Managed revisions from this session and deduplicates replay', () => {

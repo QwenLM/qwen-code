@@ -2626,12 +2626,34 @@ export function createDaemonSessionActions({
             current.context?.sessionId === session.sessionId &&
             getModelStateOrder(current.context.state.models) > modelReadOrder
           ) {
-            return { ...current, providers };
+            const preserved = mapSessionContextModels(current.context);
+            const preservedState = current.context.state.models as
+              | Record<string, unknown>
+              | undefined;
+            const hasPreservedCatalog =
+              preserved !== undefined &&
+              (preserved.models.length > 0 ||
+                Array.isArray(preservedState?.['availableModels']));
+            return {
+              ...current,
+              providers,
+              ...(preserved
+                ? {
+                    models: hasPreservedCatalog
+                      ? preserved.models
+                      : current.models,
+                    contextWindow:
+                      preserved.contextWindow ?? current.contextWindow,
+                  }
+                : {}),
+            };
           }
+          const currentContext = current.context;
           const appliesContext =
-            current.context &&
             priorModelMutation === modelMutationGeneration &&
-            (readOnly || current.currentModel === refreshed?.currentModel);
+            (currentContext
+              ? readOnly || current.currentModel === refreshed?.currentModel
+              : !readOnly && status.sessionId === session.sessionId);
           if (appliesContext) {
             recordModelStateOrder(status.state.models, modelReadOrder);
           }
@@ -2642,13 +2664,13 @@ export function createDaemonSessionActions({
             ...(appliesContext
               ? {
                   context: {
-                    ...current.context,
+                    ...(currentContext ?? status),
                     state: {
-                      ...current.context!.state,
-                      ...(readOnly
+                      ...(currentContext?.state ?? status.state),
+                      ...(readOnly && currentContext
                         ? {
                             _meta: {
-                              ...current.context!.state._meta,
+                              ...currentContext.state._meta,
                               authType: status.state._meta?.['authType'],
                             },
                           }

@@ -21,10 +21,11 @@ import { pickAuthMethodsForAuthRequired } from './authMethods.js';
 
 export function isSafeModelHistoryName(name: string): boolean {
   return (
-    /^[\w./:+-]{1,128}$/.test(name) &&
-    !name.includes('://') &&
+    /^[\w.:-][\w./:+-]{0,127}$/.test(name) &&
+    !name.includes('//') &&
     !name.includes('@') &&
-    !/^[^/]+:\d+(?:\/|$)/.test(name)
+    !/^[^/]+:\d+(?:\/|$)/.test(name) &&
+    !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(name)
   );
 }
 

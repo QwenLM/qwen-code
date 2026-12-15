@@ -203,4 +203,56 @@ describe('model catalog refresh races', () => {
     expect(h.getConnection().currentModel).toBe('old-model');
     expect(h.getConnection().contextWindow).toBe(4096);
   });
+
+  it('keeps a newer catalog when a provider refresh finishes with an older context', async () => {
+    const h = createModelRefreshHarness();
+    const oldModels = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model' }],
+      _meta: { modelHistory: [{ id: 'old-model', name: 'old' }] },
+    };
+    h.replaceConnection({
+      ...h.getConnection(),
+      context: {
+        ...h.context,
+        state: { ...h.context.state, models: oldModels },
+      },
+    });
+    const providers = createDeferred<DaemonWorkspaceProvidersStatus>();
+    h.workspace.workspaceProviders.mockReturnValueOnce(providers.promise);
+    h.session.context.mockResolvedValueOnce({
+      ...h.context,
+      state: { ...h.context.state, models: oldModels },
+    });
+    const refresh = h.actions.refreshModels();
+    await vi.waitFor(() => expect(h.session.context).toHaveBeenCalledOnce());
+    const newModels = {
+      currentModelId: 'new-model',
+      availableModels: [{ modelId: 'new-model' }],
+      _meta: {
+        modelHistory: [
+          { id: 'old-model', name: 'old' },
+          { id: 'new-model', name: 'new' },
+        ],
+      },
+    };
+    h.session.context.mockResolvedValueOnce({
+      ...h.context,
+      state: { ...h.context.state, models: newModels },
+    });
+    await h.actions.setModel('new-model');
+    expect(h.getConnection().context?.state.models).toEqual(newModels);
+    providers.resolve({
+      v: 1,
+      workspaceCwd: '/workspace',
+      initialized: true,
+      providers: [],
+    } as unknown as DaemonWorkspaceProvidersStatus);
+    await refresh;
+    expect(h.getConnection().models?.map((model) => model.id)).toEqual([
+      'new-model',
+    ]);
+    expect(h.getConnection().currentModel).toBe('new-model');
+    expect(h.getConnection().context?.state.models).toEqual(newModels);
+  });
 });

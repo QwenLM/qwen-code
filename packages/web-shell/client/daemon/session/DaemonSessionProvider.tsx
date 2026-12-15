@@ -168,6 +168,7 @@ import {
   applySessionConfigContext,
   beginModelStateRead,
   getConfigOptionsUpdate,
+  getModelStateOrder,
   mapWorkflowMode,
   getCurrentMode,
   getPlanExecutionMode,
@@ -179,6 +180,7 @@ import {
   mapSessionContextReasoning,
   mapSupportedCommands,
   mapWorkspaceSkills,
+  recordModelStateOrder,
   selectGoalStateFromRead,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
@@ -3856,6 +3858,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeSession,
               )
             : undefined;
+          const metadataModelReadOrder = readRecovery
+            ? beginModelStateRead()
+            : undefined;
           const metadataPromise = Promise.allSettled([
             canReuseSessionMetadata || !activeWorkspaceScoped
               ? Promise.resolve(undefined)
@@ -3971,16 +3976,40 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               if (current.sessionId !== activeSession.sessionId) {
                 return current;
               }
+              const staleMetadataModelState =
+                context !== undefined &&
+                configSnapshotCurrent &&
+                metadataModelReadOrder !== undefined &&
+                current.context?.sessionId === context.sessionId &&
+                getModelStateOrder(current.context.state.models) >
+                  metadataModelReadOrder;
+              const acceptedMetadataContext =
+                configSnapshotCurrent &&
+                context !== undefined &&
+                !staleMetadataModelState
+                  ? context
+                  : undefined;
+              if (
+                acceptedMetadataContext &&
+                metadataModelReadOrder !== undefined
+              ) {
+                recordModelStateOrder(
+                  acceptedMetadataContext.state.models,
+                  metadataModelReadOrder,
+                );
+              }
               const catalogCurrent =
                 current.models === atLoad.models &&
                 current.providers === atLoad.providers;
               const modelCurrent =
                 catalogCurrent &&
                 configSnapshotCurrent &&
+                !staleMetadataModelState &&
                 !liveUpdates.has('model_switched') &&
                 current.currentModel === atLoad.currentModel;
               const modeCurrent =
                 configSnapshotCurrent &&
+                !staleMetadataModelState &&
                 !liveUpdates.has('session_snapshot') &&
                 !liveUpdates.has('approval_mode_changed') &&
                 current.currentMode === atLoad.currentMode &&
@@ -3994,17 +4023,16 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 sessionRecoveryGenerationRef.current.get(activeSession) ===
                   recoveryGeneration;
               const nextContext =
-                configSnapshotCurrent && context
-                  ? context
-                  : (current.context ??
-                    (context?.recovery
-                      ? {
-                          v: context.v,
-                          sessionId: context.sessionId,
-                          workspaceCwd: context.workspaceCwd,
-                          state: {},
-                        }
-                      : undefined));
+                acceptedMetadataContext ??
+                current.context ??
+                (context?.recovery
+                  ? {
+                      v: context.v,
+                      sessionId: context.sessionId,
+                      workspaceCwd: context.workspaceCwd,
+                      state: {},
+                    }
+                  : undefined);
               return {
                 ...current,
                 // Empty snapshots are authoritative too, unless a newer
@@ -4019,6 +4047,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     : current.skills,
                 models:
                   catalogCurrent &&
+                  !staleMetadataModelState &&
                   (sessionModels.length > 0 || hasContextModelCatalog)
                     ? sessionModels
                     : current.models,
@@ -4034,15 +4063,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   modeCurrent && currentMode !== undefined
                     ? getPlanExecutionMode(context)
                     : current.planExecutionMode,
-                ...(configSnapshotCurrent && context !== undefined
+                ...(acceptedMetadataContext
                   ? {
-                      ...mapWorkflowMode(context.state.configOptions ?? []),
+                      ...mapWorkflowMode(
+                        acceptedMetadataContext.state.configOptions ?? [],
+                      ),
                       workflowModeStatus: 'syncing' as const,
                     }
                   : {}),
                 reasoning:
-                  modelCurrent && context !== undefined
-                    ? mapSessionContextReasoning(context)
+                  modelCurrent && acceptedMetadataContext !== undefined
+                    ? mapSessionContextReasoning(acceptedMetadataContext)
                     : current.reasoning,
                 contextWindow:
                   modelCurrent && current.contextWindow === atLoad.contextWindow
@@ -4060,15 +4091,16 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 context: nextContext
                   ? {
                       ...nextContext,
-                      recovery: recoverySnapshotCurrent
-                        ? context?.recovery
-                        : ((current.context?.sessionId ===
-                          activeSession.sessionId
-                            ? current.context.recovery
-                            : undefined) ??
-                          (context?.recovery
-                            ? { ...context.recovery, canContinue: false }
-                            : undefined)),
+                      recovery:
+                        recoverySnapshotCurrent && !staleMetadataModelState
+                          ? context?.recovery
+                          : ((current.context?.sessionId ===
+                            activeSession.sessionId
+                              ? current.context.recovery
+                              : undefined) ??
+                            (context?.recovery
+                              ? { ...context.recovery, canContinue: false }
+                              : undefined)),
                     }
                   : undefined,
                 gitBranch:
