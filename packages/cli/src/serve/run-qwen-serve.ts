@@ -8,7 +8,7 @@ import {
   assertExecutionSandboxSupported,
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
-} from '../config/execution-sandbox-settings.js';
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -31,7 +31,12 @@ import express, {
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
-import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import { trace as otelTrace } from '@opentelemetry/api';
+import {
+  setStderrLineDecorator,
+  writeStderrLine,
+  writeStdoutLine,
+} from '../utils/stdioHelpers.js';
 import {
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
@@ -5340,6 +5345,18 @@ async function runQwenServeImpl(
         },
       ),
     );
+    setStderrLineDecorator((line) => {
+      if (line.includes('trace_id=')) return line;
+      const spanContext = otelTrace.getActiveSpan()?.spanContext();
+      if (
+        !spanContext ||
+        !spanContext.traceId ||
+        spanContext.traceId === '00000000000000000000000000000000'
+      ) {
+        return line;
+      }
+      return `[trace_id=${spanContext.traceId} span_id=${spanContext.spanId}] ${line}`;
+    });
     core.initializeDaemonMetrics();
     const inFlightTracker = new DaemonInFlightTracker();
     daemonEventLoopMonitor?.dispose();
@@ -11262,6 +11279,14 @@ async function runQwenServeImpl(
         );
         try {
           const discoveryLogPath = daemonLog.getLogPath();
+          const managedLocalDiscovery = deps.managedLocalWeb
+            ? {
+                enabled: true as const,
+                ...(deps.managedLocalWeb.dataDirectory
+                  ? { dataDirectory: deps.managedLocalWeb.dataDirectory }
+                  : {}),
+              }
+            : undefined;
           discoveryRecordPath = writeDaemonDiscovery({
             v: DAEMON_DISCOVERY_VERSION,
             pid: process.pid,
@@ -11281,6 +11306,9 @@ async function runQwenServeImpl(
             requireAuth: opts.requireAuth === true,
             ...(discoveryLogPath ? { logPath: discoveryLogPath } : {}),
             pidNamespace: currentPidNamespace(),
+            ...(managedLocalDiscovery
+              ? { managedLocal: managedLocalDiscovery }
+              : {}),
           });
           process.once('exit', removeDiscoveryRecord);
         } catch (err) {

@@ -78,6 +78,16 @@
         }
       }
     },
+    "managed": {
+      "description": "Local Managed Agent launcher settings. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored.",
+      "type": "object",
+      "properties": {
+        "javaHome": {
+          "description": "Path to a local Java 21 installation directory (JAVA_HOME) used by `qwen serve --managed` when the JAVA_HOME environment variable is unset. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored so a repository cannot redirect Java execution.",
+          "type": "string"
+        }
+      }
+    },
     "modelProviders": {
       "description": "Model providers configuration keyed by provider id (a built-in provider protocol such as \"openai\" or \"gemini\", or a custom id mapped via providerProtocol). Each entry is an array of model configurations. OpenAI-compatible models can select wireApi: \"chat-completions\" or \"responses\"; omitting wireApi keeps the declared protocol (Chat Completions under openai). Released openai-responses declarations remain readable; new setup writes openai plus wireApi.",
       "type": "object",
@@ -5498,6 +5508,43 @@
           "default": 15,
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "autofixPr": {
+      "description": "Operator defaults for /autofix-pr watch loops, read from user-level settings.json only (never a PR repository checkout): default round instructions, first-round proactive self-audit, configurable push budget, context-compression threshold, and trusted bot report markers.",
+      "type": "object",
+      "properties": {
+        "defaultInstructions": {
+          "description": "Default round instructions applied when scheduling an /autofix-pr watch without explicit instructions.",
+          "type": "string",
+          "default": ""
+        },
+        "auditOnStart": {
+          "description": "When true, a fresh first round with no external CI failures or review comments emits proactiveAuditDue.",
+          "type": "boolean",
+          "default": false
+        },
+        "maxPushes": {
+          "description": "Maximum fix pushes an /autofix-pr watch may make (default 20, bounded 1..100).",
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100
+        },
+        "autoCompressContextRatio": {
+          "description": "Context usage ratio threshold at which round-begin recommends running /compress (default 0.65, bounded 0.2..0.95).",
+          "type": "number",
+          "default": 0.65,
+          "minimum": 0.2,
+          "maximum": 0.95
+        },
+        "trustedBotReportMarkers": {
+          "description": "Additional trusted HTML comment markers for bot issue_comment reports (each 4..200 chars, up to 32 markers).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

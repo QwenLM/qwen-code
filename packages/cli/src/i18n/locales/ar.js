@@ -312,6 +312,8 @@ export default {
   'toolDisplayName.ListFiles': 'سرد الملفات',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': 'سؤال المستخدم',
+  'toolDisplayName.AskUserQuestionAsync': 'سؤال المستخدم بشكل غير متزامن',
+  'toolDisplayName.WaitForUserInput': 'انتظار رد المستخدم',
   'toolDisplayName.CronCreate': 'إنشاء مهمة مجدولة',
   'toolDisplayName.CronList': 'قائمة المهام المجدولة',
   'toolDisplayName.CronDelete': 'حذف مهمة مجدولة',
