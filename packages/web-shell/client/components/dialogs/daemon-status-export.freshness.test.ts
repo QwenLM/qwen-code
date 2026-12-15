@@ -270,31 +270,81 @@ describe('daemon-status-export disk freshness', () => {
     );
   });
 
-  it('reads the pending attempt phrase from the shared table, not a local literal', () => {
-    // The rendered string is identical either way, so only a table edit can
-    // tell the two wirings apart: re-inlining the literal must fail here.
+  it('reads every attempt phrase in the export from the shared table, not a local literal', () => {
+    // The rendered strings are identical either way, so only a table edit can
+    // tell the wirings apart: re-inlining any of the three arms must fail here.
     const base = makeSummaryReport();
-    const original = ENGLISH_FRESHNESS_LABELS.lastAttempt;
-    ENGLISH_FRESHNESS_LABELS.lastAttempt = (iso) => `TABLE-OWNED ${iso}`;
-    try {
-      const text = formatDaemonDiagnosticsSummary({
+    const t0 = Date.parse('2026-12-10T09:59:59.000Z');
+    const render = (disk: Record<string, unknown>) =>
+      formatDaemonDiagnosticsSummary({
         report: makeSummaryReport({
-          runtime: {
-            ...base.runtime,
-            diskSpace: {
-              enabled: true,
-              level: 'ok',
-              sampledAtMs: 0,
-              tickSampledAtMs: Date.parse('2026-12-10T09:59:59.000Z'),
-              mounts: [],
-            } as never,
-          },
+          runtime: { ...base.runtime, diskSpace: disk as never },
         }),
         effectiveStatus: 'ok',
         issues: [],
       });
-      expect(text).toContain(
+    const mount = {
+      deviceKey: 'dev:1',
+      probePath: '/tmp',
+      paths: ['/tmp'],
+      roles: ['tmpdir'],
+      level: 'ok',
+      reason: null,
+      freeBytes: 1,
+      totalBytes: 2,
+      freeRatio: 0.5,
+      freeInodes: null,
+      totalInodes: null,
+      freeInodeRatio: null,
+      warnEnterBytes: 1,
+      warnExitBytes: 1,
+      critEnterBytes: 1,
+      critExitBytes: 1,
+      warnEnterInodes: null,
+      warnExitInodes: null,
+      critEnterInodes: null,
+      critExitInodes: null,
+      sampledAtMs: t0,
+    };
+    const original = ENGLISH_FRESHNESS_LABELS.lastAttempt;
+    ENGLISH_FRESHNESS_LABELS.lastAttempt = (iso) => `TABLE-OWNED ${iso}`;
+    try {
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          tickSampledAtMs: t0,
+          mounts: [],
+        }),
+      ).toContain(
         'Level: not yet sampled (TABLE-OWNED 2026-12-10T09:59:59.000Z)',
+      );
+
+      // A completed sample at t0 with a later attempt clock: the stalled arm.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: t0,
+          tickSampledAtMs: t0 + 30_000,
+          mounts: [mount],
+        }),
+      ).toContain(
+        '(no reading since 2026-12-10T09:59:59.000Z; TABLE-OWNED 2026-12-10T10:00:29.000Z)',
+      );
+
+      // Never completed, one mount read at t0: the stalled-partial arm.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          tickSampledAtMs: t0 + 30_000,
+          mounts: [mount],
+        }),
+      ).toContain(
+        '(partial sample; no reading since 2026-12-10T09:59:59.000Z; TABLE-OWNED 2026-12-10T10:00:29.000Z)',
       );
     } finally {
       ENGLISH_FRESHNESS_LABELS.lastAttempt = original;
