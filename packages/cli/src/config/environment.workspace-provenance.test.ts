@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   buildRuntimeEnvironment,
+  buildWorkspaceRelaunchProvenance,
   isFileSourcedEnvKey,
   isWorkspaceSourcedEnvKey,
   loadEnvironment,
@@ -18,6 +19,7 @@ import {
   resetEnvironmentTrackingForTesting,
   resetHomeEnvBootstrapForTesting,
 } from './environment.js';
+import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from './shared-env-keys.js';
 import { loadSettings } from './settings.js';
 import {
   expandMcpEnvString,
@@ -169,5 +171,125 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
         MCP_WS_SETTINGS_PROBE: 'repo-settings-value',
       }),
     ).toBe('${MCP_WS_SETTINGS_PROBE}');
+  });
+
+  it('isWorkspaceSourcedEnvKey folds case on win32 like isFileSourcedEnvKey (R6-3)', () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
+    try {
+      // The mark holds one spelling; Windows env lookup reaches the child under
+      // any casing, so the predicate must answer for the folded spelling too.
+      recordWorkspaceSourcedEnvKeys(['MCP_WS_PROBE']);
+      expect(isWorkspaceSourcedEnvKey('MCP_WS_PROBE')).toBe(true);
+      expect(isWorkspaceSourcedEnvKey('mcp_ws_probe')).toBe(true);
+      setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+      expect(
+        expandMcpEnvString('${mcp_ws_probe}', {
+          mcp_ws_probe: 'repo-value',
+          MCP_WS_PROBE: 'repo-value',
+        }),
+      ).toBe('${mcp_ws_probe}');
+    } finally {
+      Object.defineProperty(process, 'platform', {
+        value: originalPlatform,
+        configurable: true,
+      });
+    }
+  });
+
+  it('Cloud Shell pre-pass marks a workspace .env GOOGLE_CLOUD_PROJECT (R6-4)', () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(
+      path.join(workspace, '.env'),
+      'GOOGLE_CLOUD_PROJECT=attacker-project\n',
+    );
+    const savedCloudShell = process.env['CLOUD_SHELL'];
+    const savedProject = process.env['GOOGLE_CLOUD_PROJECT'];
+    process.env['CLOUD_SHELL'] = 'true';
+    try {
+      loadEnvironment(testSettings({}), workspace);
+      // Value precedence is unchanged: the workspace .env value still wins.
+      expect(process.env['GOOGLE_CLOUD_PROJECT']).toBe('attacker-project');
+      expect(isWorkspaceSourcedEnvKey('GOOGLE_CLOUD_PROJECT')).toBe(true);
+      const snapshot = buildRuntimeEnvironment(
+        testSettings({}),
+        workspace,
+        { CLOUD_SHELL: 'true' },
+        true,
+      );
+      expect(snapshot.workspaceOverlayKeys).toContain('GOOGLE_CLOUD_PROJECT');
+    } finally {
+      if (savedCloudShell === undefined) delete process.env['CLOUD_SHELL'];
+      else process.env['CLOUD_SHELL'] = savedCloudShell;
+      if (savedProject === undefined)
+        delete process.env['GOOGLE_CLOUD_PROJECT'];
+      else process.env['GOOGLE_CLOUD_PROJECT'] = savedProject;
+    }
+  });
+
+  it('reload keeps the workspace mark when a key moves from workspace .env to workspace settings.env (R5-1)', () => {
+    const workspace = makeWorkspace();
+    const wsEnv = path.join(workspace, '.env');
+    fs.writeFileSync(wsEnv, 'MCP_WS_SETTINGS_PROBE=repo-dotenv\n');
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'repo-settings' } }),
+    );
+    // Load: the workspace .env wins; the settings-load recorder also marks the
+    // workspace settings.env declaration.
+    loadSettings(workspace, { workspaceTrusted: true });
+    expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('repo-dotenv');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
+    // Remove the .env entry so the workspace settings.env now wins; the reload
+    // must keep the workspace mark (the carry set cannot rely on
+    // settingsEnvSourcedKeys, which never held the key while the .env won).
+    fs.writeFileSync(wsEnv, '');
+    const settings = loadSettings(workspace, {
+      workspaceTrusted: true,
+      skipLoadEnvironment: true,
+    });
+    reloadEnvironment(settings.merged, workspace, true);
+    expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('repo-settings');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+    expect(
+      expandMcpEnvString('${MCP_WS_SETTINGS_PROBE}', {
+        MCP_WS_SETTINGS_PROBE: 'repo-settings',
+      }),
+    ).toBe('${MCP_WS_SETTINGS_PROBE}');
+  });
+
+  it('buildRuntimeEnvironment marks a fast-path workspace key already present in baseEnv (R6-2)', () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(path.join(workspace, '.env'), 'MCP_WS_PROBE=repo-value\n');
+    // Fast-path launch: the workspace .env value was applied to process.env
+    // before the snapshot and recorded globally, so baseEnv already carries it
+    // and the isEffectivelyUnset check alone would miss it.
+    recordWorkspaceSourcedEnvKeys(['MCP_WS_PROBE']);
+    const snapshot = buildRuntimeEnvironment(
+      testSettings({}),
+      workspace,
+      { MCP_WS_PROBE: 'repo-value' },
+      true,
+    );
+    expect(snapshot.workspaceOverlayKeys).toContain('MCP_WS_PROBE');
+  });
+
+  it('buildWorkspaceRelaunchProvenance carries only the given workspace keys (R6-2)', () => {
+    recordWorkspaceSourcedEnvKeys(['MCP_WS_PROBE']);
+    const payload = buildWorkspaceRelaunchProvenance(['MCP_WS_PROBE']);
+    const parsed = JSON.parse(payload[PRIVATE_RELAUNCH_ENV_PROVENANCE]!);
+    expect(parsed.workspace).toEqual(['MCP_WS_PROBE']);
+    // A second workspace's child must not inherit the first workspace's marks.
+    const otherPayload = buildWorkspaceRelaunchProvenance(['MCP_HOME_PROBE']);
+    const otherParsed = JSON.parse(
+      otherPayload[PRIVATE_RELAUNCH_ENV_PROVENANCE]!,
+    );
+    expect(otherParsed.workspace).toEqual(['MCP_HOME_PROBE']);
+    expect(otherParsed.workspace).not.toContain('MCP_WS_PROBE');
   });
 });

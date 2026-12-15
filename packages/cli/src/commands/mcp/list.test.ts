@@ -39,6 +39,7 @@ const SEEDED_SERVER_NAMES = [
   'stderr-timeout',
   'py-server',
   'long-base-server',
+  'probe-stdio',
 ];
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
@@ -545,6 +546,53 @@ describe('mcp list command', () => {
         delete process.env['LIST_TEST_URL'];
       } else {
         process.env['LIST_TEST_URL'] = prevUrl;
+      }
+    }
+  });
+
+  it('redacts resolved secrets from the probe error of an expanded project server (R6-1)', async () => {
+    const secret = 'super-secret-list-token';
+    const prevToken = process.env['LIST_TOKEN'];
+    process.env['LIST_TOKEN'] = secret;
+    mcpEnvResolver.setMcpEnvSourceFilter(undefined);
+    try {
+      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+      mockedAssembleMcpServers.mockReturnValue({
+        'probe-stdio': {
+          command: 'node',
+          args: ['server.js'],
+          env: { API_KEY: '${LIST_TOKEN}' },
+          scope: 'project',
+        },
+      });
+      mockedLoadMcpApprovals.mockReturnValue({
+        getState: vi.fn(() => 'approved'),
+      });
+      mockClient.connect.mockRejectedValue(new Error('Connection closed'));
+      // A child that logs its argv/env would otherwise print the resolved secret.
+      mockedGetStderrTail.mockReturnValue(
+        `[mcp-server] argv=--key=${secret} API_KEY=${secret}`,
+      );
+
+      await listMcpServers();
+
+      // Expansion still happens: the transport received the resolved value.
+      expect(mockedCreateTransport).toHaveBeenCalledWith(
+        'probe-stdio',
+        expect.objectContaining({ env: { API_KEY: secret } }),
+        false,
+      );
+      const printed = mockWriteStdoutLine.mock.calls
+        .map(([line]) => String(line))
+        .join('\n');
+      expect(printed).toContain('Disconnected');
+      expect(printed).not.toContain(secret);
+    } finally {
+      mcpEnvResolver.setMcpEnvSourceFilter(undefined);
+      if (prevToken === undefined) {
+        delete process.env['LIST_TOKEN'];
+      } else {
+        process.env['LIST_TOKEN'] = prevToken;
       }
     }
   });

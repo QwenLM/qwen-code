@@ -199,13 +199,50 @@ export function getRelaunchEnvProvenance(): Record<string, string> {
 }
 
 /**
+ * Builds a relaunch provenance payload carrying a specific workspace's marks.
+ * The serve daemon snapshots the child env before it can record provenance into
+ * process.env, and the child never relaunches, so the marks must ride the env
+ * handed to the channel factory. Only this workspace's keys are carried so a
+ * second workspace's child does not inherit the first workspace's marks.
+ */
+export function buildWorkspaceRelaunchProvenance(
+  workspaceKeys: Iterable<string>,
+): Record<string, string> {
+  return {
+    [PRIVATE_RELAUNCH_ENV_PROVENANCE]: JSON.stringify({
+      dotEnv: [...new Set([...inheritedDotEnvKeys, ...dotEnvSourcedKeys])],
+      settingsEnv: [
+        ...new Set([...inheritedSettingsEnvKeys, ...settingsEnvSourcedKeys]),
+      ],
+      workspace: [...new Set(workspaceKeys)],
+    }),
+  };
+}
+
+/**
  * Whether a key's effective value came from a workspace-supplied file (repo
  * `.env` / workspace `settings.env`). Used by post-approval MCP env expansion to
  * refuse repo-controlled values while still expanding the operator's home-level
  * `.env` and user-scope settings credentials.
  */
 export function isWorkspaceSourcedEnvKey(key: string): boolean {
-  return workspaceSourcedKeys.has(key) || inheritedWorkspaceKeys.has(key);
+  const sources = [workspaceSourcedKeys, inheritedWorkspaceKeys];
+  if (sources.some((keys) => keys.has(key))) {
+    return true;
+  }
+  // Case-INSENSITIVELY on Windows, where env lookup is (mirrors
+  // isFileSourcedEnvKey): a workspace `.env` committed as `deploy_token=…`
+  // reaches the child exactly as `DEPLOY_TOKEN` would, so an exact-case
+  // membership test would answer "not workspace-sourced" about a value that
+  // is and let the expansion filter admit a repo-controlled value.
+  if (process.platform !== 'win32') return false;
+  const lower = key.toLowerCase();
+  for (const keys of sources) {
+    for (const tracked of keys) {
+      if (tracked.toLowerCase() === lower) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -566,15 +603,16 @@ export function setUpCloudShellEnvironment(envFilePath: string | null): void {
 function setUpCloudShellEnvironmentInEnv(
   env: NodeJS.ProcessEnv,
   envFiles: readonly ParsedEnvFile[],
-): void {
+): ParsedEnvFile | undefined {
   for (const envFile of envFiles) {
     if (envFile.parsedEnv['GOOGLE_CLOUD_PROJECT']) {
       env['GOOGLE_CLOUD_PROJECT'] = envFile.parsedEnv['GOOGLE_CLOUD_PROJECT'];
-      return;
+      return envFile;
     }
   }
 
   env['GOOGLE_CLOUD_PROJECT'] = 'cloudshell-gca';
+  return undefined;
 }
 
 interface ParsedEnvFile {
@@ -809,7 +847,16 @@ export function buildRuntimeEnvironment(
   const workspaceOverlayKeySet = new Set<string>();
 
   if (baseEnv['CLOUD_SHELL'] === 'true') {
-    setUpCloudShellEnvironmentInEnv(effectiveEnv, parsedEnvFiles.files);
+    const cloudShellFile = setUpCloudShellEnvironmentInEnv(
+      effectiveEnv,
+      parsedEnvFiles.files,
+    );
+    // The pre-pass writes GOOGLE_CLOUD_PROJECT before the marking loop below,
+    // so that loop's isEffectivelyUnset check would skip it; mark it here when
+    // the winning file is repo-controlled (value precedence is unchanged).
+    if (cloudShellFile && !cloudShellFile.isHomeScopedEnvFile) {
+      workspaceOverlayKeySet.add('GOOGLE_CLOUD_PROJECT');
+    }
   }
 
   for (const envFile of parsedEnvFiles.files) {
@@ -819,11 +866,17 @@ export function buildRuntimeEnvironment(
       if (!canApplyParsedEnvKey(envFile, key, excludedVars, { reload: true })) {
         continue;
       }
-      // Record the winning workspace source so a spawned session can re-mark
-      // these keys (the no-override rule in the child cannot recover them).
+      // Record the workspace source so a spawned session can re-mark these keys
+      // (the no-override rule in the child cannot recover them). Also mark a key
+      // already present in baseEnv when it is already known to be workspace-
+      // sourced: on the fast-path launch the workspace .env values were applied
+      // to process.env before the snapshot, so isEffectivelyUnset alone would
+      // miss them and the child would expand a repo-controlled value. An
+      // operator export that merely shares the name is not workspace-marked and
+      // stays expandable.
       if (
         !envFile.isHomeScopedEnvFile &&
-        isEffectivelyUnset(effectiveEnv, key)
+        (isEffectivelyUnset(effectiveEnv, key) || isWorkspaceSourcedEnvKey(key))
       ) {
         workspaceOverlayKeySet.add(key);
       }
@@ -855,9 +908,10 @@ export function buildRuntimeEnvironment(
   const overlayKeys = Object.keys(effectiveEnv)
     .filter((key) => effectiveEnv[key] !== baseEnv[key])
     .sort();
-  const workspaceOverlayKeys = overlayKeys.filter((key) =>
-    workspaceOverlayKeySet.has(key),
-  );
+  // Provenance is about the source, not whether the value changed: a fast-path
+  // key already in baseEnv is still workspace-supplied, so report the full mark
+  // set rather than intersecting with the changed-key overlay.
+  const workspaceOverlayKeys = [...workspaceOverlayKeySet].sort();
   return {
     effectiveEnv: Object.freeze({ ...effectiveEnv }),
     overlayKeys: Object.freeze(overlayKeys),
@@ -890,7 +944,16 @@ export function loadEnvironment(
 
   // Cloud Shell environment variable handling
   if (process.env['CLOUD_SHELL'] === 'true') {
-    setUpCloudShellEnvironmentInEnv(process.env, parsedEnvFiles.files);
+    const cloudShellFile = setUpCloudShellEnvironmentInEnv(
+      process.env,
+      parsedEnvFiles.files,
+    );
+    // The pre-pass writes GOOGLE_CLOUD_PROJECT before the .env marking loop, so
+    // that loop's no-override check would skip it; mark it here when the winning
+    // file is repo-controlled (value precedence is unchanged).
+    if (cloudShellFile && !cloudShellFile.isHomeScopedEnvFile) {
+      workspaceSourcedKeys.add('GOOGLE_CLOUD_PROJECT');
+    }
   }
 
   // Step 1: Load from .env files (higher priority than settings.env)
@@ -1020,11 +1083,6 @@ export function reloadEnvironment(
   // sets: a key added to a workspace .env after session load is repo-controlled,
   // and a key that moves to the operator's home .env must stop being refused.
   const newWorkspaceKeys = new Set<string>();
-  // settings.env-sourced workspace marks cannot be re-derived from the merged
-  // block here, so carry the surviving ones across the rebuild.
-  const workspaceSettingsKeys = new Set(
-    [...workspaceSourcedKeys].filter((key) => settingsEnvSourcedKeys.has(key)),
-  );
 
   for (const envFile of parsedEnvFiles.files) {
     const excludedVars =
@@ -1062,6 +1120,16 @@ export function reloadEnvironment(
     }
     reportRejectedSettingsEnv(settings.env, workspaceCwd);
   }
+
+  // settings.env-sourced workspace marks cannot be re-derived from the merged
+  // block here, so carry the surviving ones across the rebuild. Compute AFTER
+  // newSettingsEnvKeys is populated: a key whose winning source moves from the
+  // workspace .env to the workspace settings.env was never in
+  // settingsEnvSourcedKeys (the .env won at load), so filtering by that set
+  // would drop its mark and let the expansion admit a repo-controlled value.
+  const workspaceSettingsKeys = new Set(
+    [...workspaceSourcedKeys].filter((key) => newSettingsEnvKeys.has(key)),
+  );
 
   // Union of all new keys
   const allNewKeys = new Set([
