@@ -1,0 +1,220 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Content, Part } from '@google/genai';
+import { LlmChat, StreamEventType } from './llm-chat.js';
+import { CompressionStatus } from './turn.js';
+import type { Config } from '../config/config.js';
+import { ChatCompressionService } from '../services/chatCompressionService.js';
+import { modelChunk } from '../test-utils/model-fixtures.js';
+
+vi.mock('../services/sleepInhibitor.js', () => ({
+  acquireSleepInhibitor: () => ({ release: () => {} }),
+}));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const user = (text: string): Content => ({ role: 'user', parts: [{ text }] });
+const model = (text: string): Content => ({ role: 'model', parts: [{ text }] });
+
+const answer = async () =>
+  (async function* () {
+    yield modelChunk([{ text: 'answer' }], 'STOP', {
+      promptTokenCount: 3,
+      candidatesTokenCount: 1,
+      totalTokenCount: 4,
+    });
+  })();
+
+const images = (): Part[] =>
+  Array.from({ length: 20 }, (_, index) => ({
+    inlineData: { mimeType: 'image/png', data: `image-${index}` },
+  }));
+
+const compression = (newHistory: Content[] | null) => ({
+  newHistory,
+  info: {
+    compressionStatus: newHistory
+      ? CompressionStatus.COMPRESSED
+      : CompressionStatus.NOOP,
+    originalTokenCount: newHistory ? 135_000 : 0,
+    newTokenCount: newHistory ? 40_000 : 0,
+  },
+});
+
+function makeConfig(generateContentStream: unknown): Config {
+  return {
+    getSessionId: () => 'compaction-request-session',
+    getTelemetryLogPromptsEnabled: () => false,
+    getUsageStatisticsEnabled: () => false,
+    getDebugMode: () => false,
+    getContentGeneratorConfig: () => ({
+      authType: 'gemini',
+      model: 'test-model',
+    }),
+    getModel: () => 'test-model',
+    getModelRouteIdentity: () => 'test-model@test',
+    setModel: () => {},
+    getProjectRoot: () => '/tmp/compaction-request',
+    getTargetDir: () => '/tmp/compaction-request',
+    getCliVersion: () => '1.0.0',
+    storage: { getProjectTempDir: () => '/tmp/compaction-request' },
+    getToolRegistry: () => ({ getTool: () => undefined }),
+    getContentGenerator: () => ({ generateContentStream }),
+    getEffectiveInputModalities: () => ({ image: true }),
+    getBaseLlmClient: () => undefined,
+    getModelFallbacks: () => [],
+    getChatCompression: () => undefined,
+    getClearContextOnIdle: () => ({
+      toolResultsThresholdMinutes: 30,
+      toolResultsNumToKeep: 1,
+    }),
+    getAutoCompactThreshold: () => undefined,
+    getHookSystem: () => undefined,
+    getDebugLogger: () => ({
+      debug: () => {},
+      warn: () => {},
+      info: () => {},
+    }),
+    getApprovalMode: () => 'default',
+    takePendingManualPlanExitNotice: () => undefined,
+    restorePendingManualPlanExitNotice: () => {},
+    getFileReadCache: () => ({
+      clear: () => {},
+      markAllReadsEvictedFromHistory: () => {},
+    }),
+    getRestoreAskUserQuestion: () => false,
+    getChatRecordingService: () => undefined,
+  } as unknown as Config;
+}
+
+/**
+ * Sends `message`, putting a startup context back on COMPRESSED the way
+ * LlmClient does: by reinstalling copies of the history entries.
+ */
+async function sendRestoringStartupContext(
+  generateContentStream: ReturnType<typeof vi.fn>,
+  message: string | Part[],
+) {
+  const recorder = {
+    recordAssistantTurn: vi.fn(),
+    recordChatCompression: vi.fn(),
+    recordMemoryCatalogSnapshot: vi.fn(),
+  } as unknown as ConstructorParameters<typeof LlmChat>[3];
+  const chat = new LlmChat(makeConfig(generateContentStream), {}, [], recorder);
+  const events: StreamEventType[] = [];
+  for await (const event of await chat.sendMessageStream(
+    'test-model',
+    { message },
+    'prompt-id',
+  )) {
+    events.push(event.type);
+    if (event.type !== StreamEventType.COMPRESSED) continue;
+    chat.setHistory([user('startup context'), ...chat.getHistoryShallow()]);
+  }
+  return events;
+}
+
+const sentContents = (
+  generateContentStream: ReturnType<typeof vi.fn>,
+  call: number,
+) => JSON.stringify(generateContentStream.mock.calls[call]?.[0]?.contents);
+
+const sentInlineImages = (
+  generateContentStream: ReturnType<typeof vi.fn>,
+  call = 0,
+) =>
+  (generateContentStream.mock.calls[call]?.[0]?.contents as Content[])
+    .flatMap((content) => content.parts ?? [])
+    .filter((part) => part.inlineData).length;
+
+describe('the request sent after a compaction', () => {
+  it('carries the startup context the caller restores on the compaction event', async () => {
+    vi.spyOn(
+      ChatCompressionService.prototype,
+      'compress',
+    ).mockResolvedValueOnce(compression([user('summary'), model('ack')]));
+    const generateContentStream = vi.fn(answer);
+
+    const events = await sendRestoringStartupContext(
+      generateContentStream,
+      'go',
+    );
+
+    expect(events[0]).toBe(StreamEventType.COMPRESSED);
+    expect(generateContentStream).toHaveBeenCalledOnce();
+    expect(sentContents(generateContentStream, 0)).toContain('startup context');
+  });
+
+  it('keeps the images of the turn being sent inline after the caller copies the history', async () => {
+    vi.spyOn(
+      ChatCompressionService.prototype,
+      'compress',
+    ).mockResolvedValueOnce(compression([user('summary'), model('ack')]));
+    const generateContentStream = vi.fn(answer);
+
+    await sendRestoringStartupContext(generateContentStream, [
+      { text: 'look' },
+      ...images(),
+    ]);
+
+    expect(sentInlineImages(generateContentStream)).toBe(20);
+  });
+
+  it('retries with the startup context the caller restores after a reactive compaction', async () => {
+    vi.spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValueOnce(compression(null))
+      .mockResolvedValueOnce(
+        compression([user('summary'), model('ack'), user('latest')]),
+      );
+    const generateContentStream = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error('prompt is too long: 135000 tokens > 128000 maximum'),
+      )
+      .mockImplementationOnce(answer);
+
+    const events = await sendRestoringStartupContext(
+      generateContentStream,
+      'latest',
+    );
+
+    expect(events).toContain(StreamEventType.COMPRESSED);
+    expect(generateContentStream).toHaveBeenCalledTimes(2);
+    expect(sentContents(generateContentStream, 0)).not.toContain(
+      'startup context',
+    );
+    expect(sentContents(generateContentStream, 1)).toContain('startup context');
+  });
+
+  it('keeps the images of the turn being sent inline in the reactive retry', async () => {
+    vi.spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValueOnce(compression(null))
+      .mockResolvedValueOnce(
+        compression([
+          user('summary'),
+          model('ack'),
+          { role: 'user', parts: [{ text: 'look' }, ...images()] },
+        ]),
+      );
+    const generateContentStream = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error('prompt is too long: 135000 tokens > 128000 maximum'),
+      )
+      .mockImplementationOnce(answer);
+
+    await sendRestoringStartupContext(generateContentStream, [
+      { text: 'look' },
+      ...images(),
+    ]);
+
+    expect(sentInlineImages(generateContentStream, 1)).toBe(20);
+  });
+});

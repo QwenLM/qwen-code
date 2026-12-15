@@ -3658,6 +3658,8 @@ export class LlmChat {
       ? this.generationConfig
       : undefined;
     let currentUserContent: Content | undefined;
+    const buildRequestContents = () =>
+      this.getRequestHistoryForRoute(currentUserContent, requestModalities);
     const callerParams = params;
     try {
       if (options?.preparedRequest) {
@@ -4399,10 +4401,7 @@ export class LlmChat {
             maxOutputTokens: clampedMaxOutputTokens,
           },
         };
-        requestContents = this.getRequestHistoryForRoute(
-          currentUserContent,
-          requestModalities,
-        );
+        requestContents = buildRequestContents();
       }
     } catch (error) {
       if (userContentAdded) {
@@ -4447,6 +4446,10 @@ export class LlmChat {
             type: StreamEventType.COMPRESSED,
             info: compressionInfo,
           };
+          // The caller restores the startup context here by reinstalling
+          // copies; rebuild from the copy of the turn being sent.
+          currentUserContent = self.history.at(-1);
+          requestContents = buildRequestContents();
         }
 
         let lastError: unknown = new Error('Request failed after all retries.');
@@ -5170,10 +5173,7 @@ export class LlmChat {
                 }
                 if (degradeOutcome && degradeOutcome.replacedParts > 0) {
                   self.popPendingPartialAssistantTurn();
-                  requestContents = self.getRequestHistoryForRoute(
-                    currentUserContent,
-                    requestModalities,
-                  );
+                  requestContents = buildRequestContents();
                   debugLogger.warn(
                     `Server input limit exceeded; degraded ` +
                       `${degradeOutcome.degradedResources} omni media ` +
@@ -5308,10 +5308,6 @@ export class LlmChat {
                         self.history.push(createUserContent([hookContextPart]));
                       }
                     }
-                    requestContents = self.getRequestHistoryForRoute(
-                      currentUserContent,
-                      requestModalities,
-                    );
                     debugLogger.info(
                       `Reactive compression succeeded: ` +
                         `${reactiveInfo.originalTokenCount} -> ` +
@@ -5321,6 +5317,9 @@ export class LlmChat {
                       type: StreamEventType.COMPRESSED,
                       info: reactiveInfo,
                     };
+                    // As after the pre-send COMPRESSED event above.
+                    currentUserContent = self.history.at(-1);
+                    requestContents = buildRequestContents();
                     // Drop the stale continuation before telling the UI to
                     // clear it: the consumer may cancel at the RETRY yield.
                     resetTransportContinuation();
