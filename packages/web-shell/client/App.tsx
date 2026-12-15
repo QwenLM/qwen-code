@@ -38,6 +38,8 @@ import type {
 } from './unavailableModels';
 import type { WebShellModelPickerOptions } from './model-picker';
 import './styles/globals.css';
+import './care-mode/care-mode.css';
+import { CareModeQuickToggle, useCareMode } from './care-mode';
 import {
   useMessageNavigation,
   type WebShellMessageNavigationRequest,
@@ -80,6 +82,7 @@ import {
   getLatestUserBlockId,
 } from './utils/userBlocks';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
   useCallback,
@@ -327,9 +330,11 @@ import { ReportedArtifactRegistration } from './components/ReportedArtifactRegis
 import { TodoPanel } from './components/panels/TodoPanel';
 import {
   EnvironmentPanel,
+  SubSessionFleetBanner,
   isTaskInProgress,
   type EnvironmentAgentTask,
 } from './components/panels/EnvironmentPanel';
+import { LiveMonitorGrid } from './components/monitor/LiveMonitorGrid';
 import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
@@ -365,6 +370,11 @@ import {
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
+import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
+import type {
+  ManagedSidebarHostFilters,
+  ManagedSidebarSnapshot,
+} from './components/managed/managed-sidebar-bridge';
 import type {
   ManagedAgentProvider,
   ManagedAgentWorkspace,
@@ -405,6 +415,9 @@ import {
 import { SessionOverviewPanel } from './components/SessionOverviewPanel';
 import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
+import { trajectoryTabId } from './trajectory/trajectory-navigation';
+import { useAppTrajectoryNavigation } from './trajectory/useAppTrajectoryNavigation';
+import { resolveHeaderCompactActions } from './sidebar-core/compact-actions';
 import { WorkspacesOverviewPanel } from './components/workspaces/WorkspacesOverviewPanel';
 import { WorkspaceLocation } from './components/workspaces/WorkspaceLocation';
 import {
@@ -436,6 +449,12 @@ import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
 } from './components/right-panel/RightPanelShell';
+import {
+  DEFAULT_CHAT_HEADER_ITEMS,
+  DEFAULT_ENVIRONMENT_PANEL_ITEMS,
+  DEFAULT_RIGHT_PANEL_ITEMS,
+  EMPTY_STATE_RIGHT_PANEL_ITEMS,
+} from './components/panels/panel-item-defaults';
 import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
@@ -697,9 +716,11 @@ import {
 import { CapacityRecoveryDialog } from './components/workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from './hooks/useCapacityRecovery';
 import {
+  getWorktreeGitLockedError,
   isAcpChildCapacityError,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
+import { formatWorktreeGitLockedMessage } from './daemon/session/worktree-lock-error.js';
 import { branchSavedSession } from './daemon/session/branch-saved-session';
 import { mapSupportedCommands } from './daemon/session/mappers';
 import {
@@ -837,11 +858,8 @@ import {
   type ComposerHeaderRenderer,
   type ComposerFooterRenderer,
   type ChatHeaderRenderer,
-  type WebShellChatHeaderItem,
   type WebShellChatHeaderOptions,
-  type WebShellRightPanelItem,
   type WebShellRightPanelOptions,
-  type WebShellEnvironmentPanelItem,
   type WebShellEnvironmentPanelOptions,
   type FooterRenderer,
   type LoadingPhrasesResolver,
@@ -1867,51 +1885,12 @@ const EMPTY_SESSION_WORKFLOW_TODOS: FloatingTodosState = {
 };
 const EMPTY_ADDITIONAL_SLASH_COMMANDS: readonly CommandInfo[] = [];
 const DEFAULT_CHAT_MAX_WIDTH = 1000;
-const DEFAULT_CHAT_HEADER_ITEMS: readonly WebShellChatHeaderItem[] = [
-  'title',
-  'sessionPr',
-  'environment',
-  'rightPanel',
-  'scheduledTasks',
-  'artifacts',
-];
-const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
-  'review',
-  'sideTask',
-  'changeOverview',
-];
-/**
- * Right-panel entries that work without a session; the empty new-task page
- * offers only these.
- */
-const EMPTY_STATE_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
-  'files',
-  'terminal',
-  'webPreview',
-  'changeOverview',
-];
 /**
  * Key prefix backing the empty new-task page's panel state: one draft entry
  * per workspace, migrated to the session's key when the first prompt
  * materializes one.
  */
 const DRAFT_PANEL_KEY_PREFIX = 'draft\0';
-/**
- * One trajectory tab per session, so re-opening an already-open one reveals it
- * rather than stacking a second. Shared with the entry, which hides itself
- * once this session's tab is open.
- */
-const trajectoryTabId = (sessionId: string) => `trajectory:${sessionId}`;
-const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
-  [
-    'environment',
-    'sources',
-    'subagents',
-    'subSessions',
-    'backgroundTasks',
-    'scheduledTasks',
-    'artifacts',
-  ];
 const ATTACHMENTS_REFRESH_INTERVAL_MS = 1000;
 const SESSION_AGENTS_REFRESH_INTERVAL_MS = 3000;
 const SESSION_AGENTS_MAX_RETRY_INTERVAL_MS = 30_000;
@@ -3854,11 +3833,16 @@ export function App({
     useState<HTMLElement | null>(null);
   const [managedArchivedNavigationTarget, setManagedArchivedNavigationTarget] =
     useState<HTMLDivElement | null>(null);
-  const [managedArchivedStatus, setManagedArchivedStatus] = useState({
-    count: 0,
-    loading: false,
-    error: false,
-  });
+  const [managedArchivedStatus, setManagedArchivedStatus] =
+    useState<ManagedArchivedSessionsStatus>({
+      count: 0,
+      loading: false,
+      error: false,
+    });
+  const [managedSidebarSnapshot, setManagedSidebarSnapshot] =
+    useState<ManagedSidebarSnapshot>();
+  const [managedSidebarHostFilters, setManagedSidebarHostFilters] =
+    useState<ManagedSidebarHostFilters>();
   const [managedNavigationSearch, setManagedNavigationSearch] = useState('');
   const [managedWorkspaceId, setManagedWorkspaceId] = useState<string | null>();
   const [managedWorkspaceCreationOpen, setManagedWorkspaceCreationOpen] =
@@ -7683,13 +7667,38 @@ export function App({
           if (task?.kind === 'monitor' || task?.kind === 'shell') {
             const crossSessionActions: DaemonSessionActions = {
               ...sessionActions,
-              getTasks: () =>
-                workspace.client.sessionTasks(tab.sourceSessionId),
-              getTaskRuntime: (taskId) =>
-                workspace.client.sessionTaskRuntime(
-                  tab.sourceSessionId,
-                  taskId,
-                ),
+              getTasks: (opts) => {
+                const queryOpts = {
+                  ...(opts?.includeSubSessions
+                    ? { includeSubSessions: true }
+                    : {}),
+                  ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+                    ? { includeRemoteSubSessions: true }
+                    : {}),
+                  ...(opts?.includeMonitorEvents
+                    ? { includeMonitorEvents: true }
+                    : {}),
+                };
+                return Object.keys(queryOpts).length > 0
+                  ? workspace.client.sessionTasks(
+                      tab.sourceSessionId,
+                      undefined,
+                      queryOpts,
+                    )
+                  : workspace.client.sessionTasks(tab.sourceSessionId);
+              },
+              getTaskRuntime: (taskId, options) =>
+                options !== undefined
+                  ? workspace.client.sessionTaskRuntime(
+                      tab.sourceSessionId,
+                      taskId,
+                      undefined,
+                      options,
+                    )
+                  : workspace.client.sessionTaskRuntime(
+                      tab.sourceSessionId,
+                      taskId,
+                    ),
               cancelTask: (taskId, kind) =>
                 workspace.client.sessionTaskCancel(
                   tab.sourceSessionId,
@@ -9751,6 +9760,8 @@ export function App({
     preserveEnvironmentPanelRef: preserveEnvironmentPanelOnArtifactOpenRef,
     openLocal: openSessionPanel,
     openRemote: openRemoteSession,
+    setEnvironmentPanelOpen,
+    persistEnvironmentPanelOpen,
   });
   const [sessionAgentInventory, setSessionAgentInventory] = useState<{
     sessionKey: string;
@@ -11583,6 +11594,7 @@ export function App({
     | 'settings'
     | 'status'
     | 'sessions'
+    | 'monitor'
     | 'extensions'
     | 'mcp'
     | 'skills'
@@ -14090,6 +14102,13 @@ export function App({
         pushToast('warning', message);
         return;
       }
+      const worktreeGitLock = getWorktreeGitLockedError(error);
+      if (worktreeGitLock) {
+        const message = formatWorktreeGitLockedMessage(t, worktreeGitLock);
+        console.error('[web-shell]', message, error);
+        pushToast(worktreeGitLock.stale ? 'error' : 'warning', message);
+        return;
+      }
       const includeLocalizedContext =
         includeErrorContext &&
         error instanceof Error &&
@@ -15931,7 +15950,9 @@ export function App({
           toastToneFromNotice(notice),
           notice.code === 'acp_child_capacity_exhausted'
             ? t('daemon.capacity.exhausted')
-            : notice.message,
+            : notice.code === 'worktree_git_locked' && notice.gitLock
+              ? formatWorktreeGitLockedMessage(t, notice.gitLock)
+              : notice.message,
         );
       } else if (notice.category !== 'lifecycle') {
         console.warn('[web-shell] daemon notice', notice);
@@ -16011,11 +16032,7 @@ export function App({
     };
     const sessionId = connection.sessionId;
     const workspaceCwd = connection.workspaceCwd;
-    showRecapMessage(
-      requestId,
-      `※ ${t('recap.label')}: ${t('recap.loading')}`,
-      anchor,
-    );
+    showRecapMessage(requestId, t('recap.loading'), anchor);
     sessionActions.recapSession().then(
       (result) => {
         if (
@@ -16023,13 +16040,7 @@ export function App({
           connectionRef.current.workspaceCwd !== workspaceCwd
         )
           return;
-        showRecapMessage(
-          requestId,
-          result.recap
-            ? `※ ${t('recap.label')}: ${result.recap}`
-            : t('recap.empty'),
-          anchor,
-        );
+        showRecapMessage(requestId, result.recap || t('recap.empty'), anchor);
       },
       (error: unknown) => {
         if (
@@ -20200,6 +20211,7 @@ export function App({
       explicitContext?: DaemonProductSessionContext,
       restoredSession?: DaemonSessionClient,
     ) => {
+      setManagedHome(false);
       splitClassificationGenerationRef.current += 1;
       // Explicit navigation cancels any pending shrink-fold split restore.
       if (mainView === 'split' || splitFoldedByShrinkRef.current) {
@@ -20256,6 +20268,18 @@ export function App({
       reportError,
       showChat,
     ],
+  );
+  const handleOpenManagedSessionFromOverview = useCallback(
+    (sessionId: string, workspaceId?: string) => {
+      if (sessionId !== managedSessionId || workspaceId !== undefined) {
+        setManagedWorkspaceId(workspaceId);
+      }
+      setManagedSessionId(sessionId);
+      setManagedHome(true);
+      closeMobileDrawer();
+      returnToChat();
+    },
+    [closeMobileDrawer, managedSessionId, returnToChat],
   );
   const handleOpenSessionFromSplit = useCallback(
     (sessionId: string, workspaceCwd?: string) => {
@@ -26274,21 +26298,36 @@ export function App({
     workspacesByOrigin,
   });
   const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
-  const { tailContent: transcriptTail, tailKey: transcriptTailKey } =
+  const tailDisabled =
+    composerSubmitBlocked ||
+    isDisabled ||
+    interactionBlocked ||
+    approvalOverlayActive ||
+    isStartingNewSessionSuggestion ||
+    (collaborationAvailable && agentChatEntry.pending);
+  const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: sessionAgentTail,
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
-      disabled:
-        composerSubmitBlocked ||
-        isDisabled ||
-        interactionBlocked ||
-        approvalOverlayActive ||
-        isStartingNewSessionSuggestion ||
-        (collaborationAvailable && agentChatEntry.pending),
+      disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
     });
+  const transcriptTail = useAsyncUserQuestionTail({
+    blocks: getLatestBlocks(),
+    sessionId: connection.sessionId,
+    queuedPrompts,
+    enqueuePrompt: rawEnqueuePrompt,
+    onError: reportError,
+    disabled:
+      tailDisabled ||
+      !connected ||
+      connection.runtimeStopped ||
+      connection.catchingUp,
+    customInputLabel: askUserFreeTextLabel,
+    tail: followupTail,
+  });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -26765,6 +26804,7 @@ export function App({
     setChatWidthMode(mode);
     writeChatWidthMode(mode);
   }, []);
+  const { enabled: careMode, applyTo: syncCareMode } = useCareMode();
 
   useLayoutEffect(() => {
     const footer = footerRef.current;
@@ -26856,6 +26896,7 @@ export function App({
         nextVariables.set(name, computedStyle.getPropertyValue(name));
       }
       portalRoot.dataset.webShellShadcn = '';
+      syncCareMode([portalRoot]);
       portalRoot.classList.toggle(
         'dark',
         selectedTheme === WebShellThemeId.Dark,
@@ -26893,7 +26934,14 @@ export function App({
       window.removeEventListener('resize', scheduleSync);
       if (frameId !== null) cancelAnimationFrame(frameId);
     };
-  }, [appClassName, appStyle, portalRoot, selectedLanguage, selectedTheme]);
+  }, [
+    appClassName,
+    appStyle,
+    portalRoot,
+    selectedLanguage,
+    selectedTheme,
+    syncCareMode,
+  ]);
 
   const prepareContextCompression = useCallback(() => {
     disarmSubmittedPromptRetry();
@@ -26926,9 +26974,26 @@ export function App({
   });
   primaryContextControlsRef.current = primaryContextControls;
 
+  const { trajectoryNavigation, openFromChat, trajectorySession } =
+    useAppTrajectoryNavigation({
+      gate: { trajectoryAvailable, managedMode, activePanel, mainView },
+      sessionId: connection.sessionId,
+      contextKey: sessionContextKey(connection.sessionContext),
+      client: workspace.client,
+      open: artifactPanelOpen,
+      activeTabId: activeArtifactPanelTabId ?? undefined,
+      currentSessionIdRef,
+      messages: () => messagesRef.current,
+      transcript: () => messageListRef.current,
+      floating: useFloatingArtifactPanel,
+      onClosePanel: closeArtifactPanel,
+      onRestoreLayout: () => setArtifactPanelFullscreen(false),
+      onOpenTrajectory: openTrajectoryPanel,
+    });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    trajectoryNavigation,
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
@@ -27203,6 +27268,7 @@ export function App({
           style={appStyle}
           data-web-shell-root
           data-web-shell-shadcn
+          data-web-shell-care-mode={careMode ? 'true' : undefined}
           data-compact-sidebar={compactShell ? '' : undefined}
           lang={selectedLanguage}
           dir={languageDirection(selectedLanguage)}
@@ -27882,6 +27948,10 @@ export function App({
                       }
                     : {})}
                   onOpenSessions={openSessionsOverviewFromSidebar}
+                  onOpenLiveMonitor={() => {
+                    closeMobileDrawer();
+                    openPanel('monitor');
+                  }}
                   canOpenSettings={settingsAvailable}
                   canOpenSessionsOverview={canOpenSessionsOverview}
                   onOpenSplitView={openSplitViewFromSidebar}
@@ -27966,6 +28036,14 @@ export function App({
                     managedAgentProvider ? (
                       <div ref={setManagedNavigationTarget} />
                     ) : undefined
+                  }
+                  managedSidebarSnapshot={
+                    managedAgentProvider ? managedSidebarSnapshot : undefined
+                  }
+                  onManagedHostFiltersChange={
+                    managedAgentProvider
+                      ? setManagedSidebarHostFilters
+                      : undefined
                   }
                   archivedSessionsTarget={archivedSessionsTarget}
                   managedArchivedSessions={
@@ -28352,11 +28430,10 @@ export function App({
                         (isChatEmptyState && composerNamesWorkspace)
                       }
                       onNewSession={headerNewSessionAction}
-                      compactActions={
-                        sidebarLayoutWidth === undefined
-                          ? isNarrowMobileViewport
-                          : sidebarLayoutWidth <= 459
-                      }
+                      compactActions={resolveHeaderCompactActions(
+                        sidebarLayoutWidth,
+                        isNarrowMobileViewport,
+                      )}
                       environmentOpen={environmentPanelVisible}
                       environmentAvailable={
                         !isChatEmptyState &&
@@ -28475,6 +28552,9 @@ export function App({
                         {t('workflow.title')}
                       </Button>
                     )}
+                  {!renderChatHeader && (
+                    <CareModeQuickToggle showWhenOff={false} className="me-3" />
+                  )}
                 </div>
               )}
               {!artifactPanelFullscreen &&
@@ -28482,6 +28562,7 @@ export function App({
                   !(artifactPanelOpen && useFloatingArtifactPanel)) && (
                   <DaemonConnectionBanner />
                 )}
+              {chatActive && <SubSessionFleetBanner {...subSessions.banner} />}
               <div
                 ref={contextBodyRef}
                 data-testid="context-body"
@@ -28573,6 +28654,8 @@ export function App({
                                 ? t('sidebar.liveSettings')
                                 : activePanel === 'workspaces'
                                   ? t('workspacesOverview.title')
+                                  : activePanel === 'monitor'
+                                    ? t('monitor.title')
                                 : t('sessionsOverview.title')
                   }
                 >
@@ -28672,6 +28755,8 @@ export function App({
                         ? t('settings.title')
                         : activePanel === 'status'
                           ? t('daemon.title')
+                          : activePanel === 'monitor'
+                            ? t('monitor.title')
                             : t('sessionsOverview.title')}
                     </div>
                     </div>
@@ -28871,6 +28956,9 @@ export function App({
                         }
                         onOpenSession={handleOpenSessionFromOverview}
                         currentSessionId={connection.sessionId ?? undefined}
+                        managedLocalOpsEnabled={
+                          managedAgentProvider !== undefined || undefined
+                        }
                       />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
@@ -29044,6 +29132,12 @@ export function App({
                           compact={compactShell}
                         />
                       </ErrorBoundary>
+                    ) : activePanel === 'monitor' ? (
+                      <LiveMonitorGrid
+                        onOpenSession={handleOpenSessionFromOverview}
+                        onOpenSplit={isLargeScreen ? openSplitView : undefined}
+                        workspaceCwd={lockedWorkspaceCwd}
+                      />
                     ) : (
                       <SessionOverviewPanel
                         onOpenSession={handleOpenSessionFromOverview}
@@ -29060,6 +29154,24 @@ export function App({
                         hostLiveStateWorkspaceCwds={
                           appLiveStateEnabled
                             ? appLiveStateWorkspaceCwds
+                            : undefined
+                        }
+                        managedFleet={
+                          managedAgentProvider
+                            ? {
+                                provider: managedAgentProvider,
+                                workspaces:
+                                  managedWorkspaceCatalog &&
+                                  managedWorkspaceCatalog.providerKey ===
+                                    managedProviderKey
+                                    ? managedWorkspaceCatalog.workspaces
+                                    : undefined,
+                                currentSessionId: managedMode
+                                  ? managedSessionId
+                                  : undefined,
+                                onOpenSession:
+                                  handleOpenManagedSessionFromOverview,
+                              }
                             : undefined
                         }
                       />
@@ -29720,18 +29832,7 @@ export function App({
                       onWorkspacesChange={handleManagedWorkspacesChange}
                       navigationActive={managedMode}
                       navigationSearch={managedNavigationSearch}
-                      onOpenSession={(id, workspaceId) => {
-                        if (
-                          id !== managedSessionId ||
-                          workspaceId !== undefined
-                        ) {
-                          setManagedWorkspaceId(workspaceId);
-                        }
-                        setManagedSessionId(id);
-                        setManagedHome(true);
-                        closeMobileDrawer();
-                        returnToChat();
-                      }}
+                      onOpenSession={handleOpenManagedSessionFromOverview}
                       onSelectSession={(id, workspaceId) => {
                         if (
                           id !== managedSessionId ||
@@ -29759,6 +29860,8 @@ export function App({
                       }
                       archivedNavigationTarget={managedArchivedNavigationTarget}
                       onArchivedSessionsStatusChange={setManagedArchivedStatus}
+                      sidebarHostFilters={managedSidebarHostFilters}
+                      onSidebarSnapshotChange={setManagedSidebarSnapshot}
                     />
                   </WebShellCustomizationProvider>
                 </div>
@@ -29901,6 +30004,8 @@ export function App({
                                     }
                                   />
                                 )}
+                                trajectorySessionId={trajectorySession}
+                                trajectoryOpenFromChat={openFromChat}
                                 pendingWelcomeMessage={
                                   activePendingWelcomePrompt?.message ?? null
                                 }
