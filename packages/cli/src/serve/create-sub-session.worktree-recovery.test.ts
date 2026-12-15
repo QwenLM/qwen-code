@@ -1,0 +1,495 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { WorktreeSession } from '@qwen-code/qwen-code-core';
+import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import {
+  sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
+import type { BridgeSessionExecutionSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  chunk,
+  makeFakeBridge,
+  turnComplete,
+  type FakeEvent,
+} from './__tests__/create-sub-session-fakes.js';
+import { createSubSessionLauncher } from './create-sub-session.js';
+import { SessionArchiveCoordinator } from './server/session-archive.js';
+import { createSubSessionWorktreeRestorer } from './server/session-restore.js';
+import { createRequestedSessionIdAdmission } from './session-id-admission.js';
+import type { WorkspaceRuntime } from './workspace-registry.js';
+
+const chunkFor = (promptId: string, text: string): FakeEvent =>
+  ({ ...chunk(text), promptId }) as FakeEvent;
+
+async function writeTranscript(
+  service: SessionService,
+  sessionId: string,
+  workspaceCwd: string,
+): Promise<string> {
+  const transcriptPath = service.getSessionTranscriptPath(sessionId);
+  await mkdir(path.dirname(transcriptPath), { recursive: true });
+  const nowIso = new Date().toISOString();
+  await writeFile(
+    transcriptPath,
+    `${[
+      JSON.stringify({
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId,
+        timestamp: nowIso,
+        type: 'user',
+        cwd: workspaceCwd,
+        version: '1.0.0',
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      }),
+      JSON.stringify({
+        uuid: 'p-1',
+        parentUuid: 'u-1',
+        sessionId,
+        timestamp: nowIso,
+        type: 'system',
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'caller' },
+        cwd: workspaceCwd,
+        version: '1.0.0',
+      }),
+    ].join('\n')}\n`,
+    'utf8',
+  );
+  return transcriptPath;
+}
+
+async function worktreeFixture(options?: {
+  isTrusted?: () => boolean;
+  callerApprovalMode?: string;
+  targetApprovalMode?: string;
+  cwdSidecarInWorktree?: boolean;
+}) {
+  const root = await realpath(
+    await mkdtemp(path.join(tmpdir(), 'sub-wt-recovery-')),
+  );
+  const workspaceCwd = path.join(root, 'workspace');
+  const runtimeBaseDir = path.join(root, 'runtime');
+  const worktreePath = path.join(workspaceCwd, '.qwen', 'worktrees', 'task');
+  await mkdir(worktreePath, { recursive: true });
+  const sessionId = randomUUID();
+  const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+  await writeTranscript(service, sessionId, workspaceCwd);
+  if (options?.cwdSidecarInWorktree) {
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          service.getChatsDirForArchiveState('active'),
+          sessionId,
+        ),
+        worktreePath,
+      ),
+    ).toBe(true);
+  }
+  const sidecarPath = service.getWorktreeSessionPath(sessionId);
+  const sidecar: WorktreeSession = {
+    slug: 'task',
+    worktreePath,
+    worktreeBranch: 'worktree-task',
+    originalCwd: workspaceCwd,
+    workspaceCwd,
+    originalBranch: 'main',
+    originalHeadCommit: 'a'.repeat(40),
+  };
+  await writeWorktreeSession(sidecarPath, sidecar);
+  await createWorktreeSessionMarkerExclusive(worktreePath, sessionId);
+  const execution: BridgeSessionExecutionSnapshot = {
+    workspaceCwd,
+    effectiveCwd: workspaceCwd,
+  };
+  const fake = makeFakeBridge({
+    notLive: [sessionId],
+    resumable: [sessionId],
+    approvalModes: {
+      caller: options?.callerApprovalMode ?? 'default',
+      [sessionId]: options?.targetApprovalMode ?? 'default',
+    },
+    defaultMode: 'default',
+    sessionExecution: { [sessionId]: execution },
+    events: (pid) => [chunkFor(pid, 'ok'), turnComplete(pid)],
+  });
+  fake.bridge.setSessionWorktree = vi.fn((id, worktree) => {
+    expect(id).toBe(sessionId);
+    Object.assign(execution, { effectiveCwd: worktree.path, worktree });
+  });
+  const resumeSpy = vi.spyOn(fake.bridge, 'resumeSession');
+  const archiveCoordinator = new SessionArchiveCoordinator();
+  const admission = createRequestedSessionIdAdmission({
+    archiveCoordinator,
+    getBridges: () => [fake.bridge],
+    getPersistenceTargets: () => [{ workspaceCwd, runtimeBaseDir }],
+  });
+  const reserveRestore = vi.spyOn(admission, 'reserveRestore');
+  const runtime = {
+    workspaceId: 'ws-recovery',
+    workspaceCwd,
+    sessionRuntimeBaseDir: runtimeBaseDir,
+    primary: true,
+    trusted: true,
+    env: {
+      effectiveEnv: {
+        ...process.env,
+        QWEN_HOME: path.join(root, 'qwen-home'),
+      },
+    },
+    bridge: fake.bridge,
+    generationGuard: { assertOpen: vi.fn() },
+  } as unknown as WorkspaceRuntime;
+  const launcher = createSubSessionLauncher({
+    getBridge: () => fake.bridge,
+    getArchiveCoordinator: () => archiveCoordinator,
+    boundWorkspace: workspaceCwd,
+    runtimeBaseDir,
+    isTrusted: options?.isTrusted ?? (() => true),
+    restoreColdWorktreeSession: createSubSessionWorktreeRestorer({
+      getRuntime: () => runtime,
+      getArchiveCoordinator: () => archiveCoordinator,
+      getAppLocals: () => ({ requestedSessionIdAdmission: admission }),
+      daemonLog: undefined,
+    }),
+  });
+  const cleanup = async () => {
+    launcher.stop();
+    await rm(root, { recursive: true, force: true });
+  };
+  const followUp = (completion: 'first-turn' | 'sent' = 'first-turn') =>
+    launcher.launch({
+      prompt: 'continue work',
+      completion,
+      sessionId,
+      callerSessionId: 'caller',
+    });
+  return {
+    root,
+    workspaceCwd,
+    runtimeBaseDir,
+    worktreePath,
+    sessionId,
+    service,
+    sidecarPath,
+    sidecar,
+    sidecarJson: await readFile(sidecarPath, 'utf8'),
+    markerPath: path.join(worktreePath, '.qwen-session'),
+    execution,
+    fake,
+    resumeSpy,
+    reserveRestore,
+    launcher,
+    cleanup,
+    followUp,
+  };
+}
+
+it('restores a cold worktree session in its workspace and checkout before dispatch', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const result = await fixture.followUp();
+    expect(result).toMatchObject({
+      sessionId: fixture.sessionId,
+      result: 'ok',
+    });
+    expect(fixture.fake.prompts).toEqual([
+      expect.objectContaining({
+        sessionId: fixture.sessionId,
+        text: 'continue work',
+      }),
+    ]);
+    expect(fixture.resumeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: fixture.sessionId,
+        workspaceCwd: fixture.workspaceCwd,
+        suppressWorktreeContextRestore: true,
+      }),
+    );
+    expect(fixture.reserveRestore).toHaveBeenCalledWith(
+      fixture.sessionId,
+      expect.objectContaining({
+        bridge: fixture.fake.bridge,
+        workspaceCwd: fixture.workspaceCwd,
+      }),
+    );
+    expect(fixture.fake.relocations).toEqual([
+      expect.objectContaining({
+        sessionId: fixture.sessionId,
+        path: realpathSync(fixture.worktreePath),
+      }),
+    ]);
+    expect(fixture.fake.bridge.setSessionWorktree).toHaveBeenCalledWith(
+      fixture.sessionId,
+      expect.objectContaining({
+        slug: 'task',
+        path: fixture.worktreePath,
+      }),
+    );
+    expect(await readFile(fixture.sidecarPath, 'utf8')).toBe(
+      fixture.sidecarJson,
+    );
+    expect(await readFile(fixture.markerPath, 'utf8')).toBe(fixture.sessionId);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a missing worktree checkout without recreating it or dispatching into the main workspace', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    await rm(fixture.worktreePath, { recursive: true, force: true });
+    await expect(fixture.followUp()).rejects.toThrow(
+      /worktree checkout is missing or inaccessible.*not sent to the main workspace/s,
+    );
+    expect(fixture.fake.prompts).toEqual([]);
+    expect(fixture.fake.kills).toContain(fixture.sessionId);
+    expect(await readFile(fixture.sidecarPath, 'utf8')).toBe(
+      fixture.sidecarJson,
+    );
+    await expect(lstat(fixture.worktreePath)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a worktree session whose sidecar is missing instead of falling back to the main workspace', async () => {
+  const fixture = await worktreeFixture({ cwdSidecarInWorktree: true });
+  try {
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).rejects.toThrow(
+      /destination worktree state is missing or invalid.*not sent to the main workspace/s,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+    await expect(lstat(fixture.sidecarPath)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a missing ownership marker without healing it', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    await rm(fixture.markerPath);
+    await expect(fixture.followUp()).rejects.toThrow(
+      /worktree ownership marker for session .* is missing.*Reset the task.*not sent to the main workspace/s,
+    );
+    expect(fixture.fake.prompts).toEqual([]);
+    expect(await readFile(fixture.sidecarPath, 'utf8')).toBe(
+      fixture.sidecarJson,
+    );
+    await expect(lstat(fixture.markerPath)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a worktree whose ownership marker belongs to another session', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    await writeFile(fixture.markerPath, 'other-session');
+    await expect(fixture.followUp()).rejects.toThrow(
+      /ownership marker is invalid or belongs to another session/,
+    );
+    expect(fixture.fake.prompts).toEqual([]);
+    expect(await readFile(fixture.sidecarPath, 'utf8')).toBe(
+      fixture.sidecarJson,
+    );
+    expect(await readFile(fixture.markerPath, 'utf8')).toBe('other-session');
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a worktree path outside the allowed worktree roots', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const outsidePath = path.join(fixture.workspaceCwd, 'outside-task');
+    await mkdir(outsidePath, { recursive: true });
+    await createWorktreeSessionMarkerExclusive(outsidePath, fixture.sessionId);
+    await writeWorktreeSession(fixture.sidecarPath, {
+      ...fixture.sidecar,
+      worktreePath: outsidePath,
+    });
+    await expect(fixture.followUp()).rejects.toThrow(
+      /outside the allowed worktree roots/,
+    );
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a retained worktree snapshot without recreating it', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    await writeWorktreeSession(fixture.sidecarPath, {
+      ...fixture.sidecar,
+      worktreeRemoved: {
+        archiveKey: `${fixture.sessionId}.1.1.worktree-snapshot.tar.gz`,
+      },
+    });
+    await expect(fixture.followUp()).rejects.toThrow(
+      /retained worktree snapshot.*worktree-restore/,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+    expect(await readFile(fixture.sidecarPath, 'utf8')).toContain(
+      'worktreeRemoved',
+    );
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a superseded worktree session and names its replacement', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const replacementSessionId = randomUUID();
+    await writeWorktreeSession(fixture.sidecarPath, {
+      ...fixture.sidecar,
+      supersededBy: replacementSessionId,
+    });
+    await expect(fixture.followUp()).rejects.toThrow(
+      new RegExp(`replacement session ${replacementSessionId}`),
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses an archived worktree session with an unarchive instruction', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const activeTranscript = fixture.service.getSessionTranscriptPath(
+      fixture.sessionId,
+    );
+    const archivedDir = fixture.service.getChatsDirForArchiveState('archived');
+    await mkdir(archivedDir, { recursive: true });
+    await rename(
+      activeTranscript,
+      path.join(archivedDir, `${fixture.sessionId}.jsonl`),
+    );
+    await expect(fixture.followUp()).rejects.toThrow(
+      /is archived\. Unarchive it before sending a follow-up/,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses an untrusted workspace before restoring', async () => {
+  const fixture = await worktreeFixture({ isTrusted: () => false });
+  try {
+    await expect(fixture.followUp()).rejects.toThrow(
+      /not trusted, so its worktree session cannot be restored/,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('keeps approval-mode compatibility checks for a restored worktree target', async () => {
+  const fixture = await worktreeFixture({
+    callerApprovalMode: 'auto-edit',
+    targetApprovalMode: 'yolo',
+  });
+  try {
+    await expect(fixture.followUp()).rejects.toThrow(
+      /Follow-up requires a compatible approval mode/,
+    );
+    expect(fixture.fake.prompts).toEqual([]);
+    await vi.waitFor(() =>
+      expect(fixture.fake.detaches).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            sessionId: fixture.sessionId,
+            clientId: 'follow-up-1',
+          }),
+        ]),
+      ),
+    );
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses ambiguous worktree sidecar entries', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const storedId = fixture.sessionId.toUpperCase();
+    const sidecarsDir = path.join(fixture.root, 'sidecars');
+    await mkdir(sidecarsDir, { recursive: true });
+    const sidecarPath = (id: string) =>
+      path.join(sidecarsDir, `${id}.worktree.json`);
+    const secondWorktreePath = path.join(
+      fixture.workspaceCwd,
+      '.qwen',
+      'worktrees',
+      'other',
+    );
+    await writeWorktreeSession(sidecarPath(fixture.sessionId), fixture.sidecar);
+    await writeWorktreeSession(sidecarPath(storedId), {
+      ...fixture.sidecar,
+      slug: 'other',
+      worktreePath: secondWorktreePath,
+    });
+    const pathSpy = vi
+      .spyOn(SessionService.prototype, 'getWorktreeSessionPath')
+      .mockImplementation((id) => sidecarPath(id));
+    const findSpy = vi
+      .spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
+      .mockResolvedValue(storedId);
+    const readSpy = vi
+      .spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
+      .mockResolvedValue({ parentSessionId: 'caller' });
+    try {
+      await expect(fixture.followUp()).rejects.toThrow(
+        /sidecar entries name different worktrees/,
+      );
+      expect(fixture.resumeSpy).not.toHaveBeenCalled();
+      expect(fixture.fake.prompts).toEqual([]);
+    } finally {
+      readSpy.mockRestore();
+      findSpy.mockRestore();
+      pathSpy.mockRestore();
+    }
+  } finally {
+    await fixture.cleanup();
+  }
+});

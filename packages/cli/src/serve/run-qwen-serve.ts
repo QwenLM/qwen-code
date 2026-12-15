@@ -6256,20 +6256,23 @@ async function runQwenServeImpl(
     const [
       { createSubSessionLauncher, createSubSessionWorkspaceIndex },
       scheduledTaskRoutes,
+      { createSubSessionWorktreeRestorerFactory },
     ] = await Promise.all([
       import('./create-sub-session.js'),
       import('./routes/scheduled-tasks.js'),
+      import('./server/session-restore.js'),
     ]);
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
       () => workspaceRegistryForPersistence.current,
     );
-    const getSubSessionArchiveCoordinator = () =>
-      (
-        (runtimeApp ?? runtimeAppForCleanup)?.locals as
-          | { sessionArchiveCoordinator?: SessionArchiveCoordinator }
-          | undefined
-      )?.sessionArchiveCoordinator;
+    const {
+      getArchiveCoordinator: getSubSessionArchiveCoordinator,
+      createRestorer: createSubSessionRestorer,
+    } = createSubSessionWorktreeRestorerFactory({
+      getApp: () => runtimeApp ?? runtimeAppForCleanup,
+      daemonLog,
+    });
     const { sessionAttachmentsRoots } = await import(
       './session-attachments-root.js'
     );
@@ -6322,9 +6325,13 @@ async function runQwenServeImpl(
     // Late-binds the bridge (constructed just below) via `() => bridgeRef`. Only
     // wired on the daemon-created bridge — an injected `deps.bridge` (embed/test)
     // brings its own options.
+    const primaryRuntimeRef: { current?: WorkspaceRuntime } = {};
     const subSessionLauncher = createSubSessionLauncher({
       getBridge: () => bridgeRef,
       getArchiveCoordinator: getSubSessionArchiveCoordinator,
+      restoreColdWorktreeSession: createSubSessionRestorer(
+        () => primaryRuntimeRef.current,
+      ),
       boundWorkspace,
       workspaceId: daemonWorkspaceHash,
       runtimeBaseDir: primarySessionRuntimeBaseDir,
@@ -6690,6 +6697,7 @@ async function runQwenServeImpl(
         trustMaterialization: primaryTrustMaterialization,
       },
     ];
+    primaryRuntimeRef.current = workspaceRuntimes[0];
     if (trustedWorkspace && opts.profile !== 'hosted-harness') {
       try {
         const recoveryWorktreeRoot = await loadRuntimeWorktreeRootSetting(
@@ -6998,9 +7006,13 @@ async function runQwenServeImpl(
       let secondaryBridgeRef:
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
+      const secondaryRuntimeRef: { current?: WorkspaceRuntime } = {};
       const secondarySubSessionLauncher = createSubSessionLauncher({
         getBridge: () => secondaryBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
+        restoreColdWorktreeSession: createSubSessionRestorer(
+          () => secondaryRuntimeRef.current,
+        ),
         boundWorkspace: workspaceInput.cwd,
         workspaceId: secondaryWorkspaceHash,
         runtimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
@@ -7346,6 +7358,7 @@ async function runQwenServeImpl(
           boundWorkspaces: [workspaceInput.cwd],
         }),
       };
+      secondaryRuntimeRef.current = secondaryRuntime;
       subSessionWorkspaces.register(
         secondaryRuntime,
         secondarySubSessionLauncher,
@@ -7731,9 +7744,13 @@ async function runQwenServeImpl(
       let wsBridgeRef:
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
+      const wsRuntimeRef: { current?: WorkspaceRuntime } = {};
       const wsSubSessionLauncher = createSubSessionLauncher({
         getBridge: () => wsBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
+        restoreColdWorktreeSession: createSubSessionRestorer(
+          () => wsRuntimeRef.current,
+        ),
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
         boundWorkspace: cwd,
@@ -8148,6 +8165,7 @@ async function runQwenServeImpl(
             boundWorkspaces: [...runtimeBoundWorkspaces].sort(),
           }),
       };
+      wsRuntimeRef.current = wsRuntime;
       subSessionWorkspaces.register(wsRuntime, wsSubSessionLauncher);
       if (provenance === 'existing' && !buildOptions?.snapshot) {
         const latest = await trustPolicy.readDaemonTrustPolicySnapshot();

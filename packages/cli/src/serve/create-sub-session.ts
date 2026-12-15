@@ -59,6 +59,7 @@ import {
   createWorktreeSession,
   readWorktreeSessionStrict,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { extractWorktreeFromPath } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import {
   createWorktreeSessionMarkerExclusive,
   GitWorktreeService,
@@ -130,6 +131,10 @@ import {
   type SessionArchiveCoordinator,
 } from './server/session-archive.js';
 import { createSessionOrganizationService } from './session-organization-helpers.js';
+import {
+  restoreColdWorktreeFollowUp,
+  type RestoreColdWorktreeSession,
+} from './sub-session-worktree-follow-up.js';
 import {
   WorkspaceGenerationClosedError,
   type WorkspaceRegistry,
@@ -525,6 +530,14 @@ export interface CreateSubSessionLauncherOptions {
   getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
   /** Durable sub-session task registry; defaults from `runtimeBaseDir`. */
   taskRegistry?: SubSessionTaskRegistry;
+  /**
+   * Restores a cold worktree session through the daemon's normal restore
+   * pipeline (admission, archive/ownership locks, strict worktree validation
+   * and relocation). Absent in harnesses that do not wire the daemon runtime;
+   * cold worktree follow-ups then fail closed instead of resuming in the
+   * workspace root.
+   */
+  restoreColdWorktreeSession?: RestoreColdWorktreeSession;
 }
 
 /**
@@ -1826,6 +1839,7 @@ export function createSubSessionLauncher(
     readDaemonLinks = readDaemonLinkFile,
     isTrusted,
     getWorktreeRoot,
+    restoreColdWorktreeSession,
   } = opts;
   const firstTurnTimeoutMs = opts.firstTurnTimeoutMs ?? FIRST_TURN_TIMEOUT_MS;
   const sentModeDispatchTimeoutMs =
@@ -2051,6 +2065,17 @@ export function createSubSessionLauncher(
       }
       metadata = stored;
     } else if (!isLive && storedId !== undefined) {
+      const location = await service.getSessionLocation(storedId);
+      if (location === 'archived') {
+        throw new Error(
+          `Session ${sessionId} is archived. Unarchive it before sending a follow-up.`,
+        );
+      }
+      if (location === 'conflict') {
+        throw new Error(
+          `Session ${sessionId} exists in both active and archived storage. Resolve the conflict before sending a follow-up.`,
+        );
+      }
       metadata = await service.readCreationMetadataIfReadable(
         storedId,
         'active',
@@ -2084,19 +2109,56 @@ export function createSubSessionLauncher(
     );
     const sidecarsUnchanged = () =>
       sidecars.every(({ path, version }) => sidecarVersion(path) === version);
-    if (
-      !sidecarsUnchanged() ||
-      worktrees.some(
-        ({ state }) => state === 'invalid' || (!isLive && state === 'valid'),
-      )
-    ) {
+    if (!sidecarsUnchanged()) {
       throw new Error(
-        'Open the destination worktree session before sending a follow-up.',
+        'The destination worktree state changed while preparing the follow-up. Retry the follow-up.',
       );
     }
-    const persistedPaths = worktrees.flatMap((result) =>
-      result.state === 'valid' ? [result.session.worktreePath] : [],
+    if (worktrees.some(({ state }) => state === 'invalid')) {
+      throw new Error(
+        'The destination worktree state is invalid. Open the destination session or repair its worktree sidecar, then retry; the follow-up was not sent.',
+      );
+    }
+    const validWorktrees = worktrees.flatMap((result) =>
+      result.state === 'valid' ? [result.session] : [],
     );
+    if (!isLive && validWorktrees.length === 0 && storedId !== undefined) {
+      const recordedCwd = await service.readSessionRecordedCwdIfReadable(
+        storedId,
+        'active',
+      );
+      if (recordedCwd !== undefined) {
+        let recordedInWorktree = false;
+        try {
+          recordedInWorktree =
+            extractWorktreeFromPath(
+              recordedCwd,
+              worktreeRoot,
+              boundWorkspace,
+            ) !== null;
+        } catch {
+          recordedInWorktree = recordedCwd !== boundWorkspace;
+        }
+        if (recordedInWorktree) {
+          throw new Error(
+            'The destination worktree state is missing or invalid. Open the destination session or inspect its worktree sidecar, then retry. The follow-up was not sent to the main workspace.',
+          );
+        }
+      }
+    }
+    const persistedPaths = validWorktrees.map(
+      (sidecar) => sidecar.worktreePath,
+    );
+    let restoredSession: BridgeSession | undefined;
+    if (!isLive && validWorktrees.length > 0) {
+      restoredSession = await restoreColdWorktreeFollowUp({
+        sessionId,
+        boundWorkspace,
+        sidecars: validWorktrees,
+        isTrusted: isTrusted?.(bridge) === true,
+        restore: restoreColdWorktreeSession,
+      });
+    }
     let checkedRoot: string | undefined;
     const assertTargetReady = (targetId: string) => {
       if (linked) {
@@ -2139,6 +2201,21 @@ export function createSubSessionLauncher(
     // Recheck live targets after reading storage. If one closed in the
     // meantime, do not let the bridge fall back to restoring it cold.
     if (isLive) assertTargetReady(sessionId);
+    if (restoredSession !== undefined) {
+      if (
+        normalizeSessionIdForLookup(restoredSession.sessionId) !== sessionId
+      ) {
+        if (restoredSession.clientId !== undefined) {
+          await bridge
+            .detachClient(restoredSession.sessionId, restoredSession.clientId)
+            .catch(() => {});
+        }
+        throw new Error(
+          'The destination worktree session was restored under an unexpected identity. Open the destination session and retry the follow-up.',
+        );
+      }
+      return { session: restoredSession, assertTargetReady };
+    }
     const session = await bridge.resumeSession({
       sessionId,
       workspaceCwd: boundWorkspace,

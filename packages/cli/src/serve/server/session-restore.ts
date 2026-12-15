@@ -602,6 +602,12 @@ export async function restoreSessionCore(options: {
   isCancelled: () => boolean;
   /** HTTP telemetry sink; an in-process caller has none. */
   onWorkspaceResolved?: (workspaceCwd: string) => void;
+  /**
+   * Keep the daemon's strict worktree reconcile as the only sidecar/marker
+   * writer: the child neither heals a missing marker nor clears a sidecar
+   * whose checkout is missing or outside its roots.
+   */
+  suppressWorktreeContextRestore?: boolean;
 }): Promise<SessionRestoreResult> {
   const {
     action,
@@ -622,10 +628,12 @@ export async function restoreSessionCore(options: {
     restoreSource,
     isCancelled,
     onWorkspaceResolved,
+    suppressWorktreeContextRestore: forceSuppressWorktreeContextRestore,
   } = options;
   let sessionIdReservation: RequestedSessionIdReservation | undefined;
   let restoredStorageSessionId = sessionId;
-  let suppressWorktreeContextRestore = false;
+  let suppressWorktreeContextRestore =
+    forceSuppressWorktreeContextRestore === true;
   let deferRestoreAskUserQuestionPrompt = false;
   let deferAutomaticWorkUntilCwdRestore = false;
   let releaseWorktreeRestore = worktreeRestoreHandoff?.release;
@@ -730,10 +738,12 @@ export async function restoreSessionCore(options: {
             // transfer that rolls back between the two would make this
             // route redirect the caller to a replacement the same daemon
             // is about to delete. It is re-read under the lock below.
-            suppressWorktreeContextRestore = !(
-              sidecarBeforeRestore.state === 'valid' &&
-              sidecarBeforeRestore.session.workspaceCwd === undefined
-            );
+            suppressWorktreeContextRestore =
+              suppressWorktreeContextRestore ||
+              !(
+                sidecarBeforeRestore.state === 'valid' &&
+                sidecarBeforeRestore.session.workspaceCwd === undefined
+              );
           }
           // The ownership validation in reconcileRestoredSessionWorktree
           // runs for every non-live restore, and the reset route is
@@ -753,7 +763,8 @@ export async function restoreSessionCore(options: {
             );
           }
         } else {
-          suppressWorktreeContextRestore = isChannelRestore;
+          suppressWorktreeContextRestore =
+            suppressWorktreeContextRestore || isChannelRestore;
         }
         if (worktreeRestoreHandoff) {
           if (!isPart4AWorktreeRestore || part4AWorktreeKey === undefined) {
@@ -1158,4 +1169,115 @@ export async function restoreSessionCore(options: {
     sessionIdReservation?.release();
     releaseWorktreeRestore?.();
   }
+}
+
+/**
+ * Restores a cold session for a sub-session follow-up through the normal
+ * restore pipeline so admission, archive/ownership locks, strict sidecar
+ * validation and cwd relocation stay identical to opening the session. The
+ * child's own worktree context restore is suppressed so a missing checkout,
+ * marker or sidecar is refused without being healed or cleared.
+ */
+export async function restoreSessionForFollowUp(options: {
+  runtime: WorkspaceRuntime;
+  workspaceCwd: string;
+  sessionId: string;
+  archiveCoordinator: SessionArchiveCoordinator;
+  requestedSessionIdAdmission: RequestedSessionIdAdmission;
+  assertRuntimeGenerationOpen: (() => void) | undefined;
+  daemonLog: DaemonLogger | undefined;
+  materializeLiveConversationDirectory:
+    | ((sessionId: string) => Promise<string>)
+    | undefined;
+}): Promise<BridgeRestoredSession> {
+  const result = await restoreSessionCore({
+    action: 'resume',
+    runtime: options.runtime,
+    workspaceCwd: options.workspaceCwd,
+    sessionId: options.sessionId,
+    archiveCoordinator: options.archiveCoordinator,
+    requestedSessionIdAdmission: options.requestedSessionIdAdmission,
+    assertRuntimeGenerationOpen: options.assertRuntimeGenerationOpen,
+    daemonLog: options.daemonLog,
+    materializeLiveConversationDirectory:
+      options.materializeLiveConversationDirectory,
+    historyPageSize: undefined,
+    liveReplayMode: undefined,
+    compactedReplayMode: undefined,
+    clientId: undefined,
+    approvalMode: undefined,
+    restoreSource: {},
+    isCancelled: () => false,
+    suppressWorktreeContextRestore: true,
+  });
+  if (result.kind === 'cancelled') {
+    throw new Error('Follow-up session restore was cancelled.');
+  }
+  return result.session;
+}
+
+export interface SubSessionWorktreeRestorerAppLocals {
+  requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+  materializeLiveConversationDirectory?: (sessionId: string) => Promise<string>;
+}
+
+export function createSubSessionWorktreeRestorer(deps: {
+  getRuntime: () => WorkspaceRuntime | undefined;
+  getArchiveCoordinator: () => SessionArchiveCoordinator | undefined;
+  getAppLocals: () => SubSessionWorktreeRestorerAppLocals | undefined;
+  daemonLog: DaemonLogger | undefined;
+}): (input: {
+  sessionId: string;
+  workspaceCwd: string;
+}) => Promise<BridgeRestoredSession> {
+  return async ({ sessionId, workspaceCwd }) => {
+    const runtime = deps.getRuntime();
+    const archiveCoordinator = deps.getArchiveCoordinator();
+    const locals = deps.getAppLocals();
+    const admission = locals?.requestedSessionIdAdmission;
+    if (!runtime || !archiveCoordinator || !admission) {
+      throw new Error(
+        'Session restore is unavailable while the workspace runtime is starting. Retry the follow-up shortly.',
+      );
+    }
+    if (runtime.workspaceCwd !== workspaceCwd) {
+      throw new Error(
+        'The destination worktree session belongs to another workspace.',
+      );
+    }
+    return restoreSessionForFollowUp({
+      runtime,
+      workspaceCwd,
+      sessionId,
+      archiveCoordinator,
+      requestedSessionIdAdmission: admission,
+      assertRuntimeGenerationOpen: () => runtime.generationGuard?.assertOpen(),
+      daemonLog: deps.daemonLog,
+      materializeLiveConversationDirectory:
+        locals.materializeLiveConversationDirectory,
+    });
+  };
+}
+
+export function createSubSessionWorktreeRestorerFactory(deps: {
+  getApp: () => { locals?: Record<string, unknown> } | undefined;
+  daemonLog: DaemonLogger | undefined;
+}) {
+  const getLocals = () =>
+    deps.getApp()?.locals as
+      | (SubSessionWorktreeRestorerAppLocals & {
+          sessionArchiveCoordinator?: SessionArchiveCoordinator;
+        })
+      | undefined;
+  const getArchiveCoordinator = () => getLocals()?.sessionArchiveCoordinator;
+  return {
+    getArchiveCoordinator,
+    createRestorer: (getRuntime: () => WorkspaceRuntime | undefined) =>
+      createSubSessionWorktreeRestorer({
+        getRuntime,
+        getArchiveCoordinator,
+        getAppLocals: getLocals,
+        daemonLog: deps.daemonLog,
+      }),
+  };
 }

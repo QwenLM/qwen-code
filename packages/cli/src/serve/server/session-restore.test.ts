@@ -9,7 +9,11 @@ import type { SessionArchiveCoordinator } from './session-archive.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
-import { restoreSessionCore } from './session-restore.js';
+import {
+  createSubSessionWorktreeRestorerFactory,
+  restoreSessionCore,
+  restoreSessionForFollowUp,
+} from './session-restore.js';
 
 // These cases drive the core directly rather than through supertest. The
 // route-level suite records why: an HTTP disconnect assertion depends on
@@ -485,6 +489,78 @@ describe('restoreSessionCore', () => {
       'bridge exploded',
     );
 
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores a follow-up through resume with child worktree context suppressed', async () => {
+    const bridge = fakeBridge({
+      fireDeferredRestoreAskUserQuestionPrompt: vi.fn(() => false),
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(() => {}),
+    });
+    const { admission, release } = fakeAdmission();
+    const session = await restoreSessionForFollowUp({
+      runtime: fakeRuntime(bridge),
+      workspaceCwd: WORKSPACE_CWD,
+      sessionId: SESSION_ID,
+      archiveCoordinator,
+      requestedSessionIdAdmission: admission,
+      assertRuntimeGenerationOpen: undefined,
+      daemonLog: undefined,
+      materializeLiveConversationDirectory: undefined,
+    });
+
+    expect(session).toMatchObject({ sessionId: SESSION_ID });
+    expect(bridge.loadSession).not.toHaveBeenCalled();
+    expect(bridge.resumeSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        workspaceCwd: WORKSPACE_CWD,
+        suppressWorktreeContextRestore: true,
+      }),
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds daemon app locals and runtime in createSubSessionWorktreeRestorerFactory', async () => {
+    const bridge = fakeBridge({
+      fireDeferredRestoreAskUserQuestionPrompt: vi.fn(() => false),
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(() => {}),
+    });
+    const { admission, release } = fakeAdmission();
+    let app: { locals?: Record<string, unknown> } | undefined = undefined;
+    let runtime: WorkspaceRuntime | undefined = undefined;
+    const factory = createSubSessionWorktreeRestorerFactory({
+      getApp: () => app,
+      daemonLog: undefined,
+    });
+    const restore = factory.createRestorer(() => runtime);
+
+    expect(factory.getArchiveCoordinator()).toBeUndefined();
+    await expect(
+      restore({ sessionId: SESSION_ID, workspaceCwd: WORKSPACE_CWD }),
+    ).rejects.toThrow(/starting/i);
+
+    app = {
+      locals: {
+        sessionArchiveCoordinator: archiveCoordinator,
+        requestedSessionIdAdmission: admission,
+      },
+    };
+    runtime = fakeRuntime(bridge);
+    expect(factory.getArchiveCoordinator()).toBe(archiveCoordinator);
+
+    const session = await restore({
+      sessionId: SESSION_ID,
+      workspaceCwd: WORKSPACE_CWD,
+    });
+    expect(session).toMatchObject({ sessionId: SESSION_ID });
+    expect(bridge.resumeSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        workspaceCwd: WORKSPACE_CWD,
+        suppressWorktreeContextRestore: true,
+      }),
+    );
     expect(release).toHaveBeenCalledTimes(1);
   });
 });

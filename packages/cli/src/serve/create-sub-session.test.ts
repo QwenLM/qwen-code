@@ -4192,20 +4192,29 @@ describe('following up a sub-session', () => {
 
   it.each([
     {
-      state: 'valid' as const,
-      session: {
-        slug: 'my-task',
-        worktreePath: `${WS}/.qwen/worktrees/my-task`,
-        worktreeBranch: 'worktree-my-task',
-        originalCwd: WS,
-        originalBranch: 'main',
-        originalHeadCommit: 'abc123',
+      name: 'valid sidecar without a restore pipeline',
+      sidecar: {
+        state: 'valid' as const,
+        session: {
+          slug: 'my-task',
+          worktreePath: `${WS}/.qwen/worktrees/my-task`,
+          worktreeBranch: 'worktree-my-task',
+          originalCwd: WS,
+          originalBranch: 'main',
+          originalHeadCommit: 'abc123',
+        },
       },
+      message:
+        'Open the destination worktree session before sending a follow-up',
     },
-    { state: 'invalid' as const, reason: 'invalid sidecar JSON' },
+    {
+      name: 'invalid sidecar',
+      sidecar: { state: 'invalid' as const, reason: 'invalid sidecar JSON' },
+      message: 'destination worktree state is invalid',
+    },
   ])(
-    'refuses a cold worktree target with a $state sidecar before restoring',
-    async (sidecar) => {
+    'refuses a cold worktree target with $name before restoring',
+    async ({ sidecar, message }) => {
       const sessionId = 'abcdef00-0000-4000-8000-000000000001';
       const storedId = sessionId.toUpperCase();
       const resolve = vi
@@ -4228,12 +4237,11 @@ describe('following up a sub-session', () => {
           getBridge: () => fake.bridge,
           boundWorkspace: WS,
           getArchiveCoordinator,
+          isTrusted: () => true,
         });
         await expect(
           followUp(launcher, 'first-turn', sessionId),
-        ).rejects.toThrow(
-          'Open the destination worktree session before sending a follow-up',
-        );
+        ).rejects.toThrow(message);
         expect(readWorktree).toHaveBeenCalledWith(
           new SessionService(WS).getWorktreeSessionPath(storedId),
         );
