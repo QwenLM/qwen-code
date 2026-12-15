@@ -884,6 +884,35 @@ function atomicReplace(
     const lockFile = lockPath;
     const deferredMarker = `${standaloneDir}.deferred`;
     const logFile = path.join(path.dirname(standaloneDir), 'qwen-update.log');
+    const launcherPidText = process.env['QWEN_CODE_LAUNCHER_PID'];
+    const launcherPid = launcherPidText?.match(/^\d+$/)
+      ? Number(launcherPidText)
+      : 0;
+    const pids = [process.pid];
+    if (
+      launcherPid > 0 &&
+      launcherPid <= 2147483647 &&
+      launcherPid !== process.pid
+    ) {
+      pids.push(launcherPid);
+    }
+
+    // Wait on process handles instead of piping tasklist output between cmd
+    // children. A missing PID is already gone, but a timeout or lookup error
+    // must leave the current installation in place.
+    const waitForExit = [
+      "$ErrorActionPreference = 'Stop';",
+      '$timer = [Diagnostics.Stopwatch]::StartNew();',
+      `foreach ($processId in @(${pids.join(', ')})) {`,
+      '  try { $target = [Diagnostics.Process]::GetProcessById($processId) }',
+      '  catch [ArgumentException] { continue };',
+      '  try {',
+      '    $remaining = [Math]::Max(0, 30000 - [int]$timer.ElapsedMilliseconds);',
+      '    if (!$target.WaitForExit($remaining)) { exit 1 }',
+      '  } finally { $target.Dispose() }',
+      '};',
+      'exit 0',
+    ].join(' ');
     // Bat script runs detached after Node exits. It must:
     // 1. Wait for the CLI and its launcher to release file locks (<= 30s).
     // 2. Run both moves with errorlevel checks; if move #2 fails, roll back
@@ -895,21 +924,8 @@ function atomicReplace(
     //    acquireLock falls through when the Node PID is dead).
     const script = [
       '@echo off',
-      'set /a TRIES=0',
-      ':wait',
-      'set /a TRIES+=1',
-      'if %TRIES% GTR 30 goto proceed',
-      `tasklist /FI "PID eq ${process.pid}" 2>nul | find "${process.pid}" >nul && (timeout /t 1 >nul & goto wait)`,
-      ...(process.env['QWEN_CODE_LAUNCHER_PID']?.match(/^\d+$/)
-        ? [
-            'set /a LAUNCHER_TRIES=0',
-            ':wait_launcher',
-            'set /a LAUNCHER_TRIES+=1',
-            'if %LAUNCHER_TRIES% GTR 30 goto proceed',
-            `tasklist /FI "PID eq ${process.env['QWEN_CODE_LAUNCHER_PID']}" 2>nul | find "${process.env['QWEN_CODE_LAUNCHER_PID']}" >nul && (timeout /t 1 >nul & goto wait_launcher)`,
-          ]
-        : []),
-      ':proceed',
+      `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "${waitForExit}" >> "${logFile}" 2>&1`,
+      'if errorlevel 1 goto wait_failed',
       `echo [%DATE% %TIME%] starting swap >> "${logFile}"`,
       `move /Y "${standaloneDir}" "${oldDir}"`,
       'if errorlevel 1 goto move1_failed',
@@ -928,8 +944,15 @@ function atomicReplace(
       ') else (',
       `  echo [%DATE% %TIME%] rollback succeeded >> "${logFile}"`,
       ')',
+      'goto cleanup',
+      ':wait_failed',
+      `echo [%DATE% %TIME%] ERROR: could not confirm the CLI and launcher exited within 30 seconds; swap cancelled >> "${logFile}"`,
+      // Keep the helper PID so checkDeferredSwap can discard the staged
+      // update on retry once this batch process has exited.
+      'goto cleanup_lock',
       ':cleanup',
       `del /F /Q "${deferredMarker}" 2>nul`,
+      ':cleanup_lock',
       `del /F /Q "${lockFile}" 2>nul`,
       `del "%~f0"`,
     ].join('\r\n');

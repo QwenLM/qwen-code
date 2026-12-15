@@ -39,6 +39,9 @@ This guide provides solutions to common issues and debugging tips, including top
 - **Q: How do I update Qwen Code to the latest version?**
   - A: If you installed Qwen Code with the standalone installer, rerun the standalone install command. If you installed it globally via `npm`, update it using the command `npm install -g @qwen-code/qwen-code@latest`. If you compiled it from source, pull the latest changes from the repository, and then rebuild using the command `npm run build`.
 
+- **Q: Why did the Windows standalone updater cancel the swap?**
+  - A: If the updater cannot confirm that Qwen Code and its launcher have exited within 30 seconds, it keeps the current installation and records the cancellation in `qwen-update.log` alongside the installation directory. Close any remaining Qwen Code sessions and retry the update.
+
 - **Q: Where are the Qwen Code configuration or settings files stored?**
   - A: The Qwen Code configuration is stored in two `settings.json` files:
     1. In your home directory: `~/.qwen/settings.json`.
