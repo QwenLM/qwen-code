@@ -44,6 +44,25 @@ async function openStream(_model: unknown, request: ChatRequest) {
   })();
 }
 
+/**
+ * A response that has begun streaming, then stays open until its request is
+ * aborted and ends there, or throws the abort reason as LlmChat does.
+ */
+function abortedResponse(throwOnAbort: boolean) {
+  return async (_model: unknown, request: ChatRequest) =>
+    (async function* () {
+      yield {
+        type: core.StreamEventType.CHUNK,
+        value: { candidates: [{ content: { parts: [{ text: 'working' }] } }] },
+      };
+      const { abortSignal } = request.config;
+      await new Promise<void>((resolve) =>
+        abortSignal.addEventListener('abort', () => resolve(), { once: true }),
+      );
+      if (throwOnAbort) abortSignal.throwIfAborted();
+    })();
+}
+
 /** A model stream that ends once `gate` settles. */
 function gatedStream(gate: Promise<void>) {
   return (async function* () {
@@ -63,6 +82,8 @@ function gate() {
 const chatSends = () => vi.mocked(mockChat.sendMessageStream).mock.calls;
 const sent = (index: number) => JSON.stringify(chatSends()[index]?.[1]);
 const sentPermit = (index: number) => chatSends()[index]?.[3];
+const sentSignal = (index: number) =>
+  (chatSends()[index]?.[1] as ChatRequest).config.abortSignal;
 
 async function settle() {
   for (let i = 0; i < 3; i++) {
@@ -450,33 +471,42 @@ describe('Session automatic turns under a Goal', () => {
     expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
   });
 
-  it("hands a background result's Goal turn to a new prompt without pausing", async () => {
-    const first = gate();
-    mockChat.sendMessageStream = vi
-      .fn()
-      .mockResolvedValueOnce(gatedStream(first.promise))
-      .mockImplementationOnce(openStream)
-      .mockResolvedValueOnce(createEmptyStream())
-      .mockImplementation(openStream);
-    const { runtime, started } = await startGoal();
-    notify();
-    first.open();
-    await vi.waitFor(() => {
-      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-    });
-    expect(sent(1)).toContain('background result');
-    expect(sentPermit(1)).toEqual(started[1]);
+  it.each([
+    ['ends', false],
+    ['throws the abort reason', true],
+  ])(
+    "hands a background result's Goal turn to a new prompt without pausing when its aborted response %s",
+    async (_ending, throwOnAbort) => {
+      const first = gate();
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValueOnce(gatedStream(first.promise))
+        .mockImplementationOnce(abortedResponse(throwOnAbort))
+        .mockResolvedValueOnce(createEmptyStream())
+        .mockImplementation(openStream);
+      const { runtime, started } = await startGoal();
+      const finish = vi.spyOn(runtime, 'finishTurn');
+      notify();
+      first.open();
+      await vi.waitFor(() => {
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+      });
+      expect(sent(1)).toContain('background result');
+      expect(sentPermit(1)).toEqual(started[1]);
 
-    await session.prompt({
-      sessionId: 'test-session-id',
-      prompt: [{ type: 'text', text: 'user input' }],
-    });
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'user input' }],
+      });
 
-    expect(sent(2)).toContain('user input');
-    expect(sentPermit(2)).toBeDefined();
-    expect(started).not.toContainEqual(sentPermit(2));
-    expect(runtime.getSnapshot().goal?.status).toBe('active');
-  });
+      expect(sentSignal(1).reason).toBe('qwen:new-prompt');
+      expect(finish).toHaveBeenCalledWith(started[1]);
+      expect(sent(2)).toContain('user input');
+      expect(sentPermit(2)).toBeDefined();
+      expect(started).not.toContainEqual(sentPermit(2));
+      expect(runtime.getSnapshot().goal?.status).toBe('active');
+    },
+  );
 
   it('keeps a background result waiting while an active Goal has no turn queued, until the Goal stops', async () => {
     mockGoalRuntime.getSnapshot.mockReturnValue(activeGoal('idle'));
