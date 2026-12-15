@@ -7140,6 +7140,7 @@ export const MessageList = memo(
             />
             <div
               ref={containerRef}
+              tabIndex={-1}
               className={joinClassNames(
                 styles.list,
                 deletion?.active ? styles.deletionMode : undefined,
