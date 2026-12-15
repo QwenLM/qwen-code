@@ -13324,6 +13324,9 @@ export function App({
   );
   const [currentModel, setCurrentModel] = useState('');
   const currentModelRef = useRef(currentModel);
+  const explicitWelcomeSelection = useRef<
+    { modelId: string; version: number } | undefined
+  >(undefined);
   const subscriptionDraftModelRef = useRef<
     { modelId: string; sourceVersion: number } | undefined
   >(undefined);
@@ -13369,6 +13372,10 @@ export function App({
             : undefined,
       );
       setPendingModel(modelId);
+      explicitWelcomeSelection.current = {
+        modelId,
+        version: composerSourceVersionRef.current,
+      };
     },
     [setPendingModel, setPendingReasoningIntent],
   );
@@ -13818,10 +13825,22 @@ export function App({
           draftProviders?.workspaceCwd === catalogWorkspaceCwd &&
           draftProviders?.current?.modelId === modelId;
         try {
+          // An explicit pick can equal the agent default but differ from the
+          // new-thread policy. Do not collapse that choice into an omission.
+          const picked = explicitWelcomeSelection.current;
+          const explicitDefault =
+            useWorkspaceDefault &&
+            catalogWorkspaceCwd &&
+            picked?.version === composerSourceVersionRef.current &&
+            picked.modelId === modelId &&
+            connectionRef.current.capabilities?.features?.includes(
+              'session_startup_config',
+            );
+          const startupModel =
+            subscriptionDraftModel ?? (explicitDefault ? modelId : undefined);
           const startupConfig =
-            subscriptionDraftModel &&
-            creationSessionContext?.kind !== 'standalone'
-              ? { modelServiceId: subscriptionDraftModel }
+            startupModel && creationSessionContext?.kind !== 'standalone'
+              ? { modelServiceId: startupModel }
               : undefined;
           preparedSession = await createAndAttachSessionForPrompt({
             sessionActions,

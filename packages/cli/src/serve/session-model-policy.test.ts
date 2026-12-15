@@ -1,0 +1,249 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import request from 'supertest';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { loadSettings, SettingScope } from '../config/settings.js';
+import {
+  makeApp,
+  makeQualifiedApp,
+} from './routes/workspace-settings.test-helpers.js';
+import {
+  makeFakeBridge,
+  turnComplete,
+} from './__tests__/create-sub-session-fakes.js';
+import { createSubSessionLauncher } from './create-sub-session.js';
+import {
+  confirmedModelChannel,
+  resolveSessionModelPolicy,
+} from './session-model-policy.js';
+
+vi.mock('../config/settings.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../config/settings.js')>();
+  const loadSettings = vi.fn();
+  return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
+});
+
+const baseUrl = 'https://gateway.example/v1';
+const userSettings = {
+  modelProviders: {
+    openai: [
+      { id: 'chat', name: 'Chat', baseUrl, envKey: 'LOCAL_KEY' },
+      {
+        id: 'other',
+        name: 'Other',
+        baseUrl: 'https://user:secret@other.example/v1?token=value',
+      },
+    ],
+  },
+};
+const models = {
+  currentModelId: 'chat(openai)',
+  pendingModelId: 'other(openai)',
+  availableModels: [
+    {
+      modelId: 'chat(openai)',
+      _meta: {
+        authType: 'openai',
+        baseModelId: 'chat',
+        baseUrl,
+        envKey: 'LOCAL_KEY',
+        isRuntime: false,
+      },
+    },
+  ],
+};
+const pin = confirmedModelChannel(models)!;
+const primary = 'serve.newSessionModel';
+const child = 'serve.subSessionModel';
+const info = {
+  callerSessionId: 'parent',
+  prompt: 'task',
+  completion: 'first-turn' as const,
+};
+function setup(subSessionModel?: string) {
+  makeApp({
+    userSettings,
+    workspaceSettings: { serve: { newSessionModel: pin, subSessionModel } },
+  });
+  const fake = makeFakeBridge({ events: (id) => [turnComplete(id)] });
+  vi.mocked(fake.bridge.getSessionContextStatus).mockResolvedValue({
+    state: { models },
+  } as never);
+  const launcher = createSubSessionLauncher({
+    getBridge: () => fake.bridge,
+    boundWorkspace: '/target',
+    isTrusted: () => true,
+    modelPolicyEnv: { TARGET: 'yes' },
+  });
+  return { fake, launcher };
+}
+
+describe('workspace session model policy', () => {
+  it('serves opaque chat choices and enforces the selected workspace on write', async () => {
+    makeApp({ userSettings });
+    const { app, persistSetting } = makeQualifiedApp({
+      effectiveEnv: { TARGET: 'yes' },
+    });
+    const path = '/workspaces/secondary/settings';
+    const res = await request(app).get(path).expect(200);
+    const rows = res.body.settings.filter((row: { key: string }) =>
+      [primary, child].includes(row.key),
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      type: 'enum',
+      writableScopes: ['workspace'],
+      options: expect.arrayContaining([
+        expect.objectContaining({ value: pin }),
+      ]),
+    });
+    expect(JSON.stringify(rows)).not.toMatch(
+      /secret|token=value|gateway.example|LOCAL_KEY/,
+    );
+    for (const [key, value] of [
+      [primary, 'inherit'],
+      [child, 'chat'],
+      [child, 'stale'],
+    ])
+      await request(app)
+        .post(path)
+        .send({ key, value, scope: 'workspace' })
+        .expect(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+    await request(app)
+      .post(path)
+      .send({ key: child, value: pin, scope: 'workspace' })
+      .expect(200);
+    expect(loadSettings).toHaveBeenCalledWith(
+      '/selected-workspace',
+      expect.objectContaining({ environment: { TARGET: 'yes' } }),
+    );
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      child,
+      pin,
+      expect.any(Function),
+    );
+  });
+  it('rejects global policy writes and masks stale workspace values', async () => {
+    const { app, persistSetting } = makeApp({
+      userSettings,
+      workspaceSettings: { serve: { subSessionModel: 'secret' } },
+    });
+    const path = '/workspace/settings';
+    await request(app)
+      .post(path)
+      .send({ key: child, value: 'inherit', scope: 'user' })
+      .expect(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+    const res = await request(app).get(path).expect(200);
+    expect(
+      res.body.settings.find((row: { key: string }) => row.key === child)
+        .values,
+    ).toEqual({ effective: 'unavailable', workspace: 'unavailable' });
+  });
+  it.each([pin, 'inherit'])(
+    'selects a non-persisting startup channel: %s',
+    async (policy) => {
+      const { launcher, fake } = setup(policy);
+      await launcher.launch(info);
+      expect(fake.spawns[0]).toMatchObject({
+        startupConfig: { modelServiceId: 'chat(openai)' },
+      });
+      expect(fake.spawns[0]).not.toHaveProperty('modelServiceId');
+      expect(fake.prompts).toHaveLength(1);
+      expect(loadSettings).toHaveBeenCalledWith('/target', {
+        environment: { TARGET: 'yes' },
+        workspaceTrusted: true,
+      });
+      launcher.stop();
+    },
+  );
+  it('keeps the agent default independent from the new thread default', async () => {
+    const { launcher, fake } = setup();
+    expect(await resolveSessionModelPolicy('/target', {})).toEqual({
+      modelServiceId: 'chat(openai)',
+    });
+    await launcher.launch(info);
+    expect(fake.spawns).toHaveLength(1);
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
+    launcher.stop();
+  });
+  it('keeps legacy explicit requests when no child policy is set', async () => {
+    const { launcher, fake } = setup();
+    await launcher.launch({ ...info, model: 'legacy' });
+    expect(fake.spawns[0]).toMatchObject({ modelServiceId: 'legacy' });
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
+    launcher.stop();
+  });
+  it('does not show or accept local pins for SSH or untrusted workspaces', async () => {
+    makeApp({ userSettings });
+    const { app, persistSetting } = makeQualifiedApp({ sibling: 'ssh' });
+    const path = '/workspaces/secondary/settings';
+    const res = await request(app).get(path).expect(200);
+    expect(
+      res.body.settings.map((row: { key: string }) => row.key),
+    ).not.toContain(child);
+    await request(app)
+      .post(path)
+      .send({ key: child, scope: 'workspace', value: pin })
+      .expect(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+    const untrusted = makeApp({
+      userSettings,
+      isWorkspaceTrusted: () => false,
+    });
+    await request(untrusted.app)
+      .post('/workspace/settings')
+      .send({ key: child, scope: 'workspace', value: pin })
+      .expect(403);
+    expect(untrusted.persistSetting).not.toHaveBeenCalled();
+  });
+  it('honors explicit selection even if the policy is stale', async () => {
+    const { launcher, fake } = setup('stale');
+    await launcher.launch({ ...info, model: 'other(openai)' });
+    expect(fake.spawns[0]).toMatchObject({
+      startupConfig: { modelServiceId: 'other(openai)' },
+    });
+    expect(fake.spawns[0]).not.toHaveProperty('modelServiceId');
+    await expect(
+      launcher.launch({ ...info, model: 'unknown(openai)' }),
+    ).rejects.toThrow(/unavailable/);
+    expect(fake.spawns).toHaveLength(1);
+    launcher.stop();
+  });
+  it('refuses a missing parent or a same-name channel on another endpoint before spawn', async () => {
+    const { launcher, fake } = setup('inherit');
+    vi.mocked(fake.bridge.getSessionContextStatus).mockResolvedValue({
+      state: {},
+    } as never);
+    await expect(launcher.launch(info)).rejects.toThrow(/confirm the parent/);
+    await expect(
+      launcher.launchForRemoteCaller(info, {
+        approvalMode: ApprovalMode.DEFAULT,
+        assertCurrent: vi.fn(),
+        deliverCompletion: vi.fn(),
+        parentModelChannel: confirmedModelChannel({
+          ...models,
+          availableModels: [
+            {
+              modelId: models.currentModelId,
+              _meta: {
+                ...models.availableModels[0]!._meta,
+                baseUrl: 'https://another.example',
+              },
+            },
+          ],
+        }),
+      }),
+    ).rejects.toThrow(/unavailable/);
+    expect(fake.spawns).toHaveLength(0);
+    launcher.stop();
+  });
+});

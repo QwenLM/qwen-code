@@ -35,6 +35,16 @@
           "default": 128,
           "minimum": 0
         },
+        "newSessionModel": {
+          "description": "Default for new workspace threads without a model selection.",
+          "type": "string",
+          "default": "default"
+        },
+        "subSessionModel": {
+          "description": "Used for new delegated sessions unless a model is specified.",
+          "type": "string",
+          "default": "default"
+        },
         "maxConcurrentSubSessionsPerCaller": {
           "description": "Per-session ceiling on concurrent in-flight sub-sessions spawned via the create_sub_session tool.",
           "type": "integer",

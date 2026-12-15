@@ -34,6 +34,11 @@ import {
   WORKSPACE_RESTRICTED_SETTING_KEYS,
   WORKSPACE_TIGHTEN_ONLY_SETTINGS,
 } from '../../config/settingsUtils.js';
+import {
+  isSessionModelPolicy,
+  policyOptions,
+  validPolicyWrite,
+} from '../session-model-policy.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
@@ -106,6 +111,8 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 // Shell's `/model --vision --timeout`); for `voiceModel` the daemon
 // `/voice/stream` then reads it back via `loadSettings`.
 const WEB_SHELL_SETTINGS = new Set([
+  'serve.newSessionModel',
+  'serve.subSessionModel',
   'ui.allowedApprovalModes',
   'ui.compactMode',
   // Not `showInDialog`, but the Web Shell settings panel renders and persists
@@ -364,6 +371,40 @@ function buildSettingsResponse(
   for (const key of keys) {
     const def = getSettingDefinition(key);
     if (!def) continue;
+    if (isSessionModelPolicy(key)) {
+      if (!workspaceTrusted) continue;
+      const options = policyOptions(loaded, key);
+      const saved = getNestedProperty(
+        loaded.workspace.settings as Record<string, unknown>,
+        key,
+      );
+      const effective =
+        saved === undefined
+          ? 'default'
+          : (options.find((option) => option.value === saved)?.value ??
+            'unavailable');
+      if (effective === 'unavailable')
+        options.push({
+          value: effective,
+          label: 'Channel unavailable — select another',
+        });
+      settings.push({
+        key,
+        type: 'enum',
+        label: def.label,
+        description: def.description,
+        category: def.category,
+        requiresRestart: false,
+        default: def.default,
+        options,
+        writableScopes: ['workspace'],
+        values: {
+          effective,
+          ...(saved !== undefined ? { workspace: effective } : {}),
+        },
+      });
+      continue;
+    }
 
     const mergedEffective = getNestedProperty(
       loaded.merged as Record<string, unknown>,
@@ -973,6 +1014,21 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
+    if (
+      !validPolicyWrite(
+        boundWorkspace,
+        deps.env,
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
+    }
     const tightenOnlyWrite =
       mode === 'set'
         ? decideWorkspaceTightenOnlyWrite(
@@ -1227,7 +1283,12 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     try {
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
-        readableKeys,
+        runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation'
+          ? new Set(
+              [...readableKeys].filter((key) => !isSessionModelPolicy(key)),
+            )
+          : readableKeys,
         runtime.env.effectiveEnv ?? {},
       );
       res.status(200).json(response);
@@ -1331,6 +1392,24 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         });
         return;
       }
+    }
+    if (
+      (isSessionModelPolicy(key) &&
+        (runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation')) ||
+      !validPolicyWrite(
+        runtime.workspaceCwd,
+        runtime.env.effectiveEnv ?? {},
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
     }
     const tightenOnlyWrite =
       mode === 'set'

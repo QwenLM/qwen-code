@@ -404,6 +404,26 @@ const SETTINGS_SCHEMA = {
           'Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.',
         showInDialog: false,
       },
+      newSessionModel: {
+        type: 'string',
+        label: 'New session model',
+        category: 'Model',
+        requiresRestart: false,
+        default: 'default' as string,
+        description:
+          'Default for new workspace threads without a model selection.',
+        showInDialog: false,
+      },
+      subSessionModel: {
+        type: 'string',
+        label: 'Sub-session model',
+        category: 'Model',
+        requiresRestart: false,
+        default: 'default' as string,
+        description:
+          'Used for new delegated sessions unless a model is specified.',
+        showInDialog: false,
+      },
       maxConcurrentSubSessionsPerCaller: {
         type: 'integer',
         label: 'Max Concurrent Sub-Sessions Per Caller',

@@ -33,6 +33,8 @@ const SETTING_KEYS = {
   'setting:sidebar-goals': 'ui.sidebar.showGoals',
   'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
+  'setting:new-session-model': 'serve.newSessionModel',
+  'setting:sub-session-model': 'serve.subSessionModel',
   'setting:fast-model': 'fastModel',
   'setting:compaction-model': 'compactionModel',
   'setting:advisor-model': 'advisorModel',

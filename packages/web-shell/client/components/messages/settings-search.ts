@@ -74,6 +74,16 @@ export function isSettingVisibleInScope(
   scope: SettingsScope,
   workspaceSettingsWritable: boolean,
 ): boolean {
+  if (
+    setting.key === 'serve.newSessionModel' ||
+    setting.key === 'serve.subSessionModel'
+  ) {
+    return (
+      scope === 'workspace' &&
+      workspaceSettingsWritable &&
+      isSettingWritableInScope(setting, scope)
+    );
+  }
   if (setting.key === 'general.displayLanguage' && scope !== 'user') {
     return false;
   }

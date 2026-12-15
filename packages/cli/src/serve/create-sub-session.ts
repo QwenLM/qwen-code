@@ -77,6 +77,10 @@ import {
   mergeSubSessionDependencies,
   DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
+import {
+  confirmedModelChannel,
+  resolveSessionModelPolicy,
+} from './session-model-policy.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
@@ -383,6 +387,7 @@ export class SubSessionLaunchRefusal extends Error {
 
 /** What a target launcher needs to know about a caller in another workspace. */
 export interface RemoteSubSessionCaller {
+  parentModelChannel?: string;
   /** The caller's live approval mode at admission. */
   approvalMode: ApprovalMode;
   /** A person sent this from the caller's page: keep the target's own mode. */
@@ -464,6 +469,7 @@ export interface SubSessionTargetWorkspace {
 }
 
 export interface CreateSubSessionLauncherOptions {
+  modelPolicyEnv?: Readonly<NodeJS.ProcessEnv>;
   getArchiveCoordinator?: () => SessionArchiveCoordinator | undefined;
   getBridge: () => AcpSessionBridge | undefined;
   getStandaloneSessionService?: () => StandaloneSubSessionService | undefined;
@@ -655,6 +661,7 @@ async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
       : undefined;
   return {
     mode: APPROVAL_MODES.find((mode) => mode === modeId),
+    models: status.state.models,
     assertCurrent,
     canAcceptBackgroundNotifications:
       status.canAcceptBackgroundNotifications === true,
@@ -2110,8 +2117,33 @@ export function createSubSessionLauncher(
           };
           assertCurrent();
         }
+        let startupConfig;
+        if (
+          !byPerson &&
+          !isScheduledTaskRunSource(info) &&
+          opts.modelPolicyEnv &&
+          isTrusted?.(bridge)
+        ) {
+          startupConfig = await resolveSessionModelPolicy(
+            boundWorkspace,
+            opts.modelPolicyEnv,
+            async () => {
+              if (remote) return remote.parentModelChannel;
+              const status = await bridge.getSessionContextStatus(
+                info.callerSessionId,
+              );
+              return confirmedModelChannel(status.state.models);
+            },
+            info.model,
+          );
+          remote?.assertCurrent();
+          assertLocalCurrent?.();
+          if (stopAc.signal.aborted || !isTrusted?.(bridge))
+            throw new Error('Target workspace is no longer available.');
+        }
         sub = await bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
+          ...(startupConfig ? { startupConfig } : {}),
           ...(worktree ? { worktree } : {}),
           sessionScope: 'thread', // force a fresh top-level session, never attach
           // Record the caller as the sub-session's parent so the UI can link it
@@ -2121,7 +2153,9 @@ export function createSubSessionLauncher(
             info.sourceType ||
             (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
-          ...(info.model ? { modelServiceId: info.model } : {}),
+          ...(!startupConfig && info.model
+            ? { modelServiceId: info.model }
+            : {}),
         });
         spawnedSession = sub;
         if (attachWorktree) {
@@ -3247,6 +3281,9 @@ export function createSubSessionLauncher(
     try {
       return await target.launcher.launchForRemoteCaller(local, {
         approvalMode: callerApproval.mode,
+        ...(!local.model && !local.sessionId && !byPerson
+          ? { parentModelChannel: confirmedModelChannel(callerApproval.models) }
+          : {}),
         ...(byPerson ? { byPerson: true } : {}),
         assertCurrent: assertTargetCurrent,
         deliverCompletion: async (notification) => {

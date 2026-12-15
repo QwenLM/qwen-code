@@ -50,6 +50,19 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.saved': 'Saved',
   'model.setCompaction': 'Set Compaction Model',
   'settings.label.advisorModel': 'Advisor Model',
+  'settings.option.serve.newSessionModel.default': 'Agent default',
+  'settings.option.serve.subSessionModel.default': 'Agent default',
+  'settings.option.serve.subSessionModel.inherit': 'Parent’s current model',
+  'settings.option.serve.newSessionModel.unavailable':
+    'Channel unavailable — select another',
+  'settings.option.serve.subSessionModel.unavailable':
+    'Channel unavailable — select another',
+  'settings.label.serve.newSessionModel': 'New session model',
+  'settings.description.serve.newSessionModel':
+    'For new workspace threads without an explicit model. Existing sessions stay unchanged.',
+  'settings.label.serve.subSessionModel': 'Sub-session model',
+  'settings.description.serve.subSessionModel':
+    'Choose a fixed channel or inherit the confirmed parent model. Explicit selections take priority.',
   'settings.label.compactionModel': 'Compaction Model',
   'settings.label.imageModel': 'Image Model',
   'settings.label.voiceModel': 'Voice Model',
@@ -263,6 +276,17 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.saved': '已保存',
   'model.setCompaction': '设置压缩模型',
   'settings.label.advisorModel': '顾问模型',
+  'settings.label.serve.newSessionModel': '新主会话模型',
+  'settings.description.serve.newSessionModel':
+    '仅用于未指定模型的新会话，不影响已有会话。',
+  'settings.label.serve.subSessionModel': '子会话模型',
+  'settings.description.serve.subSessionModel':
+    '可固定渠道或继承父会话已生效的模型。显式指定的模型优先。',
+  'settings.option.serve.newSessionModel.default': '沿用代理默认模型',
+  'settings.option.serve.subSessionModel.default': '沿用代理默认模型',
+  'settings.option.serve.subSessionModel.inherit': '继承父会话当前模型',
+  'settings.option.serve.newSessionModel.unavailable': '渠道不可用，请重新选择',
+  'settings.option.serve.subSessionModel.unavailable': '渠道不可用，请重新选择',
   'settings.label.compactionModel': '压缩模型',
   'settings.label.imageModel': '生图模型',
   'settings.label.voiceModel': '语音转写模型',
@@ -758,6 +782,19 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.saved': 'Сохранено',
   'model.setCompaction': 'Задать модель сжатия',
   'settings.label.advisorModel': 'Модель Advisor',
+  'settings.label.serve.newSessionModel': 'Модель нового сеанса',
+  'settings.description.serve.newSessionModel':
+    'Для новых сеансов без явно выбранной модели. Текущие сеансы не изменятся.',
+  'settings.label.serve.subSessionModel': 'Модель дочернего сеанса',
+  'settings.description.serve.subSessionModel':
+    'Фиксированный канал или действующая модель родителя. Явный выбор имеет приоритет.',
+  'settings.option.serve.newSessionModel.default': 'По умолчанию для агента',
+  'settings.option.serve.subSessionModel.default': 'По умолчанию для агента',
+  'settings.option.serve.subSessionModel.inherit': 'Текущая модель родителя',
+  'settings.option.serve.newSessionModel.unavailable':
+    'Канал недоступен, выберите другой',
+  'settings.option.serve.subSessionModel.unavailable':
+    'Канал недоступен, выберите другой',
   'settings.label.compactionModel': 'Модель сжатия',
   'settings.label.imageModel': 'Модель изображений',
   'settings.label.voiceModel': 'Голосовая модель',
@@ -1252,6 +1289,19 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.saved': 'تم الحفظ',
   'model.setCompaction': 'تعيين نموذج الضغط',
   'settings.label.advisorModel': 'نموذج المستشار',
+  'settings.label.serve.newSessionModel': 'نموذج الجلسة الجديدة',
+  'settings.description.serve.newSessionModel':
+    'للجلسات الجديدة دون اختيار صريح. لا تتغير الجلسات الحالية.',
+  'settings.label.serve.subSessionModel': 'نموذج الجلسة الفرعية',
+  'settings.description.serve.subSessionModel':
+    'اختر قناة ثابتة أو نموذج الجلسة الأم الفعلي. للاختيار الصريح الأولوية.',
+  'settings.option.serve.newSessionModel.default': 'النموذج الافتراضي للوكيل',
+  'settings.option.serve.subSessionModel.default': 'النموذج الافتراضي للوكيل',
+  'settings.option.serve.subSessionModel.inherit': 'نموذج الجلسة الأم الحالي',
+  'settings.option.serve.newSessionModel.unavailable':
+    'القناة غير متاحة، اختر أخرى',
+  'settings.option.serve.subSessionModel.unavailable':
+    'القناة غير متاحة، اختر أخرى',
   'settings.label.compactionModel': 'نموذج الضغط',
   'settings.label.imageModel': 'نموذج الصور',
   'settings.label.voiceModel': 'نموذج الصوت',

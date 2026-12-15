@@ -6404,6 +6404,17 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
   'settings.models.saved': '已儲存',
   'settings.label.advisorModel': '顧問模型',
+  'settings.label.serve.newSessionModel': '新主工作階段模型',
+  'settings.description.serve.newSessionModel':
+    '僅用於未指定模型的新工作階段，不影響已有工作階段。',
+  'settings.label.serve.subSessionModel': '子工作階段模型',
+  'settings.description.serve.subSessionModel':
+    '可固定管道或繼承父工作階段已生效的模型。明確指定的模型優先。',
+  'settings.option.serve.newSessionModel.default': '沿用代理預設模型',
+  'settings.option.serve.subSessionModel.default': '沿用代理預設模型',
+  'settings.option.serve.subSessionModel.inherit': '繼承父工作階段目前模型',
+  'settings.option.serve.newSessionModel.unavailable': '管道不可用，請重新選擇',
+  'settings.option.serve.subSessionModel.unavailable': '管道不可用，請重新選擇',
   'settings.label.compactionModel': '壓縮模型',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',

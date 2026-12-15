@@ -1,0 +1,17 @@
+# Workspace model policies for new sessions
+
+[English](session-model-policy.md) | [简体中文](session-model-policy.zh-CN.md)
+
+## Problem and scope
+
+Without an explicit model, delegated work uses the agent default, even when the parent switched temporarily. Changing that shared default to steer children also changes future conversations. Separate these choices for trusted daemon workspaces. Do not change ordinary switches, existing sessions, scheduled jobs, standalone conversations or Managed backends without this settings capability.
+
+## Design
+
+- The settings schema and daemon workspace settings routes expose `serve.newSessionModel` and `serve.subSessionModel` as workspace-only choices in Web Shell's desktop and mobile Model panel. Both default to `default` (original agent behavior). Each may pin a chat route; only the child accepts `inherit`. The two defaults are independent.
+- Bind fixed selections to opaque channel identities, not raw endpoint URLs or credentials. Recheck the destination catalog on write and launch. A stale setting must be visible and resettable; never silently substitute another provider.
+- For Web Shell's fresh thread requests and new `create_sub_session` calls, explicit choices win. Use strict, non-persisting ACP startup selection for policy results. Do not inject a startup choice into single-session attach, resume or follow-up. The target launcher owns the policy. Inheritance compares the caller's confirmed current channel, never a pending selection. Across workspaces compare only an opaque identity. A linked daemon cannot attest the parent and must refuse inheritance rather than receive its configuration.
+
+## Validation and open questions
+
+Compare the global CLI and bundled daemon in isolated homes. Verify desktop and phone settings, independent defaults, explicit priority, no writes to the shared model, and rejection on missing or mismatched channels. Test launcher dispatch and scope restrictions. Catalog presence cannot guarantee provider connectivity. No protocol extension for linked inheritance is proposed.
