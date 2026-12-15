@@ -343,3 +343,19 @@
 .resetFiltersBtn:hover {
   background: var(--subtle-bg, rgba(128, 128, 128, 0.1));
 }
+
+@media (max-width: 520px) {
+  .prRow {
+    flex-wrap: wrap;
+  }
+
+  .prMain {
+    flex: 1 1 100%;
+  }
+
+  .prRowActions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+}
