@@ -448,6 +448,11 @@ export interface DaemonSessionNotice {
   message: string;
   debugMessage?: string;
   recoverable?: boolean;
+  gitLock?: {
+    stale: boolean;
+    lockPath: string;
+    ageMs?: number;
+  };
   sourceRetry?: () => Promise<void>;
   createdAt: number;
 }

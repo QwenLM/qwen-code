@@ -38,6 +38,8 @@ import type {
 } from './unavailableModels';
 import type { WebShellModelPickerOptions } from './model-picker';
 import './styles/globals.css';
+import './care-mode/care-mode.css';
+import { CareModeQuickToggle, useCareMode } from './care-mode';
 import {
   useMessageNavigation,
   type WebShellMessageNavigationRequest,
@@ -80,6 +82,7 @@ import {
   getLatestUserBlockId,
 } from './utils/userBlocks';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
   useCallback,
@@ -370,6 +373,11 @@ import {
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
+import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
+import type {
+  ManagedSidebarHostFilters,
+  ManagedSidebarSnapshot,
+} from './components/managed/managed-sidebar-bridge';
 import type {
   ManagedAgentProvider,
   ManagedAgentWorkspace,
@@ -711,9 +719,11 @@ import {
 import { CapacityRecoveryDialog } from './components/workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from './hooks/useCapacityRecovery';
 import {
+  getWorktreeGitLockedError,
   isAcpChildCapacityError,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
+import { formatWorktreeGitLockedMessage } from './daemon/session/worktree-lock-error.js';
 import { branchSavedSession } from './daemon/session/branch-saved-session';
 import { mapSupportedCommands } from './daemon/session/mappers';
 import {
@@ -3829,11 +3839,16 @@ export function App({
     useState<HTMLElement | null>(null);
   const [managedArchivedNavigationTarget, setManagedArchivedNavigationTarget] =
     useState<HTMLDivElement | null>(null);
-  const [managedArchivedStatus, setManagedArchivedStatus] = useState({
-    count: 0,
-    loading: false,
-    error: false,
-  });
+  const [managedArchivedStatus, setManagedArchivedStatus] =
+    useState<ManagedArchivedSessionsStatus>({
+      count: 0,
+      loading: false,
+      error: false,
+    });
+  const [managedSidebarSnapshot, setManagedSidebarSnapshot] =
+    useState<ManagedSidebarSnapshot>();
+  const [managedSidebarHostFilters, setManagedSidebarHostFilters] =
+    useState<ManagedSidebarHostFilters>();
   const [managedNavigationSearch, setManagedNavigationSearch] = useState('');
   const [managedWorkspaceId, setManagedWorkspaceId] = useState<string | null>();
   const [managedWorkspaceCreationOpen, setManagedWorkspaceCreationOpen] =
@@ -14091,6 +14106,13 @@ export function App({
         pushToast('warning', message);
         return;
       }
+      const worktreeGitLock = getWorktreeGitLockedError(error);
+      if (worktreeGitLock) {
+        const message = formatWorktreeGitLockedMessage(t, worktreeGitLock);
+        console.error('[web-shell]', message, error);
+        pushToast(worktreeGitLock.stale ? 'error' : 'warning', message);
+        return;
+      }
       const includeLocalizedContext =
         includeErrorContext &&
         error instanceof Error &&
@@ -15932,7 +15954,9 @@ export function App({
           toastToneFromNotice(notice),
           notice.code === 'acp_child_capacity_exhausted'
             ? t('daemon.capacity.exhausted')
-            : notice.message,
+            : notice.code === 'worktree_git_locked' && notice.gitLock
+              ? formatWorktreeGitLockedMessage(t, notice.gitLock)
+              : notice.message,
         );
       } else if (notice.category !== 'lifecycle') {
         console.warn('[web-shell] daemon notice', notice);
@@ -16012,11 +16036,7 @@ export function App({
     };
     const sessionId = connection.sessionId;
     const workspaceCwd = connection.workspaceCwd;
-    showRecapMessage(
-      requestId,
-      `※ ${t('recap.label')}: ${t('recap.loading')}`,
-      anchor,
-    );
+    showRecapMessage(requestId, t('recap.loading'), anchor);
     sessionActions.recapSession().then(
       (result) => {
         if (
@@ -16024,13 +16044,7 @@ export function App({
           connectionRef.current.workspaceCwd !== workspaceCwd
         )
           return;
-        showRecapMessage(
-          requestId,
-          result.recap
-            ? `※ ${t('recap.label')}: ${result.recap}`
-            : t('recap.empty'),
-          anchor,
-        );
+        showRecapMessage(requestId, result.recap || t('recap.empty'), anchor);
       },
       (error: unknown) => {
         if (
@@ -20201,6 +20215,7 @@ export function App({
       explicitContext?: DaemonProductSessionContext,
       restoredSession?: DaemonSessionClient,
     ) => {
+      setManagedHome(false);
       splitClassificationGenerationRef.current += 1;
       // Explicit navigation cancels any pending shrink-fold split restore.
       if (mainView === 'split' || splitFoldedByShrinkRef.current) {
@@ -20257,6 +20272,18 @@ export function App({
       reportError,
       showChat,
     ],
+  );
+  const handleOpenManagedSessionFromOverview = useCallback(
+    (sessionId: string, workspaceId?: string) => {
+      if (sessionId !== managedSessionId || workspaceId !== undefined) {
+        setManagedWorkspaceId(workspaceId);
+      }
+      setManagedSessionId(sessionId);
+      setManagedHome(true);
+      closeMobileDrawer();
+      returnToChat();
+    },
+    [closeMobileDrawer, managedSessionId, returnToChat],
   );
   const handleOpenSessionFromSplit = useCallback(
     (sessionId: string, workspaceCwd?: string) => {
@@ -26275,21 +26302,36 @@ export function App({
     workspacesByOrigin,
   });
   const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
-  const { tailContent: transcriptTail, tailKey: transcriptTailKey } =
+  const tailDisabled =
+    composerSubmitBlocked ||
+    isDisabled ||
+    interactionBlocked ||
+    approvalOverlayActive ||
+    isStartingNewSessionSuggestion ||
+    (collaborationAvailable && agentChatEntry.pending);
+  const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: sessionAgentTail,
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
-      disabled:
-        composerSubmitBlocked ||
-        isDisabled ||
-        interactionBlocked ||
-        approvalOverlayActive ||
-        isStartingNewSessionSuggestion ||
-        (collaborationAvailable && agentChatEntry.pending),
+      disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
     });
+  const transcriptTail = useAsyncUserQuestionTail({
+    blocks: getLatestBlocks(),
+    sessionId: connection.sessionId,
+    queuedPrompts,
+    enqueuePrompt: rawEnqueuePrompt,
+    onError: reportError,
+    disabled:
+      tailDisabled ||
+      !connected ||
+      connection.runtimeStopped ||
+      connection.catchingUp,
+    customInputLabel: askUserFreeTextLabel,
+    tail: followupTail,
+  });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -26766,6 +26808,7 @@ export function App({
     setChatWidthMode(mode);
     writeChatWidthMode(mode);
   }, []);
+  const { enabled: careMode, applyTo: syncCareMode } = useCareMode();
 
   useLayoutEffect(() => {
     const footer = footerRef.current;
@@ -26857,6 +26900,7 @@ export function App({
         nextVariables.set(name, computedStyle.getPropertyValue(name));
       }
       portalRoot.dataset.webShellShadcn = '';
+      syncCareMode([portalRoot]);
       portalRoot.classList.toggle(
         'dark',
         selectedTheme === WebShellThemeId.Dark,
@@ -26894,7 +26938,14 @@ export function App({
       window.removeEventListener('resize', scheduleSync);
       if (frameId !== null) cancelAnimationFrame(frameId);
     };
-  }, [appClassName, appStyle, portalRoot, selectedLanguage, selectedTheme]);
+  }, [
+    appClassName,
+    appStyle,
+    portalRoot,
+    selectedLanguage,
+    selectedTheme,
+    syncCareMode,
+  ]);
 
   const prepareContextCompression = useCallback(() => {
     disarmSubmittedPromptRetry();
@@ -27221,6 +27272,7 @@ export function App({
           style={appStyle}
           data-web-shell-root
           data-web-shell-shadcn
+          data-web-shell-care-mode={careMode ? 'true' : undefined}
           data-compact-sidebar={compactShell ? '' : undefined}
           lang={selectedLanguage}
           dir={languageDirection(selectedLanguage)}
@@ -27991,6 +28043,14 @@ export function App({
                       <div ref={setManagedNavigationTarget} />
                     ) : undefined
                   }
+                  managedSidebarSnapshot={
+                    managedAgentProvider ? managedSidebarSnapshot : undefined
+                  }
+                  onManagedHostFiltersChange={
+                    managedAgentProvider
+                      ? setManagedSidebarHostFilters
+                      : undefined
+                  }
                   archivedSessionsTarget={archivedSessionsTarget}
                   managedArchivedSessions={
                     managedAgentProvider?.lifecycle
@@ -28498,6 +28558,9 @@ export function App({
                         {t('workflow.title')}
                       </Button>
                     )}
+                  {!renderChatHeader && (
+                    <CareModeQuickToggle showWhenOff={false} className="me-3" />
+                  )}
                 </div>
               )}
               {!artifactPanelFullscreen &&
@@ -28899,6 +28962,9 @@ export function App({
                         }
                         onOpenSession={handleOpenSessionFromOverview}
                         currentSessionId={connection.sessionId ?? undefined}
+                        managedLocalOpsEnabled={
+                          managedAgentProvider !== undefined || undefined
+                        }
                       />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
@@ -29094,6 +29160,24 @@ export function App({
                         hostLiveStateWorkspaceCwds={
                           appLiveStateEnabled
                             ? appLiveStateWorkspaceCwds
+                            : undefined
+                        }
+                        managedFleet={
+                          managedAgentProvider
+                            ? {
+                                provider: managedAgentProvider,
+                                workspaces:
+                                  managedWorkspaceCatalog &&
+                                  managedWorkspaceCatalog.providerKey ===
+                                    managedProviderKey
+                                    ? managedWorkspaceCatalog.workspaces
+                                    : undefined,
+                                currentSessionId: managedMode
+                                  ? managedSessionId
+                                  : undefined,
+                                onOpenSession:
+                                  handleOpenManagedSessionFromOverview,
+                              }
                             : undefined
                         }
                       />
@@ -29753,18 +29837,7 @@ export function App({
                       onWorkspacesChange={handleManagedWorkspacesChange}
                       navigationActive={managedMode}
                       navigationSearch={managedNavigationSearch}
-                      onOpenSession={(id, workspaceId) => {
-                        if (
-                          id !== managedSessionId ||
-                          workspaceId !== undefined
-                        ) {
-                          setManagedWorkspaceId(workspaceId);
-                        }
-                        setManagedSessionId(id);
-                        setManagedHome(true);
-                        closeMobileDrawer();
-                        returnToChat();
-                      }}
+                      onOpenSession={handleOpenManagedSessionFromOverview}
                       onSelectSession={(id, workspaceId) => {
                         if (
                           id !== managedSessionId ||
@@ -29792,6 +29865,8 @@ export function App({
                       }
                       archivedNavigationTarget={managedArchivedNavigationTarget}
                       onArchivedSessionsStatusChange={setManagedArchivedStatus}
+                      sidebarHostFilters={managedSidebarHostFilters}
+                      onSidebarSnapshotChange={setManagedSidebarSnapshot}
                     />
                   </WebShellCustomizationProvider>
                 </div>

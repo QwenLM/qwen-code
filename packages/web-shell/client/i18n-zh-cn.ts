@@ -22,6 +22,7 @@ import { COLLAB_MESSAGES_ZH } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_ZH } from './settings/messages.js';
 import { MANAGED_TASK_MESSAGES_ZH } from './components/managed/managed-task-messages.js';
 import { BROWSER_NOTIFICATION_MESSAGES_ZH } from './browser-notifications/messages.js';
+import { READ_ALOUD_MESSAGES_ZH } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
@@ -30,10 +31,14 @@ import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
+import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
+import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
+import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -825,6 +830,8 @@ export const ZH: Messages = {
   'toolName.list_directory': '列出文件',
   'toolName.lsp': 'LSP',
   'toolName.ask_user_question': '询问用户',
+  'toolName.ask_user_question_async': '异步询问用户',
+  'toolName.wait_for_user_input': '等待用户回复',
   'toolName.cron_create': '创建定时任务',
   'toolName.cron_list': '定时任务列表',
   'toolName.cron_delete': '删除定时任务',
@@ -2088,6 +2095,10 @@ export const ZH: Messages = {
   'editor.historyUnpin': '取消置顶',
   'editor.historySend': '立即发送',
   'editor.historyDelete': '从历史中移除',
+  'editor.historyMore': '更多操作',
+  'editor.historyCancel': '取消',
+  'editor.historyDeletePrompt': '移除此条历史？',
+  'editor.historyDeleteConfirm': '移除',
   'editor.newSessionSuggestionTitle': '这条消息看起来像新话题',
   'editor.newSessionSuggestionStart': '在新会话发送',
   'editor.btwSuggestionTitle': '这条消息看起来像顺带一问',
@@ -2437,7 +2448,7 @@ export const ZH: Messages = {
   'autofixPr.action.needsHuman': (v) => `待决定 (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `打开 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
-  'autofixPr.sessionTitle': (v) => `自动修复 PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `监视 PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': '添加 PR 监视',
   'autofixPr.dialog.workspace': '工作区',
   'autofixPr.dialog.prLabel': '拉取请求',
@@ -2456,7 +2467,7 @@ export const ZH: Messages = {
   'autofixPr.dialog.instructions': '附加指令（可选）',
   'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
   'autofixPr.dialog.cancel': '取消',
-  'autofixPr.dialog.submit': '启动自动修复',
+  'autofixPr.dialog.submit': '开始监视',
   'autofixPr.dialog.openWatch': '查看监视',
   'autofixPr.dialog.alreadyWatched': '该拉取请求已有正在运行的监视。',
   'autofixPr.error.workspaceUnavailable': '所选工作区不可用或未受信任。',
@@ -2599,6 +2610,14 @@ export const ZH: Messages = {
     '跨源 iframe 中本地文件访问被禁用。请在独立的浏览器标签页中打开 Web Shell 再连接目录。',
   'localFiles.blocker.unsupportedBrowser':
     '当前浏览器没有 File System Access API。请使用 Chrome 或 Edge 连接本地目录。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'localFiles.blocker.mobileUnsupported':
+          '当前移动浏览器无法挂载本地目录。请在桌面电脑上使用 Chrome 或 Edge 打开 Web Shell。',
+        'localFiles.blocker.mobileInsecureContext':
+          '当前页面不是安全上下文，浏览器不会授予本地文件访问权。请在 Android 上使用 Chrome 132+ 通过 https 打开 Web Shell，或在桌面电脑上使用 Chrome 或 Edge（iOS 浏览器不支持目录访问）。',
+      } satisfies Messages)),
   'localFiles.blocker.workspaceIneligible':
     '该会话的工作区不能托管本地目录（不受信任或 live 工作区）。请改用受信任的普通工作区中的会话。',
   'localFiles.blocker.workspaceResolving': '尚不能确定该会话所属的工作区。',
@@ -3064,7 +3083,7 @@ export const ZH: Messages = {
     '不支持该主题。请使用 /theme light 或 /theme dark。',
   'queue.delete': '删除',
   'queue.edit': '编辑',
-  'queue.insert': '插入',
+  'queue.insert': '插队',
   'queue.cleared': '队列已清空。',
   'queue.deleteTip': '移出队列',
   'queue.editTip': '移出队列并将内容放回输入框',
@@ -3448,6 +3467,7 @@ export const ZH: Messages = {
   'local.goal': '设置目标并持续工作直到完成',
   'local.recap': '生成会话摘要',
   'recap.label': '回顾',
+  'recap.title': '上轮回顾',
   'recap.dismiss': '关闭回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
@@ -5535,6 +5555,7 @@ export const ZH: Messages = {
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
+  ...READ_ALOUD_MESSAGES_ZH,
   ...MCP_APP_MESSAGES_ZH,
   ...VOICE_MESSAGES_ZH,
   ...LIVE_MESSAGES_ZH,
@@ -5555,8 +5576,12 @@ export const ZH: Messages = {
   ...SESSION_STACK_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...CARE_MODE_MESSAGES_ZH,
+  ...SPREADSHEET_MESSAGES_ZH,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
+  ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
+  ...WORKTREE_LOCK_MESSAGES_ZH,
 };
