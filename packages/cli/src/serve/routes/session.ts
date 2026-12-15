@@ -5,6 +5,7 @@
  */
 
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
+import { forwardSessionTaskRuntimeRead } from './shell-task-runtime-route.js';
 import {
   sendSessionStatsConditional,
   sendSessionTasksConditional,
@@ -8725,6 +8726,9 @@ export function registerSessionRoutes(
           // supported-commands surface on an untrusted workspace.
           includeWorkflows:
             runtime.trusted && req.query['includeWorkflows'] === 'true',
+          ...(req.query['includeMonitorEvents'] === 'true'
+            ? { includeMonitorEvents: true }
+            : {}),
         });
         if (req.query['includeSubSessions'] !== 'true') {
           sendSessionTasksConditional(req, res, status);
@@ -8771,9 +8775,17 @@ export function registerSessionRoutes(
           });
           return;
         }
-        res
-          .status(200)
-          .json(await runtime.bridge.getSessionTaskRuntime(sessionId, taskId));
+        const result = await forwardSessionTaskRuntimeRead(
+          runtime.bridge,
+          sessionId,
+          taskId,
+          req.query['tailBytes'],
+        );
+        if (!result.ok) {
+          res.status(400).json({ error: result.error });
+          return;
+        }
+        res.status(200).json(result.data);
       },
     ),
   );
