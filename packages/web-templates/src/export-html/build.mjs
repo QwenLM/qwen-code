@@ -341,12 +341,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
-// Merging main 8032995000e2 plus the S2 user-shell card review fixes
+// Merging main d5b78796cb8f plus the S2 user-shell card review fixes
 // (per-command cancellation, timedOut result, truncated blocks, terminal/copy
 // outcome lines, localized signal detail, reduced-motion/hover CSS) measures
-// 2,161,031 injected JS bytes (component CSS 1,972,975). Re-track to the actual
-// merged measurement with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_031;
+// 2,157,025 injected JS bytes (component CSS 1,973,172), tracked with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_157_025;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
