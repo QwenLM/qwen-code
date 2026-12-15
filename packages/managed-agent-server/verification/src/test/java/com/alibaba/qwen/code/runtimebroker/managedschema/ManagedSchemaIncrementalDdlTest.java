@@ -205,6 +205,46 @@ class ManagedSchemaIncrementalDdlTest {
     }
 
     @Test
+    void enforcesFrozenV1DigestAtDiscoveryAndDuplicateIndexRejection(@TempDir Path tempDir)
+            throws Exception {
+        assertThat(ManagedSchema.baselineDigest()).isEqualTo(ManagedSchema.FROZEN_V1_SHA256);
+        ManagedSchema.requireFrozenBaseline(ManagedSchema.migrations());
+        Files.createDirectories(tempDir.resolve("db/managed-schema"));
+        Files.writeString(
+                tempDir.resolve("db/managed-schema/V1__managed_schema.sql"),
+                ManagedSchema.ddl() + "\n-- tampered discovery\n",
+                StandardCharsets.UTF_8);
+        try (var tamperedLoader =
+                new URLClassLoader(new URL[] {tempDir.toUri().toURL()}, null)) {
+            assertThatThrownBy(() -> ManagedSchema.discoverMigrations(tamperedLoader))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Frozen V1 Managed schema baseline digest mismatch");
+        }
+        assertThatThrownBy(
+                        () ->
+                                ManagedSchema.requireFrozenBaseline(
+                                        List.of(
+                                                new ManagedSchema.MigrationScript(
+                                                        "1",
+                                                        "V1__managed_schema.sql",
+                                                        ManagedSchema.ddl() + "\n-- tamper\n"))))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Frozen V1 Managed schema baseline digest mismatch");
+
+        var duplicateIndexError =
+                org.assertj.core.api.Assertions.catchThrowable(
+                        () ->
+                                ManagedSchemaDdlParser.parse(
+                                        List.of(
+                                                BASE_TABLE,
+                                                "CREATE INDEX idx_name ON t_demo (name);",
+                                                "CREATE INDEX idx_name ON t_demo (name);")));
+        assertThat(duplicateIndexError)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("Canonical DDL repeats index: t_demo.idx_name");
+    }
+
+    @Test
     void rejectsUnknownOrUnsupportedIncrementalDdl() {
         for (String invalid : new String[] {
                 "ALTER TABLE unknown_table ADD COLUMN x VARCHAR(8) NULL;",

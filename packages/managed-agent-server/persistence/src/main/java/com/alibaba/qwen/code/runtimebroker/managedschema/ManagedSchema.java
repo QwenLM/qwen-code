@@ -180,6 +180,25 @@ public final class ManagedSchema {
         return DigestUtils.sha256Hex(ddl());
     }
 
+    public static void requireFrozenBaseline(List<MigrationScript> scripts) {
+        List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
+        MigrationScript baseline = ordered.getFirst();
+        if (!"1".equals(baseline.normalizedVersion())) {
+            throw new IllegalStateException(
+                    "Managed schema migration chain must begin with V1__managed_schema.sql");
+        }
+        String actual = DigestUtils.sha256Hex(baseline.sql());
+        if (!FROZEN_V1_SHA256.equals(actual)) {
+            throw new IllegalStateException(
+                    "Frozen V1 Managed schema baseline digest mismatch: expected "
+                            + FROZEN_V1_SHA256
+                            + ", got "
+                            + actual
+                            + ". Do not edit V1__managed_schema.sql in place; add an"
+                            + " incremental V2__<description>.sql migration instead.");
+        }
+    }
+
     public static int schemaVersion(DataSource source) {
         List<MigrationScript> scripts = migrations();
         return schemaVersion(source, scripts, canonicalTargetTables(scripts));
@@ -319,7 +338,10 @@ public final class ManagedSchema {
         }
         if (byVersion.isEmpty()) {
             String baseline = read(RESOURCE);
-            return List.of(new MigrationScript("1", "V1__managed_schema.sql", baseline));
+            List<MigrationScript> fallback =
+                    List.of(new MigrationScript("1", "V1__managed_schema.sql", baseline));
+            requireFrozenBaseline(fallback);
+            return fallback;
         }
         List<MigrationScript> ordered = new ArrayList<>(byVersion.values());
         ordered.sort(VERSION_ORDER);
@@ -329,6 +351,7 @@ public final class ManagedSchema {
             throw new IllegalStateException(
                     "Managed schema migration chain must begin with V1__managed_schema.sql");
         }
+        requireFrozenBaseline(ordered);
         return List.copyOf(ordered);
     }
 

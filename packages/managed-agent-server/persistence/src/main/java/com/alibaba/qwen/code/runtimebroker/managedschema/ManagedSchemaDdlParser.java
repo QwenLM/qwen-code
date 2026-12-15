@@ -103,8 +103,15 @@ final class ManagedSchemaDdlParser {
                                             existing ->
                                                     existing.table().equals(index.table())
                                                             && existing.name().equals(index.name()));
-                    if (alreadyExists && created.ifNotExists()) {
-                        continue;
+                    if (alreadyExists) {
+                        if (created.ifNotExists()) {
+                            continue;
+                        }
+                        throw new SQLException(
+                                "Canonical DDL repeats index: "
+                                        + index.table()
+                                        + "."
+                                        + index.name());
                     }
                     indexes.add(index);
                 } else if (head.size() >= 3

@@ -19,6 +19,7 @@ import {
   rm,
   stat,
 } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
 
@@ -328,7 +329,7 @@ async function writeJsonAtomically(
     await handle.close();
     handle = undefined;
     await rename(tempPath, filePath);
-    await chmod(filePath, OWNER_FILE);
+    await chmod(filePath, OWNER_FILE).catch(() => {});
   } catch (error) {
     if (handle) {
       await handle.close().catch(() => {});
@@ -783,6 +784,11 @@ async function checkInterruptedDatabaseSwap(
         'refusing to initialize a fresh database. Inspect or restore the displaced directory before restarting.',
     );
   }
+  if (dbFiles.length > 0) {
+    for (const stale of displaced) {
+      await rm(stale, { recursive: true, force: true }).catch(() => {});
+    }
+  }
   for (const stale of staging) {
     await rm(stale, { recursive: true, force: true }).catch(() => {});
   }
@@ -979,27 +985,29 @@ export async function prepareManagedLocalStorageForStartup(
 
   // Reuse an existing verified pre-upgrade snapshot for the same in-progress
   // target upgrade so repeated failed retries (even after partial DB writes)
-  // never overwrite or evict the original pre-migration rollback point.
-  if (backupReason !== 'corrupt-metadata') {
-    const reusable = await findReusablePreUpgradeBackup(
-      existingBackups,
-      meta,
-      options.cliVersion,
-      options.runtimeFingerprint,
-    );
-    if (reusable) {
-      return {
-        backupCreated: false,
-        backupPath: reusable.path,
-        backupCreatedAt: reusable.manifest.createdAt,
-        backupReason,
-        latestBackupPath: reusable.path,
-        previousCliVersion: meta?.lastSuccessfulCliVersion,
-        previousRuntimeFingerprint: meta?.lastSuccessfulRuntimeFingerprint,
-        prunedBackups: [],
-      };
-    }
-  } else {
+  // never overwrite or evict the original pre-migration rollback point. This
+  // applies to corrupt-metadata retries too: corrupt meta yields undefined
+  // previous version fields, which match the snapshot manifest recorded on the
+  // first attempt and keep a single rollback point across retries.
+  const reusable = await findReusablePreUpgradeBackup(
+    existingBackups,
+    meta,
+    options.cliVersion,
+    options.runtimeFingerprint,
+  );
+  if (reusable) {
+    return {
+      backupCreated: false,
+      backupPath: reusable.path,
+      backupCreatedAt: reusable.manifest.createdAt,
+      backupReason,
+      latestBackupPath: reusable.path,
+      previousCliVersion: meta?.lastSuccessfulCliVersion,
+      previousRuntimeFingerprint: meta?.lastSuccessfulRuntimeFingerprint,
+      prunedBackups: [],
+    };
+  }
+  if (backupReason === 'corrupt-metadata') {
     const latestPreUpgrade = existingBackups.find(
       (entry) => entry.manifest.kind === 'pre-upgrade',
     );
@@ -1164,6 +1172,8 @@ function buildRecoverySteps(
   kind: ManagedLocalFailureKind,
   dataDirectory: string,
   backupPath?: string,
+  backupManifest?: ManagedLocalBackupManifest,
+  meta?: ManagedLocalStorageMeta,
 ): string[] {
   const databasePath = path.join(dataDirectory, 'database');
   if (kind === 'database-locked') {
@@ -1177,6 +1187,22 @@ function buildRecoverySteps(
     steps.push(
       `Your database was NOT deleted. A verified snapshot is available at: ${backupPath}`,
     );
+    const snapshotTime = backupManifest
+      ? Date.parse(backupManifest.createdAt)
+      : Number.NaN;
+    const startupTime = meta?.lastSuccessfulStartupAt
+      ? Date.parse(meta.lastSuccessfulStartupAt)
+      : Number.NaN;
+    if (
+      backupManifest &&
+      Number.isFinite(snapshotTime) &&
+      Number.isFinite(startupTime) &&
+      snapshotTime < startupTime
+    ) {
+      steps.push(
+        `Warning: this snapshot (${backupManifest.createdAt}) predates the last successful startup (${meta!.lastSuccessfulStartupAt}); rolling back to it would discard data written since that startup.`,
+      );
+    }
   } else {
     steps.push(`Your database under ${databasePath} was NOT deleted.`);
   }
@@ -1197,17 +1223,17 @@ function buildRecoverySteps(
   return steps;
 }
 
-async function resolveVerifiedPreUpgradeBackupPath(
+async function resolveVerifiedPreUpgradeBackup(
   dataDirectory: string,
   preferredBackupPath?: string,
-): Promise<string | undefined> {
+): Promise<{ path: string; manifest: ManagedLocalBackupManifest } | undefined> {
   if (preferredBackupPath) {
     try {
       const canonical = await resolveSafeDataDirectory(dataDirectory);
       const bounded = resolveBackupTarget(canonical, preferredBackupPath);
       const manifest = await verifyBackupDirectoryIntegrity(bounded);
       if (manifest.kind === 'pre-upgrade') {
-        return bounded;
+        return { path: bounded, manifest };
       }
     } catch {
       // Fall back to scanning verified pre-upgrade snapshots below.
@@ -1215,7 +1241,10 @@ async function resolveVerifiedPreUpgradeBackupPath(
   }
   try {
     const backups = await listManagedLocalBackups(dataDirectory);
-    return (await findLatestVerifiedPreUpgradeBackup(backups))?.path;
+    const latest = await findLatestVerifiedPreUpgradeBackup(backups);
+    return latest
+      ? { path: latest.path, manifest: latest.manifest }
+      : undefined;
   } catch {
     return undefined;
   }
@@ -1242,22 +1271,40 @@ export async function diagnoseManagedLocalStartupFailure(
   if (!matched) {
     return undefined;
   }
-  const backupPath = await resolveVerifiedPreUpgradeBackupPath(
+  const resolvedBackup = await resolveVerifiedPreUpgradeBackup(
     options.dataDirectory,
     options.backupPath,
   );
+  const backupPath = resolvedBackup?.path;
+  const backupManifest = resolvedBackup?.manifest;
+  let meta: ManagedLocalStorageMeta | undefined;
+  try {
+    meta = (await readManagedLocalStorageMeta(options.dataDirectory)).meta;
+  } catch {
+    meta = undefined;
+  }
   const excerpt = extractMatchingExcerpt(logSlice, matched.regex);
   const recoverySteps = buildRecoverySteps(
     matched.pattern.kind,
     options.dataDirectory,
     backupPath,
+    backupManifest,
+    meta,
   );
+  const backupDetail =
+    backupPath && backupManifest
+      ? `${backupPath} (created ${backupManifest.createdAt}${
+          backupManifest.targetCliVersion
+            ? `, target CLI ${backupManifest.targetCliVersion}`
+            : ''
+        })`
+      : backupPath;
   const lines = [
     options.originalError ? `${options.originalError}` : matched.pattern.title,
     `Diagnosis [${matched.pattern.kind}]: ${matched.pattern.title}.`,
     ...(excerpt ? [`Details:\n${excerpt}`] : []),
     `Log file: ${options.logPath}`,
-    ...(backupPath ? [`Backup snapshot: ${backupPath}`] : []),
+    ...(backupDetail ? [`Backup snapshot: ${backupDetail}`] : []),
     'Recovery guidance:',
     ...recoverySteps.map((step, idx) => `  ${idx + 1}. ${step}`),
   ];
@@ -1325,6 +1372,63 @@ async function acquireExclusiveLauncherLock(
       await rawRelease().catch(() => {});
     },
   };
+}
+
+function probeTcpPort(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: '127.0.0.1', port });
+    let settled = false;
+    const finish = (listening: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(listening);
+    };
+    socket.setTimeout(500);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+  });
+}
+
+async function assertNoLiveDatabaseUser(canonicalDir: string): Promise<void> {
+  const dbDir = path.join(canonicalDir, 'database');
+  if (await assertNotSymlinkIfExists(dbDir)) {
+    const entries = await readdir(dbDir).catch(() => [] as string[]);
+    const lockFiles = entries.filter((name) => name.endsWith('.lock.db'));
+    if (lockFiles.length > 0) {
+      throw new Error(
+        `Managed local database lock file(s) present (${lockFiles.join(', ')}); stop qwen serve --managed before restoring or resetting the database.`,
+      );
+    }
+  }
+  const statePath = path.join(canonicalDir, 'state.json');
+  if (!(await assertNotSymlinkIfExists(statePath))) {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(statePath, 'utf8'));
+  } catch {
+    return;
+  }
+  if (!isObjectRecord(parsed)) {
+    return;
+  }
+  const port = parsed['javaPort'];
+  if (
+    typeof port !== 'number' ||
+    !Number.isInteger(port) ||
+    port <= 0 ||
+    port > 65535
+  ) {
+    return;
+  }
+  if (await probeTcpPort(port)) {
+    throw new Error(
+      `Managed local control plane appears to be running on 127.0.0.1:${port}; stop qwen serve --managed before restoring or resetting the database.`,
+    );
+  }
 }
 
 function resolveBackupTarget(
@@ -1399,8 +1503,34 @@ async function copyFileAtomically(
     await copyFile(sourcePath, tempPath);
     await chmod(tempPath, OWNER_FILE);
     await rename(tempPath, targetPath);
-    await chmod(targetPath, OWNER_FILE);
+    await chmod(targetPath, OWNER_FILE).catch(() => {});
   } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function writeRawFileAtomically(
+  targetPath: string,
+  bytes: Buffer,
+): Promise<void> {
+  const tempPath = path.join(
+    path.dirname(targetPath),
+    `.tmp-${path.basename(targetPath)}-${randomUUID()}`,
+  );
+  let handle;
+  try {
+    handle = await open(tempPath, 'wx', OWNER_FILE);
+    await handle.writeFile(bytes);
+    await handle.chmod(OWNER_FILE);
+    await handle.close();
+    handle = undefined;
+    await rename(tempPath, targetPath);
+    await chmod(targetPath, OWNER_FILE).catch(() => {});
+  } catch (error) {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
     await rm(tempPath, { force: true }).catch(() => {});
     throw error;
   }
@@ -1415,6 +1545,7 @@ export async function restoreManagedLocalBackup(
   const lock = await acquireExclusiveLauncherLock(canonical);
   const stagedDbDir = path.join(canonical, `.tmp-restore-db-${randomUUID()}`);
   try {
+    await assertNoLiveDatabaseUser(canonical);
     const backupDir = resolveBackupTarget(canonical, backupNameOrPath);
     const manifest = await verifyBackupDirectoryIntegrity(backupDir);
     const dbEntries = manifest.files.filter((entry) =>
@@ -1443,8 +1574,12 @@ export async function restoreManagedLocalBackup(
       const fileName = entry.relativePath.slice('database/'.length);
       const source = path.join(backupDir, 'database', fileName);
       const dest = path.join(stagedDbDir, fileName);
-      await copyFile(source, dest);
-      await chmod(dest, OWNER_FILE);
+      const copied = await copyFileSecure(source, dest, entry.relativePath);
+      if (copied.bytes !== entry.bytes || copied.sha256 !== entry.sha256) {
+        throw new Error(
+          `Restored database file does not match backup manifest: ${entry.relativePath}`,
+        );
+      }
     }
 
     const hasState = manifest.files.some(
@@ -1456,9 +1591,13 @@ export async function restoreManagedLocalBackup(
     const preRestoreHasState = preRestore.manifest.files.some(
       (entry) => entry.relativePath === 'state.json',
     );
+    const preRestoreHasMeta = preRestore.manifest.files.some(
+      (entry) => entry.relativePath === STORAGE_META_FILE,
+    );
     const liveStatePath = path.join(canonical, 'state.json');
     const liveMetaPath = path.join(canonical, STORAGE_META_FILE);
     let stateMutated = false;
+    let metaMutated = false;
 
     lock.assertHeld();
     await replaceDatabaseDirectoryWithRollback(
@@ -1466,12 +1605,13 @@ export async function restoreManagedLocalBackup(
       stagedDbDir,
       async () => {
         if (hasState) {
+          stateMutated = true;
           await copyFileAtomically(
             path.join(backupDir, 'state.json'),
             liveStatePath,
           );
-          stateMutated = true;
         }
+        metaMutated = true;
         if (hasMeta) {
           await copyFileAtomically(
             path.join(backupDir, STORAGE_META_FILE),
@@ -1480,13 +1620,28 @@ export async function restoreManagedLocalBackup(
         } else {
           await rm(liveMetaPath, { force: true });
         }
+        lock.assertHeld();
       },
       async () => {
-        if (stateMutated && preRestoreHasState) {
-          await copyFileAtomically(
-            path.join(preRestore.path, 'state.json'),
-            liveStatePath,
-          );
+        if (stateMutated) {
+          if (preRestoreHasState) {
+            await copyFileAtomically(
+              path.join(preRestore.path, 'state.json'),
+              liveStatePath,
+            );
+          } else {
+            await rm(liveStatePath, { force: true }).catch(() => {});
+          }
+        }
+        if (metaMutated) {
+          if (preRestoreHasMeta) {
+            await copyFileAtomically(
+              path.join(preRestore.path, STORAGE_META_FILE),
+              liveMetaPath,
+            );
+          } else {
+            await rm(liveMetaPath, { force: true }).catch(() => {});
+          }
         }
       },
     );
@@ -1512,9 +1667,12 @@ export async function archiveAndResetManagedLocalDatabase(
   const lock = await acquireExclusiveLauncherLock(canonical);
   const emptyDbDir = path.join(canonical, `.tmp-empty-db-${randomUUID()}`);
   try {
+    await assertNoLiveDatabaseUser(canonical);
     const dbFiles = await listDatabaseRegularFiles(canonical);
     let archivePath: string | undefined;
     let archivedFiles: string[] = [];
+    let archiveHasMeta = false;
+    let previousMetaRaw: Buffer | undefined;
     const now = (options?.now ?? (() => new Date()))();
     if (dbFiles.length > 0) {
       const snapshot = await createAtomicSnapshot({
@@ -1531,6 +1689,17 @@ export async function archiveAndResetManagedLocalDatabase(
       archivedFiles = snapshot.manifest.files.map(
         (entry) => entry.relativePath,
       );
+      archiveHasMeta = snapshot.manifest.files.some(
+        (entry) => entry.relativePath === STORAGE_META_FILE,
+      );
+    } else {
+      const metaPath = path.join(canonical, STORAGE_META_FILE);
+      if (await assertNotSymlinkIfExists(metaPath)) {
+        const info = await lstat(metaPath);
+        if (info.isFile()) {
+          previousMetaRaw = await readFile(metaPath);
+        }
+      }
     }
 
     lock.assertHeld();
@@ -1547,14 +1716,25 @@ export async function archiveAndResetManagedLocalDatabase(
           }
         : {}),
     };
+    const liveMetaPath = path.join(canonical, STORAGE_META_FILE);
     await replaceDatabaseDirectoryWithRollback(
       canonical,
       emptyDbDir,
       async () => {
-        await writeJsonAtomically(
-          path.join(canonical, STORAGE_META_FILE),
-          updatedMeta,
-        );
+        await writeJsonAtomically(liveMetaPath, updatedMeta);
+        lock.assertHeld();
+      },
+      async () => {
+        if (archivePath && archiveHasMeta) {
+          await copyFileAtomically(
+            path.join(archivePath, STORAGE_META_FILE),
+            liveMetaPath,
+          );
+        } else if (previousMetaRaw) {
+          await writeRawFileAtomically(liveMetaPath, previousMetaRaw);
+        } else {
+          await rm(liveMetaPath, { force: true }).catch(() => {});
+        }
       },
     );
 

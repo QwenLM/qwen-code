@@ -169,7 +169,8 @@ packaged fixtures are not linted or committed as source.
   must not commit durable state or release a newer owner's resources.
 - Server and Broker share the frozen
   [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql)
-  (`ManagedSchema.FROZEN_V1_SHA256`) and fold ordered `V2+` Flyway SQL migrations
+  (`ManagedSchema.FROZEN_V1_SHA256`, enforced at migration discovery before
+  fresh initialization or Flyway baseline) and fold ordered `V2+` Flyway SQL migrations
   on top of it. Do not edit `V1__managed_schema.sql` in place — modifying an
   already-applied baseline breaks local H2 dogfooding catalogs with Flyway
   checksum mismatches; add an incremental `V2__<description>.sql` migration under

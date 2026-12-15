@@ -368,6 +368,45 @@ describe.skipIf(process.platform === 'win32')(
       expect(prepared.backupCreated).toBe(true);
       expect(prepared.backupReason).toBe('corrupt-metadata');
 
+      // Retrying under corrupt metadata after a partially applied migration
+      // mutated the live DB must reuse the original clean pre-migration snapshot
+      // instead of minting a new snapshot of the mutated database.
+      const originalBytes = Buffer.from('H2-CORRUPT-META-TEST');
+      await writeFile(
+        path.join(directory, 'database', 'managed.mv.db'),
+        Buffer.from('H2-PARTIALLY-MIGRATED-V2'),
+        { mode: 0o600 },
+      );
+      const corruptRetry = await prepareManagedLocalStorageForStartup(
+        directory,
+        {
+          cliVersion: '0.30.0',
+        },
+      );
+      expect(corruptRetry.backupCreated).toBe(false);
+      expect(corruptRetry.backupPath).toBe(prepared.backupPath);
+      expect(
+        await readFile(
+          path.join(prepared.backupPath!, 'database', 'managed.mv.db'),
+        ),
+      ).toEqual(originalBytes);
+
+      // Orphaned displaced dir beside a live database (swap completed) is swept.
+      const orphanDisplaced = path.join(
+        directory,
+        '.tmp-displaced-db-orphan-live',
+      );
+      await mkdir(orphanDisplaced, { mode: 0o700 });
+      await writeFile(
+        path.join(orphanDisplaced, 'managed.mv.db'),
+        Buffer.from('ORPHAN'),
+        { mode: 0o600 },
+      );
+      await prepareManagedLocalStorageForStartup(directory, {
+        cliVersion: '0.30.0',
+      });
+      await expect(stat(orphanDisplaced)).rejects.toThrow();
+
       // A symlink manifest inside an unrelated backups entry is skipped rather than
       // aborting listing and blocking startup.
       const suspiciousDir = path.join(
@@ -549,6 +588,12 @@ describe.skipIf(process.platform === 'win32')(
           expect(diag!.formattedMessage).toContain('previous CLI version');
           expect(diag!.formattedMessage).toContain(
             `move ${path.join(directory, 'database')} into ${path.join(directory, 'backups')}`,
+          );
+          expect(diag!.formattedMessage).toContain(
+            '(created 2026-12-15T01:00:00.000Z, target CLI 0.30.0)',
+          );
+          expect(diag!.formattedMessage).toContain(
+            'predates the last successful startup (2026-12-15T02:01:00.000Z)',
           );
         } else if (testCase.kind === 'schema-version-newer') {
           expect(diag!.formattedMessage).toContain(
@@ -739,6 +784,35 @@ describe.skipIf(process.platform === 'win32')(
       expect(await readdir(path.join(directory, 'database'))).toEqual([]);
       expect(await readFile(path.join(directory, 'state.json'), 'utf8')).toBe(
         stateContent,
+      );
+    });
+
+    it('enforces the documented default retention window of 5 pre-upgrade snapshots', async () => {
+      const { directory } = await createInitializedDataDir(
+        Buffer.from('H2-DEFAULT-RETENTION'),
+      );
+      const createdPaths: string[] = [];
+      for (let i = 1; i <= 6; i += 1) {
+        const prepared = await prepareManagedLocalStorageForStartup(directory, {
+          cliVersion: `0.30.${i}`,
+          now: () => new Date(`2026-12-15T00:0${i}:00.000Z`),
+        });
+        expect(prepared.backupCreated).toBe(true);
+        createdPaths.push(prepared.backupPath!);
+        await recordManagedLocalStorageReady(directory, {
+          cliVersion: `0.30.${i}`,
+          backupPath: prepared.backupPath,
+          backupReason: prepared.backupReason,
+          now: () => new Date(`2026-12-15T00:0${i}:01.000Z`),
+        });
+      }
+      const backups = await listManagedLocalBackups(directory);
+      const preUpgrades = backups.filter(
+        (entry) => entry.manifest.kind === 'pre-upgrade',
+      );
+      expect(preUpgrades).toHaveLength(5);
+      expect(preUpgrades.map((entry) => entry.path)).toEqual(
+        createdPaths.slice(1).reverse(),
       );
     });
 
