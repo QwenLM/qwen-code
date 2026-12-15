@@ -135,6 +135,7 @@ import {
   type ManagedLocalWebOptions,
 } from './managed-local-web.js';
 import { mountManagedLocalForkRoutes } from './managed-local-fork.js';
+import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
 import {
   mountWorkspaceMemoryRoutes,
   mountWorkspaceQualifiedMemoryRoutes,
@@ -145,6 +146,7 @@ import {
   WorkspaceRememberTaskLane,
 } from './workspace-remember.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
+import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
@@ -2767,6 +2769,7 @@ export function createServeApp(
         '/managed/boot',
         '/managed/acp',
         '/managed/local',
+        '/managed/local/ops',
         '/api/agent',
         '/v1/agents',
       ],
@@ -2779,6 +2782,7 @@ export function createServeApp(
       },
     );
     mountManagedLocalWeb(app, deps.managedLocalWeb);
+    mountManagedLocalDiagnostics(app, deps.managedLocalWeb);
   }
 
   installJsonBodyParser(app);
@@ -3900,6 +3904,14 @@ export function createServeApp(
   const liveConversationWorkspaceForRoutes = deps.liveConversationWorkspace;
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
+  registerAutofixPrSessionStartRoutes(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+    promptDeadlineMs: opts.promptDeadlineMs,
+  });
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
     sessionArtifactsPersistenceAvailable:
       deps.sessionArtifactsPersistenceAvailable !== false,

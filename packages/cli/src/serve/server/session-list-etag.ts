@@ -31,6 +31,11 @@ import {
 } from './session-list-worktree-stat-cache.js';
 import { runWithConcurrency } from '../concurrency.js';
 import {
+  captureUnwatchedPageSidecars,
+  verifyUnwatchedPageSidecars,
+  type UnwatchedTrackedSidecar,
+} from './persisted-session-list-unwatched-revalidation.js';
+import {
   computeLiveFingerprint,
   hashLiveSessions,
 } from './session-list-live-fingerprint.js';
@@ -49,6 +54,7 @@ import {
 
 const MAX_FAST_ETAG_ENTRIES = 256;
 const UNWATCHED_ETAG_MAX_AGE_MS = 2_000;
+const UNWATCHED_FINGERPRINT_ETAG_MAX_AGE_MS = 300_000;
 const WORKTREE_VALIDATION_CONCURRENCY = 8;
 const COARSE_FS_CLOCK_TICK_MS = 50;
 
@@ -102,6 +108,8 @@ interface FastEtagRecord {
   removedWorktreeParents: readonly RemovedWorktreeParentCheck[];
   otherChatsDir?: string;
   otherChatsDirStamp?: string;
+  unwatchedSidecarsTracked?: boolean;
+  unwatchedSidecarChecks?: readonly UnwatchedTrackedSidecar[];
   recordedAt: number;
 }
 
@@ -127,6 +135,7 @@ export interface SessionListEtagCapture {
   orgStampBefore: string | undefined;
   otherChatsDir: string | undefined;
   otherChatsDirStampBefore: string | undefined;
+  startedAtMs?: number;
 }
 
 const fastEtagEntries = new Map<string, FastEtagRecord>();
@@ -521,6 +530,7 @@ export async function checkFastSessionListNotModified(
     },
     chatsDir,
     ctx.signal,
+    record.pageSessionIds,
   );
   ctx.signal?.throwIfAborted();
   if (
@@ -530,11 +540,28 @@ export async function checkFastSessionListNotModified(
   ) {
     return { orgStamp };
   }
-  if (
-    !fresh.hasHealthyWatcher &&
-    Date.now() - record.recordedAt >= UNWATCHED_ETAG_MAX_AGE_MS
-  ) {
+  const etagAgeMs = Date.now() - record.recordedAt;
+  if (etagAgeMs < 0) {
     return { orgStamp };
+  }
+  if (!fresh.hasHealthyWatcher) {
+    if (fresh.fingerprintVerified && record.unwatchedSidecarsTracked) {
+      if (etagAgeMs >= UNWATCHED_FINGERPRINT_ETAG_MAX_AGE_MS) {
+        return { orgStamp };
+      }
+      if (
+        record.unwatchedSidecarChecks !== undefined &&
+        record.unwatchedSidecarChecks.length > 0 &&
+        !(await verifyUnwatchedPageSidecars(
+          record.unwatchedSidecarChecks,
+          ctx.signal,
+        ))
+      ) {
+        return { orgStamp };
+      }
+    } else if (etagAgeMs >= UNWATCHED_ETAG_MAX_AGE_MS) {
+      return { orgStamp };
+    }
   }
 
   if (record.otherChatsDir !== undefined) {
@@ -581,6 +608,7 @@ export async function captureSessionListEtagBefore(
   ctx: SessionListEtagContext,
   prefetchedOrgStamp?: string,
 ): Promise<SessionListEtagCapture> {
+  const startedAtMs = Date.now();
   const archiveState = ctx.options.archiveState ?? 'active';
   const resolvedRuntimeBaseDir = new Storage(
     ctx.workspaceCwd,
@@ -621,6 +649,7 @@ export async function captureSessionListEtagBefore(
     orgStampBefore,
     otherChatsDir,
     otherChatsDirStampBefore,
+    startedAtMs,
   };
 }
 
@@ -839,13 +868,47 @@ export async function recordSessionListResponseEtag(
     }
   }
 
-  // Check versions synchronously right before writing fastEtagEntries so no
-  // await sits between version validation and cache insertion.
-  const versions = getPersistedSessionListCacheVersions({
+  const versionScope = {
     runtimeBaseDir: capture.resolvedRuntimeBaseDir,
     workspaceCwd: ctx.workspaceCwd,
     archiveState: capture.archiveState,
-  });
+  };
+  const versionsBeforeSidecar =
+    getPersistedSessionListCacheVersions(versionScope);
+  if (
+    !versionsBeforeSidecar ||
+    versionsBeforeSidecar.contentVersion !==
+      observedCatalogVersions.contentVersion ||
+    versionsBeforeSidecar.sidecarVersion !==
+      observedCatalogVersions.sidecarVersion
+  ) {
+    return;
+  }
+
+  let unwatchedSidecarChecks: readonly UnwatchedTrackedSidecar[] | undefined;
+  if (
+    !versionsBeforeSidecar.hasHealthyWatcher &&
+    versionsBeforeSidecar.fingerprintBacked === true
+  ) {
+    const chatsDir = getChatsDirForContext(
+      ctx.workspaceCwd,
+      capture.resolvedRuntimeBaseDir,
+      capture.archiveState,
+      ctx.worktreeRoot,
+    );
+    unwatchedSidecarChecks = await captureUnwatchedPageSidecars(
+      chatsDir,
+      capture.archiveState,
+      pageSessionIds,
+      COARSE_FS_CLOCK_TICK_MS,
+      ctx.signal,
+      capture.startedAtMs,
+    );
+  }
+
+  // Check versions synchronously right before writing fastEtagEntries so no
+  // await sits between version validation and cache insertion.
+  const versions = getPersistedSessionListCacheVersions(versionScope);
   if (
     !versions ||
     versions.contentVersion !== observedCatalogVersions.contentVersion ||
@@ -872,6 +935,9 @@ export async function recordSessionListResponseEtag(
     removedWorktreeParents,
     ...(otherChatsDir !== undefined
       ? { otherChatsDir, otherChatsDirStamp }
+      : {}),
+    ...(unwatchedSidecarChecks !== undefined
+      ? { unwatchedSidecarsTracked: true, unwatchedSidecarChecks }
       : {}),
     recordedAt: Date.now(),
   });
