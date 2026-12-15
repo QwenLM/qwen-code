@@ -26,6 +26,10 @@ function stepIn(jobName, stepName) {
 describe('qwen-triage flakiness corepack', () => {
   it('seeds each isolated replay from the trusted pinned corepack', () => {
     const verify = workflow.jobs.verify;
+    const record = verify.steps.find(
+      (candidate) =>
+        candidate.name === 'Record changed test files for the flakiness gate',
+    );
     const seed = verify.steps.find(
       (candidate) =>
         candidate.name === 'Prepare the trusted flakiness gate corepack seed',
@@ -35,8 +39,46 @@ describe('qwen-triage flakiness corepack', () => {
     );
     expect(seed).toBeDefined();
     expect(seed['continue-on-error']).toBe(true);
+    expect(verify.steps.indexOf(record)).toBeLessThan(
+      verify.steps.indexOf(seed),
+    );
     expect(verify.steps.indexOf(seed)).toBeLessThan(install);
-    expect(seed.run).toContain("git archive 'HEAD^1' -- package.json");
+    // The seed step runs as root on the verify pool: same startup-channel
+    // scrub, credential blanks and clean re-exec as its sibling root steps.
+    expect(seed.env).toEqual({
+      BASH_ENV: '',
+      GH_TOKEN: '',
+      GITHUB_TOKEN: '',
+      LD_AUDIT: '',
+      LD_LIBRARY_PATH: '',
+      LD_PRELOAD: '',
+      POSIXLY_CORRECT: '1',
+    });
+    expect(seed.run).toMatch(
+      /^\s*set -o posix\n\s*if \[\[ ! -o posix \]\]; then$/m,
+    );
+    expect(seed.run).toMatch(
+      /^\s*if \[\[ \$\(\/usr\/bin\/id -u\) -eq 0 \]\] && \[\[ -n \$\{BASH_ENV:-\} \|\| -n \$\{LD_PRELOAD:-\} \|\| -n \$\{LD_AUDIT:-\} \|\| -n \$\{LD_LIBRARY_PATH:-\} \]\]; then$/m,
+    );
+    expect(seed.run).toContain('/usr/bin/pkill -KILL -u node');
+    expect(seed.run).toMatch(
+      /case "\$\{1:-\}" in[\s\S]*?--flake-seed-clean-child\) ;;[\s\S]*?_flake_body="\$\(<"\$\{BASH_SOURCE\[0\]\}"\)"[\s\S]*?LD_PRELOAD= LD_AUDIT= LD_LIBRARY_PATH= exec \/usr\/bin\/env -i[\s\S]*?\/usr\/bin\/bash --noprofile --norc -e -o pipefail -c "\$_flake_body" \S+ --flake-seed-clean-child/,
+    );
+    expect(seed.run).toContain(
+      "export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'",
+    );
+    // The base manifest is read in the parent before env -i strips HOME's
+    // git trust config, and copied into the seed from RUNNER_TEMP.
+    const manifestRead = seed.run.indexOf(
+      "/usr/bin/git show 'HEAD^1:package.json'",
+    );
+    const reExec = seed.run.indexOf('exec /usr/bin/env -i');
+    expect(manifestRead).toBeGreaterThan(-1);
+    expect(reExec).toBeGreaterThan(manifestRead);
+    expect(seed.run).toContain('"$manifest/package.json"');
+    expect(seed.run).toContain(
+      'cp "${RUNNER_TEMP:?}/flake-seed-package.json" "$manifest/package.json"',
+    );
     expect(seed.run).toContain('COREPACK_HOME="$seed" corepack pnpm --version');
     expect(seed.run).toContain('assert.equal(ledger.hash, integrity)');
     expect(seed.run).toContain(
