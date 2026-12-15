@@ -6,6 +6,8 @@ Every Qwen Code session starts with a fresh context window. Three mechanisms car
 - **Auto-memory** — notes Qwen writes itself based on what it learns from you
 - **External memory (`context_search`)** — an optional MCP tool Qwen calls on demand to search Mem0 or a local session index
 
+> **Memory is advisory context, not an enforcement gate.** `QWEN.md` and auto-memory guide the model through prompt context, but they do not block or intercept tool calls. If the model ignores a stored rule, actions still follow the normal approval flow. For standing restrictions that must hold deterministically (such as blocking shell commands or requiring explicit confirmation before certain tool calls), use [`permissions.deny` / `permissions.ask`](../configuration/settings.md#permissions) (or `/permissions`). A [`PreToolUse` hook](./hooks.md) can also block a call, but it is weaker than a permission rule: a hook that fails or times out lets the call through unless it sets [`"onFailure": "block"`](./hooks.md#block-the-action-when-a-hook-fails), and a hook that is disabled in settings or auto-muted after repeated failures never runs at all.
+
 ---
 
 ## QWEN.md: your instructions to Qwen
@@ -128,17 +130,14 @@ directory name case-insensitively.
 
 Automatic extraction is instructed to leave pinned records and their valid
 index entries unchanged, while Dream is instructed to skip `pinned/` during
-consolidation. Both automatic extraction and forked Dream workers, including
-background cleanup, enforce the pinned-file boundary on their write and edit
-tools, including paths that resolve through a symlink into `pinned/`.
-Command-line deletion is closed off too: only the project Dream worker holds a
-shell, and its policy is read-only, while automatic extraction and the
-user-memory Dream worker hold no shell at all. You still control
-these files directly and can remove them with an explicit `/forget` request.
-
-> **Note:** The visible `/dream` slash command runs on the main Agent. It
-> receives the same skip instruction, but does not yet receive the forked
-> worker's deterministic per-turn tool gate.
+consolidation. Automatic extraction, background Dream, and the manual `/dream`
+slash command all run through scoped workers that enforce the pinned-file
+boundary on their write and edit tools, including paths that resolve through a
+symlink into `pinned/`. Command-line deletion is closed off too: only the
+project Dream worker holds a shell, and its policy is read-only, while
+automatic extraction and the user-memory Dream worker hold no shell at all. You
+still control these files directly and can remove them with an explicit
+`/forget` request.
 
 #### Archiving and pruning memory
 
@@ -301,6 +300,8 @@ Immediately saves something to auto-memory without waiting for Qwen to pick it u
 /remember the staging environment is at staging.example.com
 ```
 
+Entries saved with `/remember` are advisory context, not enforced rules. For restrictions that must be enforced before a tool runs, use `/permissions` ([`permissions.deny`](../configuration/settings.md#permissions)); a [`PreToolUse` hook](./hooks.md) also blocks, but only while it actually runs — see the note at the top of this page.
+
 ### `/forget <text>`
 
 Removes auto-memory entries that match your description:
@@ -399,4 +400,4 @@ Run `/memory` and select **Open auto-memory folder**. All saved memories are rea
 
 If auto-memory is on but Qwen doesn't seem to remember things across sessions, try running `/dream` to force a cleanup pass. Also check `/memory` to confirm both toggles are enabled.
 
-For things you always want Qwen to remember, add them to QWEN.md instead — auto-memory is best-effort, QWEN.md is guaranteed.
+For guidance you always want loaded into context, add it to QWEN.md instead — auto-memory recall is best-effort, whereas QWEN.md is always loaded. Both remain advisory context rather than enforced rules; for restrictions that must hold even if the model ignores instructions, configure [permissions](../configuration/settings.md#permissions) — [hooks](./hooks.md) can also block, but only while they actually run.

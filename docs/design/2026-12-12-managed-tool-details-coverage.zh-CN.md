@@ -28,7 +28,7 @@
 
 ### 不在范围内
 
-- Web Shell 渲染。目前 Managed 卡片只为 ReadFile 和 Shell 加载详情。让通用卡片和 MCP 卡片使用这一读取接口属于另一项客户端改动（见“待定问题”）。
+- Web Shell 渲染。本改动合入时，Managed 卡片只为 ReadFile 和 Shell 加载详情。让通用卡片和 MCP 卡片使用这一读取接口属于另一项客户端改动，后来已在[Managed Web Shell 中所有已记录工具的卡片](2026-12-13-managed-web-shell-tool-details.zh-CN.md)中完成。
 - 媒体、原始捕获遍历、输出 Artifact，以及现有第 1 版 Shell 展示结构之外的 `resultDisplay` 结构。
 - 可读的 MCP server 名或工具名。#20045 的第 1 项已经在工具 span 上导出它们；本接口按存储原样返回已记录的调用名。
 - 新索引、schema 变更、公开事件回填，以及重建已被裁剪的历史。
@@ -76,7 +76,7 @@
 | `error`        | 字符串或 `null`                             | 有界的已记录错误文本         |
 | `mediaOmitted` | 布尔值                                      | 结果中的媒体部分未被返回     |
 
-现有字段的名称、类型和含义保持不变；`input` 和 `truncated` 的说明按上文扩展。Web Shell 类型根据契约重新生成。Web Shell 客户端暂不读取任何新字段。
+现有字段的名称、类型和含义保持不变；`input` 和 `truncated` 的说明按上文扩展。Web Shell 类型根据契约重新生成。Web Shell 客户端读取 `inputStatus`、`resultStatus` 和 `mediaOmitted`，并把它们显示为说明（[Managed Web Shell 中所有已记录工具的卡片](2026-12-13-managed-web-shell-tool-details.zh-CN.md)）；它不读取 `error`。
 
 ## 受影响的文件
 

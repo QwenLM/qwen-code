@@ -53,10 +53,18 @@ export {
 
 import type { FunctionDeclaration } from '@google/genai';
 import { existsSync } from 'node:fs';
-import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
+import {
+  MCPOAuthProvider,
+  type MCPOAuthConfig,
+} from '../mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '../mcp/oauth-token-storage.js';
 import { OAuthUtils } from '../mcp/oauth-utils.js';
 import type { OAuthCredentials } from '../mcp/token-storage/types.js';
+import {
+  SilentMcpOAuthClientProvider,
+  credentialsBindToConfiguredUrl,
+} from '../mcp/silent-oauth-client-provider.js';
+export { credentialsBindToConfiguredUrl } from '../mcp/silent-oauth-client-provider.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { ResourceRegistry } from '../resources/resource-registry.js';
 import {
@@ -1432,53 +1440,91 @@ export async function attemptAutomaticMcpOAuth(
   return recovery;
 }
 
+function stripAuthorizationHeader(
+  headers: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!headers) {
+    return undefined;
+  }
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== 'authorization') {
+      filtered[key] = value;
+    }
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+function createSilentOAuthProvider(
+  mcpServerName: string,
+  mcpServerConfig: MCPServerConfig,
+  oauthConfig?: MCPOAuthConfig,
+  tokenStorage?: MCPOAuthTokenStorage,
+  oauthProvider?: MCPOAuthProvider,
+): SilentMcpOAuthClientProvider {
+  return new SilentMcpOAuthClientProvider({
+    serverName: mcpServerName,
+    mcpServerConfig,
+    oauthConfig,
+    tokenStorage,
+    oauthProvider,
+    onAuthRequired: (wwwAuthenticate) => {
+      setMcpOAuthRequirement(mcpServerName, mcpServerConfig, wwwAuthenticate);
+    },
+    onAuthRecovered: () => {
+      clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
+    },
+  });
+}
+
 /**
- * Create a transport with OAuth token for the given server configuration.
- *
- * @param mcpServerName The name of the MCP server
- * @param mcpServerConfig The MCP server configuration
- * @param accessToken The OAuth access token
- * @returns The transport with OAuth token, or null if creation fails
+ * Create a transport with runtime OAuth silent token refresh.
  */
 async function createTransportWithOAuth(
   mcpServerName: string,
   mcpServerConfig: MCPServerConfig,
-  accessToken: string,
+  oauthConfig?: MCPOAuthConfig,
+  tokenStorage?: MCPOAuthTokenStorage,
+  oauthProvider?: MCPOAuthProvider,
 ): Promise<StreamableHTTPClientTransport | SSEClientTransport | null> {
   try {
+    const silentAuthProvider = createSilentOAuthProvider(
+      mcpServerName,
+      mcpServerConfig,
+      oauthConfig,
+      tokenStorage,
+      oauthProvider,
+    );
+    const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
+
     if (mcpServerConfig.httpUrl) {
-      // Create HTTP transport with OAuth token
-      const oauthHeaders = {
-        ...mcpServerConfig.headers,
-        Authorization: `Bearer ${accessToken}`,
-      };
       const oauthTransportOptions: StreamableHTTPClientTransportOptions = {
         fetch: createMcpStreamableHttpFetch(mcpServerName, mcpServerConfig),
-        requestInit: {
-          headers: oauthHeaders,
-          ...(agentPluginForbidsRedirect(
-            mcpServerConfig,
-            new Headers(oauthHeaders),
-          )
+        authProvider: silentAuthProvider,
+      };
+      if (customHeaders || mcpServerConfig.agentPluginV1 === true) {
+        oauthTransportOptions.requestInit = {
+          ...(customHeaders ? { headers: customHeaders } : {}),
+          ...(mcpServerConfig.agentPluginV1 === true
             ? { redirect: 'manual' as const }
             : {}),
-        },
-      };
+        };
+      }
 
       return new StreamableHTTPClientTransport(
         new URL(mcpServerConfig.httpUrl),
         oauthTransportOptions,
       );
-    } else if (mcpServerConfig.url) {
-      // Create SSE transport with OAuth token in Authorization header
-      return new SSEClientTransport(new URL(mcpServerConfig.url), {
-        requestInit: {
-          headers: {
-            ...mcpServerConfig.headers,
-            Authorization: `Bearer ${accessToken}`,
-          },
-        },
-      });
+    }
+
+    if (mcpServerConfig.url) {
+      const sseOptions: SSEClientTransportOptions = {
+        authProvider: silentAuthProvider,
+      };
+      if (customHeaders) {
+        sseOptions.requestInit = { headers: customHeaders };
+      }
+      return new SSEClientTransport(new URL(mcpServerConfig.url), sseOptions);
     }
 
     return null;
@@ -2616,11 +2662,17 @@ export async function connectToMcpServer(
             );
 
             if (accessToken) {
-              // Create transport with OAuth token
+              // Create transport with runtime OAuth silent refresh
               const oauthTransport = await createTransportWithOAuth(
                 mcpServerName,
                 mcpServerConfig,
-                accessToken,
+                {
+                  ...mcpServerConfig.oauth,
+                  clientId:
+                    mcpServerConfig.oauth?.clientId ?? credentials.clientId,
+                },
+                tokenStorage,
+                authProvider,
               );
               if (oauthTransport) {
                 unlistenDirectories = bindWorkspaceRoots(
@@ -2753,11 +2805,17 @@ export async function connectToMcpServer(
                 },
               );
               if (accessToken) {
-                // Create transport with OAuth token
+                // Create transport with runtime OAuth silent refresh
                 const oauthTransport = await createTransportWithOAuth(
                   mcpServerName,
                   mcpServerConfig,
-                  accessToken,
+                  {
+                    ...mcpServerConfig.oauth,
+                    clientId:
+                      mcpServerConfig.oauth?.clientId ?? credentials.clientId,
+                  },
+                  tokenStorage,
+                  authProvider,
                 );
                 if (oauthTransport) {
                   unlistenDirectories = bindWorkspaceRoots(
@@ -2864,41 +2922,6 @@ function loadGoogleAuthModule<T>(load: () => Promise<T>): Promise<T> {
   });
 }
 
-/**
- * Normalizes an MCP endpoint URL for credential binding. Stored OAuth
- * credentials are recorded against the endpoint they were issued for
- * (`OAuthCredentials.mcpServerUrl`); only that exact endpoint may read, refresh
- * or delete them, because the credential store is keyed by the bare server
- * name and an agent-declared spec can shadow a session spec under that name.
- */
-function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = new URL(raw);
-    parsed.hash = '';
-    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
-    return parsed.toString();
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * True when the stored credentials were issued for the endpoint this server
- * config currently points at. Credentials with no recorded URL cannot be
- * verified and are treated as unbound (fail closed).
- */
-export function credentialsBindToConfiguredUrl(
-  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
-  config: MCPServerConfig,
-): boolean {
-  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
-  const issued = normalizeMcpEndpointUrl(credentials.mcpServerUrl);
-  return (
-    configured !== undefined && issued !== undefined && configured === issued
-  );
-}
-
 /** Visible for Testing */
 export async function createTransport(
   mcpServerName: string,
@@ -2981,8 +3004,8 @@ export async function createTransport(
   }
 
   // Check if we have OAuth configuration or stored tokens
-  let accessToken: string | null = null;
-  let hasOAuthConfig = mcpServerConfig.oauth?.enabled;
+  let silentAuthProvider: SilentMcpOAuthClientProvider | undefined;
+  const hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
   const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
 
@@ -3009,7 +3032,7 @@ export async function createTransport(
       );
     }
     const authProvider = new MCPOAuthProvider(tokenStorage);
-    accessToken = await authProvider.getValidToken(
+    const accessToken = await authProvider.getValidToken(
       mcpServerName,
       mcpServerConfig.oauth,
     );
@@ -3024,6 +3047,13 @@ export async function createTransport(
           getMcpOAuthDialogInstruction('authenticate', mcpServerName),
       );
     }
+    silentAuthProvider = createSilentOAuthProvider(
+      mcpServerName,
+      mcpServerConfig,
+      mcpServerConfig.oauth,
+      tokenStorage,
+      authProvider,
+    );
   } else {
     // Check if we have stored OAuth tokens for this server (from previous authentication)
     const tokenStorage = new MCPOAuthTokenStorage();
@@ -3039,13 +3069,19 @@ export async function createTransport(
       );
     } else if (credentials) {
       const authProvider = new MCPOAuthProvider(tokenStorage);
-      accessToken = await authProvider.getValidToken(mcpServerName, {
+      const accessToken = await authProvider.getValidToken(mcpServerName, {
         // Pass client ID if available
         clientId: credentials.clientId,
       });
 
       if (accessToken) {
-        hasOAuthConfig = true;
+        silentAuthProvider = createSilentOAuthProvider(
+          mcpServerName,
+          mcpServerConfig,
+          { clientId: credentials.clientId },
+          tokenStorage,
+          authProvider,
+        );
         debugLogger.debug(
           `Found stored OAuth token for server '${mcpServerName}'`,
         );
@@ -3063,14 +3099,12 @@ export async function createTransport(
       fetch: createMcpStreamableHttpFetch(mcpServerName, mcpServerConfig),
     };
 
-    // Set up headers with OAuth token if available
-    if (hasOAuthConfig && accessToken) {
-      transportOptions.requestInit = {
-        headers: {
-          ...mcpServerConfig.headers,
-          Authorization: `Bearer ${accessToken}`,
-        },
-      };
+    if (silentAuthProvider) {
+      transportOptions.authProvider = silentAuthProvider;
+      const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
+      if (customHeaders) {
+        transportOptions.requestInit = { headers: customHeaders };
+      }
     } else if (mcpServerConfig.headers) {
       transportOptions.requestInit = {
         headers: mcpServerConfig.headers,
@@ -3079,14 +3113,19 @@ export async function createTransport(
 
     // The compatibility fetch answers the request it issues, but the SDK
     // resolves a redirect before that, against this field.
-    if (
-      transportOptions.requestInit &&
-      agentPluginForbidsRedirect(
-        mcpServerConfig,
-        new Headers(transportOptions.requestInit.headers as HeadersInit),
-      )
-    ) {
-      transportOptions.requestInit.redirect = 'manual';
+    const forbidPluginRedirect =
+      (mcpServerConfig.agentPluginV1 === true &&
+        silentAuthProvider !== undefined) ||
+      (transportOptions.requestInit !== undefined &&
+        agentPluginForbidsRedirect(
+          mcpServerConfig,
+          new Headers(transportOptions.requestInit.headers as HeadersInit),
+        ));
+    if (forbidPluginRedirect) {
+      transportOptions.requestInit = {
+        ...transportOptions.requestInit,
+        redirect: 'manual',
+      };
     }
 
     return new StreamableHTTPClientTransport(
@@ -3098,14 +3137,12 @@ export async function createTransport(
   if (mcpServerConfig.url) {
     const transportOptions: SSEClientTransportOptions = {};
 
-    // Set up headers with OAuth token if available
-    if (hasOAuthConfig && accessToken) {
-      transportOptions.requestInit = {
-        headers: {
-          ...mcpServerConfig.headers,
-          Authorization: `Bearer ${accessToken}`,
-        },
-      };
+    if (silentAuthProvider) {
+      transportOptions.authProvider = silentAuthProvider;
+      const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
+      if (customHeaders) {
+        transportOptions.requestInit = { headers: customHeaders };
+      }
     } else if (mcpServerConfig.headers) {
       transportOptions.requestInit = {
         headers: mcpServerConfig.headers,
