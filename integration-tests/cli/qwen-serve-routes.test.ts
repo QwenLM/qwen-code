@@ -609,6 +609,7 @@ describe('qwen serve — capabilities envelope', () => {
       'web_terminal',
       'session_search_stream',
       'session_automatic_memory_opt_out',
+      'session_external_records',
     ]);
   });
 
