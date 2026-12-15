@@ -180,12 +180,37 @@ it('reserves the touch two-line layout for pending rows', () => {
     return { begin, pending };
   });
   act(() => {
-    result.current.begin('/project', 'default', 'Touch');
+    result.current.begin('/project', 'default', 'Touch', undefined, true);
   });
   const view = render(<>{result.current.pending}</>);
   const row = view.getByRole('status');
   expect(row.classList.contains(styles.sessionRowTwoLine)).toBe(true);
-  expect(row.querySelector(`.${styles.sessionSecondaryMeta}`)).not.toBeNull();
+  expect(
+    row.querySelector(`.${styles.sessionSecondaryMetaPlaceholder}`),
+  ).not.toBeNull();
+  view.unmount();
+});
+
+it('keeps touch placeholders single-line when no secondary meta is expected', () => {
+  const { result } = renderHook(() => {
+    const { begin, creations } = useSidebarCreations(initialProps.client);
+    const { pending } = useWorkspaceCreations(
+      creations,
+      '/project',
+      'default',
+      [],
+      false,
+      true,
+    );
+    return { begin, pending };
+  });
+  act(() => {
+    result.current.begin('/project', 'default', 'Compact');
+  });
+  const view = render(<>{result.current.pending}</>);
+  const row = view.getByRole('status');
+  expect(row.classList.contains(styles.sessionRowTwoLine)).toBe(false);
+  expect(row.querySelector(`.${styles.sessionSecondaryMeta}`)).toBeNull();
   view.unmount();
 });
 

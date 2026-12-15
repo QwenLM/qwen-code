@@ -19,6 +19,7 @@ type Creation = {
   displayName: string;
   session?: DaemonSessionSummary;
   token?: symbol;
+  expectsSecondaryMeta: boolean;
   startedAt: number;
 };
 
@@ -61,6 +62,7 @@ export function useSidebarCreations(
       sourceType: string,
       displayName: string,
       token?: symbol,
+      expectsSecondaryMeta = false,
     ) => {
       const key = ++next.current;
       const row = {
@@ -70,6 +72,7 @@ export function useSidebarCreations(
         sourceType,
         displayName,
         token,
+        expectsSecondaryMeta,
         startedAt: Date.now(),
       };
       setRows((current) => [row, ...current]);
@@ -120,7 +123,7 @@ export function useWorkspaceCreations(
   source: string | undefined,
   catalog: DaemonSessionSummary[],
   detailed = false,
-  twoLine = false,
+  touchLayout = false,
 ) {
   const { sessions, pending, confirmed, local } = useMemo(() => {
     const local: DaemonSessionSummary[] = [];
@@ -134,6 +137,7 @@ export function useWorkspaceCreations(
         continue;
       }
       const { session, key } = row;
+      const twoLineRow = touchLayout && !detailed && row.expectsSecondaryMeta;
       if (!session) {
         pending.push(
           <SessionRow
@@ -146,7 +150,7 @@ export function useWorkspaceCreations(
             className={
               detailed
                 ? styles.detailedRow
-                : twoLine
+                : twoLineRow
                   ? styles.sessionRowTwoLine
                   : undefined
             }
@@ -154,11 +158,10 @@ export function useWorkspaceCreations(
           >
             <SessionTitle label={row.displayName} />
             <span className={styles.sessionMetaSlot} aria-hidden="true" />
-            {twoLine && !detailed && (
+            {twoLineRow && (
               <span
-                className={styles.sessionSecondaryMeta}
+                className={`${styles.sessionSecondaryMeta} ${styles.sessionSecondaryMetaPlaceholder}`}
                 aria-hidden="true"
-                style={{ height: 20 }}
               />
             )}
           </SessionRow>,
@@ -181,7 +184,7 @@ export function useWorkspaceCreations(
       confirmed,
       local,
     };
-  }, [catalog, creations, detailed, source, twoLine, workspaceCwd]);
+  }, [catalog, creations, detailed, source, touchLayout, workspaceCwd]);
   useEffect(() => {
     for (const key of confirmed) creations?.remove(key);
   }, [creations, confirmed]);

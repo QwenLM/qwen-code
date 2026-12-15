@@ -8,7 +8,7 @@ The temporary voice layout shifts the title and changes row height when the daem
 
 ## Design
 
-Use the shared `SessionRow` and `SessionTitle` for workspace creations. Render a non-interactive status with the same status and metadata slots. Apply the sidebar's compact or detailed layout, including touch sizing. Reserve the second line without inventing data. Show the title immediately and delay only the spinner by 250 ms. Respect reduced motion. In `App.tsx`, tie the highlight to the current submission, not the newest row or its text. Navigation must not move focus back.
+Use the shared `SessionRow` and `SessionTitle` for workspace creations. Render a non-interactive status with the same status and metadata slots. Apply the sidebar's compact or detailed layout, including touch sizing. Reserve the second line only when the new session will show secondary metadata such as a worktree label, without inventing data. Show the title immediately and delay only the spinner by 250 ms. Respect reduced motion. In `App.tsx`, tie the highlight to the current submission, not the newest row or its text. Navigation must not move focus back.
 
 ## Scope and acceptance
 

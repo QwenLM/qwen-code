@@ -52,6 +52,7 @@ function makeCreations(
   client: DaemonClient,
   cwd: string,
   session?: DaemonSessionSummary,
+  expectsSecondaryMeta = false,
 ): SidebarCreations {
   return {
     rows: [
@@ -61,6 +62,7 @@ function makeCreations(
         workspaceCwd: cwd,
         sourceType: 'default',
         displayName: 'Optimistic row',
+        expectsSecondaryMeta,
         startedAt: Date.now(),
         ...(session ? { session } : {}),
       },
@@ -178,7 +180,7 @@ describe('WorkspaceSection optimistic creations', () => {
   it('renders the touch two-line placeholder with its reserved meta line', async () => {
     const cwd = '/tmp/creations-pending-touch';
     const client = makeClient(vi.fn().mockResolvedValue({ sessions: [] }));
-    renderSection(cwd, client, makeCreations(client, cwd), {
+    renderSection(cwd, client, makeCreations(client, cwd, undefined, true), {
       isTouchActions: true,
     });
     await flush();
@@ -188,7 +190,22 @@ describe('WorkspaceSection optimistic creations', () => {
     );
     expect(row?.classList.contains(styles.sessionRowTwoLine)).toBe(true);
     expect(
-      row?.querySelector(`.${styles.sessionSecondaryMeta}`),
+      row?.querySelector(`.${styles.sessionSecondaryMetaPlaceholder}`),
     ).not.toBeNull();
+  });
+
+  it('keeps touch placeholders single-line when no secondary meta is expected', async () => {
+    const cwd = '/tmp/creations-pending-touch-compact';
+    const client = makeClient(vi.fn().mockResolvedValue({ sessions: [] }));
+    renderSection(cwd, client, makeCreations(client, cwd), {
+      isTouchActions: true,
+    });
+    await flush();
+
+    const row = container.querySelector(
+      '[role="status"][aria-disabled="true"]',
+    );
+    expect(row?.classList.contains(styles.sessionRowTwoLine)).toBe(false);
+    expect(row?.querySelector(`.${styles.sessionSecondaryMeta}`)).toBeNull();
   });
 });
