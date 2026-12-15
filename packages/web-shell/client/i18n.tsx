@@ -3635,6 +3635,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.goal': 'Set a goal and keep working until it is met',
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
+  'recap.title': 'Last turn recap',
   'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
