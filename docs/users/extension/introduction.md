@@ -127,7 +127,7 @@ qwen extensions link ./my-agent-plugin
 qwen extensions install owner/my-agent-plugin
 ```
 
-The portable runtime supports Agent Skills plus stdio and Streamable HTTP MCP servers. Commands, agents, hooks, client namespaces, and legacy SSE MCP are not activated. See [Agent Plugins v1](./agent-plugins.md) for the complete support matrix.
+The portable runtime supports Agent Skills plus stdio and Streamable HTTP MCP servers. Packages targeting the 1.1.0 working draft can also provide a root `hooks.json`. See [Agent Plugins v1](./agent-plugins.md) for the complete support matrix.
 
 #### From npm Registry
 

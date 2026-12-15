@@ -1720,10 +1720,12 @@ describe('SettingsMessage user-scope editing', () => {
     expect(modelNav?.textContent).toContain('2');
     expect(container.textContent).toContain('Auxiliary models');
     expect(container.textContent).toContain('Fast Model');
-    const advanced = container.querySelector<HTMLButtonElement>(
-      '[data-slot="collapsible-trigger"]',
-    );
-    expect(advanced?.textContent).toContain('Advanced settings');
+    const advanced = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="collapsible-trigger"]',
+      ),
+    ).find((button) => button.textContent?.trim() === 'Advanced settings');
+    expect(advanced).toBeDefined();
     expect(container.textContent).not.toContain('Model Fallbacks');
     act(() => advanced?.click());
     expect(container.textContent).toContain('Model Fallbacks');
