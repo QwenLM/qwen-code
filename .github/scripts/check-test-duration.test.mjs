@@ -51,6 +51,30 @@ test('resolveSuitePath maps Vitest suite names to repo-relative POSIX paths', ()
     ),
     'packages/cli/src/serve/server.test.ts',
   );
+  // Package-local Vitest roots emit suite names relative to the package
+  // directory; a package-local `scripts/` suite must stay under that package,
+  // not resolve to a nonexistent repo-root scripts/ path.
+  assert.equal(
+    resolveSuitePath(
+      'scripts/managed-chrome.test.ts',
+      'packages/browser-use/junit.xml',
+    ),
+    'packages/browser-use/scripts/managed-chrome.test.ts',
+  );
+  assert.equal(
+    resolveSuitePath(
+      'scripts/main-entry.test.js',
+      'packages/chrome-extension/junit.xml',
+    ),
+    'packages/chrome-extension/scripts/main-entry.test.js',
+  );
+  assert.equal(
+    resolveSuitePath(
+      'scripts/esbuild.test.js',
+      'packages/vscode-ide-companion/junit.xml',
+    ),
+    'packages/vscode-ide-companion/scripts/esbuild.test.js',
+  );
 });
 
 test('parseJunitXml parses suites, slow cases, skipped cases, and truncated tails safely', () => {

@@ -54,11 +54,13 @@ function parseAttributes(tagAttrs) {
 export function resolveSuitePath(suiteName, junitRelPath) {
   const cleanSuite = suiteName.replace(/\\/g, '/').replace(/^\.\//, '');
   if (!cleanSuite) return '';
+  // `scripts/` and `.github/` are not absolute-from-repo prefixes here:
+  // package-local Vitest roots (e.g. packages/browser-use) emit package
+  // `scripts/` suites relative to that package, while root-level scripts
+  // suites run under their own config and never land in these JUnit files.
   if (
     cleanSuite.startsWith('packages/') ||
-    cleanSuite.startsWith('integrations/') ||
-    cleanSuite.startsWith('scripts/') ||
-    cleanSuite.startsWith('.github/')
+    cleanSuite.startsWith('integrations/')
   ) {
     return posix.normalize(cleanSuite);
   }
