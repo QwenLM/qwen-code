@@ -24,7 +24,11 @@ import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
+import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
+import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -191,6 +195,21 @@ const EN: Messages = {
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
 
+  'oauthSession.title': 'OAuth login sessions',
+  'oauthSession.description':
+    'Signed-in browser sessions issued through third-party OAuth.',
+  'oauthSession.signedInAs': 'Signed in as',
+  'oauthSession.viaBearer':
+    'This tab is authenticated with a bearer token. Active OAuth browser sessions are listed below.',
+  'oauthSession.currentDevice': 'Current session',
+  'oauthSession.signOut': 'Sign out',
+  'oauthSession.signOutOthers': 'Sign out other sessions',
+  'oauthSession.revoke': 'Revoke',
+  'oauthSession.noSessions': 'No active OAuth browser sessions.',
+  'oauthSession.actionFailed': 'Could not update OAuth sessions.',
+  'oauthSession.provider': 'Provider',
+  'oauthSession.expiresAt': 'Expires',
+
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
   'capacityChoice.title': 'Choose a workspace to stop',
@@ -320,6 +339,12 @@ const EN: Messages = {
   'managed.queue.blocked': 'Delivery needs recovery',
   'managed.queue.imagesIdleOnly':
     'Wait for the current Turn to finish before sending images.',
+  'managed.acp.attachments.imageUnsupported':
+    'Image attachments are not supported by this session.',
+  'managed.acp.attachments.fileUnsupported':
+    'File attachments are not supported by this session.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `File attachment "${v?.name ?? ''}" cannot be sent as UTF-8 text.`,
   'managed.queue.placeholder': 'Add guidance to the running Turn',
   'managed.runtime': 'Environment',
   'managed.unavailable': 'Managed Agents is unavailable on this daemon.',
@@ -1113,6 +1138,9 @@ const EN: Messages = {
   'artifact.field.updated': 'Updated',
   'artifact.field.tool': 'Tool',
   'artifact.field.toolCall': 'Tool call',
+  'artifact.field.turn': 'Turn',
+  'artifact.field.revision': 'Revision',
+  'artifact.field.content': 'Content',
   'artifact.descriptionSection': 'Description',
   'artifact.detailsSection': 'Details',
   'artifact.locationSection': 'Location',
@@ -2403,7 +2431,30 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       } satisfies Messages)),
   'autofixPrWatches.title': 'PR watches',
   'autofixPrWatches.description':
-    'The /autofix-pr watches of your workspaces: what each round did, and what waits for you.',
+    'Bound sessions, Verify and Autofix watches, and recent GitHub Channel events. Watching does not mean running.',
+  'prLinks.bound': 'Bound',
+  'prLinks.verify': 'Verify watch',
+  'prLinks.unknown': 'Unknown',
+  'prLinks.partial': 'Some PR links or Channel history are unavailable.',
+  'prLinks.threads': 'Unresolved threads',
+  'prLinks.conflicts': 'Merge status',
+  'prLinks.history': 'Recent Channels',
+  'prLinks.mergeable.mergeable': 'Mergeable',
+  'prLinks.mergeable.conflicting': 'Conflicting',
+  'prLinks.lifecycle.link': 'Link task (disable on close or merge)',
+  'prLinks.lifecycle.pause': 'Pause task',
+  'prLinks.lifecycle.resume': 'Resume task',
+  'prLinks.lifecycle.stop': 'Disable and unlink',
+  'prLinks.lifecycle.stale': 'Task changed — refresh and retry.',
+  'prLinks.lifecycle.unlinked': 'Unlinked',
+  'prLinks.role.fix': 'Autofix',
+  'prLinks.role.review': 'Review',
+  'prLinks.role.verify': 'Verify',
+  'prLinks.state.active': 'Active',
+  'prLinks.state.paused': 'Paused',
+  'prLinks.state.closed': 'Closed',
+  'prLinks.state.merged': 'Merged',
+  'autofixPrWatches.rowKind': 'Autofix',
   'autofixPrWatches.empty':
     'No /autofix-pr watch yet. Run /autofix-pr <PR> in a session to start one.',
   'autofixPrWatches.loadFailed': 'Could not load the PR watches',
@@ -4142,6 +4193,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.none': 'No models available',
   'model.select': 'Select Model',
   'model.section': 'Model',
+  'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
   'reasoning.thinkingOff': 'Thinking Off',
@@ -4388,7 +4440,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.compressing': 'Compressing…',
   'contextUsage.compressed': 'Compression completed. Context usage refreshed.',
   'contextUsage.compressedUnknown':
-    'Compression completed. Context usage will be observed on the next turn.',
+    'Compression completed. Context usage refreshed.',
   'managed.compression.unconfirmed':
     'Compression is unconfirmed. Check its status before continuing.',
   'managed.compression.recoveryBlocked': 'Compression is waiting for recovery.',
@@ -4428,19 +4480,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...CHANNEL_EVENTS_MESSAGES_EN,
   'trajectory.title': 'Trajectory',
   'trajectory.description': 'View time and tokens',
-  'trajectory.empty': 'No records in this session yet.',
-  'trajectory.noTiming':
-    'No request or tool durations are recorded for these records.',
-  'trajectory.loadingPages': (v) =>
-    `Loading records… (${v?.pages ?? 0} ${Number(v?.pages) === 1 ? 'page' : 'pages'} so far)`,
-  'trajectory.olderFailed': (v) =>
-    `Earlier records could not be read: ${v?.message ?? ''}`,
-  'trajectory.olderPartial':
-    'Earlier records could only be read in part, so they are left out.',
-  'trajectory.loadFailed': (v) =>
-    `Could not read the transcript: ${v?.message ?? ''}`,
-  'trajectory.partial':
-    'Part of this transcript could not be read, so some records are missing.',
   'trajectory.turn': (v) => `Turn ${v?.index ?? 0}`,
   'trajectory.turnPartial': (v) => `Turn ${v?.index ?? 0} (continued)`,
   'trajectory.turnSummary': (v) =>
@@ -5505,6 +5544,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.editor.field.github.prCommentWatch': 'PR Comment Watch',
   'channels.editor.field.github.prCommentWatch.description':
     'Poll same-account conversation and inline review comments on bound PRs and deliver each new one to every bound session that did not post it. Enabled by default; turn off to disable. Requires Deliver To PR-Bound Sessions.',
+  'channels.editor.field.github.trustedCiBotLogin': 'Trusted CI Bot Login',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    'Optional GitHub login of the trusted CI failure patrol bot. When set alongside Deliver To PR-Bound Sessions, verified CI failure notices share the private deduplication receipt with daemon PR watch observations.',
   'channels.editor.field.github.prWatchEvents': 'PR Watch Events',
   'channels.editor.field.github.prWatchEvents.description':
     'Deprecated. The daemon now detects PR-state transitions: configure serve.sessionPrWatch in the daemon settings. For one minor release the key is accepted and read as a per-host alias for PRs on this channel’s web host while that setting is unset and Deliver To PR-Bound Sessions is on.',
@@ -5831,7 +5873,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...SESSION_STACK_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
+  ...DAEMON_OPS_MESSAGES_EN,
+  ...MONITOR_MESSAGES_EN,
+  ...WORKTREE_LOCK_MESSAGES_EN,
 };
 
 /**

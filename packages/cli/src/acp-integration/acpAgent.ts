@@ -254,6 +254,10 @@ import {
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
+import {
+  CLIENT_GENERATION_CANCEL_REASON,
+  runCancellableGeneration,
+} from './generation-cancel.js';
 import type { QwenHookConfig, QwenHookDefinition } from './hook-settings.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
@@ -6001,6 +6005,7 @@ class QwenAgent implements Agent {
     this.clientCapabilities = args.clientCapabilities;
     const authMethods = pickAuthMethodsForAuthRequired(
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.(),
+      this.settings.merged.security?.auth?.enforcedType,
     );
     const version = process.env['CLI_VERSION'] || process.version;
 
@@ -6127,6 +6132,13 @@ class QwenAgent implements Agent {
 
   async authenticate({ methodId }: AuthenticateRequest): Promise<void> {
     const method = z.nativeEnum(AuthType).parse(methodId);
+    const enforcedAuthType = this.settings.merged.security?.auth?.enforcedType;
+    if (enforcedAuthType && method !== enforcedAuthType) {
+      throw RequestError.invalidParams(
+        { errorKind: 'auth_type_enforced' },
+        'Authentication is restricted by policy.',
+      );
+    }
     const currentAuthType =
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.();
     // The wire resolver throws on a hand-edited invalid `wireApi` anywhere in
@@ -6137,7 +6149,7 @@ class QwenAgent implements Agent {
     let authType = method;
     if (method === AuthType.USE_OPENAI) {
       const seeded =
-        currentAuthType === AuthType.USE_OPENAI_RESPONSES
+        !enforcedAuthType && currentAuthType === AuthType.USE_OPENAI_RESPONSES
           ? currentAuthType
           : method;
       try {
@@ -6151,6 +6163,12 @@ class QwenAgent implements Agent {
       } catch {
         authType = seeded;
       }
+    }
+    if (enforcedAuthType && authType !== enforcedAuthType) {
+      throw RequestError.invalidParams(
+        { errorKind: 'auth_type_enforced' },
+        'Authentication is restricted by policy.',
+      );
     }
 
     let authUri: string | undefined;
@@ -6175,7 +6193,8 @@ class QwenAgent implements Agent {
       this.settings.setValue(
         SettingScope.User,
         'security.auth.selectedType',
-        method === AuthType.USE_OPENAI &&
+        !enforcedAuthType &&
+          method === AuthType.USE_OPENAI &&
           this.settings.forScope(SettingScope.User).settings.security?.auth
             ?.selectedType === AuthType.USE_OPENAI_RESPONSES
           ? AuthType.USE_OPENAI_RESPONSES
@@ -7515,10 +7534,10 @@ class QwenAgent implements Agent {
         `Session not found for id: ${sessionId}`,
       );
     }
+    const persistDefault =
+      params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] === true;
     return await this.runInSessionContext(session, () =>
-      params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] === false
-        ? session.setModel({ ...params, sessionId }, { persistDefault: false })
-        : session.setModel({ ...params, sessionId }),
+      session.setModel({ ...params, sessionId }, { persistDefault }),
     );
   }
 
@@ -12838,29 +12857,34 @@ class QwenAgent implements Agent {
         }
         const controller = new AbortController();
         this.workspaceGenerationControllers.set(requestId, controller);
-        const signal = AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(GENERATION_TIMEOUT_MS),
-        ]);
-        try {
-          const emit = async (event: GenerationEvent) => {
-            await this.connection.extNotification(
-              'qwen/notify/workspace/generation/event',
-              { v: 1, requestId, event },
-            );
-          };
-          const result = await executeGeneration(
-            this.config,
+        return runCancellableGeneration({
+          controller,
+          timeoutMs: GENERATION_TIMEOUT_MS,
+          label: `[ACP] workspace generation cancelled: requestId=${requestId}`,
+          cancelledFields: { requestId },
+          logger: debugLogger,
+          run: async (signal) => ({
             requestId,
-            prompt.trim(),
-            signal,
-            emit,
-            options,
-          );
-          return { requestId, ...result };
-        } finally {
-          this.workspaceGenerationControllers.delete(requestId);
-        }
+            ...(await executeGeneration(
+              this.config,
+              requestId,
+              prompt.trim(),
+              signal,
+              (event: GenerationEvent) =>
+                this.connection
+                  .extNotification('qwen/notify/workspace/generation/event', {
+                    v: 1,
+                    requestId,
+                    event,
+                  })
+                  .then(() => undefined),
+              options,
+            )),
+          }),
+          onCleanup: () => {
+            this.workspaceGenerationControllers.delete(requestId);
+          },
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate: {
         const description = params['description'];
@@ -12896,7 +12920,7 @@ class QwenAgent implements Agent {
         const controller = this.workspaceGenerationControllers.get(requestId);
         const cancelled = controller !== undefined;
         if (cancelled) {
-          controller.abort();
+          controller.abort(CLIENT_GENERATION_CANCEL_REASON);
           this.workspaceGenerationControllers.delete(requestId);
         }
         return { requestId, cancelled };
@@ -14413,38 +14437,41 @@ class QwenAgent implements Agent {
         const session = this.sessionOrThrow(sessionId);
         const controller = new AbortController();
         this.generationControllers.set(requestId, { sessionId, controller });
-        const signal = AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(
+        return runCancellableGeneration({
+          controller,
+          timeoutMs:
             purpose === 'btw' ? BTW_STREAM_TIMEOUT_MS : GENERATION_TIMEOUT_MS,
-          ),
-        ]);
-        try {
-          const emit = async (event: BtwGenerationEvent) => {
-            await this.connection.extNotification(
-              'qwen/notify/session/generation/event',
-              { v: 1, sessionId, requestId, event },
-            );
-          };
-          const result =
-            purpose === 'btw'
-              ? await executeBtwGeneration(
-                  session.getConfig(),
-                  prompt,
-                  signal,
-                  emit,
-                )
-              : await executeGeneration(
-                  session.getConfig(),
-                  requestId,
-                  prompt,
-                  signal,
-                  emit,
-                );
-          return { sessionId, requestId, ...result };
-        } finally {
-          this.generationControllers.delete(requestId);
-        }
+          label: `[ACP] session generation cancelled: sessionId=${sessionId} requestId=${requestId}`,
+          cancelledFields: { sessionId, requestId },
+          logger: debugLogger,
+          run: async (signal) => {
+            const emit = async (event: BtwGenerationEvent) => {
+              await this.connection.extNotification(
+                'qwen/notify/session/generation/event',
+                { v: 1, sessionId, requestId, event },
+              );
+            };
+            const result =
+              purpose === 'btw'
+                ? await executeBtwGeneration(
+                    session.getConfig(),
+                    prompt,
+                    signal,
+                    emit,
+                  )
+                : await executeGeneration(
+                    session.getConfig(),
+                    requestId,
+                    prompt,
+                    signal,
+                    emit,
+                  );
+            return { sessionId, requestId, ...result };
+          },
+          onCleanup: () => {
+            this.generationControllers.delete(requestId);
+          },
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel: {
         const sessionId = params['sessionId'];
@@ -14458,7 +14485,7 @@ class QwenAgent implements Agent {
         const generation = this.generationControllers.get(requestId);
         const cancelled = generation?.sessionId === sessionId;
         if (cancelled) {
-          generation.controller.abort();
+          generation.controller.abort(CLIENT_GENERATION_CANCEL_REASON);
           this.generationControllers.delete(requestId);
         }
         return { sessionId, requestId, cancelled };
@@ -18240,6 +18267,7 @@ class QwenAgent implements Agent {
         projection,
         authenticate,
         subscriptionFallbackModel,
+        settings.merged.security?.auth?.enforcedType,
       );
     } catch (error) {
       const auth = settings.merged.security?.auth;
@@ -18309,10 +18337,13 @@ class QwenAgent implements Agent {
     settings: LoadedSettings,
     allowSubscriptionStartupFallback = false,
   ): Promise<void> {
+    const enforcedType = settings.merged.security?.auth?.enforcedType;
     const selectedType = config.getModelsConfig().getCurrentAuthType();
     if (!selectedType) {
       throw RequestError.authRequired(
-        { authMethods: pickAuthMethodsForAuthRequired() },
+        {
+          authMethods: pickAuthMethodsForAuthRequired(undefined, enforcedType),
+        },
         'Use /auth to sign in or configure a model first.',
       );
     }
@@ -18332,7 +18363,10 @@ class QwenAgent implements Agent {
       debugLogger.error(`Authentication failed: ${e}`);
       const error = RequestError.authRequired(
         {
-          authMethods: pickAuthMethodsForAuthRequired(selectedType),
+          authMethods: pickAuthMethodsForAuthRequired(
+            selectedType,
+            enforcedType,
+          ),
         },
         'Authentication failed: ' + (e as Error).message,
       );

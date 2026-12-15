@@ -4457,7 +4457,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       requestId: 'request-cancel',
       cancelled: true,
     });
-    await expect(generation).rejects.toThrow();
+    await expect(generation).resolves.toEqual({
+      requestId: 'request-cancel',
+      cancelled: true,
+    });
     expect(generationSignal?.aborted).toBe(true);
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel, {
@@ -31410,7 +31413,7 @@ describe('QwenAgent sessionIdContext binding', () => {
     await agentPromise;
   });
 
-  it('binds sessionIdContext for direct unstable_setSessionModel', async () => {
+  it('binds sessionIdContext and defaults unstable_setSessionModel to session-scoped unless opted in', async () => {
     const setModel = vi.fn().mockResolvedValue(undefined);
     const { agent, agentPromise } = await bootAgent();
     await agent.initialize({ clientCapabilities: {} });
@@ -31421,12 +31424,25 @@ describe('QwenAgent sessionIdContext binding', () => {
     const runSpy = vi.spyOn(sessionIdContext, 'run');
 
     await agent.unstable_setSessionModel({ sessionId, modelId: 'claude-opus' });
-
     expect(runSpy).toHaveBeenCalledWith(sessionId, expect.any(Function));
-    expect(setModel).toHaveBeenCalledWith({
+    expect(setModel).toHaveBeenCalledWith(
+      { sessionId, modelId: 'claude-opus' },
+      { persistDefault: false },
+    );
+
+    await agent.unstable_setSessionModel({
       sessionId,
-      modelId: 'claude-opus',
+      modelId: 'qwen-max(openai)',
+      _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true },
     });
+    expect(setModel).toHaveBeenLastCalledWith(
+      {
+        sessionId,
+        modelId: 'qwen-max(openai)',
+        _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true },
+      },
+      { persistDefault: true },
+    );
 
     runSpy.mockRestore();
     mockConnectionState.resolve();

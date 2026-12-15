@@ -175,6 +175,7 @@ import type {
   DaemonUsageDashboard,
   DaemonUsageRange,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonUpdateStatus,
   DaemonStatusReportDetail,
   DaemonSessionCancelableTaskKind,
@@ -891,6 +892,21 @@ export interface SubscribeOptions {
   onEventStreamReady?: () => void;
 }
 
+function buildWorkspaceVoiceQuery(options?: {
+  refreshModels?: boolean;
+  includeModels?: boolean;
+}): string {
+  if (options?.refreshModels && options.includeModels === false) {
+    throw new Error(
+      '`refreshModels=true` cannot be combined with `includeModels=false`',
+    );
+  }
+  const params = new URLSearchParams();
+  if (options?.refreshModels) params.set('refreshModels', 'true');
+  if (options?.includeModels === false) params.set('includeModels', 'false');
+  return params.toString();
+}
+
 export class DaemonClient {
   private readonly baseUrl: string;
   private readonly token: string | undefined;
@@ -1575,10 +1591,20 @@ export class DaemonClient {
 
   /** Consolidated daemon status report (`GET /daemon/status`). */
   async daemonStatus(
+    detail: 'health',
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusHealthReport>;
+  async daemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport>;
+  async daemonStatus(
     detail: DaemonStatusReportDetail = 'summary',
     options?: DaemonStatusRequestOptions,
-  ): Promise<DaemonStatusReport> {
-    return await this.jsonRequest<DaemonStatusReport>(
+  ): Promise<DaemonStatusReport | DaemonStatusHealthReport> {
+    return await this.jsonRequest<
+      DaemonStatusReport | DaemonStatusHealthReport
+    >(
       `/daemon/status${daemonStatusQuerySuffix(detail, options)}`,
       'GET /daemon/status',
     );
@@ -4574,15 +4600,10 @@ export class DaemonClient {
     clientId?: string,
     opts: DaemonSessionTasksOptions = {},
   ): Promise<DaemonSessionTasksStatus> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks${sessionTasksSuffix(opts)}`,
-      { headers: this.headers({}, clientId) },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'GET /session/:id/tasks');
-        }
-        return (await res.json()) as DaemonSessionTasksStatus;
-      },
+    return await this.jsonRequest<DaemonSessionTasksStatus>(
+      `/session/${urlEncode(sessionId)}/tasks${sessionTasksSuffix(opts)}`,
+      'GET /session/:id/tasks',
+      { clientId, conditionalGet: true },
     );
   }
 
@@ -4652,15 +4673,10 @@ export class DaemonClient {
     sessionId: string,
     clientId?: string,
   ): Promise<DaemonSessionWorkflowTasksStatus> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks?includeWorkflows=true`,
-      { headers: this.headers({}, clientId) },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'GET /session/:id/tasks');
-        }
-        return (await res.json()) as DaemonSessionWorkflowTasksStatus;
-      },
+    return await this.jsonRequest<DaemonSessionWorkflowTasksStatus>(
+      `/session/${urlEncode(sessionId)}/tasks?includeWorkflows=true`,
+      'GET /session/:id/tasks',
+      { clientId, conditionalGet: true },
     );
   }
 
@@ -4826,15 +4842,10 @@ export class DaemonClient {
     sessionId: string,
     clientId?: string,
   ): Promise<DaemonSessionStatsStatus> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/stats`,
-      { headers: this.headers({}, clientId) },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'GET /session/:id/stats');
-        }
-        return (await res.json()) as DaemonSessionStatsStatus;
-      },
+    return await this.jsonRequest<DaemonSessionStatsStatus>(
+      `/session/${urlEncode(sessionId)}/stats`,
+      'GET /session/:id/stats',
+      { clientId, conditionalGet: true },
     );
   }
 
@@ -6489,12 +6500,11 @@ export class DaemonClient {
 
   async workspaceVoice(
     clientId?: string,
-    options?: { refreshModels?: boolean },
+    options?: { refreshModels?: boolean; includeModels?: boolean },
   ): Promise<DaemonWorkspaceVoiceStatus> {
+    const qs = buildWorkspaceVoiceQuery(options);
     return await this.jsonRequest<DaemonWorkspaceVoiceStatus>(
-      options?.refreshModels
-        ? '/workspace/voice?refreshModels=true'
-        : '/workspace/voice',
+      qs ? `/workspace/voice?${qs}` : '/workspace/voice',
       'GET /workspace/voice',
       { clientId },
     );
@@ -9232,13 +9242,14 @@ export class WorkspaceDaemonClient {
     return this.get('/models', 'GET /workspaces/:workspace/models');
   }
 
-  workspaceVoice(
+  async workspaceVoice(
     clientId?: string,
-    options?: { refreshModels?: boolean },
+    options?: { refreshModels?: boolean; includeModels?: boolean },
   ): Promise<DaemonWorkspaceVoiceStatus> {
-    return this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
+    const qs = buildWorkspaceVoiceQuery(options);
+    return await this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
       this.workspaceSelector,
-      options?.refreshModels ? '/voice?refreshModels=true' : '/voice',
+      qs ? `/voice?${qs}` : '/voice',
       'GET /workspaces/:workspace/voice',
       { clientId, mode: 'rest' },
     );
