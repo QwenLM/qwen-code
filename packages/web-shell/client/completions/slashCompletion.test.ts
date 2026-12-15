@@ -751,6 +751,29 @@ describe('getSlashCommandCompletionResult', () => {
     ]);
   });
 
+  it('promotes an exact command name without reordering fuzzy matches', () => {
+    const commands: CommandInfo[] = [
+      { name: 'workflow-authoring', description: 'Workflow', source: 'skill' },
+      { name: 'author', description: 'Author' },
+      { name: 'auth', description: 'Authentication' },
+    ];
+    const completions = (text: string) =>
+      getSlashCommandCompletionResult(text, text.length, commands)?.items.map(
+        (item) => item.apply,
+      );
+    expect(completions('/aut')).toEqual([
+      '/workflow-authoring ',
+      '/author ',
+      '/auth ',
+    ]);
+    expect(completions('/auth')).toEqual([
+      '/auth ',
+      '/workflow-authoring ',
+      '/author ',
+    ]);
+    expect(completions('/AUTH')).toEqual(completions('/auth'));
+  });
+
   it('fuzzy-ranks top-level commands for an abbreviated query', () => {
     const commands: CommandInfo[] = [
       { name: 'model', description: 'Switch model', source: 'builtin-command' },

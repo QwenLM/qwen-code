@@ -2317,6 +2317,21 @@ export function SettingsMessage({
             )}
             {activeGroup && (!isFiltering || !showFilterToolbar) && (
               <div className="mx-auto w-full max-w-5xl">
+                {showModelManagement && modelManagementSectionProps && (
+                  <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
+                    {modelPreferencesCwd ? (
+                      <WorkspaceModelSettings
+                        {...modelManagementSectionProps}
+                        workspaceCwd={modelPreferencesCwd}
+                        scope={scope}
+                      />
+                    ) : (
+                      <ModelManagementSection
+                        {...modelManagementSectionProps}
+                      />
+                    )}
+                  </div>
+                )}
                 {activeRows.length > 0 && (
                   <Card>
                     <CardHeader>
@@ -2333,21 +2348,6 @@ export function SettingsMessage({
                       </FieldGroup>
                     </CardContent>
                   </Card>
-                )}
-                {showModelManagement && modelManagementSectionProps && (
-                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
-                    {modelPreferencesCwd ? (
-                      <WorkspaceModelSettings
-                        {...modelManagementSectionProps}
-                        workspaceCwd={modelPreferencesCwd}
-                        scope={scope}
-                      />
-                    ) : (
-                      <ModelManagementSection
-                        {...modelManagementSectionProps}
-                      />
-                    )}
-                  </div>
                 )}
                 {showConnections && connections}
                 {showArchivedSessions && (
