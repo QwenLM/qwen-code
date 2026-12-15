@@ -21,6 +21,7 @@ import {
   type WorktreeResetSessionRequest,
 } from './DaemonClient.js';
 import { parseDaemonBackgroundTurn } from './types.js';
+import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
 import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
@@ -38,6 +39,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionGenerationEvent,
@@ -700,6 +702,10 @@ export class DaemonSessionClient {
    */
   get modelApplied(): DaemonSession['modelApplied'] {
     return this.session.modelApplied;
+  }
+
+  get planModeApplied(): DaemonSession['planModeApplied'] {
+    return this.session.planModeApplied;
   }
 
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
@@ -1420,6 +1426,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+    return this.hydrateTranscriptPage(page);
+  }
+
+  /** Resolve image references only when a prefetched page is needed. */
+  async hydrateTranscriptPage(
+    page: DaemonSessionTranscriptPage,
+  ): Promise<DaemonSessionTranscriptPage> {
+    if (page.sessionId !== this.sessionId) {
+      throw new Error('Cannot hydrate a transcript page from another session');
+    }
     return {
       ...page,
       events: await Promise.all(
@@ -1435,6 +1451,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+  }
+
+  getTurnChapterTitle(
+    chapter: DaemonSessionTurnChapterTitleRequest,
+  ): Promise<{ title: string | null }> {
+    return this.client.getSessionTurnChapterTitle(
+      this.sessionId,
+      chapter,
+      this.clientId,
+    );
   }
 
   removePendingPrompt(
@@ -1490,6 +1516,17 @@ export class DaemonSessionClient {
               : {}),
           };
         }
+        // Web Shell uses the captured capability's identity to reject stale
+        // owners. An equivalent context refresh must not invalidate a click.
+        const current = this.session.generatedUi;
+        if (
+          generatedUi?.enabled === true &&
+          current?.version === 1 &&
+          current.enabled === true &&
+          current.reason === generatedUi.reason
+        ) {
+          return status;
+        }
         this.updateGeneratedUi(generatedUi);
       }
       return status;
@@ -1518,17 +1555,24 @@ export class DaemonSessionClient {
     opts: {
       includeSubSessions?: boolean;
       includeRemoteSubSessions?: boolean;
+      includeMonitorEvents?: boolean;
     } = {},
   ): Promise<DaemonSessionTasksStatus> {
     return this.client.sessionTasks(this.sessionId, this.clientId, opts);
   }
 
-  taskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus> {
-    return this.client.sessionTaskRuntime(
-      this.sessionId,
-      taskId,
-      this.clientId,
-    );
+  taskRuntime(
+    taskId: string,
+    options?: DaemonSessionTaskRuntimeOptions,
+  ): Promise<DaemonSessionTaskRuntimeStatus> {
+    return options !== undefined
+      ? this.client.sessionTaskRuntime(
+          this.sessionId,
+          taskId,
+          this.clientId,
+          options,
+        )
+      : this.client.sessionTaskRuntime(this.sessionId, taskId, this.clientId);
   }
 
   agents(signal?: AbortSignal): Promise<DaemonSessionAgentsStatus> {

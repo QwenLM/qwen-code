@@ -6,12 +6,11 @@ use std::fs::File;
 use std::io::Read;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::AtomicUsize;
 #[cfg(unix)]
-use std::thread;
+use std::sync::{Arc, Mutex};
 
 use crate::json::{
     p_emit_kv, p_parse_object_members, p_skip_val_strict, p_skip_ws,
@@ -23,11 +22,11 @@ use crate::sha256::{
     compute_chunk_root, encode_chunk_hashes_hex, hex_encode, is_valid_prefix_chunk_size,
     ChunkHashAccumulator, Sha256,
 };
-
-const PRUNE_READ_BUF_SIZE: usize = 64 * 1024;
-const PRUNE_CHUNK_FLUSH_BYTES: usize = 128 * 1024;
 #[cfg(unix)]
-const PRUNE_CHANNEL_BOUND: usize = 4;
+use crate::thread_pool::parallel_workers;
+
+pub(crate) const PRUNE_READ_BUF_SIZE: usize = 64 * 1024;
+const PRUNE_CHUNK_FLUSH_BYTES: usize = 128 * 1024;
 
 pub(crate) const DEFAULT_MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -244,7 +243,7 @@ fn p_prune_inline_data(obj: &[u8], out: &mut Vec<u8>) -> Option<()> {
 
 // Conservative check for long (>256B) JSON strings: returns true only when an
 // unmistakable non-whitespace visible ASCII byte (outside escape sequences) is present.
-fn p_long_json_str_clearly_non_blank(val: &[u8]) -> bool {
+pub(crate) fn p_long_json_str_clearly_non_blank(val: &[u8]) -> bool {
     if val.len() < 2 || val[0] != b'"' {
         return false;
     }
@@ -558,7 +557,7 @@ fn p_prune_selected_members(
     Some(())
 }
 
-fn prune_compact_turn_line(line: &[u8], out: &mut Vec<u8>) -> bool {
+pub(crate) fn prune_compact_turn_line(line: &[u8], out: &mut Vec<u8>) -> bool {
     let mut members = Vec::new();
     if p_parse_object_members(line, &mut members).is_none() {
         return false;
@@ -753,6 +752,7 @@ fn prune_partition_unix_with_sink<F>(
     p_end: u64,
     max_line_bytes: usize,
     compact_turn: bool,
+    cancel: &AtomicBool,
     mut sink: F,
 ) -> Result<(), PruneError>
 where
@@ -767,6 +767,12 @@ where
     let mut bytes_read: u64 = 0;
 
     while pos < p_end {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "prune-transcript cancelled",
+            )));
+        }
         // Align every read to the global scan_start + k * PRUNE_READ_BUF_SIZE
         // grid so cross-chunk max_line_bytes rejections report the exact same
         // measuredBytes as JS fs.createReadStream(start: scanStartOffset).
@@ -874,7 +880,7 @@ fn write_prune_header<W: Write>(
     }
 }
 
-fn write_prune_hash_trailer<W: Write>(
+pub(crate) fn write_prune_hash_trailer<W: Write>(
     out: &mut W,
     linear: Option<&Sha256>,
     chunk_size: u64,
@@ -928,6 +934,7 @@ fn prune_sequential_streaming<W: Write>(
     compact_turn: bool,
     out_writer: &mut W,
     mut hash_ctx: Option<(Option<&mut Sha256>, &mut ChunkHashAccumulator)>,
+    cancel: &AtomicBool,
 ) -> Result<(), PruneError> {
     file.seek(SeekFrom::Start(start_offset))?;
     let mut out = Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES);
@@ -939,6 +946,12 @@ fn prune_sequential_streaming<W: Write>(
     let mut bytes_read: u64 = 0;
 
     while pos < end_offset {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "prune-transcript cancelled",
+            )));
+        }
         let to_read = (end_offset - pos).min(buf.len() as u64) as usize;
         let n = read_chunk_exact_or_eof(file, &mut buf[..to_read])?;
         if n == 0 {
@@ -1131,7 +1144,7 @@ fn execute_prune_hash_task(
 }
 
 #[cfg(unix)]
-fn split_block_lines_on_64k_grid(
+pub(crate) fn split_block_lines_on_64k_grid(
     raw: &[u8],
     scan_start: u64,
     block_offset: u64,
@@ -1240,225 +1253,193 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
     initial_linear: Option<Sha256>,
     initial_tail: Sha256,
     out: &mut W,
+    cancel: &AtomicBool,
 ) -> Result<(Option<Sha256>, Vec<[u8; 32]>, Sha256), PruneError> {
-    let cancel = AtomicBool::new(false);
-    let cancel_ref = &cancel;
-    let linear_result: Mutex<Option<Sha256>> = Mutex::new(None);
-    let linear_result_ref = &linear_result;
+    let max_wave_blocks = worker_count
+        .clamp(2, 8)
+        .min(((8 * 1024 * 1024u64) / chunk_size).max(1) as usize)
+        .max(1);
+    let compute_linear = initial_linear.is_some();
+    let linear_mu: Mutex<Option<Sha256>> = Mutex::new(initial_linear);
     let mut delta_full_chunks: Vec<[u8; 32]> = Vec::new();
     let mut final_tail_hasher = Sha256::new();
-    let mut stream_err: Option<PruneError> = None;
 
-    let queue_bound = (worker_count * 2).clamp(4, 16);
-    let compute_linear = initial_linear.is_some();
+    let mut pos = start_offset;
+    let mut carry: Vec<u8> = Vec::new();
+    let mut carry_offset = start_offset;
+    let mut carry_active = false;
+    let align_to_file_chunks = initial_tail.total_len > 0 || start_offset % chunk_size == 0;
+    let mut first_tail_opt = Some(initial_tail);
 
-    thread::scope(|s| {
-        let (linear_tx, linear_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(queue_bound);
-        let (order_tx, order_rx) =
-            mpsc::sync_channel::<mpsc::Receiver<Result<PruneHashOutput, PruneError>>>(queue_bound);
-        let (task_tx, task_rx) = mpsc::sync_channel::<(
-            PruneHashTask,
-            mpsc::SyncSender<Result<PruneHashOutput, PruneError>>,
-        )>(queue_bound);
-        let shared_task_rx = Arc::new(Mutex::new(task_rx));
-
-        for _ in 0..worker_count {
-            let rx_ref = Arc::clone(&shared_task_rx);
-            s.spawn(move || loop {
-                if cancel_ref.load(Ordering::Relaxed) {
-                    break;
-                }
-                let next = match rx_ref.lock() {
-                    Ok(guard) => guard.recv(),
-                    Err(_) => break,
-                };
-                let Ok((task, res_tx)) = next else {
-                    break;
-                };
-                if cancel_ref.load(Ordering::Relaxed) {
-                    break;
-                }
-                let res = execute_prune_hash_task(task, max_line_bytes, compact_turn);
-                let _ = res_tx.send(res);
-            });
+    while pos < actual_end {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "prune-transcript cancelled",
+            )));
         }
-        drop(shared_task_rx);
-
-        // The legacy/full hash keeps its dedicated linear worker. Chunk-only
-        // callers drop the receiver instead of filling an unconsumed queue.
-        if let Some(initial) = initial_linear {
-            s.spawn(move || {
-                let mut linear = initial;
-                for block in linear_rx {
-                    if cancel_ref.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    linear.update(&block);
-                }
-                if !cancel_ref.load(Ordering::Relaxed) {
-                    if let Ok(mut guard) = linear_result_ref.lock() {
-                        *guard = Some(linear);
-                    }
-                }
-            });
+        let mut wave_tasks: Vec<Mutex<Option<PruneHashTask>>> =
+            Vec::with_capacity(max_wave_blocks);
+        let mut wave_raws: Vec<Arc<Vec<u8>>> = if compute_linear {
+            Vec::with_capacity(max_wave_blocks)
         } else {
-            drop(linear_rx);
-        }
-        let linear_tx = if compute_linear {
-            Some(linear_tx)
-        } else {
-            None
+            Vec::new()
         };
+        let mut wave_read_err: Option<PruneError> = None;
 
-        // Single sequential reader thread: reads [start_offset, actual_end) once,
-        // aligned to prefix chunk boundaries, and fans out zero-copy Arc blocks.
-        s.spawn(move || {
-            let mut pos = start_offset;
-            let mut carry: Vec<u8> = Vec::new();
-            let mut carry_offset = start_offset;
-            let mut carry_active = false;
-            let align_to_file_chunks = initial_tail.total_len > 0 || start_offset % chunk_size == 0;
-            let mut first_tail_opt = Some(initial_tail);
-
-            while pos < actual_end && !cancel_ref.load(Ordering::Relaxed) {
-                let offset_in_chunk = if align_to_file_chunks {
-                    pos % chunk_size
-                } else {
-                    (pos - start_offset) % chunk_size
-                };
-                let until_chunk_end = chunk_size - offset_in_chunk;
-                let to_read = (actual_end - pos).min(until_chunk_end) as usize;
-                let mut buf = vec![0u8; to_read];
-                let read_res = pread_at_unix(file, pos, &mut buf);
-                let n = match read_res {
-                    Ok(n) => n,
-                    Err(e) => {
-                        let (rtx, rrx) = mpsc::sync_channel(1);
-                        let _ = rtx.send(Err(PruneError::Io(e)));
-                        let _ = order_tx.send(rrx);
-                        break;
-                    }
-                };
-                if n != to_read {
-                    let (rtx, rrx) = mpsc::sync_channel(1);
-                    let _ = rtx.send(Err(PruneError::Io(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "file truncated during scan",
-                    ))));
-                    let _ = order_tx.send(rrx);
+        while pos < actual_end && wave_tasks.len() < max_wave_blocks {
+            let offset_in_chunk = if align_to_file_chunks {
+                pos % chunk_size
+            } else {
+                (pos - start_offset) % chunk_size
+            };
+            let until_chunk_end = chunk_size - offset_in_chunk;
+            let to_read = (actual_end - pos).min(until_chunk_end) as usize;
+            let mut buf = vec![0u8; to_read];
+            let n = match pread_at_unix(file, pos, &mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    wave_read_err = Some(PruneError::Io(e));
                     break;
                 }
-                let is_last_block = pos + n as u64 == actual_end;
-                let split_res = split_block_lines_on_64k_grid(
-                    &buf,
-                    start_offset,
-                    pos,
-                    is_last_block,
-                    max_line_bytes,
-                    &mut carry,
-                    &mut carry_offset,
-                    &mut carry_active,
-                );
-                let (carry_line, inner_start, inner_end, final_tail) = match split_res {
-                    Ok(v) => v,
-                    Err(err) => {
-                        let (rtx, rrx) = mpsc::sync_channel(1);
-                        let _ = rtx.send(Err(err));
-                        let _ = order_tx.send(rrx);
-                        break;
-                    }
-                };
+            };
+            if n != to_read {
+                wave_read_err = Some(PruneError::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "file truncated during scan",
+                )));
+                break;
+            }
+            let is_last_block = pos + n as u64 == actual_end;
+            let (carry_line, inner_start, inner_end, final_tail) = match split_block_lines_on_64k_grid(
+                &buf,
+                start_offset,
+                pos,
+                is_last_block,
+                max_line_bytes,
+                &mut carry,
+                &mut carry_offset,
+                &mut carry_active,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    wave_read_err = Some(err);
+                    break;
+                }
+            };
 
-                let chunk_role = if let Some(initial) = first_tail_opt.take() {
-                    if initial.total_len > 0 {
-                        let completes_chunk = initial.total_len + n as u64 == chunk_size;
-                        ChunkHashRole::FromTail {
-                            initial,
-                            completes_chunk,
-                        }
-                    } else if n as u64 == chunk_size {
-                        ChunkHashRole::FullFresh
-                    } else {
-                        ChunkHashRole::PartialTailFresh
+            let chunk_role = if let Some(initial) = first_tail_opt.take() {
+                if initial.total_len > 0 {
+                    let completes_chunk = initial.total_len + n as u64 == chunk_size;
+                    ChunkHashRole::FromTail {
+                        initial,
+                        completes_chunk,
                     }
                 } else if n as u64 == chunk_size {
                     ChunkHashRole::FullFresh
                 } else {
                     ChunkHashRole::PartialTailFresh
-                };
-
-                let raw_arc = Arc::new(buf);
-                if let Some(tx) = &linear_tx {
-                    if tx.send(Arc::clone(&raw_arc)).is_err() {
-                        break;
-                    }
                 }
+            } else if n as u64 == chunk_size {
+                ChunkHashRole::FullFresh
+            } else {
+                ChunkHashRole::PartialTailFresh
+            };
 
-                let task = PruneHashTask {
-                    raw: raw_arc,
-                    carry_line,
-                    inner_start,
-                    inner_end,
-                    block_file_offset: pos,
-                    final_tail,
-                    chunk_role,
-                };
-                let (rtx, rrx) = mpsc::sync_channel(1);
-                if task_tx.send((task, rtx)).is_err() {
-                    break;
-                }
-                if order_tx.send(rrx).is_err() {
-                    break;
-                }
-
-                pos += n as u64;
+            let raw_arc = Arc::new(buf);
+            if compute_linear {
+                wave_raws.push(Arc::clone(&raw_arc));
             }
-            drop(linear_tx);
-            drop(task_tx);
-            drop(order_tx);
-        });
+            wave_tasks.push(Mutex::new(Some(PruneHashTask {
+                raw: raw_arc,
+                carry_line,
+                inner_start,
+                inner_end,
+                block_file_offset: pos,
+                final_tail,
+                chunk_role,
+            })));
+            pos += n as u64;
+        }
 
-        for rrx in order_rx {
-            match rrx.recv() {
-                Ok(Ok(block_out)) => {
-                    if !block_out.pruned.is_empty() {
-                        if let Err(e) = out.write_all(&block_out.pruned) {
-                            stream_err = Some(PruneError::Io(e));
-                            cancel_ref.store(true, Ordering::Relaxed);
-                            break;
+        let task_count = wave_tasks.len();
+        if task_count > 0 {
+            let results: Vec<Mutex<Option<Result<PruneHashOutput, PruneError>>>> =
+                (0..task_count).map(|_| Mutex::new(None)).collect();
+            let extra_linear = usize::from(compute_linear);
+            let total_jobs = task_count + extra_linear;
+            let next_job = AtomicUsize::new(0);
+            let wave_workers = (worker_count + extra_linear).min(total_jobs);
+
+            parallel_workers(wave_workers, || loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let j = next_job.fetch_add(1, Ordering::Relaxed);
+                if j >= total_jobs {
+                    break;
+                }
+                if compute_linear && j == 0 {
+                    let mut guard = linear_mu.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(ref mut hasher) = *guard {
+                        for block in &wave_raws {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            hasher.update(block);
                         }
                     }
-                    if let Some(digest) = block_out.full_chunk {
-                        delta_full_chunks.push(digest);
-                        final_tail_hasher = Sha256::new();
-                    } else if let Some(tail) = block_out.tail_midstate {
-                        final_tail_hasher = tail;
-                    }
+                } else {
+                    let idx = j - extra_linear;
+                    let Some(task) = wave_tasks[idx]
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                    else {
+                        continue;
+                    };
+                    let res = execute_prune_hash_task(task, max_line_bytes, compact_turn);
+                    *results[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
                 }
-                Ok(Err(err)) => {
-                    stream_err = Some(err);
-                    cancel_ref.store(true, Ordering::Relaxed);
-                    break;
+            });
+
+            if cancel.load(Ordering::Relaxed) {
+                return Err(PruneError::Io(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "prune-transcript cancelled",
+                )));
+            }
+
+            for slot in results {
+                let block_out = slot
+                    .into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .ok_or_else(|| {
+                        PruneError::Io(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "prune worker terminated unexpectedly",
+                        ))
+                    })??;
+                if !block_out.pruned.is_empty() {
+                    out.write_all(&block_out.pruned)?;
                 }
-                Err(_) => {
-                    stream_err = Some(PruneError::Io(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "prune worker terminated unexpectedly",
-                    )));
-                    cancel_ref.store(true, Ordering::Relaxed);
-                    break;
+                if let Some(digest) = block_out.full_chunk {
+                    delta_full_chunks.push(digest);
+                    final_tail_hasher = Sha256::new();
+                } else if let Some(tail) = block_out.tail_midstate {
+                    final_tail_hasher = tail;
                 }
             }
         }
-        // Drop order_rx (if loop broke early) before scope joins workers.
-    });
 
-    if let Some(err) = stream_err {
-        return Err(err);
+        if let Some(err) = wave_read_err {
+            return Err(err);
+        }
     }
+
     let linear = if compute_linear {
         Some(
-            linear_result
+            linear_mu
                 .into_inner()
                 .ok()
                 .flatten()
@@ -1494,13 +1475,15 @@ pub(crate) fn cmd_prune_transcript(
 ) -> Result<(), PruneError> {
     let stdout = io::stdout();
     let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
-    cmd_prune_transcript_with_writer(file_path, opts, &mut out)
+    let cancel = AtomicBool::new(false);
+    cmd_prune_transcript_with_io(file_path, opts, &mut out, &cancel)
 }
 
-fn cmd_prune_transcript_with_writer<W: Write>(
+pub(crate) fn cmd_prune_transcript_with_io<W: Write>(
     file_path: &str,
     opts: PruneTranscriptOptions<'_>,
     mut out: &mut W,
+    cancel: &AtomicBool,
 ) -> Result<(), PruneError> {
     if (opts.emit_hash || opts.initial_tail_midstate.is_some())
         && !is_valid_prefix_chunk_size(opts.chunk_size)
@@ -1644,6 +1627,7 @@ fn cmd_prune_transcript_with_writer<W: Write>(
                     initial_linear,
                     initial_tail,
                     &mut out,
+                    cancel,
                 )?;
                 let stable = check_snapshot_stable(&file);
                 write_prune_hash_trailer(
@@ -1667,6 +1651,7 @@ fn cmd_prune_transcript_with_writer<W: Write>(
                     opts.compact_turn,
                     &mut out,
                     Some((linear.as_mut(), &mut chunks)),
+                    cancel,
                 )?;
                 let stable = check_snapshot_stable(&file);
                 write_prune_hash_trailer(
@@ -1690,33 +1675,16 @@ fn cmd_prune_transcript_with_writer<W: Write>(
             1
         };
 
-        let mut bounds = Vec::with_capacity(worker_count + 1);
-        bounds.push(opts.start_offset);
-        if worker_count > 1 {
-            for t in 1..worker_count {
-                let approx =
-                    opts.start_offset + (expected_bytes / worker_count as u64) * t as u64;
-                if approx <= *bounds.last().unwrap() || approx >= actual_end {
-                    continue;
-                }
-                if let Some(split) = find_next_newline_at(&file, approx, actual_end)? {
-                    if split > *bounds.last().unwrap() && split < actual_end {
-                        bounds.push(split);
-                    }
-                }
-            }
-        }
-        bounds.push(actual_end);
-
         let file_ref = &file;
-        if bounds.len() <= 2 {
+        if worker_count <= 1 {
             prune_partition_unix_with_sink(
                 file_ref,
                 opts.start_offset,
-                bounds[0],
-                bounds[1],
+                opts.start_offset,
+                actual_end,
                 opts.max_line_bytes,
                 opts.compact_turn,
+                cancel,
                 |chunk| {
                     out.write_all(&chunk)?;
                     Ok(true)
@@ -1726,52 +1694,111 @@ fn cmd_prune_transcript_with_writer<W: Write>(
             return Ok(());
         }
 
-        let mut stream_err: Option<PruneError> = None;
-        thread::scope(|s| {
-            let mut receivers = Vec::with_capacity(bounds.len() - 1);
-            for w in bounds.windows(2) {
-                let (ps, pe) = (w[0], w[1]);
-                let (tx, rx) =
-                    mpsc::sync_channel::<Result<Vec<u8>, PruneError>>(PRUNE_CHANNEL_BOUND);
-                receivers.push(rx);
-                s.spawn(move || {
-                    let res = prune_partition_unix_with_sink(
-                        file_ref,
-                        opts.start_offset,
-                        ps,
-                        pe,
-                        opts.max_line_bytes,
-                        opts.compact_turn,
-                        |chunk| Ok(tx.send(Ok(chunk)).is_ok()),
-                    );
-                    if let Err(err) = res {
-                        let _ = tx.send(Err(err));
-                    }
-                });
+        const WAVE_TARGET_SLICE_BYTES: u64 = 512 * 1024;
+        let mut wave_start = opts.start_offset;
+        while wave_start < actual_end {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(PruneError::Io(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "prune-transcript cancelled",
+                )));
             }
-
-            'outer: for rx in &receivers {
-                for msg in rx.iter() {
-                    match msg {
-                        Ok(chunk) => {
-                            if let Err(e) = out.write_all(&chunk) {
-                                stream_err = Some(PruneError::Io(e));
-                                break 'outer;
-                            }
-                        }
-                        Err(err) => {
-                            stream_err = Some(err);
-                            break 'outer;
-                        }
+            let mut bounds = Vec::with_capacity(worker_count + 1);
+            bounds.push(wave_start);
+            let mut cur = wave_start;
+            for _ in 0..worker_count {
+                if cur >= actual_end {
+                    break;
+                }
+                let probe = (cur + WAVE_TARGET_SLICE_BYTES).min(actual_end);
+                if probe >= actual_end {
+                    bounds.push(actual_end);
+                    cur = actual_end;
+                    break;
+                }
+                match find_next_newline_at(file_ref, probe, actual_end)? {
+                    Some(split) if split > cur && split < actual_end => {
+                        bounds.push(split);
+                        cur = split;
+                    }
+                    _ => {
+                        bounds.push(actual_end);
+                        cur = actual_end;
+                        break;
                     }
                 }
             }
-            // Drop all receivers before leaving thread::scope so any worker
-            // blocked on a bounded sync_channel unblocks immediately.
-            drop(receivers);
-        });
-        if let Some(err) = stream_err {
-            return Err(err);
+
+            let num_parts = bounds.len() - 1;
+            if num_parts == 1 {
+                prune_partition_unix_with_sink(
+                    file_ref,
+                    opts.start_offset,
+                    bounds[0],
+                    bounds[1],
+                    opts.max_line_bytes,
+                    opts.compact_turn,
+                    cancel,
+                    |chunk| {
+                        out.write_all(&chunk)?;
+                        Ok(true)
+                    },
+                )?;
+            } else {
+                let results: Vec<Mutex<Option<Result<Vec<u8>, PruneError>>>> =
+                    (0..num_parts).map(|_| Mutex::new(None)).collect();
+                let next_part = AtomicUsize::new(0);
+
+                parallel_workers(num_parts, || loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let p = next_part.fetch_add(1, Ordering::Relaxed);
+                    if p >= num_parts {
+                        break;
+                    }
+                    let mut collected = Vec::new();
+                    let res = prune_partition_unix_with_sink(
+                        file_ref,
+                        opts.start_offset,
+                        bounds[p],
+                        bounds[p + 1],
+                        opts.max_line_bytes,
+                        opts.compact_turn,
+                        cancel,
+                        |chunk| {
+                            collected.extend_from_slice(&chunk);
+                            Ok(true)
+                        },
+                    )
+                    .map(|()| collected);
+                    *results[p].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                });
+
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(PruneError::Io(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "prune-transcript cancelled",
+                    )));
+                }
+
+                for slot in results {
+                    let bytes = slot
+                        .into_inner()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .ok_or_else(|| {
+                            PruneError::Io(io::Error::new(
+                                io::ErrorKind::BrokenPipe,
+                                "prune worker terminated unexpectedly",
+                            ))
+                        })??;
+                    if !bytes.is_empty() {
+                        out.write_all(&bytes)?;
+                    }
+                }
+            }
+
+            wave_start = cur;
         }
         out.flush()?;
         Ok(())
@@ -1807,6 +1834,7 @@ fn cmd_prune_transcript_with_writer<W: Write>(
                 opts.compact_turn,
                 &mut out,
                 Some((linear.as_mut(), &mut chunks)),
+                cancel,
             )?;
             let stable = check_snapshot_stable(&file);
             write_prune_hash_trailer(
@@ -1828,6 +1856,7 @@ fn cmd_prune_transcript_with_writer<W: Write>(
                 opts.compact_turn,
                 &mut out,
                 None,
+                cancel,
             )?;
         }
         out.flush()?;
@@ -1838,6 +1867,15 @@ fn cmd_prune_transcript_with_writer<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cmd_prune_transcript_with_writer<W: Write>(
+        file_path: &str,
+        opts: PruneTranscriptOptions<'_>,
+        out: &mut W,
+    ) -> Result<(), PruneError> {
+        let cancel = AtomicBool::new(false);
+        cmd_prune_transcript_with_io(file_path, opts, out, &cancel)
+    }
 
     fn json_string_field(output: &[u8], key: &str) -> Option<String> {
         let text = std::str::from_utf8(output).ok()?;

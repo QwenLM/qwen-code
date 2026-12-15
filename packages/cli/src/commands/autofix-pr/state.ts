@@ -54,6 +54,10 @@ export const REPLY_MARKER = '<!-- qwen-autofix-pr:v1 -->';
 
 export interface AutofixPrState {
   activity?: WatchActivity;
+  /** Attempt id whose missing-snapshot outcome was already recorded, so
+   * repeated `fix-end` calls for the same attempt neither duplicate
+   * `lostSnapshot` nor overwrite a newer `lastFix` (e.g. `abandoned`). */
+  reportedLostSnapshotAttempt?: string;
   version: 1;
   /** Session that owns the watch; '' when created outside a Qwen session. */
   sessionId: string;
@@ -78,6 +82,9 @@ export interface AutofixPrState {
   /** `prepare --in-place --watch`: records that the start consented to
    * scheduled in-place rounds so `schedule` refuses one-shot in-place states. */
   inPlaceWatch?: true;
+  /** `prepare --autonomous`: records that autonomous execution was authorized
+   * at start (only allowed when `authorCanPush === true`). */
+  autonomous?: true;
   viewer: string;
   prAuthor: string;
   lastKnownHeadSha: string;
@@ -145,6 +152,14 @@ export interface AutofixPrState {
   /** Checks a round saw failing and has not seen pass since, written by
    * `snapshot`: the budget of fix pushes per failing check (Section 10). */
   failingChecks?: FailingCheck[];
+  /** Revision watermarks (`commentId -> updatedAt:bodyHash`) for trusted bot
+   * reports edited in place, so new edits wake once without looping. */
+  commentRevisions?: Record<string, string>;
+  /** Whether a fresh first round with no external red checks or comments
+   * should run a proactive self-audit. */
+  auditOnStart?: boolean;
+  /** Optional per-watch push cap overriding the static `MAX_PUSHES` default. */
+  maxPushes?: number;
 }
 
 export interface FailingCheck {
@@ -244,6 +259,8 @@ export interface AutofixPrHistory {
   pendingPosts?: PendingPost[];
   deferredRuns?: number[];
   heldChecks?: string[];
+  /** Trusted bot report revision watermarks carried across watches. */
+  commentRevisions?: Record<string, string>;
 }
 
 /** The re-run floors of a watch, spent and held alike: a later run of a
@@ -313,6 +330,20 @@ export function checkAttemptKey(
 }
 
 /**
+ * Idle backoff state for scheduled `snapshot --gate` ticks. Kept in the gate
+ * cursor without modifying the cron registration; skipped ticks still update
+ * `checkedPath` so `status` and Web Shell keep `checkedRecently` accurate.
+ */
+export interface AutofixPrGateBackoff {
+  /** Consecutive settled, unchanged remote checks since the last change/wake. */
+  quietStreak: number;
+  /** ISO timestamp before which scheduled ticks skip remote GitHub queries. */
+  nextRemoteCheckAt: string;
+  /** Compact signature of local watch state when backoff was recorded. */
+  stateSig?: string;
+}
+
+/**
  * Cursor of `snapshot --gate`: what the probe has already reported, so a
  * fire wakes the session only for a transition. Independent of the prepared
  * state file — a gate needs no worktree — and never moved by push or reply.
@@ -351,6 +382,17 @@ export interface AutofixPrGateCursor {
   /** When the last run that printed something finished reading the PR: a
    * background fix starts only from a snapshot that began to read after. */
   reportedAt?: string;
+  /** Deterministic fingerprint of the last complete PR read, used by `--gate`
+   * to skip full `PR_QUERY` + pagination when nothing changed. */
+  probeFingerprint?: string;
+  /** Stepped idle backoff for scheduled `--gate` ticks. */
+  backoff?: AutofixPrGateBackoff;
+  /** Set when the host rejected newer GraphQL probe fields (older GHES), so
+   * subsequent gate ticks skip Stage 1 and query the legacy schema directly. */
+  legacySchema?: boolean;
+  /** Revision watermarks (`commentId -> updatedAt:bodyHash`) for trusted bot
+   * report comments already reported by the gate. */
+  commentRevisions?: Record<string, string>;
 }
 
 export interface AutofixPrPaths {
@@ -686,10 +728,15 @@ export function vouchedScanRoots(roots: string[]): string[] {
  */
 export async function vouchedScanRootsAsync(
   roots: string[],
+  options?: { onlyRoots?: ReadonlySet<string> },
 ): Promise<string[]> {
   if (roots.length === 0) return [];
   const main = roots[0]!;
   const notNested = filterNonNestedRoots(roots);
+  const onlyRoots = options?.onlyRoots;
+  const candidates = onlyRoots
+    ? notNested.filter((root) => root === main || onlyRoots.has(root))
+    : notNested;
   let genuineCommon: string;
   let genuineWorktrees: string;
   try {
@@ -704,17 +751,17 @@ export async function vouchedScanRootsAsync(
     genuineCommon = await realpathAsync(anchorTarget);
     genuineWorktrees = await realpathAsync(join(genuineCommon, 'worktrees'));
   } catch {
-    return notNested.slice(0, 1);
+    return candidates.slice(0, 1);
   }
 
-  const keep = new Array<boolean>(notNested.length).fill(false);
+  const keep = new Array<boolean>(candidates.length).fill(false);
   let nextIndex = 0;
-  const workerCount = Math.min(VOUCH_SCAN_CONCURRENCY, notNested.length);
+  const workerCount = Math.min(VOUCH_SCAN_CONCURRENCY, candidates.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (nextIndex < notNested.length) {
+      while (nextIndex < candidates.length) {
         const idx = nextIndex++;
-        const candidate = notNested[idx]!;
+        const candidate = candidates[idx]!;
         keep[idx] =
           candidate === main ||
           (await vouchesForCloneAsync(
@@ -725,7 +772,7 @@ export async function vouchedScanRootsAsync(
       }
     }),
   );
-  return notNested.filter((_, idx) => keep[idx]);
+  return candidates.filter((_, idx) => keep[idx]);
 }
 
 async function vouchesForCloneAsync(
@@ -904,13 +951,16 @@ export async function isRegularFileAsync(path: string): Promise<boolean> {
  * FIFO put in its place after a check would otherwise hang the reader — the
  * daemon's included, which lists the watches on its own thread.
  */
-export function readRegularFile(path: string): string | null {
+export function readRegularFile(
+  path: string,
+  options?: { followSymlinks?: boolean },
+): string | null {
   let fd: number;
   try {
     fd = openSync(
       path,
       constants.O_RDONLY |
-        (constants.O_NOFOLLOW ?? 0) |
+        (options?.followSymlinks ? 0 : (constants.O_NOFOLLOW ?? 0)) |
         (constants.O_NONBLOCK ?? 0),
     );
   } catch (err) {
@@ -1235,6 +1285,32 @@ export function stateDefect(state: AutofixPrState): string | null {
   if (state.inPlaceWatch !== undefined && state.inPlaceWatch !== true) {
     return 'inPlaceWatch';
   }
+  if (
+    state.commentRevisions !== undefined &&
+    !(
+      typeof state.commentRevisions === 'object' &&
+      state.commentRevisions !== null &&
+      !Array.isArray(state.commentRevisions) &&
+      Object.values(state.commentRevisions).every((v) => typeof v === 'string')
+    )
+  ) {
+    return 'commentRevisions';
+  }
+  if (
+    state.auditOnStart !== undefined &&
+    typeof state.auditOnStart !== 'boolean'
+  ) {
+    return 'auditOnStart';
+  }
+  if (
+    state.maxPushes !== undefined &&
+    !(Number.isInteger(state.maxPushes) && state.maxPushes >= 1)
+  ) {
+    return 'maxPushes';
+  }
+  if (state.autonomous !== undefined && state.autonomous !== true) {
+    return 'autonomous';
+  }
   return null;
 }
 
@@ -1324,9 +1400,18 @@ function parseStateJson(statePath: string, text: string): AutofixPrState {
     failingChecks,
     lastPush,
   } = parsed;
+  const { reportedLostSnapshotAttempt, ...restParsed } = parsed;
+  const validLostSnapshotAttempt =
+    typeof reportedLostSnapshotAttempt === 'string' &&
+    /^[0-9a-f]{12}$/.test(reportedLostSnapshotAttempt)
+      ? reportedLostSnapshotAttempt
+      : undefined;
   return {
-    ...parsed,
+    ...restParsed,
     activity: readActivity(parsed.activity),
+    ...(validLostSnapshotAttempt
+      ? { reportedLostSnapshotAttempt: validLostSnapshotAttempt }
+      : {}),
     ...(lastPush
       ? {
           lastPush: {
@@ -1523,8 +1608,10 @@ export function readHistory(path: string): AutofixPrHistory | null {
   }
   // A field that is not what it should be is dropped, not the history: the
   // rest still keeps a later watch from answering or re-running twice.
+  const revisions = revisionRecord(parsed.commentRevisions);
+  const { commentRevisions: _rawRevisions, ...rest } = parsed;
   return {
-    ...parsed,
+    ...rest,
     handledCommentIds: stringList(parsed.handledCommentIds),
     postedCommentIds: stringList(parsed.postedCommentIds),
     handledChecks: stringList(parsed.handledChecks),
@@ -1541,7 +1628,19 @@ export function readHistory(path: string): AutofixPrHistory | null {
       ? parsed.deferredRuns.filter((run) => Number.isInteger(run))
       : [],
     heldChecks: stringList(parsed.heldChecks),
+    ...(revisions ? { commentRevisions: revisions } : {}),
   };
+}
+
+function revisionRecord(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  for (const [id, rev] of Object.entries(value)) {
+    if (typeof rev === 'string') out[id] = rev;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** Adds what a watch's state posted and handled to its PR's history. */
@@ -1560,6 +1659,10 @@ export function keepHistory(
   const union = (a: unknown, b: unknown) => [
     ...new Set([...stringList(a), ...stringList(b)]),
   ];
+  const revisions = {
+    ...(earlier?.commentRevisions ?? {}),
+    ...(revisionRecord(state.commentRevisions) ?? {}),
+  };
   const history: AutofixPrHistory = {
     version: 1,
     host: state.host,
@@ -1581,6 +1684,9 @@ export function keepHistory(
     pendingPosts: state.pendingPosts ?? earlier?.pendingPosts ?? [],
     deferredRuns: state.deferredRuns ?? earlier?.deferredRuns ?? [],
     heldChecks: state.heldChecks ?? earlier?.heldChecks ?? [],
+    ...(Object.keys(revisions).length > 0
+      ? { commentRevisions: revisions }
+      : {}),
   };
   // A directory planted under the name would refuse the write forever.
   const entry = lstatSync(path, { throwIfNoEntry: false });

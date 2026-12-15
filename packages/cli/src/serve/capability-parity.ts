@@ -74,6 +74,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   // --- transport and daemon discovery: only the Control plane serves these ---
   health: LEGACY_ONLY('managed deploys behind its own probes, not /health'),
   daemon_status: LEGACY_ONLY('no daemon status document in Managed'),
+  daemon_status_lightweight: LEGACY_ONLY(
+    'no daemon status document in Managed',
+  ),
   daemon_update: LEGACY_ONLY('Managed upgrades are deployments'),
   capabilities: NO_MANAGED_EQUIVALENT(
     'no Managed capability document; this matrix is the closest surface',
@@ -107,6 +110,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no question-time sorting in Managed',
   ),
   session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
   session_catalog_batch: LEGACY_ONLY('no batched catalog route in Managed'),
   session_info: LEGACY_ONLY('aggregate counts are a legacy disk scan'),
   session_source_metadata: NO_MANAGED_EQUIVALENT(
@@ -115,6 +119,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_side_task: NO_MANAGED_EQUIVALENT('no Managed side-task surface'),
   session_sub_session_send: NO_MANAGED_EQUIVALENT(
     'no Managed sub-session send surface',
+  ),
+  session_sub_session_send_daemon: NO_MANAGED_EQUIVALENT(
+    'no Managed sends to linked daemons',
   ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
   session_references: LEGACY_ONLY('references local persisted sessions'),
@@ -155,6 +162,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   },
   session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
     'Managed consumes queued guidance automatically at safe model boundaries',
+  ),
+  session_async_user_questions: NO_MANAGED_EQUIVALENT(
+    'The interactive daemon supports question cards with mid-turn replies',
   ),
   session_cancel: { standing: 'managed', evidence: 'surface:TURN_CANCEL' },
   session_events: { standing: 'managed', evidence: 'surface:TAIL_EVENTS' },
@@ -622,6 +632,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   extension_local_path_install: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
+  versioned_workspace_extensions: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
   workspace_persisted_transcript: {
     standing: 'managed',
     evidence: 'surface:TRANSCRIPT_QUERY',
@@ -648,6 +661,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_pr_refresh: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request refresh',
+  ),
+  session_pr_actions: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request write actions',
   ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
@@ -686,6 +702,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   },
   session_search_stream: LEGACY_ONLY(
     'scans the legacy daemon local chats dir; Managed has no local transcript store to search',
+  ),
+  session_automatic_memory_opt_out: NO_MANAGED_EQUIVALENT(
+    'no Managed per-session automatic memory opt-out policy',
   ),
 };
 
@@ -778,6 +797,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_EXECUTION_AUTHORIZE',
   'STORE_LIFECYCLE_AUTHORIZE',
   'STORE_RECOVERY_BLOCK',
+  'STORE_RECOVERY_IMAGE_GET',
+  'STORE_RECOVERY_IMAGE_PUBLISH',
   'STORE_RESOURCE_GET',
   'STORE_RESOURCE_ALLOCATE',
   'STORE_RESOURCE_UPLOAD',

@@ -410,6 +410,8 @@ vi.mock('./StreamingStatus', () => ({
           props.startedAt === undefined ? 'none' : String(props.startedAt)
         }
         data-has-active-prompt={String(props.hasActivePrompt === true)}
+        data-background-label={props.backgroundLabel}
+        data-background-kind={props.backgroundKind}
         data-has-cancel={String(typeof props.onCancel === 'function')}
       >
         <button
@@ -3465,6 +3467,34 @@ describe('ChatPane', () => {
     expect(testid('pane-messages')?.getAttribute('data-approval')).toBe('no');
   });
 
+  it('queues async answers only in a writable pane without occupying the composer', async () => {
+    streamingStateValue = 'responding';
+    const options = ['May', 'June'].map((s) => ({ label: s, description: s }));
+    transcriptBlocksMock = [
+      {
+        kind: 'tool',
+        toolName: 'ask_user_question_async',
+        toolCallId: 'question-1',
+        status: 'completed',
+        rawInput: {
+          questions: [{ header: 'Range', question: 'Month?', options }],
+        },
+      },
+    ];
+    render({ readOnly: true });
+    expect(testid('ask-approval')).toBeNull();
+    rerender();
+    expect(testid('ask-approval')).not.toBeNull();
+    expect(testid('pane-dialogopen')?.textContent).toBe('false');
+    expect(testid('pane-running')?.textContent).toBe('true');
+    const { onConfirm } = latestAskUserQuestionProps;
+    await onConfirm('question-1', 'submit', { 0: 'June' });
+    expect(enqueuePrompt).toHaveBeenCalledOnce();
+    expect(sendQueuedPromptNow).not.toHaveBeenCalled();
+    expect(submitPermission).not.toHaveBeenCalled();
+    expect(insertText).not.toHaveBeenCalled();
+  });
+
   it('invokes onClose from the header close button', () => {
     const onClose = vi.fn();
     render({ onClose });
@@ -4573,6 +4603,23 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     // the daemon still has an active prompt, so cancel genuinely works.
     expect(testid('pane-running')!.textContent).toBe('true');
     expect(status!.getAttribute('data-has-cancel')).toBe('true');
+  });
+
+  it('forwards backgroundTurn label and kind to StreamingStatus', () => {
+    streamingStateValue = 'responding';
+    connectionState.backgroundTurn = {
+      turnId: 'turn-peer-pane',
+      taskId: 'task-peer-pane',
+      kind: 'peer',
+      startedAt: 10,
+      label: 'Message from another session (qwen-code-9f): ready',
+    };
+    render({ onError: vi.fn() });
+    const status = testid('pane-streaming');
+    expect(status?.getAttribute('data-background-kind')).toBe('peer');
+    expect(status?.getAttribute('data-background-label')).toBe(
+      'Message from another session (qwen-code-9f): ready',
+    );
   });
 
   it('keeps the pane idle without a daemon active prompt', () => {
@@ -5986,7 +6033,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         const btn = document.querySelector<HTMLButtonElement>(
           '[data-testid="autofix-pr-action"]',
         );
-        expect(btn?.textContent).toBe('Autofix');
+        expect(btn?.textContent).toBe('Watch and fix');
         await act(async () => {
           btn!.click();
           await Promise.resolve();

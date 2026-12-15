@@ -9,12 +9,12 @@ import {
   clearChannelMemory,
   getChannelMemoryRevision,
   listChannelMemoryEntries,
-  nextFireTime,
   readChannelMemory,
-  recordChannelMemoryRecallMetrics,
   removeChannelMemoryEntries,
   updateChannelMemoryEntry,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/memory/channel-memory.js';
+import { recordChannelMemoryRecallMetrics } from '@qwen-code/qwen-code-core/telemetry/metrics.js';
+import { nextFireTime } from '@qwen-code/qwen-code-core/utils/cronParser.js';
 import { loadSettings } from '../../config/settings.js';
 import { resolveLanguage, resolveLanguageSetting } from '../../i18n/index.js';
 import { scrubAndReportInheritedLoaderEnv } from '../../config/shared-env-keys.js';
@@ -1147,18 +1147,28 @@ export async function runChannelDaemonWorker(
           // the candidate set by contract, so it takes the same fallback.
           // A superseded session (409 worktree_session_superseded) is never
           // restored again — the worktree reset severed it permanently. The
-          // interrupted-worktree shapes (409 worktree_marker_missing /
-          // worktree_reset_interrupted) do not converge under a RESUME retry
-          // — the repair is a worktree-reset retry — so deferring them would
-          // dead-letter after the horizon without ever falling back. All of
-          // them are gone for delivery purposes, not retry-later backpressure.
+          // worktree integrity shapes (409 worktree_marker_missing /
+          // worktree_reset_interrupted / worktree_checkout_missing /
+          // worktree_sidecar_missing / worktree_sidecar_foreign_workspace /
+          // worktree_sidecar_invalid / worktree_sidecar_path_invalid /
+          // worktree_marker_invalid) do not converge under a RESUME retry —
+          // the repair is a worktree-reset retry or session cleanup — so
+          // deferring them would dead-letter after the horizon without ever
+          // falling back. All of them are gone for delivery purposes, not
+          // retry-later backpressure.
           if (
             status === 404 ||
             (status === 409 &&
               (code === 'session_archived' ||
                 code === 'worktree_session_superseded' ||
                 code === 'worktree_marker_missing' ||
-                code === 'worktree_reset_interrupted'))
+                code === 'worktree_reset_interrupted' ||
+                code === 'worktree_checkout_missing' ||
+                code === 'worktree_sidecar_missing' ||
+                code === 'worktree_sidecar_foreign_workspace' ||
+                code === 'worktree_sidecar_invalid' ||
+                code === 'worktree_sidecar_path_invalid' ||
+                code === 'worktree_marker_invalid'))
           ) {
             throw new BoundSessionGoneError(sessionId);
           }

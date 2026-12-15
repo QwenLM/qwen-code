@@ -9,6 +9,13 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
+  'autofixPr.action.start': 'Watch and fix',
+  'autofixPr.action.startHint': (v) =>
+    `Watch PR #${v?.['number'] ?? ''} in a new session to automatically fix CI failures, address review feedback, and resolve merge conflicts`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Watch PR #${v?.['number'] ?? ''} in this session to automatically fix CI failures, address review feedback, and resolve merge conflicts`,
+  'autofixPr.menu.start': (v) =>
+    `Watch and fix PR #${v?.['number'] ?? ''} in this session`,
   'sessionWatch.short.watching': 'Watch',
   'sessionWatch.short.fixing': 'Fix',
   'sessionWatch.short.retrying': 'Retry',
@@ -36,6 +43,62 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     `Refreshing PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed':
     'Refresh failed. Showing the previous snapshot.',
+  'sidebar.sessionPrActionsMenu': 'PR actions',
+  'sidebar.sessionPrActionsMenuFor': (v) =>
+    `Actions for PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranch': 'Update branch',
+  'sidebar.sessionPrUpdatingBranch': 'Updating…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `Update branch for PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranchConflictHint':
+    'Resolve merge conflicts locally first',
+  'sidebar.sessionPrUpdateBranchSucceeded': 'Branch updated.',
+  'sidebar.sessionPrUpdateBranchFailed': 'Update branch failed.',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `Update branch for PR #${v?.['number'] ?? ''}?`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    'Merging the base branch on GitHub triggers a new CI run and may dismiss existing approvals depending on repository rules.',
+  'sidebar.sessionPrUpdateBranchConfirmAction': 'Update branch',
+  'sidebar.sessionPrDismissReview': 'Dismiss review…',
+  'sidebar.sessionPrDismissReviewMenu': 'Dismiss requested changes…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `Dismiss requested changes on PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewDesc':
+    'Select the blocking reviews to dismiss and enter a reason recorded on GitHub.',
+  'sidebar.sessionPrDismissReviewLoading': 'Loading blocking reviews…',
+  'sidebar.sessionPrDismissReviewLoadFailed':
+    'Could not load blocking reviews.',
+  'sidebar.sessionPrDismissReviewRetry': 'Retry',
+  'sidebar.sessionPrDismissReviewEmpty':
+    'No active "changes requested" reviews remain on this PR.',
+  'sidebar.sessionPrDismissReviewTerminal': 'This PR is no longer open.',
+  'sidebar.sessionPrDismissReviewTruncated':
+    'Showing the 50 most recent opinionated reviews.',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `Outdated commit ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `Current commit ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `Acting as @${v?.['login'] ?? ''} on GitHub`,
+  'sidebar.sessionPrDismissReviewReasonLabel': 'Dismissal reason',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder':
+    'Explain why the requested changes are being dismissed…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': 'Addressed in latest commit',
+  'sidebar.sessionPrDismissReviewPresetOutdated': 'Review is outdated',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking': 'No longer blocking merge',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    v?.['count'] === 1
+      ? 'Dismiss 1 review'
+      : `Dismiss ${v?.['count'] ?? 0} reviews`,
+  'sidebar.sessionPrDismissReviewSubmitting': 'Dismissing…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    v?.['count'] === 1
+      ? 'Dismissed 1 review.'
+      : `Dismissed ${v?.['count'] ?? 0} reviews.`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `Dismissed ${v?.['dismissed'] ?? 0}; ${v?.['failed'] ?? 0} failed.`,
+  'sidebar.sessionPrDismissReviewFailed': 'Dismiss failed.',
+  'sidebar.sessionPrActionCancel': 'Cancel',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `Checks pending (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
@@ -70,6 +133,13 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'autofixPr.action.start': '监视并修复',
+  'autofixPr.action.startHint': (v) =>
+    `在新会话中持续监视 PR #${v?.['number'] ?? ''}，自动修复 CI 失败、处理评审意见并解决合并冲突`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `在本会话中持续监视 PR #${v?.['number'] ?? ''}，自动修复 CI 失败、处理评审意见并解决合并冲突`,
+  'autofixPr.menu.start': (v) =>
+    `在本会话中监视并修复 PR #${v?.['number'] ?? ''}`,
   'sessionWatch.short.watching': '监视',
   'sessionWatch.short.fixing': '修复',
   'sessionWatch.short.retrying': '重试',
@@ -96,6 +166,53 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `正在刷新 PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': '刷新失败，仍显示上一份快照。',
+  'sidebar.sessionPrActionsMenu': 'PR 操作',
+  'sidebar.sessionPrActionsMenuFor': (v) => `PR #${v?.['number'] ?? ''} 操作`,
+  'sidebar.sessionPrUpdateBranch': '更新分支',
+  'sidebar.sessionPrUpdatingBranch': '正在更新…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `更新 PR #${v?.['number'] ?? ''} 分支`,
+  'sidebar.sessionPrUpdateBranchConflictHint': '存在合并冲突，请先在本地解决',
+  'sidebar.sessionPrUpdateBranchSucceeded': '分支已更新。',
+  'sidebar.sessionPrUpdateBranchFailed': '更新分支失败。',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `确认更新 PR #${v?.['number'] ?? ''} 分支？`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    '在 GitHub 上合并目标分支会触发新一轮 CI，并可能因仓库规则使现有批准失效。',
+  'sidebar.sessionPrUpdateBranchConfirmAction': '确认更新',
+  'sidebar.sessionPrDismissReview': '解除修改请求…',
+  'sidebar.sessionPrDismissReviewMenu': '解除修改请求…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `解除 PR #${v?.['number'] ?? ''} 的修改请求`,
+  'sidebar.sessionPrDismissReviewDesc':
+    '勾选要解除的阻断评审，并填写将记录在 GitHub 上的原因。',
+  'sidebar.sessionPrDismissReviewLoading': '正在加载阻断评审…',
+  'sidebar.sessionPrDismissReviewLoadFailed': '无法加载阻断评审。',
+  'sidebar.sessionPrDismissReviewRetry': '重试',
+  'sidebar.sessionPrDismissReviewEmpty':
+    '当前已没有处于“需要修改”状态的阻断评审。',
+  'sidebar.sessionPrDismissReviewTerminal': '此 PR 已不再处于打开状态。',
+  'sidebar.sessionPrDismissReviewTruncated': '仅展示最近 50 条意见评审。',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `基于旧提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `基于当前提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `将以 @${v?.['login'] ?? ''} 身份在 GitHub 上执行`,
+  'sidebar.sessionPrDismissReviewReasonLabel': '解除原因',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder': '说明为何解除该修改请求…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': '已在最新提交中修复',
+  'sidebar.sessionPrDismissReviewPresetOutdated': '评审意见已过时',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking': '不再阻断合并',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    `解除 ${v?.['count'] ?? 0} 条评审`,
+  'sidebar.sessionPrDismissReviewSubmitting': '正在解除…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    `已解除 ${v?.['count'] ?? 0} 条修改请求。`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `已解除 ${v?.['dismissed'] ?? 0} 条，另有 ${v?.['failed'] ?? 0} 条失败。`,
+  'sidebar.sessionPrDismissReviewFailed': '解除评审失败。',
+  'sidebar.sessionPrActionCancel': '取消',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `检查待完成（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
@@ -126,6 +243,13 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
+  'autofixPr.action.start': 'Следить и исправлять',
+  'autofixPr.action.startHint': (v) =>
+    `Следить за PR #${v?.['number'] ?? ''} в новой сессии, автоматически исправлять ошибки CI, обрабатывать замечания и разрешать конфликты слияния`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Следить за PR #${v?.['number'] ?? ''} в этой сессии, автоматически исправлять ошибки CI, обрабатывать замечания и разрешать конфликты слияния`,
+  'autofixPr.menu.start': (v) =>
+    `Следить за PR #${v?.['number'] ?? ''} и исправлять его в этой сессии`,
   'sessionWatch.short.watching': 'Слеж.',
   'sessionWatch.short.fixing': 'Испр.',
   'sessionWatch.short.retrying': 'Ещё',
@@ -154,6 +278,60 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     `Обновление PR №${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed':
     'Не удалось обновить. Показан предыдущий снимок.',
+  'sidebar.sessionPrActionsMenu': 'Действия с PR',
+  'sidebar.sessionPrActionsMenuFor': (v) =>
+    `Действия с PR №${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranch': 'Обновить ветку',
+  'sidebar.sessionPrUpdatingBranch': 'Обновление…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `Обновить ветку PR №${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranchConflictHint':
+    'Сначала разрешите конфликты слияния локально',
+  'sidebar.sessionPrUpdateBranchSucceeded': 'Ветка обновлена.',
+  'sidebar.sessionPrUpdateBranchFailed': 'Не удалось обновить ветку.',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `Обновить ветку PR №${v?.['number'] ?? ''}?`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    'Слияние базовой ветки на GitHub запустит новые проверки CI и может сбросить текущие одобрения в зависимости от правил репозитория.',
+  'sidebar.sessionPrUpdateBranchConfirmAction': 'Обновить ветку',
+  'sidebar.sessionPrDismissReview': 'Снять замечания…',
+  'sidebar.sessionPrDismissReviewMenu': 'Снять запрос правок…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `Снять запрос правок для PR №${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewDesc':
+    'Выберите блокирующие ревью для снятия и укажите причину для журнала GitHub.',
+  'sidebar.sessionPrDismissReviewLoading': 'Загрузка блокирующих ревью…',
+  'sidebar.sessionPrDismissReviewLoadFailed':
+    'Не удалось загрузить блокирующие ревью.',
+  'sidebar.sessionPrDismissReviewRetry': 'Повторить',
+  'sidebar.sessionPrDismissReviewEmpty':
+    'Активных ревью с запросом правок больше нет.',
+  'sidebar.sessionPrDismissReviewTerminal': 'Этот PR больше не открыт.',
+  'sidebar.sessionPrDismissReviewTruncated':
+    'Показаны последние 50 ревью с оценкой.',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `Устаревший коммит ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `Текущий коммит ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `Действие от имени @${v?.['login'] ?? ''} на GitHub`,
+  'sidebar.sessionPrDismissReviewReasonLabel': 'Причина снятия',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder':
+    'Объясните, почему запрос правок снимается…',
+  'sidebar.sessionPrDismissReviewPresetAddressed':
+    'Исправлено в последнем коммите',
+  'sidebar.sessionPrDismissReviewPresetOutdated': 'Ревью устарело',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking':
+    'Больше не блокирует слияние',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    `Снять ревью (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrDismissReviewSubmitting': 'Снятие…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    `Снято ревью: ${v?.['count'] ?? 0}.`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `Снято: ${v?.['dismissed'] ?? 0}; ошибок: ${v?.['failed'] ?? 0}.`,
+  'sidebar.sessionPrDismissReviewFailed': 'Не удалось снять ревью.',
+  'sidebar.sessionPrActionCancel': 'Отмена',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `Проверки ожидаются (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>

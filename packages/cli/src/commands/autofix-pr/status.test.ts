@@ -944,7 +944,10 @@ describe('runStatus', () => {
 
   it('runStatusAsync matches runStatus({ git: false }) across valid watches, gate cursors, fix markers, and unreadable entries', async () => {
     commitBase();
-    const p7 = write(7, { preparedAt: '2026-10-20T00:00:00.000Z' });
+    const p7 = write(7, {
+      preparedAt: '2026-10-20T00:00:00.000Z',
+      autonomous: true,
+    });
     writeGateCursor(p7.gatePath, {
       version: 1,
       host: 'github.com',
@@ -999,5 +1002,35 @@ describe('runStatus', () => {
     expect(
       asyncSnap.observedFileSigs.some((s) => s.path === p8.statePath),
     ).toBe(true);
+  });
+
+  it('includes the user settings file signature so settings edits invalidate cached watch status', async () => {
+    commitBase();
+    write(7, { preparedAt: '2026-10-20T00:00:00.000Z' });
+    const qwenHome = realpathSync(
+      mkdtempSync(join(tmpdir(), 'autofix-status-profile-')),
+    );
+    const savedQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      const settingsPath = join(qwenHome, 'settings.json');
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({ autofixPr: { maxPushes: 7 } }),
+      );
+      const snap = await runStatusAsync({
+        roots: [repo],
+        session: null,
+        preVouched: true,
+      });
+      expect(snap.outcome.watches[0]?.maxPushes).toBe(7);
+      expect(snap.observedFileSigs.some((s) => s.path === settingsPath)).toBe(
+        true,
+      );
+    } finally {
+      if (savedQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = savedQwenHome;
+      rmSync(qwenHome, { recursive: true, force: true });
+    }
   });
 });

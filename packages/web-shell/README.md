@@ -53,6 +53,9 @@ const shell = renderManagedAgentWebShell(container, {
 也在发布产物之外）。
 `navigationTarget` / `archivedNavigationTarget` 指向 shell 容器之外的宿主插槽时，
 入口会把列表包进带作用域标记的容器并同步主题变量，宿主无需自行引入 CSS。
+宿主通过外部类名或样式表切换主题时，请在样式生效后更新 `tokenSyncKey`（字符串或数字），
+两个插槽会重新读取根节点的 CSS 变量并清除已移除的变量，详见
+[托管宿主导航与空会话设计](../../docs/design/managed-host-slots.zh-CN.md)。
 自定义 provider 的 `storageKey` 必须包含租户/账号身份；切换身份时更换 provider 与
 storageKey，旧 scope 沿用的 ID 会先丢弃，再由宿主显式给出新选择。详见
 [宿主接入设计](../../docs/design/2026-10-29-managed-host-webshell.zh-CN.md)。
@@ -93,9 +96,12 @@ Shell 执行。卡片区分执行、捕获与交付状态，面板按固定版�
 支持 `showSaveFilePicker` 的浏览器默认把下载流直接写入用户选择的文件。其他宿主
 可提供 `saveArtifact(artifact, { signal, openStream })` 回调，在用户操作中取得
 可写目标后调用 `openStream()`，再用带 `signal` 的 `pipeTo` 保存。导出的
-`ManagedArtifactSave` 定义这一接口。回调必须传播取消和失败，并保持背压；不要用
-`blob()`/`arrayBuffer()` 聚合完整下载，也不要把 token 放进 URL。没有流式保存能力
-时只提供有界读取，并明确显示下载不可用。
+`ManagedArtifactSave` 定义这一接口。自定义宿主回调必须传播取消和失败，并保持背压；
+不要用 `blob()`/`arrayBuffer()` 聚合无界下载，也不要把 token 放进 URL。在不支持
+`showSaveFilePicker` 且未提供自定义 `saveArtifact` 的浏览器中，Web Shell 仅对不超过
+16 MiB（`MAX_MANAGED_BROWSER_BLOB_DOWNLOAD_BYTES`）的产物提供受长度校验与取消控制的
+内存 Blob 回退下载；超过 16 MiB 的产物会保留分页阅读并提示需要流式保存能力。没有任意
+浏览器/宿主保存能力时则继续明确显示下载不可用。
 
 ## 最近会话排序
 
@@ -105,6 +111,10 @@ Shell 执行。卡片区分执行、捕获与交付状态，面板按固定版�
 “最近活动” (`updatedAt`) 或“最近提问”偏好继续保留，归档页的“更新时间”排序
 保持不变。旧 daemon 不接收新排序参数，继续使用既有更新时间排序；多主机列表
 按每个主机自己的能力和偏好选择。
+
+主机宣告 `session_created_at_sort` 时，可选择按创建时间倒序排列 (`createdAt`)。
+给已有会话发消息只更新状态，不改变它的位置。连接不支持该选项的主机时，
+侧栏保留已保存的偏好，并临时使用该主机的默认排序。
 
 ## 更新
 
@@ -507,10 +517,11 @@ export function QwenCodePanel() {
 ```
 
 嵌入宿主可以通过 `sessionAdapter` 接管独立会话的创建、恢复和常规 prompt 提交。
+工作区会话由宿主传入工作区选择器和显式声明 `supportsWorkspace: true` 的 `WebShellWorkspaceSessionAdapter`。
 适配器客户端必须提供 `capabilities()`，可按需提供品牌。宿主通过实时事件和恢复历史
 提供已受理的用户消息，并在最后一批会话事件发出后结束 `completion`。导航离开后的
-提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，工作区会话沿用
-daemon 路由。详见[独立会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
+提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，未启用适配器的工作区会话沿用
+daemon 路由。详见[会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
 
 ### 2. 共享 Provider 接入（纯消费者）
 
@@ -797,7 +808,7 @@ daemon 参数的完整含义和配置方式见
 | 属性                           | 类型                                                                                                                                  | 说明                                                                                                                                                                         |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `onSessionIdChange`            | `(sessionId: string \| undefined, workspaceId?: string, workspaceCwd?: string, sessionContext?: DaemonProductSessionContext) => void` | 当前 session、工作区或显式产品上下文变化时触发；standalone 和 Live 通过第四个参数上报                                                                                        |
-| `onRefreshModels`              | `({ workspaceCwd: string, sessionId?: string }) => void \| Promise<void>`                                                             | 用户刷新模型选择器时先调用；宿主可拉取并保存平台目录。未提供或返回空值都会继续重载 Qwen 模型目录并回读当前列表；拒绝则保留旧列表并显示错误。不会自动切换模型或通知其他页面。 |
+| `onRefreshModels`              | `({ workspaceCwd: string, sessionId?: string }) => void \| Promise<void>`                                                             | 支持重载的工作区每次打开输入框模型选择器或手动刷新模型对话框时调用。等待宿主同步后重载 Qwen 模型目录，未配置时直接重载。失败保留旧列表并允许重试。刷新不会切换当前选中模型。 |
 | `onPickWorkspaceDirectory`     | `WebShellWorkspaceDirectoryPicker`                                                                                                    | 可选。接入宿主的 daemon 目录选择器，优先于原生选择器；见 [宿主目录选择](#宿主目录选择)。                                                                                     |
 | `onSessionCreated`             | `(sessionId: string) => Promise<void> \| void`                                                                                        | 新 session 创建后触发；完成前会阻塞 session 初始化和 prompt 提交，最长等待 30 秒                                                                                             |
 | `theme`                        | `'dark' \| 'light'`                                                                                                                   | UI 主题，默认 `dark`                                                                                                                                                         |
@@ -814,7 +825,7 @@ daemon 参数的完整含义和配置方式见
 | `onAssistantTurnSettled`       | `(event: WebShellAssistantTurnSettledEvent) => void`                                                                                  | daemon 权威终态提交后触发；多个 provider 可能重复上报，宿主按 `(sessionId, promptId)` 去重                                                                                   |
 | `settings`                     | `WebShellSettingsOptions`                                                                                                             | 可选。控制原生 `/settings` 页面的呈现；见 [原生设置呈现](#原生设置呈现)。                                                                                                    |
 | `composerVariant`              | `'default' \| 'simple'`                                                                                                               | 输入框展示模式；默认 `default`，`simple` 使用胶囊形简洁输入框，适用于主聊天、分屏和侧任务。                                                                                  |
-| `composerGlowEnabled`          | `boolean`                                                                                                                             | 输入框的聚焦光晕和按键动画。默认开启，传入 `false` 时关闭。                                                                                                                  |
+| `composerGlowEnabled`          | `boolean`                                                                                                                             | 输入框的聚焦光晕和按键动画。默认关闭，传入 `true` 时开启。                                                                                                                   |
 | `showToolCalls`                | `boolean`                                                                                                                             | 是否展示用户消息旁的工具调用入口；默认 `false`，独立页面设置为 `true`。                                                                                                      |
 | `channelSetupTypes`            | `readonly string[]`                                                                                                                   | 按渠道类型筛选新增连接入口。见[渠道配置入口](#渠道配置入口)。                                                                                                                |
 | `modelManagement`              | `WebShellModelManagementOptions`                                                                                                      | 可选。控制 WebShell 内模型新增/删除交互，默认均允许；见 [模型增删交互](#模型增删交互)。                                                                                      |
@@ -923,6 +934,11 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 中性灰。简洁录音／转写时，语音控件占据胶囊整行以容纳波形、计时和停止操作，暂时
 隐藏编辑区、加号、模式和提交控件但不卸载编辑器，结束后恢复。高级／默认录音展示
 保持原样。
+
+触屏设备轻触简洁输入区即可打字，编辑区展开到按钮上方，聚焦或有文字时保持展开，
+清空并失焦后恢复单行。听写可用时，在未聚焦的空白输入区按住 300 毫秒开始录音，
+松手后转写填入草稿，确认后再发送。独立麦克风按钮保留原来的点按或按住设置。
+
 触屏设备可通过语音／发送左侧的设置图标直接“切换至高级模式”，原地使用现有完整
 移动端输入框，再通过原语音控件前的返回图标“切换至简洁模式”，顺序为返回 →
 麦克风 → 发送，让麦克风紧挨发送。高级模式除返回
@@ -1160,7 +1176,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 `WebShellSettingsOptions.includeItems` 与 `excludeItems` 接受 `WebShellSettingItemId` 值。可导入 `WEB_SHELL_SETTING_ITEM_IDS` 获取受支持的只读列表。这些 ID 是经过整理的别名，而不是 daemon 的配置路径：`setting:language` 对应语言控件（界面语言），`setting:output-language` 对应模型输出语言（用户作用域，仅用户标签页显示），`setting:fast-model` 对应快速模型选择器。即使内部 schema 路径变化，别名也保持稳定。未知的运行时 ID 不匹配任何条目；配置白名单后，尚无公开别名的字段也会隐藏。
 
-前端内置块有自己的 ID：`builtin:chat-width`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
+前端内置块有自己的 ID：`builtin:chat-width`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
 
 归档会话管理位于 **设置 → 归档会话**，直接展示现有归档列表及工作区分组；侧边栏不再常驻“已归档”区块。只有进入该分类时才加载归档，离开后停止相关订阅。该分类沿用原有侧边栏归档功能的能力限制，禁用侧边栏的嵌入宿主不展示此分类；可通过 `builtin:archived-sessions` 控制其设置入口。嵌入宿主需在 `sidebar.footer.items` 中提供 `settings`，使用设置白名单时需加入 `builtin:archived-sessions`；既有白名单升级后不会自动加入该入口，隐藏设置入口或排除此分类会隐藏归档管理界面，底层归档 API 不受影响。支持来源元数据时，归档页内可独立切换任务／频道，不改变侧边栏活跃会话的筛选。
 
@@ -1186,7 +1202,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 ```
 
 公共类型 `WebShellModelManagementOptions` 的两个字段独立控制，省略均为 `true`。
-`allowAdd: false` 隐藏新增按钮和 `/auth` 建议，并在主窗口、欢迎页、分屏和侧任务中拦截手动输入的 `/auth` 及其别名 `/connect`、`/login`。输入框提交时，拦截位于宿主 `onSlashCommand` 回调之后、隐藏命令转发之前，宿主回调返回 `true` 即可接管；消息编辑、重试和侧任务初始发送不调用该回调。命令快照就绪后，daemon 命令按解析身份判断，同名项目/用户命令可保留；App 本地 `/auth` 路由仍是配置弹框入口。快照未就绪时，输入框保守拒绝配置命令名称；侧任务保留这类初始提示词等待加载，五秒后提示等待状态，信息到达后重新检查。添加模型弹框无法打开或保存。
+`allowAdd: false` 隐藏新增按钮和 `/auth` 建议，并在主窗口、欢迎页、分屏和侧任务中拦截手动输入的 `/auth`（含别名 `/connect`、`/login`）以及通过 `/config` 写入 `model.name`、`model.baseUrl` 或 `security.auth.*`（含布尔开关 `/config security.auth.useExternal`）的命令；只读 `/config` 查询及其他设置写入不受影响。输入框提交时，拦截位于宿主 `onSlashCommand` 回调之后、隐藏命令转发之前，宿主回调返回 `true` 即可接管；消息编辑、重试和侧任务初始发送不调用该回调。命令快照就绪后，daemon 命令按解析身份判断，同名项目/用户命令可保留；App 本地 `/auth` 路由仍是配置弹框入口。快照未就绪时，输入框保守拒绝配置命令名称；侧任务保留这类初始提示词等待加载，五秒后提示等待状态，信息到达后重新检查。添加模型弹框无法打开或保存。
 `allowDelete: false` 隐藏模型删除按钮并阻止删除动作。模型列表、当前标识、选择、`/model`、参数编辑及会话 `/delete` 保持原行为。
 
 动态收紧策略会关闭相关弹框或确认，之后的浏览器队列发送读取最新策略。已交给 SDK/daemon 的请求不能由 props 撤销。恢复允许不会重新打开旧弹框。
@@ -1207,7 +1223,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 />
 ```
 
-提示层由 Web Shell 渲染为卡片：模型名作为标题，`tooltip` 作为说明。需要按钮（例如引导授权）时，使用 `mountUnavailableModelTooltip`；宿主只填标题下方的内容。公开载荷只有纯数据和一个 `HTMLElement`，Solid 或原生 DOM 宿主不必构造 React 元素：
+Web Shell 将提示层渲染成宽度最多为 240 px 的可滚动卡片，在标题行显示模型名和「已禁用」标记，在下方显示 `tooltip`。需要引导授权等交互时，宿主用 `mountUnavailableModelTooltip` 填充标题下方的内容。公开载荷包含纯数据和一个 `HTMLElement`，Solid 和原生 DOM 宿主可直接使用：
 
 ```js
 import { render } from 'solid-js/web';
@@ -1272,9 +1288,31 @@ const modelPicker: WebShellModelPickerOptions = {
 ```
 
 将上面的 `modelPicker` 传给 `WebShell` 或 `WebShellWithProviders`。示例模型和
-`0.5×` 为虚构展示数据。桌面浮层中的头部位于搜索框上方，模型列表进入思考参数
-子菜单时，头部随列表进入。底部面板的搜索框固定在滚动区上方，头部放在模型列表
-的最前面，随模型行滚动。`currentModelId` 始终来自所属输入框实际选中的模型。
+`0.5×` 为虚构展示数据。打开选择器时直接展示模型列表。列表去重后超过 8 行
+（含不可用模型）时在顶部显示搜索框。搜索框和底部的思考强度入口保持固定，
+宿主头部位于滚动列表最前面。`currentModelId` 始终来自所属输入框实际选中的模型。
+
+Web Shell 在模型行左侧显示模型图标或勾号，在不可用行末尾显示锁。宿主可以在
+行内容中使用 `data-web-shell-model-new` 标记新模型标签，用
+`data-web-shell-model-rate` 标记右对齐的倍率（例如「错峰 · 0.8×」）。
+在 `overlayContainer` 内使用 `data-web-shell-model-pricing` 可套用计费卡片样式。
+宿主负责文案、定位和当前时段判断。全天计费只需一个 `dl`，省略 `aria-current` 和 `em`。
+
+```html
+<div data-web-shell-model-pricing>
+  <strong>Credits 消耗系数</strong>
+  <span>Asia/Shanghai</span>
+  <dl aria-current="time">
+    <dt>08:00 – 22:00</dt>
+    <dd>0.8×</dd>
+    <dd><em>当前</em></dd>
+  </dl>
+  <dl aria-current="false">
+    <dt>22:00 – 次日 08:00</dt>
+    <dd>0.5×</dd>
+  </dl>
+</div>
+```
 
 map 的值是可重复挂载的工厂。同一个模型出现在不同输入框时会分别调用，不能共享
 一个 DOM 节点。key 必须与选择器的原始 id 完全一致；未知 key 不会增加模型条目。

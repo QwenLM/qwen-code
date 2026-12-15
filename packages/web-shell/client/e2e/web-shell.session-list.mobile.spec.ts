@@ -4,6 +4,7 @@ import {
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
 import {
+  FIXED_CAPTURE_TIME,
   gotoSession,
   installScenario,
   resolveBaseURL,
@@ -75,6 +76,167 @@ async function closeMenuWithEscape(menu: Locator) {
   await menu.press('Escape');
 }
 
+test('Detailed session rows keep PR actions and time on one metadata line @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createSessionListDensityScenario();
+  const session = scenario.sessions[0]!;
+  session.worktree = {
+    slug: 'wt',
+    path: '/tmp/wt',
+    branch: 'feat/'.repeat(50) + 'restore',
+  };
+  session.needsContinuation = true;
+  scenario.sessions.push(
+    {
+      sessionId: 'branch-only',
+      workspaceCwd: session.workspaceCwd,
+      displayName: 'branch-only',
+      updatedAt: new Date(
+        FIXED_CAPTURE_TIME.getTime() - 45 * 60_000,
+      ).toISOString(),
+      worktree: {
+        slug: 'wt-nav',
+        path: '/tmp/wt-nav',
+        branch: 'fix/web-shell-mobile-navigation',
+      },
+    },
+    {
+      sessionId: 'continue-only',
+      workspaceCwd: session.workspaceCwd,
+      displayName: 'continue-only',
+      updatedAt: new Date(
+        FIXED_CAPTURE_TIME.getTime() - 50 * 60_000,
+      ).toISOString(),
+      needsContinuation: true,
+    },
+    {
+      sessionId: 'plain',
+      workspaceCwd: session.workspaceCwd,
+      displayName: 'plain',
+      updatedAt: new Date(
+        FIXED_CAPTURE_TIME.getTime() - 60 * 60_000,
+      ).toISOString(),
+    },
+    { ...session, sessionId: 'older', displayName: 'older' },
+  );
+  session.updatedAt = new Date(
+    FIXED_CAPTURE_TIME.getTime() - 42 * 60_000,
+  ).toISOString();
+  await page.addInitScript(() =>
+    localStorage.setItem('web-shell:session-layout', 'detailed'),
+  );
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  const title = page
+    .locator('[data-web-shell-session-title]:visible')
+    .filter({ hasText: LONG_SESSION_TITLE })
+    .first();
+  const row = title.locator('..');
+  const meta = row.locator('[data-web-shell-session-secondary-meta]');
+  await expect(meta.locator('time')).toBeVisible();
+  await expect(meta.locator('time')).toHaveText('42m');
+  await expect(meta.locator('time')).toHaveAttribute('title', '42 min ago');
+  const branch = meta.locator('[data-web-shell-session-worktree]');
+  await expect(branch).toHaveAttribute('title', 'feat/'.repeat(50) + 'restore');
+  expect(
+    await branch.evaluate((el) => {
+      const text = el.querySelector('bdi bdi')!.firstChild!;
+      const tail = document.createRange();
+      tail.setStart(text, text.textContent!.length - 4);
+      tail.setEnd(text, text.textContent!.length);
+      const box = tail.getBoundingClientRect();
+      const bounds = el.getBoundingClientRect();
+      return (
+        box.width > 0 &&
+        box.left >= bounds.left &&
+        box.right <= bounds.right + 1
+      );
+    }),
+  ).toBe(true);
+  expect(
+    await meta.evaluate((el) => {
+      const badge = el.querySelector('[data-web-shell-session-worktree]')!;
+      const time = el.querySelector('time')!;
+      return (
+        time.getBoundingClientRect().left - badge.getBoundingClientRect().right
+      );
+    }),
+  ).toBeGreaterThanOrEqual(6);
+  expect(
+    await meta
+      .locator('time')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  await expect(meta.locator('[class*="sessionContinuation"]')).toBeVisible();
+  const pr = meta.locator('[data-web-shell-pr-badge]');
+  await expect(pr).toHaveCSS('height', '36px');
+  await expect(row).toHaveCSS('height', '56px');
+  const titles = page.locator(
+    '[data-sidebar-workspace] [data-web-shell-session-title]:visible',
+  );
+  await expect(titles).toHaveCount(5);
+  const branchOnlyBadge = titles
+    .nth(1)
+    .locator('..')
+    .locator('[data-web-shell-session-worktree]');
+  expect((await branchOnlyBadge.boundingBox())!.width).toBeGreaterThan(140);
+  const continueOnlyTime = titles.nth(2).locator('..').locator('time');
+  await expect(continueOnlyTime).toHaveText('50m');
+  await expect(continueOnlyTime).toHaveAttribute('title', '50 min ago');
+  const plainTitle = titles.nth(3);
+  const plainTime = plainTitle.locator('..').locator('time');
+  await expect(plainTime).toHaveText('1h ago');
+  const date = titles.nth(4).locator('..').locator('time');
+  await expect(date).toBeVisible();
+  expect(await date.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  expect((await plainTime.boundingBox())!.x).toBe(
+    (await plainTitle.boundingBox())!.x,
+  );
+  const heading = (await title.boundingBox())!;
+  const badge = (await pr.boundingBox())!;
+  expect(heading.y + heading.height).toBeLessThanOrEqual(badge.y);
+  const time = (await meta.locator('time').boundingBox())!;
+  expect(time.y + time.height / 2 - heading.y - heading.height / 2).toBeCloseTo(
+    21,
+  );
+  expect(
+    await titles.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const sessionRow = node.parentElement!;
+        const line = getComputedStyle(sessionRow, '::before');
+        return [
+          sessionRow.offsetHeight,
+          line.height === '1px' && line.content !== 'none',
+        ];
+      }),
+    ),
+  ).toEqual([
+    [56, false],
+    [56, true],
+    [56, true],
+    [56, true],
+    [56, false],
+  ]);
+  expect(
+    await meta.evaluate((el) => [
+      el.scrollWidth <= el.clientWidth,
+      el.scrollHeight <= el.clientHeight,
+    ]),
+  ).toEqual([true, true]);
+  await pr.tap();
+  await expect(
+    page.locator('[data-web-shell-session-action-sheet]'),
+  ).toBeVisible();
+});
+
 test.describe('Chromium CDP drawer gestures', () => {
   test.skip(
     ({ browserName }) => browserName === 'webkit',
@@ -114,7 +276,7 @@ test.describe('Chromium CDP drawer gestures', () => {
         name: 'Workspace sidebar',
       });
       await expect(sidebar).toBeVisible();
-      await expect(sidebar).toHaveAttribute('data-narrow', '');
+      await expect(sidebar).not.toHaveAttribute('data-narrow');
       await expect(sidebar).not.toHaveAttribute('data-ultra-narrow');
       const wideRow = sidebar
         .locator('[data-web-shell-session-title]')

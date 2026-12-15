@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isUserOnlySetting } from './settings-scope-policy';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import { WEB_SHELL_LANGUAGES, languageLabel } from '../../i18n';
 import { OUTPUT_LANGUAGE_SETTING_KEY } from '../../settings';
@@ -16,8 +17,10 @@ import {
 export type SettingsScope = 'workspace' | 'user';
 export type LocalSettingKey =
   | 'chatWidth'
+  | 'careMode'
   | 'arrowKeyHistory'
-  | 'browserNotifications';
+  | 'browserNotifications'
+  | 'readAloud';
 export type SectionCardKey = 'live' | 'local-control';
 
 type TranslateFn = (
@@ -85,6 +88,9 @@ export function isSettingVisibleInScope(
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY && scope === 'workspace') {
     return false;
   }
+  // Daemon-declared user-only settings (and the legacy fallback for older
+  // daemons) must not render as editable workspace rows that answer 400.
+  if (scope === 'workspace' && isUserOnlySetting(setting)) return false;
   return true;
 }
 
@@ -163,6 +169,31 @@ export function matchesLocalSettingQuery(
   t: TranslateFn,
 ): boolean {
   if (!normalizedQuery) return true;
+  if (localKey === 'careMode') {
+    const terms = [
+      'ui.careMode',
+      'builtin:care-mode',
+      'care mode',
+      '关怀模式',
+      '關懷模式',
+      '老年',
+      '长辈',
+      '适老',
+      '大字',
+      '高对比',
+      'accessibility',
+      'senior',
+      'elderly',
+      'high contrast',
+      t('careMode.title'),
+      t('careMode.description'),
+      t('careMode.feature.largeText'),
+      t('careMode.feature.highContrast'),
+      t('careMode.feature.largeTargets'),
+      t('careMode.feature.visibleActions'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
   if (localKey === 'chatWidth') {
     const terms = [
       'ui.chatWidth',
@@ -178,6 +209,21 @@ export function matchesLocalSettingQuery(
       'ui.arrowKeyHistory',
       t('settings.arrowKeyHistory.label'),
       t('settings.arrowKeyHistory.description'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
+  if (localKey === 'readAloud') {
+    const terms = [
+      'ui.readAloud',
+      'tts',
+      'speech',
+      t('readAloud.settings.title'),
+      t('readAloud.settings.description'),
+      t('readAloud.settings.localOnly'),
+      t('readAloud.settings.localOnlyHint'),
+      t('readAloud.settings.voice'),
+      t('readAloud.settings.voiceAuto'),
+      t('readAloud.settings.rate'),
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }

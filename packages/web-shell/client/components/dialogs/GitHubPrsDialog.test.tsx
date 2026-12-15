@@ -344,7 +344,7 @@ describe('GitHubPrsContent', () => {
     );
     expect(buttons).toHaveLength(2);
     expect(buttons[0]?.textContent).toBe('Watching');
-    expect(buttons[1]?.textContent).toBe('Autofix');
+    expect(buttons[1]?.textContent).toBe('Watch and fix');
     expect(buttons[1]?.className).toContain('prominent');
 
     await act(async () => {
@@ -355,7 +355,7 @@ describe('GitHubPrsContent', () => {
     expect(startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/43',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #43',
+      sessionTitle: 'Watch PR #43',
     });
 
     await act(async () => {

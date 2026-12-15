@@ -16,7 +16,10 @@ import {
   type Span,
 } from '@opentelemetry/api';
 import type { Config } from '../config/config.js';
+import type { HookEventName } from '../hooks/types.js';
 import {
+  MODEL_FAILURE_REASON_ATTRIBUTE,
+  MODEL_FAILURE_REASON_CANCELLED,
   SERVICE_NAME,
   SPAN_HOOK,
   SPAN_INTERACTION,
@@ -27,9 +30,11 @@ import {
   SPAN_TOOL_EXECUTION,
   TOOL_FAILURE_KIND_ATTRIBUTE,
   TOOL_FAILURE_KIND_CANCELLED,
+  sanitizeModelFailureReason,
+  type ModelFailureReason,
   type ToolFailureKind,
 } from './constants.js';
-export type { ToolFailureKind };
+export type { ModelFailureReason, ToolFailureKind };
 import { ApiRequestPhase, recordApiRequestBreakdown } from './metrics.js';
 import { isTelemetrySdkInitialized } from './sdk.js';
 import {
@@ -168,6 +173,8 @@ export interface LLMRequestMetadata {
   errorType?: string;
   /** HTTP status code from the provider error response. */
   errorStatusCode?: number;
+  /** Documented, display-safe failure reason code for non-successful attempts. */
+  failureReason?: ModelFailureReason;
   /** Config reference for Phase 4c metric recording (recordApiRequestBreakdown). */
   config?: Config;
 }
@@ -1040,6 +1047,13 @@ export function endLLMRequestSpan(
       if (metadata.errorStatusCode !== undefined) {
         endAttributes['error_status_code'] = metadata.errorStatusCode;
       }
+      if (metadata.cancelled) {
+        endAttributes[MODEL_FAILURE_REASON_ATTRIBUTE] =
+          MODEL_FAILURE_REASON_CANCELLED;
+      } else if (!metadata.success) {
+        endAttributes[MODEL_FAILURE_REASON_ATTRIBUTE] =
+          sanitizeModelFailureReason(metadata.failureReason);
+      }
     }
 
     spanCtx.span.setAttributes(endAttributes);
@@ -1650,15 +1664,11 @@ export function endToolBlockedOnUserSpan(
 
 // --- Hook Spans ---
 
-export type HookEvent =
-  | 'PreToolUse'
-  | 'PostToolUse'
-  | 'PostToolUseFailure'
-  | 'PostToolBatch';
+export type HookEvent = `${HookEventName}`;
 
 export interface StartHookSpanOptions {
   hookEvent: HookEvent;
-  toolName: string;
+  toolName?: string;
   toolUseId?: string;
   /** PostToolUseFailure only: true when the failure is a user interrupt. */
   isInterrupt?: boolean;
@@ -1710,7 +1720,7 @@ export function startHookSpan(opts: StartHookSpanOptions): Span {
   const attributes: Attributes = {
     ...(sessionId ? { 'session.id': sessionId } : {}),
     hook_event: opts.hookEvent,
-    'tool.name': opts.toolName,
+    ...(opts.toolName !== undefined ? { 'tool.name': opts.toolName } : {}),
   };
   if (opts.toolUseId !== undefined) attributes['tool.use_id'] = opts.toolUseId;
   if (opts.isInterrupt !== undefined)

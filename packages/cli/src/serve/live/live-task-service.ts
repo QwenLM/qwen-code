@@ -5,12 +5,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import {
-  partToString,
-  stripTerminalControlSequences,
-  type ChatRecord,
-  type SessionService,
-} from '@qwen-code/qwen-code-core';
+import { partToString } from '@qwen-code/qwen-code-core/utils/partUtils.js';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
+import type { ChatRecord, SessionService } from '@qwen-code/qwen-code-core';
 import {
   SessionArchivedError,
   SessionNotFoundError,
@@ -38,6 +35,10 @@ import {
 import { listWorkspaceSessionsForResponse } from '../server/session-list.js';
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
 import {
   isCompatibleLiveSessionSource,
   readLoadableLiveConversationMetadata,
@@ -1101,18 +1102,32 @@ export class LiveTaskService {
     prompt: string,
     onAdmitted?: () => void,
   ): Promise<void> {
-    let admitted = false;
-    const turn = bridge.sendPrompt(
+    const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+      bridge,
       sessionId,
-      { sessionId, prompt: [{ type: 'text', text: prompt }] },
-      undefined,
-      {
-        promptId: randomUUID(),
-        onPromptAdmitted: () => {
-          admitted = true;
-          onAdmitted?.();
-        },
-      },
+    );
+    let admitted = false;
+    const turn = withPrimedTranscriptTailUuid(
+      bridge,
+      sessionId,
+      primedTailUuid,
+      () =>
+        bridge.sendPrompt(
+          sessionId,
+          {
+            sessionId,
+            _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+            prompt: [{ type: 'text', text: prompt }],
+          },
+          undefined,
+          {
+            promptId: randomUUID(),
+            onPromptAdmitted: () => {
+              admitted = true;
+              onAdmitted?.();
+            },
+          },
+        ),
     );
     void turn.catch(() => undefined);
     if (!admitted) await turn.then(() => undefined);

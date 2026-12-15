@@ -41,21 +41,29 @@ import {
   STANDALONE_SESSION_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import {
-  createDebugLogger,
-  readSessionPrs,
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
+import {
   SessionIdCaseConflictError,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
+} from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
   SessionTranscriptChangedError,
   SessionWriterError,
   SessionWriterLostError,
   SessionWriterUnavailableError,
-  type ApprovalMode,
-  type SessionArchiveState,
-  type SessionListItem,
-  type SessionService,
-  type SessionWriterErrorKind,
-  type SessionWriterLease,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import type {
+  ApprovalMode,
+  SessionArchiveState,
+  SessionListItem,
+  SessionService,
+  SessionWriterErrorKind,
+  SessionWriterLease,
 } from '@qwen-code/qwen-code-core';
 import {
   AcpChildCapacityExceededError,
@@ -102,6 +110,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
+import { hydrateSessionDisplayName } from '../server/session-display-name.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { ConversationWorkspace } from './conversation-workspace.js';
 import { ConversationRuntimeOwnershipError } from './conversation-runtime-errors.js';
@@ -193,6 +202,7 @@ export interface CreateStandaloneSessionRequest {
   sessionId: string;
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
+  automaticMemory?: 'default' | 'off';
 }
 
 export interface CreateStandaloneChildSessionRequest
@@ -284,7 +294,7 @@ export type StandaloneSessionLookup =
   | StandaloneSessionCreating;
 
 export interface ListStandaloneSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -1288,6 +1298,7 @@ export class StandaloneSessionService {
       const other = await this.captureReversePersistedListVersions(
         runtime,
         reverseArchiveState,
+        archiveState,
         signal,
       );
       if (!other || (!other.missingArchive && !other.versions)) return;
@@ -1392,6 +1403,7 @@ export class StandaloneSessionService {
   private async captureReversePersistedListVersions(
     runtime: WorkspaceRuntime,
     archiveState: SessionArchiveState,
+    currentArchiveState: SessionArchiveState,
     signal?: AbortSignal,
   ): Promise<
     | {
@@ -1409,6 +1421,12 @@ export class StandaloneSessionService {
     if (await this.isMissingChatsDirectory(runtime, archiveState, signal)) {
       return { versions: undefined, missingArchive: true };
     }
+    const currentFresh = await this.readFreshPersistedListVersions(
+      runtime,
+      currentArchiveState,
+      signal,
+    );
+    if (currentFresh?.hasHealthyWatcher !== true) return undefined;
     let observed: PersistedListVersions | undefined;
     await listWorkspaceSessionsForResponse(
       runtime.bridge,
@@ -3464,9 +3482,18 @@ export class StandaloneSessionService {
                 throw serviceError('working_directory_compromised', sessionId);
               }
             }
+            const hydratedDisplayName = await hydrateSessionDisplayName({
+              liveDisplayName:
+                restored.displayName ?? restoredSummary.displayName,
+              storageSessionId: durable.storageSessionId,
+              sessionService: createWorkspaceRuntimeSessionService(runtime),
+            });
             this.options.assertRuntimeCurrent(runtime);
             const response: RestoredStandaloneSession = {
               ...restored,
+              ...(hydratedDisplayName
+                ? { displayName: hydratedDisplayName }
+                : {}),
               sessionId,
               workspaceCwd: runtime.workspaceCwd,
               currentCwd: prepared.identity.canonicalPath,
@@ -3804,6 +3831,9 @@ export class StandaloneSessionService {
           : {}),
         ...(request.approvalMode !== undefined
           ? { approvalMode: request.approvalMode }
+          : {}),
+        ...(request.automaticMemory !== undefined
+          ? { automaticMemory: request.automaticMemory }
           : {}),
       });
     } catch (error) {
@@ -4474,24 +4504,34 @@ export class StandaloneSessionService {
     prompt: string,
     promptId: string,
   ): Promise<CreatedStandaloneChildSession['initialPrompt']> {
+    const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+      bridge,
+      sessionId,
+    );
     const lastEventId = bridge.getSessionLastEventId(sessionId);
     let resolveAdmission!: () => void;
     const admission = new Promise<void>((resolve) => {
       resolveAdmission = resolve;
     });
     let admitted = false;
-    const turn = bridge.sendPrompt(
+    const turn = withPrimedTranscriptTailUuid(
+      bridge,
       sessionId,
-      { sessionId, prompt: [{ type: 'text', text: prompt }] },
-      undefined,
-      {
-        promptId,
-        onPromptAdmitted: () => {
-          if (admitted) return;
-          admitted = true;
-          resolveAdmission();
-        },
-      },
+      primedTailUuid,
+      () =>
+        bridge.sendPrompt(
+          sessionId,
+          { sessionId, prompt: [{ type: 'text', text: prompt }] },
+          undefined,
+          {
+            promptId,
+            onPromptAdmitted: () => {
+              if (admitted) return;
+              admitted = true;
+              resolveAdmission();
+            },
+          },
+        ),
     );
     let admissionFailure: unknown;
     void turn.then(resolveAdmission, (error: unknown) => {

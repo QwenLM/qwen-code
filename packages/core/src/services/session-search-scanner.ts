@@ -37,6 +37,7 @@ import {
   resolveSessionSearchTextCacheDir,
   SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
 } from './session-search-text-cache.js';
+import { tryOpenWorkerBackedChild } from './session-scanner-worker-ops.js';
 
 export interface SessionContentSearchOptions {
   /**
@@ -714,23 +715,40 @@ async function runSearchSessionsAttempt(
     args.push('--threads', String(Math.min(32, threads)));
   }
 
-  let child: ReturnType<SessionSearchSpawn>;
-  try {
-    child = spawnImpl(binary, args, {
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (
-      code === 'ENOENT' ||
-      code === 'EACCES' ||
-      code === 'ENOEXEC' ||
-      code === 'EPERM'
-    ) {
-      retireSearchBinary(binary, code);
+  const workerChild =
+    !background && spawnImpl === spawn
+      ? await tryOpenWorkerBackedChild({
+          binaryPath: binary,
+          op: options.textCache ? 'search-sessions-text' : 'search-sessions',
+          args: args.slice(1),
+          stdin: lowerQuery,
+          timeoutMs: searchTotalTimeoutMs,
+          hasStderr: false,
+          signal,
+        })
+      : undefined;
+
+  let child: ReturnType<SessionSearchSpawn> | NonNullable<typeof workerChild>;
+  if (workerChild) {
+    child = workerChild;
+  } else {
+    try {
+      child = spawnImpl(binary, args, {
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code === 'ENOENT' ||
+        code === 'EACCES' ||
+        code === 'ENOEXEC' ||
+        code === 'EPERM'
+      ) {
+        retireSearchBinary(binary, code);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
     }
-    recordSessionScannerOutcome(binary, 'healthy');
-    return undefined;
   }
 
   if (background) {
@@ -1212,7 +1230,7 @@ export function resetSessionSearchTextBuildForTesting(): void {
 
 /**
  * Builds projections off the request path. A search never pays for extraction:
- * it answers from a current sidecar or from the legacy matcher. This detached,
+ * it answers from a current sidecar or from the legacy matcher. This background,
  * throttled, byte-bounded build is what warms the cache, so the first search on
  * a cold store costs exactly what it costs today.
  */
@@ -1284,7 +1302,9 @@ function maybeBuildSessionSearchTextCache(
   }
   child.once('error', release);
   child.once('close', release);
-  // Detached: a background build must never hold the process open.
+  // Fire-and-forget: unref'ing the child (and the deadline timer above) is what
+  // keeps a background build from holding the process open. The child is not
+  // spawn-detached — it stays in this process group.
   // Exit code is deliberately ignored; never gate or retire the binary on it.
   unrefSessionScannerChild(child);
   deadline.signal.addEventListener(
@@ -1372,7 +1392,7 @@ export async function searchSessionContentInDir(options: {
   // With a projection cache an unchanged transcript costs a stat plus a tiny
   // sidecar read, so an uncapped search considers every session. The raw-scan
   // slot budget stays at effectiveMaxFiles (200 by default), bounding raw work
-  // per search; the detached background builder separately caps each run at
+  // per search; the background builder separately caps each run at
   // 1 GiB (up to cachedMaxFiles candidates).
   const cachedMaxFiles =
     searchOptions.maxFiles === undefined

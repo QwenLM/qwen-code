@@ -434,6 +434,7 @@ let mockLlmClient: {
   stripOrphanedUserEntriesFromHistory: ReturnType<typeof vi.fn>;
   truncateHistory: ReturnType<typeof vi.fn>;
   isInitialized: ReturnType<typeof vi.fn>;
+  refreshStartupContextReminder: ReturnType<typeof vi.fn>;
   refreshSystemInstruction: ReturnType<typeof vi.fn>;
   setTools: ReturnType<typeof vi.fn>;
   tryCompressChat: ReturnType<typeof vi.fn>;
@@ -496,7 +497,6 @@ let mockToolRegistry: {
   registerPermissionDeferredFactory: ReturnType<typeof vi.fn>;
   revealDeferredTool: ReturnType<typeof vi.fn>;
   unrevealDeferredTool: ReturnType<typeof vi.fn>;
-  pinDeferredToolReveal: ReturnType<typeof vi.fn>;
   warmAll: ReturnType<typeof vi.fn>;
   getFunctionDeclarationsFiltered: ReturnType<typeof vi.fn>;
   // Unset by default so the bridge gate stays off; tests that exercise it
@@ -611,6 +611,16 @@ function textParts(parts: Part[]): string[] {
   return parts.flatMap((part) =>
     typeof part.text === 'string' ? [part.text] : [],
   );
+}
+
+function stopHookNotices() {
+  return vi
+    .mocked(mockClient.sessionUpdate)
+    .mock.calls.flatMap(([{ update }]) =>
+      update._meta?.['source'] === 'stop_hook_notice'
+        ? [update._meta['stopReason']]
+        : [],
+    );
 }
 
 function agentMessageChunks(): string[] {
@@ -807,6 +817,7 @@ export {
   firstSentMessage,
   textParts,
   agentMessageChunks,
+  stopHookNotices,
   makeWorkflowApproval,
   channelWorkflowOrigin,
   runExitPlanModeApprovalPrompt,
@@ -920,6 +931,7 @@ export function setupSessionTests() {
         mockChat.truncateHistory(count),
       ),
       isInitialized: vi.fn().mockReturnValue(true),
+      refreshStartupContextReminder: vi.fn().mockResolvedValue(undefined),
       refreshSystemInstruction: vi.fn().mockResolvedValue(undefined),
       setTools: vi.fn().mockResolvedValue(undefined),
       tryCompressChat: vi.fn().mockResolvedValue({
@@ -1109,7 +1121,6 @@ export function setupSessionTests() {
       registerPermissionDeferredFactory: vi.fn(),
       revealDeferredTool: vi.fn(),
       unrevealDeferredTool: vi.fn(),
-      pinDeferredToolReveal: vi.fn(),
       warmAll: vi.fn().mockResolvedValue(undefined),
       getFunctionDeclarationsFiltered: vi.fn((names: string[]) =>
         names.map((name) => ({ name })),
@@ -1123,6 +1134,13 @@ export function setupSessionTests() {
     mockConfig = {
       storage: {
         getRuntimeBaseDir: vi.fn(() => core.Storage.getRuntimeBaseDir()),
+        getWorkflowRunsDir: vi.fn(
+          () => `${core.Storage.getRuntimeBaseDir()}/workflows/runs`,
+        ),
+        getWorkflowRunJournalPath: vi.fn(
+          (runId: string) =>
+            `${core.Storage.getRuntimeBaseDir()}/workflows/runs/${runId}/journal.jsonl`,
+        ),
       },
       setApprovalMode: vi.fn(),
       // #buildInitialSystemReminders branches on ApprovalMode.PLAN on every
@@ -1256,6 +1274,8 @@ export function setupSessionTests() {
           !mockConfig.getDisabledSkillNames().has(skill.name.toLowerCase()),
       ),
       setSubSessionSpawner: vi.fn(),
+      setSubSessionQuerier: vi.fn(),
+      getSubSessionQuerier: vi.fn(),
       getSubSessionSpawner: vi.fn(),
       setCurrentSessionScheduledTaskCreator: vi.fn(),
       getCurrentSessionScheduledTaskCreator: vi.fn(),

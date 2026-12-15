@@ -1894,6 +1894,10 @@ describe('App session callbacks', () => {
     { sessionId: 's1', text: '/connect' },
     { sessionId: undefined, text: '/ auth' },
     { sessionId: 's1', text: '/ auth' },
+    { sessionId: undefined, text: '/config model.name=unlisted-model' },
+    { sessionId: 's1', text: '/config model.name=unlisted-model' },
+    { sessionId: 's1', text: '/config security.auth.useExternal' },
+    { sessionId: 's1', text: '/ config model.name=unlisted-model' },
   ])(
     'blocks host-disabled model setup in welcome/session (session $sessionId, input "$text") when the host callback declines',
     async ({ sessionId, text }) => {
@@ -1914,10 +1918,12 @@ describe('App session callbacks', () => {
       testState.prompt = text;
       await clickSubmit(container);
       await flush();
-      // The host's documented override runs before the refusal; '/ auth'
-      // never reaches it because the handler pattern needs a token right
-      // after the slash.
-      expect(onSlashCommand).toHaveBeenCalledTimes(text === '/ auth' ? 0 : 1);
+      // The host's documented override runs before the refusal; inputs with
+      // whitespace after the slash never reach it because the handler pattern
+      // needs a token right after the slash.
+      expect(onSlashCommand).toHaveBeenCalledTimes(
+        text.startsWith('/ ') ? 0 : 1,
+      );
       expect(onToast).toHaveBeenCalledWith(
         'info',
         'Adding models is disabled by the host.',
@@ -1929,6 +1935,29 @@ describe('App session callbacks', () => {
       expect(rawEnqueuePrompt).not.toHaveBeenCalled();
     },
   );
+
+  it('preserves non-provisioning /config under allowAdd: false', async () => {
+    mockConnection.commands = [
+      { name: 'auth', description: 'Auth', source: 'builtin-command' },
+      { name: 'config', description: 'Config', source: 'builtin-command' },
+    ];
+    const onToast = vi.fn();
+    const { container } = renderApp({
+      modelManagement: { allowAdd: false },
+      onToast,
+    });
+    await flush();
+    expect(testState.latestChatEditorProps?.commands).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'config' })]),
+    );
+    for (const text of ['/config model.name', '/config general.vimMode=true']) {
+      testState.prompt = text;
+      await clickSubmit(container);
+      await flush();
+    }
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(2);
+    expect(onToast).not.toHaveBeenCalled();
+  });
 
   it('lets the host take over /auth when model setup is disabled', async () => {
     const onToast = vi.fn();
@@ -2527,10 +2556,11 @@ describe('App session callbacks', () => {
     );
     expect(picker?.getAttribute('data-current-model-id')).toBe('secondary-vl');
     await act(async () => picker?.click());
+    // Command-launched (unscoped) vision picker offers the session's ACP models.
     expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledWith(
       'workspace',
       'visionModel',
-      'fast-model-x',
+      'qwen',
     );
 
     testState.prompt = '/settings';

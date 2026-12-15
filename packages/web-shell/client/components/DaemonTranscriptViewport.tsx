@@ -7,6 +7,7 @@
 import {
   forwardRef,
   useCallback,
+  useContext,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -18,6 +19,8 @@ import { Button } from './ui/button';
 import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { MessageDeletionToolbar } from './MessageDeletionToolbar';
 import { GlobalTurnNavigation } from './GlobalTurnNavigation';
+import { createPortal } from 'react-dom';
+import { TurnOutline, TurnOutlineSlot } from './TurnOutline';
 import styles from './TranscriptViewport.module.css';
 import { useTranscriptViewport } from '../hooks/useTranscriptViewport';
 import {
@@ -219,14 +222,11 @@ const DaemonSessionTranscriptViewport = forwardRef<
   }, [globalNavigation, viewport.navigation]);
   const [follow, setFollow] = useState<TurnFollowRange | undefined>(undefined);
   const followFrame = useRef<number | undefined>(undefined);
-  const updateFollow = useCallback(() => {
+  const readFollow = useCallback(() => {
     const scroll = scroller();
-    if (!scroll || !blockOrdinal || !navigationVisible) {
-      setFollow(undefined);
-      return;
-    }
+    if (!scroll || !blockOrdinal) return undefined;
     const rect = scroll.getBoundingClientRect();
-    const next = followRangeFromRows(
+    return followRangeFromRows(
       rows().map((row) => {
         let ordinal: number | undefined;
         for (const id of row.dataset.sourceBlockIds?.split(',') ?? []) {
@@ -243,6 +243,9 @@ const DaemonSessionTranscriptViewport = forwardRef<
       rect.top,
       rect.bottom,
     );
+  }, [scroller, rows, blockOrdinal]);
+  const updateFollow = useCallback(() => {
+    const next = navigationVisible ? readFollow() : undefined;
     setFollow((previous) =>
       previous &&
       next &&
@@ -252,7 +255,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
         ? previous
         : next,
     );
-  }, [scroller, rows, blockOrdinal, navigationVisible]);
+  }, [readFollow, navigationVisible]);
   const scheduleFollow = useCallback(() => {
     if (followFrame.current !== undefined) return;
     followFrame.current = requestAnimationFrame(() => {
@@ -284,8 +287,9 @@ const DaemonSessionTranscriptViewport = forwardRef<
     ref,
     () => ({
       scrollToSearchHit: (hit, isCurrent) => selectSearchHit(hit, isCurrent),
-      scrollToMessage: (id, callId, searchMatch) => {
-        if (list.current?.scrollToMessage(id, callId, searchMatch)) return true;
+      scrollToMessage: (id, callId, searchMatch, records) => {
+        if (list.current?.scrollToMessage(id, callId, searchMatch, records))
+          return true;
         if (!historical && !loading) return false;
         const blockId = props.messages.find((message) => message.id === id)
           ?.sourceBlockIds?.[0];
@@ -469,11 +473,29 @@ const DaemonSessionTranscriptViewport = forwardRef<
       load(edge);
   };
 
+  const outlineSlot = useContext(TurnOutlineSlot);
+  const selectTurn = (ordinal: number) => {
+    handleScrollIntent();
+    anchor.current = undefined;
+    setFollow(undefined);
+    void viewport.selectOrdinal(ordinal);
+  };
+  const outline = globalNavigation && (
+    <TurnOutline
+      key={viewport.navigation.sessionId}
+      state={viewport.navigation}
+      store={viewport.store}
+      current={follow?.current ?? viewport.navigation.selected?.ordinal}
+      readCurrent={navigationVisible ? undefined : () => readFollow()?.current}
+      onSelect={selectTurn}
+    />
+  );
+
   // Approval centers global navigation against the outer chat wrap instead.
   return (
     <div
       ref={root}
-      className={`${styles.root} ${globalNavigation && (approvalOverlayActive ?? props.pendingApproval) ? 'static' : 'relative'} flex min-h-0 flex-1`}
+      className={`${styles.root} ${globalNavigation && (approvalOverlayActive ?? props.pendingApproval) ? 'static' : 'relative'} flex min-h-0 flex-1 ${globalNavigation && !navigationVisible && !outlineSlot ? 'pt-9' : ''}`}
       data-history-viewport={historical ? 'historical' : 'live'}
     >
       {!props.hideSessionTimeline &&
@@ -482,20 +504,30 @@ const DaemonSessionTranscriptViewport = forwardRef<
           <div className={styles.searchAction}>{props.timelineAction}</div>
         )}
       {globalNavigation && (
-        <div className={styles.navigation} hidden={!navigationVisible}>
-          <GlobalTurnNavigation
-            action={navigationVisible ? props.timelineAction : undefined}
-            state={viewport.navigation}
-            store={viewport.store}
-            follow={navigationVisible ? follow : undefined}
-            onSelect={(ordinal) => {
-              handleScrollIntent();
-              anchor.current = undefined;
-              setFollow(undefined);
-              void viewport.selectOrdinal(ordinal);
-            }}
-          />
-        </div>
+        <>
+          {!navigationVisible &&
+            (outlineSlot ? (
+              createPortal(outline, outlineSlot)
+            ) : (
+              <div className="absolute start-1 top-1 z-4">{outline}</div>
+            ))}
+          <div className={styles.navigation} hidden={!navigationVisible}>
+            <GlobalTurnNavigation
+              action={
+                navigationVisible ? (
+                  <>
+                    {outline}
+                    {props.timelineAction}
+                  </>
+                ) : undefined
+              }
+              state={viewport.navigation}
+              store={viewport.store}
+              follow={navigationVisible ? follow : undefined}
+              onSelect={selectTurn}
+            />
+          </div>
+        </>
       )}
       <div
         className="flex min-h-0 min-w-0 flex-1 flex-col"
