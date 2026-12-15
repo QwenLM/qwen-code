@@ -24,6 +24,19 @@ import {
   persistModelReasoningPreference,
 } from './reasoning-preference-persistence.js';
 
+const mockDebugLogger = vi.hoisted(() => ({
+  isEnabled: () => false,
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  warnWithDelivery: vi.fn(),
+  error: vi.fn(),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => mockDebugLogger,
+}));
+
 const tempDirs: string[] = [];
 
 function createTempSettings(options?: {
@@ -301,35 +314,92 @@ describe('persistModelReasoningPreference', () => {
     expect(readUser().model.preferences[MODEL_A].reasoning.effort).toBe('low');
   });
 
-  it('respects system policy locks without throwing in best-effort mode and throws in strict mode', () => {
-    const { settings, readUser } = createTempSettings({
-      system: {
-        model: {
-          preferences: { [MODEL_A]: { reasoning: { effort: 'high' } } },
+  it.each([
+    {
+      name: 'system-pinned effort blocks a tier selection',
+      system: { effort: 'high' },
+      selection: 'low' as const,
+      toggleOnly: false,
+      locked: true,
+    },
+    {
+      name: 'system-disabled reasoning blocks a tier selection',
+      system: { enabled: false },
+      selection: 'low' as const,
+      toggleOnly: false,
+      locked: true,
+    },
+    {
+      name: 'system-enabled reasoning blocks disabling',
+      system: { enabled: true },
+      selection: 'none' as const,
+      toggleOnly: false,
+      locked: true,
+    },
+    {
+      name: 'system-disabled reasoning blocks disabling',
+      system: { enabled: false },
+      selection: 'none' as const,
+      toggleOnly: false,
+      locked: true,
+    },
+    {
+      name: 'system-disabled toggle-only model blocks default-on',
+      system: { enabled: false },
+      selection: 'default' as const,
+      toggleOnly: true,
+      locked: true,
+    },
+    {
+      name: 'system-disabled tiered model allows clearing the preference',
+      system: { enabled: false },
+      selection: 'default' as const,
+      toggleOnly: false,
+      locked: false,
+    },
+    {
+      name: 'system-enabled toggle-only model allows default-on',
+      system: { enabled: true },
+      selection: 'default' as const,
+      toggleOnly: true,
+      locked: false,
+    },
+  ])(
+    'system policy lock: $name',
+    ({ system, selection, toggleOnly, locked }) => {
+      const { settings, readUser } = createTempSettings({
+        system: {
+          model: {
+            preferences: { [MODEL_A]: { reasoning: system } },
+          },
         },
-      },
-    });
-    const { config } = createMockConfig(MODEL_A);
+      });
+      const { config } = createMockConfig(MODEL_A);
 
-    expect(
-      persistModelReasoningPreference({
+      const bestEffort = persistModelReasoningPreference({
         config,
         settings,
-        selection: 'low',
+        selection,
         bestEffort: true,
-      }),
-    ).toEqual({ persisted: false });
-    expect(readUser()).toEqual({});
-
-    expect(() =>
-      persistModelReasoningPreference({
-        config,
-        settings,
-        selection: 'low',
-        bestEffort: false,
-      }),
-    ).toThrow(/managed by policy/i);
-  });
+        toggleOnly,
+      });
+      if (locked) {
+        expect(bestEffort).toEqual({ persisted: false });
+        expect(readUser()).toEqual({});
+        expect(() =>
+          persistModelReasoningPreference({
+            config,
+            settings,
+            selection,
+            bestEffort: false,
+            toggleOnly,
+          }),
+        ).toThrow(/managed by policy/i);
+      } else {
+        expect(bestEffort).toEqual({ persisted: true, scope: 'user' });
+      }
+    },
+  );
 
   it('rolls back earlier scope writes if a later scope write fails', () => {
     const { settings, readUser, readWorkspace } = createTempSettings({
@@ -375,6 +445,34 @@ describe('persistModelReasoningPreference', () => {
       enabled: false,
       effort: 'low',
     });
+  });
+
+  it('returns persisted:false and logs at warn level when best-effort persistence fails', () => {
+    const { settings } = createTempSettings();
+    const notADirectory = path.join(
+      path.dirname(settings.forScope(SettingScope.User).path),
+      'not-a-directory',
+    );
+    writeFileSync(notADirectory, 'plain file');
+    settings.forScope(SettingScope.User).path = path.join(
+      notADirectory,
+      'user-settings.json',
+    );
+    const { config } = createMockConfig(MODEL_A);
+    mockDebugLogger.warn.mockClear();
+
+    expect(
+      persistModelReasoningPreference({
+        config,
+        settings,
+        selection: 'high',
+        bestEffort: true,
+      }),
+    ).toEqual({ persisted: false });
+    expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+      'Could not persist model reasoning preference:',
+      expect.anything(),
+    );
   });
 
   it('commitSessionReasoningPersistence persists per-model preference and reports scope metadata', () => {

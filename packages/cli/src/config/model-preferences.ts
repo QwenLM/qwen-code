@@ -13,6 +13,12 @@ import {
   getPersistScopeForModelSelection,
   getWritableScopes,
 } from './modelProvidersScope.js';
+import {
+  applyScopedWritesWithRollback,
+  getDefaultReasoningConfig,
+  isReasoningSelectionPolicyLocked,
+  planModelReasoningPreferenceWrites,
+} from './reasoning-preferences.js';
 import type { LoadedSettings } from './settings.js';
 
 export function saveModelPreference(
@@ -21,98 +27,42 @@ export function saveModelPreference(
   modelKey: string,
   patch: { effort: ReasoningEffort } | { contextWindow: number | undefined },
 ): void {
-  const isEffort = 'effort' in patch;
-  const writableScopes = getWritableScopes(settings);
-  const existingScope = writableScopes.find((scope) => {
-    const preference =
-      settings.forScope(scope).settings.model?.preferences?.[modelKey];
-    const value = isEffort
-      ? preference?.reasoning?.effort
-      : preference?.contextWindow;
-    return value !== undefined;
-  });
-  const targetScope =
-    existingScope ?? getPersistScopeForModelSelection(settings);
-  const value = isEffort ? patch.effort : patch.contextWindow;
-  if (value !== undefined || existingScope !== undefined) {
-    settings.setValue(
-      targetScope,
-      [
-        'model',
-        'preferences',
-        modelKey,
-        ...(isEffort ? ['reasoning', 'effort'] : ['contextWindow']),
-      ],
-      value,
-      undefined,
-      { throwOnWriteFailure: true },
-    );
-  }
-  const systemEnabledLocked =
-    settings.system?.settings?.model?.preferences?.[modelKey]?.reasoning
-      ?.enabled === false;
-  if (isEffort && !systemEnabledLocked) {
-    const disabledScopes = writableScopes.filter(
-      (scope) =>
-        settings.forScope(scope).settings.model?.preferences?.[modelKey]
-          ?.reasoning?.enabled === false,
-    );
-    if (
-      settings.systemDefaults?.settings?.model?.preferences?.[modelKey]
-        ?.reasoning?.enabled === false
-    ) {
-      const enabledScope =
-        writableScopes.find(
-          (scope) =>
-            settings.forScope(scope).settings.model?.preferences?.[modelKey]
-              ?.reasoning?.enabled !== undefined,
-        ) ?? targetScope;
-      settings.setValue(
-        enabledScope,
-        ['model', 'preferences', modelKey, 'reasoning', 'enabled'],
-        true,
-        undefined,
-        { throwOnWriteFailure: true },
-      );
-    } else {
-      for (const scope of disabledScopes) {
-        settings.setValue(
-          scope,
-          ['model', 'preferences', modelKey, 'reasoning', 'enabled'],
-          undefined,
-          undefined,
-          { throwOnWriteFailure: true },
-        );
-      }
+  if ('effort' in patch) {
+    if (isReasoningSelectionPolicyLocked(settings, modelKey, patch.effort)) {
+      return;
     }
-  }
-  config.setModelPreferences(
-    settings.merged.model?.preferences ?? {},
-    isEffort ? 'reasoning' : 'contextWindow',
-  );
-  if (
-    isEffort &&
-    !systemEnabledLocked &&
-    config.getContentGeneratorConfig?.()?.reasoning === false
-  ) {
-    const enabledScope =
-      writableScopes.find(
-        (scope) =>
-          settings.forScope(scope).settings.model?.preferences?.[modelKey]
-            ?.reasoning?.enabled !== undefined,
-      ) ?? targetScope;
-    settings.setValue(
-      enabledScope,
-      ['model', 'preferences', modelKey, 'reasoning', 'enabled'],
-      true,
-      undefined,
-      { throwOnWriteFailure: true },
+    const { writes } = planModelReasoningPreferenceWrites(
+      settings,
+      modelKey,
+      patch.effort,
+      getDefaultReasoningConfig(config, settings),
     );
+    applyScopedWritesWithRollback(settings, writes);
     config.setModelPreferences(
       settings.merged.model?.preferences ?? {},
       'reasoning',
     );
+    return;
   }
+
+  const existingScope = getWritableScopes(settings).find((scope) => {
+    const preference =
+      settings.forScope(scope).settings.model?.preferences?.[modelKey];
+    return preference?.contextWindow !== undefined;
+  });
+  if (patch.contextWindow !== undefined || existingScope !== undefined) {
+    settings.setValue(
+      existingScope ?? getPersistScopeForModelSelection(settings),
+      ['model', 'preferences', modelKey, 'contextWindow'],
+      patch.contextWindow,
+      undefined,
+      { throwOnWriteFailure: true },
+    );
+  }
+  config.setModelPreferences(
+    settings.merged.model?.preferences ?? {},
+    'contextWindow',
+  );
 }
 
 export function applyModelReasoningEffort(

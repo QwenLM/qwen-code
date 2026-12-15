@@ -2646,6 +2646,63 @@ async function handleDaemonRoute(
     return;
   }
   if (method === 'POST' && path === '/session') {
+    const persistReasoningPreference = getRecordValue(
+      body,
+      'persistReasoningPreference',
+    );
+    if (
+      persistReasoningPreference !== undefined &&
+      typeof persistReasoningPreference !== 'boolean'
+    ) {
+      await badRequest(
+        route,
+        '`persistReasoningPreference` must be a boolean when provided',
+      );
+      return;
+    }
+    const startupConfig = getRecordValue(body, 'startupConfig');
+    let startupResponse:
+      | Pick<DaemonSession, 'modelApplied' | 'startupConfigApplied'>
+      | undefined;
+    if (startupConfig !== undefined) {
+      if (!isRecord(startupConfig)) {
+        await badRequest(route, 'Invalid startupConfig.');
+        return;
+      }
+      const modelServiceId = readStringField(startupConfig, 'modelServiceId');
+      const rawReasoningEffort = readStringField(
+        startupConfig,
+        'reasoningEffort',
+      );
+      let reasoningEffort: 'none' | 'default' | MockTierEffort | undefined;
+      if (rawReasoningEffort !== undefined) {
+        if (!isMockReasoningSelection(rawReasoningEffort)) {
+          await badRequest(route, 'Invalid startupConfig.');
+          return;
+        }
+        reasoningEffort = rawReasoningEffort;
+      }
+      if (!modelServiceId) {
+        await badRequest(route, 'Invalid startupConfig.');
+        return;
+      }
+      if (
+        persistReasoningPreference === true &&
+        reasoningEffort !== undefined
+      ) {
+        persistMockStartupReasoning(scenario, modelServiceId, reasoningEffort);
+      }
+      startupResponse = {
+        modelApplied: true,
+        startupConfigApplied: {
+          modelServiceId,
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+          ...(reasoningEffort !== undefined
+            ? { effectiveReasoning: effectiveReasoning(reasoningEffort) }
+            : {}),
+        },
+      };
+    }
     const cwd = readStringField(body, 'cwd');
     // The primary keeps ONE snapshot (scenario.goalSnapshot) on both listing
     // surfaces, so a primary-targeted allocation returns the primary session
@@ -2658,7 +2715,10 @@ async function handleDaemonRoute(
       cwd === scenario.workspaceCwd ||
       cwd === primaryCwd
     ) {
-      await json(route, sessionEnvelope(scenario, { attached: false }));
+      await json(route, {
+        ...sessionEnvelope(scenario, { attached: false }),
+        ...startupResponse,
+      });
       return;
     }
     // Mirror the real daemon: a session is allocated IN the requested
@@ -2700,6 +2760,7 @@ async function handleDaemonRoute(
       clientId: scenario.clientId,
       createdAt: now,
       hasActivePrompt: false,
+      ...startupResponse,
     });
     return;
   }
@@ -3291,6 +3352,81 @@ async function handleDaemonRoute(
     { error: `Unhandled mock daemon route: ${method} ${path}` },
     404,
   );
+}
+
+const MOCK_TIER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+type MockTierEffort = (typeof MOCK_TIER_EFFORTS)[number];
+
+function isMockReasoningSelection(
+  value: string,
+): value is 'none' | 'default' | MockTierEffort {
+  return (
+    value === 'none' ||
+    value === 'default' ||
+    (MOCK_TIER_EFFORTS as readonly string[]).includes(value)
+  );
+}
+
+function effectiveReasoning(
+  selection: 'none' | 'default' | MockTierEffort,
+): NonNullable<
+  NonNullable<DaemonSession['startupConfigApplied']>['effectiveReasoning']
+> {
+  if (selection === 'none') return { state: 'disabled' };
+  if (selection === 'default') return { state: 'provider-default' };
+  return { state: 'enabled', effort: selection };
+}
+
+function updateReasoningConfigOptions(
+  options: readonly unknown[],
+  selection: string,
+): unknown[] {
+  return options.map((option) => {
+    if (!isRecord(option) || option['id'] !== 'reasoning_effort') return option;
+    const meta = getRecordValue(option, '_meta');
+    const qwenMeta = getRecordValue(meta, 'qwenCode/reasoning');
+    const defaultEffort = isRecord(qwenMeta)
+      ? readStringField(qwenMeta, 'defaultEffort')
+      : undefined;
+    const currentValue =
+      selection === 'default' ? (defaultEffort ?? 'default') : selection;
+    return { ...option, currentValue };
+  });
+}
+
+function persistMockStartupReasoning(
+  scenario: WebShellDaemonScenario,
+  modelServiceId: string,
+  selection: 'none' | 'default' | MockTierEffort,
+): void {
+  scenario.savedReasoningDefault =
+    selection === 'default' ? undefined : selection;
+  if (Array.isArray(scenario.state.configOptions)) {
+    scenario.state.configOptions = updateReasoningConfigOptions(
+      scenario.state.configOptions,
+      selection,
+    );
+  }
+  scenario.providers = {
+    ...scenario.providers,
+    providers: scenario.providers.providers.map((provider) => ({
+      ...provider,
+      models: provider.models.map((model) => {
+        const matches =
+          model.modelId === modelServiceId ||
+          model.baseModelId === modelServiceId ||
+          `${model.modelId}(${provider.authType})` === modelServiceId;
+        if (!matches || !Array.isArray(model.configOptions)) return model;
+        return {
+          ...model,
+          configOptions: updateReasoningConfigOptions(
+            model.configOptions,
+            selection,
+          ),
+        };
+      }),
+    })),
+  };
 }
 
 function sessionEnvelope(

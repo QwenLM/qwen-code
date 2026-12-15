@@ -16308,6 +16308,12 @@ export class Session implements SessionContext {
       options.persist
     ) {
       try {
+        if (this.requiresManagedConversationBinding) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Reasoning selection cannot be persisted for this session',
+          );
+        }
         persistLegacyGlobalReasoningSelection(
           this.settings,
           REASONING_EFFORT_DEFAULT,

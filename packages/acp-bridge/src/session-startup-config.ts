@@ -136,11 +136,11 @@ function rejectInvalidSelection(error: unknown, sessionId: string): never {
   throw error;
 }
 
-const PERSIST_MODEL_REASONING_PREFERENCE_META_KEY =
+export const PERSIST_MODEL_REASONING_PREFERENCE_META_KEY =
   'qwenCode/persistModelReasoningPreference';
-const REASONING_SELECTION_PERSISTED_META_KEY =
+export const REASONING_SELECTION_PERSISTED_META_KEY =
   'qwenCode/reasoningSelectionPersisted';
-const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
+export const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
   'qwenCode/reasoningSelectionPersistedScope';
 
 export interface ApplySessionStartupConfigOptions {

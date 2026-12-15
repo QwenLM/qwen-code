@@ -47,8 +47,13 @@ import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { SubscriptionThinkingStrength } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { formatReasoningEffortBudget } from '../utils/reasoning-display.js';
 import type { SessionConfigOption } from '@agentclientprotocol/sdk';
-import type { LoadedSettings } from '../config/settings.js';
 import { ACP_ROUTE_ID_PREFIX } from '../utils/acpModelUtils.js';
+import {
+  REASONING_EFFORT_DEFAULT,
+  REASONING_EFFORT_NONE,
+  getDefaultReasoningConfig,
+  type ReasoningSelection,
+} from '../config/reasoning-preferences.js';
 
 export type ModelReasoningConfiguration = (
   | {
@@ -122,23 +127,21 @@ const MODEL_CONFIGURATIONS: Readonly<
   },
 };
 
-export const REASONING_EFFORT_DEFAULT = 'default';
-export const REASONING_EFFORT_NONE = 'none';
-
-export type ReasoningSelection =
-  | ReasoningEffort
-  | typeof REASONING_EFFORT_NONE
-  | typeof REASONING_EFFORT_DEFAULT;
+export {
+  REASONING_EFFORT_DEFAULT,
+  REASONING_EFFORT_NONE,
+  getDefaultReasoningConfig,
+};
+export type { ReasoningSelection };
+export {
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+} from '@qwen-code/acp-bridge/sessionStartupConfig';
 
 export const PERSIST_REASONING_SELECTION_META_KEY =
   'qwenCode/persistReasoningSelection';
-export const PERSIST_MODEL_REASONING_PREFERENCE_META_KEY =
-  'qwenCode/persistModelReasoningPreference';
 export const SEED_REASONING_DEFAULT_META_KEY = 'qwenCode/seedReasoningDefault';
-export const REASONING_SELECTION_PERSISTED_META_KEY =
-  'qwenCode/reasoningSelectionPersisted';
-export const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
-  'qwenCode/reasoningSelectionPersistedScope';
 
 export const REASONING_EFFORT_NAMES: Record<ReasoningEffort, string> = {
   low: 'Low',
@@ -155,28 +158,6 @@ export type ModelReasoningConfigState = {
   enableValue?: typeof REASONING_EFFORT_DEFAULT;
   canEnable?: false;
 };
-
-export function getDefaultReasoningConfig(
-  config: Config,
-  settings: LoadedSettings,
-): ContentGeneratorConfig['reasoning'] {
-  // Runtime snapshots already include the persisted selection, not its defaults.
-  const authType = config.getAuthType?.();
-  const model =
-    authType && !config.getActiveRuntimeModelSnapshot?.()
-      ? config.getResolvedModelConfig?.(
-          authType,
-          config.getModel(),
-          config.getCurrentModelRegistryBaseUrl?.() ?? undefined,
-        )
-      : undefined;
-  if (model) return model.generationConfig.reasoning;
-  return (
-    settings.merged.model?.generationConfig as
-      | Partial<ContentGeneratorConfig>
-      | undefined
-  )?.reasoning;
-}
 
 export function getGptReasoningOverrideState(
   generation: ContentGeneratorConfig,

@@ -543,7 +543,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   expect(daemon.configOptionRequests()[0]!.body).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await expect(thinking).toHaveAttribute('data-state', 'unchecked');
   await expect(effortRows).toHaveCount(0);

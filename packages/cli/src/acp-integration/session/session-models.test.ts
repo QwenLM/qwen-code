@@ -254,12 +254,14 @@ describe('Session', () => {
         (scope, key, value) => {
           if (key !== 'model.reasoningEffort') return;
           const target = scope === SettingScope.Workspace ? workspace : user;
-          target.settings.model.reasoningEffort = value as
-            | typeof selection
-            | undefined;
-          target.originalSettings.model.reasoningEffort = value as
-            | typeof selection
-            | undefined;
+          if (value === undefined) {
+            delete target.settings.model.reasoningEffort;
+            delete target.originalSettings.model.reasoningEffort;
+          } else {
+            target.settings.model.reasoningEffort = value as typeof selection;
+            target.originalSettings.model.reasoningEffort =
+              value as typeof selection;
+          }
           mockSettings.recomputeMerged();
         },
       );

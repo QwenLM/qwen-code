@@ -24,7 +24,7 @@
 - 工作区聊天客户端在 `POST /session/:id/config-option` 传入 `persistModelPreference: true`（映射为 ACP `_meta['qwenCode/persistModelReasoningPreference'] = true`），并在欢迎页通过 `startupConfig` 建工作区会话时附带顶层 `persistReasoningPreference: true`。
 - `persistModelPreference` 与 `persist`、`persistIfUnset` 互斥，且在 `workflow_mode` 上被拒绝。
 - `SessionStartupConfig` 结构本身保持只用于创建的契约不变；独立会话、显式非持久化草稿 `startupConfig` 以及未传 `persistReasoningPreference` 的调用方均保持不落盘。
-- 显式 `persist: true` 保持严格持久化语义（失败时回滚并报错），在可解析模型路由键时写入 `model.preferences[routeKey].reasoning`，否则回退旧 `model.reasoningEffort`。既有 `persistIfUnset: true` 保留兼容。
+- 显式 `persist: true` 保持严格持久化语义（失败时回滚并报错），在可解析模型路由键时写入 `model.preferences[routeKey].reasoning`，否则回退旧 `model.reasoningEffort`。既有 `persistIfUnset: true` 保留兼容。未受信任工作区与 SSH 工作区会忽略全部持久化标志（`persist`、`persistIfUnset`、`persistModelPreference`）。
 
 ## 验证
 

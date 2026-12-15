@@ -105,6 +105,25 @@ describe('session-reasoning route helpers', () => {
         createMockResponse().res,
       ),
     ).toBeUndefined();
+    for (const runtime of [
+      createRuntime({ trusted: false }).runtime,
+      createRuntime({ trusted: true, sshWorkspace: true }).runtime,
+    ]) {
+      expect(
+        parseReasoningPersistenceMetaKey(
+          { persistIfUnset: true },
+          runtime,
+          createMockResponse().res,
+        ),
+      ).toBeUndefined();
+      expect(
+        parseReasoningPersistenceMetaKey(
+          { persist: true },
+          runtime,
+          createMockResponse().res,
+        ),
+      ).toBeUndefined();
+    }
     expect(
       parseReasoningPersistenceMetaKey(
         { persistIfUnset: true },

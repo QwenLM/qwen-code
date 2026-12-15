@@ -10,162 +10,37 @@ import lockfile from 'proper-lockfile';
 import { RequestError } from '@agentclientprotocol/sdk';
 import type { Config, ContentGeneratorConfig } from '@qwen-code/qwen-code-core';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
-import {
-  copyModelPreferences,
-  type ModelPreference,
-} from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
 import {
-  getPersistScopeForModelSelection,
-  getWritableScopes,
-} from '../../config/modelProvidersScope.js';
+  applyScopedWritesWithRollback,
+  isReasoningSelectionPolicyLocked,
+  persistLegacyGlobalReasoningSelection,
+  planModelReasoningPreferenceWrites,
+  writeScopedSetting,
+  type PersistedReasoningScope,
+} from '../../config/reasoning-preferences.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
-import {
-  deleteNestedPropertySafe,
-  settingExistsInScope,
-} from '../../config/settingsUtils.js';
 import {
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
-  REASONING_EFFORT_DEFAULT,
-  REASONING_EFFORT_NONE,
   REASONING_SELECTION_PERSISTED_META_KEY,
   REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
   type ReasoningSelection,
 } from '../model-configuration.js';
 
+export { persistLegacyGlobalReasoningSelection };
+export type { PersistedReasoningScope };
+
 const debugLogger = createDebugLogger('SESSION');
 
 const LEGACY_REASONING_EFFORT_KEY = 'model.reasoningEffort';
 
-export type PersistedReasoningScope = 'user' | 'workspace';
-
 export interface PersistReasoningPreferenceResult {
   persisted: boolean;
   scope?: PersistedReasoningScope;
-}
-
-interface ScopedWrite {
-  scope: SettingScope;
-  key: string | readonly string[];
-  value: unknown;
-  previous: unknown;
-}
-
-function toScopeName(scope: SettingScope): PersistedReasoningScope {
-  return scope === SettingScope.Workspace ? 'workspace' : 'user';
-}
-
-function writeSettingValue(
-  settings: LoadedSettings,
-  scope: SettingScope,
-  key: string | readonly string[],
-  value: unknown,
-): void {
-  settings.setValue(scope, key, value, undefined, {
-    throwOnWriteFailure: true,
-  });
-  if (value !== undefined) return;
-  const file = settings.forScope(scope);
-  const pruneEmptyParents = Array.isArray(key);
-  for (const target of [file.settings, file.originalSettings]) {
-    if (target) {
-      deleteNestedPropertySafe(
-        target as Record<string, unknown>,
-        key,
-        pruneEmptyParents ? { pruneEmptyParents: true } : undefined,
-      );
-    }
-  }
-  settings.recomputeMerged();
-}
-
-function applyScopedWritesWithRollback(
-  settings: LoadedSettings,
-  writes: readonly ScopedWrite[],
-): void {
-  const committed: ScopedWrite[] = [];
-  for (const write of writes) {
-    try {
-      writeSettingValue(settings, write.scope, write.key, write.value);
-    } catch (error) {
-      settings.reloadScopeFromDisk(write.scope);
-      for (const previousWrite of [...committed].reverse()) {
-        try {
-          writeSettingValue(
-            settings,
-            previousWrite.scope,
-            previousWrite.key,
-            previousWrite.previous,
-          );
-        } catch (rollbackError) {
-          settings.reloadScopeFromDisk(previousWrite.scope);
-          debugLogger.warn(
-            `Failed to roll back reasoning preference: ${
-              rollbackError instanceof Error
-                ? rollbackError.message
-                : String(rollbackError)
-            }`,
-          );
-        }
-      }
-      throw error;
-    }
-    committed.push(write);
-  }
-}
-
-export function persistLegacyGlobalReasoningSelection(
-  settings: LoadedSettings,
-  selection: ReasoningSelection,
-): PersistedReasoningScope {
-  const persistScope = getPersistScopeForModelSelection(settings);
-  const clears = getWritableScopes(settings)
-    .filter(
-      (scope) =>
-        (selection === REASONING_EFFORT_DEFAULT || scope !== persistScope) &&
-        settingExistsInScope(
-          LEGACY_REASONING_EFFORT_KEY,
-          settings.forScope(scope).settings,
-        ),
-    )
-    .map((scope) => ({
-      scope,
-      key: LEGACY_REASONING_EFFORT_KEY,
-      value: undefined as unknown,
-      previous: settings.forScope(scope).settings.model?.reasoningEffort,
-    }));
-  const writes: ScopedWrite[] =
-    selection === REASONING_EFFORT_DEFAULT
-      ? clears
-      : [
-          {
-            scope: persistScope,
-            key: LEGACY_REASONING_EFFORT_KEY,
-            value: selection,
-            previous:
-              settings.forScope(persistScope).settings.model?.reasoningEffort,
-          },
-          ...clears,
-        ];
-  applyScopedWritesWithRollback(settings, writes);
-  return toScopeName(persistScope);
-}
-
-function readScopeModelReasoning(
-  settings: LoadedSettings,
-  scope: SettingScope,
-  modelKey: string,
-): ModelPreference['reasoning'] {
-  return settings.forScope(scope).settings.model?.preferences?.[modelKey]
-    ?.reasoning;
-}
-
-function cloneReasoning(
-  reasoning: ModelPreference['reasoning'],
-): ModelPreference['reasoning'] {
-  return reasoning ? { ...reasoning } : undefined;
 }
 
 function syncConfigPreferences(config: Config, settings: LoadedSettings): void {
@@ -179,196 +54,6 @@ function syncConfigPreferences(config: Config, settings: LoadedSettings): void {
   } else {
     config.setModelPreferences?.(nextPrefs);
   }
-}
-
-function isSelectionPolicyLocked(
-  settings: LoadedSettings,
-  modelKey: string,
-  selection: ReasoningSelection,
-  toggleOnly: boolean,
-): boolean {
-  const systemReasoning =
-    settings.system?.settings?.model?.preferences?.[modelKey]?.reasoning;
-  if (!systemReasoning) return false;
-  if (selection === REASONING_EFFORT_NONE) {
-    return systemReasoning.enabled !== undefined;
-  }
-  if (selection === REASONING_EFFORT_DEFAULT) {
-    return toggleOnly && systemReasoning.enabled === false;
-  }
-  return (
-    systemReasoning.effort !== undefined || systemReasoning.enabled === false
-  );
-}
-
-function planModelPreferenceWrites(
-  settings: LoadedSettings,
-  modelKey: string,
-  selection: ReasoningSelection,
-  defaultReasoning: ContentGeneratorConfig['reasoning'],
-  toggleOnly: boolean,
-): { writes: ScopedWrite[]; scope: PersistedReasoningScope } {
-  const writableScopes = getWritableScopes(settings);
-  const persistScope = getPersistScopeForModelSelection(settings);
-  const systemDefaultsReasoning =
-    settings.systemDefaults?.settings?.model?.preferences?.[modelKey]
-      ?.reasoning;
-  const writes: ScopedWrite[] = [];
-  const effortPath = [
-    'model',
-    'preferences',
-    modelKey,
-    'reasoning',
-    'effort',
-  ] as const;
-  const enabledPath = [
-    'model',
-    'preferences',
-    modelKey,
-    'reasoning',
-    'enabled',
-  ] as const;
-  const reasoningPath = [
-    'model',
-    'preferences',
-    modelKey,
-    'reasoning',
-  ] as const;
-
-  if (selection === REASONING_EFFORT_NONE) {
-    const targetScope =
-      writableScopes.find(
-        (scope) =>
-          readScopeModelReasoning(settings, scope, modelKey)?.enabled !==
-          undefined,
-      ) ?? persistScope;
-    writes.push({
-      scope: targetScope,
-      key: enabledPath,
-      value: false,
-      previous: readScopeModelReasoning(settings, targetScope, modelKey)
-        ?.enabled,
-    });
-    return { writes, scope: toScopeName(targetScope) };
-  }
-
-  if (selection === REASONING_EFFORT_DEFAULT) {
-    if (toggleOnly) {
-      const clearingLeavesEnabled =
-        defaultReasoning !== false &&
-        settings.merged.model?.reasoningEffort !== REASONING_EFFORT_NONE &&
-        systemDefaultsReasoning?.enabled !== false;
-      if (clearingLeavesEnabled) {
-        for (const scope of writableScopes) {
-          const previous = readScopeModelReasoning(
-            settings,
-            scope,
-            modelKey,
-          )?.enabled;
-          if (previous !== undefined) {
-            writes.push({
-              scope,
-              key: enabledPath,
-              value: undefined,
-              previous,
-            });
-          }
-        }
-        const effectiveScope = writes.some(
-          (w) => w.scope === SettingScope.Workspace,
-        )
-          ? SettingScope.Workspace
-          : persistScope;
-        return { writes, scope: toScopeName(effectiveScope) };
-      }
-      const targetScope =
-        writableScopes.find(
-          (scope) =>
-            readScopeModelReasoning(settings, scope, modelKey)?.enabled !==
-            undefined,
-        ) ?? persistScope;
-      writes.push({
-        scope: targetScope,
-        key: enabledPath,
-        value: true,
-        previous: readScopeModelReasoning(settings, targetScope, modelKey)
-          ?.enabled,
-      });
-      return { writes, scope: toScopeName(targetScope) };
-    }
-
-    for (const scope of writableScopes) {
-      const previous = cloneReasoning(
-        readScopeModelReasoning(settings, scope, modelKey),
-      );
-      if (previous !== undefined) {
-        writes.push({
-          scope,
-          key: reasoningPath,
-          value: undefined,
-          previous,
-        });
-      }
-    }
-    const effectiveScope = writes.some(
-      (w) => w.scope === SettingScope.Workspace,
-    )
-      ? SettingScope.Workspace
-      : persistScope;
-    return { writes, scope: toScopeName(effectiveScope) };
-  }
-
-  const effortScope =
-    writableScopes.find(
-      (scope) =>
-        readScopeModelReasoning(settings, scope, modelKey)?.effort !==
-        undefined,
-    ) ?? persistScope;
-  writes.push({
-    scope: effortScope,
-    key: effortPath,
-    value: selection,
-    previous: readScopeModelReasoning(settings, effortScope, modelKey)?.effort,
-  });
-
-  const needsExplicitEnable =
-    defaultReasoning === false || systemDefaultsReasoning?.enabled === false;
-  if (needsExplicitEnable) {
-    const enabledScope =
-      writableScopes.find(
-        (scope) =>
-          readScopeModelReasoning(settings, scope, modelKey)?.enabled !==
-          undefined,
-      ) ?? effortScope;
-    writes.push({
-      scope: enabledScope,
-      key: enabledPath,
-      value: true,
-      previous: readScopeModelReasoning(settings, enabledScope, modelKey)
-        ?.enabled,
-    });
-  } else {
-    for (const scope of writableScopes) {
-      const previous = readScopeModelReasoning(
-        settings,
-        scope,
-        modelKey,
-      )?.enabled;
-      if (previous === false) {
-        writes.push({
-          scope,
-          key: enabledPath,
-          value: undefined,
-          previous,
-        });
-      }
-    }
-  }
-
-  const effectiveScope = writes.some((w) => w.scope === SettingScope.Workspace)
-    ? SettingScope.Workspace
-    : effortScope;
-  return { writes, scope: toScopeName(effectiveScope) };
 }
 
 export function persistModelReasoningPreference(options: {
@@ -394,14 +79,21 @@ export function persistModelReasoningPreference(options: {
       const scope = persistLegacyGlobalReasoningSelection(settings, selection);
       return { persisted: true, scope };
     }
-    if (isSelectionPolicyLocked(settings, modelKey, selection, toggleOnly)) {
+    if (
+      isReasoningSelectionPolicyLocked(
+        settings,
+        modelKey,
+        selection,
+        toggleOnly,
+      )
+    ) {
       if (bestEffort) return { persisted: false };
       throw RequestError.invalidParams(
         undefined,
         'This model reasoning preference is managed by policy',
       );
     }
-    const { writes, scope } = planModelPreferenceWrites(
+    const { writes, scope } = planModelReasoningPreferenceWrites(
       settings,
       modelKey,
       selection,
@@ -436,7 +128,7 @@ export function persistModelReasoningPreference(options: {
       unlock();
     }
   } catch (error) {
-    debugLogger.debug('Could not persist model reasoning preference:', error);
+    debugLogger.warn('Could not persist model reasoning preference:', error);
     return { persisted: false };
   }
 }
@@ -471,7 +163,7 @@ export function seedLegacyReasoningDefault(
       ) {
         return false;
       }
-      writeSettingValue(
+      writeScopedSetting(
         settings,
         getPersistScopeForModelSelection(settings),
         LEGACY_REASONING_EFFORT_KEY,
@@ -490,7 +182,7 @@ export function seedLegacyReasoningDefault(
 export interface ReasoningPersistenceSession {
   persistReasoningSelection(
     selection: ReasoningSelection,
-  ): PersistedReasoningScope | undefined | void;
+  ): PersistedReasoningScope | undefined;
   persistModelReasoningPreference(
     selection: ReasoningSelection,
   ): PersistReasoningPreferenceResult;
@@ -508,9 +200,7 @@ export function commitSessionReasoningPersistence(options: {
   const persist = meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
   let persistedScope: PersistedReasoningScope | undefined;
   if (persist) {
-    const scope = session.persistReasoningSelection(selected);
-    persistedScope =
-      scope === 'workspace' || scope === 'user' ? scope : undefined;
+    persistedScope = session.persistReasoningSelection(selected);
   }
   session.setSessionReasoningSelection(persist ? undefined : selected);
   let persisted = persist;

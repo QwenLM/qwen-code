@@ -13,6 +13,12 @@ import {
 } from '../../acp-integration/model-configuration.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 
+function canPersistReasoning(
+  runtime: Pick<WorkspaceRuntime, 'trusted' | 'routeFileSystemFactory'>,
+): boolean {
+  return runtime.trusted && !runtime.routeFileSystemFactory?.sshWorkspace;
+}
+
 export function parseOptionalPersistReasoningPreference(
   body: Record<string, unknown>,
   runtime: Pick<WorkspaceRuntime, 'trusted' | 'routeFileSystemFactory'>,
@@ -25,11 +31,7 @@ export function parseOptionalPersistReasoningPreference(
     });
     return null;
   }
-  return (
-    raw === true &&
-    runtime.trusted &&
-    !runtime.routeFileSystemFactory.sshWorkspace
-  );
+  return raw === true && canPersistReasoning(runtime);
 }
 
 export function parseReasoningPersistenceMetaKey(
@@ -60,10 +62,9 @@ export function parseReasoningPersistenceMetaKey(
     });
     return null;
   }
+  if (!canPersistReasoning(runtime)) return undefined;
   if (persistModelPreference === true) {
-    return runtime.trusted && !runtime.routeFileSystemFactory.sshWorkspace
-      ? PERSIST_MODEL_REASONING_PREFERENCE_META_KEY
-      : undefined;
+    return PERSIST_MODEL_REASONING_PREFERENCE_META_KEY;
   }
   if (persistIfUnset === true) {
     return SEED_REASONING_DEFAULT_META_KEY;
@@ -79,7 +80,7 @@ export function publishPersistedReasoningEvent(
   meta: Record<string, unknown> | null | undefined,
   clientId: string | undefined,
 ): void {
-  if (!runtime.trusted || runtime.routeFileSystemFactory.sshWorkspace) return;
+  if (!canPersistReasoning(runtime)) return;
   const rawScope = meta?.[REASONING_SELECTION_PERSISTED_SCOPE_META_KEY];
   const scope = rawScope === 'workspace' ? 'workspace' : 'user';
   try {

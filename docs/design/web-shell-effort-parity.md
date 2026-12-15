@@ -24,7 +24,7 @@ System-policy-locked fields, standalone conversations, managed sessions, SSH wor
 - Workspace chat clients pass `persistModelPreference: true` on `POST /session/:id/config-option` (mapped to ACP `_meta['qwenCode/persistModelReasoningPreference'] = true`) and `persistReasoningPreference: true` on workspace `POST /session` when committing Welcome-page effort alongside `startupConfig`.
 - `persistModelPreference` is mutually exclusive with `persist` and `persistIfUnset`, and is rejected on `workflow_mode`.
 - `SessionStartupConfig` itself stays creation-only and unchanged; standalone sessions, explicit non-persisting draft `startupConfig`, and callers that omit `persistReasoningPreference` keep non-persisting behavior.
-- Explicit `persist: true` continues to enforce strict persistence (rolling back and throwing on failure) while writing to `model.preferences[routeKey].reasoning` when a model route key is available (falling back to legacy `model.reasoningEffort` otherwise). Legacy `persistIfUnset: true` remains supported for existing callers.
+- Explicit `persist: true` continues to enforce strict persistence (rolling back and throwing on failure) while writing to `model.preferences[routeKey].reasoning` when a model route key is available (falling back to legacy `model.reasoningEffort` otherwise). Legacy `persistIfUnset: true` remains supported for existing callers. All persistence flags (`persist`, `persistIfUnset`, `persistModelPreference`) are ignored on untrusted workspaces and SSH workspaces.
 
 ## Validation
 
