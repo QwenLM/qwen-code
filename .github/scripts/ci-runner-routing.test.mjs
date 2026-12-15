@@ -3164,44 +3164,40 @@ describe('credential-free jobs on the disposable pool', () => {
         label: 'a runtime comparison error preserves the base and its warning',
       });
     }
-    // Both passes write to FIXED paths under runner.temp, which on the
-    // persistent fleet outlives the job. Derive the dir set from the captures'
-    // own env rather than hardcoding a pair, so a renamed or newly added output
-    // dir cannot escape the clearing step. The clear must be UNCONDITIONAL (a
+    // The cached baseline lives in the workspace and the head in runner.temp.
+    // Both can outlive the job. The clear must be UNCONDITIONAL (a
     // gate reopens the hole on exactly the arm that needs it) and sit above both
     // renders: the after pass is continue-on-error, the base pass is skipped on a
     // failed merge-base/checkout/install, and compose has no `if:` — so an
     // inherited capture set would be diffed as THIS PR's baseline and uploaded
     // as its preview. serve-ab.yml carries the same step for the same reason.
-    const outputDirs = new Set();
-    for (const s of steps) {
-      const dir = s.env?.WEB_SHELL_VISUALS_OUTPUT_DIR;
-      if (dir === undefined) continue;
-      const under = String(dir).match(/^\$\{\{\s*runner\.temp\s*\}\}\/(.+)$/);
-      assert.ok(under, `capture output must live under runner.temp: ${dir}`);
-      outputDirs.add(under[1]);
-    }
-    assert.equal(
-      outputDirs.size,
-      2,
-      'expected the after and before output dirs',
-    );
+    const outputDirs = steps
+      .map((s) => s.env?.WEB_SHELL_VISUALS_OUTPUT_DIR)
+      .filter((dir) => dir !== undefined);
+    const outputs = new Map([
+      [
+        '${{ runner.temp }}/web-shell-visuals',
+        '"${RUNNER_TEMP:?}/web-shell-visuals"',
+      ],
+      [
+        '${{ github.workspace }}/.web-shell-before',
+        '"${GITHUB_WORKSPACE:?}/.web-shell-before"',
+      ],
+    ]);
+    assert.deepEqual(new Set(outputDirs), new Set(outputs.keys()));
     const clear = steps.find((s) => {
       const run = String(s.run || '');
       return run.includes('rm -rf') && run.includes('RUNNER_TEMP');
     });
-    assert.ok(
-      clear,
-      'the capture must clear inherited runner.temp output dirs',
-    );
+    assert.ok(clear, 'the capture must clear inherited output dirs');
     assert.equal(
       clear.if,
       undefined,
       'the clear must be unconditional — gating it reopens the stale-baseline hole',
     );
-    for (const dir of outputDirs) {
+    for (const dir of outputs.values()) {
       assert.ok(
-        String(clear.run).includes(`"\${RUNNER_TEMP:?}/${dir}"`),
+        String(clear.run).includes(dir),
         `the clear must remove ${dir}, with the :? guard against an unset variable`,
       );
     }
