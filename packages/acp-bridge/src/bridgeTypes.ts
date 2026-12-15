@@ -5,6 +5,10 @@
  */
 
 import type { BundledGeneratedUiStatus } from '@qwen-code/qwen-code-core/config/generated-ui.js';
+import type {
+  EffectiveAutomaticMemoryPolicy,
+  SessionAutomaticMemoryPolicy,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type {
   ApprovalMode,
@@ -404,6 +408,8 @@ export interface BridgeSpawnRequest {
   approvalMode?: ApprovalMode;
   /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
   planMode?: boolean;
+  /** Per-session automatic memory policy ('default' or 'off'). */
+  automaticMemory?: SessionAutomaticMemoryPolicy;
   /** Worktree isolation metadata, set by the daemon route before spawn. */
   worktree?: {
     slug: string;
@@ -466,6 +472,7 @@ export interface BridgeStandaloneSpawnRequest {
   /** Optional explicit model service id; falls back to settings default. */
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
+  automaticMemory?: SessionAutomaticMemoryPolicy;
 }
 
 export type { BackgroundNotificationTurn };
@@ -521,6 +528,8 @@ export function parseBackgroundNotificationTurn(
 export interface BridgeSession {
   generatedUi?: BundledGeneratedUiStatus;
   startupConfigApplied?: SessionStartupConfigApplied;
+  /** Effective automatic long-term memory policy ('on' or 'off') acknowledged by the agent. */
+  automaticMemory?: EffectiveAutomaticMemoryPolicy;
   sessionId: string;
   /**
    * Runtime ownership root used for routing and persisted-session lookup.
@@ -1045,6 +1054,8 @@ export interface BridgeSessionExecutionSnapshot {
     baseCommit?: string;
     baseBranch?: string;
   };
+  /** True when this session explicitly opted out of automatic memory (inherited by children). */
+  automaticMemoryOptOut?: boolean;
 }
 
 export interface BridgePersistedBranchedSession {

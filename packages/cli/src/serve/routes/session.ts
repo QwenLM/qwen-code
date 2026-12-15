@@ -179,6 +179,7 @@ import {
 } from './session-chapter-title.js';
 import {
   parseOptionalApprovalMode,
+  parseOptionalAutomaticMemory,
   parseOptionalPlanMode,
   parseReplayMode,
   parseRequestedSessionSource,
@@ -206,6 +207,7 @@ import {
   parseSessionPrBody,
 } from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
+import { registerSessionPrActionsRoutes } from './session-pr-actions-route.js';
 import {
   HiddenRestartRecoverySessionError,
   mapRestartRecoveryContinueError,
@@ -374,7 +376,7 @@ import {
   parseVirtualSubagentSessionId,
   type VirtualSubagentSessions,
 } from '../virtual-subagent-sessions.js';
-import { isWithinRoot } from '../../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   captureWorkspaceEntryCurrency,
   failedBatchMember,
@@ -3015,6 +3017,12 @@ export function registerSessionRoutes(
       res,
     );
     if (planMode === null) return;
+    const automaticMemory = parseOptionalAutomaticMemory(
+      body,
+      sessionScope,
+      res,
+    );
+    if (automaticMemory === null) return;
     const source = parseRequestedSessionSource(body, res);
     if (source === null) return;
     const clientId = parseClientIdHeader(req, res);
@@ -3094,6 +3102,7 @@ export function registerSessionRoutes(
           service: createWorkspaceRuntimeSessionService(runtime),
           bridge: runtime.bridge,
           coordinator: archiveCoordinator,
+          runtimeWorkspaceCwd: workspaceCwd,
         }),
       );
 
@@ -3451,9 +3460,9 @@ export function registerSessionRoutes(
         // existing single-scope session that lives in the main checkout.
         sessionScope = 'thread';
       }
-      // A caller-supplied sessionId implies a new, distinct session —
-      // never coalesce onto an existing single-scope session.
-      if (requestedSessionId !== undefined) {
+      // A caller-supplied sessionId or automaticMemory opt-out implies a new,
+      // distinct session — never coalesce onto an existing single-scope session.
+      if (requestedSessionId !== undefined || automaticMemory === 'off') {
         sessionScope = 'thread';
       }
 
@@ -3476,6 +3485,7 @@ export function registerSessionRoutes(
         ...(sessionScope !== undefined ? { sessionScope } : {}),
         ...(approvalMode !== undefined ? { approvalMode } : {}),
         ...(planMode !== undefined ? { planMode } : {}),
+        ...(automaticMemory !== undefined ? { automaticMemory } : {}),
         ...(source.sourceType !== undefined
           ? { sourceType: source.sourceType }
           : {}),
@@ -3650,6 +3660,7 @@ export function registerSessionRoutes(
                 service: createWorkspaceRuntimeSessionService(runtime),
                 bridge: runtime.bridge,
                 coordinator: archiveCoordinator,
+                runtimeWorkspaceCwd: runtime.workspaceCwd,
               }),
             );
             if (removed) {
@@ -3827,6 +3838,7 @@ export function registerSessionRoutes(
                 service: createWorkspaceRuntimeSessionService(runtime),
                 bridge: runtime.bridge,
                 coordinator: archiveCoordinator,
+                runtimeWorkspaceCwd: runtime.workspaceCwd,
               }),
             );
           } catch {
@@ -3912,6 +3924,7 @@ export function registerSessionRoutes(
               service: createWorkspaceRuntimeSessionService(runtime),
               bridge: runtime.bridge,
               coordinator: archiveCoordinator,
+              runtimeWorkspaceCwd: runtime.workspaceCwd,
             }),
         ).catch((cleanupError: unknown) => {
           rollbackError = cleanupError;
@@ -4589,6 +4602,7 @@ export function registerSessionRoutes(
                         service: sessionService,
                         bridge: runtime.bridge,
                         coordinator: archiveCoordinator,
+                        runtimeWorkspaceCwd: runtime.workspaceCwd,
                       }),
                   ).catch(() => false);
                   if (!removed) {
@@ -4956,6 +4970,7 @@ export function registerSessionRoutes(
                         service: sessionService,
                         bridge: runtime.bridge,
                         coordinator: archiveCoordinator,
+                        runtimeWorkspaceCwd: runtime.workspaceCwd,
                       }),
                   ).catch(() => false);
                   if (!removed) {
@@ -11302,6 +11317,12 @@ export function registerSessionRoutes(
   );
 
   registerSessionPrRefreshRoute(app, {
+    mutate,
+    requireTrustedRuntimeForWorkspaceRoute,
+    sendBridgeError,
+  });
+
+  registerSessionPrActionsRoutes(app, {
     mutate,
     requireTrustedRuntimeForWorkspaceRoute,
     sendBridgeError,

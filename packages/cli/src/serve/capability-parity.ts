@@ -662,6 +662,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_pr_refresh: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request refresh',
   ),
+  session_pr_actions: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request write actions',
+  ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
   ),
@@ -699,6 +702,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   },
   session_search_stream: LEGACY_ONLY(
     'scans the legacy daemon local chats dir; Managed has no local transcript store to search',
+  ),
+  session_automatic_memory_opt_out: NO_MANAGED_EQUIVALENT(
+    'no Managed per-session automatic memory opt-out policy',
   ),
 };
 
@@ -791,6 +797,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_EXECUTION_AUTHORIZE',
   'STORE_LIFECYCLE_AUTHORIZE',
   'STORE_RECOVERY_BLOCK',
+  'STORE_RECOVERY_IMAGE_GET',
+  'STORE_RECOVERY_IMAGE_PUBLISH',
   'STORE_RESOURCE_GET',
   'STORE_RESOURCE_ALLOCATE',
   'STORE_RESOURCE_UPLOAD',
