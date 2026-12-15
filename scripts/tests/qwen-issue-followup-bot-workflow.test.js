@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import {
@@ -123,6 +126,32 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
     expect(script.indexOf('rm -f -- "${proxy_key}"')).toBeLessThan(
       script.indexOf('qwen --approval-mode yolo'),
     );
+  });
+
+  it('reports the planner exit and category without printing untrusted output', () => {
+    const script = workflow.jobs['follow-up-issues'].steps.find(
+      (step) => step.name === 'Run Qwen issue follow-up',
+    ).run;
+    const dir = mkdtempSync(join(tmpdir(), 'followup-log-'));
+    try {
+      const result = spawnSync(
+        'bash',
+        [
+          '-c',
+          `set -eo pipefail
+           docker() { echo '::warning::private text' >&2; echo 'No auth type is selected'; return 1; }
+           ${script.slice(script.indexOf('planner_log='), script.indexOf('if [[ ! -f "${PLAN_FILE}"'))}`,
+        ],
+        { encoding: 'utf8', env: { PATH: process.env.PATH, proxy_state: dir } },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(
+        'CLI authentication configuration missing (exit 1)',
+      );
+      expect(result.stdout + result.stderr).not.toContain('private text');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('publishes validated actions in a dedicated LLM-free publisher job', () => {

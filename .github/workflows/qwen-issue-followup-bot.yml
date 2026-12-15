@@ -391,8 +391,9 @@ jobs:
 
           export OPENAI_API_KEY="${proxy_token}"
           export OPENAI_BASE_URL="http://127.0.0.1:${proxy_port}"
-          # Only the output directory is writable on the host. Keep stdout
-          # from the untrusted process out of the runner command channel.
+          # Keep a bounded tail outside the container until the cleanup trap.
+          # Only fixed diagnostics may reach the runner command channel.
+          planner_log="${proxy_state}/planner.log"
           docker run --rm --init --user node --cap-drop ALL \
             --security-opt no-new-privileges --read-only --network host \
             --tmpfs /tmp:rw,nosuid,nodev,size=256m --workdir /work \
@@ -406,7 +407,28 @@ jobs:
             node:22-bookworm@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e \
             timeout --kill-after=30 600 \
             /opt/qwen/node_modules/.bin/qwen --approval-mode yolo "${model_args[@]}" --prompt "${PROMPT_TEXT}" \
-            > /dev/null 2>&1 || { echo '::error::Isolated follow-up planner failed.'; exit 1; }
+            2>&1 | tail -c 65536 > "${planner_log}" || {
+              rc=${PIPESTATUS[0]}
+              case "${rc}" in
+                124|137) reason='timeout or process killed' ;;
+                125) reason='Docker startup or image pull failed' ;;
+                126|127) reason='planner executable unavailable' ;;
+                *)
+                  if grep -Fq 'No auth type is selected' "${planner_log}"; then
+                    reason='CLI authentication configuration missing'
+                  elif grep -Fq 'FatalTurnLimitedError' "${planner_log}"; then
+                    reason='model turn limit reached'
+                  elif grep -Fq 'API Error:' "${planner_log}"; then
+                    reason='model API request failed'
+                  elif grep -Eq 'EACCES|EROFS|Permission denied' "${planner_log}"; then
+                    reason='filesystem access denied'
+                  else
+                    reason='unclassified planner failure'
+                  fi ;;
+              esac
+              echo "::error::Follow-up planner: ${reason} (exit ${rc})."
+              exit 1
+            }
           if [[ ! -f "${PLAN_FILE}" || -L "${PLAN_FILE}" || ! -s "${PLAN_FILE}" || ! -r "${PLAN_FILE}" ]]; then
             echo '::error::Expected a readable, non-empty regular follow-up plan.'
             exit 1
