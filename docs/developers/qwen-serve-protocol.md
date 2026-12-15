@@ -625,6 +625,33 @@ Validation and authorization failures are synchronous HTTP errors using `{ "erro
 `daemon_status` advertises `GET /daemon/status`, the consolidated read-only
 operator diagnostic snapshot documented below.
 
+`daemon_status_lightweight` advertises lightweight polling options on
+`GET /daemon/status`:
+
+- `?detail=health` returns a compact health envelope with the exact same issue
+  rollup as `detail=summary`. Top-level fields are `v`, `detail`, `generatedAt`,
+  `status`, and `issues`; `daemon` is compacted to `pid`, `uptimeMs`, optional
+  `qwenCodeVersion`, and optional `runId`. On the ready runtime, `runtime`
+  carries `activity`, `memory.pressure`, `loadAdmission`, and `diskSpace` where
+  available, with `diskSpace.mounts` filtered to non-`ok` alerting mounts. It
+  omits `capabilities`, `limits`, `workspaces`, `security`, `full`, the other
+  `daemon` fields (`mode`, `workspaceCwd`, `logMode`, `logHealth`, `logIssues`,
+  `logDroppedRecords`, `logDroppedBytes`), all `runtime.memory` members except
+  `pressure`, `runtime.loading`, `runtime.error`, and the `runtime` members
+  `sessions`, `permissions`, `channel`, `channelWorker`, `channelWorkers`,
+  `transport`, `rateLimit`, `nativeScanner`, `perf`, `metrics`, and `process`.
+  Payload size is about 1 KB on a healthy
+  host and grows with issues and alerting mounts (each alerting mount adds its
+  full mount snapshot). The bootstrap app supports `detail=health` too, but its
+  health envelope carries `runtime.loading`, optional `error`, `activity`, and
+  optional `diskSpace` without `memory.pressure` or `loadAdmission`.
+- On the ready runtime, `?metricsSince=<timestampMs>` (strict non-negative
+  finite integer; invalid values return `400 invalid_metrics_since`) filters
+  `runtime.metrics.series` to buckets with `t > metricsSince` while keeping
+  `runtime.metrics` present so incremental pollers can merge new buckets into
+  a local 180-bucket window. The bootstrap app has no metrics ring: it validates
+  `metricsSince` but ignores it and never includes `runtime.metrics`.
+
 `daemon_update` advertises the process-global `GET /daemon/update`,
 `POST /daemon/update/prepare`, and `POST /daemon/update/restart` surface.
 
@@ -670,9 +697,11 @@ as `qwen autofix-pr status` lists them, read from the watches' files under
 the clone's main worktree (`.qwen/tmp`), each opened without following a link
 and without blocking. No lock is taken, GitHub is not asked, and no git
 command runs but `git worktree list`, which finds the clone. The answer is
-`{ v: 1, available, root?, now?, watches, unreadable? }`: `available` is false,
+`{ v: 1, available, reason?, root?, now?, watches, unreadable? }`: `available` is false,
 with no watches, when no git repository is found for the workspace (or git
-cannot run there), and `root` is the clone's main worktree, the same for two
+cannot run there); `reason: 'not-a-repository'` is present only when filesystem
+discovery confirmed no repository covers the workspace (a broken repository or
+enumeration failure omits it), and `root` is the clone's main worktree, the same for two
 workspaces of one clone. A watch carries the fields of `status` (Section 6.10
 of the `/autofix-pr` design) but `thisSession`, `worktreePath`, `pushTarget`,
 `gitTrusted` and `worktreeWork`; its `session` is the session that owns it,
@@ -990,6 +1019,13 @@ Read-only operator diagnostics. Unlike `/health`, this is a normal daemon API:
 it is registered after bearer auth and rate limiting, including on loopback
 binds. Query parameters:
 
+- `detail=health` returns the compact health envelope with the full issue
+  rollup and skips metrics collection (no `runtime.metrics`). On the ready
+  runtime it includes `runtime.activity`, `runtime.memory.pressure`,
+  `runtime.loadAdmission`, and `runtime.diskSpace` where available, and filters
+  `runtime.diskSpace.mounts` to non-`ok` alerting mounts; on the bootstrap app
+  it carries `runtime.loading`, optional `error`, `activity`, and optional
+  `diskSpace` without `memory.pressure` or `loadAdmission`.
 - `detail=summary` (default) reads only in-memory daemon state.
 - `detail=full` also includes live session diagnostics, ACP connection
   diagnostics, auth device-flow counts, and workspace status sections.
@@ -1000,6 +1036,14 @@ binds. Query parameters:
   Everything else in the envelope — `status`, `issues`, `runtime.loadAdmission`,
   `runtime.diskSpace` and the cheap counters — is unchanged.
 - `metrics=1`, `metrics=true`, or omitting `metrics` keeps `runtime.metrics`.
+- `metricsSince=<timestampMs>` (ready runtime only; strict non-negative safe
+  integer matching `/^\d+$/`; invalid values return `400` with
+  `{ "code": "invalid_metrics_since" }`) filters `runtime.metrics.series` to
+  buckets with `t > metricsSince` while keeping `runtime.metrics` present
+  (with `series: []` when no newer bucket has closed) whenever metrics
+  collection is active. The bootstrap app accepts a valid `metricsSince` but
+  has no metrics ring, so it ignores the value and returns no
+  `runtime.metrics`.
 - any other `metrics` value returns `400 { "code": "invalid_metrics" }`.
 
 `metrics` composes with `detail`: `?detail=full&metrics=0` still returns the
@@ -3042,7 +3086,12 @@ names only; clients must not expect skill bodies or paths over this route.
 }
 ```
 
-This route is a read-only out-of-band snapshot. It is intentionally not a
+This route is a read-only out-of-band snapshot. Both `GET /session/:id/tasks`
+and `GET /session/:id/stats` emit deterministic weak `ETag` validators with
+`Cache-Control: private, no-cache` and return `304 Not Modified` on matching
+`If-None-Match` (excluding wall-clock derived fields `now`, running-task
+`runtimeMs`, and `durationMs` from the digest so steady-state polls revalidate
+without resending full JSON bodies). It is intentionally not a
 prompt and can be queried while the session is streaming. Agent, shell, and
 monitor registry entries contain only whitelisted metadata; controllers,
 timers, offsets, pending messages, and raw registry objects are never
