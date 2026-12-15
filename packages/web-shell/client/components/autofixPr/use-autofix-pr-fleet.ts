@@ -226,42 +226,51 @@ export function useAutofixPrFleet({
     }, pollMsRef.current);
   }, [clearPollTimer, enabled]);
 
-  const reloadFleet = useCallback(async () => {
-    if (!enabled || fleetUnsupportedRef.current) return;
-    const seq = ++fleetSeqRef.current;
-    clearPollTimer();
-    // Single-flight: React StrictMode re-runs mount effects in dev, and a
-    // remount must join the in-flight capability probe rather than issue a
-    // second GET.
-    let request = fleetRequestRef.current;
-    if (!request) {
-      const pending = startClient.getFleet();
-      fleetRequestRef.current = pending;
-      const clear = () => {
-        if (fleetRequestRef.current === pending) fleetRequestRef.current = null;
-      };
-      void pending.then(clear, clear);
-      request = pending;
-    }
-    const res = await request;
-    if (!aliveRef.current || seq !== fleetSeqRef.current) return;
-    if (!res.supported) {
-      fleetUnsupportedRef.current = true;
-      setFleetApiAvailable(false);
-      setSnapshot(null);
-      setLocalQueuedPrKeys((prev) => (prev.size === 0 ? prev : new Set()));
-      return;
-    }
-    if (res.snapshot) {
-      setFleetApiAvailable(true);
-      setSnapshot(res.snapshot);
-      // The live snapshot is authoritative for queued state (its queued items
-      // are unioned into `queuedPrKeys`), so local markers are pruned rather
-      // than left behind when a PR is no longer queued or absent.
-      setLocalQueuedPrKeys((prev) => (prev.size === 0 ? prev : new Set()));
-    }
-    scheduleNextFleetPoll();
-  }, [clearPollTimer, enabled, scheduleNextFleetPoll, startClient]);
+  const runFleetFetch = useCallback(
+    async (reuseInFlight: boolean) => {
+      if (!enabled || fleetUnsupportedRef.current) return;
+      const seq = ++fleetSeqRef.current;
+      clearPollTimer();
+      // Only the mount effect joins an in-flight capability probe so React
+      // StrictMode's effect replay issues a single GET. Explicit refreshes
+      // (post-action, poll, visibility, manual) invalidate any pre-action GET
+      // instead of applying its stale snapshot over newer local state.
+      let request = reuseInFlight ? fleetRequestRef.current : null;
+      if (!reuseInFlight) fleetRequestRef.current = null;
+      if (!request) {
+        const pending = startClient.getFleet();
+        fleetRequestRef.current = pending;
+        const clear = () => {
+          if (fleetRequestRef.current === pending) {
+            fleetRequestRef.current = null;
+          }
+        };
+        void pending.then(clear, clear);
+        request = pending;
+      }
+      const res = await request;
+      if (!aliveRef.current || seq !== fleetSeqRef.current) return;
+      if (!res.supported) {
+        fleetUnsupportedRef.current = true;
+        setFleetApiAvailable(false);
+        setSnapshot(null);
+        setLocalQueuedPrKeys((prev) => (prev.size === 0 ? prev : new Set()));
+        return;
+      }
+      if (res.snapshot) {
+        setFleetApiAvailable(true);
+        setSnapshot(res.snapshot);
+        // The live snapshot is authoritative for queued state (its queued
+        // items are unioned into `queuedPrKeys`), so local markers are pruned
+        // rather than left behind when a PR is no longer queued or absent.
+        setLocalQueuedPrKeys((prev) => (prev.size === 0 ? prev : new Set()));
+      }
+      scheduleNextFleetPoll();
+    },
+    [clearPollTimer, enabled, scheduleNextFleetPoll, startClient],
+  );
+
+  const reloadFleet = useCallback(() => runFleetFetch(false), [runFleetFetch]);
   reloadFleetRef.current = reloadFleet;
 
   useEffect(() => {
@@ -270,7 +279,7 @@ export function useAutofixPrFleet({
       return;
     }
     if (!fleetUnsupportedRef.current && !isDocumentHidden()) {
-      void reloadFleet();
+      void runFleetFetch(true);
     }
     const onVisibility = () => {
       if (!enabled || fleetUnsupportedRef.current) return;
@@ -289,7 +298,7 @@ export function useAutofixPrFleet({
         document.removeEventListener('visibilitychange', onVisibility);
       }
     };
-  }, [clearPollTimer, enabled, reloadFleet]);
+  }, [clearPollTimer, enabled, runFleetFetch]);
 
   const enqueueLegacy = useCallback(async (work: () => Promise<void>) => {
     const run = legacySerialQueueRef.current.then(work, work);
