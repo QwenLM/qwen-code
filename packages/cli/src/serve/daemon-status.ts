@@ -1577,7 +1577,11 @@ async function buildFullStatus(
     route: 'GET /daemon/status',
     workspaceCwd: input.boundWorkspace,
   };
-  const primaryEnv = input.workspaceRegistry?.primary?.env;
+  const primaryEntry = input.workspaceRegistry?.primaryEntry;
+  const primaryEnv =
+    primaryEntry?.state === 'active'
+      ? primaryEntry.current?.runtime.env
+      : undefined;
   const hooksEnvironment =
     primaryEnv === undefined
       ? undefined
@@ -1605,12 +1609,11 @@ async function buildFullStatus(
         input.workspace.getWorkspacePreflightStatus(ctx),
       ),
       collectSection('workspace.hooks', () =>
-        input.workspace.getWorkspaceHooksStatus(
-          ctx,
-          hooksEnvironment !== undefined
-            ? { environment: hooksEnvironment }
-            : undefined,
-        ),
+        hooksEnvironment !== undefined
+          ? input.workspace.getWorkspaceHooksStatus(ctx, {
+              environment: hooksEnvironment,
+            })
+          : input.workspace.getWorkspaceHooksStatus(ctx),
       ),
       collectSection('workspace.extensions', () =>
         input.workspace.getWorkspaceExtensionsStatus(ctx),

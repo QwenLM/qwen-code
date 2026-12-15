@@ -312,10 +312,15 @@ describe('GET /daemon/status lightweight metrics query option', () => {
       getWorkspaceHooksStatus,
     } as unknown as DaemonWorkspaceService;
     base.workspaceRegistry = {
-      primary: {
-        env: {
-          mode: 'runtime-overlay',
-          effectiveEnv: { HOOK_DIR: '/srv/hooks' },
+      primaryEntry: {
+        state: 'active',
+        current: {
+          runtime: {
+            env: {
+              mode: 'runtime-overlay',
+              effectiveEnv: { HOOK_DIR: '/srv/hooks' },
+            },
+          },
         },
       },
       list: () => [],
@@ -328,6 +333,35 @@ describe('GET /daemon/status lightweight metrics query option', () => {
         workspaceCwd: WORKSPACE,
       }),
       { environment: { HOOK_DIR: '/srv/hooks' } },
+    );
+  });
+
+  it('builds hooks status without reading the primary runtime while it is not active', async () => {
+    const base = makeOptions();
+    const getWorkspaceHooksStatus = vi.fn(async () =>
+      okStatus({ hooks: [], events: {} }),
+    );
+    base.workspace = {
+      ...(base.workspace as unknown as Record<string, unknown>),
+      getWorkspaceHooksStatus,
+    } as unknown as DaemonWorkspaceService;
+    base.workspaceRegistry = {
+      get primary() {
+        throw new Error('Primary workspace runtime is unavailable.');
+      },
+      primaryEntry: { state: 'transitioning' },
+      list: () => [],
+      listAll: () => [],
+    } as unknown as WorkspaceRegistry;
+
+    await expect(
+      buildDaemonStatusResponse('full', base),
+    ).resolves.toBeDefined();
+    expect(getWorkspaceHooksStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route: 'GET /daemon/status',
+        workspaceCwd: WORKSPACE,
+      }),
     );
   });
 

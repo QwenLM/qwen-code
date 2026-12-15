@@ -207,7 +207,13 @@ function platformScriptArg(
     for (let i = 0; i < args.length; i++) {
       const flag = args[i].toLowerCase();
       if (flag === '/c' || flag === '/k' || flag === '-c' || flag === '-k') {
-        return args[i + 1];
+        const target = args[i + 1];
+        return target &&
+          (/[\\/]/.test(target) ||
+            SCRIPT_EXTENSIONS.test(target) ||
+            /\.(?:cmd|bat)$/i.test(target))
+          ? target
+          : undefined;
       }
     }
     return undefined;
@@ -389,10 +395,21 @@ function shellScript(
   const first = words.next().value;
   if (!first || /^[A-Za-z_][A-Za-z0-9_]*=/.test(first)) return undefined;
   const name = interpreterName(first);
+  const rest = [...words];
   if (INTERPRETER_RE.test(name)) {
     const isShell = SHELL_INTERPRETER_RE.test(name);
-    const script = interpreterScript(words, isShell);
-    return script ? { script, searchPath: isShell } : undefined;
+    const script = interpreterScript(rest, isShell);
+    if (script) return { script, searchPath: isShell };
+    const base = name.toLowerCase().replace(/\.exe$/, '');
+    if (base === 'pwsh' || base === 'powershell') {
+      const parsed = platformScriptArg(name, rest);
+      return parsed ? { script: parsed, searchPath: false } : undefined;
+    }
+    return undefined;
+  }
+  if (name.toLowerCase().replace(/\.exe$/, '') === 'cmd') {
+    const parsed = platformScriptArg(name, rest);
+    return parsed ? { script: parsed, searchPath: false } : undefined;
   }
   return SCRIPT_EXTENSIONS.test(first) && /[\\/]/.test(first)
     ? { script: first, searchPath: false }
@@ -480,9 +497,21 @@ export function checkHookHealth(
       };
     }
     const name = interpreterName(executable);
-    if (Array.isArray(config.args) && INTERPRETER_RE.test(name)) {
-      searchScriptOnPath = SHELL_INTERPRETER_RE.test(name);
-      script = interpreterScript(config.args, searchScriptOnPath);
+    if (Array.isArray(config.args)) {
+      const args = config.args.filter(
+        (arg): arg is string => typeof arg === 'string',
+      );
+      if (INTERPRETER_RE.test(name)) {
+        searchScriptOnPath = SHELL_INTERPRETER_RE.test(name);
+        script = interpreterScript(args, searchScriptOnPath);
+        const base = name.toLowerCase().replace(/\.exe$/, '');
+        if (!script && (base === 'pwsh' || base === 'powershell')) {
+          script = platformScriptArg(name, args);
+          searchScriptOnPath = false;
+        }
+      } else if (name.toLowerCase().replace(/\.exe$/, '') === 'cmd') {
+        script = platformScriptArg(name, args);
+      }
     }
   } else {
     const parsed = shellScript(command);

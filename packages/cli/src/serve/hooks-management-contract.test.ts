@@ -658,11 +658,19 @@ describe('checkHookHealth (read-only static)', () => {
   it('stops probing at unknown or value-taking interpreter flags', () => {
     for (const command of [
       `node --require helper.js ${path.join(dir, 'gone.js')}`,
-      `powershell -File ${path.join(dir, 'gone.ps1')}`,
       `python3 -W ignore ${path.join(dir, 'gone.py')}`,
     ]) {
       expect(checkHookHealth({ type: 'command', command }, dir)).toEqual({
         status: 'ok',
+      });
+    }
+    for (const command of [
+      `powershell -File ${path.join(dir, 'gone.ps1')}`,
+      `cmd /c ${path.join(dir, 'gone.ps1')}`,
+    ]) {
+      expect(checkHookHealth({ type: 'command', command }, dir)).toMatchObject({
+        status: 'broken',
+        code: 'missing_script',
       });
     }
   });
