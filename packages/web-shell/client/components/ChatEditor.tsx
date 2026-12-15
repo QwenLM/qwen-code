@@ -4759,14 +4759,6 @@ export const ChatEditor = memo(
             <div ref={core.containerRef} data-web-shell-composer-editor />
           )}
         </div>
-        {showModelAction && !mobileModelSheet && !isSimple && (
-          <ModelShortcuts
-            items={shortcuts}
-            activeId={currentModel}
-            disabled={modelControlsDisabled}
-            onSelect={handleModelSelect}
-          />
-        )}
         {!welcomeComposer && controlsRow}
         <div
           ref={toolbarRef}
@@ -4933,6 +4925,14 @@ export const ChatEditor = memo(
             </span>
           </div>
         </div>
+        {showModelAction && !mobileModelSheet && !isSimple && (
+          <ModelShortcuts
+            items={shortcuts}
+            activeId={currentModel}
+            disabled={modelControlsDisabled}
+            onSelect={handleModelSelect}
+          />
+        )}
       </>
     );
 

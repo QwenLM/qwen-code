@@ -161,6 +161,18 @@ describe('model shortcuts', () => {
         workspaceCwd: '/project',
       }),
     ).toBe(key);
+    expect(
+      modelShortcutKey({
+        daemonBaseUrl: 'https://other.example/service',
+        workspaceCwd: '/project',
+      }),
+    ).not.toBe(key);
+    expect(
+      modelShortcutKey({
+        daemonBaseUrl: 'https://host.example/other',
+        workspaceCwd: '/project',
+      }),
+    ).not.toBe(key);
     const keys = [
       key,
       modelShortcutKey({ daemonBaseUrl, workspaceCwd: '/other' }),
@@ -349,6 +361,33 @@ describe('model shortcuts', () => {
         ?.getAttribute('aria-label'),
     ).toBe('اختصارات النماذج');
   });
+  it('caps recents at four non-favorite models without collapsing them', () => {
+    const five = ['m1', 'm2', 'm3', 'm4', 'm5'].map((id) => ({
+      id,
+      label: id,
+    }));
+    render(key, five);
+    act(() => {
+      for (const model of five) recordModelSwitch(key, model.id);
+    });
+    expect(shortcuts().map((button) => button.title)).toEqual([
+      'm5',
+      'm4',
+      'm3',
+      'm2',
+    ]);
+    expect(ids()).toEqual(['m5', 'm4', 'm3', 'm2', 'm1', 'offline']);
+  });
+  it('keeps the first route when duplicate model IDs are supplied', () => {
+    const first = modelRouteKeys([
+      { id: 'duplicate', baseUrl: 'https://first.example/v1' },
+      { id: 'duplicate', baseUrl: 'https://second.example/v1' },
+    ]);
+    const single = modelRouteKeys([
+      { id: 'duplicate', baseUrl: 'https://first.example/v1' },
+    ]);
+    expect(first.get('duplicate')).toBe(single.get('duplicate'));
+  });
   it('preserves extra host metadata on catalog items', () => {
     const decorated = [
       { id: 'decorated', label: 'Decorated', channelKey: 'a'.repeat(64) },
@@ -366,6 +405,18 @@ describe('model shortcuts', () => {
     localStorage.setItem(key, '{');
     render(key);
     expect(shortcuts()).toHaveLength(0);
+    act(() => stars()[1].click());
+    const digest = JSON.parse(localStorage.getItem(key)!).favorites[0];
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        favorites: ['not-hex', 'A'.repeat(64), digest],
+        recent: [42, null, 'bad'],
+      }),
+    );
+    render(key);
+    expect(shortcuts()).toHaveLength(1);
+    expect(ids()[0]).toBe(models[1].id);
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('quota');
     });

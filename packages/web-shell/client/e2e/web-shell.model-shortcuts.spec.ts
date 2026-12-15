@@ -100,6 +100,24 @@ test('pins favorite models and switches from desktop shortcuts without losing th
   await expect(shortcuts).toHaveCount(2);
   await expect(shortcuts).toHaveText(['Same', 'Same']);
 
+  await modelButton.focus();
+  let shortcutReachedByTab = false;
+  for (let index = 0; index < 20; index += 1) {
+    await page.keyboard.press('Tab');
+    if (
+      await shortcuts
+        .nth(0)
+        .evaluate((element) => element === document.activeElement)
+    ) {
+      shortcutReachedByTab = true;
+      break;
+    }
+  }
+  expect(shortcutReachedByTab).toBe(true);
+  await expect(shortcuts.nth(0)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(shortcuts.nth(1)).toBeFocused();
+
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.click();
   await page.keyboard.type('/');
