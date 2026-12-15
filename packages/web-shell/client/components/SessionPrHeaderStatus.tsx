@@ -226,8 +226,6 @@ interface SessionPrHeaderStatusProps {
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
   onOpen: () => void;
-  /** Absent on hosts that cannot force a daemon-side PR re-read. */
-  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
   onSendSyncFollowUp?: (
     targetSessionId: string,
@@ -327,7 +325,6 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   onRefreshPr,
   prActions,
   onOpen,
-  onRefreshPr,
   onSendSyncFollowUp,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
@@ -488,7 +485,6 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
       openOnClick
       open={detailsOpen}
       onOpenChange={handleOpenChange}
-      onRefreshPr={onRefreshPr}
       side="bottom"
     >
       <button
@@ -550,7 +546,6 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
           prActions={prActions}
           showDetails
           actions={NO_SESSION_ACTIONS}
-          onRefreshPr={onRefreshPr}
           returnFocusEl={summaryElement}
         />
       )}
