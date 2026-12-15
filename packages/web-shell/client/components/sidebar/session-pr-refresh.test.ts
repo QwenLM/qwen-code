@@ -6,6 +6,7 @@ import {
   SESSION_PR_REFRESH_FEATURE,
   createSessionPrRefreshAction,
   createSessionPrRefreshFactory,
+  resolveHostSessionPrWorkspaceScope,
   resolveSessionPrWorkspaceScope,
 } from './session-pr-refresh';
 
@@ -260,5 +261,67 @@ describe('resolveSessionPrWorkspaceScope', () => {
     });
     expect(delegatedFactory({ sessionId: 's2' })).toBeDefined();
     expect(customResolveScope).toHaveBeenCalledWith({ sessionId: 's2' });
+  });
+});
+
+describe('resolveHostSessionPrWorkspaceScope', () => {
+  it('resolves the unadvertised legacy host by its capability workspace cwd', () => {
+    const legacyHost = {
+      connectionCapabilities: { workspaceCwd: '/repo/legacy' },
+    };
+    expect(
+      resolveHostSessionPrWorkspaceScope({
+        ...legacyHost,
+        sessionWorkspaceCwd: '/repo/legacy',
+      }),
+    ).toEqual({ kind: 'primary', cwd: '/repo/legacy' });
+
+    expect(
+      resolveHostSessionPrWorkspaceScope({
+        ...legacyHost,
+        sessionWorkspaceCwd: '/repo/other',
+      }),
+    ).toEqual({ kind: 'unknown', cwd: '/repo/other' });
+
+    expect(
+      resolveHostSessionPrWorkspaceScope({
+        ...legacyHost,
+        sessionWorkspaceCwd: undefined,
+      }),
+    ).toEqual({ kind: 'primary', cwd: '/repo/legacy' });
+  });
+
+  it('uses the registered primary and workspace capability cwd before the connection fallback', () => {
+    const workspaces = [
+      { id: 'primary', cwd: '/repo/primary', primary: true, trusted: true },
+      { id: 'second', cwd: '/repo/second', primary: false, trusted: true },
+    ];
+    const host = {
+      workspaces,
+      workspaceCapabilities: { workspaces, workspaceCwd: '/repo/primary' },
+      connectionCapabilities: {
+        workspaces,
+        workspaceCwd: '/repo/connection',
+      },
+      connectionWorkspaceCwd: '/repo/connection',
+    };
+    expect(
+      resolveHostSessionPrWorkspaceScope({
+        ...host,
+        sessionWorkspaceCwd: '/repo/primary',
+      }),
+    ).toEqual({ kind: 'primary', cwd: '/repo/primary' });
+    expect(
+      resolveHostSessionPrWorkspaceScope({
+        ...host,
+        sessionWorkspaceCwd: '/repo/second',
+      }),
+    ).toMatchObject({ kind: 'restricted', cwd: '/repo/second' });
+    expect(
+      resolveHostSessionPrWorkspaceScope({
+        ...host,
+        sessionWorkspaceCwd: '/repo/ghost',
+      }),
+    ).toEqual({ kind: 'unknown', cwd: '/repo/ghost' });
   });
 });
