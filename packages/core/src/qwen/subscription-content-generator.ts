@@ -16,6 +16,7 @@ import {
   DEFAULT_MAX_RETRIES,
   resolveRequestTimeout,
 } from '../core/openaiContentGenerator/constants.js';
+import { markRequestDispatched } from '../core/loggingContentGenerator/request-dispatch.js';
 import { buildSessionAwareFetch } from '../core/outbound-session-id.js';
 import { retryContext } from '../utils/retryContext.js';
 import { buildRuntimeFetchOptions } from '../utils/runtimeFetchOptions.js';
@@ -81,6 +82,7 @@ class SubscriptionProvider extends DefaultOpenAICompatibleProvider {
         const send = async (accessToken: string) => {
           const headers = new Headers(init?.headers);
           headers.set('Authorization', `Bearer ${accessToken}`);
+          markRequestDispatched();
           const response = await baseFetch(input, {
             ...init,
             headers,

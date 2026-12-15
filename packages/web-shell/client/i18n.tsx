@@ -32,6 +32,7 @@ import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-mess
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
@@ -1715,6 +1716,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Hide details for row ${v?.index ?? ''}`,
   'markdownTable.detailsHeader': 'Row details',
   'markdownTable.cellDialogTitle': 'Current field value',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `Current field value · ${v.column}` : 'Current field value',
   'markdownTable.copyCell': 'Copy',
   'markdownTable.close': 'Close',
   'markdownTable.actions': 'Actions',
@@ -1792,6 +1795,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': 'System prompt',
   'contextUsage.title': 'Context Usage',
+  'contextUsage.sampledAt': (v) => `Read at ${v?.time}`,
+  'contextUsage.samples': (v) => `Last ${v?.count} readings`,
+  'contextUsage.beforeCompression': 'Until auto-compression',
+  'contextUsage.composition': 'Estimated breakdown',
+  'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
   'contextUsage.accessibleUsage': (v) =>
@@ -3578,6 +3586,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.step.apiKey': 'API Key',
   'auth.step.models': 'Model IDs',
   'auth.step.advanced': 'Advanced Config',
+  'auth.format': 'API format',
+  'auth.optionalAdvanced': 'Advanced Config (optional)',
+  'auth.reviewConfig': 'Review configuration',
   'auth.protocol.openai': 'OpenAI-compatible',
   'auth.protocol.openaiDesc': 'Standard OpenAI API format (most common)',
   'auth.protocol.anthropic': 'Anthropic-compatible',
@@ -3587,7 +3598,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key cannot be empty.',
-  'auth.baseUrlInvalid': 'Base URL must start with http:// or https://.',
+  'auth.baseUrlInvalid': 'Enter a valid HTTP or HTTPS URL without credentials.',
   'auth.baseUrlPrompt': 'Enter the API endpoint for this protocol.',
   'auth.baseUrlRequired': 'Base URL cannot be empty.',
   'auth.documentation': 'Documentation',
@@ -5133,10 +5144,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'thinking.inputTokens': (v) => `Input tokens: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Output tokens: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Current',
-  'sessionsOverview.empty': 'No sessions yet',
+  'sessionsOverview.empty':
+    'Send a message to start a session and track its status here.',
+  'changeOverview.emptyUncommitted':
+    'After editing a workspace file, refresh to see uncommitted changes.',
   'sessionsOverview.loadFailed': 'Failed to load sessions',
   'sessionsOverview.loading': 'Loading sessions…',
-  'sessionsOverview.noData': 'No data',
+  'sessionsOverview.noData': 'No matching sessions',
   'sessionsOverview.openInSplit': 'Open in split',
   'sessionsOverview.openInSplitHint':
     'Show the selected sessions side by side in this window',
@@ -5876,6 +5890,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localControl.disabledHint':
     'Local Control is off. Turn it on in Settings to pair a phone on the same network.',
   'localControl.openSettings': 'Open Settings',
+  'localControl.guide': 'HTTPS and home screen setup',
   'welcome.changeModel': '(/model to change)',
   'welcome.defaultModel': 'unknown model',
   'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
@@ -5883,6 +5898,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
+  'welcome.explore': 'Explore project',
+  'welcome.explorePrompt':
+    'Explain what this project does and point out its main files. Do not change any files.',
+  'welcome.run': 'How to run',
+  'welcome.runPrompt':
+    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
@@ -5913,6 +5934,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,

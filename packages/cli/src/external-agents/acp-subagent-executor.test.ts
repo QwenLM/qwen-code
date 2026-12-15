@@ -47,10 +47,12 @@ connection = new AgentSideConnection(() => ({
     if (scenario === 'init-hang') return new Promise(() => {});
     return {protocolVersion:1, agentCapabilities:{}};
   },
-  newSession: async () => {
+  newSession: async (params) => {
     if (scenario === 'session-exit') process.exit(4);
     if (scenario === 'session-hang') return new Promise(() => {});
-    return {sessionId:'fixture', modes:{currentModeId:'auto', availableModes:scenario === 'no-mode' ? [] : scenario === 'claude-modes' ? [{id:'default',name:'Ask'},{id:'acceptEdits',name:'AcceptEdits'},{id:'bypassPermissions',name:'Bypass'}] : scenario === 'qwen-modes' ? [{id:'plan'},{id:'default'},{id:'auto-edit'},{id:'auto'},{id:'yolo'}] : [{id:'default',name:'Ask'},{id:'plan',name:'Plan'}]}};
+    const requested = params && params._meta ? params._meta.automaticMemory : undefined;
+    const ack = scenario === 'auto-memory-echo' ? (requested === 'off' ? 'off' : 'on') : scenario === 'auto-memory-contradict' ? 'on' : undefined;
+    return {sessionId:'fixture', ...(ack === undefined ? {} : {_meta:{automaticMemory:ack}}), modes:{currentModeId:'auto', availableModes:scenario === 'no-mode' ? [] : scenario === 'claude-modes' ? [{id:'default',name:'Ask'},{id:'acceptEdits',name:'AcceptEdits'},{id:'bypassPermissions',name:'Bypass'}] : scenario === 'qwen-modes' ? [{id:'plan'},{id:'default'},{id:'auto-edit'},{id:'auto'},{id:'yolo'}] : [{id:'default',name:'Ask'},{id:'plan',name:'Plan'}]}};
   },
   setSessionMode: async (params) => {
     if (scenario === 'mode-error') throw new Error('cannot set mode');
@@ -131,13 +133,17 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-function params(scenario = 'normal'): ExternalAgentExecutorParams {
+function params(
+  scenario = 'normal',
+  automaticMemory?: 'default' | 'off',
+): ExternalAgentExecutorParams {
   const runtimeContext = new Config({
     sessionId: 'fixture-test',
     targetDir: process.cwd(),
     cwd: process.cwd(),
     model: 'unused',
     debugMode: false,
+    automaticMemory,
   });
   vi.spyOn(runtimeContext, 'isInteractive').mockReturnValue(true);
   return {
@@ -458,6 +464,33 @@ describe.skipIf(process.platform === 'win32')('real ACP subprocess', () => {
     const options = params();
     options.approvalMode = 'yolo';
     await expect(create(options)).rejects.toThrow(/bypass/);
+  });
+  it('delegates once the peer confirms the automatic-memory opt-out', async () => {
+    // The echo peer acknowledges 'off' only when the request actually carried
+    // it, so a completed turn proves the opt-out reached the peer.
+    const executor = await create(params('auto-memory-echo', 'off'));
+    await executor.execute(context());
+    expect(executor.getFinalText()).toContain('task');
+    expect(executor.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
+  });
+  it('refuses an opted-out delegation the peer never acknowledges', async () => {
+    // The default fixture ignores `_meta`, so no effective policy comes back;
+    // proceeding would hand the prompt to a memory-enabled peer.
+    await expect(create(params('normal', 'off'))).rejects.toThrow(
+      /automaticMemory/,
+    );
+  });
+  it('refuses an opted-out delegation the peer contradicts with "on"', async () => {
+    await expect(
+      create(params('auto-memory-contradict', 'off')),
+    ).rejects.toThrow(/automaticMemory/);
+  });
+  it('still delegates when the session never opted out', async () => {
+    // A 'default' session is not held to the confirmation: the echo peer
+    // answers 'on' here and connect must still succeed.
+    const executor = await create(params('auto-memory-echo'));
+    await executor.execute(context());
+    expect(executor.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
   });
   it('selects the qwen peer auto-edit mode for a host auto-edit approval (R11-3)', async () => {
     // A qwen-vocabulary peer advertises auto-edit (NOT the Claude-only
