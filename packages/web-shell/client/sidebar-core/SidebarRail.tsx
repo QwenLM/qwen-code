@@ -201,7 +201,11 @@ export function SidebarNavigationSheet({
       remaining.delete(key);
       return entry ? [entry] : [];
     });
-  const work = [take('home', 'sessions'), take('goals', 'artifacts')];
+  const work = [
+    take('home', 'sessions'),
+    take('event-inbox', 'monitor'),
+    take('goals', 'artifacts'),
+  ];
   const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
   const tools = [
     take('channels', 'channel-events'),

@@ -371,3 +371,36 @@ export function getRateLimiter(app: {
 }): RateLimiterInstance | undefined {
   return app.locals[RATE_LIMITER_KEY] as RateLimiterInstance | undefined;
 }
+
+export function getRateLimitRejectedTotal(
+  apps: Array<{ locals: Record<string, unknown> } | undefined>,
+): number {
+  const seen = new Set<{ locals: Record<string, unknown> }>();
+  let total = 0;
+  for (const app of apps) {
+    if (!app || seen.has(app)) continue;
+    seen.add(app);
+    const hits = getRateLimiter(app)?.getHitCounts();
+    if (hits) total += hits.prompt + hits.mutation + hits.read;
+  }
+  return total;
+}
+
+export function disposeRateLimiters(
+  apps: Array<{ locals: Record<string, unknown> } | undefined>,
+  onError?: (error: unknown) => void,
+): void {
+  const seen = new Set<{ locals: Record<string, unknown> }>();
+  for (const app of apps) {
+    if (!app || seen.has(app)) continue;
+    seen.add(app);
+    const limiter = getRateLimiter(app);
+    if (!limiter) continue;
+    try {
+      limiter.setDraining(true);
+      limiter.dispose();
+    } catch (error) {
+      onError?.(error);
+    }
+  }
+}
