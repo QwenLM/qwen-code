@@ -205,7 +205,6 @@ import {
   GeneratedUiStateService,
 } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { performance } from 'node:perf_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import {
@@ -254,6 +253,18 @@ import {
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
+import {
+  createAcpSessionRestoreProfiler,
+  createAcpSessionStartProfiler,
+  type AcpSessionRestoreProfiler,
+} from './acp-session-start-profiler.js';
+import {
+  ACP_CHILD_INDEX_CACHE_MAX_BYTES,
+  ACP_CHILD_INDEX_CACHE_OVERSIZED_MAX_BYTES,
+  HYDRATING_ACP_EXT_METHODS,
+  IdleSessionHibernationManager,
+} from './session/idle-session-hibernation.js';
+import { configureSessionTranscriptIndexCacheLimits } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   CLIENT_GENERATION_CANCEL_REASON,
   runCancellableGeneration,
@@ -889,107 +900,7 @@ async function findSettledTurnResult(
   return undefined;
 }
 
-type AcpSessionProfileStage =
-  | 'settings_load'
-  | 'live_restore'
-  | 'existence_check'
-  | 'config_setup'
-  | 'restore_approval_mode'
-  | 'restore_session_model'
-  | 'auth'
-  | 'file_system_setup'
-  | 'session_register'
-  | 'runtime_initialize'
-  | 'response_build'
-  | 'history_replay'
-  | 'post_replay_services';
-
-interface AcpSessionProfileSpan {
-  setAttribute(name: string, value: string | number | boolean): unknown;
-}
-
-function createAcpSessionProfiler(
-  span: AcpSessionProfileSpan | undefined,
-  attributePrefix: 'session_start' | 'session_restore',
-) {
-  let failedStage: AcpSessionProfileStage | undefined;
-  const setAttribute = (
-    name: string,
-    value: string | number | boolean,
-  ): void => {
-    try {
-      span?.setAttribute(name, value);
-    } catch {
-      // Telemetry must not affect session creation or restore.
-    }
-  };
-  const recordStage = (stage: AcpSessionProfileStage, start: number): void => {
-    const durationMs = Math.round((performance.now() - start) * 100) / 100;
-    if (Number.isFinite(durationMs) && durationMs >= 0) {
-      setAttribute(
-        `qwen-code.daemon.${attributePrefix}.${stage}_ms`,
-        durationMs,
-      );
-    }
-  };
-  const recordFailure = (stage: AcpSessionProfileStage): void => {
-    if (failedStage !== undefined) return;
-    failedStage = stage;
-    setAttribute(`qwen-code.daemon.${attributePrefix}.failed_stage`, stage);
-  };
-
-  return {
-    fail(stage: AcpSessionProfileStage): void {
-      recordFailure(stage);
-    },
-    async time<T>(
-      stage: AcpSessionProfileStage,
-      fn: () => T | Promise<T>,
-    ): Promise<T> {
-      if (!span) return await fn();
-      const start = performance.now();
-      try {
-        return await fn();
-      } catch (error) {
-        recordFailure(stage);
-        throw error;
-      } finally {
-        recordStage(stage, start);
-      }
-    },
-    timeSync<T>(stage: AcpSessionProfileStage, fn: () => T): T {
-      if (!span) return fn();
-      const start = performance.now();
-      try {
-        return fn();
-      } catch (error) {
-        recordFailure(stage);
-        throw error;
-      } finally {
-        recordStage(stage, start);
-      }
-    },
-    setSessionId(sessionId: string): void {
-      setAttribute('session.id', sessionId);
-    },
-  };
-}
-
-function createAcpSessionStartProfiler(
-  span: AcpSessionProfileSpan | undefined,
-) {
-  return createAcpSessionProfiler(span, 'session_start');
-}
-
-function createAcpSessionRestoreProfiler(
-  span: AcpSessionProfileSpan | undefined,
-) {
-  return createAcpSessionProfiler(span, 'session_restore');
-}
-
-type AcpSessionRestoreProfiler = ReturnType<
-  typeof createAcpSessionRestoreProfiler
->;
+// Session start/restore profiler lives in ./acp-session-start-profiler.ts.
 
 function workspaceMemoryErrorData(
   code: string,
@@ -3335,7 +3246,11 @@ export async function runAcpAgent(
     endAcpBootstrapConfigProfiling();
   }
   // Surface initialize-time config warnings to stderr (stdout carries ACP frames).
-  emitAcpConfigWarnings(config);
+  const bootstrapEmittedWarnings = emitAcpConfigWarnings(config);
+  configureSessionTranscriptIndexCacheLimits({
+    maxBytes: ACP_CHILD_INDEX_CACHE_MAX_BYTES,
+    oversizedMaxBytes: ACP_CHILD_INDEX_CACHE_OVERSIZED_MAX_BYTES,
+  });
   const eventLoopMonitor = startEventLoopLagMonitor({
     suspendThresholdMs: ACP_EVENT_LOOP_STALL_RESTART_MS,
     onNewMaxStall: (maxMs) => {
@@ -3441,6 +3356,7 @@ export async function runAcpAgent(
         conversationsRuntimeProvenance,
         hostExecutionEngine,
         options?.managedRuntimeEnvironment,
+        bootstrapEmittedWarnings,
       );
       return agentInstance;
     }, stream);
@@ -4126,6 +4042,7 @@ class QwenAgent implements Agent {
   private emittedConfigWarnings?: Set<string>;
   private readonly turnSkillLeases = new TurnSkillLeases();
   private sessions: Map<string, Session> = new Map();
+  private readonly idleHibernationManager: IdleSessionHibernationManager;
   /**
    * Cross-session messaging for every session this process hosts.
    *
@@ -5729,6 +5646,7 @@ class QwenAgent implements Agent {
   }
 
   async disposeSessions(): Promise<void> {
+    this.idleHibernationManager.dispose();
     this.activeWorkReporter?.dispose();
     this.activeWorkReporter = undefined;
     for (const generation of this.generationControllers.values()) {
@@ -5784,8 +5702,16 @@ class QwenAgent implements Agent {
     private readonly conversationsRuntimeProvenance = false,
     private readonly hostExecutionEngine: SessionExecutionEngine = 'legacy',
     private readonly managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'],
+    bootstrapEmittedWarnings?: Set<string>,
   ) {
     this.workspaceSettings = settings;
+    if (bootstrapEmittedWarnings) {
+      this.emittedConfigWarnings = bootstrapEmittedWarnings;
+    }
+    this.idleHibernationManager = new IdleSessionHibernationManager({
+      getSessions: () => this.sessions.values(),
+    });
+    this.idleHibernationManager.start();
     if (expectedPrivateParentCapability !== undefined) {
       const onClosed = () => {
         this.workflowAncestorTrustConnected = false;
@@ -6361,119 +6287,124 @@ class QwenAgent implements Agent {
         { 'qwen-code.daemon.operation': 'acp_session_new' },
         async (span) => {
           const profiler = createAcpSessionStartProfiler(span);
-          // Per-request settings: session handlers run concurrently, and
-          // `this.settings` is only a "latest loaded" cache for agent-level
-          // readers. Threading the instance explicitly keeps a slow session
-          // creation from picking up whichever workspace loaded last — Session
-          // persists model changes through this instance, so a mix-up writes to
-          // another workspace's settings.json.
-          const settings = profiler.timeSync('settings_load', () =>
-            loadSessionSettings(this.config.getTargetDir(), cwd),
-          );
-          const startupModel =
-            params._meta?.[SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY];
-          const allowSubscriptionStartupFallback =
-            this.canUseSubscriptionStartupFallback(
-              executionEngine,
-              sessionSource,
-            );
-          const startupSubscriptionModel =
-            typeof startupModel === 'string' &&
-            this.isTrustedManagedParent() &&
-            settings.isTrusted &&
-            allowSubscriptionStartupFallback
-              ? startupModel
-              : undefined;
-          const enforcedAuth = settings.merged.security?.auth?.enforcedType;
-          if (
-            startupSubscriptionModel &&
-            enforcedAuth &&
-            enforcedAuth !== AuthType.QWEN_SUBSCRIPTION
-          ) {
-            throw RequestError.invalidParams(
-              { errorKind: 'auth_type_enforced' },
-              'Authentication is restricted by policy.',
-            );
-          }
-          this.adoptRequestSettings(settings, cwd);
-          const { initialWorkingDir, initializeOptions } =
-            await initialCwd.resolveNewSessionCwdOptions(
-              params,
-              settings,
-              this.isTrustedManagedParent(),
-              executionEngine,
-              sessionSource?.sourceType,
-              initializationDeadline?.signal,
-            );
-          const configProviderRevision = this.modelProviderReloadRevision;
-          const config = await profiler.time('config_setup', () =>
-            this.newSessionConfig(
-              cwd,
-              mcpServers,
-              settings,
-              sessionSource,
-              requestedSessionId,
-              undefined,
-              initializeOptions,
-              undefined,
-              undefined,
-              executionEngine,
-              startupSubscriptionModel,
-              initialWorkingDir,
-            ),
-          );
-          let session: Session;
           try {
-            initializationDeadline?.signal.throwIfAborted();
-            if (!provisionalStandalone) {
-              await profiler.time('auth', () =>
-                this.ensureAuthenticated(
-                  config,
-                  settings,
-                  !startupSubscriptionModel && allowSubscriptionStartupFallback,
-                ),
+            // Per-request settings: session handlers run concurrently, and
+            // `this.settings` is only a "latest loaded" cache for agent-level
+            // readers. Threading the instance explicitly keeps a slow session
+            // creation from picking up whichever workspace loaded last — Session
+            // persists model changes through this instance, so a mix-up writes to
+            // another workspace's settings.json.
+            const settings = profiler.timeSync('settings_load', () =>
+              loadSessionSettings(this.config.getTargetDir(), cwd),
+            );
+            const startupModel =
+              params._meta?.[SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY];
+            const allowSubscriptionStartupFallback =
+              this.canUseSubscriptionStartupFallback(
+                executionEngine,
+                sessionSource,
               );
-              initializationDeadline?.signal.throwIfAborted();
-              profiler.timeSync('file_system_setup', () =>
-                this.setupFileSystem(config),
+            const startupSubscriptionModel =
+              typeof startupModel === 'string' &&
+              this.isTrustedManagedParent() &&
+              settings.isTrusted &&
+              allowSubscriptionStartupFallback
+                ? startupModel
+                : undefined;
+            const enforcedAuth = settings.merged.security?.auth?.enforcedType;
+            if (
+              startupSubscriptionModel &&
+              enforcedAuth &&
+              enforcedAuth !== AuthType.QWEN_SUBSCRIPTION
+            ) {
+              throw RequestError.invalidParams(
+                { errorKind: 'auth_type_enforced' },
+                'Authentication is restricted by policy.',
               );
             }
-            session = await profiler.time('session_register', () =>
-              this.createAndStoreSession(config, settings, undefined, {
-                deferWorkspaceActivation: provisionalStandalone,
-                ...(initializationDeadline
-                  ? { signal: initializationDeadline.signal }
-                  : {}),
-                configProviderRevision,
-              }),
+            this.adoptRequestSettings(settings, cwd);
+            const { initialWorkingDir, initializeOptions } =
+              await initialCwd.resolveNewSessionCwdOptions(
+                params,
+                settings,
+                this.isTrustedManagedParent(),
+                executionEngine,
+                sessionSource?.sourceType,
+                initializationDeadline?.signal,
+              );
+            const configProviderRevision = this.modelProviderReloadRevision;
+            const config = await profiler.time('config_setup', () =>
+              this.newSessionConfig(
+                cwd,
+                mcpServers,
+                settings,
+                sessionSource,
+                requestedSessionId,
+                undefined,
+                initializeOptions,
+                undefined,
+                undefined,
+                executionEngine,
+                startupSubscriptionModel,
+                initialWorkingDir,
+              ),
             );
-          } catch (error) {
-            return this.cleanupAfterRequestFailure(error, async () => {
-              if (
-                this.sessions
-                  .get(normalizeSessionIdForLookup(config.getSessionId()))
-                  ?.getConfig() !== config
-              ) {
-                await this.cleanupUnstoredConfig(config);
+            let session: Session;
+            try {
+              initializationDeadline?.signal.throwIfAborted();
+              if (!provisionalStandalone) {
+                await profiler.time('auth', () =>
+                  this.ensureAuthenticated(
+                    config,
+                    settings,
+                    !startupSubscriptionModel &&
+                      allowSubscriptionStartupFallback,
+                  ),
+                );
+                initializationDeadline?.signal.throwIfAborted();
+                profiler.timeSync('file_system_setup', () =>
+                  this.setupFileSystem(config),
+                );
               }
-            });
+              session = await profiler.time('session_register', () =>
+                this.createAndStoreSession(config, settings, undefined, {
+                  deferWorkspaceActivation: provisionalStandalone,
+                  ...(initializationDeadline
+                    ? { signal: initializationDeadline.signal }
+                    : {}),
+                  configProviderRevision,
+                }),
+              );
+            } catch (error) {
+              return this.cleanupAfterRequestFailure(error, async () => {
+                if (
+                  this.sessions
+                    .get(normalizeSessionIdForLookup(config.getSessionId()))
+                    ?.getConfig() !== config
+                ) {
+                  await this.cleanupUnstoredConfig(config);
+                }
+              });
+            }
+            profiler.setSessionId(session.getId());
+            return profiler.timeSync('response_build', () =>
+              withExecutionEngineReceipt<NewSessionResponse>(
+                {
+                  sessionId: session.getId(),
+                  ...initialCwd.responseMeta(config, initialWorkingDir),
+                  models: this.buildAvailableModels(config),
+                  modes: this.buildModesData(config),
+                  configOptions: this.buildConfigOptions(
+                    config,
+                    session.getDefaultReasoningConfig(),
+                  ),
+                },
+                executionEngine,
+              ),
+            );
+          } finally {
+            profiler.finish();
           }
-          profiler.setSessionId(session.getId());
-          return profiler.timeSync('response_build', () =>
-            withExecutionEngineReceipt<NewSessionResponse>(
-              {
-                sessionId: session.getId(),
-                ...initialCwd.responseMeta(config, initialWorkingDir),
-                models: this.buildAvailableModels(config),
-                modes: this.buildModesData(config),
-                configOptions: this.buildConfigOptions(
-                  config,
-                  session.getDefaultReasoningConfig(),
-                ),
-              },
-              executionEngine,
-            ),
-          );
         },
         parentContext ? { parentContext } : {},
       );
@@ -6499,13 +6430,19 @@ class QwenAgent implements Agent {
           'qwen-code.daemon.session_restore.action': 'load',
           'session.id': sessionId,
         },
-        async (span) =>
-          this.loadSessionWithProfiler(
-            params,
-            sessionId,
-            createAcpSessionRestoreProfiler(span),
-            executionEngine,
-          ),
+        async (span) => {
+          const profiler = createAcpSessionRestoreProfiler(span);
+          try {
+            return await this.loadSessionWithProfiler(
+              params,
+              sessionId,
+              profiler,
+              executionEngine,
+            );
+          } finally {
+            profiler.finish();
+          }
+        },
         parentContext ? { parentContext } : {},
       ),
       executionEngine,
@@ -10780,6 +10717,15 @@ class QwenAgent implements Agent {
         { errorKind: 'unsupported_operation' },
         'This operation is unavailable for SSH workspaces.',
       );
+    }
+    if (
+      typeof sessionId === 'string' &&
+      HYDRATING_ACP_EXT_METHODS.has(method)
+    ) {
+      const targetSession =
+        this.sessions.get(sessionId) ??
+        this.sessions.get(normalizeSessionIdForLookup(sessionId));
+      await targetSession?.hibernation?.ensureHydrated();
     }
     const requestedCwd =
       typeof params['cwd'] === 'string' ? params['cwd'] : undefined;

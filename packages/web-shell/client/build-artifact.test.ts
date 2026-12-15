@@ -932,6 +932,18 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('افتح إعدادات النظام ← الإشعارات.');
   });
 
+  it('keeps read-aloud strings and controls in the interactive entry only', () => {
+    const js = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    expect(js).not.toContain('readAloud.');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('readAloud.play');
+    expect(interactive).toContain('readAloud.settings.localOnly');
+    expect(interactive).toContain('Прочитать вслух');
+  });
+
   it('keeps interactive-only Arabic copy out of the transcript entry', () => {
     const transcript = readTranscriptBundle().replace(
       /^const __qwenWebShellCss=[^\n]*\n/,

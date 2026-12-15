@@ -1747,6 +1747,66 @@ describe('Hosted Harness telemetry routes', () => {
       'DELETE /workspace/settings',
       undefined,
     ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/prepare',
+      'POST /internal/hosted-harness/v1/managed-packages/prepare',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/inspect',
+      'POST /internal/hosted-harness/v1/managed-packages/inspect',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/preview',
+      'POST /internal/hosted-harness/v1/managed-packages/preview',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/linked/prepare',
+      'POST /internal/hosted-harness/v1/managed-packages/linked/prepare',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/linked/inspect',
+      'POST /internal/hosted-harness/v1/managed-packages/linked/inspect',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/linked/preview',
+      'POST /internal/hosted-harness/v1/managed-packages/linked/preview',
+      undefined,
+    ],
+    [
+      'GET',
+      '/internal/hosted-harness/v1/managed-packages/prep-1/archive',
+      'GET /internal/hosted-harness/v1/managed-packages/:id/archive',
+      undefined,
+    ],
+    [
+      'DELETE',
+      '/internal/hosted-harness/v1/managed-packages/prep-1',
+      'DELETE /internal/hosted-harness/v1/managed-packages/:id',
+      undefined,
+    ],
+    [
+      'POST',
+      '/workspaces/ws-1/managed-packages/prepare',
+      'POST /workspaces/:workspace/managed-packages/prepare',
+      undefined,
+    ],
+    [
+      'GET',
+      '/workspaces/ws-1/managed-packages/prep-1/archive',
+      'GET /workspaces/:workspace/managed-packages/:id/archive',
+      undefined,
+    ],
   ])(
     'classifies %s %s to low-cardinality template %s',
     (method, path, expectedRoute, expectedSessionId) => {

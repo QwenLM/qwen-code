@@ -31,7 +31,12 @@ import express, {
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
-import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import { trace as otelTrace } from '@opentelemetry/api';
+import {
+  setStderrLineDecorator,
+  writeStderrLine,
+  writeStdoutLine,
+} from '../utils/stdioHelpers.js';
 import {
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
@@ -5340,6 +5345,18 @@ async function runQwenServeImpl(
         },
       ),
     );
+    setStderrLineDecorator((line) => {
+      if (line.includes('trace_id=')) return line;
+      const spanContext = otelTrace.getActiveSpan()?.spanContext();
+      if (
+        !spanContext ||
+        !spanContext.traceId ||
+        spanContext.traceId === '00000000000000000000000000000000'
+      ) {
+        return line;
+      }
+      return `[trace_id=${spanContext.traceId} span_id=${spanContext.spanId}] ${line}`;
+    });
     core.initializeDaemonMetrics();
     const inFlightTracker = new DaemonInFlightTracker();
     daemonEventLoopMonitor?.dispose();
