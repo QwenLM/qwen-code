@@ -341,7 +341,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_486;
+// Merging main c1712087323f on top of that row with the manual-compression
+// feedback branch measures 2,153,171 injected JS bytes on Node 22.23.4 x64
+// (component CSS 1,968,647); the FORBIDDEN_DOCUMENT_INPUTS guard passes. The
+// branch's compression feedback copy is stubbed out of the transcript entry and
+// its token-formatter change is byte-neutral, so the growth is main's.
+// Re-track to the actual merged measurement with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_171;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
