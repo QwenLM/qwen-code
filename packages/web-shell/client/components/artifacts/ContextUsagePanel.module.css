@@ -1,5 +1,7 @@
 .panel {
   min-width: 0;
+  max-width: 720px;
+  margin-inline: auto;
 }
 
 .toolbar {
@@ -16,6 +18,22 @@
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.samples,
+.trend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.samples {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .feedback {

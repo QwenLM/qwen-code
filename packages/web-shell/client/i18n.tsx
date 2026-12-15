@@ -1787,6 +1787,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': 'System prompt',
   'contextUsage.title': 'Context Usage',
+  'contextUsage.sampledAt': (v) => `Read at ${v?.time}`,
+  'contextUsage.samples': (v) => `Last ${v?.count} readings`,
+  'contextUsage.beforeCompression': 'Until auto-compression',
+  'contextUsage.composition': 'Estimated breakdown',
+  'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
   'contextUsage.accessibleUsage': (v) =>
