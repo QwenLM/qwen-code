@@ -23,7 +23,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 ### 目标（Slice 1）
 
 - 为 `WorkspaceMenu`（桌面与触屏）及 `BranchPickerPopover`（覆盖 `WorkspaceDetailsTooltip`、`EnvironmentPanel`、`ChatEditor`）补齐受 `workspace_github_prs` capability 门控的 `Pull requests` 直达入口，经 `WorkspaceSection`、`WebShellSidebar`、`App` 薄透传至 `setGitDialog({ workspaceCwd, view: 'prs' })`。
-- 在 `GitDialog` 的 `DialogShell` `subtitle` 中拼接当前工作区标签（`workspaceLabelForCwd`），让多工作区场景一眼辨识目标仓库。
+- 在 `GitDialog` 的 `DialogShell` `subtitle` 中拼接经 `disambiguateWorkspaceLabels` 消歧后的当前工作区标签（基于非 live 的能力工作区列表），让多工作区场景一眼辨识目标仓库。
 - 加固 `GET /workspaces/:workspace/github/prs` 与 `POST /workspaces/:workspace/github/prs/create`：
   - 通过 `findGitRoot(workspaceCwd) ?? workspaceCwd` 归一化缓存键。
   - 在 `ok` 响应中携带 `fetchedAt`（epoch 毫秒）。
@@ -53,8 +53,8 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
   - `WorkspaceSection`：增加可选 `onOpenGitPrs?: (workspaceCwd: string) => void`，接入 `gitActions.onOpenPrs`。
   - `WebShellSidebar`：增加可选 `onOpenGitPrs?: (workspaceCwd: string) => void`，按 `projectFeaturesEnabled && workspaceFeatures?.includes('workspace_github_prs')` 门控，传给 `WorkspaceSection`，并在 `ws.trusted && realPath && !ws.ssh` 时挂入 `menuActions.openPullRequests`（移动端打开时同时收起抽屉 `onMobileClose?.()`）。
   - `EnvironmentPanel` 与 `ChatEditor`：增加可选 `onOpenGitPrs` / `onOpenPrs`，透传至 `BranchPickerPopover`。
-  - `App`：提供引用稳定的 `handleOpenPrs`（保留 `gitCwd: sessionWorktree?.path`，以便切换到 Changes/History 标签页时维持 worktree 上下文），分别接线到 `WebShellSidebar`、`EnvironmentPanel` 与 `ChatEditor`。
-- `GitDialog`：使用 `workspaceLabelForCwd(workspaceCwd, capabilities?.workspaces)` 计算工作区显示名，向 `DialogShell` 传入 `subtitle={subtitle ? `${workspaceLabel} · ${subtitle}` : workspaceLabel}`。
+  - `App`：提供引用稳定的 `handleOpenPrs`（保留 `gitCwd: sessionWorktree?.path`，以便切换到 Changes/History 标签页时维持 worktree 上下文），分别接线到 `WebShellSidebar`、`EnvironmentPanel` 与 `ChatEditor`，并让本地 `/prs` 命令复用 `handleOpenPrs()`，使所有入口共享同一 worktree 感知的 `gitCwd`。
+- `GitDialog`：基于非 live 的 `capabilities.workspaces` 用 `disambiguateWorkspaceLabels` 计算消歧后的工作区标签（与侧边栏一致，未命中时回退到 `workspaceBasename(workspaceCwd)`），向 `DialogShell` 传入 `subtitle={subtitle ? `${workspaceLabelText} · ${subtitle}` : workspaceLabelText}`。
 
 ### 3.2 后端缓存、刷新、失效与引用计数取消
 
@@ -121,7 +121,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
   - 只要 `list?.available === true`（包括空列表）均展示工具栏，方便用户随时手动刷新。
 - 移动端样式（`GitHubPrsDialog.module.css` & `GitDialog.module.css`）：
   - `@media (max-width: 640px)`：`.prRow` 转为纵向布局（`flex-direction: column; align-items: stretch`），`.prTitle` 支持最多 2 行截断（`-webkit-line-clamp: 2`），工具栏与错误条允许自然折行，右侧按钮装入 `.prRowActions` 独立换行，不再挤压标题。
-  - `@media (pointer: coarse)`：`GitDialog` 的 `.tab`、刷新/重试按钮及 `.prRowLink` 均强制 `min-height: 44px`。
+  - `@media (pointer: coarse)`：`GitDialog` 的 `.tab`、刷新/重试按钮及 `.prMain` 均强制 `min-height: 44px`。
 
 ### 3.5 独立 i18n 模块
 

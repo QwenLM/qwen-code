@@ -23,7 +23,7 @@ Web Shell already provides a Pull Requests tab inside `GitDialog` backed by `GET
 ### Goals (Slice 1)
 
 - Add capability-gated direct `Pull requests` entries to `WorkspaceMenu` (desktop and touch) and `BranchPickerPopover` (reachable from `WorkspaceDetailsTooltip`, `EnvironmentPanel`, and `ChatEditor`), wired through `WorkspaceSection`, `WebShellSidebar`, and `App` to `setGitDialog({ workspaceCwd, view: 'prs' })`.
-- Prefix `GitDialog`'s `DialogShell` subtitle with the resolved workspace label (`workspaceLabelForCwd`) so multi-workspace users immediately see which repository they are viewing.
+- Prefix `GitDialog`'s `DialogShell` subtitle with the collision-safe workspace label produced by `disambiguateWorkspaceLabels` over non-live capability workspaces so multi-workspace users immediately see which repository they are viewing.
 - Harden `GET /workspaces/:workspace/github/prs` and `POST /workspaces/:workspace/github/prs/create` with:
   - Cache key normalization via `findGitRoot(workspaceCwd) ?? workspaceCwd`.
   - `fetchedAt` (epoch ms) on `ok` responses.
@@ -53,8 +53,8 @@ Web Shell already provides a Pull Requests tab inside `GitDialog` backed by `GET
   - `WorkspaceSection`: add optional `onOpenGitPrs?: (workspaceCwd: string) => void` and wire `gitActions.onOpenPrs`.
   - `WebShellSidebar`: add optional `onOpenGitPrs?: (workspaceCwd: string) => void`, gate by `projectFeaturesEnabled && workspaceFeatures?.includes('workspace_github_prs')`, pass to `WorkspaceSection`, and wire `menuActions.openPullRequests` when `ws.trusted && realPath && !ws.ssh` (calling `onMobileClose?.()` when invoked from mobile drawer so the dialog opens cleanly).
   - `EnvironmentPanel` and `ChatEditor`: add optional `onOpenGitPrs` / `onOpenPrs` and pass straight to `BranchPickerPopover`.
-  - `App`: define a memoized `handleOpenPrs` for the current workspace (preserving `gitCwd: sessionWorktree?.path` so switching to Changes/History tabs remains worktree-accurate) and pass `onOpenGitPrs` to `WebShellSidebar`, `EnvironmentPanel`, and `ChatEditor`.
-- `GitDialog`: compute `workspaceLabel = workspaceLabelForCwd(workspaceCwd, capabilities?.workspaces)` and pass `subtitle={subtitle ? `${workspaceLabel} · ${subtitle}` : workspaceLabel}` to `DialogShell`.
+  - `App`: define a memoized `handleOpenPrs` for the current workspace (preserving `gitCwd: sessionWorktree?.path` so switching to Changes/History tabs remains worktree-accurate), pass `onOpenGitPrs` to `WebShellSidebar`, `EnvironmentPanel`, and `ChatEditor`, and reuse `handleOpenPrs()` from the local `/prs` command so all entries share the same worktree-aware `gitCwd`.
+- `GitDialog`: build collision-safe labels with `disambiguateWorkspaceLabels` over non-live `capabilities.workspaces` (matching the sidebar, with `workspaceBasename(workspaceCwd)` fallback) and pass `subtitle={subtitle ? `${workspaceLabelText} · ${subtitle}` : workspaceLabelText}` to `DialogShell`.
 
 ### 3.2 Backend Cache, Refresh, Invalidation, and Ref-Counted Cancellation
 
@@ -122,7 +122,7 @@ Inside `packages/cli/src/serve/routes/workspace-github-prs.ts`:
   - Show the toolbar whenever `list?.available === true` (including empty PR lists so users can refresh after creating a PR elsewhere).
 - Mobile CSS (`GitHubPrsDialog.module.css` & `GitDialog.module.css`):
   - Under `@media (max-width: 640px)`: stack `.prRow` vertically (`flex-direction: column; align-items: stretch`), allow `.prTitle` to wrap up to 2 lines (`-webkit-line-clamp: 2`), allow `.toolbar` and `.refreshErrorBanner` to wrap cleanly, and wrap trailing action buttons in `.prRowActions` aligned cleanly beneath the metadata without squeezing the title.
-  - Under `@media (pointer: coarse)`: enforce `min-height: 44px` on `GitDialog`'s `.tab`, toolbar refresh/retry buttons, and `.prRowLink`.
+  - Under `@media (pointer: coarse)`: enforce `min-height: 44px` on `GitDialog`'s `.tab`, toolbar refresh/retry buttons, and `.prMain`.
 
 ### 3.5 Isolated i18n Module
 

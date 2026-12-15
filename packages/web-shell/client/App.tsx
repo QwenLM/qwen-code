@@ -15298,7 +15298,7 @@ export function App({
   }, [gitDiffWorkspaceCwd, sessionWorktree?.path]);
   const sidebarGitCwd = (cwd: string) =>
     cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined;
-  const currentGitPrsHandler =
+  const prsHandler =
     gitDiffWorkspaceCwd && gitHubPrsSupported ? handleOpenPrs : undefined;
   // "Create branch here": the daemon branches the detached checkout in
   // place; only the local branch metadata changes.
@@ -22816,7 +22816,7 @@ export function App({
               pushToast('info', t('localCommand.prsUnsupported'));
               return true;
             }
-            setGitDialog({ workspaceCwd: gitDiffWorkspaceCwd, view: 'prs' });
+            handleOpenPrs();
             return true;
           }
           if (cmd === 'tasks') {
@@ -24034,6 +24034,7 @@ export function App({
       gitDiffWorkspaceCwd,
       sessionWorktree,
       gitHubPrsSupported,
+      handleOpenPrs,
       handleGoalSlashCommand,
       handleSubscriptionLogout,
       handleThemeChange,
@@ -30961,7 +30962,7 @@ export function App({
                           onOpenLog: gitDiffWorkspaceCwd
                             ? handleOpenLog
                             : undefined,
-                          onOpenPrs: currentGitPrsHandler,
+                          onOpenPrs: prsHandler,
                           onCreateWorktreeBranch:
                             sessionWorktree &&
                             !sessionWorktree.branch &&
@@ -31243,9 +31244,7 @@ export function App({
                     ? handleOpenLog
                     : undefined
                 }
-                onOpenGitPrs={
-                  workspaceContextActive ? currentGitPrsHandler : undefined
-                }
+                onOpenGitPrs={workspaceContextActive ? prsHandler : undefined}
                 onOpenAgent={openEnvironmentAgent}
                 onOpenAgentWorkflow={
                   sessionAgentTraceSupported ? openAgentWorkflow : undefined
