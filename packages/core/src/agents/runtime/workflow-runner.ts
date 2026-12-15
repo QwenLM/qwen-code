@@ -773,11 +773,11 @@ export class WorkflowRunner {
         );
         emitUpdate();
       },
-      // The registry records this without firing a status update, avoiding a
-      // TUI redraw per line while retaining the real replay timestamp.
-      logAppended: (line) => {
+      // Ordinary script logs avoid a status refresh per line.
+      logAppended: (line, refresh) => {
         if (!isCurrentEntry()) return;
-        registry?.onLogAppended(runId, line);
+        registry?.onLogAppended(runId, line, undefined, refresh);
+        if (refresh) emitUpdate();
       },
       budgetUpdated: (spent, total) => {
         if (!isCurrentEntry()) return;

@@ -89,6 +89,80 @@ describe('formatAskUserQuestions', () => {
     );
   });
 
+  it('marks recommended options only when recommended is strictly true', () => {
+    expect(
+      formatAskUserQuestions({
+        questions: [
+          {
+            question: 'Database?',
+            options: [
+              {
+                label: 'PostgreSQL',
+                description: 'Relational',
+                recommended: true,
+              },
+              { label: 'SQLite', description: 'Embedded', recommended: false },
+              { label: 'MySQL', recommended: 'yes' },
+            ],
+          },
+        ],
+      }),
+    ).toBe(
+      '[1] Database?\n- PostgreSQL [recommended]: Relational\n- SQLite: Embedded\n- MySQL',
+    );
+  });
+
+  it('strips legacy markers so the snapshot carries the tag only once', () => {
+    expect(
+      formatAskUserQuestions({
+        questions: [
+          {
+            question: 'Database?',
+            options: [
+              {
+                label: 'MySQL (Recommended)',
+                description: 'Embedded',
+                recommended: true,
+              },
+              {
+                label: 'PostgreSQL (Recommended) ',
+                description: 'Relational',
+                recommended: true,
+              },
+              {
+                label: 'MariaDB (Recommended)!',
+                description: 'Fork',
+                recommended: true,
+              },
+              {
+                label: '(Recommended)',
+                description: 'Marker only',
+                recommended: true,
+              },
+              {
+                label: '（推荐）',
+                recommended: true,
+              },
+              {
+                label: 'SQLite (Recommended)',
+                description: 'Not flagged',
+                recommended: false,
+              },
+            ],
+          },
+        ],
+      }),
+    ).toBe(
+      '[1] Database?\n' +
+        '- MySQL [recommended]: Embedded\n' +
+        '- PostgreSQL [recommended]: Relational\n' +
+        '- MariaDB [recommended]: Fork\n' +
+        '- [recommended]: Marker only\n' +
+        '- [recommended]\n' +
+        '- SQLite (Recommended): Not flagged',
+    );
+  });
+
   it('skips malformed entries and renumbers the survivors', () => {
     expect(
       formatAskUserQuestions({

@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtension
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.CwdChangeOutcome;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.TaskCancelOutcome;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
@@ -18,10 +19,14 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -31,6 +36,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -41,7 +47,7 @@ final class AgentExecutionOperations {
     private final AgentSessionPolicies sessionPolicies;
     private final AgentSessionQueries sessionQueries;
     private final AgentStoreRows storeRows;
-    private final com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles;
+    private final WorktreeFiles worktreeFiles;
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final JdbcManagedWorkspaceRegistry workspaces;
@@ -53,7 +59,7 @@ final class AgentExecutionOperations {
             AgentSessionPolicies sessionPolicies,
             AgentSessionQueries sessionQueries,
             AgentStoreRows storeRows,
-            com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles,
+            WorktreeFiles worktreeFiles,
             JdbcTemplate jdbc,
             Clock clock,
             JdbcManagedWorkspaceRegistry workspaces,
@@ -135,12 +141,13 @@ final class AgentExecutionOperations {
                 + " target_id, phase, request_json, idempotency_digest, tenant_id, session_id,"
                 + " operation_id, operation_kind, actor_digest, idempotency_key, request_digest, state,"
                 + " admission_stage, delivery_state, session_status_before, actor_id, available_at,"
-                + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?,"
-                + " 'CONTEXT_COMPRESSION', ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?)",
+                + " gmt_create, gmt_modified, traceparent, tracestate) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?,"
+                + " 'CONTEXT_COMPRESSION', ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationKey(tenantId, sessionId, OperationKind.CONTEXT_COMPRESSION, operationId)),
                 ManagedSchemaKeys.identity(sessionId), ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)), storeRows.writeJson(request),
                 ManagedSchemaKeys.key(key), tenantId, sessionId, operationId, actorDigest, key, digest,
-                session.status(), actorId, now, now, now);
+                session.status(), actorId, now, now, now,
+                storeRows.traceparent(), storeRows.tracestate());
         return new OperationAdmission(lifecycleOperations.findOperation(tenantId, sessionId, operationId).orElseThrow(), false);
     }
 
@@ -209,8 +216,8 @@ final class AgentExecutionOperations {
                 tenantId, sessionId).isEmpty()) {
             return;
         }
-        var transactions = new org.springframework.transaction.support.TransactionTemplate(
-                new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
+        var transactions = new TransactionTemplate(
+                new DataSourceTransactionManager(jdbc.getDataSource()));
         transactions.executeWithoutResult(status -> backfillCompactionProjection(tenantId, sessionId));
     }
 
@@ -227,7 +234,7 @@ final class AgentExecutionOperations {
         }
         long through = ((Number) head.get("journal_revision")).longValue();
         long scanned = 0;
-        com.fasterxml.jackson.databind.JsonNode latest = null;
+        JsonNode latest = null;
         while (scanned < through) {
             var page = jdbc.queryForList("SELECT journal_revision, record_bytes, byte_length, record_digest FROM"
                     + " ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? AND journal_revision > ?"
@@ -300,8 +307,8 @@ final class AgentExecutionOperations {
             jdbc.update("INSERT IGNORE INTO ma_resource_ref (owner_kind, owner_ref, owner_revision,"
                     + " tenant_id, workspace_id, session_id, resource_id, gmt_create) VALUES"
                     + " ('SESSION_RECORD', ?, ?, ?, ?, ?, ?, ?)",
-                    ManagedSchemaKeys.identity(com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.ref(
-                            com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.OWNER_REF_BYTES,
+                    ManagedSchemaKeys.identity(ManagedIdentityRefs.ref(
+                            ManagedIdentityRefs.OWNER_REF_BYTES,
                             sessionId, "hosted_context_compaction", "latest")), revision,
                     tenantId, workspace, sessionId, resourceId, now);
         }
@@ -418,25 +425,14 @@ final class AgentExecutionOperations {
             String sessionId, String operationId, String owner,
             long claimGeneration) {
         SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
-        OperationRecord operation = lifecycleOperations.findSessionOperation(tenantId, sessionId, operationId, true)
+        var locked = lifecycleOperations.findLockedSessionOperation(tenantId, sessionId, operationId)
                 .orElseThrow(() -> new IllegalStateException("Session operation is unavailable"));
+        OperationRecord operation = locked.operation();
         if (operation.kind() != OperationKind.CWD_CHANGE) {
             throw new IllegalStateException("Operation " + operationId
                     + " is not a cwd change");
         }
-        Boolean leaseLive =
-                jdbc.queryForObject(
-                        "SELECT claim_until > " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
-                                + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
-                                + " operation_id = ? FOR UPDATE",
-                        Boolean.class,
-                        ManagedSchemaKeys.identity(sessionId),
-                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
-                        tenantId,
-                        sessionId,
-                        operationId);
-        if (!Boolean.TRUE.equals(leaseLive)
+        if (!locked.leaseLive()
                 || !"RUNNING".equals(operation.state())
                 || !"LEASED".equals(operation.deliveryState())
                 || !owner.equals(operation.leaseOwner())
@@ -581,7 +577,7 @@ final class AgentExecutionOperations {
         if (!"ACTIVE".equals(session.status())) {
             throw new ManagedAgentException(409, "session_not_active",
                     "The Session is " + session.status().toLowerCase(
-                            java.util.Locale.ROOT)
+                            Locale.ROOT)
                             + " and accepts no task cancellation.");
         }
         // The task row is the projection its own commits update, so the
@@ -630,8 +626,8 @@ final class AgentExecutionOperations {
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
                     + " actor_digest, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, task_id, available_at, gmt_create,"
-                    + " gmt_modified) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
-                    + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?)",
+                    + " gmt_modified, traceparent, tracestate) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
+                    + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationKey(tenantId, sessionId, OperationKind.TASK_CANCEL, operationId)),
                 ManagedSchemaKeys.identity(sessionId),
                 ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
@@ -645,7 +641,7 @@ final class AgentExecutionOperations {
                                 sessionId,
                                 "taskId",
                                 taskId)),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
+                ManagedSchemaKeys.key(
                         idempotencyKey),
                 tenantId,
                 sessionId,
@@ -658,23 +654,22 @@ final class AgentExecutionOperations {
                 taskId,
                 now,
                 now,
-                now);
+                now,
+                storeRows.traceparent(), storeRows.tracestate());
         return new OperationAdmission(lifecycleOperations.findOperation(tenantId, sessionId,
                 operationId).orElseThrow(), false);
     }
 
     List<OperationTarget> findDeliverableTaskCancels(int limit) {
-        long now = storeRows.lifecycleDatabaseTime();
         List<OperationTarget> targets =
                 new ArrayList<>(
                         jdbc.query(
                                 "SELECT tenant_id, session_id, operation_id FROM ma_operation WHERE"
                                     + " operation_kind = 'TASK_CANCEL' AND state IN ('PENDING',"
                                     + " 'RUNNING') AND delivery_state = 'PENDING' AND available_at"
-                                    + " <= ? ORDER BY available_at"
+                                    + " <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY available_at"
                                     + " LIMIT ?",
                                 lifecycleOperations.operationTargetMapper,
-                                now,
                                 limit));
         if (targets.size() < limit) {
             targets.addAll(jdbc.query(
@@ -690,12 +685,12 @@ final class AgentExecutionOperations {
         return jdbc.query(
                 "SELECT tenant_id, session_id, operation_id, operation_kind FROM ma_operation"
                     + " WHERE operation_kind IN " + ACCEPTANCE_UNKNOWN_KINDS + " AND state ="
-                    + " 'RECOVERY_BLOCKED' AND available_at <= ? AND delivery_state = 'BLOCKED'"
-                    + " ORDER BY available_at LIMIT ?",
+                    + " 'RECOVERY_BLOCKED' AND available_at <= " + ManagedSchemaTime.SQL_NOW
+                    + " AND delivery_state = 'BLOCKED' ORDER BY available_at LIMIT ?",
                 (result, row) -> new ParkedOperation(result.getString("tenant_id"),
                         result.getString("session_id"), result.getString("operation_id"),
                         result.getString("operation_kind")),
-                storeRows.lifecycleDatabaseTime(), limit);
+                limit);
     }
 
     boolean settleParkedOperation(ParkedOperation parked, AcceptanceVerdict verdict, long retryAt) {
@@ -800,7 +795,7 @@ final class AgentExecutionOperations {
                 (result, row) -> new JournalEvidence(result.getString("admitted_digest"),
                         result.getLong("sealed") > 0),
                 tenantId, sessionId,
-                ManagedSchemaKeys.identity(com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.commandRef(operation, commandId)),
+                ManagedSchemaKeys.identity(ManagedIdentityRefs.commandRef(operation, commandId)),
                 tenantId, sessionId, sessionId);
     }
 

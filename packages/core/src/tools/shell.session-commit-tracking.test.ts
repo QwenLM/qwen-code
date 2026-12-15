@@ -283,7 +283,6 @@ describe.skipIf(process.platform === 'win32')(
     beforeEach(() => {
       vi.clearAllMocks();
       clearSessionCommits();
-      CommitAttributionService.resetInstance();
       simulatePromote = false;
       deferPromoteSettle = false;
       firePromoteSettle = null;
@@ -358,6 +357,7 @@ describe.skipIf(process.platform === 'win32')(
         getPermissionsAllow: vi.fn().mockReturnValue([]),
         getPermissionsAsk: vi.fn().mockReturnValue([]),
         getPermissionsDeny: vi.fn().mockReturnValue([]),
+        getDisabledTools: vi.fn().mockReturnValue(new Set()),
         getDebugMode: vi.fn().mockReturnValue(false),
         getTargetDir: vi.fn().mockReturnValue(repoDir),
         getSessionId: vi.fn().mockReturnValue('test-session'),
@@ -382,6 +382,9 @@ describe.skipIf(process.platform === 'win32')(
           name: 'Qwen-Coder',
           email: 'qwen-coder@alibabacloud.com',
         }),
+        getCommitAttributionService: vi
+          .fn()
+          .mockReturnValue(new CommitAttributionService()),
         getShouldUseNodePtyShell: vi.fn().mockReturnValue(false),
         getShellDefaultTimeoutMs: vi.fn().mockReturnValue(undefined),
         getShellHeartbeatIntervalMs: vi.fn().mockReturnValue(undefined),
@@ -402,7 +405,6 @@ describe.skipIf(process.platform === 'win32')(
     afterEach(() => {
       vi.unstubAllEnvs();
       clearSessionCommits();
-      CommitAttributionService.resetInstance();
       for (const dir of [repoDir, ...tempDirs]) {
         fs.rmSync(dir, { recursive: true, force: true });
       }
@@ -1030,11 +1032,13 @@ describe.skipIf(process.platform === 'win32')(
         rawCommit('second.txt', 'second version\n', 'add second');
         fs.writeFileSync(path.join(repoDir, 'first.txt'), 'first amended\n');
         rawGit('add first.txt');
-        CommitAttributionService.getInstance().recordEdit(
-          path.join(repoDir, 'first.txt'),
-          'first version\n',
-          'first amended\n',
-        );
+        mockConfig
+          .getCommitAttributionService()
+          .recordEdit(
+            path.join(repoDir, 'first.txt'),
+            'first version\n',
+            'first amended\n',
+          );
 
         await runShellCommand(buildCommand());
 

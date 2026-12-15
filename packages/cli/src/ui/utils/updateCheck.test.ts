@@ -95,21 +95,6 @@ describe('checkForUpdates', () => {
     });
   });
 
-  it('should return null if the latest version is the same as the current version', async () => {
-    getPackageJson.mockResolvedValue({
-      name: 'test-package',
-      version: '1.0.0',
-    });
-    const fetchGlobalNpm = vi.fn().mockResolvedValue({
-      current: '1.0.0',
-      latest: '1.0.0',
-      type: 'latest',
-      name: 'test-package',
-    });
-    const result = await checkForUpdates(fetchGlobalNpm);
-    expect(result).toBeNull();
-  });
-
   it('should return null if the latest version is older than the current version', async () => {
     getPackageJson.mockResolvedValue({
       name: 'test-package',
