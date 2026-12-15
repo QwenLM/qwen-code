@@ -4515,6 +4515,34 @@ describe('runNonInteractive', () => {
   });
 
   it.each([OutputFormat.TEXT, OutputFormat.JSON, OutputFormat.STREAM_JSON])(
+    'reports a sanitized prompt denial without echoing the prompt (%s)',
+    async (format) => {
+      setupMetricsMock();
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
+      mockLlmClient.sendMessageStream.mockReturnValue(
+        createStreamFromEvents([
+          {
+            type: LlmEventType.UserPromptSubmitBlocked,
+            value: {
+              reason: '\u001b[2JDenied by plugin',
+              originalPrompt: 'private prompt',
+            },
+          },
+        ]),
+      );
+      await runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'private prompt',
+        'denied',
+      );
+      expect(processStderrSpy).toHaveBeenCalledWith(
+        '\\u001b[2JDenied by plugin\n',
+      );
+    },
+  );
+
+  it.each([OutputFormat.TEXT, OutputFormat.JSON, OutputFormat.STREAM_JSON])(
     'surfaces Stop hook system messages only in text mode (%s)',
     async (format) => {
       setupMetricsMock();
