@@ -1180,9 +1180,8 @@ function getCitations(resp: GenerateContentResponse): string[] {
  * nothing was taken from — a zero or non-finite count is a coerced/missing
  * value, not a measurement (#16417 R1-1/R4-1).
  *
- * Shared by every harness that reports a truncation without the `Turn`'s
- * own request objects — the subagent runtime and the ACP session's own
- * executor (#17306) — so all of them derive the same numbers.
+ * Shared by `Turn` and the subagent runtime, the two loops that mark a
+ * truncated request (#17306), so both derive the same numbers.
  */
 export function outputBudgetAtTruncation(
   usage: GenerateContentResponseUsageMetadata | undefined,
@@ -1218,8 +1217,7 @@ export function outputBudgetAtTruncation(
  * was never spent licenses a retry an order of magnitude too large
  * (#16417 R1-2). Empty for an unknown budget.
  *
- * Shared by the scheduler and the ACP session's own executor, which applies
- * the scheduler's partial-edit guard itself (#17306).
+ * Appended by the scheduler to its rejection of a truncated request (#17306).
  */
 export function truncationBudgetNote(
   budget: { usedTokens: number; limitTokens: number } | undefined,
