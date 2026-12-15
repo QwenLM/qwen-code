@@ -18,6 +18,7 @@ import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import type { GeneratedUiStateRecordPayload } from './generated-ui-state.js';
+import * as autoMem from '../memory/automatic-memory-policy.js';
 
 import type { Config } from '../config/config.js';
 import type { ToolLifecycleRecord } from '../telemetry/tool-lifecycle.js';
@@ -524,6 +525,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'session_model'
     | 'session_approval_mode'
     | 'session_workflow_mode'
+    | 'session_automatic_memory'
     | 'rewind'
     | 'agent_bootstrap'
     | 'agent_launch_prompt'
@@ -658,6 +660,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | SessionExecutionEnginePayload
     | SessionApprovalModeRecordPayload
     | SessionWorkflowModeRecordPayload
+    | autoMem.SessionAutomaticMemoryRecordPayload
     | NotificationRecordPayload
     | BackgroundNotificationDeliveryRecordPayload
     | UserPromptRecordPayload
@@ -1265,6 +1268,7 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   sessionModel?: SessionModelRecordPayload;
   sessionApprovalMode?: SessionApprovalModeRecordPayload;
   sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
+  sessionAutomaticMemory?: autoMem.SessionAutomaticMemoryRecordPayload;
 }
 
 /**
@@ -1398,6 +1402,7 @@ export class ChatRecordingService {
   /** Last-wins daemon session model binding, used to skip duplicate writes. */
   private currentSessionModel: SessionModelRecordPayload | undefined;
   private currentSessionWorkflowMode: boolean | undefined;
+  private currentSessionAutomaticMemory: 'off' | undefined;
   /** Last-wins daemon session approval state, used to skip duplicate writes. */
   private currentSessionApprovalMode:
     | SessionApprovalModeRecordPayload
@@ -2600,6 +2605,11 @@ export class ChatRecordingService {
         if (isValidSessionWorkflowModePayload(record.systemPayload)) {
           this.currentSessionWorkflowMode = record.systemPayload.enabled;
         }
+      } else if (record.subtype === 'session_automatic_memory') {
+        const p = autoMem.readSessionAutomaticMemoryPolicy(
+          record.systemPayload,
+        );
+        if (p) this.currentSessionAutomaticMemory = p;
       } else if (record.subtype === 'session_approval_mode') {
         if (isValidSessionApprovalModePayload(record.systemPayload)) {
           this.currentSessionApprovalMode = normalizeSessionApprovalModePayload(
@@ -2680,6 +2690,8 @@ export class ChatRecordingService {
     )
       ? state.sessionWorkflowMode.enabled
       : undefined;
+    this.currentSessionAutomaticMemory =
+      autoMem.readSessionAutomaticMemoryPolicy(state.sessionAutomaticMemory);
     this.currentSessionApprovalMode = state.sessionApprovalMode
       ? normalizeSessionApprovalModePayload(state.sessionApprovalMode)
       : undefined;
@@ -4707,6 +4719,7 @@ export class ChatRecordingService {
         'session_model',
         'session_approval_mode',
         'session_workflow_mode',
+        'session_automatic_memory',
       ]);
       const metadata = new Map<string, ChatRecord>();
       for (const record of this.activeBranchRecords.slice(index + 1)) {
@@ -5111,6 +5124,10 @@ export class ChatRecordingService {
         });
       }
 
+      if (this.currentSessionAutomaticMemory === 'off') {
+        const base = this.createBaseRecord('system');
+        this.appendRecord(autoMem.buildAutomaticMemoryRecord(base));
+      }
       // Re-record surviving file history snapshots on the active branch so
       // they are visible to reconstructHistory on resume.
       if (survivingFileHistorySnapshots?.length) {
@@ -5548,6 +5565,18 @@ export class ChatRecordingService {
 
   getSessionWorkflowMode(): boolean | undefined {
     return this.currentSessionWorkflowMode;
+  }
+
+  getSessionAutomaticMemory(): 'off' | undefined {
+    return this.currentSessionAutomaticMemory;
+  }
+  async recordSessionAutomaticMemory(policy: 'off'): Promise<void> {
+    if (this.currentSessionAutomaticMemory === policy) return;
+    if (!this.writerLeaseRequired) this.ensureConversationFile();
+    const base = this.createBaseRecord('system');
+    const rec = autoMem.buildAutomaticMemoryRecord(base, policy);
+    await this.appendRecordStrict(rec);
+    this.currentSessionAutomaticMemory = policy;
   }
 
   async recordSessionWorkflowMode(enabled: boolean): Promise<void> {
