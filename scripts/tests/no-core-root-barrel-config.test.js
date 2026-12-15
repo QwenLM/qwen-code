@@ -279,7 +279,7 @@ describe('core root barrel flat-config integration', () => {
     }
   });
 
-  it('guards inline-type-only core root imports in test, fixture, and allowlisted files', async () => {
+  it('guards inline-type-only core root imports in every file class its scope claims', async () => {
     const eslint = new ESLint({
       cwd: REPO_ROOT,
       overrideConfigFile: resolve(REPO_ROOT, 'eslint.config.js'),
@@ -289,12 +289,16 @@ describe('core root barrel flat-config integration', () => {
     const code = "import { type Config } from '@qwen-code/qwen-code-core';\n";
     // The legacy allowlist exempts a file from the value-import rule only; an
     // inline type import emits a hidden side-effect import wherever it lands.
-    const exemptLookingPaths = [
+    // The last three pin the scope's breadth: both other packages and `.tsx`.
+    const guardedPaths = [
       'packages/cli/src/ui/fixture-inline.test.ts',
       'packages/cli/src/ui/fixtures/fixture-inline.ts',
       legacyCoreBarrelImports[0],
+      'packages/serve/src/fixture-inline.ts',
+      'packages/settings/src/fixture-inline.ts',
+      'packages/cli/src/ui/fixture-inline.tsx',
     ];
-    for (const path of exemptLookingPaths) {
+    for (const path of guardedPaths) {
       const results = await eslint.lintText(code, {
         filePath: resolve(REPO_ROOT, path),
       });
