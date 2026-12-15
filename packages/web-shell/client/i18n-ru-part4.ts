@@ -592,6 +592,7 @@ export const RU_PART4: Record<
   'local.plan': 'Войти в режим Plan',
   'local.goal': 'Задать цель и работать, пока она не будет достигнута',
   'local.recap': 'Сформировать обзор сессии',
+  'recap.lastTurn': 'Начало последнего хода',
   'recap.label': 'Обзор',
   'recap.dismiss': 'Закрыть обзор',
   'recap.loading': 'Формирование обзора...',

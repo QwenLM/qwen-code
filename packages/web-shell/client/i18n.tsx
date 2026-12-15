@@ -3632,6 +3632,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.plan': 'Enter Plan mode',
   'local.goal': 'Set a goal and keep working until it is met',
   'local.recap': 'Generate a session recap',
+  'recap.lastTurn': 'Latest turn started',
   'recap.label': 'Recap',
   'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',

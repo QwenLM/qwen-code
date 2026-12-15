@@ -2992,6 +2992,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.plan': 'الدخول إلى وضع التخطيط',
   'local.goal': 'تعيين هدف ومواصلة العمل حتى يتحقق',
   'local.recap': 'توليد ملخص للجلسة',
+  'recap.lastTurn': 'بداية الجولة الأخيرة',
   'recap.label': 'ملخص الجلسة',
   'recap.dismiss': 'إغلاق ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',

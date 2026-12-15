@@ -66,6 +66,7 @@ import {
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { Button } from '../ui/button';
+import { SessionProgress } from '../SessionProgress';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
 import {
@@ -568,6 +569,7 @@ export function SessionDetailsContent({
           {time && <span className={styles.sessionDetailsTime}>{time}</span>}
         </div>
       )}
+      {!readOnly && <SessionProgress session={session} />}
       {isSheet && time && (
         <div className={styles.sessionDetailsRow}>
           <Clock3Icon aria-hidden="true" />

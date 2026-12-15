@@ -3458,6 +3458,7 @@ export const ZH: Messages = {
   'local.plan': '进入 Plan 模式',
   'local.goal': '设置目标并持续工作直到完成',
   'local.recap': '生成会话摘要',
+  'recap.lastTurn': '最近一轮开始时间',
   'recap.label': '回顾',
   'recap.dismiss': '关闭回顾',
   'recap.loading': '正在生成摘要...',

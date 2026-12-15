@@ -3440,6 +3440,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.plan': '進入 Plan 模式',
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
+  'recap.lastTurn': '最近一輪開始時間',
   'recap.label': '回顧',
   'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',

@@ -2,6 +2,7 @@ import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
 import { useManagedUserMessages } from './use-managed-user-messages';
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
+import { AutoRecapHint } from '../composer/AutoRecapHint';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
@@ -765,6 +766,7 @@ function ManagedSessionsContent({
       (!provider.userMessages || !!userMessages.snapshot) &&
       !userMessages.snapshot?.messages.length,
     interactive,
+    workspaceId: sessionWorkspaceId ?? workspaceId,
     btw: summary?.sessionId === sessionId && summary?.capabilities.btw === true,
     recap:
       summary?.sessionId === sessionId && summary?.capabilities.recap === true,
@@ -3458,9 +3460,15 @@ function ManagedSessionsContent({
                 composerRef={composerRef}
                 composerScopeKey={`managed:${provider.storageKey}:${sessionId ?? 'new'}`}
                 composerStatus={
-                  fileReferences.error ? (
-                    <p role="alert">{fileReferences.error}</p>
-                  ) : undefined
+                  <>
+                    <AutoRecapHint
+                      recap={sideQueries.automaticRecap}
+                      onDismiss={sideQueries.dismissAutomatic}
+                    />
+                    {fileReferences.error && (
+                      <p role="alert">{fileReferences.error}</p>
+                    )}
+                  </>
                 }
                 commands={[
                   ...skills.commands,
