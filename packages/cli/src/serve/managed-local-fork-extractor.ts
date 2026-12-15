@@ -39,15 +39,35 @@ const SKIPPED_USER_SUBTYPES = new Set([
   'user_text_elements',
 ]);
 
+const PEM_BEGIN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g;
+const PEM_END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+
+function redactPemPrivateKeyBlocks(text: string): {
+  text: string;
+  count: number;
+} {
+  let cursor = 0;
+  let out = '';
+  let count = 0;
+  for (;;) {
+    PEM_BEGIN_RE.lastIndex = cursor;
+    const begin = PEM_BEGIN_RE.exec(text);
+    if (!begin) break;
+    PEM_END_RE.lastIndex = begin.index + begin[0].length;
+    const end = PEM_END_RE.exec(text);
+    if (!end) break;
+    out += text.slice(cursor, begin.index) + REDACTED_MARKER;
+    cursor = end.index + end[0].length;
+    count += 1;
+  }
+  if (count === 0) return { text, count: 0 };
+  return { text: out + text.slice(cursor), count };
+}
+
 const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
   pattern: RegExp;
   replace: (...args: string[]) => string;
 }> = [
-  {
-    pattern:
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    replace: () => REDACTED_MARKER,
-  },
   {
     pattern:
       /\b((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic|token)\s+)([^\s'",;]+)/gi,
@@ -58,7 +78,7 @@ const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
     replace: (_m, prefix) => `${prefix}${REDACTED_MARKER}`,
   },
   {
-    pattern: /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@?#]+):([^/\s@?#]+)@/gi,
+    pattern: /([a-z][a-z0-9+.-]{0,31}:\/\/)([^/\s:@?#]+):([^/\s@?#]+)@/gi,
     replace: (_m, scheme) => `${scheme}${REDACTED_MARKER}:${REDACTED_MARKER}@`,
   },
   {
@@ -172,6 +192,11 @@ export function redactHandoffText(raw: string): {
 } {
   let text = sanitizeHandoffControlChars(raw);
   let redactedCount = 0;
+  const pem = redactPemPrivateKeyBlocks(text);
+  if (pem.count > 0) {
+    redactedCount += pem.count;
+    text = pem.text;
+  }
 
   for (const { pattern, replace } of HANDOFF_SECRET_PATTERNS) {
     pattern.lastIndex = 0;
@@ -353,7 +378,12 @@ function consumeParsedLine(
   }
   const record = parsed as Record<string, unknown>;
   if (typeof record['gitBranch'] === 'string' && record['gitBranch'].trim()) {
-    acc.gitBranch = record['gitBranch'].trim();
+    const redactedBranch = redactHandoffText(record['gitBranch'].trim());
+    const cleanBranch = redactedBranch.text.replace(/\s+/g, ' ').trim();
+    if (cleanBranch && cleanBranch !== acc.gitBranch) {
+      acc.redactedCount += redactedBranch.redactedCount;
+      acc.gitBranch = cleanBranch;
+    }
   }
   if (typeof record['cwd'] === 'string' && record['cwd'].trim()) {
     acc.cwd = record['cwd'].trim();
@@ -598,8 +628,8 @@ function buildBoundedHandoffPrompt(options: {
     `Source title: ${suggestedTitle}`,
   ];
   if (acc.gitBranch) {
-    const redactedBranch = sanitizeHandoffControlChars(acc.gitBranch)
-      .replace(/\s+/g, ' ')
+    const redactedBranch = redactHandoffText(acc.gitBranch)
+      .text.replace(/\s+/g, ' ')
       .trim();
     if (redactedBranch) {
       headerLines.push(`Source branch: ${redactedBranch}`);

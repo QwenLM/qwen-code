@@ -206,6 +206,56 @@ describe('managed-local-fork extractor', () => {
     expect(text).not.toContain('\u202e');
   });
 
+  it('bounds redaction time for long scheme-like runs and repeated PEM markers', () => {
+    const started = performance.now();
+    const longRun = 'a'.repeat(64 * 1024);
+    const letters = redactHandoffText(longRun);
+    expect(letters.text).toBe(longRun);
+    expect(letters.redactedCount).toBe(0);
+
+    const pemNoise = '-----BEGIN PRIVATE KEY-----'.repeat(3000);
+    const unclosedPem = redactHandoffText(`${longRun}\n${pemNoise}`);
+    expect(unclosedPem.redactedCount).toBe(0);
+
+    const block = `-----BEGIN PRIVATE KEY-----\n${'MIIE'.repeat(500)}\n-----END PRIVATE KEY-----`;
+    const redactedPem = redactHandoffText(block);
+    expect(redactedPem.redactedCount).toBe(1);
+    expect(redactedPem.text).toBe('[REDACTED]');
+
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
+
+  it('redacts credentials embedded in gitBranch across prompt header and extracted metadata', async () => {
+    const sessionId = 'session-branch-secret';
+    const secretBranch = 'fix/sk-proj-abcdefghijklmnopqrstuvwxyz012345';
+    await writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      jsonl([
+        {
+          type: 'system',
+          subtype: 'custom_title',
+          systemPayload: { title: 'Branch Secret' },
+          gitBranch: secretBranch,
+        },
+        {
+          type: 'user',
+          message: { parts: [{ text: 'continue branch work' }] },
+        },
+      ]),
+      'utf8',
+    );
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+    });
+
+    expect(result.gitBranch).toBe('fix/[REDACTED]');
+    expect(result.handoffPrompt).toContain('Source branch: fix/[REDACTED]');
+    expect(result.handoffPrompt).not.toContain(secretBranch);
+    expect(result.stats.redactedCount).toBeGreaterThanOrEqual(1);
+  });
+
   it('handles oversized multi-MiB JSONL with oversized lines within strict serialized byte budgets', async () => {
     const sessionId = 'session-huge-002';
     const filePath = path.join(chatsDir, `${sessionId}.jsonl`);

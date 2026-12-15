@@ -113,7 +113,10 @@ Local JSONL 转录全量转换为 Managed 日志格式，既脆弱又容易丢�
     handoff 凭据脱敏规则，覆盖 Bearer/Basic 头、常见 API Key 前缀（`sk-`、`ghp_`、
     `gho_`、`github_pat_`、`glpat-`、`xox*`、`AKIA*`、`AIza*`）、PEM 私钥块、JWT、
     URL userinfo 凭据以及常见 `KEY=VALUE` 敏感键值。
-  - 所有命中项均确定性替换为 `[REDACTED]` 并统计到 `redactedCount`。
+  - 所有命中项均确定性替换为 `[REDACTED]` 并统计到 `redactedCount`。`gitBranch`
+    在作为源元信息返回或写入 handoff 头部前，同样经过该脱敏与净化流程。
+  - 脱敏为线性时间：URL scheme 长度受限（`{0,31}`），PEM 私钥块按线性扫描处理，
+    长连续 token 或重复标记不会造成端点超线性阻塞。
   - 剥离 ANSI CSI/OSC 转义序列、除 `\n` 与 `\t` 外的 C0/C1 控制字符及 Unicode 双向
     控制字符（Bidi override）。
 

@@ -137,7 +137,12 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
     `AKIA*`, `AIza*`), PEM private key blocks, JWTs, URL userinfo credentials,
     and secret-like `KEY=VALUE` assignments.
   - Every matched secret is replaced deterministically with `[REDACTED]` and
-    counted in `redactedCount`.
+    counted in `redactedCount`. `gitBranch` passes through the same redaction
+    and sanitization before it is returned as source metadata or inserted into
+    the handoff header.
+  - Redaction runs in linear time: URL schemes are length-bounded (`{0,31}`)
+    and PEM private-key blocks are scanned linearly, so long unbroken token runs
+    or repeated markers cannot cause superlinear endpoint stalls.
   - Strips ANSI CSI/OSC escape sequences, C0/C1 control characters (preserving
     `\n` and `\t`), and Unicode Bidi override characters.
 
