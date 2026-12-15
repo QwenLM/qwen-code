@@ -1219,6 +1219,10 @@ button.livePendingSession:hover {
   cursor: pointer;
 }
 
+.sessionRow[role='status'] {
+  pointer-events: none;
+}
+
 .sessionRow:where([data-session-reorder]) {
   background: var(--session-reorder-bg, var(--sidebar-background));
 }
@@ -2129,6 +2133,7 @@ button.livePendingSession:hover {
 
 /* Two-line mobile/touch secondary metadata row aligned with the title start. */
 .sessionSecondaryMeta {
+  --session-secondary-meta-height: 20px;
   flex: 1 0 100%;
   min-width: 0;
   max-width: 100%;
@@ -2137,6 +2142,10 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 4px 6px;
   padding-inline-end: 4px;
+}
+
+.sessionSecondaryMetaPlaceholder {
+  height: var(--session-secondary-meta-height);
 }
 
 .sessionSecondaryMeta [data-web-shell-pr-badge] {
@@ -2177,12 +2186,12 @@ button.livePendingSession:hover {
 
 .sessionSecondaryMeta .sessionSourceIcon {
   width: 18px;
-  height: 20px;
+  height: var(--session-secondary-meta-height);
 }
 
 .sessionSecondaryMeta .sessionAttention,
 .sessionSecondaryMeta .sessionContinuation {
-  height: 20px;
+  height: var(--session-secondary-meta-height);
   font-size: 11px;
   line-height: 18px;
 }
@@ -2192,7 +2201,7 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 3px;
   max-width: 140px;
-  height: 20px;
+  height: var(--session-secondary-meta-height);
   padding: 0 6px;
   border-radius: 999px;
   background: color-mix(

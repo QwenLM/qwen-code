@@ -6234,6 +6234,8 @@ export function WebShellSidebar({
     primaryWorkspaceCwd,
     selectedSessionSource,
     sessions,
+    detailed,
+    useActionSheet,
   );
   const sourceScopedSessions = useMemo(
     () =>
@@ -10792,6 +10794,7 @@ export function WebShellSidebar({
                                   }
                             }
                             creations={creations}
+                            detailed={detailed}
                             renderSessions={!ws.primary}
                             renderSession={(session, renderOptions) =>
                               renderSessionRow(

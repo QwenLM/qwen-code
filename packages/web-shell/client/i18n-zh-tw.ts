@@ -3439,6 +3439,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'auth.step.apiKey': 'API Key',
   'auth.step.models': '模型 ID',
   'auth.step.advanced': '高階配置',
+  'auth.format': '介面格式',
+  'auth.optionalAdvanced': '高階配置（選填）',
+  'auth.reviewConfig': '核對配置',
   'auth.protocol.openai': 'OpenAI 相容',
   'auth.protocol.openaiDesc': '標準 OpenAI API 格式（最常用）',
   'auth.protocol.anthropic': 'Anthropic 相容',
@@ -3448,7 +3451,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key 不能為空。',
-  'auth.baseUrlInvalid': 'Base URL 必須以 http:// 或 https:// 開頭。',
+  'auth.baseUrlInvalid':
+    '請輸入不含使用者名稱與密碼的有效 HTTP 或 HTTPS 網址。',
   'auth.baseUrlPrompt': '輸入此協議的 API endpoint。',
   'auth.baseUrlRequired': 'Base URL 不能為空。',
   'auth.documentation': '文件',
@@ -5954,6 +5958,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.disabledHint':
     '本地控制未開啟。請在設定中開啟後，配對同一網路下的手機。',
   'localControl.openSettings': '開啟設定',
+  'localControl.guide': '設定 HTTPS 與加入主畫面',
   'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.placeholder': '描述任務，或用 @ 引用檔案',

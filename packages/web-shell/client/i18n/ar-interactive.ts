@@ -2979,6 +2979,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.step.apiKey': 'مفتاح API',
   'auth.step.models': 'معرّفات النماذج',
   'auth.step.advanced': 'إعدادات متقدمة',
+  'auth.format': 'تنسيق واجهة API',
+  'auth.optionalAdvanced': 'إعدادات متقدمة (اختيارية)',
+  'auth.reviewConfig': 'مراجعة الإعدادات',
   'auth.protocol.openai': 'متوافق مع OpenAI',
   'auth.protocol.openaiDesc': 'تنسيق OpenAI API القياسي (الأكثر شيوعًا)',
   'auth.protocol.anthropic': 'متوافق مع Anthropic',
@@ -2988,7 +2991,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'لا يمكن أن يكون مفتاح API فارغًا.',
-  'auth.baseUrlInvalid': 'يجب أن يبدأ الرابط الأساسي بـ http:// أو https://.',
+  'auth.baseUrlInvalid':
+    'أدخل رابط HTTP أو HTTPS صالحًا بدون اسم مستخدم أو كلمة مرور.',
   'auth.baseUrlPrompt': 'أدخل نقطة نهاية API لهذا البروتوكول.',
   'auth.baseUrlRequired': 'لا يمكن أن يكون الرابط الأساسي فارغًا.',
   'auth.documentation': 'الوثائق',
@@ -4879,6 +4883,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localControl.disabledHint':
     'التحكم المحلي متوقف. فعّله من الإعدادات لإقران هاتف على الشبكة نفسها.',
   'localControl.openSettings': 'فتح الإعدادات',
+  'localControl.guide': 'إعداد HTTPS والإضافة إلى الشاشة الرئيسية',
   'welcome.changeModel': '(/model للتغيير)',
   'welcome.defaultModel': 'نموذج غير معروف',
   'welcome.exitShellForSuggestion':
