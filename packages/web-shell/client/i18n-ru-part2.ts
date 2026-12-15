@@ -263,6 +263,7 @@ export const RU_PART2: Record<
   'composerAdd.trigger': 'Добавить в сообщение',
   'composerMobile.expand': 'Развернуть редактор',
   'composerMobile.advancedMode': 'Перейти в расширенный режим',
+  'composerMobile.tapOrHold': 'Нажмите для ввода или удерживайте для диктовки',
   'composerMobile.simpleMode': 'Перейти в простой режим',
   'composerMobile.hideKeyboard': 'Скрыть клавиатуру',
   'composerMobile.collapseComposer': 'Скрыть поле ввода',

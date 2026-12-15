@@ -15,14 +15,11 @@ import {
 } from '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    listSavedWorkflows: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core', async () => ({
+  ...(await import('@qwen-code/qwen-code-core/tools/tool-names.js')),
+  ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+  listSavedWorkflows: vi.fn(),
+}));
 
 import {
   listSavedWorkflows,
