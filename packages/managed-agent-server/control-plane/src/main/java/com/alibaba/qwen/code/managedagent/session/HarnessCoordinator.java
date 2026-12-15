@@ -412,7 +412,7 @@ public class HarnessCoordinator {
         dispatchSpanState.set(state);
         try {
             if (observation != null) {
-                terminal = observeBlockedHarness(claimed, observation.bootId(), leaseLost);
+                observeBlockedHarness(claimed, observation.bootId(), leaseLost);
                 return;
             }
             try {
