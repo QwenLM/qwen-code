@@ -2447,7 +2447,7 @@ export const ZH: Messages = {
   'autofixPr.action.needsHuman': (v) => `待决定 (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `打开 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
-  'autofixPr.sessionTitle': (v) => `自动修复 PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `监视 PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': '添加 PR 监视',
   'autofixPr.dialog.workspace': '工作区',
   'autofixPr.dialog.prLabel': '拉取请求',
@@ -2466,7 +2466,7 @@ export const ZH: Messages = {
   'autofixPr.dialog.instructions': '附加指令（可选）',
   'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
   'autofixPr.dialog.cancel': '取消',
-  'autofixPr.dialog.submit': '启动自动修复',
+  'autofixPr.dialog.submit': '开始监视',
   'autofixPr.dialog.openWatch': '查看监视',
   'autofixPr.dialog.alreadyWatched': '该拉取请求已有正在运行的监视。',
   'autofixPr.error.workspaceUnavailable': '所选工作区不可用或未受信任。',
