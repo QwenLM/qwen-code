@@ -29,6 +29,9 @@ import { I18nProvider } from '../../i18n';
 
 const mocks = vi.hoisted(() => ({
   scopedSessions: [] as DaemonSessionSummary[],
+  available: true,
+  stale: false,
+  notReadyCwds: [] as string[],
   otherSessions: [] as DaemonSessionSummary[],
   standaloneSessions: [] as DaemonSessionSummary[],
   statusReport: undefined as DaemonStatusReport | undefined,
@@ -182,7 +185,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 }));
 
 vi.mock('../../daemon/availability-context.js', () => ({
-  useDaemonAvailability: () => 'available',
+  useDaemonAvailability: () => (mocks.available ? 'available' : 'unavailable'),
   useDaemonAvailabilityController: () => mockAvailabilityController,
 }));
 
@@ -195,6 +198,7 @@ vi.mock('../../daemon/session/session-event-stream.js', () => ({
 vi.mock('../../hooks/useScopedSessions', () => ({
   useScopedSessions: () => ({
     sessions: mocks.scopedSessions,
+    stale: mocks.stale,
     loading: false,
     error: null,
     reload: mocks.reloadScoped,
@@ -204,6 +208,7 @@ vi.mock('../../hooks/useScopedSessions', () => ({
 vi.mock('../../hooks/useOtherWorkspaceSessions', () => ({
   useOtherWorkspaceSessions: () => ({
     sessions: mocks.otherSessions,
+    notReadyCwds: mocks.notReadyCwds,
     reload: mocks.reloadOther,
   }),
 }));
@@ -323,6 +328,78 @@ describe('EventInboxPanel', () => {
     cleanup();
     rectSpy?.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it('uses only current trusted rows for progress without opening a session or fetching history', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const scopes = mocks.outerConnection.capabilities;
+    const original = scopes.workspaces;
+    scopes.features = ['session_live_state'];
+    mockClient.getSessionsLiveState.mockClear();
+    mockClient.listStandaloneSessionsPage.mockClear();
+    const row = (name: string) =>
+      makeSession({
+        displayName: `Task ${name}`,
+        workspaceCwd: `/repo/${name}`,
+        hasTurnError: true,
+        goal: {
+          status: 'active',
+          objective: `goal-${name}`,
+          updatedAt: '2026-12-13T10:00:00Z',
+        },
+      });
+    mocks.scopedSessions = [row('alpha')];
+    mocks.otherSessions = [row('beta')];
+    const panel = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender } = render(panel());
+    const progress = (name: string) =>
+      screen
+        .getByText(`Task ${name}`)
+        .closest('[data-testid="event-inbox-card"]')
+        ?.querySelector('[data-web-shell-session-progress]');
+    try {
+      expect(await screen.findAllByTestId('event-inbox-card')).toHaveLength(2);
+      expect(progress('alpha')?.textContent).toContain('goal-alpha');
+      expect(progress('beta')?.textContent).toContain('goal-beta');
+      mocks.notReadyCwds = ['/repo/beta'];
+      rerender(panel());
+      expect(progress('beta')).toBeNull();
+      mocks.notReadyCwds = [];
+      mocks.stale = true;
+      rerender(panel());
+      expect(progress('alpha')).toBeNull();
+      expect(progress('beta')?.textContent).toContain('goal-beta');
+      mocks.stale = false;
+      scopes.workspaces = original.map((entry) => ({
+        ...entry,
+        trusted: entry.primary,
+      }));
+      rerender(panel());
+      expect(progress('beta')).toBeNull();
+      expect(progress('alpha')?.textContent).toContain('goal-alpha');
+      mocks.available = false;
+      rerender(panel());
+      expect(progress('alpha')).toBeNull();
+      mocks.available = true;
+      mocks.scopedSessions = [{ ...row('alpha'), hasTurnError: false }];
+      rerender(panel());
+      fireEvent.click(screen.getByTestId('event-inbox-tab-resolved'));
+      expect(progress('alpha')).toBeNull();
+      expect(mocks.mountedProviders).toHaveLength(0);
+      expect(mockClient.getSessionsLiveState).not.toHaveBeenCalled();
+      expect(mockClient.listStandaloneSessionsPage).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      scopes.workspaces = original;
+      mocks.available = true;
+      mocks.stale = false;
+      mocks.notReadyCwds = [];
+    }
   });
 
   it('opens selected event in right-side interactive pane, suspends duplicate outer SSE, and switches single active provider', async () => {
