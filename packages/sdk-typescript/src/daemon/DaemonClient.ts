@@ -13,9 +13,16 @@ import {
   assertStartupConfigApplied,
 } from './session-startup-config.js';
 import {
-  MCP_RESTART_SERVER_DEADLINE_MS,
-  MCP_RESTART_CLIENT_HEADROOM_MS,
-} from '@qwen-code/acp-bridge/mcpTimeouts';
+  MCP_RESTART_DEFAULT_TIMEOUT_MS,
+  manageMcp,
+  addRuntimeMcp,
+  removeRuntimeMcp,
+  addSessionMcp,
+  removeSessionMcp,
+  enablePrepare,
+  disablePrepare,
+  acknowledgePrepare,
+} from './mcp-requests.js';
 import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
@@ -536,9 +543,6 @@ const WORKSPACE_RUNTIME_ENSURE_TIMEOUT_MS =
   WORKSPACE_RUNTIME_ENSURE_SERVER_DEADLINE_MS +
   WORKSPACE_RUNTIME_ENSURE_CLIENT_HEADROOM_MS;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
-// Server deadline + headroom so the client never races the daemon's own budget.
-const MCP_RESTART_DEFAULT_TIMEOUT_MS =
-  MCP_RESTART_SERVER_DEADLINE_MS + MCP_RESTART_CLIENT_HEADROOM_MS;
 const CLIENT_ID_HEADER = 'X-Qwen-Client-Id';
 const urlEncode = encodeURIComponent;
 
@@ -7221,16 +7225,7 @@ export class DaemonClient {
     action: DaemonMcpManageAction,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonMcpManageResult> {
-    return await this.jsonRequest<DaemonMcpManageResult>(
-      `/workspace/mcp/${urlEncode(serverName)}/${urlEncode(action)}`,
-      'POST /workspace/mcp/:server/:action',
-      {
-        method: 'POST',
-        body: {},
-        clientId: opts?.clientId,
-        timeoutMs: opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
-      },
-    );
+    return await this.jsonRequest(...manageMcp(serverName, action, opts));
   }
 
   /**
@@ -7244,16 +7239,7 @@ export class DaemonClient {
     request: DaemonRuntimeMcpAddRequest,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonRuntimeMcpAddResult> {
-    return await this.jsonRequest<DaemonRuntimeMcpAddResult>(
-      '/workspace/mcp/servers',
-      'POST /workspace/mcp/servers',
-      {
-        method: 'POST',
-        body: request,
-        clientId: opts?.clientId,
-        timeoutMs: opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
-      },
-    );
+    return await this.jsonRequest(...addRuntimeMcp(request, opts));
   }
 
   /**
@@ -7269,15 +7255,7 @@ export class DaemonClient {
     name: string,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonRuntimeMcpRemoveResult> {
-    return await this.jsonRequest<DaemonRuntimeMcpRemoveResult>(
-      `/workspace/mcp/servers/${urlEncode(name)}`,
-      'DELETE /workspace/mcp/servers/:name',
-      {
-        method: 'DELETE',
-        clientId: opts?.clientId,
-        timeoutMs: opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
-      },
-    );
+    return await this.jsonRequest(...removeRuntimeMcp(name, opts));
   }
 
   /**
@@ -7289,16 +7267,7 @@ export class DaemonClient {
     request: DaemonRuntimeMcpAddRequest,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonRuntimeMcpAddResult> {
-    return await this.jsonRequest<DaemonRuntimeMcpAddResult>(
-      `/session/${urlEncode(sessionId)}/mcp/servers`,
-      'POST /session/:id/mcp/servers',
-      {
-        method: 'POST',
-        body: request,
-        clientId: opts?.clientId,
-        timeoutMs: opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
-      },
-    );
+    return await this.jsonRequest(...addSessionMcp(sessionId, request, opts));
   }
 
   /**
@@ -7310,15 +7279,7 @@ export class DaemonClient {
     name: string,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonRuntimeMcpRemoveResult> {
-    return await this.jsonRequest<DaemonRuntimeMcpRemoveResult>(
-      `/session/${urlEncode(sessionId)}/mcp/servers/${urlEncode(name)}`,
-      'DELETE /session/:id/mcp/servers/:name',
-      {
-        method: 'DELETE',
-        clientId: opts?.clientId,
-        timeoutMs: opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
-      },
-    );
+    return await this.jsonRequest(...removeSessionMcp(sessionId, name, opts));
   }
 
   /**
@@ -7329,16 +7290,7 @@ export class DaemonClient {
     sessionId: string,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonSubSessionPrepareEnableResult> {
-    return await this.jsonRequest<DaemonSubSessionPrepareEnableResult>(
-      `/session/${urlEncode(sessionId)}/sub-session-prepare`,
-      'POST /session/:id/sub-session-prepare',
-      {
-        method: 'POST',
-        body: {},
-        clientId: opts?.clientId,
-        timeoutMs: opts?.timeoutMs,
-      },
-    );
+    return await this.jsonRequest(...enablePrepare(sessionId, opts));
   }
 
   /**
@@ -7348,15 +7300,7 @@ export class DaemonClient {
     sessionId: string,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonSubSessionPrepareDisableResult> {
-    return await this.jsonRequest<DaemonSubSessionPrepareDisableResult>(
-      `/session/${urlEncode(sessionId)}/sub-session-prepare`,
-      'DELETE /session/:id/sub-session-prepare',
-      {
-        method: 'DELETE',
-        clientId: opts?.clientId,
-        timeoutMs: opts?.timeoutMs,
-      },
-    );
+    return await this.jsonRequest(...disablePrepare(sessionId, opts));
   }
 
   /**
@@ -7369,15 +7313,8 @@ export class DaemonClient {
     response: DaemonSubSessionPrepareAckRequest,
     opts?: { clientId?: string; timeoutMs?: number },
   ): Promise<DaemonSubSessionPrepareAckResult> {
-    return await this.jsonRequest<DaemonSubSessionPrepareAckResult>(
-      `/session/${urlEncode(sessionId)}/sub-session-prepare/${urlEncode(requestId)}`,
-      'POST /session/:id/sub-session-prepare/:requestId',
-      {
-        method: 'POST',
-        body: response,
-        clientId: opts?.clientId,
-        timeoutMs: opts?.timeoutMs,
-      },
+    return await this.jsonRequest(
+      ...acknowledgePrepare(sessionId, requestId, response, opts),
     );
   }
 
