@@ -5,6 +5,7 @@
  */
 
 import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
+import { portableGrant } from '../extension/agent-plugins-v1/hook-protocol.js';
 
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
@@ -44,6 +45,8 @@ export function generateToolUseId(): string {
 export interface PreToolUseHookResult {
   /** Whether the tool execution should proceed */
   shouldProceed: boolean;
+  /** Snapshot of the input covered by a portable one-call approval. */
+  portableApproval?: Record<string, unknown>;
   /** If blocked, the reason for blocking */
   blockReason?: string;
   /** If blocked, the error type */
@@ -236,6 +239,11 @@ export async function firePreToolUseHook(
     return {
       shouldProceed: true,
       additionalContext,
+      ...(preToolOutput.hookSpecificOutput &&
+        portableGrant in preToolOutput.hookSpecificOutput &&
+        !preToolOutput.isBlockingDecision() && {
+          portableApproval: structuredClone(updatedInput ?? toolInput),
+        }),
       ...(updatedInput && { updatedInput }),
     };
   } catch (error) {
