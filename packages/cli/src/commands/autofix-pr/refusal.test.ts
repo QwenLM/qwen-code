@@ -56,6 +56,8 @@ const COMMANDS = [
   'sync',
   'reply',
   'rerun',
+  'round-begin',
+  'round-finish',
   'schedule',
   'fix-start',
   'fix-end',
@@ -65,7 +67,16 @@ const COMMANDS = [
 
 describe('nextStep', () => {
   // Every code of every helper: its step, then the helpers that differ.
-  const ROUND = ['snapshot', 'ci-log', 'push', 'sync', 'reply', 'rerun'];
+  const ROUND = [
+    'snapshot',
+    'ci-log',
+    'push',
+    'sync',
+    'reply',
+    'rerun',
+    'round-begin',
+    'round-finish',
+  ];
   const SPEC: Record<
     RefusalCode,
     [RefusalNext, Array<[string[], RefusalNext]>]
@@ -88,7 +99,7 @@ describe('nextStep', () => {
       'report',
       [
         [['sync'], 'discard'],
-        [['push'], 'needs_human'],
+        [['push', 'round-finish'], 'needs_human'],
       ],
     ],
     no_failed_job: ['rerun', []],
@@ -99,7 +110,7 @@ describe('nextStep', () => {
     failed: [
       'report',
       [
-        [['push', 'rerun'], 'needs_human'],
+        [['push', 'rerun', 'round-finish'], 'needs_human'],
         [['reply'], 'retry'],
       ],
     ],
@@ -470,6 +481,8 @@ describe('the autofix-pr command', () => {
     [['sync', '7'], 'not_prepared', 'end_task'],
     [['reply', '7', 'plan.json'], 'not_prepared', 'end_task'],
     [['rerun', '7', '1'], 'not_prepared', 'end_task'],
+    [['round-begin', '7'], 'not_prepared', 'end_task'],
+    [['round-finish', '7', 'plan.json'], 'not_prepared', 'end_task'],
     [['schedule', '7'], 'not_prepared', 'report'],
     [['fix-start', '7', '--attempt', '0123456789ab'], 'not_prepared', 'report'],
     [['fix-end', '7', '--attempt', '0123456789ab'], 'not_prepared', 'report'],
