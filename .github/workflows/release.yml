@@ -252,10 +252,6 @@ jobs:
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     permissions:
       contents: 'read'
-    env: &release_test_env
-      OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
-      OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
-      OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
 
     steps:
       - *restore_release_workspace
@@ -311,7 +307,6 @@ jobs:
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     permissions:
       contents: 'read'
-    env: *release_test_env
 
     steps:
       - *restore_release_workspace
@@ -370,7 +365,6 @@ jobs:
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     permissions:
       contents: 'read'
-    env: *release_test_env
 
     steps:
       - *restore_release_workspace
@@ -410,7 +404,6 @@ jobs:
         shard: [1, 2, 3]
     permissions:
       contents: 'read'
-    env: *release_test_env
 
     steps:
       - *restore_release_workspace
@@ -449,7 +442,6 @@ jobs:
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     permissions:
       contents: 'read'
-    env: *release_test_env
 
     steps:
       - *restore_release_workspace
@@ -537,7 +529,10 @@ jobs:
           - 'interactive'
     permissions:
       contents: 'read'
-    env: *release_test_env
+    env: &release_test_env
+      OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
+      OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
+      OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
 
     steps:
       - *restore_release_workspace

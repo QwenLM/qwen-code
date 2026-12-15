@@ -186,6 +186,8 @@ export class HostedImageInputUnsupportedError extends Error {
 
 export interface HostedHarnessTextDeltas {
   delta(text: string): Promise<void>;
+  /** Streams model reasoning text over ephemeral ingest when supported. */
+  thought?(text: string): Promise<void>;
   /** Commits text that `delta` still buffers. */
   flush(): Promise<void>;
   /**
@@ -973,15 +975,22 @@ async function runPreparedHostedHarnessTextTurn(
       );
       if (memoryContext) effectivePrompt += `\n${memoryContext}`;
     }
-    const textDeltas = input.hooks
-      ?.getCatalog()
-      ?.hooks.some(
-        (hook) =>
-          hook.eventName === HookEventName.Stop ||
-          hook.eventName === HookEventName.MessageDisplay,
-      )
-      ? undefined
-      : input.textDeltas;
+    // Buffer model text only when an eligible MessageDisplay Hook can suppress
+    // the reply before publication (FG13f). Stop Hooks stream optimistically
+    // and retract a blocked draft before continuing.
+    const hasMessageDisplayHook =
+      input.hooks
+        ?.getCatalog()
+        ?.hooks.some(
+          (hook) =>
+            hook.eventName === HookEventName.MessageDisplay &&
+            hook.enabled !== false &&
+            hook.sourceTrusted !== false &&
+            (!hook.owner || hook.owner.sessionId === input.sessionId) &&
+            (!hook.agentScope ||
+              (hook.owner !== undefined && hook.owner.agentId === null)),
+        ) ?? false;
+    const textDeltas = hasMessageDisplayHook ? undefined : input.textDeltas;
     const client = config.getLlmClient();
     const registry = config.getToolRegistry();
     await registry.warmAll();
@@ -1497,6 +1506,8 @@ async function runPreparedHostedHarnessTextTurn(
                 if (event.type === LlmEventType.Content) {
                   text += event.value;
                   await textDeltas?.delta(event.value);
+                } else if (event.type === LlmEventType.Thought) {
+                  if (event.text) await textDeltas?.thought?.(event.text);
                 } else if (event.type === LlmEventType.Finished) {
                   finished = true;
                   finishReason = event.value?.reason;
@@ -1560,7 +1571,6 @@ async function runPreparedHostedHarnessTextTurn(
                   throw new HostedModelRoundLimitError();
                 } else if (
                   event.type !== LlmEventType.ChatCompressed &&
-                  event.type !== LlmEventType.Thought &&
                   event.type !== LlmEventType.Citation
                 ) {
                   modelFailure = false;
@@ -1603,6 +1613,8 @@ async function runPreparedHostedHarnessTextTurn(
             if (event.type === LlmEventType.Content) {
               text += event.value;
               await textDeltas?.delta(event.value);
+            } else if (event.type === LlmEventType.Thought) {
+              if (event.text) await textDeltas?.thought?.(event.text);
             } else if (event.type === LlmEventType.Finished) {
               finished = true;
               finishReason = event.value?.reason;
@@ -1673,7 +1685,6 @@ async function runPreparedHostedHarnessTextTurn(
               throw new HostedModelRoundLimitError();
             } else if (
               event.type !== LlmEventType.ChatCompressed &&
-              event.type !== LlmEventType.Thought &&
               event.type !== LlmEventType.Citation
             ) {
               modelFailure = false;
@@ -1757,6 +1768,7 @@ async function runPreparedHostedHarnessTextTurn(
         if (continuation !== undefined) {
           stopContinuations.add(stopOccurrence);
           if (stopContinuations.size < stopHookBlockingCap) {
+            await textDeltas?.retract();
             request = [{ text: continuation }];
             continue;
           }
@@ -1774,7 +1786,10 @@ async function runPreparedHostedHarnessTextTurn(
           },
         );
         suppressDisplay = display?.suppressOutput ?? false;
-        if (suppressDisplay) text = '';
+        if (suppressDisplay) {
+          await textDeltas?.retract();
+          text = '';
+        }
       }
       const output = client.getHistory().at(-1);
       if (output?.role !== 'model' || !output.parts)
