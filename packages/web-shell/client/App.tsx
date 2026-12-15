@@ -407,6 +407,9 @@ import {
 import { SessionOverviewPanel } from './components/SessionOverviewPanel';
 import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
+import { trajectoryTabId } from './trajectory/trajectory-navigation';
+import { useAppTrajectoryNavigation } from './trajectory/useAppTrajectoryNavigation';
+import { resolveHeaderCompactActions } from './sidebar-core/compact-actions';
 import { WorkspacesOverviewPanel } from './components/workspaces/WorkspacesOverviewPanel';
 import { WorkspaceLocation } from './components/workspaces/WorkspaceLocation';
 import {
@@ -438,6 +441,12 @@ import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
 } from './components/right-panel/RightPanelShell';
+import {
+  DEFAULT_CHAT_HEADER_ITEMS,
+  DEFAULT_ENVIRONMENT_PANEL_ITEMS,
+  DEFAULT_RIGHT_PANEL_ITEMS,
+  EMPTY_STATE_RIGHT_PANEL_ITEMS,
+} from './components/panels/panel-item-defaults';
 import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
@@ -843,11 +852,8 @@ import {
   type ComposerHeaderRenderer,
   type ComposerFooterRenderer,
   type ChatHeaderRenderer,
-  type WebShellChatHeaderItem,
   type WebShellChatHeaderOptions,
-  type WebShellRightPanelItem,
   type WebShellRightPanelOptions,
-  type WebShellEnvironmentPanelItem,
   type WebShellEnvironmentPanelOptions,
   type FooterRenderer,
   type LoadingPhrasesResolver,
@@ -1873,51 +1879,12 @@ const EMPTY_SESSION_WORKFLOW_TODOS: FloatingTodosState = {
 };
 const EMPTY_ADDITIONAL_SLASH_COMMANDS: readonly CommandInfo[] = [];
 const DEFAULT_CHAT_MAX_WIDTH = 1000;
-const DEFAULT_CHAT_HEADER_ITEMS: readonly WebShellChatHeaderItem[] = [
-  'title',
-  'sessionPr',
-  'environment',
-  'rightPanel',
-  'scheduledTasks',
-  'artifacts',
-];
-const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
-  'review',
-  'sideTask',
-  'changeOverview',
-];
-/**
- * Right-panel entries that work without a session; the empty new-task page
- * offers only these.
- */
-const EMPTY_STATE_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
-  'files',
-  'terminal',
-  'webPreview',
-  'changeOverview',
-];
 /**
  * Key prefix backing the empty new-task page's panel state: one draft entry
  * per workspace, migrated to the session's key when the first prompt
  * materializes one.
  */
 const DRAFT_PANEL_KEY_PREFIX = 'draft\0';
-/**
- * One trajectory tab per session, so re-opening an already-open one reveals it
- * rather than stacking a second. Shared with the entry, which hides itself
- * once this session's tab is open.
- */
-const trajectoryTabId = (sessionId: string) => `trajectory:${sessionId}`;
-const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
-  [
-    'environment',
-    'sources',
-    'subagents',
-    'subSessions',
-    'backgroundTasks',
-    'scheduledTasks',
-    'artifacts',
-  ];
 const ATTACHMENTS_REFRESH_INTERVAL_MS = 1000;
 const SESSION_AGENTS_REFRESH_INTERVAL_MS = 3000;
 const SESSION_AGENTS_MAX_RETRY_INTERVAL_MS = 30_000;
@@ -26952,9 +26919,26 @@ export function App({
   });
   primaryContextControlsRef.current = primaryContextControls;
 
+  const { trajectoryNavigation, openFromChat, trajectorySession } =
+    useAppTrajectoryNavigation({
+      gate: { trajectoryAvailable, managedMode, activePanel, mainView },
+      sessionId: connection.sessionId,
+      contextKey: sessionContextKey(connection.sessionContext),
+      client: workspace.client,
+      open: artifactPanelOpen,
+      activeTabId: activeArtifactPanelTabId ?? undefined,
+      currentSessionIdRef,
+      messages: () => messagesRef.current,
+      transcript: () => messageListRef.current,
+      floating: useFloatingArtifactPanel,
+      onClosePanel: closeArtifactPanel,
+      onRestoreLayout: () => setArtifactPanelFullscreen(false),
+      onOpenTrajectory: openTrajectoryPanel,
+    });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    trajectoryNavigation,
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
@@ -28382,11 +28366,10 @@ export function App({
                         (isChatEmptyState && composerNamesWorkspace)
                       }
                       onNewSession={headerNewSessionAction}
-                      compactActions={
-                        sidebarLayoutWidth === undefined
-                          ? isNarrowMobileViewport
-                          : sidebarLayoutWidth <= 459
-                      }
+                      compactActions={resolveHeaderCompactActions(
+                        sidebarLayoutWidth,
+                        isNarrowMobileViewport,
+                      )}
                       environmentOpen={environmentPanelVisible}
                       environmentAvailable={
                         !isChatEmptyState &&
@@ -29942,6 +29925,8 @@ export function App({
                                     }
                                   />
                                 )}
+                                trajectorySessionId={trajectorySession}
+                                trajectoryOpenFromChat={openFromChat}
                                 pendingWelcomeMessage={
                                   activePendingWelcomePrompt?.message ?? null
                                 }
