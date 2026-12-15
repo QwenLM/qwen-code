@@ -791,6 +791,7 @@ repair concurrency gate (`serve.autofixPr`):
 | `standalone_sessions_v1`                 | the daemon has installed the complete standalone-session runtime, lifecycle coordinator, durable deletion journal, managed-directory implementation, and `/standalone/sessions` route family. Direct embeds without the complete dependency graph omit both the routes and this tag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `standalone_session_options_v1`          | the complete standalone-session runtime is installed (same condition as `standalone_sessions_v1`), so the read-only, sessionless `GET /standalone/session-options` route is registered on the internal Conversations runtime.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `session_pr_refresh`                     | the session PR refresh coordinator is active (`QWEN_SESSION_PR_REFRESH_MINUTES` not `0` and `sessionPrRefreshBound` installed on `app.locals`), so `POST /workspaces/:workspace/session/:id/prs/:number/refresh` can refresh one bound pull request on demand for a selected trusted workspace runtime. Independent from `workspace_qualified_rest_core` so older daemons or daemons with PR refresh disabled omit the tag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `session_pr_actions`                     | the private Hosted Harness profile is not active. Exposes selected-runtime trusted-workspace GitHub pull request actions (`POST /workspaces/:workspace/session/:id/prs/:number/update-branch`, `GET /workspaces/:workspace/session/:id/prs/:number/blocking-reviews`, and `POST /workspaces/:workspace/session/:id/prs/:number/reviews/:reviewId/dismiss`) restricted to open GitHub PR bindings on allowed hosts, with best-effort post-action refresh when `sessionPrRefreshBound` is available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `session_artifacts_persistence`          | session artifact persistence is wired for the runtime.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `session_artifact_library`               | Session artifact persistence is wired; supports trusted workspace-owner reads/removal of live, cold, and archived registrations via `/workspaces/:workspace/session/:id/artifact-library`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `workspace_artifact_library`             | Persisted workspace-wide artifact queries, batch session queries and explicit-pair removal via `/workspaces/:workspace/artifact-library`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -1033,6 +1034,74 @@ minutes cannot have its payload pulled out from under it.
 Clicking the button in the ready state explicitly restarts the entire daemon
 and interrupts its active sessions.
 
+### `GET /daemon/cleanup` and `POST /daemon/cleanup`
+
+Authenticated operator control of the daemon's background disk reclaim,
+independent of the selected workspace. Like `/daemon/update` these are
+process-global routes: they sweep global `~/.qwen` storage and every registered
+workspace, and they are restricted to the primary listener and its daemon
+runtime token (or the explicitly trusted loopback deployment without a token).
+Any other listener or credential returns `403 cleanup_connection_unsupported`.
+POST additionally passes the strict mutation gate's daemon operator authority.
+
+The controller owns exactly three categories, in this order: `tool-results`
+(aged direct file children of each runtime base's `tool-results/` directories),
+`updates` (old managed npm version directories, keeping the newest
+`serve.cleanup.keepUpdateVersions` plus the active and lease-protected ones),
+and `agent-worktrees` (stale ephemeral `agent-<7hex>` worktrees under each
+workspace repository's configured worktree root). Session-scoped sweeping and
+LRU eviction belong to the housekeeping engine driven by
+`general.cleanupPeriodDays`, not to this surface.
+
+`GET` returns `{ categories, cleanupStatus }` with `Cache-Control: no-store`.
+`categories` is the fixed ordered list above; `cleanupStatus` is the same
+projection as `runtime.cleanup` on `/daemon/status`: `enabled`, `running`,
+`intervalMs`, and `lastRun` (`null` until a pass that did work finishes, then
+`reason`, `startedAt`, `finishedAt`, `durationMs`, `totalRemoved`,
+`totalReclaimedBytes`, `totalErrors`).
+
+`POST` runs one pass and returns `{ cleanup, cleanupStatus }`. The body is
+optional JSON: `{ "dryRun": true }` previews without deleting, and
+`{ "categories": ["updates"] }` limits the pass to a subset. An absent body is a
+real, all-category run. Unknown keys, a non-boolean `dryRun`, an empty or unknown
+category list, and an array payload return `400 invalid_cleanup_request`. Scalar
+JSON (`123`, `null`, `true`, a bare string) is refused earlier by the daemon's
+strict body parser with a plain `400`, before the route's own validation runs. A
+body that is present but not parsed as JSON — a form-encoded or chunked
+non-JSON request — returns `415 unsupported_cleanup_media_type` rather than
+being read as "no parameters", so `curl -d '{"dryRun":true}'` can never become a
+forced destructive sweep. A second mutating pass while one is in flight returns
+`409 cleanup_in_progress`; dry-run previews are still allowed during a run. An
+unexpected failure returns `500 daemon_cleanup_failed`.
+
+Each `cleanup` report carries `dryRun`, `reason`, `startedAt`, `finishedAt`,
+`durationMs`, per-category rows (`category`, `removed`, `reclaimedBytes`,
+`errors`, and optional `skipped` / `skipReason`), and the totals. A category
+that could not enumerate or delete everything reports `skipped: true` with a
+reason such as `enumeration_incomplete` or `managed_updates_unreadable`; a
+scheduled pass that is still inside its throttle window reports
+`throttled_fresh`. Manual POST passes force a run and ignore that window.
+
+Scheduling is driven by `serve.cleanup.*` (`enabled`, `intervalHours`,
+`keepUpdateVersions`, `staleAgentWorktreeDays`). The resolver re-reads settings
+on every pass, so edits apply without a restart; only user/system scope applies,
+and workspace settings are stripped and warned about like other restricted
+`serve.*` keys. `intervalHours` must be an integer in 1–596 (the largest whole
+hour whose millisecond delay stays below Node's `setTimeout` ceiling); invalid
+values fall back to the defaults rather than being clamped. A scheduled pass
+stamps a per-primary-workspace throttle marker only when every requested
+category completed with zero errors, so a failed or partially enumerated pass
+retries on the next tick instead of being sealed for a full interval. Disk
+pressure reported by the shared disk-space monitor can force an extra pass after
+a startup delay, subject to its own cooldown.
+
+The CLI equivalent is `qwen daemon cleanup [--dry-run] [--category <list>]
+[--port <port>] [--json]`. It discovers the sole local daemon (or the one named
+by `--port`), verifies the listener identity, and sends the same POST with the
+sidecar runtime token. It exits `1` when the report carries errors or when every
+requested category was skipped, and prints `Daemon cleanup incomplete (every
+category was skipped)` in that case rather than claiming a completed reclaim.
+
 ### `GET /daemon/status`
 
 Read-only operator diagnostics. Unlike `/health`, this is a normal daemon API:
@@ -1226,6 +1295,8 @@ runtime routes return `503`.
 `limits.maxRegisteredWorkspaces` is additive and reports the resolved user registration cap (default 256, configurable from 1 through 256). `limits.maxChannelControlWorkspaces` reports the independent control/recovery owner cap of 25 on the standard daemon, even while channels are disabled. Custom controllers advertise that field only when they enforce it. These fields are present on both bootstrap and ready responses; older daemons may omit them. The channel controller rejects transitional owner unions over its cap with `409 channel_control_workspace_limit_reached` before constructing candidate workers; an initial boot-time union over the cap fails startup before the listener is published, so it has no HTTP surface. Registration capacity does not determine the SDK channel timeout.
 
 `limits.maxTotalSessions` is additive. `null` means the effective daemon-wide fresh-session cap is disabled. When the resolved registration capacity (default 256, configurable through `QWEN_SERVE_MAX_WORKSPACES` or embedded `maxRegisteredWorkspaces`) exceeds 25 and `--max-total-sessions` is omitted, the standard daemon uses a fixed total of 800, even with one startup workspace. At registration capacities of 25 or less, several startup/restored workspaces with a finite `maxSessionsPerWorkspace` derive the effective total once as `maxSessionsPerWorkspace * workspaceCount` over that same startup-plus-restored count; one startup or restored workspace retains an unlimited default. Explicit total limits, including disabled values, take precedence. Later dynamic registration does not recompute the total. Direct `createServeApp` embeds must supply their own shared admission policy. When set, it limits fresh session creation across the daemon and reports total-limit failures with the existing `session_limit_exceeded` error shape plus `scope: "total"`.
+
+`runtime.cleanup` is additive and reports the background disk-reclaim controller: `enabled` (the resolved `serve.cleanup.enabled`), `running` (a pass is in flight), `intervalMs` (the resolved scheduled interval), and `lastRun` — `null` until a pass that did work finishes, then `reason` (`scheduled`, `manual`, or `pressure`), `startedAt`, `finishedAt`, `durationMs`, `totalRemoved`, `totalReclaimedBytes`, and `totalErrors`. A pass whose every category was skipped leaves `lastRun` unchanged, so a stale `lastRun` never reads as a fresh reclaim. The block is present on ready responses when the controller is wired; the bootstrap projection and the hosted-harness profile omit it, so its absence is not "cleanup disabled" — read `enabled` when the block is present. The same projection is returned as `cleanupStatus` by [`GET /daemon/cleanup`](#get-daemoncleanup-and-post-daemoncleanup), which also documents the categories, scheduling, and throttle contract. The SDK mirror carries it as an additive optional member.
 
 `runtime.channel.live` reports the ACP bridge channel inside the daemon. When
 one or more managed workspace runtimes (including draining, transitioning, and
@@ -4064,7 +4135,7 @@ Query parameters:
 | -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `archiveState` | no       | `active` (default) or `archived`. Any other value returns `400 { code: "invalid_archive_state" }`.                                                                                              |
 | `cursor`       | no       | Pagination cursor from the previous response.                                                                                                                                                   |
-| `size`         | no       | Page size. Invalid values return `400 { code: "invalid_cursor" }` or the existing page-size validation.                                                                                         |
+| `size`         | no       | Page size (default 20, clamped to 1–500). Invalid values return `400 { code: "invalid_cursor" }` or the existing page-size validation.                                                          |
 | `view`         | no       | Omit for the legacy recent list. `organized` opts into server-side pinned/group ordering and adds optional organization fields. Any other value returns `400 { code: "invalid_session_view" }`. |
 | `group`        | no       | Only meaningful with `view=organized`. `all` (default), `pinned`, `ungrouped`, or a custom group id. Unknown group ids return `404 { code: "group_not_found" }`.                                |
 | `liveOnly`     | no       | `1` lists only sessions currently live in the workspace bridge, ignoring persisted history. Requires a trusted workspace and rejects the incompatibilities described above.                     |
