@@ -299,6 +299,7 @@ export function SubSessionFleetPanel({
                       data-status={
                         bucket === 'waiting' ? 'waiting' : task.status
                       }
+                      data-tracking-status={task.trackingStatus}
                     >
                       <SubSessionBucketIcon bucket={bucket} />
                       <span>{statusText}</span>

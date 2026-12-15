@@ -2231,33 +2231,44 @@ describe('sub-session launcher', () => {
     expect(res.result).toContain('partial');
   });
 
-  it('sent mode: a drain timeout reaches stderr before the slot is released', async () => {
-    // 30 min of model compute and a bridge session went nowhere. `log.debug` is
-    // a no-op unless a debug log session is active, so without this the hang
-    // leaves no trace anywhere.
+  it('sent mode: a no-progress timeout keeps the slot and tracks the active turn', async () => {
+    // A turn with no stream frames may still be executing. The drain budget
+    // marks tracking degraded; it must not fail the task or free its slot.
     const fake = makeFakeBridge({ events: () => [], blockAfterEvents: true });
     const launcher = createSubSessionLauncher({
       getBridge: () => fake.bridge,
       boundWorkspace: WS,
-      sentModeDrainTimeoutMs: 20,
+      sentModeDrainTimeoutMs: 500,
+      maxConcurrentPerCaller: 1,
+      maxConcurrentTotal: 1,
     });
     await launcher.launch({
       prompt: 'x',
       completion: 'sent',
       callerSessionId: 'c',
     });
-    await vi.waitFor(() =>
-      expect(stderrLines.some((l) => /drain timed out/i.test(l))).toBe(true),
+    await vi.waitFor(
+      () =>
+        expect(launcher.listOutgoing('c')[0]?.trackingStatus).toBe(
+          'no-progress',
+        ),
+      { interval: 10 },
     );
-    const line = stderrLines.find((l) => /drain timed out/i.test(l))!;
+    const line = stderrLines.find((l) => /made no progress/i.test(l))!;
     expect(line).toContain('sub-1');
     expect(line).toMatch(/may still be running/i);
-    // The slot is freed, so a fresh launch from the same caller succeeds.
-    await launcher.launch({
-      prompt: 'y',
-      completion: 'sent',
-      callerSessionId: 'c',
+    expect(launcher.listOutgoing('c')[0]).toMatchObject({
+      status: 'running',
+      trackingStatus: 'no-progress',
     });
+    // The slot is still held, so a fresh launch from the same caller is refused.
+    await expect(
+      launcher.launch({
+        prompt: 'y',
+        completion: 'sent',
+        callerSessionId: 'c',
+      }),
+    ).rejects.toThrow(/Too many concurrent sub-sessions/);
     launcher.stop();
   });
 
@@ -4289,7 +4300,10 @@ describe('following up a sub-session', () => {
         nestedCwd,
         worktree,
         writeSidecar,
-        cleanup: () => rm(root, { recursive: true, force: true }),
+        cleanup: async () => {
+          await launcher.stop();
+          await rm(root, { recursive: true, force: true });
+        },
       };
     }
 
@@ -4733,7 +4747,7 @@ describe('following up a sub-session', () => {
     expect(fake.prompts).toEqual([]);
   });
 
-  it('sent: timing out after the ACP write starts leaves the prompt in the FIFO', async () => {
+  it('sent: a no-progress timeout after the ACP write starts leaves the prompt in the FIFO', async () => {
     const fake = makeFakeBridge({
       restoredCallerParents: { kid: 'caller' },
       resumable: ['kid'],

@@ -9,6 +9,7 @@ import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
   BridgeSessionExecutionSnapshot,
+  BridgeSessionSummary,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 
@@ -87,6 +88,8 @@ export function makeFakeBridge(opts?: {
   titles?: Readonly<Record<string, string>>;
   /** What spawning a child with a parent reports about the marker write. */
   parentSessionPersisted?: boolean;
+  /** Extra fields merged into a live session summary (worktree/prs/branch). */
+  sessionSummaries?: Readonly<Record<string, Partial<BridgeSessionSummary>>>;
 }) {
   const closedSessions = new Set<string>();
   const spawns: Array<{
@@ -203,6 +206,7 @@ export function makeFakeBridge(opts?: {
         sourceType: opts?.callerSourceTypes?.[sessionId],
         sourceId: opts?.sourceIds?.[sessionId],
         displayName: opts?.titles?.[sessionId],
+        ...opts?.sessionSummaries?.[sessionId],
       };
     },
     getSessionExecutionSnapshot: (sessionId: string) =>

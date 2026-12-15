@@ -71,7 +71,13 @@ describe('plain sent sub-session launches', () => {
     await expect(
       launcher.queryOutgoing({ ...info, callerSessionId: 'other' }, signal),
     ).resolves.toEqual({
-      tasks: [{ taskId: res.sessionId, status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: res.sessionId,
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
     expect(fake.workspaceEvents).toEqual([
@@ -246,7 +252,13 @@ describe('plain sent sub-session launches', () => {
         signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: 'sub-1',
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
     launcher.stop();
@@ -436,7 +448,13 @@ describe('plain sent sub-session launches', () => {
         signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: a.sessionId,
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
     launcher.stop();
@@ -511,7 +529,13 @@ describe('plain sent sub-session launches', () => {
         signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: a.sessionId,
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
     launcher.stop();
@@ -741,7 +765,13 @@ describe('plain sent sub-session launches', () => {
         signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: a.sessionId,
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
     await expect(
@@ -821,7 +851,13 @@ describe('plain sent sub-session launches', () => {
         signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: a.sessionId,
+          status: 'unavailable',
+          unavailableReason: 'ambiguous',
+        },
+      ],
       timedOut: false,
     });
     const parked = new AbortController();

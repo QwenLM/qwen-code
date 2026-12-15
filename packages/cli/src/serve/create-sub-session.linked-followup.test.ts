@@ -131,7 +131,13 @@ describe('linked follow-up ownership', () => {
         new AbortController().signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId, status: 'unavailable' }],
+      tasks: [
+        {
+          taskId,
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
   });

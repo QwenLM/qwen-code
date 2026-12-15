@@ -76,6 +76,33 @@ describe('sub-session queries', () => {
     expect(String(res.returnDisplay)).not.toContain(big);
   });
 
+  it('surfaces degraded tracking in the snapshot and its display', async () => {
+    const snapshot = {
+      timedOut: true,
+      tasks: [
+        {
+          taskId: 'stalled',
+          status: 'running',
+          trackingStatus: 'no-progress',
+        },
+        {
+          taskId: 'lost',
+          status: 'running',
+          trackingStatus: 'lost-contact',
+        },
+      ],
+    };
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => snapshot)),
+    )
+      .build({ taskIds: ['stalled', 'lost'] })
+      .execute(signal);
+    expect(JSON.parse(res.llmContent as string)).toEqual(snapshot);
+    expect(res.returnDisplay).toBe(
+      'stalled: running (no-progress)\nlost: running (lost-contact)\n0 result(s) (timed out)',
+    );
+  });
+
   it('counts an empty-string reply as a result', async () => {
     // A sub-session that finished with no text still reported a result; only
     // an absent `result` (running, or resultUnavailable) is not one.

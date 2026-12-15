@@ -178,7 +178,9 @@ function taskStatusKey(status: DaemonSessionTaskWithWorkflowStatus['status']) {
  * off the same set, so the dot cannot promise a row the panel shows settled.
  */
 export function isTaskInProgress(
-  status: DaemonSessionTaskWithWorkflowStatus['status'],
+  status:
+    | DaemonSessionTaskWithWorkflowStatus['status']
+    | DaemonSessionSubSessionTaskStatus['status'],
 ): boolean {
   return status === 'running' || status === 'pausing';
 }

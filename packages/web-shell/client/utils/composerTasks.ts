@@ -132,8 +132,22 @@ export function getComposerTaskChipGroups(
       );
       const existing = group[index];
       if (existing?.kind === 'session') {
-        if (task.waitingForInput && !existing.waitingForInput) {
-          group[index] = { ...existing, waitingForInput: true };
+        const waitingForInput =
+          existing.waitingForInput === true || task.waitingForInput === true;
+        const trackingStatus =
+          existing.trackingStatus === 'lost-contact' ||
+          task.trackingStatus === 'lost-contact'
+            ? 'lost-contact'
+            : (existing.trackingStatus ?? task.trackingStatus);
+        if (
+          waitingForInput !== existing.waitingForInput ||
+          trackingStatus !== existing.trackingStatus
+        ) {
+          group[index] = {
+            ...existing,
+            waitingForInput,
+            ...(trackingStatus !== undefined ? { trackingStatus } : {}),
+          };
         }
         continue;
       }

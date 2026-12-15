@@ -251,7 +251,13 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
         signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: 'sub-1',
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
   });
@@ -282,7 +288,13 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     });
     expect(local.sessionId).toBe('sub-1');
     await expect(launcherA.queryOutgoing(info, signal)).resolves.toEqual({
-      tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: 'sub-1',
+          status: 'unavailable',
+          unavailableReason: 'ambiguous',
+        },
+      ],
       timedOut: false,
     });
   });
@@ -510,7 +522,11 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       timedOut: true,
       tasks: [
         { status: 'running' },
-        { taskId: 'ghost', status: 'unavailable' },
+        {
+          taskId: 'ghost',
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
       ],
     });
     const any = launcherA.queryOutgoing(mixed, signal);
@@ -519,7 +535,11 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       timedOut: false,
       tasks: [
         { status: 'completed', result: 'done 0' },
-        { taskId: 'ghost', status: 'unavailable' },
+        {
+          taskId: 'ghost',
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
       ],
     });
     launcherA.stop();
@@ -543,8 +563,16 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     ]);
     expect(snapshot).toEqual({
       tasks: [
-        { taskId: 'ghost-1', status: 'unavailable' },
-        { taskId: 'ghost-2', status: 'unavailable' },
+        {
+          taskId: 'ghost-1',
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+        {
+          taskId: 'ghost-2',
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
       ],
       timedOut: false,
     });
@@ -611,7 +639,13 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       } else {
         expect(list).toEqual({ tasks: [], timedOut: false });
         expect(wait).toEqual({
-          tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
+          tasks: [
+            {
+              taskId: 'sub-1',
+              status: 'unavailable',
+              unavailableReason: 'unknown',
+            },
+          ],
           timedOut: false,
         });
       }
@@ -652,7 +686,13 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
         signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId: 'child-1', status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: 'child-1',
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
     launcherA.stop();
@@ -736,7 +776,13 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
           signal,
         ),
       ).toEqual({
-        tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+        tasks: [
+          {
+            taskId: a.sessionId,
+            status: 'unavailable',
+            unavailableReason: 'unknown',
+          },
+        ],
         timedOut: false,
       }),
     );
@@ -832,7 +878,13 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       } else {
         expect(list).toEqual({ tasks: [], timedOut: false });
         expect(wait).toEqual({
-          tasks: [{ taskId: 'child-1', status: 'unavailable' }],
+          tasks: [
+            {
+              taskId: 'child-1',
+              status: 'unavailable',
+              unavailableReason: 'unknown',
+            },
+          ],
           timedOut: false,
         });
       }
