@@ -41,6 +41,7 @@ export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
   daemon_status: { since: 'v1' },
+  daemon_status_lightweight: { since: 'v1' },
   daemon_update: { since: 'v1' },
   capabilities: { since: 'v1' },
   session_create: { since: 'v1' },
@@ -103,6 +104,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // started a tool call, or whose tools run, ends and the queued messages
   // follow the prompt FIFO.
   session_mid_turn_send_now: { since: 'v1' },
+  // An attached client can opt in to non-blocking question cards per prompt.
+  session_async_user_questions: { since: 'v1' },
   session_cancel: { since: 'v1' },
   session_events: { since: 'v1' },
   session_events_multiplex: { since: 'v1' },
@@ -633,6 +636,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   extension_git_credentials: { since: 'v1' },
   extension_local_path_install: { since: 'v1' },
   local_extension_atomic_update_v1: { since: 'v1' },
+  // Versioned workspace extension HTTP contract: versioned installs with
+  // workspace-scoped turn-reader isolation, versionKey/versionSlot/sourceDigest
+  // on workspace extension projections, workspace-scoped batch activation,
+  // suppressGlobalFallback on unbind, and POST /extensions/prune.
+  versioned_workspace_extensions: { since: 'v1' },
   // Workspace-qualified, daemon-local persisted transcript paging. The tag is
   // unconditional because the route also serves a trusted single-workspace
   // primary; authorization is evaluated for the selected runtime per request.

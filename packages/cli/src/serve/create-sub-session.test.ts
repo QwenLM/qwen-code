@@ -19,11 +19,9 @@ import {
   type AcpSessionBridge,
   type BridgeSessionExecutionSnapshot,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  SessionOrganizationService,
-  SessionService,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { CreateSubSessionTool } from '@qwen-code/qwen-code-core/tools/create-sub-session.js';
 import { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';

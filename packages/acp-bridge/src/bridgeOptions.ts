@@ -17,6 +17,7 @@ import type {
   SubSessionWorkspaceBinding,
 } from '@qwen-code/qwen-code-core';
 import {
+  MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
@@ -818,7 +819,11 @@ export type ClientMcpMessageSender = (
 
 /** Ceilings on sub-session arguments arriving over `extMethod`. The child is a
  * separate process, so this trust boundary keeps its own enforcement. */
-export { MAX_SUB_SESSION_PROMPT_CHARS, MAX_SUB_SESSION_WORKSPACE_CHARS };
+export {
+  MAX_SUB_SESSION_DEPENDENCIES,
+  MAX_SUB_SESSION_PROMPT_CHARS,
+  MAX_SUB_SESSION_WORKSPACE_CHARS,
+};
 
 /** Ceiling on the sub-session display name. It is a label — the launcher
  * truncates it to 60 chars for display anyway. */
@@ -830,6 +835,15 @@ export const MAX_SUB_SESSION_NAME_CHARS = 200;
  */
 export interface CreateSubSessionInfo {
   isolation?: 'worktree';
+  /** Stack the new worktree on another session's committed HEAD in the same
+   * workspace. Requires `isolation: 'worktree'`; excludes `baseRef`. */
+  baseSessionId?: string;
+  /** Stack the new worktree on an existing Git ref in the same workspace.
+   * Requires `isolation: 'worktree'`; excludes `baseSessionId`. */
+  baseRef?: string;
+  /** Read-only stack metadata for the session list; never orders execution.
+   * Requires `isolation: 'worktree'`; `baseSessionId` is merged in. */
+  dependsOnSessionIds?: string[];
   /** Prompt to run in the freshly-spawned sub-session. */
   prompt: string;
   /** When the request resolves: `'sent'` = as soon as the prompt is dispatched;

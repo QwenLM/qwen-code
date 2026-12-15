@@ -207,6 +207,9 @@ export const RU_PART4: Record<
   'background.peer': 'Сообщение из другой сессии',
   'background.details': 'Подробности',
   'background.processing': (v) => `Обработка результатов: ${v?.label ?? ''}`,
+  'background.peerFrom': (v) => `Из другой сессии (${v?.who ?? ''})`,
+  'background.peerController': (v) => `Контроллер (${v?.who ?? ''})`,
+  'background.peerProcess': (v) => `Процесс (${v?.who ?? ''})`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
   'background.rounds.shell': (v) =>
@@ -270,6 +273,7 @@ export const RU_PART4: Record<
   'notification.agent.cancelled': (v) =>
     `Фоновый агент «${v?.description ?? ''}» отменён.`,
   'branch.failed': 'Не удалось создать ветку сессии.',
+  'branch.openFailed': 'Ветка создана. Откройте её в списке сессий.',
   'branch.stale':
     'Этот ответ больше не находится на активном пути истории. Транскрипт обновлён.',
   'branch.staleRefreshFailed':
@@ -589,6 +593,8 @@ export const RU_PART4: Record<
   'local.goal': 'Задать цель и работать, пока она не будет достигнута',
   'local.recap': 'Сформировать обзор сессии',
   'recap.label': 'Обзор',
+  'recap.title': 'Итоги прошлого шага',
+  'recap.dismiss': 'Закрыть обзор',
   'recap.loading': 'Формирование обзора...',
   'recap.empty': 'Пока недостаточно контекста диалога для обзора.',
   'recap.failed': 'Не удалось сформировать обзор',

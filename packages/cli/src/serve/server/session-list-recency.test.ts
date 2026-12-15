@@ -193,7 +193,10 @@ describe('session recency async cache', () => {
       rows[1]!.sessionId,
     ]);
     expect(page.sessions[0]?.recencyAt).toBe(summary(10).createdAt);
-    expect(read).toHaveBeenCalledTimes(2);
+    // Live row carrying authoritative recencyAt avoids disk reads; only the
+    // persisted-only row queries getSessionRecencyAt with allowSidecarWrite:false.
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[0]).toBe(rows[1]!.sessionId);
     expect(
       read.mock.calls.every(
         ([, state, options]) =>
@@ -209,8 +212,7 @@ describe('session recency async cache', () => {
       { runtimeBaseDir, allowSidecarWrite: false },
     );
     expect(warm.sessions[0]?.recencyAt).toBe(summary(20).createdAt);
-    expect(read).toHaveBeenCalledTimes(3);
-    expect(read.mock.calls[2]?.[0]).toBe(rows[0]!.sessionId);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('does not let a read-only cache entry skip later initialization', async () => {
