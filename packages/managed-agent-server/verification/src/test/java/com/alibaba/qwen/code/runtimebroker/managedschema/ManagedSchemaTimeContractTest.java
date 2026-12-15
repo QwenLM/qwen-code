@@ -71,7 +71,7 @@ class ManagedSchemaTimeContractTest {
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
         assertFalse(Pattern.compile("\\b(?:created_at|updated_at)\\b")
-                .matcher(ManagedSchema.ddl()).find());
+                .matcher(chainDdl()).find());
     }
 
     @Test
@@ -99,7 +99,7 @@ class ManagedSchemaTimeContractTest {
     @Test
     void canonicalSchemaHasNoPersistedDatetimeOrTimestampColumns() {
         assertFalse(Pattern.compile("(?m)^    [a-z_]+ (?:DATETIME|TIMESTAMP)\\b")
-                .matcher(ManagedSchema.ddl()).find());
+                .matcher(chainDdl()).find());
     }
 
     @Test
@@ -150,7 +150,7 @@ class ManagedSchemaTimeContractTest {
     private static Map<String, String> declarations() {
         Map<String, String> declarations = new LinkedHashMap<>();
         var tables = Pattern.compile("CREATE TABLE (ma_[a-z_]+) \\((.*?)\\) ENGINE=InnoDB",
-                Pattern.DOTALL).matcher(ManagedSchema.ddl());
+                Pattern.DOTALL).matcher(chainDdl());
         while (tables.find()) {
             var columns = Pattern.compile("(?m)^    ([a-z0-9_]+) ([^\\n]+)")
                     .matcher(tables.group(2));
@@ -159,5 +159,12 @@ class ManagedSchemaTimeContractTest {
             }
         }
         return declarations;
+    }
+
+    private static String chainDdl() {
+        List<String> scripts = ManagedSchema.migrations().stream()
+                .map(ManagedSchema.MigrationScript::sql)
+                .toList();
+        return String.join("\n", scripts);
     }
 }
