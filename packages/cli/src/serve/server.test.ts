@@ -60,6 +60,7 @@ import { withSessionWorkflowWriteLock } from './routes/workspace-settings.js';
 import {
   invalidateWorkspaceSessionListCache,
   listLiveWorkspaceSessionsForResponse,
+  MAX_SESSION_PAGE_SIZE,
 } from './server/session-list.js';
 import type { ChannelWorkerSnapshot } from './channel-worker-supervisor.js';
 import {
@@ -1086,6 +1087,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'extension_git_credentials',
   'extension_local_path_install',
   'local_extension_atomic_update_v1',
+  'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',
@@ -1224,6 +1226,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'extension_git_credentials' &&
       f !== 'extension_local_path_install' &&
       f !== 'local_extension_atomic_update_v1' &&
+      f !== 'versioned_workspace_extensions' &&
       f !== 'workspace_persisted_transcript' &&
       f !== 'workspace_session_export' &&
       f !== 'workspace_archived_session_export' &&
@@ -1323,6 +1326,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'extension_git_credentials',
   'extension_local_path_install',
   'local_extension_atomic_update_v1',
+  'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',
@@ -29859,7 +29863,8 @@ describe('createServeApp', () => {
       }
     });
 
-    it('clamps size=200 to max page size', async () => {
+    it('clamps HTTP size to MAX_SESSION_PAGE_SIZE', async () => {
+      await writeStoredSessions(MAX_SESSION_PAGE_SIZE + 1);
       const bridge = fakeBridge();
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
@@ -29867,9 +29872,11 @@ describe('createServeApp', () => {
         { bridge, boundWorkspace: WS_BOUND },
       );
       const res = await request(app)
-        .get(`/workspace/${encodeURIComponent(WS_BOUND)}/sessions?size=200`)
+        .get(`/workspace/${encodeURIComponent(WS_BOUND)}/sessions?size=900`)
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(res.status).toBe(200);
+      expect(res.body.sessions).toHaveLength(MAX_SESSION_PAGE_SIZE);
+      expect(res.body.nextCursor).toEqual(expect.any(String));
     });
 
     it('400 workspace_mismatch when querying a cross-workspace path (#3803 §02)', async () => {

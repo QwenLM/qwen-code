@@ -779,8 +779,21 @@ function fuzzyRankCommands(
 ): CommandInfo[] {
   try {
     const { fzf, byName } = getCommandFzf(commands);
+    // fzf leaves equal scores in index order, i.e. the source array's order —
+    // the one thing that differs between the session catalog and the workspace
+    // snapshot that replaces it while the menu is open. Break the tie by name
+    // for Skills only: other categories keep their curated order, which also
+    // decides what row 0 pre-selects and therefore what Enter runs.
+    const isSkill = (name: string) => {
+      const command = byName.get(name);
+      return command ? getCommandDisplayCategory(command) === 'skill' : false;
+    };
     const matches: CommandInfo[] = [];
-    for (const result of fzf.find(query)) {
+    for (const result of [...fzf.find(query)].sort(
+      (a, b) =>
+        b.score - a.score ||
+        (isSkill(a.item) && isSkill(b.item) ? a.item.localeCompare(b.item) : 0),
+    )) {
       const command = byName.get(result.item);
       if (command) matches.push(command);
     }
@@ -907,14 +920,23 @@ export function getSlashCommandCompletionResult(
 
   const prefix = match[1];
   // Empty query: browse the full list grouped and ordered by category.
-  // Non-empty query: fuzzy-rank by relevance (best match first), matching the
-  // TUI, so partial or abbreviated input surfaces the command the user means.
+  // Fzf can tie an exact name with a word inside another command (e.g.
+  // auth and workflow-authoring). Promote the exact name before truncation.
   const isBrowsing = prefix.length === 0;
   const filteredCommands = isBrowsing
     ? [...commands].sort((a, b) =>
         compareSlashCommands(a, b, '', categoryOrder),
       )
     : fuzzyRankCommands(commands, prefix);
+  if (!isBrowsing) {
+    const query = prefix.toLowerCase();
+    const exact = filteredCommands.findIndex(
+      (c) => c.name.toLowerCase() === query,
+    );
+    if (exact > 0) {
+      filteredCommands.unshift(...filteredCommands.splice(exact, 1));
+    }
+  }
 
   const items = filteredCommands
     .slice(0, COMPLETION_ITEM_LIMIT)
