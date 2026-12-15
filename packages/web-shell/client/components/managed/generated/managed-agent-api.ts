@@ -2111,6 +2111,8 @@ export interface components {
                 code: string;
                 message: string;
                 request_id: string;
+                /** @description Optional W3C OpenTelemetry trace identifier when tracing or inbound traceparent correlation is active. */
+                trace_id?: string;
                 /** @description Present on Runtime Broker refusals; true permits retry, false is a definite refusal. Other errors may omit this field. */
                 retryable?: boolean;
                 /** Format: int64 */
