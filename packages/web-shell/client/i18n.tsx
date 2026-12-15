@@ -33,6 +33,7 @@ import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -1361,33 +1362,39 @@ const EN: Messages = {
   'composer.dropChoice.reference': 'Attach to message',
   'composer.dropChoice.moreFiles': (v) => `and ${v?.count ?? 0} more files`,
   'composerAdd.trigger': 'Add to message',
-  'composerMobile.expand': 'Expand editor',
-  'composerMobile.advancedMode': 'Switch to advanced mode',
-  'composerMobile.simpleMode': 'Switch to simple mode',
-  'composerMobile.hideKeyboard': 'Hide keyboard',
-  'composerMobile.collapseComposer': 'Hide input',
-  'composerMobile.expandComposer': 'Show input',
-  'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
-  'composerMobile.expandComposerRunning': 'Show input (response in progress)',
-  'composerMobile.expandComposerRunningWithDraft':
-    'Show input (response in progress, unsent draft)',
-  'composerMobile.done': 'Done',
-  'composerMobile.photos': 'Photos',
-  'composerMobile.camera': 'Take photo',
-  'composerMobile.files': 'Attach files',
-  'composerMobile.commands': 'All commands',
-  'composerMobile.searchCommands': 'Search commands',
-  'composerMobile.history': 'Input history',
-  'composerMobile.acceptFollowup': 'Accept suggestion',
-  'composerMobile.dismissFollowup': 'Dismiss suggestion',
-  'composerMobile.caretUp': 'Move cursor up',
-  'composerMobile.caretDown': 'Move cursor down',
-  'composerMobile.caretRight': 'Move cursor right',
-  'composerMobile.insertSlash': 'Insert slash',
-  'composerMobile.insertAt': 'Insert @',
-  'composerMobile.stop': 'Stop',
-  'composerMobile.attachments': (v) =>
-    `Attached files/images: ${v?.count ?? 0}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'composerMobile.expand': 'Expand editor',
+        'composerMobile.tapOrHold': 'Type or hold to talk',
+        'composerMobile.advancedMode': 'Switch to advanced mode',
+        'composerMobile.simpleMode': 'Switch to simple mode',
+        'composerMobile.hideKeyboard': 'Hide keyboard',
+        'composerMobile.collapseComposer': 'Hide input',
+        'composerMobile.expandComposer': 'Show input',
+        'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
+        'composerMobile.expandComposerRunning':
+          'Show input (response in progress)',
+        'composerMobile.expandComposerRunningWithDraft':
+          'Show input (response in progress, unsent draft)',
+        'composerMobile.done': 'Done',
+        'composerMobile.photos': 'Photos',
+        'composerMobile.camera': 'Take photo',
+        'composerMobile.files': 'Attach files',
+        'composerMobile.commands': 'All commands',
+        'composerMobile.searchCommands': 'Search commands',
+        'composerMobile.history': 'Input history',
+        'composerMobile.acceptFollowup': 'Accept suggestion',
+        'composerMobile.dismissFollowup': 'Dismiss suggestion',
+        'composerMobile.caretUp': 'Move cursor up',
+        'composerMobile.caretDown': 'Move cursor down',
+        'composerMobile.caretRight': 'Move cursor right',
+        'composerMobile.insertSlash': 'Insert slash',
+        'composerMobile.insertAt': 'Insert @',
+        'composerMobile.stop': 'Stop',
+        'composerMobile.attachments': (v) =>
+          `Attached files/images: ${v?.count ?? 0}`,
+      } satisfies Messages)),
   'composerAdd.emptyState': 'No add actions are available here',
   'composerAdd.noResults': 'No results',
   'composerAdd.loadError': 'Failed to load results',
@@ -2142,6 +2149,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'editor.historyUnpin': 'Unpin',
   'editor.historySend': 'Send now',
   'editor.historyDelete': 'Remove from history',
+  'editor.historyMore': 'More actions',
+  'editor.historyCancel': 'Cancel',
+  'editor.historyDeletePrompt': 'Remove this entry from history?',
+  'editor.historyDeleteConfirm': 'Remove',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -2517,7 +2528,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.action.needsHuman': (v) => `Needs you (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `Open the /autofix-pr watch for PR #${v?.number ?? ''}`,
-  'autofixPr.sessionTitle': (v) => `Autofix PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Watch PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': 'Watch a pull request',
   'autofixPr.dialog.workspace': 'Workspace',
   'autofixPr.dialog.prLabel': 'Pull request',
@@ -2538,13 +2549,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.dialog.instructionsPlaceholder':
     'e.g. Keep the public API unchanged',
   'autofixPr.dialog.cancel': 'Cancel',
-  'autofixPr.dialog.submit': 'Start autofix',
+  'autofixPr.dialog.submit': 'Start watching',
   'autofixPr.dialog.openWatch': 'Open watch',
   'autofixPr.dialog.alreadyWatched':
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
+  'autofixPr.menu.resume': (v) => `Resume watch on PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
   'sidebar.prWatchesActive': (v) => `PR watches · ${v?.count ?? 0} active`,
@@ -3635,6 +3646,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.goal': 'Set a goal and keep working until it is met',
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
+  'recap.title': 'Last turn recap',
   'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
@@ -5894,6 +5906,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...TASK_OBSERVABILITY_MESSAGES_EN,
 };
 
 /**

@@ -100,6 +100,7 @@ import { randomUUID } from 'node:crypto';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import * as jsonl from '../utils/jsonl-utils.js';
+import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
   isGeneratedUiStateRecord,
@@ -6412,7 +6413,19 @@ export class SessionService {
     };
     validateTargetBranchPoint();
 
-    const body = forked.map((r) => JSON.stringify(r)).join('\n') + '\n';
+    const body =
+      forked
+        .map((record) =>
+          JSON.stringify(
+            record.toolCallResult
+              ? {
+                  ...record,
+                  toolCallResult: slimToolResultDisplay(record.toolCallResult),
+                }
+              : record,
+          ),
+        )
+        .join('\n') + '\n';
     const operationId = randomUUID();
     const artifactSnapshots =
       rebuildSessionArtifactSnapshot(forked, newSessionId)?.artifacts ?? [];

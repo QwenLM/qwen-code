@@ -5,6 +5,13 @@
  */
 
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
+import {
+  applyActiveBranchAppend,
+  buildIdleHibernationInfo,
+  ChatRecordingIdleTrimState,
+  findRestoreToolBranchAnchor,
+  type ChatRecordingIdleHibernationInfo,
+} from './chat-recording-idle-trim.js';
 import { recordSessionRecency, sessionRecencyPath } from './session-recency.js';
 
 import { userPromptTimestamp } from './last-user-prompt-time.js';
@@ -57,7 +64,6 @@ import type {
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import { createModelContent, createUserContent } from '../core/genai-compat.js';
-import { getToolCallFingerprint } from '../core/toolCallIdUtils.js';
 import { canonicalToolName } from '../tools/tool-names.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import { getGitBranch } from '../utils/gitUtils.js';
@@ -68,6 +74,7 @@ import {
   toolResultPartDiagnosticValues,
 } from '../tools/tool-result-boundary-diagnostics.js';
 import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
+import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
@@ -182,7 +189,6 @@ import {
 import {
   collectPendingBranchToolCalls,
   resolveCompletedTurnBranchCandidateFromRecords,
-  updatePendingBranchToolCalls,
   type BranchCheckpointRecordPayloadV1,
   type BranchPoint,
   type BranchToolCallIdentity,
@@ -1302,6 +1308,7 @@ export class ChatRecordingService {
   private activeBranchBaseUuid: string | null = null;
   /** Unclosed tool calls at the current active tail. */
   private pendingBranchToolCalls: BranchToolCallIdentity[] = [];
+  private readonly idleTrimState = new ChatRecordingIdleTrimState();
   private readonly config: Config;
   /**
    * Tracks the `lastRecordUuid` value just before each user turn was recorded.
@@ -2531,6 +2538,7 @@ export class ChatRecordingService {
     this.currentSessionWorkflowMode = undefined;
     this.activeBranchRecords = [];
     this.activeBranchBaseUuid = null;
+    this.idleTrimState.clear();
     this.advanceBranch();
     this.pendingBranchToolCalls = [];
     this.userDisplayTextsForTitle.length = 0;
@@ -2644,6 +2652,7 @@ export class ChatRecordingService {
     );
     this.resetExternalRecordIndex();
     this.activeBranchBaseUuid = state.lastCompletedUuid;
+    this.idleTrimState.clear();
     this.turnParentUuids = [...state.turnParentUuids];
     this.turnPromptIds = state.turnPromptIds
       ? [...state.turnPromptIds]
@@ -2790,27 +2799,17 @@ export class ChatRecordingService {
   }
 
   private updateActiveBranch(record: ChatRecord): void {
-    const currentTail = this.activeBranchRecords.at(-1)?.uuid ?? null;
-    if (record.parentUuid !== currentTail) {
-      const parentIndex =
-        record.parentUuid === null
-          ? -1
-          : this.activeBranchRecords.findIndex(
-              (candidate) => candidate.uuid === record.parentUuid,
-            );
-      this.activeBranchRecords =
-        parentIndex < 0
-          ? []
-          : this.activeBranchRecords.slice(0, parentIndex + 1);
-      if (parentIndex < 0) {
-        this.activeBranchBaseUuid = record.parentUuid ?? null;
-      }
-      this.pendingBranchToolCalls = collectPendingBranchToolCalls(
-        this.activeBranchRecords,
-      );
-    }
-    this.activeBranchRecords.push(record);
-    updatePendingBranchToolCalls(this.pendingBranchToolCalls, record);
+    const next = applyActiveBranchAppend(
+      this.activeBranchRecords,
+      this.activeBranchBaseUuid,
+      this.pendingBranchToolCalls,
+      this.idleTrimState,
+      record,
+      this.turnParentUuids.length,
+    );
+    this.activeBranchRecords = next.records;
+    this.activeBranchBaseUuid = next.baseUuid;
+    this.pendingBranchToolCalls = next.pendingToolCalls;
   }
 
   /**
@@ -4566,7 +4565,11 @@ export class ChatRecordingService {
     };
 
     if (recordingToolCallResult) {
-      record.toolCallResult = recordingToolCallResult;
+      // Managed logs publish the raw record body; their Java tool-details
+      // reader requires the verbatim shell_result shape, so skip the envelope.
+      record.toolCallResult = this.managedSink
+        ? recordingToolCallResult
+        : slimToolResultDisplay(recordingToolCallResult);
     }
 
     return record;
@@ -4596,33 +4599,7 @@ export class ChatRecordingService {
     if (this.writeFailure) throw this.writeFailure;
     if (!this.acceptingWrites || this.state !== 'active')
       throw new SessionWriterUnavailableError();
-    const matches = this.activeBranchRecords.flatMap((record, index) =>
-      (record.message?.parts ?? []).flatMap((part) =>
-        part.functionCall?.id === input.originalCallId
-          ? [{ record, index, call: part.functionCall }]
-          : [],
-      ),
-    );
-    if (matches.length !== 1)
-      throw new Error('Restore call anchor is missing or ambiguous');
-    const anchor = matches[0];
-    if (
-      anchor.record.type !== 'assistant' ||
-      anchor.record.sessionId !== input.sessionId ||
-      typeof anchor.call.name !== 'string' ||
-      getToolCallFingerprint(
-        canonicalToolName(anchor.call.name),
-        anchor.call.args,
-      ) !== getToolCallFingerprint(canonicalToolName(input.name), input.args) ||
-      (input.promptId !== undefined &&
-        this.activeBranchRecords
-          .slice(0, anchor.index + 1)
-          .findLast(
-            (record) => record.type === 'user' && record.subtype === undefined,
-          )?.promptId !== input.promptId)
-    )
-      throw new Error('Restore call anchor does not match the checkpoint');
-    return anchor;
+    return findRestoreToolBranchAnchor(this.activeBranchRecords, input);
   }
 
   async restoreToolBranch(input: {
@@ -4901,9 +4878,14 @@ export class ChatRecordingService {
    */
   recordChatCompression(payload: ChatCompressionRecordPayload): void {
     try {
-      const previous = this.activeBranchRecords.findLast(
-        (record) => record.subtype === 'chat_compression',
-      )?.systemPayload as ChatCompressionRecordPayload | undefined;
+      // The in-memory branch stays authoritative: callers borrow this method on
+      // recorder-shaped objects that carry no idle-trim state. The tracked
+      // chain only bridges a branch whose records were released while idle.
+      const previous =
+        (this.activeBranchRecords.findLast(
+          (record) => record.subtype === 'chat_compression',
+        )?.systemPayload as ChatCompressionRecordPayload | undefined) ??
+        this.idleTrimState?.lastChatCompressionChain;
       const systemPayload = buildChatCompressionRecordPayload(
         payload,
         previous,
@@ -5048,17 +5030,11 @@ export class ChatRecordingService {
       const removedPromptIds = new Set(
         this.turnPromptIds.slice(targetTurnIndex),
       );
-      for (const previous of this.activeBranchRecords) {
-        if (previous.subtype !== 'ui_telemetry') continue;
-        const event = (
-          previous.systemPayload as UiTelemetryRecordPayload | undefined
-        )?.uiEvent;
-        if (
-          event?.['event.name'] === 'hook_lifecycle' &&
-          removedPromptIds.has(event.promptId)
-        ) {
-          this.invalidatedHookExecutions.add(event.executionId);
-        }
+      for (const id of this.idleTrimState.collectAndPruneRewoundHooks(
+        targetTurnIndex,
+        removedPromptIds,
+      )) {
+        this.invalidatedHookExecutions.add(id);
       }
       this.pendingHookTurnParents.clear();
       // Re-root: point back to the record just before the target user turn.
@@ -5160,6 +5136,11 @@ export class ChatRecordingService {
     this.pendingHookTurnParents.clear();
     this.activeBranchRecords = [...messages];
     this.activeBranchBaseUuid = messages[0]?.parentUuid ?? null;
+    this.idleTrimState.resetFromRestoredRecords(
+      messages,
+      this.turnParentUuids.length,
+      this.getSessionId(),
+    );
     this.advanceBranch();
     this.pendingBranchToolCalls = collectPendingBranchToolCalls(messages);
 
@@ -5168,6 +5149,30 @@ export class ChatRecordingService {
       this.lastRecordUuid = messages[messages.length - 1].uuid;
       this.lastPersistedRecordUuid = this.lastRecordUuid;
     }
+  }
+
+  getIdleHibernationInfo(): ChatRecordingIdleHibernationInfo {
+    return buildIdleHibernationInfo({
+      state: this.state,
+      hasWriteFailure: Boolean(this.writeFailure),
+      hasTopologyFence: Boolean(this.topologyFence),
+      hasManagedSink: Boolean(this.managedSink),
+      pendingBranchToolCallCount: this.pendingBranchToolCalls.length,
+      lastRecordUuid: this.lastRecordUuid,
+      conversationFilePath:
+        this.binding?.lease.transcriptPath ?? this.cachedConversationFile,
+      activeBranchRecordCount: this.activeBranchRecords.length,
+    });
+  }
+
+  releaseIdleBranchRecords(): number {
+    if (!this.getIdleHibernationInfo().canHibernate) return 0;
+    const count = this.activeBranchRecords.length;
+    this.activeBranchRecords = [];
+    this.activeBranchBaseUuid = this.lastRecordUuid;
+    this.idleTrimState.markBranchTrimmed();
+    this.resetExternalRecordIndex();
+    return count;
   }
 
   private recencyRecordedCallback?: (

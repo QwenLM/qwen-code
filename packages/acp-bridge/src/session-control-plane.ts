@@ -15028,6 +15028,7 @@ export function createSessionControlPlane(
       const entryBeforeTasks = byId.get(sessionId);
       return resolveSessionTasksStatus({
         includeWorkflows: reqOpts?.includeWorkflows === true,
+        includeMonitorEvents: reqOpts?.includeMonitorEvents === true,
         request: (p) =>
           requestSessionStatus<SessionTasksResponseWithAnchor>(
             sessionId,
@@ -15040,11 +15041,13 @@ export function createSessionControlPlane(
       });
     },
 
-    async getSessionTaskRuntime(sessionId, taskId) {
+    async getSessionTaskRuntime(sessionId, taskId, options) {
       return requestSessionStatus<ServeSessionTaskRuntimeStatus>(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
-        { taskId },
+        options?.tailBytes !== undefined
+          ? { taskId, tailBytes: options.tailBytes }
+          : { taskId },
       );
     },
 

@@ -40,6 +40,7 @@ import type {
   DaemonSessionSummary,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionCancelableTaskKind,
+  DaemonSessionTaskRuntimeOptions,
   DaemonSessionTaskRuntimeStatus,
   DaemonSessionTasksStatus,
   DaemonSessionWorkflowTaskStatus,
@@ -551,6 +552,8 @@ export interface GetTasksActionOptions {
   includeSubSessions?: boolean;
   /** Include the ones on linked daemons. */
   includeRemoteSubSessions?: boolean;
+  /** Include bounded recent event buffers for monitor tasks. */
+  includeMonitorEvents?: boolean;
 }
 
 export interface DaemonPromptImage {
@@ -920,7 +923,10 @@ export interface DaemonSessionActions {
   ): Promise<DaemonRemovePendingPromptResult>;
   sendShellCommand(command: string): Promise<DaemonShellCommandResult>;
   getTasks(opts?: GetTasksActionOptions): Promise<DaemonSessionTasksStatus>;
-  getTaskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus>;
+  getTaskRuntime(
+    taskId: string,
+    options?: DaemonSessionTaskRuntimeOptions,
+  ): Promise<DaemonSessionTaskRuntimeStatus>;
   getWorkflowTasks(
     opts?: GetTasksActionOptions,
   ): Promise<DaemonSessionWorkflowTasksStatus>;
