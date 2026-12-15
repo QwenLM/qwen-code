@@ -36,8 +36,16 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import type { DaemonSubSessionSendResult } from '@qwen-code/sdk/daemon';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -2132,23 +2140,49 @@ export function createSubSessionLauncher(
       );
       if (recordedCwd !== undefined) {
         let recordedInWorktree = false;
-        if (resolve(recordedCwd) !== resolve(boundWorkspace)) {
+        const resolvedBound = resolve(boundWorkspace);
+        const resolvedRecorded = resolve(recordedCwd);
+        if (resolvedRecorded !== resolvedBound) {
           try {
-            recordedInWorktree =
-              extractWorktreeFromPath(
-                recordedCwd,
-                worktreeRoot,
-                boundWorkspace,
-              ) !== null ||
-              extractWorktreeFromPath(recordedCwd, worktreeRoot) !== null;
-            if (!recordedInWorktree) {
-              try {
-                recordedInWorktree = lstatSync(
-                  join(recordedCwd, '.git'),
-                ).isFile();
-              } catch {
-                // A missing checkout cannot expose its linked-worktree marker.
+            let worktreePath: string | undefined =
+              extractWorktreeFromPath(recordedCwd, worktreeRoot, boundWorkspace)
+                ?.worktreePath ??
+              extractWorktreeFromPath(recordedCwd, worktreeRoot)?.worktreePath;
+            if (!worktreePath) {
+              let cursor = resolvedRecorded;
+              while (true) {
+                try {
+                  const gitEntry = join(cursor, '.git');
+                  if (lstatSync(gitEntry).isFile()) {
+                    const gitdir = /^gitdir:\s*(.+)\s*$/m
+                      .exec(readFileSync(gitEntry, 'utf8'))?.[1]
+                      ?.trim();
+                    if (
+                      gitdir &&
+                      /(?:^|[\\/])worktrees[\\/][^\\/]+$/.test(gitdir)
+                    ) {
+                      worktreePath = cursor;
+                      break;
+                    }
+                  }
+                } catch {
+                  // Continue walking upward.
+                }
+                const parent = dirname(cursor);
+                if (parent === cursor) break;
+                cursor = parent;
               }
+            }
+            if (worktreePath) {
+              const resolvedWorktree = resolve(worktreePath);
+              const rel = relative(resolvedWorktree, resolvedBound);
+              const boundInsideWorktree =
+                rel === '' ||
+                (rel !== '..' &&
+                  !rel.startsWith(`..${sep}`) &&
+                  !isAbsolute(rel));
+              recordedInWorktree =
+                resolvedWorktree !== resolvedBound && !boundInsideWorktree;
             }
           } catch {
             recordedInWorktree = true;

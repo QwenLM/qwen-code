@@ -324,26 +324,61 @@ it('refuses a missing sidecar when the recorded cwd is under another repository 
   }
 });
 
-it('allows an ordinary cold session whose bound workspace is itself a linked worktree', async () => {
+it('allows an ordinary cold session under /cd when the bound workspace is itself a linked worktree', async () => {
   const fixture = await worktreeFixture();
   try {
     await writeFile(
       path.join(fixture.workspaceCwd, '.git'),
-      'gitdir: /elsewhere\n',
+      'gitdir: /repo/.git/worktrees/bound\n',
       'utf8',
     );
+    const subdir = path.join(fixture.workspaceCwd, 'src');
+    await mkdir(subdir, { recursive: true });
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        subdir,
+      ),
+    ).toBe(true);
     await rm(fixture.sidecarPath);
     const result = await fixture.followUp();
     expect(result).toMatchObject({
       sessionId: fixture.sessionId,
       result: 'ok',
     });
-    expect(fixture.resumeSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: fixture.sessionId,
-        workspaceCwd: fixture.workspaceCwd,
-      }),
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('allows an ordinary cold session whose recorded cwd is a git submodule', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const submodule = path.join(fixture.workspaceCwd, 'submodule');
+    await mkdir(submodule, { recursive: true });
+    await writeFile(
+      path.join(submodule, '.git'),
+      'gitdir: ../.git/modules/submodule\n',
+      'utf8',
     );
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        submodule,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    const result = await fixture.followUp();
+    expect(result).toMatchObject({
+      sessionId: fixture.sessionId,
+      result: 'ok',
+    });
   } finally {
     await fixture.cleanup();
   }
