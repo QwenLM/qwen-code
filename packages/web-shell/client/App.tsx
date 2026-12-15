@@ -13,6 +13,7 @@ import {
   workspaceRelativeChangePath,
 } from './components/artifacts/workspace-file-changes';
 import { DaemonConnectionBanner } from './components/DaemonConnectionBanner.js';
+import * as Triage from './components/triage/TriageWorkspaceMount';
 import { ProjectHooksApprovalCard } from './components/ProjectHooksApprovalCard.js';
 import { useDaemonAvailability } from './daemon/availability-context.js';
 import { isDaemonUnavailableError } from './daemon/availability.js';
@@ -82,6 +83,7 @@ import {
   getLatestUserBlockId,
 } from './utils/userBlocks';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import { useStatusTail } from './components/status-actions/StatusTail';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
@@ -335,7 +337,23 @@ import {
   isTaskInProgress,
   type EnvironmentAgentTask,
 } from './components/panels/EnvironmentPanel';
-import { LiveMonitorGrid } from './components/monitor/LiveMonitorGrid';
+import {
+  AgentsManagerPage,
+  ChannelEventsPage,
+  ChannelsManagerPage,
+  DaemonConnectionsSettings,
+  DaemonStatusDialog,
+  ExtensionsManagerPage,
+  LiveMonitorGrid,
+  ManagedMcpManagerPage,
+  ManagedSessionsPage,
+  McpManagerPage,
+  PluginManagerPage,
+  SessionOverviewPanel,
+  SkillsManagerPage,
+  SplitView,
+  WorkspacesOverviewPanel,
+} from './components/LazyPages';
 import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
@@ -371,7 +389,6 @@ import {
 } from './components/dialogs/ModelDialog';
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
-import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
 import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
 import type {
   ManagedSidebarHostFilters,
@@ -389,7 +406,6 @@ import {
   managedSelectionFromUrl,
   saveManagedSelection,
 } from './components/managed/managed-session-storage';
-import { AgentsManagerPage } from './components/agents/AgentsManagerPage';
 import {
   createRecordedMentionTextsKeySelector,
   useAgentChatEntry,
@@ -409,19 +425,12 @@ import {
   BranchSessionDialog,
   type BranchSessionIsolation,
 } from './components/dialogs/BranchSessionDialog';
-import { SkillsManagerPage } from './components/skills/SkillsManagerPage';
-import {
-  DaemonConnectionsSettings,
-  DaemonStatusDialog,
-} from './components/dialogs/DaemonStatusDialog';
-import { SessionOverviewPanel } from './components/SessionOverviewPanel';
 import { EventInboxPanel } from './components/event-inbox/EventInboxPanel';
 import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
 import { trajectoryTabId } from './trajectory/trajectory-navigation';
 import { useAppTrajectoryNavigation } from './trajectory/useAppTrajectoryNavigation';
 import { resolveHeaderCompactActions } from './sidebar-core/compact-actions';
-import { WorkspacesOverviewPanel } from './components/workspaces/WorkspacesOverviewPanel';
 import { WorkspaceLocation } from './components/workspaces/WorkspaceLocation';
 import {
   useDaemonTargetOptional,
@@ -432,7 +441,6 @@ import {
   useFanoutOrigins,
   useHostFanout,
 } from './config/host-fanout';
-import { SplitView } from './components/SplitView';
 import { AutoRecapHint } from './components/composer/AutoRecapHint';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import {
@@ -535,10 +543,6 @@ import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
 } from './utils/pr-command';
-import { ExtensionsManagerPage } from './components/extensions/ExtensionsManagerPage';
-import { PluginManagerPage } from './components/plugins/PluginManagerPage';
-import { ChannelsManagerPage } from './components/channels/ChannelsManagerPage';
-import { ChannelEventsPage } from './components/channels/ChannelEventsPage';
 import { ShadowDomBoundary } from './components/ShadowDomBoundary';
 import {
   McpAppHostContext,
@@ -722,10 +726,13 @@ import { CapacityRecoveryDialog } from './components/workspaces/CapacityRecovery
 import { useCapacityRecovery } from './hooks/useCapacityRecovery';
 import {
   getWorktreeGitLockedError,
+  getWorktreeRestoreIntegrityError,
   isAcpChildCapacityError,
+  isModelAuthRequired,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
 import { formatWorktreeGitLockedMessage } from './daemon/session/worktree-lock-error.js';
+import { formatWorktreeRestoreIntegrityMessage } from './daemon/session/worktree-restore-error.js';
 import { branchSavedSession } from './daemon/session/branch-saved-session';
 import { mapSupportedCommands } from './daemon/session/mappers';
 import {
@@ -745,6 +752,7 @@ import {
 import { getModelDisplayName } from './utils/modelDisplay';
 import {
   isStandaloneModelPickerUnavailable,
+  isUnconfiguredWorkspace,
   isVisibleComposerModel,
 } from './utils/composerModels';
 import { decideEscapeIntent } from './utils/escapeIntent';
@@ -774,8 +782,6 @@ import {
   type StatusInfo,
 } from './components/messages/StatusMessage';
 import type { SerializedMcpStatusMessage } from './components/messages/McpStatusMessage';
-import { McpManagerPage } from './components/mcp/McpManagerPage';
-import { ManagedMcpManagerPage } from './components/managed/ManagedMcpManagerPage';
 import { BtwMessage } from './components/messages/BtwMessage';
 import {
   createAndAttachSessionForPrompt,
@@ -1923,6 +1929,7 @@ type MainView =
   | 'cockpit'
   | 'scheduledTasks'
   | 'prWatches'
+  | 'prTriage'
   | 'workflows'
   | 'goals'
   | 'artifacts'
@@ -11794,6 +11801,7 @@ export function App({
       (!projectFeaturesAvailable &&
         (mainView === 'scheduledTasks' ||
           mainView === 'prWatches' ||
+          mainView === 'prTriage' ||
           mainView === 'goals' ||
           mainView === 'artifacts' ||
           mainView === 'split'))
@@ -11909,6 +11917,13 @@ export function App({
     nonce: prLinkTargetNonce,
     open: openPrWatches,
   } = usePrWatchesNavigation(closeMobileDrawer, openFullPage);
+  const openPrTriage = useCallback(() => {
+    closeMobileDrawer();
+    splitClassificationGenerationRef.current += 1;
+    setActivePanel(null);
+    showChat();
+    setMainView('prTriage');
+  }, [closeMobileDrawer, showChat]);
   // A daemon that stops listing watches (another daemon behind the same
   // origin) leaves no page to show.
   useEffect(() => {
@@ -13029,6 +13044,27 @@ export function App({
   const panelBackRef = useRef<HTMLButtonElement | null>(null);
   const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const pluginTabRef = useRef<HTMLButtonElement | null>(null);
+  const panelHasOwnHeader =
+    activePanel === 'extensions' ||
+    activePanel === 'mcp' ||
+    activePanel === 'skills' ||
+    activePanel === 'agents' ||
+    activePanel === 'plugins' ||
+    activePanel === 'channels' ||
+    activePanel === 'event-inbox' ||
+    activePanel === 'live' ||
+    activePanel === 'workspaces' ||
+    isCustomSidebarPageKey(activePanel);
+  const panelInitialFocusRef =
+    activePanel === 'plugins'
+      ? pluginTabRef
+      : activePanel === 'extensions' ||
+          activePanel === 'channels' ||
+          activePanel === 'event-inbox' ||
+          activePanel === 'live' ||
+          activePanel === 'workspaces'
+        ? panelHeadingRef
+        : undefined;
   const customPanelRef = useRef<HTMLDivElement | null>(null);
   const prevActivePanelRef = useRef(activePanel);
   const prevApprovalOverlayRef = useRef(approvalOverlayActive);
@@ -13042,22 +13078,8 @@ export function App({
         customPanelRef.current?.focus();
         return;
       }
-      if (
-        activePanel === 'extensions' ||
-        activePanel === 'channels' ||
-        activePanel === 'live' ||
-        // The Workspaces panel renders its own header; the generic Back
-        // button (panelBackRef) is excluded for it, so the fallback below
-        // would focus nothing.
-        activePanel === 'workspaces'
-      ) {
-        panelHeadingRef.current?.focus();
-        return;
-      }
-      if (activePanel === 'plugins') {
-        pluginTabRef.current?.focus();
-        return;
-      }
+      // Panels with their own header take focus when their content mounts.
+      if (panelInitialFocusRef) return;
       // Covers null→panel and panel→panel: the Back button lives outside the
       // keyed panel body so it survives a switch, but refocus explicitly rather
       // than depending on that DOM coincidence.
@@ -13079,7 +13101,12 @@ export function App({
       // panel focus effect self-contained instead of relying on that.)
       focusChatAfterNavigation();
     }
-  }, [activePanel, approvalOverlayActive, focusChatAfterNavigation]);
+  }, [
+    activePanel,
+    approvalOverlayActive,
+    focusChatAfterNavigation,
+    panelInitialFocusRef,
+  ]);
   // A pending approval (a gated tool call or an AskUserQuestion) renders its
   // overlay in the chat footer, which is hidden (display:none) while a panel is
   // shown. Left alone, the turn would hang behind Settings/Status with no
@@ -13117,6 +13144,7 @@ export function App({
       mainView === 'cockpit' ||
       mainView === 'scheduledTasks' ||
       mainView === 'prWatches' ||
+      mainView === 'prTriage' ||
       mainView === 'workflows' ||
       mainView === 'goals' ||
       mainView === 'artifacts'
@@ -14119,6 +14147,15 @@ export function App({
         pushToast(worktreeGitLock.stale ? 'error' : 'warning', message);
         return;
       }
+      const worktreeRestore = getWorktreeRestoreIntegrityError(error);
+      if (worktreeRestore) {
+        const message =
+          formatWorktreeRestoreIntegrityMessage(t, worktreeRestore.code) ??
+          formatError(error, fallback);
+        console.error('[web-shell]', message, error);
+        pushToast('error', message);
+        return;
+      }
       const includeLocalizedContext =
         includeErrorContext &&
         error instanceof Error &&
@@ -14671,6 +14708,16 @@ export function App({
         }
       } catch (error) {
         clearPendingWelcome();
+        if (
+          !allocation &&
+          !admissionSource.sessionId &&
+          admissionSourceIsCurrent() &&
+          !managedModeRef.current &&
+          modelManagementRef.current.allowAdd &&
+          isModelAuthRequired(error)
+        ) {
+          setShowAuthDialog(true);
+        }
         await allocation?.detachedSession?.detach().catch(() => {});
         throw error;
       } finally {
@@ -15955,14 +16002,20 @@ export function App({
           expiresAt: Date.now() + OVERLOAD_REFUSAL_TTL_MS,
         });
       }
-      if (shouldToastNotice(notice)) {
+      if (notice.code === 'model_auth_required') {
+        const key = modelManagementRef.current.allowAdd
+          ? 'auth.required'
+          : 'settings.models.addDisabled';
+        pushToast('info', t(key));
+      } else if (shouldToastNotice(notice)) {
         pushToast(
           toastToneFromNotice(notice),
           notice.code === 'acp_child_capacity_exhausted'
             ? t('daemon.capacity.exhausted')
             : notice.code === 'worktree_git_locked' && notice.gitLock
               ? formatWorktreeGitLockedMessage(t, notice.gitLock)
-              : notice.message,
+              : (formatWorktreeRestoreIntegrityMessage(t, notice.code) ??
+                notice.message),
         );
       } else if (notice.category !== 'lifecycle') {
         console.warn('[web-shell] daemon notice', notice);
@@ -25302,6 +25355,9 @@ export function App({
 
   const handleCloseAuthDialog = useCallback(() => {
     setShowAuthDialog(false);
+    setToasts((items) =>
+      items.filter((item) => item.message !== t('auth.required')),
+    );
     if (!projectFeaturesAvailable) return;
     void reloadModelConfigurations().catch((error: unknown) =>
       console.warn('[web-shell] failed to reload model configurations', error),
@@ -25314,7 +25370,7 @@ export function App({
         err,
       );
     });
-  }, [reloadProviders, reloadModelConfigurations, projectFeaturesAvailable]);
+  }, [reloadProviders, reloadModelConfigurations, projectFeaturesAvailable, t]);
 
   const writeScopedModelSetting = useCallback(
     (
@@ -26339,9 +26395,33 @@ export function App({
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
     (collaborationAvailable && agentChatEntry.pending);
+  const leadingTail = useStatusTail({
+    leading: sessionAgentTail,
+    blocked: tailDisabled || !connected || sessionHasActivePrompt,
+    idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
+    connection,
+    primary: mainVoiceTarget?.route === 'legacy-primary',
+    workspaceSettingsState,
+    qualifiedWorkspaceSettings,
+    sessionKey: logicalSessionKey,
+    workspaceCwd: activeWorkspaceCwd,
+    summary: currentSessionSummary,
+    worktreeResolvedSessionId,
+    gitDiffWorkspaceCwd,
+    worktreePath: sessionWorktree?.path,
+    git: selectedWorkspaceGitStatus,
+    tasks: subSessions.currentTasks,
+    showTasks: environmentPanelItems.includes('subSessions'),
+    onTasks: subSessions.banner.onOpenPanel,
+    onGit: handleOpenGitDiff,
+    suggestions: followupSuggestions,
+    empty: !hasComposerText && !hasComposerAttachments,
+    editorRef,
+    expand: expandMobileComposerIfCollapsed,
+  });
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
-      leadingTail: sessionAgentTail,
+      leadingTail,
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
       disabled: tailDisabled,
@@ -28035,6 +28115,7 @@ export function App({
                         onOpenPrWatches: () => openPrWatches(),
                       }
                     : {})}
+                  onOpenPrTriage={openPrTriage}
                   onOpenSessions={openSessionsOverviewFromSidebar}
                   onOpenLiveMonitor={() => {
                     closeMobileDrawer();
@@ -28496,6 +28577,8 @@ export function App({
                             session={activeHeaderPrSession}
                             label={headerPrLabel}
                             compact={false}
+                            standalone={connection.sessionContext?.kind === 'standalone'}
+                            capabilityFeatures={connection.capabilities?.features}
                             hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
                             onRefreshPr={headerPrRefreshAction}
@@ -28605,6 +28688,8 @@ export function App({
                                     session={headerPrSession}
                                     label={headerPrLabel}
                                     compact
+                                    standalone={connection.sessionContext?.kind === 'standalone'}
+                                    capabilityFeatures={connection.capabilities?.features}
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
                                     onRefreshPr={headerPrRefreshAction}
@@ -28653,6 +28738,12 @@ export function App({
                   <DaemonConnectionBanner />
                 )}
               {chatActive && <SubSessionFleetBanner {...subSessions.banner} />}
+              <Triage.AttentionQueueCoordinator
+                enabled={!managedMode && projectFeaturesAvailable}
+                lockedWorkspaceCwd={lockedWorkspaceCwd}
+                onOpenSession={handleOpenSessionFromOverview}
+                onOpenPrTriage={openPrTriage}
+              />
               <div
                 ref={contextBodyRef}
                 data-testid="context-body"
@@ -28751,16 +28842,7 @@ export function App({
                                       : t('sessionsOverview.title')
                   }
                 >
-                  {activePanel !== 'extensions' &&
-                    activePanel !== 'mcp' &&
-                    activePanel !== 'skills' &&
-                    activePanel !== 'agents' &&
-                    activePanel !== 'plugins' &&
-                    activePanel !== 'channels' &&
-                    activePanel !== 'event-inbox' &&
-                    activePanel !== 'live' &&
-                    activePanel !== 'workspaces' &&
-                    !isCustomSidebarPageKey(activePanel) && (
+                  {!panelHasOwnHeader && (
                     <div className={styles.panelHeader}>
                     <button
                       ref={panelBackRef}
@@ -28882,17 +28964,8 @@ export function App({
                         .filter(Boolean)
                         .join(' ')}
                       styles={shadowDomOptions.styles}
-                      initialFocusRef={
-                        activePanel === 'plugins'
-                          ? pluginTabRef
-                          : activePanel === 'extensions' ||
-                              activePanel === 'channels' ||
-                              activePanel === 'event-inbox' ||
-                              activePanel === 'live' ||
-                              activePanel === 'workspaces'
-                            ? panelHeadingRef
-                            : undefined
-                      }
+                      initialFocusRef={panelInitialFocusRef}
+                      onBack={panelHasOwnHeader ? returnToChat : undefined}
                     >
                       {activePanel === 'settings' ? (
                       (() => {
@@ -29556,6 +29629,13 @@ export function App({
                     </div>
                   </div>
                 )}
+              <Triage.PrTriageView
+                active={projectFeaturesAvailable && mainView === 'prTriage'}
+                lockedWorkspaceCwd={lockedWorkspaceCwd}
+                onBack={navigationRailVisible ? undefined : returnToChat}
+                onOpenSession={handleOpenSessionFromOverview}
+                onCurrentSessionRemoved={handleCurrentSessionRemoved}
+              />
               {projectFeaturesAvailable && mainView === 'goals' && (
                 <div className={styles.fullPage} data-testid="goals-page">
                   <div className={styles.fullPageHeader}>
@@ -30446,6 +30526,20 @@ export function App({
                         }
                         composerStatus={
                           <>
+                        {connection.worktreeRestoreCode && (
+                          <div
+                            className={styles.composerActionTip}
+                            role="alert"
+                            data-testid="worktree-restore-error"
+                          >
+                            <span className={styles.composerActionTipText}>
+                              {formatWorktreeRestoreIntegrityMessage(
+                                t,
+                                connection.worktreeRestoreCode,
+                              ) ?? connection.error}
+                            </span>
+                          </div>
+                        )}
                         {connection.runtimeStopped && (
                           <div className={styles.composerActionTip} role="status" data-testid="workspace-runtime-stopped">
                             <span className={styles.composerActionTipText}>{t('capacityChoice.stopped')}
@@ -30990,6 +31084,14 @@ export function App({
                             : undefined,
                           modelRefresh,
                           availableModels,
+                          onConnectModel:
+                            !managedMode && !connection.sessionId && !sessionIsStandalone &&
+                            modelManagementPolicy.allowAdd && !modelPicker && !onRefreshModels &&
+                            connection.status === 'connected' && !availableModels.length &&
+                            !unavailableModels?.length && (!currentModel || currentModel === connection.currentModel) &&
+                            isUnconfiguredWorkspace(connection.providers, composerWorkspaceCwd)
+                              ? () => setShowAuthDialog(true)
+                              : undefined,
                           modelPickerScope,
                           unavailableModels,
                           mountUnavailableModelTooltip,

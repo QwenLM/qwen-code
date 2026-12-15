@@ -598,6 +598,7 @@ describe('qwen serve — capabilities envelope', () => {
       'restart_recovery',
       'workspace_session_metadata',
       'session_pr_refresh',
+      'session_pr_actions',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
       'session_worktree_restore_v1',
@@ -607,6 +608,7 @@ describe('qwen serve — capabilities envelope', () => {
       'voice_transcribe',
       'web_terminal',
       'session_search_stream',
+      'session_automatic_memory_opt_out',
     ]);
   });
 
