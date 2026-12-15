@@ -10,22 +10,22 @@ import type {
   Config,
   ProviderConfig,
 } from '@qwen-code/qwen-code-core';
+import { tryResolveModelProtocol } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { ALL_PROVIDERS } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { applyProviderInstallPlan } from '@qwen-code/qwen-code-core/providers/install.js';
+import { discoverProviderModels } from '@qwen-code/qwen-code-core/providers/model-discovery.js';
 import {
-  ALL_PROVIDERS,
-  applyProviderInstallPlan,
   buildInstallPlan,
   getModelsForProviderProtocol,
   buildProviderTemplate,
   computeModelListVersion,
-  discoverProviderModels,
   getDefaultModelIds,
   PROVIDER_METADATA_NS,
   providerMatchesCredentials,
   resolveBaseUrl,
   resolveMetadataKey,
-  tryResolveModelProtocol,
   resolveOwnsModel,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { t } from '../../i18n/index.js';
 import { createLoadedSettingsAdapter } from '../../config/loadedSettingsAdapter.js';
