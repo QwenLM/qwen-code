@@ -6,13 +6,20 @@
  */
 
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { flush, renderApp } from './test/app-fixture';
 
+const monitor = vi.hoisted(() => ({ loaded: false }));
+vi.mock('./components/monitor/LiveMonitorGrid', (importOriginal) => {
+  monitor.loaded = true;
+  return importOriginal();
+});
+
 describe('App live monitor panel', () => {
-  it('renders the live monitor grid from the sidebar monitor entry', async () => {
+  it('loads the live monitor grid only when opened from the sidebar', async () => {
     const { container, unmount } = renderApp();
     await flush();
+    expect(monitor.loaded).toBe(false);
 
     await act(async () => {
       container
@@ -21,6 +28,7 @@ describe('App live monitor panel', () => {
       await Promise.resolve();
     });
     await flush();
+    expect(monitor.loaded).toBe(true);
 
     expect(
       container

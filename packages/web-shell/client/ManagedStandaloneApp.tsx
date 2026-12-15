@@ -7,7 +7,7 @@ import {
   createJavaManagedAgentProvider,
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
-import { ManagedAgentWebShell } from './ManagedAgentWebShell';
+import { ManagedAgentWebShell } from './components/LazyPages';
 import { ManagedGatewayContext } from './components/managed/ManagedStandaloneSidebar';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import type { WebShellLanguage } from './i18n';
