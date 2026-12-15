@@ -75,8 +75,10 @@ export interface StaleAgentWorktreeCleanupResult {
    * False when the sweep could not enumerate the worktrees directory (invalid
    * root, unsafe containment, or an unreadable directory) **or** when an
    * individual entry could not be examined (non-ENOENT stat/realpath failure),
-   * could not be removed, or survived without its `.git` link (an unverifiable
-   * orphan that can never be reaped). Absent on a completed sweep, including
+   * could not be removed, or survived as an unverifiable orphan (missing
+   * `.git` link, or a `.git` link that does not resolve to a registered
+   * worktree of this repository and can never be reaped). Absent on a
+   * completed sweep, including
    * the common "never used worktrees" case, so a caller can tell a silent
    * failure from a genuinely empty workspace.
    */
@@ -290,6 +292,18 @@ export async function cleanupStaleAgentWorktreesWithStats(
       if (!hasGitLink) {
         warn(
           `cleanupStaleAgentWorktrees: ${worktreePath} has no .git link and cannot be reaped; remove it manually`,
+        );
+        completed = false;
+      } else if (
+        (await service.getRegisteredWorktreeBranch(worktreePath)) === null
+      ) {
+        // A `.git` file/symlink can survive while the gitdir it names is
+        // gone or unreadable (deleted gitdir, pruned admin dir, dangling
+        // link). `removeUserWorktree` refuses such a checkout as unverifiable,
+        // so keeping it would seal a retry for a full interval while claiming
+        // a clean pass.
+        warn(
+          `cleanupStaleAgentWorktrees: ${worktreePath} is not a registered worktree of this repository and cannot be reaped; remove it manually`,
         );
         completed = false;
       }

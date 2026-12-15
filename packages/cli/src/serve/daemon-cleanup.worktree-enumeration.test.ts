@@ -126,6 +126,62 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
     await controller.stop();
   });
 
+  it('withholds the marker for a stale directory whose .git link is missing', async () => {
+    // Seeded directly (no chmod), so this pins the guard under every
+    // permission model, including the Windows one.
+    const orphan = path.join(worktreesDir, 'agent-aabbccd');
+    fs.mkdirSync(orphan, { recursive: true });
+    const aged = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(orphan, aged, aged);
+    const warnings: string[] = [];
+    const controller = makeController(
+      {},
+      { info: () => {}, warn: (message) => warnings.push(message) },
+    );
+    const report = await controller.runCleanup({ reason: 'scheduled' });
+    expect(
+      report.categories.find((entry) => entry.category === 'agent-worktrees'),
+    ).toMatchObject({
+      removed: 0,
+      errors: 1,
+      skipped: true,
+      skipReason: 'enumeration_incomplete',
+    });
+    expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
+    expect(fs.existsSync(orphan)).toBe(true);
+    expect(warnings.join('\n')).toContain('has no .git link');
+    await controller.stop();
+  });
+
+  it('withholds the marker for a stale directory whose .git points nowhere', async () => {
+    const orphan = path.join(worktreesDir, 'agent-aabbccd');
+    fs.mkdirSync(orphan, { recursive: true });
+    fs.writeFileSync(
+      path.join(orphan, '.git'),
+      'gitdir: /nonexistent/qwen-wt-gitdir\n',
+    );
+    const aged = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(orphan, aged, aged);
+    const warnings: string[] = [];
+    const controller = makeController(
+      {},
+      { info: () => {}, warn: (message) => warnings.push(message) },
+    );
+    const report = await controller.runCleanup({ reason: 'scheduled' });
+    expect(
+      report.categories.find((entry) => entry.category === 'agent-worktrees'),
+    ).toMatchObject({
+      removed: 0,
+      errors: 1,
+      skipped: true,
+      skipReason: 'enumeration_incomplete',
+    });
+    expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
+    expect(fs.existsSync(orphan)).toBe(true);
+    expect(warnings.join('\n')).toContain('is not a registered worktree');
+    await controller.stop();
+  });
+
   it('refuses a corrupt worktree.root without certifying the pass', async () => {
     // A real runtime environment plus a malformed workspace setting: the
     // route-facing reader throws, and that refusal must not read as a clean
