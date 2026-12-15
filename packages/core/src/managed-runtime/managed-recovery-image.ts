@@ -226,9 +226,15 @@ export function decodeManagedRecoveryImage(
     image['streamedDeltaFirstSequence'],
     'streamedDeltaFirstSequence',
   )) {
-    const [messageId, first] = array(entry, 'streamed delta');
+    const pair = array(entry, 'streamed delta');
+    const [messageId, first] = pair;
     const at = sequence(first, 'streamed delta sequence');
-    if (typeof messageId !== 'string' || at < 1 || at > committed) {
+    if (
+      pair.length !== 2 ||
+      typeof messageId !== 'string' ||
+      at < 1 ||
+      at > committed
+    ) {
       invalid('has an invalid streamed delta');
     }
     streamedDeltaFirstSequence.set(messageId, at);
@@ -250,17 +256,21 @@ export function decodeManagedRecoveryImage(
   );
   const anchors: ManagedRecoveryImageAnchor[] = [];
   for (const entry of array(image['anchors'], 'anchors')) {
-    const [firstSequence, journalRevision] = array(entry, 'anchor');
+    const pair = array(entry, 'anchor');
+    if (pair.length !== 2) invalid('has invalid revision anchors');
     const anchor = {
-      firstSequence: sequence(firstSequence, 'anchor sequence'),
-      journalRevision: sequence(journalRevision, 'anchor revision'),
+      firstSequence: sequence(pair[0], 'anchor sequence'),
+      journalRevision: sequence(pair[1], 'anchor revision'),
     };
     const previous = anchors.at(-1);
     if (
+      anchor.firstSequence < 1 ||
+      anchor.firstSequence > committed ||
+      anchor.journalRevision < 1 ||
       anchor.journalRevision > binding.coveredJournalRevision ||
       (previous !== undefined &&
         (anchor.journalRevision <= previous.journalRevision ||
-          anchor.firstSequence < previous.firstSequence))
+          anchor.firstSequence <= previous.firstSequence))
     ) {
       invalid('has invalid revision anchors');
     }

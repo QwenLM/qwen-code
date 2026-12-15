@@ -117,6 +117,7 @@ import {
   type ManagedSessionWakeStamp,
 } from './managed-session-storage.js';
 import {
+  ManagedSessionStoreHttpError,
   ManagedSessionStoreTransportError,
   asArray,
   asRecord,
@@ -370,28 +371,7 @@ export interface HttpToolPublicationOwner {
   rememberAdmission(publicationId: string, ref: ManagedSessionDurableRef): void;
 }
 
-export class ManagedSessionStoreHttpError extends ManagedSessionRecordError {
-  constructor(
-    readonly status: number,
-    readonly remoteCode: string,
-    message: string,
-    readonly contentionExhausted?: boolean,
-    // The envelope's other scalar fields, such as the limit a refusal names.
-    readonly details?: Readonly<Record<string, string | number | boolean>>,
-    // The refusing store route ("POST /writers:renew", "GET /restore", …).
-    // The public message is shared across server predicates (review
-    // #14522), so the route travels in its own field.
-    readonly route?: string,
-  ) {
-    super(message);
-    this.name = 'ManagedSessionStoreHttpError';
-  }
-  // Sanitized writer-vs-store-head pairing captured at the moment of the
-  // refusal (review #14522), when the refusal carried that context.
-  writerRefusalContext?: string;
-}
-
-export { ManagedSessionStoreTransportError };
+export { ManagedSessionStoreHttpError, ManagedSessionStoreTransportError };
 
 /**
  * The fixed-interval /loop definition the internal `automations:create`
@@ -3944,6 +3924,7 @@ class ManagedSessionStoreHttpClient {
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
+        recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,
         actionParkIdleMs: renewed.actionParkIdleMs,
       };

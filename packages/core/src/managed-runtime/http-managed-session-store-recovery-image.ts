@@ -8,6 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
+  ManagedSessionStoreHttpError,
+  ManagedSessionStoreTransportError,
   asRecord,
   corrupt,
   decodeLines,
@@ -88,8 +90,9 @@ export async function restoreWithRecoveryImage(
   if (offered != null) {
     try {
       const descriptor = parseRecoveryImageDescriptor(offered, head);
-      coverage = descriptor.coveredJournalRevision;
-      if (mode !== 'publish') {
+      if (mode === 'publish') {
+        coverage = descriptor.coveredJournalRevision;
+      } else {
         const bytes = await client.readRecoveryImage(descriptor);
         if (
           bytes.byteLength !== descriptor.byteLength ||
@@ -108,8 +111,15 @@ export async function restoreWithRecoveryImage(
           undefined,
           image,
         );
+        coverage = descriptor.coveredJournalRevision;
       }
     } catch (error) {
+      if (
+        error instanceof ManagedSessionStoreTransportError ||
+        (error instanceof ManagedSessionStoreHttpError &&
+          error.remoteCode !== 'managed_session_recovery_image_not_found')
+      )
+        throw error;
       debugLogger.warn(
         `recovery_image_rejected: session=${sessionKey.sessionId} reason=${error instanceof Error ? error.message : String(error)}`,
       );
@@ -173,7 +183,10 @@ export class RecoveryImageTracker {
     if (this.stopped) return;
     try {
       this.appendCommitted(records, recordBytes, descriptor, revision, parsed);
-    } catch {
+    } catch (error) {
+      debugLogger.warn(
+        `recovery_image_tracker_stopped: session=${this.sessionKey.sessionId} reason=${error instanceof Error ? error.message : String(error)}`,
+      );
       this.stopped = true;
     }
   }

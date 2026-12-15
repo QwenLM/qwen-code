@@ -420,6 +420,36 @@ describe('Managed recovery image', () => {
       ),
     ).toThrow(/out of sequence order/);
     image.events.reverse();
+    for (const anchors of [
+      [[1, 0]],
+      [[0, 1]],
+      [[binding.committedSequence + 1, 1]],
+      [
+        [1, 1],
+        [1, 2],
+      ],
+      [[1, 1, 2]],
+    ]) {
+      expect(() =>
+        decodeManagedRecoveryImage(
+          Buffer.from(JSON.stringify({ ...image, anchors })),
+          SESSION_KEY,
+          binding,
+        ),
+      ).toThrow(/invalid revision anchors/);
+    }
+    expect(() =>
+      decodeManagedRecoveryImage(
+        Buffer.from(
+          JSON.stringify({
+            ...image,
+            streamedDeltaFirstSequence: [['msg_turn-1', 1, 2]],
+          }),
+        ),
+        SESSION_KEY,
+        binding,
+      ),
+    ).toThrow(/invalid streamed delta/);
     image.events[1].payload.unexpected = true;
     expect(() =>
       decodeManagedRecoveryImage(

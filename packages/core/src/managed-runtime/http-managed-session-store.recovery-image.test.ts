@@ -25,6 +25,7 @@ vi.mock('../utils/debugLogger.js', async (importOriginal) => {
 });
 
 import {
+  ManagedSessionStoreHttpError,
   createHttpManagedSessionStores,
   type HttpManagedSessionStoreOptions,
 } from './http-managed-session-store.js';
@@ -68,6 +69,7 @@ function makeStore(options: { readonly images: boolean }) {
   let lastCommitDigest: string | null = null;
   let activationEpoch = 0;
   let latestCheckpointResourceId: string | null = null;
+  let imageReadFailure: { status: number; code: string } | undefined;
 
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), {
@@ -231,9 +233,22 @@ function makeStore(options: { readonly images: boolean }) {
       return json(200, { ...images.at(-1)!.descriptor, replayed: false });
     }
     if (route.startsWith('/recovery-images/')) {
+      if (imageReadFailure !== undefined) {
+        return json(imageReadFailure.status, {
+          error: { code: imageReadFailure.code, message: 'refused' },
+        });
+      }
       const id = decodeURIComponent(route.slice('/recovery-images/'.length));
       const image = images.find((entry) => entry.descriptor['imageId'] === id);
-      return new Response(new Uint8Array(image!.bytes), {
+      if (!image) {
+        return json(404, {
+          error: {
+            code: 'managed_session_recovery_image_not_found',
+            message: 'missing',
+          },
+        });
+      }
+      return new Response(new Uint8Array(image.bytes), {
         status: 200,
         headers: {
           'content-type': 'application/octet-stream',
@@ -257,7 +272,16 @@ function makeStore(options: { readonly images: boolean }) {
     }
     throw new Error(`unhandled route ${method} ${route}`);
   };
-  return { fetchFn, txs, images, published, transactionReads };
+  return {
+    fetchFn,
+    txs,
+    images,
+    published,
+    transactionReads,
+    failImageRead(failure?: { status: number; code: string }) {
+      imageReadFailure = failure;
+    },
+  };
 }
 
 type Store = ReturnType<typeof makeStore>;
@@ -463,6 +487,65 @@ describe('HTTP Managed Session store recovery images', () => {
     warnings.length = 0;
     store.images[0]!.bytes[10] ^= 1;
     store.transactionReads.length = 0;
+    const restored = await openSession(store, 'read');
+    expect(store.transactionReads[0]).toBe(0);
+    expect(authorityFingerprint(restored.authority)).toEqual(expected);
+    expect(warnings).toEqual([
+      expect.stringContaining('recovery_image_rejected'),
+    ]);
+    warnings.length = 0;
+
+    // A rejected image does not count as coverage, so the next seal replaces it
+    // even before 64 new transactions accumulate.
+    await writeTurns(restored, 'b', 2);
+    expect(store.images).toHaveLength(2);
+    expect(store.images.at(-1)!.descriptor['coveredJournalRevision']).toBe(
+      store.txs.length,
+    );
+
+    // A valid image whose tail does not chain to its lastCommitDigest is also
+    // rejected in favor of a full replay of the frozen head.
+    await writeTurns(await openSession(store, 'read'), 'c', 2);
+    const afterTail = await fullReplayFingerprint(store);
+    const unchained = store.images.at(-1)!;
+    const body = JSON.parse(unchained.bytes.toString('utf8'));
+    body.lastCommitDigest = 'f'.repeat(64);
+    unchained.bytes = Buffer.from(JSON.stringify(body));
+    unchained.descriptor['lastCommitDigest'] = body.lastCommitDigest;
+    unchained.descriptor['byteLength'] = unchained.bytes.byteLength;
+    unchained.descriptor['sha256'] = sha256(unchained.bytes);
+    warnings.length = 0;
+    store.transactionReads.length = 0;
+    const replayed = await openSession(store, 'read');
+    expect(store.transactionReads).toContain(0);
+    expect(authorityFingerprint(replayed.authority)).toEqual(afterTail);
+    expect(warnings).toEqual([
+      expect.stringContaining('recovery image transaction chain'),
+    ]);
+    warnings.length = 0;
+  });
+
+  it('propagates writer-fence refusals on image reads while falling back on 404', async () => {
+    const store = makeStore({ images: true });
+    await writeTurns(await openSession(store, 'read', true), 'a', 30);
+    const expected = await fullReplayFingerprint(store);
+
+    warnings.length = 0;
+    store.transactionReads.length = 0;
+    store.failImageRead({
+      status: 409,
+      code: 'managed_session_writer_conflict',
+    });
+    await expect(openSession(store, 'read')).rejects.toBeInstanceOf(
+      ManagedSessionStoreHttpError,
+    );
+    expect(store.transactionReads).toEqual([]);
+    expect(warnings).toEqual([]);
+
+    store.failImageRead({
+      status: 404,
+      code: 'managed_session_recovery_image_not_found',
+    });
     const restored = await openSession(store, 'read');
     expect(store.transactionReads[0]).toBe(0);
     expect(authorityFingerprint(restored.authority)).toEqual(expected);

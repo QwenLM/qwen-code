@@ -82,8 +82,10 @@ class ManagedRecoveryImagesTest {
         assertThat(images.select(TENANT, WORKSPACE, SESSION, first)).isNull();
         assertCode(() -> images.read(TENANT, WORKSPACE, SESSION, TOKEN, "first"),
                 "managed_session_recovery_image_not_found");
-        assertCode(() -> images.read(TENANT, "other-workspace", SESSION, TOKEN, "second"), null);
-        assertCode(() -> images.read(TENANT, WORKSPACE, SESSION, "wrong-token-0123456789-abcdef", "second"), null);
+        assertCode(() -> images.read(TENANT, "other-workspace", SESSION, TOKEN, "second"),
+                "managed_session_not_found");
+        assertCode(() -> images.read(TENANT, WORKSPACE, SESSION, "wrong-writer-token-0123456789-abcd", "second"),
+                "managed_session_writer_conflict");
     }
 
     @Test
@@ -112,9 +114,12 @@ class ManagedRecoveryImagesTest {
                 valid.expectedLastCommitDigest(), valid.expectedActivationEpoch(),
                 valid.expectedLatestCheckpointResourceId(), valid.format(), valid.schemaVersion(),
                 valid.byteLength(), valid.sha256(), valid.bytesBase64());
-        assertCode(() -> images.publish(TENANT, SESSION, TOKEN, otherWriter), null);
-        assertCode(() -> images.publish(TENANT, SESSION, TOKEN, otherGeneration), null);
-        assertCode(() -> images.publish(TENANT, SESSION, "wrong-token-0123456789-abcdef", valid), null);
+        assertCode(() -> images.publish(TENANT, SESSION, TOKEN, otherWriter), "managed_session_writer_conflict");
+        assertCode(() -> images.publish(TENANT, SESSION, TOKEN, otherGeneration), "managed_session_writer_conflict");
+        assertCode(() -> images.publish(TENANT, SESSION, "wrong-writer-token-0123456789-abcd", valid),
+                "managed_session_writer_conflict");
+        assertCode(() -> images.publish(TENANT, SESSION, "qwp1_foreign_placement_token_012345",
+                with(valid, valid.byteLength(), valid.sha256(), "unsupported")), "writer_credential_invalid");
         assertThat(images.select(TENANT, WORKSPACE, SESSION, head())).isNull();
     }
 

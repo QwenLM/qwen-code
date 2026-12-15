@@ -192,6 +192,11 @@ public class JdbcManagedSessionStore
         return writerLifecycle.lockSnapshotWriter(tenant, session, token, request);
     }
 
+    void requireCredential(String tenant, String workspace, String session, String token) {
+        JournalStoreRows.validateScope(tenant, workspace, session);
+        fencing.requireCredential(tenant, workspace, session, token);
+    }
+
     RestoreHead lockRecoveryImageWriter(String tenant, String workspace, String session, String writer,
             long generation, String token) {
         return writerLifecycle.lockRecoveryImageWriter(tenant, workspace, session, writer, generation, token);

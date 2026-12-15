@@ -69,7 +69,7 @@ public class ManagedRecoveryImages {
             @Min(1) int schemaVersion,
             @Min(1) @Max(MAX_BYTES) long byteLength,
             @NotNull @Pattern(regexp = "[0-9a-f]{64}") String sha256,
-            @NotNull String bytesBase64) { }
+            @NotNull @Size(max = (MAX_BYTES + 2) / 3 * 4) String bytesBase64) { }
 
     public record Descriptor(String imageId, String format, int schemaVersion, long coveredJournalRevision,
             long committedSequence, String lastCommitDigest, long activationEpoch,
@@ -81,6 +81,7 @@ public class ManagedRecoveryImages {
      * refused.
      */
     public Descriptor publish(String tenant, String session, String token, PublishRequest request) {
+        sessions.requireCredential(tenant, request.workspaceId(), session, token);
         JournalStoreRows.validateStableId(request.imageId(), "imageId", 128);
         if (!FORMAT.equals(request.format()) || request.schemaVersion() != SCHEMA_VERSION) {
             throw JournalStoreRows.invalid("The recovery image format is not supported.");
@@ -160,6 +161,7 @@ public class ManagedRecoveryImages {
 
     public byte[] read(String tenant, String workspace, String session, String token, String imageId) {
         sessions.restore(tenant, workspace, session, token);
+        JournalStoreRows.validateStableId(imageId, "imageId", 128);
         var bytes = jdbc.query("SELECT image_bytes FROM ma_recovery_image"
                 + " WHERE tenant_id = ? AND session_id = ? AND workspace_id = ? AND image_id = ?",
                 (row, index) -> row.getBytes(1), tenant, session, workspace, imageId);
