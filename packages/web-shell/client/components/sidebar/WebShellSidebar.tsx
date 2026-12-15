@@ -7903,6 +7903,7 @@ export function WebShellSidebar({
     // refreshes set loading/error while retaining the settled page, so a
     // filter-empty or empty-but-settled view must not flash or swap to retry.
     if (
+      !rows.length &&
       priority.shouldShowWorkspaceSessionsSkeleton({
         hasPage: sessionsPage !== undefined,
         error: Boolean(error),
