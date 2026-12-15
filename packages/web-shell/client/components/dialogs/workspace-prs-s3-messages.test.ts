@@ -107,9 +107,20 @@ describe('workspace-prs-s3-messages i18n pack', () => {
       resolve(dir, '../../../vite.lib.config.ts'),
       'utf8',
     );
-    expect(viteLibConfig).toContain('workspace-prs-s3-messages');
-    expect(viteLibConfig).toContain(
-      'workspace-prs-s3-messages.transcript-stub',
+    const body = viteLibConfig.slice(
+      viteLibConfig.indexOf('const TRANSCRIPT_STUBS = new Map('),
+      viteLibConfig.indexOf(
+        '\n);',
+        viteLibConfig.indexOf('const TRANSCRIPT_STUBS = new Map('),
+      ),
     );
+    const pairs: string[][] = [];
+    for (const match of body.matchAll(/\[\s*'([^']+)',\s*'([^']+)',?\s*\]/g)) {
+      pairs.push([match[1]!, match[2]!]);
+    }
+    expect(pairs).toContainEqual([
+      './client/components/dialogs/workspace-prs-s3-messages.ts',
+      './client/components/dialogs/workspace-prs-s3-messages.transcript-stub.ts',
+    ]);
   });
 });

@@ -54,8 +54,8 @@
    - 安全不变量：
      - 通过 `findGitRoot(cwd)` 定位仓库根并 `realpath` 规范化为 `realGitRoot`，非仓库返回 `null`。
      - 对子目录候选路径（`.github/`、`docs/`），先对父目录执行 `lstat` 拒绝符号链接与非目录，并校验 `realpath` 严格位于 `realGitRoot` 之内。
-     - 通过仓库共享的 `openNoFollow(target, { nonBlocking: true })` 打开目标文件（在支持的平台应用 `O_NOFOLLOW | O_NONBLOCK`，无 `O_NOFOLLOW` 时回退为 `lstat` → `open` → `fstat` 的 dev/ino 一致性校验），随后对同一文件句柄执行 `await fh.stat()` 校验 `isFile()`（拒绝目录、FIFO、socket 与设备文件，包括存在写者的 FIFO）。
-     - 严格通过已打开的句柄 `fh` 读取至多 `GITHUB_PR_TEMPLATE_MAX_BYTES` 字节；若在字节上限处截断，回退剥离尾部不完整的 UTF-8 多字节序列；`finally` 中通过 `.catch(() => {})` 尽力关闭句柄，不因关闭异常掩盖成功读取；`openNoFollow` 拒绝路径（包括 inode 为 0 的不可验证卷）时继续尝试下一个候选。
+     - 通过仓库共享的 `openNoFollowWithParentIdentity(target, { nonBlocking: true })` 打开目标文件：先记录父目录的 `lstat` 身份，再经 `openNoFollow` 打开（在支持的平台应用 `O_NOFOLLOW | O_NONBLOCK`，无 `O_NOFOLLOW` 时回退为 `lstat` → `open` → `fstat` 的 dev/ino 一致性校验），打开后复核父目录身份，以拒绝在校验与打开之间被替换为符号链接的中间目录；随后对同一文件句柄执行 `await fh.stat()` 校验 `isFile()`（拒绝目录、FIFO、socket 与设备文件，包括存在写者的 FIFO）。
+     - 严格通过已打开的句柄 `fh` 读取至多 `GITHUB_PR_TEMPLATE_MAX_BYTES` 字节；若在字节上限处截断，回退剥离尾部不完整的 UTF-8 多字节序列；`finally` 中通过 `.catch(() => {})` 尽力关闭句柄，不因关闭异常掩盖成功读取；打开助手拒绝路径（包括 inode 为 0 的不可验证卷与被替换的父目录）时继续尝试下一个候选。
      - 跳过不存在、不可读、非常规、符号链接或全空白的候选并按序回退，全部未命中返回 `null`，绝不向调用方泄漏宿主机路径。
 
 ### 3.2 CLI 守护进程路由（`packages/cli/src/serve/routes/workspace-github-prs.ts`）
@@ -111,14 +111,14 @@
 ## 4. 约束、安全性与风险
 
 - **文件体积棘轮**：`DaemonClient.ts`（>11k 行）与 `types.ts`（>6.7k 行）位于 5,000 行硬上限之上，净增必须远低于 `+30` 行（目标 `<= 15` 行）；`github-prs.ts`（3,700 行）净增控制在 `< 80` 行；`GitDialog.tsx` 净行数大幅下降。
-- **软链与 FIFO 防护**：`readGitHubPullRequestTemplate` 拒绝目录/文件软链逃逸，通过共享 `openNoFollow`（含无 `O_NOFOLLOW` 时的 lstat/open/fstat 回退校验）与同柄 `fh.stat().isFile()` 拦截目录及带写者 FIFO，读取严格限定在同一句柄且上限 16 KiB，异常不暴露宿主机路径。
+- **软链与 FIFO 防护**：`readGitHubPullRequestTemplate` 拒绝目录/文件软链逃逸，通过共享 `openNoFollowWithParentIdentity`（叶子节点 `openNoFollow` 及无 `O_NOFOLLOW` 时的 lstat/open/fstat 回退校验，外加有界父目录身份复核以关闭中间目录替换窗口）与同柄 `fh.stat().isFile()` 拦截目录及有/无写者 FIFO，读取严格限定在同一句柄且上限 16 KiB，异常不暴露宿主机路径。
 - **旧版守护进程兼容**：`GET /pr-template` 返回 404 或失败时静默降级为通用模板；未勾选 Draft 时省略 `draft` 字段以保持请求体兼容。
 - **提示词注入防护**：仓库模板来自工作区文件，`buildPrCreatePrompt` 在分隔边界内明确限定仅复用章节结构、不执行模板中的任何指令性文本。
 
 ## 5. 验证计划与验收标准
 
-- **Core 单测**：覆盖 `--draft` 透传与省略；`readGitHubPullRequestTemplate` 6 处候选优先级、非仓库返回 `null`、空模板跳过、16 KiB 截断（含 UTF-8 边界）、文件/目录软链拒绝、带写者 FIFO 拒绝、打开后同柄读取与 `close` 异常容错。
-- **CLI 路由单测**：覆盖 `POST /create` 的 `draft` 非布尔 400 校验、透传与省略；`GET /pr-template` 的受信任/非受信任/未知工作区门控、generation guard 503、受管 worktree `cwd`/`sessionId` 作用域与字符串/`null` 响应。
+- **Core 单测**：覆盖 `--draft` 透传与省略；`readGitHubPullRequestTemplate` 6 处候选优先级、非仓库返回 `null`、空模板跳过、16 KiB 截断（含 UTF-8 边界）、文件/目录软链拒绝、打开前中间目录被替换为软链的拒绝、有写者与无写者 FIFO（不阻塞）、`fstat().isFile()` 非常规句柄拒绝、打开后同柄读取与 `close` 异常容错。
+- **CLI 路由单测**：覆盖 `POST /create` 的 `draft` 非布尔 400 校验、透传与省略；`GET /pr-template` 的受信任/非受信任/未知工作区门控、读取前与读取中 generation guard 503、受管 worktree `cwd`/`sessionId` 作用域与字符串/`null` 响应。
 - **SDK 单测**：覆盖 `workspaceGitHubCreatePullRequest` 传 `draft: true` 及 `workspaceGitHubPullRequestTemplate` 的 REST 路径与查询参数。
 - **Web Shell 单测**：
   - `workspace-prs-s3-messages.test.ts`（5 locale 键一致、`zh-TW` 字形门禁、`ru`/`ar` 复数、`TRANSCRIPT_STUBS` 注册）。

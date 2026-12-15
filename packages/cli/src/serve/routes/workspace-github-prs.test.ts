@@ -636,6 +636,29 @@ describe('workspace GitHub PR routes', () => {
     expect(closed.body.code).toBe('workspace_runtime_unavailable');
   });
 
+  it('returns 503 if the generation guard closes while the PR template is being read', async () => {
+    const generationGuard = createWorkspaceGenerationGuard();
+    readGitHubPullRequestTemplateMock.mockImplementationOnce(async () => {
+      generationGuard.close();
+      return '## Late Template';
+    });
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry([
+        { ...runtime('primary', '/work/main', true), generationGuard },
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const res = await request(app).get(
+      '/workspaces/primary/github/pr-template',
+    );
+
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+  });
+
   it('reads the PR template from an owned managed-worktree cwd instead of the workspace root', async () => {
     const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-template-wt-'));
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-template-home-'));

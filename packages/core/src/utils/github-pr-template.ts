@@ -7,7 +7,7 @@
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { findGitRoot } from './gitUtils.js';
-import { openNoFollow } from './no-follow-open.js';
+import { openNoFollowWithParentIdentity } from './no-follow-open.js';
 
 export const GITHUB_PR_TEMPLATE_MAX_BYTES = 16 * 1024;
 
@@ -84,7 +84,9 @@ export async function readGitHubPullRequestTemplate(
 
     let fh: fsPromises.FileHandle;
     try {
-      fh = await openNoFollow(target, { nonBlocking: true });
+      fh = await openNoFollowWithParentIdentity(target, {
+        nonBlocking: true,
+      });
     } catch {
       continue;
     }

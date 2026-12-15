@@ -11,6 +11,9 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const fsControl = vi.hoisted(() => ({
+  beforeOpen: undefined as
+    | ((filePath: string) => Promise<void> | void)
+    | undefined,
   afterOpen: undefined as
     | ((
         filePath: string,
@@ -24,6 +27,9 @@ vi.mock('node:fs', async (importOriginal) => {
   const promises = {
     ...actual.promises,
     open: async (...args: Parameters<typeof actual.promises.open>) => {
+      if (fsControl.beforeOpen) {
+        await fsControl.beforeOpen(String(args[0]));
+      }
       const fh = await actual.promises.open(...args);
       if (fsControl.afterOpen) {
         await fsControl.afterOpen(String(args[0]), fh);
@@ -56,6 +62,7 @@ describe('readGitHubPullRequestTemplate', () => {
   }
 
   afterEach(() => {
+    fsControl.beforeOpen = undefined;
     fsControl.afterOpen = undefined;
     for (const dir of tmpDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -243,5 +250,83 @@ describe('readGitHubPullRequestTemplate', () => {
       }
     };
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Resilient Close');
+  });
+
+  it('rejects an intermediate directory swapped to a symlink before open', async () => {
+    const base = mkTmp();
+    const dir = mkRepo(base);
+    const githubDir = path.join(dir, '.github');
+    fs.mkdirSync(githubDir);
+    const target = path.join(githubDir, 'pull_request_template.md');
+    fs.writeFileSync(target, '## In Root');
+    fs.writeFileSync(
+      path.join(dir, 'pull_request_template.md'),
+      '## Root Fallback',
+    );
+
+    const outsideDir = path.join(base, 'outside-github');
+    fs.mkdirSync(outsideDir);
+    fs.writeFileSync(
+      path.join(outsideDir, 'pull_request_template.md'),
+      'OUTSIDE_DIR_SECRET',
+    );
+
+    fsControl.beforeOpen = (openedPath) => {
+      if (openedPath === target) {
+        fs.rmSync(githubDir, { recursive: true, force: true });
+        fs.symlinkSync(outsideDir, githubDir);
+      }
+    };
+
+    expect(await readGitHubPullRequestTemplate(dir)).toBe('## Root Fallback');
+  });
+
+  it('does not block on a FIFO template with no writer', async () => {
+    if (process.platform === 'win32') return;
+    const base = mkTmp();
+    const dir = mkRepo(base);
+    const fifoPath = path.join(dir, 'pull_request_template.md');
+    const mkfifo = childProcess.spawnSync('mkfifo', [fifoPath]);
+    if (mkfifo.status !== 0) return;
+
+    const timedOut = Symbol('timeout');
+    let unblockWriter: childProcess.ChildProcess | undefined;
+    const result = await Promise.race([
+      readGitHubPullRequestTemplate(dir),
+      new Promise<typeof timedOut>((resolve) => {
+        setTimeout(() => resolve(timedOut), 2000);
+      }),
+    ]);
+    if (result === timedOut) {
+      unblockWriter = childProcess.spawn(
+        process.execPath,
+        ['-e', `require('node:fs').openSync(${JSON.stringify(fifoPath)}, 'w')`],
+        { stdio: 'ignore' },
+      );
+    }
+    try {
+      expect(result).toBeNull();
+    } finally {
+      unblockWriter?.kill('SIGKILL');
+    }
+  });
+
+  it('skips a regular path whose fstat reports it is not a regular file', async () => {
+    const base = mkTmp();
+    const dir = mkRepo(base);
+    fs.mkdirSync(path.join(dir, '.github'));
+    const target = path.join(dir, '.github', 'pull_request_template.md');
+    fs.writeFileSync(target, '## Not A File');
+    fs.writeFileSync(path.join(dir, 'pull_request_template.md'), '## Fallback');
+
+    fsControl.afterOpen = (openedPath, fh) => {
+      if (openedPath === target) {
+        fh.stat = (async () => ({
+          isFile: () => false,
+        })) as unknown as typeof fh.stat;
+      }
+    };
+
+    expect(await readGitHubPullRequestTemplate(dir)).toBe('## Fallback');
   });
 });

@@ -444,7 +444,6 @@ export function GitDialog({
                   : undefined
               }
               onSubtitleChange={setSubtitle}
-              onActionTriggered={onClose}
               onCreatePr={handleCreatePrFromPrsTab}
             />
           )}
