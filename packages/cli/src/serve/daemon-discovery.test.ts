@@ -179,37 +179,40 @@ describe('daemon discovery records', () => {
     );
   });
 
-  it('self-heals startupWorkspaces after a failed removal write, so a later sync cannot resurrect the path', () => {
+  it('self-heals startupWorkspaces after a failed removal write, even when the path is re-added dynamically', () => {
     const initial = record({
       workspaces: ['/tmp/primary', '/tmp/startup-b'],
       startupWorkspaces: ['/tmp/primary', '/tmp/startup-b'],
       primaryWorkspace: '/tmp/primary',
     });
-    writeDaemonDiscovery(initial, dir);
+    const errors: unknown[] = [];
+    const tracker = createDaemonDiscoveryTracker({
+      getPort: () => 4170,
+      dir,
+      onSyncError: (error) => errors.push(error),
+    });
+    tracker.publish(initial);
 
     // The removal's own write fails for real: occupying the record path with a
     // directory makes renameSync fail, so the record keeps the old lists.
-    const blockedDir = path.join(dir, 'blocked');
-    fs.mkdirSync(blockedDir, { recursive: true });
-    fs.mkdirSync(path.join(blockedDir, `daemon-${initial.port}.json`));
-    const errors: unknown[] = [];
-    const failed = updateDaemonDiscoveryWorkspaces(initial, ['/tmp/primary'], {
-      removedWorkspace: '/tmp/startup-b',
-      dir: blockedDir,
-      onError: (error) => errors.push(error),
-    });
-    expect(errors).toHaveLength(1);
-    expect(failed).toBe(initial);
-
-    // A later, successful sync passes no removedWorkspace. It must still drop
-    // the departed path from startupWorkspaces, or restart replays it.
-    const healed = updateDaemonDiscoveryWorkspaces(
-      failed,
-      ['/tmp/primary', '/tmp/dynamic-c'],
-      { dir },
+    const recordPath = daemonDiscoveryFilePath(4170, dir);
+    fs.rmSync(recordPath, { force: true });
+    fs.mkdirSync(recordPath);
+    expect(tracker.syncWorkspaces(['/tmp/primary'], '/tmp/startup-b')).toBe(
+      false,
     );
-    expect(healed.workspaces).toEqual(['/tmp/primary', '/tmp/dynamic-c']);
-    expect(healed.startupWorkspaces).toEqual(['/tmp/primary']);
+    expect(errors).toHaveLength(1);
+
+    // A later, successful sync passes no removedWorkspace, and the removed
+    // path is back in membership as a dynamic runtime. It must still stay out
+    // of startupWorkspaces, or every restart replays it.
+    fs.rmSync(recordPath, { recursive: true, force: true });
+    expect(
+      tracker.syncWorkspaces(['/tmp/primary', '/tmp/startup-b'], undefined),
+    ).toBe(true);
+    const healed = readDaemonDiscoveries(dir).entries[0]?.record;
+    expect(healed?.workspaces).toEqual(['/tmp/primary', '/tmp/startup-b']);
+    expect(healed?.startupWorkspaces).toEqual(['/tmp/primary']);
   });
 
   it('updates workspaces on addition without pinning dynamic paths into startupWorkspaces, and drops removed startup paths from both', () => {

@@ -311,6 +311,7 @@ export function updateDaemonDiscoveryWorkspaces(
   workspaces: readonly string[],
   options: {
     removedWorkspace?: string;
+    removedStartupWorkspaces?: ReadonlySet<string>;
     dir?: string;
     onError?: (error: unknown) => void;
   } = {},
@@ -318,10 +319,15 @@ export function updateDaemonDiscoveryWorkspaces(
   const nextWorkspaces =
     workspaces.length > 0 ? [...workspaces] : [record.primaryWorkspace];
   // Intersect with the freshly computed membership on every sync, not just on a
-  // removal: if a previous removal's write failed, its path must not survive in
-  // `startupWorkspaces` and be replayed by `qwen daemon restart`.
+  // removal: a previous removal's write may have failed, so its path must not
+  // survive in `startupWorkspaces` (or return when the path is re-added
+  // dynamically). `removedStartupWorkspaces` carries the tracker's ledger of
+  // paths removed during this daemon's lifetime.
   const nextStartupWorkspaces = record.startupWorkspaces?.filter(
-    (cwd) => cwd !== options.removedWorkspace && nextWorkspaces.includes(cwd),
+    (cwd) =>
+      cwd !== options.removedWorkspace &&
+      !options.removedStartupWorkspaces?.has(cwd) &&
+      nextWorkspaces.includes(cwd),
   );
   const nextRecord: DaemonDiscoveryRecord = {
     ...record,
@@ -387,6 +393,7 @@ export function createDaemonDiscoveryTracker(options: {
 }): DaemonDiscoveryTracker {
   let recordPath: string | undefined;
   let published: DaemonDiscoveryRecord | undefined;
+  const removedStartupPaths = new Set<string>();
   return {
     publish(record) {
       recordPath = writeDaemonDiscovery(record, options.dir);
@@ -397,8 +404,12 @@ export function createDaemonDiscoveryTracker(options: {
       // No record published (hosted-harness, or already shut down): nothing to
       // write, and nothing to warn about.
       if (!recordPath || !published) return true;
+      if (removedWorkspace !== undefined) {
+        removedStartupPaths.add(removedWorkspace);
+      }
       const next = updateDaemonDiscoveryWorkspaces(published, workspaces, {
         removedWorkspace,
+        removedStartupWorkspaces: removedStartupPaths,
         dir: options.dir,
         onError: options.onSyncError,
       });
