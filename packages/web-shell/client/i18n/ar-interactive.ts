@@ -1046,6 +1046,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerAdd.trigger': 'إضافة إلى الرسالة',
   'composerMobile.expand': 'توسيع المحرر',
   'composerMobile.advancedMode': 'التبديل إلى الوضع المتقدم',
+  'composerMobile.tapOrHold': 'اضغط للكتابة أو اضغط مطولًا للتحدث',
   'composerMobile.simpleMode': 'التبديل إلى الوضع البسيط',
   'composerMobile.hideKeyboard': 'إخفاء لوحة المفاتيح',
   'composerMobile.collapseComposer': 'إخفاء حقل الإدخال',

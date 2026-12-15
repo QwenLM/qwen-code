@@ -24,6 +24,7 @@ import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messa
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 
 type MessageValue =
   | string
@@ -1262,6 +1263,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerAdd.trigger': '新增到訊息',
   'composerMobile.expand': '展開編輯',
   'composerMobile.advancedMode': '切換至高階模式',
+  'composerMobile.tapOrHold': '傳訊息或按住說話…',
   'composerMobile.simpleMode': '切換至簡潔模式',
   'composerMobile.hideKeyboard': '收起鍵盤',
   'composerMobile.collapseComposer': '收起輸入框',
@@ -2323,7 +2325,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.action.needsHuman': (v) => `待決定 (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `開啟 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
-  'autofixPr.sessionTitle': (v) => `自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `監視 PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': '新增 PR 監視',
   'autofixPr.dialog.workspace': '工作區',
   'autofixPr.dialog.prLabel': '拉取請求',
@@ -2342,7 +2344,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.dialog.instructions': '附加指令（可選）',
   'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
   'autofixPr.dialog.cancel': '取消',
-  'autofixPr.dialog.submit': '啟動自動修復',
+  'autofixPr.dialog.submit': '開始監視',
   'autofixPr.dialog.openWatch': '檢視監視',
   'autofixPr.dialog.alreadyWatched': '該拉取請求已有正在執行的監視。',
   'autofixPr.error.workspaceUnavailable': '所選工作區不可用或未受信任。',
@@ -7258,4 +7260,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
 };
