@@ -27,6 +27,7 @@ import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-me
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { TRIAGE_MESSAGES_EN } from './components/triage/triage-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
@@ -193,6 +194,21 @@ const EN: Messages = {
   'remoteAccess.copied': 'Copied.',
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
+
+  'oauthSession.title': 'OAuth login sessions',
+  'oauthSession.description':
+    'Signed-in browser sessions issued through third-party OAuth.',
+  'oauthSession.signedInAs': 'Signed in as',
+  'oauthSession.viaBearer':
+    'This tab is authenticated with a bearer token. Active OAuth browser sessions are listed below.',
+  'oauthSession.currentDevice': 'Current session',
+  'oauthSession.signOut': 'Sign out',
+  'oauthSession.signOutOthers': 'Sign out other sessions',
+  'oauthSession.revoke': 'Revoke',
+  'oauthSession.noSessions': 'No active OAuth browser sessions.',
+  'oauthSession.actionFailed': 'Could not update OAuth sessions.',
+  'oauthSession.provider': 'Provider',
+  'oauthSession.expiresAt': 'Expires',
 
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
@@ -5873,6 +5889,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...MONITOR_MESSAGES_EN,
   ...TRIAGE_MESSAGES_EN,
 };
 

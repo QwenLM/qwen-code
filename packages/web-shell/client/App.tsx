@@ -328,9 +328,11 @@ import { ReportedArtifactRegistration } from './components/ReportedArtifactRegis
 import { TodoPanel } from './components/panels/TodoPanel';
 import {
   EnvironmentPanel,
+  SubSessionFleetBanner,
   isTaskInProgress,
   type EnvironmentAgentTask,
 } from './components/panels/EnvironmentPanel';
+import { LiveMonitorGrid } from './components/monitor/LiveMonitorGrid';
 import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
@@ -9753,6 +9755,8 @@ export function App({
     preserveEnvironmentPanelRef: preserveEnvironmentPanelOnArtifactOpenRef,
     openLocal: openSessionPanel,
     openRemote: openRemoteSession,
+    setEnvironmentPanelOpen,
+    persistEnvironmentPanelOpen,
   });
   const [sessionAgentInventory, setSessionAgentInventory] = useState<{
     sessionKey: string;
@@ -11585,6 +11589,7 @@ export function App({
     | 'settings'
     | 'status'
     | 'sessions'
+    | 'monitor'
     | 'extensions'
     | 'mcp'
     | 'skills'
@@ -27894,6 +27899,10 @@ export function App({
                     : {})}
                   onOpenPrTriage={openPrTriage}
                   onOpenSessions={openSessionsOverviewFromSidebar}
+                  onOpenLiveMonitor={() => {
+                    closeMobileDrawer();
+                    openPanel('monitor');
+                  }}
                   canOpenSettings={settingsAvailable}
                   canOpenSessionsOverview={canOpenSessionsOverview}
                   onOpenSplitView={openSplitViewFromSidebar}
@@ -28494,6 +28503,7 @@ export function App({
                   !(artifactPanelOpen && useFloatingArtifactPanel)) && (
                   <DaemonConnectionBanner />
                 )}
+              {chatActive && <SubSessionFleetBanner {...subSessions.banner} />}
               <Triage.AttentionQueueCoordinator
                 enabled={!managedMode && projectFeaturesAvailable}
                 lockedWorkspaceCwd={lockedWorkspaceCwd}
@@ -28591,6 +28601,8 @@ export function App({
                                 ? t('sidebar.liveSettings')
                                 : activePanel === 'workspaces'
                                   ? t('workspacesOverview.title')
+                                  : activePanel === 'monitor'
+                                    ? t('monitor.title')
                                 : t('sessionsOverview.title')
                   }
                 >
@@ -28690,6 +28702,8 @@ export function App({
                         ? t('settings.title')
                         : activePanel === 'status'
                           ? t('daemon.title')
+                          : activePanel === 'monitor'
+                            ? t('monitor.title')
                             : t('sessionsOverview.title')}
                     </div>
                     </div>
@@ -29062,6 +29076,12 @@ export function App({
                           compact={compactShell}
                         />
                       </ErrorBoundary>
+                    ) : activePanel === 'monitor' ? (
+                      <LiveMonitorGrid
+                        onOpenSession={handleOpenSessionFromOverview}
+                        onOpenSplit={isLargeScreen ? openSplitView : undefined}
+                        workspaceCwd={lockedWorkspaceCwd}
+                      />
                     ) : (
                       <SessionOverviewPanel
                         onOpenSession={handleOpenSessionFromOverview}
