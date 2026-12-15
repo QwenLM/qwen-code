@@ -704,7 +704,7 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain('Shell refused');
   });
 
-  it('keeps the terminal mounted across transient interactive and summary dips', async () => {
+  it('never releases the terminal across transient interactive and summary dips', async () => {
     vi.useFakeTimers();
     const sent: unknown[] = [];
     class FakeWs {
@@ -795,21 +795,22 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     await act(async () => vi.dynamicImportSettled());
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    // A side panel opens: interactive dips false, but the live terminal must
-    // not unmount (that would send the release frame and SIGTERM the PTY).
+    expect(document.querySelector('[data-managed-terminal]')).not.toBeNull();
+    // A side panel opens: interactive dips false. In drawer mode the surface
+    // detaches, and in docked mode it stays mounted; either way the live PTY
+    // must never receive a release frame.
     await render('s1', 'en', provider, null, false);
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(sent).not.toContain('\x00{"type":"release"}');
     // A real summary refetch applies a capability dip (terminal absent). The
-    // panel must stay mounted: unmounting would send the release frame and
-    // SIGKILL the live PTY. Emitting context_changed drives refreshSummary so
-    // the dip is actually applied to currentSummary, not just mocked.
+    // panel must not release the live PTY. Emitting context_changed drives
+    // refreshSummary so the dip is actually applied to currentSummary, not
+    // just mocked.
     mocks.client.getSession.mockResolvedValue(summary('s1', {}));
     await act(async () => {
       emitContextChanged();
       await flush();
     });
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(sent).not.toContain('\x00{"type":"release"}');
     // Positive witness that the socket was constructed and opened: the onopen
     // handler sends a resize control frame. Without it the no-release assertion
     // below could pass simply because no socket ever existed.
@@ -1146,6 +1147,10 @@ describe('ManagedSessionsPage', () => {
       expect(
         container.querySelector('[data-managed-task-panel="side"]'),
       ).not.toBeNull();
+      await click('Close tasks');
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-web-shell-focus-region]'),
+      );
     } finally {
       width.mockRestore();
     }
@@ -1898,7 +1903,7 @@ describe('ManagedSessionsPage', () => {
   });
 
   it.each(['permission', 'provider', 'interactivity'] as const)(
-    'hides sidebar Rename without %s',
+    'gates sidebar Rename by %s',
     async (missing) => {
       const session = summary('s1', {
         capabilities: {
@@ -1932,7 +1937,7 @@ describe('ManagedSessionsPage', () => {
           [...document.querySelectorAll('[role="menuitem"]')].some(
             (item) => item.textContent === 'Rename',
           ),
-        ).toBe(false);
+        ).toBe(missing === 'interactivity');
       } finally {
         slot.remove();
       }
@@ -2085,6 +2090,7 @@ describe('ManagedSessionsPage', () => {
     expect(await first!('p1:item-1', abort.signal)).toEqual({
       args: { command: 'true' },
       rawOutput: '',
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s1', 'item-1', {
       clientId: getManagedClientId(provider.storageKey),
@@ -2097,6 +2103,7 @@ describe('ManagedSessionsPage', () => {
     expect(await second!('p2:item-2', abort.signal)).toEqual({
       args: undefined,
       rawOutput: undefined,
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s2', 'item-2', {
       clientId: getManagedClientId(provider.storageKey),
@@ -2897,35 +2904,39 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain('was not confirmed as submitted');
   });
 
-  it('opens the pending owner with its workspace through the shared navigation path', async () => {
-    const owner = summary('s2', {
-      workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
-    });
-    mocks.client.listSessions.mockResolvedValue({
-      sessions: [summary(), owner],
-    });
-    const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
-    sessionStorage.setItem(
-      key,
-      JSON.stringify({
-        idempotencyKey: 'pending-owner',
-        text: 'queued elsewhere',
-        sessionId: 's2',
-      }),
-    );
-    await render('s1');
-    const open = [...container.querySelectorAll('button')].find(
-      (item) => item.textContent === 'Open the original conversation',
-    );
-    expect(open).toBeTruthy();
-    await act(async () => {
-      open!.click();
-      await flush();
-    });
-    // Without the workspace id the host-side handler clears the managed
-    // workspace selection the owner session belongs to.
-    expect(onSelect).toHaveBeenCalledWith('s2', 'ws-2');
-  });
+  it.each([undefined, 'ws-2'])(
+    'opens the pending owner using its recorded workspace (%s) before the listed workspace',
+    async (workspaceId) => {
+      const owner = summary('s2', {
+        workspace: { workspaceId: 'ws-3', cwdRelative: '.' },
+      });
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [summary(), owner],
+      });
+      const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          idempotencyKey: 'pending-owner',
+          text: 'queued elsewhere',
+          sessionId: 's2',
+          workspaceId,
+        }),
+      );
+      await render('s1');
+      const open = [...container.querySelectorAll('button')].find(
+        (item) => item.textContent === 'Open the original conversation',
+      );
+      expect(open).toBeTruthy();
+      await act(async () => {
+        open!.click();
+        await flush();
+      });
+      // Without the workspace id the host-side handler clears the managed
+      // workspace selection the owner session belongs to.
+      expect(onSelect).toHaveBeenCalledWith('s2', workspaceId ?? 'ws-3');
+    },
+  );
 
   it('opens a pending owner that the served session page does not contain', async () => {
     // Filtered, paginated and host-only pages can all omit the owner, so the
@@ -8769,7 +8780,7 @@ describe('ManagedSessionsPage', () => {
     expect(readRange).toHaveBeenCalledTimes(1);
     mocks.client.getSession.mockResolvedValueOnce(summary('s1'));
     await click('Refresh');
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     mocks.client.getSession.mockImplementationOnce(
       () =>
         new Promise<ManagedAgentSessionSummary>((resolve) => {
@@ -8777,12 +8788,12 @@ describe('ManagedSessionsPage', () => {
         }),
     );
     await click('Refresh');
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     await act(async () => {
       complete(ready);
       await flush();
     });
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
   });
   it('forwards a message tool-result selection to its exact item', async () => {
     mocks.client.getSession.mockResolvedValue(
@@ -8859,7 +8870,7 @@ describe('ManagedSessionsPage', () => {
     expect(usageBar).not.toBeNull();
     expect(usageBar?.textContent).toContain('110 tok');
     expect(usageBar?.textContent).toContain('20% cache hit');
-    expect(usageBar?.textContent).toContain('11 tok/s');
+    expect(usageBar?.textContent).toContain('10 tok/s');
     expect(usageBar?.textContent).not.toContain('turn');
     expect(mocks.editorProps?.onOpenContextUsage).toBeTypeOf('function');
 
@@ -8869,13 +8880,14 @@ describe('ManagedSessionsPage', () => {
     });
     const dialog = document.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    const statsTab = [
+    const usageTab = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((tab) => tab.textContent === 'Statistics');
-    expect(statsTab?.getAttribute('aria-selected')).toBe('true');
+    ].find((tab) => tab.textContent === 'Usage & Time');
+    expect(usageTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).not.toHaveBeenCalled();
 
-    // Close dialog via Escape, then open via onOpenContextUsage -> Context tab.
+    // Close dialog via Escape, then open via onOpenContextUsage -> the shared
+    // right panel's Context Usage tab (S5), not the diagnostics dialog.
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       await flush();
@@ -8886,9 +8898,15 @@ describe('ManagedSessionsPage', () => {
     });
     const contextTab = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((tab) => tab.textContent === 'Context');
+    ].find((tab) => tab.textContent === 'Context Usage');
     expect(contextTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).toHaveBeenCalledTimes(1);
+    // The diagnostics dialog stays closed; the header button keeps its label.
+    expect(
+      [...document.querySelectorAll('[role="dialog"]')].some((dialog) =>
+        dialog.textContent?.includes('Session diagnostics'),
+      ),
+    ).toBe(false);
 
     // 3) Switching sessions aborts an in-flight getStatistics request and hides
     // the usage bar when the target session does not advertise diagnostics.

@@ -98,6 +98,7 @@ import {
   LlmEventType,
   Turn,
   type ServerLlmStreamEvent,
+  type TurnRunOptions,
 } from './turn.js';
 import { LoopReason, LoopType } from '../telemetry/types.js';
 import { logMemoryRecallDelivery } from '../telemetry/index.js';
@@ -273,6 +274,29 @@ vi.mock('../utils/gitUtils.js', async (importOriginal) => {
   return {
     ...actual,
     getRecentGitStatus: vi.fn().mockReturnValue(null),
+  };
+});
+vi.mock('../utils/git-status-cache.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/git-status-cache.js')>();
+  const gitUtils = await import('../utils/gitUtils.js');
+  class MockClientGitStatusState extends actual.ClientGitStatusState {
+    override async getAsync(
+      config: Parameters<
+        InstanceType<typeof actual.ClientGitStatusState>['getAsync']
+      >[0],
+      bypassCache = false,
+    ): Promise<string | null> {
+      if (bypassCache) this.invalidate();
+      return this.getSync(config, gitUtils.getRecentGitStatus);
+    }
+  }
+  return {
+    ...actual,
+    getRecentGitStatusAsync: vi.fn(async (cwd: string) =>
+      gitUtils.getRecentGitStatus(cwd),
+    ),
+    ClientGitStatusState: MockClientGitStatusState,
   };
 });
 vi.mock('../utils/nextSpeakerChecker', () => ({
@@ -4495,6 +4519,36 @@ describe('Gemini Client (client.ts)', () => {
       );
     });
 
+    it.each([
+      [SessionStartSource.Compact, 1],
+      [SessionStartSource.Clear, 0],
+    ] as const)(
+      'handles pending image reminders across %s',
+      async (source, count) => {
+        const reg = registryMock();
+        const image = { name: ToolNames.IMAGE_GEN };
+        reg.getTool.mockImplementation((name: string) =>
+          name === image.name ? image : bridgeOnly(name),
+        );
+        reg.getFunctionDeclarations.mockReturnValue([image]);
+        await client.setTools();
+        const denial = modelText('image_gen is unavailable.');
+        await client.startChat([denial], source);
+        const addHistory = quietChat();
+        const notices = () =>
+          addHistory.mock.calls.filter(([entry]) =>
+            entry.parts?.[0]?.text?.includes('image_gen is now available'),
+          );
+        await refreshAndRun(SendMessageType.ToolResult);
+        expect(notices()).toHaveLength(0);
+        await runTurn(SendMessageType.Cron);
+        expect(notices()).toHaveLength(count);
+        await runTurn();
+        expect(notices()).toHaveLength(count);
+        expect(client.getHistory()).toContainEqual(denial);
+      },
+    );
+
     it('queues and drains a reminder for newly registered MCP deferred tools', async () => {
       bridgedRegistry(additionTool());
       const setSystemInstructionSpy = vi
@@ -6832,8 +6886,8 @@ describe('Gemini Client (client.ts)', () => {
   describe('tryCompressChatFast', () => {
     let mcTmpDir: string;
 
-    // Real on-disk files so client.ts's `fsPromises.stat(filePath)` succeeds.
-    // `node:fs` is mocked but `node:fs/promises` is not.
+    // Real on-disk files so the disarm path's `fsPromises.stat(filePath)`
+    // succeeds. `node:fs` is mocked but `node:fs/promises` is not.
     beforeEach(async () => {
       mcTmpDir = await mkdtemp(join(tmpdir(), 'qwen-compress-fast-'));
     });
@@ -12920,6 +12974,21 @@ Other open files:
         );
       });
 
+      it('marks only a Notification or Teammate send as a delivered notification turn', async () => {
+        retryChat({
+          stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
+        });
+        mockTurnRunFn.mockImplementation(() => textTurn('response'));
+        for (const [type, expected] of [
+          [SendMessageType.Notification, true],
+          [SendMessageType.Teammate, true],
+          [SendMessageType.UserQuery, false],
+        ] as const) {
+          await run([{ text: 'my prompt' }], 'session########8', { type });
+          expect(mockTurnConstructorFn.mock.calls.at(-1)?.[13]).toBe(expected);
+        }
+      });
+
       it('passes retractToolCallsOnRetry to the Turn constructor and preserves it across stop-policy continuations', async () => {
         retryChat({
           stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
@@ -14187,6 +14256,24 @@ Other open files:
           expect(runs()).toBe(3);
           expect(stopFlags(mockMessageBus)).toEqual([false, false]);
         });
+
+        it('reports stop_hook_active false after a steer request replaces a hook-forced continuation', async () => {
+          const mockMessageBus = blockOnceThenAllow();
+          mockRunsWithToolCallOn(2);
+          const signal = new AbortController().signal;
+
+          await run([{ text: 'Hi' }], 'prompt-steer-send', undefined, signal);
+          // The host replaces the hook-forced continuation with the user's
+          // input, sent as a steer request under the same prompt id.
+          await run(
+            [{ text: 'do this instead' }],
+            'prompt-steer-send',
+            { type: SendMessageType.Steer },
+            signal,
+          );
+
+          expect(stopFlags(mockMessageBus)).toEqual([false, false]);
+        });
       });
 
       it('reports stop_hook_active false on a next-speaker continuation after an allowed stop', async () => {
@@ -15253,11 +15340,13 @@ Other open files:
           .mockImplementationOnce(() => {
             throw new Error('setup failed before history push');
           });
+        const onAdmitted = vi.fn();
         const restore = vi.fn();
         const getSteerInput = vi
           .fn<() => Promise<SteerInput | undefined>>()
           .mockResolvedValueOnce({
             parts: [{ text: 'do not lose this' }],
+            onAdmitted,
             accept: vi.fn(),
             restore,
           });
@@ -15270,6 +15359,7 @@ Other open files:
         ).rejects.toThrow('setup failed before history push');
 
         expect(restore).toHaveBeenCalledOnce();
+        expect(onAdmitted).not.toHaveBeenCalled();
       });
 
       /** The live chat's push counter, driven through `counter.n`. */
@@ -15294,14 +15384,23 @@ Other open files:
 
       it('settles an attached ToolResult steer only after history accepts it', async () => {
         const pushes = pushCounter();
-        mockTurnRunFn.mockImplementation((_model, request) => {
-          publishPushSnapshot(request, pushes.n);
-          pushes.n = 1;
-          return textTurn('response');
-        });
         const steer = steerCarrier();
+        const onAdmitted = vi.fn();
+        mockTurnRunFn.mockImplementation(
+          (_model, request, _signal, _prepared, runOptions: TurnRunOptions) => {
+            publishPushSnapshot(request, pushes.n);
+            pushes.n = 1;
+            runOptions?.onStreamReady?.();
+            expect(onAdmitted).toHaveBeenCalledOnce();
+            expect(steer.accept).not.toHaveBeenCalled();
+            return textTurn('response');
+          },
+        );
 
-        await steerRun('prompt-attached-steer-accept', steer.options);
+        await steerRun('prompt-attached-steer-accept', {
+          ...steer.options,
+          steerInput: { ...steer.options.steerInput, onAdmitted },
+        });
 
         expect(steer.accept).toHaveBeenCalledOnce();
         expect(steer.restore).not.toHaveBeenCalled();

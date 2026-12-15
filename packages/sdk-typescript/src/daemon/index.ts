@@ -5,6 +5,10 @@
  */
 
 export type {
+  DaemonCleanupLastRunSummary,
+  DaemonCleanupSnapshot,
+} from './cleanup-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
@@ -689,11 +693,17 @@ export type {
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
+  DaemonSessionPrBlockingReview,
+  DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
+  DaemonSessionPrDismissReviewOptions,
+  DaemonSessionPrDismissReviewResult,
   DaemonSessionPrInfo,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
   DaemonSessionPrRole,
+  DaemonSessionPrUpdateBranchOptions,
+  DaemonSessionPrUpdateBranchResult,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -701,6 +711,8 @@ export type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapter,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -735,6 +747,7 @@ export type {
   DaemonGeneratedUiStateWriteResult,
   DaemonMcpAppToolResult,
   DaemonSessionAgentTaskStatus,
+  DaemonSessionMonitorRecentEvent,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
@@ -771,6 +784,12 @@ export type {
   DaemonSessionSearchResult,
 } from './types.js';
 export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+  ManagedLocalOpsWorkerItem,
+} from './managed-local-ops-types.js';
+export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
   DaemonSessionSearchStreamHit,
@@ -806,8 +825,10 @@ export type {
   DaemonPendingUserQuestionInteraction,
   DaemonSessionState,
   DaemonSessionSummary,
+  DaemonSessionShellChildProcess,
   DaemonSessionShellTaskRuntime,
   DaemonSessionShellTaskStatus,
+  DaemonSessionTaskRuntimeOptions,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionCancelableTaskKind,
   DaemonSessionScheduledTaskStatus,
@@ -843,6 +864,7 @@ export type {
   DaemonLogIssue,
   DaemonLogMode,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonUpdateStatus,
   DaemonStatusReportDetail,
   DaemonStatusReportIssue,
@@ -949,6 +971,8 @@ export type {
   ExtensionInstallRequest,
   ExtensionArchiveInstallRequest,
   ExtensionManagementInstallRequest,
+  ExtensionPruneRequest,
+  PrunedExtensionSlot,
   ExtensionInitialActivation,
   ExtensionActivationState,
   ExtensionWorkspaceActivation,
@@ -1111,6 +1135,7 @@ export type {
 export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
+  SESSION_PR_ACTIONS_CAPABILITY,
   SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
 } from './capabilities.js';

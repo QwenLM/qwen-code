@@ -114,7 +114,9 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
                 nodes: prs.slice(start, end).map((node) => ({
                   number: node.number,
                   headRefOid: node.headRefOid,
-                  changedFiles: node.changedFiles ?? node.files.length,
+                  changedFiles:
+                    node.changedFiles ??
+                    (node.files === null ? 0 : node.files.length),
                   commits: {
                     nodes: [
                       {
@@ -127,7 +129,7 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
                       },
                     ],
                   },
-                  files: filePage(node.files),
+                  files: node.files === null ? null : filePage(node.files),
                 })),
               },
             },
@@ -137,6 +139,14 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
       // GraphQL rejects a string where the query declares Int!.
       expect(f.number.typed).toBe(true);
       const target = prs.find((node) => node.number === Number(f.number.value));
+      if (
+        target.filesNullFrom !== undefined &&
+        Number(f.cursor.value) >= target.filesNullFrom
+      ) {
+        return JSON.stringify({
+          data: { repository: { pullRequest: { files: null } } },
+        });
+      }
       return JSON.stringify({
         data: {
           repository: {
@@ -387,6 +397,26 @@ describe('check-contract-open-prs', () => {
     });
     // The stall among the files it did list is already certain.
     expect(byPr[10002].state).toBe('failure');
+  });
+
+  it('reports a PR whose files connection goes unreadable instead of crashing', async () => {
+    const { byPr, lines } = await check([
+      pr(10001, ['a.md'], { files: null }),
+      pr(10002, ['a.md', 'b.md', 'c.md'], {
+        changedFiles: 10253,
+        filesNullFrom: 2,
+      }),
+      pr(10003, [touching()], { doc: document('1.39.0', 'pr') }),
+    ]);
+    for (const number of [10001, 10002]) {
+      expect(byPr[number]).toMatchObject({
+        state: 'error',
+        description:
+          'Could not list every changed file, so not checked against main',
+      });
+    }
+    expect(byPr[10003].state).toBe('success');
+    expect(lines.join('\n')).not.toContain('Read 100 API pages');
   });
 
   it('reports a PR whose head document cannot be read instead of guessing', async () => {

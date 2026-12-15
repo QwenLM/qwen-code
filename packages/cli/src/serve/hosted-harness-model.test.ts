@@ -54,7 +54,6 @@ import { HostedModelUnavailableError } from './hosted-agent-definition.js';
 import { HostedSkillCatalog } from './hosted-skill-catalog.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { HostedModelRequest } from './hosted-model-recovery.js';
-import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
 import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 
@@ -1237,26 +1236,12 @@ describe('Hosted Harness model boundary', () => {
     },
   );
 
-  it.each([
-    'success',
-    'lost-output',
-    'round-limit',
-    'persistence-output',
-    'persistence-consume',
-    'recovery-consume',
-  ] as const)(
-    'commits final output before consuming file results (%s)',
+  it.each(['success', 'round-limit'] as const)(
+    'keeps the ordinary output path after file results (%s)',
     async (scenario) => {
       const model = config([]);
       if (scenario === 'round-limit')
         state.config['getMaxSessionTurns'] = () => 1;
-      const order: string[] = [];
-      const persistenceError = new ManagedSessionRecordError(
-        'owned persistence',
-      );
-      const recoveryError = new HostedToolRecoveryRequiredError(
-        'owned recovery',
-      );
       const prepareModel = vi.fn().mockResolvedValue(undefined);
       let round = 0;
       model.sendMessageStream.mockImplementation(
@@ -1324,28 +1309,9 @@ describe('Hosted Harness model boundary', () => {
             },
           },
         ]),
-        consumeResults: vi.fn(async () => {
-          order.push('consume');
-          if (scenario === 'persistence-consume') throw persistenceError;
-          if (scenario === 'recovery-consume') throw recoveryError;
-        }),
+        consumeResults: vi.fn(async () => undefined),
       };
-      const completeFinalOutput = vi.fn<
-        NonNullable<
-          Parameters<typeof runHostedHarnessTextTurn>[0]['completeFinalOutput']
-        >
-      >(async (complete, usage, parts, name) => {
-        expect(complete).toBe(final);
-        expect(parts).toEqual([
-          { text: 'reason', thought: true },
-          { text: 'answer' },
-        ]);
-        expect(name).toBe('test-model');
-        order.push('output');
-        if (scenario === 'lost-output') throw new Error('owned lost output');
-        if (scenario === 'persistence-output') throw persistenceError;
-        await complete(true, usage);
-      });
+      const completeFinalOutput = vi.fn();
       const running = runHostedHarnessTextTurn({
         ...input,
         prepareModel,
@@ -1363,46 +1329,18 @@ describe('Hosted Harness model boundary', () => {
       });
       if (scenario === 'round-limit') {
         await expect(running).rejects.toBeInstanceOf(
-          HostedToolRecoveryRequiredError,
+          HostedModelRoundLimitError,
         );
-        expect(order).toEqual([]);
         expect(final).not.toHaveBeenCalled();
-        expect(completeFinalOutput).not.toHaveBeenCalled();
-      } else if (scenario === 'lost-output') {
-        await expect(running).rejects.toBeInstanceOf(
-          HostedToolRecoveryRequiredError,
-        );
-        expect(order).toEqual(['output']);
-        expect(final).not.toHaveBeenCalled();
-      } else if (
-        scenario === 'persistence-output' ||
-        scenario === 'persistence-consume' ||
-        scenario === 'recovery-consume'
-      ) {
-        await expect(running).rejects.toBe(
-          scenario === 'recovery-consume' ? recoveryError : persistenceError,
-        );
-        expect(order).toEqual(
-          scenario === 'persistence-output'
-            ? ['output']
-            : ['output', 'consume'],
-        );
       } else {
-        await expect(running).resolves.toMatchObject({ text: 'answer' });
-        expect(order).toEqual(['output', 'consume']);
-        expect(final).toHaveBeenCalledOnce();
+        const result = await running;
+        expect(result).toMatchObject({ text: 'answer' });
+        expect(result.outputCommitted).toBeUndefined();
+        expect(final).toHaveBeenCalledWith(true, expect.any(Array));
+        expect(toolTurn.consumeResults).toHaveBeenCalledOnce();
       }
       expect(first).toHaveBeenCalledOnce();
-      if (scenario !== 'round-limit')
-        expect(completeFinalOutput).toHaveBeenCalledOnce();
-      expect(prepareModel.mock.calls.map((call) => call.slice(1, 3))).toEqual(
-        scenario === 'round-limit'
-          ? [[0, false]]
-          : [
-              [0, false],
-              [1, true],
-            ],
-      );
+      expect(completeFinalOutput).not.toHaveBeenCalled();
     },
   );
 
@@ -2939,7 +2877,7 @@ describe('Hosted Harness model boundary', () => {
     },
   );
 
-  it('buffers discarded Stop drafts until the final answer is accepted', async () => {
+  it('streams Stop drafts and retracts a blocked draft before continuing', async () => {
     const model = config([]);
     const hooks = hostedHooks([HookEventName.Stop]);
     let attempts = 0;
@@ -2975,7 +2913,17 @@ describe('Hosted Harness model boundary', () => {
       ],
       model: 'test-model',
     });
-    expect(textDeltas.delta).not.toHaveBeenCalled();
+    expect(textDeltas.delta.mock.calls).toEqual([
+      ['discarded draft'],
+      ['accepted answer'],
+    ]);
+    expect(textDeltas.retract).toHaveBeenCalledOnce();
+    expect(textDeltas.retract.mock.invocationCallOrder[0]).toBeGreaterThan(
+      textDeltas.delta.mock.invocationCallOrder[0],
+    );
+    expect(textDeltas.retract.mock.invocationCallOrder[0]).toBeLessThan(
+      textDeltas.delta.mock.invocationCallOrder[1],
+    );
     expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
   });
 

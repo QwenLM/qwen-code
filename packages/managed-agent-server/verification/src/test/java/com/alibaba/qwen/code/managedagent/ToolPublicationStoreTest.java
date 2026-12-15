@@ -139,6 +139,10 @@ class ToolPublicationStoreTest {
     }
 
     javax.sql.DataSource publicationDataSource() {
+        return h2PublicationDataSource();
+    }
+
+    static javax.sql.DataSource h2PublicationDataSource() {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:publication-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000");
@@ -582,7 +586,12 @@ class ToolPublicationStoreTest {
                         String.class)).isEqualTo("RETURNED");
                 release.countDown();
                 assertThatThrownBy(() -> old.get(10, java.util.concurrent.TimeUnit.SECONDS))
-                        .hasCauseInstanceOf(ManagedAgentException.class);
+                        .satisfies(error -> {
+                            assertThat(error.getCause()).isInstanceOf(ManagedAgentException.class);
+                            ManagedAgentException api = (ManagedAgentException) error.getCause();
+                            assertThat(api.getStatus()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("managed_tool_publication_claim_lost");
+                        });
                 JsonNode receipt = terminal
                         ? verified(replacement).finish(key, "pub-1", PUBLICATION_TOKEN, "original", bytes)
                         : verified(replacement).publishSegment(key, "pub-1", PUBLICATION_TOKEN, "original", "stdout", 0, bytes, null);
@@ -3057,30 +3066,41 @@ class ToolPublicationStoreTest {
     }
 
     static ApiFixture apiFixture() {
-        var fixture = new ToolPublicationStoreTest();
-        fixture.setup();
-        return apiFixture(fixture);
-    }
-
-    static ApiFixture quarantinedApiFixture() {
-        var fixture = new ToolPublicationStoreTest();
-        fixture.setup();
-        fixture.quarantineBeforeProjection = true;
-        return apiFixture(fixture);
+        return apiFixture(h2PublicationDataSource());
     }
 
     static ApiFixture apiFixture(javax.sql.DataSource source) {
-        var fixture = new ToolPublicationStoreTest();
-        fixture.initialize(source);
-        return apiFixture(fixture);
+        return apiFixture(source, false);
     }
 
-    private static ApiFixture apiFixture(ToolPublicationStoreTest fixture) {
+    static ApiFixture apiFixture(javax.sql.DataSource source, boolean quarantineBeforeProjection) {
+        var fixture = new ToolPublicationStoreTest();
+        fixture.initialize(source);
         fixture.keepApiFixture = true;
+        fixture.quarantineBeforeProjection = quarantineBeforeProjection;
         fixture.publishesImmutableSegmentAndResourceUnderOriginalAuthorization("intact");
-        return new ApiFixture(fixture.jdbc, fixture.manager, fixture.publicResults, fixture.publicSessions,
-                fixture.apiReader, fixture.projectionProperties, publicationPolicy(), fixture.publicWorkspaces,
-                fixture.apiPublications);
+        return fixture.apiFixtureState();
+    }
+
+    static ApiFixture toolDetailsFixture(javax.sql.DataSource source) {
+        var fixture = new ToolPublicationStoreTest();
+        fixture.initialize(source);
+        fixture.insertPublicSession();
+        // Details read committed journal messages, independently of artifact publication.
+        new TransactionTemplate(fixture.manager).executeWithoutResult(status -> {
+            fixture.publicSessions.appendPublicEventIfAbsent("tenant-1", "session-1", "turn_public_1",
+                    "item.tool_call.updated", Map.of("toolCallId", "model-1", "name", "run_shell_command",
+                            "status", "completed", "sourceSequence", fixture.journal.sequence),
+                    false, "boot:epoch:" + fixture.journal.sequence);
+            fixture.publicSessions.materializeNextBatch("tenant-1", "session-1", 100);
+        });
+        fixture.apiReader = new ToolPublicationArtifactReader(publicationProvider(null));
+        return fixture.apiFixtureState();
+    }
+
+    private ApiFixture apiFixtureState() {
+        return new ApiFixture(jdbc, manager, publicResults, publicSessions, apiReader,
+                projectionProperties, publicationPolicy(), publicWorkspaces, apiPublications);
     }
 
     @Test

@@ -10,10 +10,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { createWorkspaceRegistry } from '../workspace-registry.js';
+import * as snapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import * as sessionListModule from './session-list.js';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
+  withWorkspaceSnapshotConsumerMutation,
+  withWorkspaceSnapshotConsumers,
 } from '../workspace-runtime-storage.js';
 import {
   SessionArchiveCoordinator,
@@ -21,12 +28,14 @@ import {
 } from './session-archive.js';
 import { restoreWorktreeFromSessionSnapshot } from './session-worktree-restore.js';
 import {
-  getActiveRetentionSchedulerCountForTesting,
   startWorktreeRetention,
   sweepWorktreeRetentionOnce,
-  triggerWorktreeRetentionSweep,
 } from './worktree-retention.js';
-import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
+import {
+  getActiveRetentionSchedulerCountForTesting,
+  registerWorkspaceRetention,
+  triggerWorktreeRetentionSweep,
+} from './worktree-retention-scheduler.js';
 import {
   configureRetention,
   makeRetainedSession,
@@ -43,6 +52,9 @@ const captureBarrier = vi.hoisted(() => ({
 const readdirObserver = vi.hoisted(() => ({
   targetDir: undefined as string | undefined,
   count: 0,
+  failWhenMissing: undefined as string | undefined,
+  afterRefEnumeration: false,
+  refsEnumerated: false,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -55,6 +67,19 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         path.resolve(String(args[0])) === readdirObserver.targetDir
       ) {
         readdirObserver.count += 1;
+        if (
+          readdirObserver.failWhenMissing !== undefined &&
+          (!readdirObserver.afterRefEnumeration ||
+            readdirObserver.refsEnumerated) &&
+          !fs.existsSync(readdirObserver.failWhenMissing)
+        ) {
+          throw Object.assign(
+            new Error('archive is unreadable after pruning'),
+            {
+              code: 'EACCES',
+            },
+          );
+        }
       }
       return (actual.readdir as (...a: unknown[]) => unknown)(...args);
     }) as typeof actual.readdir,
@@ -133,9 +158,15 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       path.join(os.tmpdir(), 'qwen-wt-retention-scheduler-'),
     );
     coordinator = new SessionArchiveCoordinator();
+    readdirObserver.targetDir = undefined;
+    readdirObserver.count = 0;
+    readdirObserver.failWhenMissing = undefined;
   });
 
   afterEach(() => {
+    readdirObserver.targetDir = undefined;
+    readdirObserver.count = 0;
+    readdirObserver.failWhenMissing = undefined;
     vi.restoreAllMocks();
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -350,6 +381,15 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     });
 
     const registry = createWorkspaceRegistry([target.runtime]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
+    coordinator = new SessionArchiveCoordinator((repoDir, operation) =>
+      withWorkspaceSnapshotConsumers(registry, repoDir, operation),
+    );
     const sweepReport = await runWithWorkspaceRuntimeStorage(
       target.runtime,
       () => sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
@@ -475,8 +515,9 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     );
     let secondController: ReturnType<typeof startWorktreeRetention> | undefined;
     try {
-      await Promise.resolve();
-      expect(repoTopSpy).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(repoTopSpy).toHaveBeenCalledTimes(1);
+      });
       registry.add(second.runtime);
       secondController = startWorktreeRetention(
         second.runtime,
@@ -565,6 +606,163 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     }
   });
 
+  it.each([
+    { membersVanished: false, removedFiles: 2, catalogChanges: 1 },
+    { membersVanished: true, removedFiles: 0, catalogChanges: 0 },
+  ])(
+    'records partial prune effects with removedFiles=$removedFiles',
+    async ({ membersVanished, removedFiles, catalogChanges }) => {
+      const target = makeRetentionRepo(root, 'primary');
+      configureRetention(target, 5);
+      const session = await makeRetainedSession(target, {
+        slug: 'partial-prune',
+        dirty: false,
+      });
+      const captured = await snapshotService.captureWorktreeSnapshot({
+        worktreePath: session.worktreePath,
+        snapshotDir: path.dirname(session.sidecarPath),
+        meta: await snapshotService.buildWorktreeSnapshotMeta(
+          session.worktreePath,
+          {
+            sessionId: session.id,
+            slug: session.sidecar.slug,
+            baseCommit: target.head,
+          },
+        ),
+      });
+      const expiredSeconds = (Date.now() - 31 * 86_400_000) / 1000;
+      fs.utimesSync(captured.snapshotPath, expiredSeconds, expiredSeconds);
+      fs.utimesSync(captured.metaPath, expiredSeconds, expiredSeconds);
+      const archivedDir = path.dirname(
+        target.service.getWorktreeSessionPathForArchiveState(
+          session.id,
+          'archived',
+        ),
+      );
+      fs.mkdirSync(archivedDir, { recursive: true });
+      const legacyTar = path.join(
+        archivedDir,
+        `${session.id}.older.worktree-snapshot.tar.gz`,
+      );
+      const legacyMeta = path.join(
+        archivedDir,
+        `${session.id}.older.worktree-snapshot.json`,
+      );
+      fs.copyFileSync(captured.snapshotPath, legacyTar);
+      fs.copyFileSync(captured.metaPath, legacyMeta);
+      if (membersVanished) {
+        fs.unlinkSync(captured.snapshotPath);
+        fs.unlinkSync(captured.metaPath);
+      }
+      const anchorRef = `refs/qwen-worktree-snapshots/${session.id}`;
+      git(target.repo, target.home, 'update-ref', anchorRef, target.head);
+
+      const markCatalogChanged = vi.fn();
+      (
+        target.runtime.bridge as unknown as {
+          markSessionCatalogChanged?: () => void;
+        }
+      ).markSessionCatalogChanged = markCatalogChanged;
+      const invalidateSpy = vi.spyOn(
+        sessionListModule,
+        'invalidateWorkspaceSessionListCache',
+      );
+      const stderr: string[] = [];
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderr.push(String(chunk));
+        return true;
+      });
+      readdirObserver.targetDir = archivedDir;
+      readdirObserver.failWhenMissing = captured.snapshotPath;
+      readdirObserver.afterRefEnumeration = membersVanished;
+      let restoreRefProbe: (() => void) | undefined;
+      if (membersVanished) {
+        const gitModule = await import(
+          '@qwen-code/qwen-code-core/utils/git-branches.js'
+        );
+        const originalRunGit = gitModule.runGit;
+        const probe = vi
+          .spyOn(gitModule, 'runGit')
+          .mockImplementation(async (repo, args) => {
+            const result = await originalRunGit(repo, args);
+            if (
+              args.includes('for-each-ref') &&
+              args.includes('--format=%(refname)')
+            ) {
+              readdirObserver.refsEnumerated = true;
+            }
+            return result;
+          });
+        restoreRefProbe = () => probe.mockRestore();
+      }
+      try {
+        const registry = createWorkspaceRegistry([target.runtime]);
+        await withWorkspaceSnapshotConsumerMutation(
+          registry,
+          target.runtime,
+          undefined,
+          () => undefined,
+        );
+        coordinator = new SessionArchiveCoordinator((repoDir, operation) =>
+          withWorkspaceSnapshotConsumers(registry, repoDir, operation),
+        );
+        const outcome = await sweepWorktreeRetentionOnce(
+          target.runtime,
+          registry,
+          coordinator,
+          () => true,
+          undefined,
+          { pruneSnapshots: true },
+        );
+
+        expect(outcome.removed).toEqual([]);
+        expect(outcome.prunedSnapshots).not.toBe(true);
+        expect(outcome.issues).toHaveLength(1);
+        expect(outcome.issues[0]).toContain('snapshot prune failed:');
+        expect(outcome.issues[0]).toContain(
+          'archive is unreadable after pruning',
+        );
+        expect(fs.existsSync(captured.snapshotPath)).toBe(false);
+        expect(fs.existsSync(captured.metaPath)).toBe(false);
+        expect(fs.existsSync(legacyTar)).toBe(true);
+        expect(fs.existsSync(legacyMeta)).toBe(true);
+        expect(
+          git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
+        ).toBe(target.head);
+        expect(markCatalogChanged).toHaveBeenCalledTimes(catalogChanges);
+        expect(invalidateSpy).toHaveBeenCalledTimes(catalogChanges);
+        if (catalogChanges > 0) {
+          expect(invalidateSpy).toHaveBeenCalledWith({
+            runtimeBaseDir: target.runtime.sessionRuntimeBaseDir,
+            workspaceCwd: target.runtime.workspaceCwd,
+            archiveStates: ['active', 'archived'],
+          });
+        }
+        const partial = stderr.find((line) =>
+          line.includes('worktree snapshot prune partial=true'),
+        );
+        expect(partial).toContain(
+          membersVanished ? 'removedGroups=0' : 'removedGroups=1',
+        );
+        expect(partial).toContain(`removedFiles=${removedFiles}`);
+        const freedBytes = Number(/freedBytes=(\d+)/.exec(partial ?? '')?.[1]);
+        if (membersVanished) {
+          expect(freedBytes).toBe(0);
+        } else {
+          expect(freedBytes).toBeGreaterThan(0);
+        }
+      } finally {
+        readdirObserver.targetDir = undefined;
+        readdirObserver.count = 0;
+        readdirObserver.failWhenMissing = undefined;
+        readdirObserver.afterRefEnumeration = false;
+        readdirObserver.refsEnumerated = false;
+        restoreRefProbe?.();
+        invalidateSpy.mockRestore();
+      }
+    },
+  );
+
   it('uses the O(S) sidecar index in collectEligible even when chats/archive/ does not exist yet', async () => {
     const target = makeRetentionRepo(root, 'primary');
     configureRetention(target, 10);
@@ -596,5 +794,418 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       readdirObserver.targetDir = undefined;
       readdirObserver.count = 0;
     }
+  });
+  it('wires the scheduler backoff so a failing capture is not retried every tick', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    await makeRetainedSession(target, {
+      slug: 'scheduler-failing',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'scheduler-failing-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([target.runtime]);
+    const snapshotService = await import(
+      '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js'
+    );
+    let captures = 0;
+    const captureSpy = vi
+      .spyOn(snapshotService, 'captureWorktreeSnapshot')
+      .mockImplementation(async () => {
+        captures += 1;
+        throw new Error('injected capture failure');
+      });
+
+    const controller = startWorktreeRetention(
+      target.runtime,
+      registry,
+      coordinator,
+      25,
+    );
+    try {
+      // The first tick captures once and records the backoff.
+      await vi.waitFor(
+        () => {
+          expect(captures).toBe(1);
+        },
+        { interval: 10, timeout: 10_000 },
+      );
+      // Ticks are serialized by `inFlight`, so a second capture can only
+      // happen after the first sweep finishes. Wait for the first sweep to
+      // finish, then for a second sweep to start and finish, before asserting:
+      // without the wired backoff map the second sweep re-captures the failing
+      // checkout, so a slow first sweep cannot mask a missing wire. Real Git I/O
+      // can exceed vi.waitFor's default one-second deadline under contention.
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(false);
+        },
+        { interval: 10, timeout: 10_000 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(true);
+        },
+        { interval: 10, timeout: 10_000 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(false);
+        },
+        { interval: 10, timeout: 10_000 },
+      );
+      expect(captures).toBe(1);
+    } finally {
+      await controller.stop();
+      captureSpy.mockRestore();
+    }
+  });
+
+  function makePlainWorkspace(
+    template: WorkspaceRuntime,
+    name: string,
+    workspaceCwd: string,
+    primary = false,
+  ): WorkspaceRuntime {
+    return {
+      ...template,
+      workspaceId: name,
+      workspaceCwd,
+      primary,
+      removable: !primary,
+      registrationIds: [],
+    } as WorkspaceRuntime;
+  }
+
+  it('skips git rev-parse and avoids spurious preserved-state logs across periodic ticks for non-git workspaces', async () => {
+    const template = makeRetentionRepo(root, 'template');
+    const plainRoot = path.join(root, 'plain-root');
+    fs.mkdirSync(plainRoot, { recursive: true });
+    const plainWorkspaces = Array.from({ length: 5 }, (_, index) => {
+      const dir = path.join(plainRoot, `ws-${index}`);
+      fs.mkdirSync(dir, { recursive: true });
+      return makePlainWorkspace(
+        template.runtime,
+        `plain-${index}`,
+        dir,
+        index === 0,
+      );
+    });
+
+    const registry = createWorkspaceRegistry(plainWorkspaces);
+    const listSpy = vi.spyOn(registry, 'list');
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+    const scopeLines: string[] = [];
+    const preservedLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        const text = String(chunk);
+        if (text.includes('retention scopes=')) scopeLines.push(text);
+        if (text.includes('management root cannot be uniquely attested')) {
+          preservedLines.push(text);
+        }
+        return true;
+      });
+
+    const controllers = plainWorkspaces.map((runtime) =>
+      startWorktreeRetention(runtime, registry, coordinator, 25),
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(repoTopSpy).not.toHaveBeenCalled();
+      expect(preservedLines).toEqual([]);
+      expect(scopeLines).toEqual(['qwen serve: retention scopes=[]\n']);
+    } finally {
+      await Promise.all(controllers.map((controller) => controller.stop()));
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('caches repo-top discovery across periodic ticks and refreshes after TTL expires', async () => {
+    const w1 = makeRetentionRepo(root, 'primary');
+    const w2 = makeRetentionRepo(root, 'idle-git-2');
+    const plainDir = path.join(root, 'idle-plain');
+    fs.mkdirSync(plainDir, { recursive: true });
+    const plain = makePlainWorkspace(w1.runtime, 'idle-plain', plainDir);
+
+    const registry = createWorkspaceRegistry([w1.runtime, w2.runtime, plain]);
+    const listSpy = vi.spyOn(registry, 'list');
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+    const realNow = Date.now;
+    let timeOffsetMs = 0;
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => realNow() + timeOffsetMs);
+
+    const c1 = startWorktreeRetention(w1.runtime, registry, coordinator, 25);
+    const c2 = startWorktreeRetention(w2.runtime, registry, coordinator, 25);
+    const cPlain = startWorktreeRetention(plain, registry, coordinator, 25);
+    try {
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      // Only the 2 git workspaces probe git once; subsequent ticks within TTL
+      // hit the cache and the plain workspace never spawns git.
+      expect(repoTopSpy).toHaveBeenCalledTimes(2);
+
+      // Advance past the 5-minute TTL and confirm the next cycle refreshes.
+      const listsBeforeExpiry = listSpy.mock.calls.length;
+      timeOffsetMs += 5 * 60 * 1000 + 1;
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(
+            listsBeforeExpiry + 2,
+          );
+          expect(repoTopSpy).toHaveBeenCalledTimes(4);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+    } finally {
+      nowSpy.mockRestore();
+      await Promise.all([c1.stop(), c2.stop(), cPlain.stop()]);
+    }
+  });
+
+  it('refreshes cached repo-top discovery on triggerWorktreeRetentionSweep and workspace re-registration', async () => {
+    const template = makeRetentionRepo(root, 'trigger-template');
+    const wsDir = path.join(root, 'later-git-ws');
+    fs.mkdirSync(wsDir, { recursive: true });
+    const wsRuntime = makePlainWorkspace(
+      template.runtime,
+      'later-git',
+      wsDir,
+      true,
+    );
+
+    const registry = createWorkspaceRegistry([wsRuntime]);
+    const listSpy = vi.spyOn(registry, 'list');
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+    const scopeLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        const text = String(chunk);
+        if (text.includes('retention scopes=')) scopeLines.push(text);
+        return true;
+      });
+
+    let controller = startWorktreeRetention(
+      wsRuntime,
+      registry,
+      coordinator,
+      25,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(repoTopSpy).not.toHaveBeenCalled();
+
+      // Initialize a git repository after the non-git result was cached.
+      git(wsDir, template.home, 'init', '-q');
+      const listsAfterInit = listSpy.mock.calls.length;
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(
+            listsAfterInit + 2,
+          );
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      // Periodic tick stays cached within TTL.
+      expect(repoTopSpy).not.toHaveBeenCalled();
+
+      // Explicit trigger forces fresh discovery and picks up the new repo.
+      expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
+      await vi.waitFor(
+        () => {
+          expect(repoTopSpy).toHaveBeenCalledTimes(1);
+          expect(
+            scopeLines.some((line) => line.includes('"id":"later-git"')),
+          ).toBe(true);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+
+      // Stopping and re-registering invalidates the workspace's cache entry.
+      await controller.stop();
+      controller = startWorktreeRetention(wsRuntime, registry, coordinator, 25);
+      await vi.waitFor(
+        () => {
+          expect(repoTopSpy).toHaveBeenCalledTimes(2);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+    } finally {
+      await controller.stop();
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('fails closed without caching when corrupt .git metadata exists and recovers once cleared', async () => {
+    const template = makeRetentionRepo(root, 'corrupt-template');
+    const wsDir = path.join(root, 'corrupt-ws');
+    fs.mkdirSync(path.join(wsDir, '.git'), { recursive: true });
+    const wsRuntime = makePlainWorkspace(
+      template.runtime,
+      'corrupt-ws',
+      wsDir,
+      true,
+    );
+
+    const registry = createWorkspaceRegistry([wsRuntime]);
+    const listSpy = vi.spyOn(registry, 'list');
+    const pausedLines: string[] = [];
+    const scopeLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        const text = String(chunk);
+        if (text.includes('worktree retention paused')) {
+          pausedLines.push(text);
+        }
+        if (text.includes('retention scopes=')) {
+          scopeLines.push(text);
+        }
+        return true;
+      });
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+
+    const controller = startWorktreeRetention(
+      wsRuntime,
+      registry,
+      coordinator,
+      25,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(
+            pausedLines.some((line) =>
+              line.includes(
+                'Git metadata exists but the repository root is unavailable',
+              ),
+            ),
+          ).toBe(true);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(repoTopSpy).toHaveBeenCalled();
+
+      // Remove the corrupt .git directory; because errors are never cached,
+      // a subsequent periodic tick recovers immediately and stops spawning git.
+      fs.rmSync(path.join(wsDir, '.git'), { recursive: true, force: true });
+      await vi.waitFor(
+        () => {
+          expect(scopeLines).toEqual(['qwen serve: retention scopes=[]\n']);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      const callsAfterRecovery = repoTopSpy.mock.calls.length;
+      const listsAfterRecovery = listSpy.mock.calls.length;
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(
+            listsAfterRecovery + 2,
+          );
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(repoTopSpy.mock.calls.length).toBe(callsAfterRecovery);
+    } finally {
+      await controller.stop();
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('handles symlinks into/out of git repos and fails closed for missing subdirectories under a repo', async () => {
+    const repo = makeRetentionRepo(root, 'primary');
+    const plainDir = path.join(root, 'plain-outside');
+    fs.mkdirSync(plainDir, { recursive: true });
+    const linkOutOfRepo = path.join(repo.repo, 'link-to-plain');
+    fs.symlinkSync(plainDir, linkOutOfRepo, 'junction');
+
+    const linkOutRuntime = makePlainWorkspace(
+      repo.runtime,
+      'link-out',
+      linkOutOfRepo,
+      true,
+    );
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+
+    // Symlink inside a git repo pointing outside resolves to the plain target
+    // and skips git rev-parse completely.
+    const outRegistry = createWorkspaceRegistry([linkOutRuntime]);
+    const outReport = await sweepWorktreeRetentionOnce(
+      linkOutRuntime,
+      outRegistry,
+      coordinator,
+    );
+    expect(outReport.removed).toEqual([]);
+    expect(repoTopSpy).not.toHaveBeenCalled();
+
+    // Symlink outside a git repo pointing into a repo subdirectory resolves
+    // through realpath, finds `.git`, and discovers the repository.
+    const repoSubdir = path.join(repo.repo, 'packages', 'sub');
+    fs.mkdirSync(repoSubdir, { recursive: true });
+    const linkIntoRepo = path.join(plainDir, 'link-into-repo');
+    fs.symlinkSync(repoSubdir, linkIntoRepo, 'junction');
+    const linkInRuntime = makePlainWorkspace(
+      repo.runtime,
+      'link-in',
+      linkIntoRepo,
+      true,
+    );
+    const inRegistry = createWorkspaceRegistry([linkInRuntime]);
+    await sweepWorktreeRetentionOnce(linkInRuntime, inRegistry, coordinator);
+    expect(repoTopSpy).toHaveBeenCalledTimes(1);
+
+    // Missing subdirectory under a git repo still finds the ancestor `.git`
+    // and fails closed because the repository root is unavailable for cwd.
+    const missingSubdir = path.join(repo.repo, 'does-not-exist', 'nested');
+    const missingRuntime = makePlainWorkspace(
+      repo.runtime,
+      'missing-sub',
+      missingSubdir,
+    );
+    const missingRegistry = createWorkspaceRegistry([
+      repo.runtime,
+      missingRuntime,
+    ]);
+    await expect(
+      sweepWorktreeRetentionOnce(repo.runtime, missingRegistry, coordinator),
+    ).rejects.toThrow(
+      'Git metadata exists but the repository root is unavailable',
+    );
   });
 });
