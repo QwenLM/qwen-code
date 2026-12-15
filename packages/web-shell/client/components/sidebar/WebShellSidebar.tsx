@@ -2019,7 +2019,7 @@ export function WebShellSidebar({
       includePrimaryWorkspaceSessions,
       sessionCatalogRequestsEnabled,
       liveStateEnabled: primaryWorkspaceSessionLiveStateEnabled,
-      nextCursor: sessionsNextCursor,
+      nextCursor: primaryFirstPageNextCursor,
       truncated: sessionsTruncated,
       error: Boolean(error),
       sourceType: selectedSessionSource,
@@ -10005,7 +10005,7 @@ export function WebShellSidebar({
                                 ) && activityNeedsAttention(entry),
                             )
                           : priority.hasLoadedSidebarActivityAttention({
-                              sessions,
+                              sessions: primaryFirstPageSessions,
                               secondaryActiveSnapshots,
                               visibleSince: attentionVisibleSinceRef.current,
                               attentionFallbackSessions: (
