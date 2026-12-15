@@ -7,7 +7,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { managedCommandId } from '@qwen-code/qwen-code-core/managed-runtime/managed-command-id.js';
-import type { HostedPromptDeltaBuffer } from './hosted-ephemeral-deltas.js';
+import type {
+  HostedDeltaKind,
+  HostedPromptDeltaBuffer,
+} from './hosted-ephemeral-deltas.js';
 
 // The 3 KiB cap leaves headroom below the journal's 4 KiB text limit.
 const DELTA_MAX_BYTES = 3072;
@@ -29,12 +32,15 @@ export class HostedTextDeltaStream {
   private messageId: string | undefined;
   private ordinal = 0;
   private firstSequence: number | undefined;
-  private pending = '';
+  private pending: Array<{ kind: HostedDeltaKind; text: string }> = [];
+  private pendingBytes = 0;
   private nextCommitAt = 0;
   private timer: NodeJS.Timeout | undefined;
   private committing: Promise<void> = Promise.resolve();
   private failed = false;
   private ephemeralMessageActive = false;
+  private hasPublishedText = false;
+  private hasPublishedThought = false;
 
   constructor(
     private readonly session: ManagedSession,
@@ -49,6 +55,8 @@ export class HostedTextDeltaStream {
     this.messageId = messageId;
     this.ordinal = 0;
     this.ephemeralMessageActive = false;
+    this.hasPublishedText = false;
+    this.hasPublishedThought = false;
   }
 
   async retractOriginal(
@@ -163,6 +171,8 @@ export class HostedTextDeltaStream {
     this.messageId = undefined;
     this.firstSequence = undefined;
     this.ephemeralMessageActive = false;
+    this.hasPublishedText = false;
+    this.hasPublishedThought = false;
     return id;
   }
 
@@ -176,7 +186,8 @@ export class HostedTextDeltaStream {
   async retract(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.pending = '';
+    this.pending = [];
+    this.pendingBytes = 0;
     await this.committing;
     const messageId = this.messageId;
     const fromSequence = this.firstSequence;
@@ -184,6 +195,8 @@ export class HostedTextDeltaStream {
     this.ordinal = 0;
     this.firstSequence = undefined;
     this.ephemeralMessageActive = false;
+    this.hasPublishedText = false;
+    this.hasPublishedThought = false;
     if (messageId === undefined || fromSequence === undefined) return;
     this.ephemeralBuffer?.dropUnsentForMessage(messageId);
     const authority = this.session.authority;
@@ -224,13 +237,35 @@ export class HostedTextDeltaStream {
 
   async delta(text: string): Promise<void> {
     if (!text) return;
-    this.messageId ??= randomUUID();
-    this.pending += text;
+    return this.push('text', text);
+  }
+
+  /**
+   * Streams model reasoning over the ephemeral ingest buffer when negotiated.
+   * Skipped when falling back to closed-schema durable `message.delta` records.
+   */
+  async thought(text: string): Promise<void> {
     if (
-      this.failed ||
-      this.firstSequence === undefined ||
-      Buffer.byteLength(this.pending, 'utf8') >= DELTA_MAX_BYTES
+      !text ||
+      this.ephemeralBuffer === undefined ||
+      this.ephemeralBuffer.isAbandoned
     )
+      return;
+    return this.push('thought', text);
+  }
+
+  private push(kind: HostedDeltaKind, text: string): Promise<void> {
+    this.messageId ??= randomUUID();
+    const tail = this.pending.at(-1);
+    if (tail && tail.kind === kind) {
+      tail.text += text;
+    } else {
+      this.pending.push({ kind, text });
+    }
+    this.pendingBytes += Buffer.byteLength(text, 'utf8');
+    const isFirstOfKind =
+      kind === 'thought' ? !this.hasPublishedThought : !this.hasPublishedText;
+    if (this.failed || isFirstOfKind || this.pendingBytes >= DELTA_MAX_BYTES)
       return this.flush();
     // Not awaited: text that arrives during a slow commit joins the next one.
     this.timer ??= setTimeout(
@@ -240,6 +275,7 @@ export class HostedTextDeltaStream {
         }),
       Math.max(0, this.nextCommitAt - performance.now()),
     );
+    return Promise.resolve();
   }
 
   /** Commits the buffered text. Rejects once any earlier commit has failed. */
@@ -247,16 +283,19 @@ export class HostedTextDeltaStream {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.committing = this.committing.then(async () => {
-      const text = this.pending;
-      if (!text) return;
-      this.pending = '';
+      if (this.pending.length === 0) return;
+      const entries = this.pending;
+      this.pending = [];
+      this.pendingBytes = 0;
       this.nextCommitAt = performance.now() + DELTA_WINDOW_MS;
-      await this.commitText(text);
+      for (const entry of entries) {
+        await this.commitText(entry.text, entry.kind);
+      }
     });
     return this.committing;
   }
 
-  private async commitText(text: string): Promise<void> {
+  private async commitText(text: string, kind: HostedDeltaKind): Promise<void> {
     let rest = text;
     while (rest.length > 0) {
       // Binary-search the longest prefix within the byte cap: walking one
@@ -282,12 +321,12 @@ export class HostedTextDeltaStream {
       ) {
         end -= 1;
       }
-      await this.commit(rest.slice(0, end));
+      await this.commit(rest.slice(0, end), kind);
       rest = rest.slice(end);
     }
   }
 
-  private async commit(text: string): Promise<void> {
+  private async commit(text: string, kind: HostedDeltaKind): Promise<void> {
     const messageId = this.messageId;
     if (messageId === undefined) return;
     const authority = this.session.authority;
@@ -303,19 +342,29 @@ export class HostedTextDeltaStream {
         },
         messageId,
         text,
+        kind,
       );
       if (deltaSeq > 0) {
         this.ordinal += 1;
         this.ephemeralMessageActive = true;
-        const isFirst = this.firstSequence === undefined;
+        const isFirst =
+          kind === 'thought'
+            ? !this.hasPublishedThought
+            : !this.hasPublishedText;
+        if (kind === 'thought') this.hasPublishedThought = true;
+        else this.hasPublishedText = true;
         this.firstSequence ??= Math.max(1, anchorSequence);
         if (isFirst) this.onFirstDelta?.();
         return;
       }
-      if (!this.ephemeralBuffer.isAbandoned || this.ephemeralMessageActive) {
+      if (
+        kind === 'thought' ||
+        !this.ephemeralBuffer.isAbandoned ||
+        this.ephemeralMessageActive
+      ) {
         return;
       }
-    } else if (this.ephemeralMessageActive) {
+    } else if (kind === 'thought' || this.ephemeralMessageActive) {
       return;
     }
     const activation = this.session.activation;
@@ -352,7 +401,8 @@ export class HostedTextDeltaStream {
       }),
       { class: 'harness', activation },
     );
-    const isFirst = this.firstSequence === undefined;
+    const isFirst = !this.hasPublishedText;
+    this.hasPublishedText = true;
     // The first delta's journal sequence keys the retraction range a later
     // restarted attempt publishes through `retract()`.
     this.firstSequence ??= receipt.firstSequence;

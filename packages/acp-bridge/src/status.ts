@@ -989,6 +989,11 @@ export interface ServeSessionShellTaskStatus {
   toolUseId?: string;
 }
 
+export interface ServeSessionMonitorRecentEvent {
+  at: number;
+  line: string;
+}
+
 export interface ServeSessionMonitorTaskStatus {
   kind: 'monitor';
   id: string;
@@ -999,10 +1004,14 @@ export interface ServeSessionMonitorTaskStatus {
   endTime?: number;
   runtimeMs: number;
   command: string;
+  cwd?: string;
   pid?: number;
   eventCount: number;
   lastEventTime: number;
+  maxEvents?: number;
+  idleTimeoutMs?: number;
   droppedLines: number;
+  recentEvents?: ServeSessionMonitorRecentEvent[];
   exitCode?: number;
   error?: string;
   ownerAgentId?: string;
@@ -1276,6 +1285,12 @@ export interface ServeSessionTasksStatus {
   scheduledTasks?: ServeSessionScheduledTaskStatus[];
 }
 
+export interface ServeSessionShellChildProcess {
+  pid: number;
+  command: string;
+  state?: string;
+}
+
 /**
  * Point-in-time detail for one running or retained shell task.
  *
@@ -1291,10 +1306,27 @@ export interface ServeSessionShellTaskRuntime {
    * "how much this task holds".
    */
   memoryBytes?: number;
+  /** Normalized active state code (`R`, `S`, `D`, `T`, `Z`) for the process tree. */
+  processState?: string;
+  /** Cumulative process-tree CPU time in milliseconds. */
+  cpuTimeMs?: number;
+  /** Bounded summary of descendant processes under the shell pid. */
+  childProcesses?: ServeSessionShellChildProcess[];
+  /** Total descendant process count (may exceed `childProcesses.length`). */
+  childProcessCount?: number;
+  /**
+   * Epoch ms when the process health sample was collected; reused on 2s cache
+   * hits so clients can distinguish fresh CPU readings from cached ones.
+   */
+  processSampledAt?: number;
+  /** Statically detected stdout redirection target hint from the command string. */
+  outputRedirectedTarget?: string;
   /** Size of the captured stdout/stderr file, in bytes. */
   outputBytes?: number;
   /** Epoch ms of the output file's last write. */
   outputModifiedAt?: number;
+  /** Age of the captured output at sample time, in milliseconds. */
+  outputAgeMs?: number;
   /**
    * Tail of the captured stdout/stderr, sanitized for display. Absent when
    * the file is missing or empty.

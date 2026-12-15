@@ -202,6 +202,7 @@ export interface CreateStandaloneSessionRequest {
   sessionId: string;
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
+  automaticMemory?: 'default' | 'off';
 }
 
 export interface CreateStandaloneChildSessionRequest
@@ -1297,6 +1298,7 @@ export class StandaloneSessionService {
       const other = await this.captureReversePersistedListVersions(
         runtime,
         reverseArchiveState,
+        archiveState,
         signal,
       );
       if (!other || (!other.missingArchive && !other.versions)) return;
@@ -1401,6 +1403,7 @@ export class StandaloneSessionService {
   private async captureReversePersistedListVersions(
     runtime: WorkspaceRuntime,
     archiveState: SessionArchiveState,
+    currentArchiveState: SessionArchiveState,
     signal?: AbortSignal,
   ): Promise<
     | {
@@ -1418,6 +1421,12 @@ export class StandaloneSessionService {
     if (await this.isMissingChatsDirectory(runtime, archiveState, signal)) {
       return { versions: undefined, missingArchive: true };
     }
+    const currentFresh = await this.readFreshPersistedListVersions(
+      runtime,
+      currentArchiveState,
+      signal,
+    );
+    if (currentFresh?.hasHealthyWatcher !== true) return undefined;
     let observed: PersistedListVersions | undefined;
     await listWorkspaceSessionsForResponse(
       runtime.bridge,
@@ -3822,6 +3831,9 @@ export class StandaloneSessionService {
           : {}),
         ...(request.approvalMode !== undefined
           ? { approvalMode: request.approvalMode }
+          : {}),
+        ...(request.automaticMemory !== undefined
+          ? { automaticMemory: request.automaticMemory }
           : {}),
       });
     } catch (error) {

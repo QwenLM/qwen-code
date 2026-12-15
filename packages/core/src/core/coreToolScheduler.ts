@@ -47,6 +47,7 @@ import {
   runWithHookExecutionOwner,
   type HookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
+import { withHookTerminalSequenceCondition } from '../hooks/hook-terminal-sequence.js';
 
 import {
   isShellResultDisplay,
@@ -182,6 +183,7 @@ import {
   persistPermissionOutcome,
 } from './permission-helpers.js';
 import {
+  canUsePortableApproval,
   evaluatePermissionFlow,
   getEffectivePermissionForConfirmation,
   getToolApprovalMode,
@@ -217,14 +219,13 @@ import {
   applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
   evaluateAutoMode,
-  getAutoModePermissionDeniedReason,
   prepareAutoModeEvaluation,
   recordAutoModeAllow,
   confirmAutomaticReviewOnAllow,
   shouldRequireAutoModeReviewForAllow,
-  shouldFirePermissionDeniedForAutoMode,
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
+import { runPermissionDeniedHooks } from '../permissions/permission-denied-hooks.js';
 import {
   formatDenialStateLog,
   isApproveOutcome,
@@ -1625,8 +1626,8 @@ interface CoreToolSchedulerOptions {
    * `awaiting_approval`.
    */
   readOnlyRefusalMessage?: string;
-  /** The terminal sequence a permission prompt's Notification hook returned. */
-  onPermissionPromptTerminalSequence?: (terminalSequence: string) => void;
+  /** Whether the batch still accepts terminal output from its permission hook. */
+  shouldEmitPermissionPromptTerminalSequence?: () => boolean;
 }
 
 // ─── Tool Concurrency Helpers ────────────────────────────────
@@ -3760,6 +3761,10 @@ export class CoreToolScheduler {
         }
       };
       const finalizedInPreToolUse = new Set<string>();
+      const portableApprovals = new WeakMap<
+        AnyToolInvocation,
+        Record<string, unknown>
+      >();
       const finishToolCall = (
         { request: reqInfo, tool: toolInstance }: PreparedCall,
         hook: Awaited<ReturnType<CoreToolScheduler['requestPreToolUse']>>,
@@ -3895,6 +3900,12 @@ export class CoreToolScheduler {
         }
         // Reset all validation retry counters for this tool since it passed validation
         this.clearRetryCountsForTool(reqInfo.name);
+        if (hook?.result.portableApproval) {
+          portableApprovals.set(
+            invocationOrError,
+            hook.result.portableApproval,
+          );
+        }
 
         return {
           status: 'validating',
@@ -4151,6 +4162,7 @@ export class CoreToolScheduler {
                   decision.reason?.trim() ||
                   `Tool "${reqInfo.name}" is denied by a Mod.`;
               } else if (decision.decision === 'ask') {
+                portableApprovals.delete(invocation);
                 if (flowResult.finalPermission === 'allow')
                   flowResult.finalPermission = 'ask';
                 if (decision.plugin !== undefined && !preToolUseAsk) {
@@ -4460,18 +4472,18 @@ export class CoreToolScheduler {
                 continue;
               }
             }
-            const outcome = applyAutoModeDecision(
-              decision,
+            const outcome = await runPermissionDeniedHooks(
               this.config,
-              denialState,
-              actionFingerprint,
-            );
-            if (
-              !this.config.getDisableAllHooks() &&
-              shouldFirePermissionDeniedForAutoMode(decision, outcome)
-            ) {
-              try {
-                await this.withToolApiTiming(reqInfo, async () =>
+              decision,
+              applyAutoModeDecision(
+                decision,
+                this.config,
+                denialState,
+                actionFingerprint,
+              ),
+              reqInfo.callId,
+              (reason) =>
+                this.withToolApiTiming(reqInfo, async () =>
                   runInRequestGoalContext(reqInfo, () =>
                     this.config
                       .getHookSystem?.()
@@ -4479,18 +4491,13 @@ export class CoreToolScheduler {
                         canonicalName,
                         toolParams,
                         reqInfo.callId,
-                        getAutoModePermissionDeniedReason(decision),
+                        reason,
                         signal,
                         reqInfo.callId,
                       ),
                   ),
-                );
-              } catch (hookError) {
-                debugLogger.warn(
-                  `PermissionDenied hook failed for tool ${reqInfo.callId}: ${hookError instanceof Error ? hookError.message : String(hookError)}`,
-                );
-              }
-            }
+                ),
+            );
             if (
               this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
             ) {
@@ -4817,7 +4824,16 @@ export class CoreToolScheduler {
               (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
                 autoModeFallbackRequiresHuman);
 
-            if (isNonInteractiveDeny) {
+            const portableAllow =
+              !preToolUseAsk &&
+              canUsePortableApproval(
+                this.config,
+                canonicalName,
+                flowResult,
+                portableApprovals.get(invocation),
+                toolParams,
+              );
+            if (isNonInteractiveDeny && !portableAllow) {
               const errorMessage =
                 planShellDecision.classification === 'unknown'
                   ? planShellDecision.noApprovalMessage
@@ -4893,6 +4909,10 @@ export class CoreToolScheduler {
                 continue;
               }
 
+              if (portableAllow && !hookResult.hasDecision) {
+                hookResult.hasDecision = true;
+                hookResult.shouldAllow = true;
+              }
               // A deny always applies. An allow never replaces a confirmation
               // the user must give (an interactive tool, a PreToolUse 'ask', or
               // an escalation from the deterministic destructive guard); under
@@ -5332,29 +5352,26 @@ export class CoreToolScheduler {
               void this.withToolApiTiming(
                 reqInfo,
                 () =>
-                  fireNotificationHook(
-                    messageBus,
-                    `Qwen Code needs your permission to use ${reqInfo.name}`,
-                    NotificationType.PermissionPrompt,
-                    'Permission needed',
-                    undefined,
-                    this.hookOwners.get(reqInfo.callId),
+                  withHookTerminalSequenceCondition(
+                    this.schedulerOptions
+                      .shouldEmitPermissionPromptTerminalSequence,
+                    () =>
+                      fireNotificationHook(
+                        messageBus,
+                        `Qwen Code needs your permission to use ${reqInfo.name}`,
+                        NotificationType.PermissionPrompt,
+                        'Permission needed',
+                        undefined,
+                        this.hookOwners.get(reqInfo.callId),
+                      ),
                   ),
                 undefined,
                 new PermissionNotificationTiming(),
-              )
-                .then(({ terminalSequence }) => {
-                  if (terminalSequence) {
-                    this.schedulerOptions.onPermissionPromptTerminalSequence?.(
-                      terminalSequence,
-                    );
-                  }
-                })
-                .catch((error) => {
-                  debugLogger.warn(
-                    `Permission prompt notification hook failed: ${error instanceof Error ? error.message : String(error)}`,
-                  );
-                });
+              ).catch((error) => {
+                debugLogger.warn(
+                  `Permission prompt notification hook failed: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              });
             }
           }
         } catch (error) {
@@ -9359,18 +9376,18 @@ export class CoreToolScheduler {
             continue;
           }
 
-          const outcome = applyAutoModeDecision(
-            decision,
+          const outcome = await runPermissionDeniedHooks(
             this.config,
-            denialState,
-            actionFingerprint,
-          );
-          if (
-            !this.config.getDisableAllHooks() &&
-            shouldFirePermissionDeniedForAutoMode(decision, outcome)
-          ) {
-            try {
-              await this.withToolApiTiming(pendingTool.request, async () =>
+            decision,
+            applyAutoModeDecision(
+              decision,
+              this.config,
+              denialState,
+              actionFingerprint,
+            ),
+            pendingTool.request.callId,
+            (reason) =>
+              this.withToolApiTiming(pendingTool.request, async () =>
                 runInRequestGoalContext(pendingTool.request, () =>
                   runWithHookExecutionOwner(
                     this.hookOwners.get(pendingTool.request.callId),
@@ -9381,19 +9398,14 @@ export class CoreToolScheduler {
                           pendingTool.request.name,
                           toolParams,
                           pendingTool.request.callId,
-                          getAutoModePermissionDeniedReason(decision),
+                          reason,
                           signal,
                           pendingTool.request.callId,
                         ),
                   ),
                 ),
-              );
-            } catch (hookError) {
-              debugLogger.warn(
-                `PermissionDenied hook failed for pending tool ${pendingTool.request.callId}: ${hookError instanceof Error ? hookError.message : String(hookError)}`,
-              );
-            }
-          }
+              ),
+          );
           if (!isActive()) return;
           if (!this.toolCalls.includes(pendingTool)) continue;
           if (

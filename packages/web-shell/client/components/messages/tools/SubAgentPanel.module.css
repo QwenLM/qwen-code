@@ -29,7 +29,11 @@
 }
 
 .desc {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--muted-foreground);
   flex: 1;
   overflow: hidden;
@@ -38,13 +42,21 @@
 }
 
 .toggle {
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   color: var(--muted-foreground);
   flex-shrink: 0;
 }
 
 .meta {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   color: var(--muted-foreground);
   flex-shrink: 0;
 }
@@ -61,7 +73,10 @@
 }
 
 .content {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.6;
   min-width: 0;
   max-width: 100%;
@@ -71,14 +86,20 @@
 .content pre {
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
 }
 
 .stream {
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
   max-height: 400px;
   overflow-y: auto;
@@ -111,7 +132,11 @@
   background: none;
   border: none;
   color: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   cursor: pointer;
   padding: 0 4px;
 }
@@ -127,7 +152,11 @@
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted-foreground);
@@ -225,7 +254,10 @@
   z-index: 5;
   color: var(--muted-foreground);
   background: var(--background);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   white-space: nowrap;
   pointer-events: none;

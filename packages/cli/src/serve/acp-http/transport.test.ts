@@ -623,10 +623,12 @@ class FakeBridge {
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };
   }
-  lastSessionTasksOptions: { includeWorkflows?: boolean } | undefined;
+  lastSessionTasksOptions:
+    | { includeWorkflows?: boolean; includeMonitorEvents?: boolean }
+    | undefined;
   async getSessionTasksStatus(
     sessionId: string,
-    opts?: { includeWorkflows?: boolean },
+    opts?: { includeWorkflows?: boolean; includeMonitorEvents?: boolean },
   ) {
     this.lastSessionTasksOptions = opts;
     return { sessionId, tasks: [] };
@@ -9335,17 +9337,28 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
   });
 
   it('dispatches _qwen/workspace/voice', async () => {
+    const getSpy = vi.spyOn(fakeWorkspace, 'getWorkspaceVoiceStatus');
     const connId = await initialize();
     const connStream = await openStream(connId);
-    const got = takeFrames(connStream, 1);
+    const got = takeFrames(connStream, 2);
     await new Promise((r) => setTimeout(r, 50));
     await post(connId, {
       jsonrpc: '2.0',
       id: 219,
       method: '_qwen/workspace/voice',
-      params: {},
+      params: { includeModels: false },
     });
-    const frames = (await got) as Array<{ id: number; result?: unknown }>;
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 220,
+      method: '_qwen/workspace/voice',
+      params: { includeModels: 'no' },
+    });
+    const frames = (await got) as Array<{
+      id: number;
+      result?: unknown;
+      error?: { code: number; message: string };
+    }>;
     expect(frames[0]).toMatchObject({
       id: 219,
       result: {
@@ -9354,6 +9367,14 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         enabled: false,
       },
     });
+    expect(getSpy).toHaveBeenCalledWith(expect.anything(), {
+      includeModels: false,
+    });
+    expect(frames[1]).toMatchObject({
+      id: 220,
+      error: { code: -32602 },
+    });
+    getSpy.mockRestore();
   });
 
   it('dispatches _qwen/workspace/voice/set', async () => {
@@ -10504,7 +10525,11 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 57,
         method: '_qwen/session/tasks',
-        params: { sessionId: 'sess-1', includeWorkflows: true },
+        params: {
+          sessionId: 'sess-1',
+          includeWorkflows: true,
+          includeMonitorEvents: true,
+        },
       });
       const frames = await takeFrames(await streamRes, 2);
       expect(frames[1]).toMatchObject({
@@ -10512,22 +10537,22 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       });
       expect(bridge.lastSessionTasksOptions).toEqual({
         includeWorkflows: true,
+        includeMonitorEvents: true,
       });
     });
 
-    it.each([
-      { sessionId: 'sess-1', taskId: 'bg_1', owned: true, valid: true },
-      { sessionId: 'sess-1', taskId: '', owned: true, valid: false },
-      { sessionId: 'sess-1', taskId: 123, owned: true, valid: false },
-      {
-        sessionId: 'other-session',
-        taskId: 'bg_1',
-        owned: false,
-        valid: false,
-      },
+    it.each<[string, unknown, unknown, boolean, boolean]>([
+      ['sess-1', 'bg_1', undefined, true, true],
+      ['sess-1', 'bg_1', 32768, true, true],
+      ['sess-1', 'bg_1', 0, true, false],
+      ['sess-1', 'bg_1', 1.5, true, false],
+      ['sess-1', 'bg_1', '8k', true, false],
+      ['sess-1', '', undefined, true, false],
+      ['sess-1', 123, undefined, true, false],
+      ['other-session', 'bg_1', undefined, false, false],
     ])(
-      '_qwen/session/task_runtime validates ownership and task id: $sessionId / $taskId',
-      async ({ sessionId, taskId, owned, valid }) => {
+      '_qwen/session/task_runtime validates ownership, task id, and tailBytes: %s / %s / %s',
+      async (sessionId, taskId, tailBytes, owned, valid) => {
         const read = vi.spyOn(bridge, 'getSessionTaskRuntime');
         const connId = await initialize();
         const streamRes = openStream(connId);
@@ -10543,19 +10568,33 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           jsonrpc: '2.0',
           id: 58,
           method: '_qwen/session/task_runtime',
-          params: { sessionId, taskId },
+          params: {
+            sessionId,
+            taskId,
+            ...(tailBytes !== undefined ? { tailBytes } : {}),
+          },
         });
         const frames = await takeFrames(await streamRes, 2);
         if (valid) {
           expect(frames[1]).toMatchObject({
             result: { sessionId, taskId, runtime: { outputTail: 'ready' } },
           });
-          expect(read).toHaveBeenCalledWith(sessionId, taskId);
+          expect(read).toHaveBeenCalledWith(
+            sessionId,
+            taskId,
+            ...(tailBytes !== undefined ? [{ tailBytes }] : []),
+          );
         } else {
           expect(frames[1]).toMatchObject({
             error: {
               code: -32602,
-              message: expect.stringContaining(owned ? 'taskId' : 'not owned'),
+              message: expect.stringContaining(
+                !owned
+                  ? 'not owned'
+                  : tailBytes !== undefined
+                    ? 'tailBytes'
+                    : 'taskId',
+              ),
             },
           });
           expect(read).not.toHaveBeenCalled();

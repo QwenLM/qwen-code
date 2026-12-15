@@ -637,7 +637,7 @@ Adding plain text to the model context applies only to a command hook's `stdout`
 
 Hook output supports three categories of fields:
 
-1. **Common Fields**: `continue`, `stopReason`, `suppressOutput`, `systemMessage`
+1. **Common Fields**: `continue`, `stopReason`, `suppressOutput`, `systemMessage`, `terminalSequence` (see [Terminal notifications from a hook](#terminal-notifications-from-a-hook))
 2. **Top-level Decision**: `decision`, `reason` (used by some events)
 3. **Event-specific Control**: `hookSpecificOutput` (must include `hookEventName`)
 
@@ -660,6 +660,18 @@ If a tool uses an Omni media policy while running or preparing its result, a hoo
   }
 }
 ```
+
+### Terminal notifications from a hook
+
+A hook runs without access to Qwen Code's terminal, so escape sequences it writes itself, for example to `/dev/tty`, do not reach the user. To show a desktop notification, set the window title or ring the bell, return the sequence in `terminalSequence` and Qwen Code writes it for the hook:
+
+```json
+{ "terminalSequence": "\u001b]777;notify;Qwen Code;Build finished\u0007" }
+```
+
+- The value may hold one or more OSC `0`, `1` or `2` (window and icon title), OSC `9` (iTerm2, ConEmu, Windows Terminal and WezTerm notifications), OSC `99` (Kitty), OSC `777` (Ghostty and urxvt) sequences and bare BEL characters. Each OSC sequence ends with BEL or ST. If the value contains anything else, the whole value is ignored.
+- It works on every event, including events that ignore the rest of a hook's output, such as `StopFailure`. Command hooks on `StopFailure`, `MessageDisplay` and `SessionDelete` run detached and their stdout is not read, so on those events only an HTTP hook can return it. When several hooks return it for one event, each value is checked and written on its own, so one invalid value does not drop the others.
+- The interactive terminal writes it while its UI is open. ACP clients receive it as a `qwen/notify/session/terminal-sequence` notification after the session registers its receiver. A `SessionStart` hook that runs during ACP initialization before registration still runs, but its sequence is dropped. Headless runs (`--prompt`), the OpenTUI renderer and the Hosted Harness ignore it, and so do async hooks.
 
 ### Individual Hook Event Details
 
@@ -1452,7 +1464,7 @@ To keep a session from being compacted while a long-running task is in progress:
 
 #### PermissionDenied
 
-**Purpose**: Runs when the AUTO-mode classifier blocks a tool call, including when repeated blocks make Qwen fall back to asking the user. It reports the denial and cannot approve or change the call. Qwen waits for the hooks before continuing; a hook failure is logged and does not change the outcome.
+**Purpose**: Runs when the AUTO-mode classifier blocks a tool call, including when repeated blocks make Qwen fall back to asking the user. It reports the denial and cannot approve or change the call, but it can tell the model that it may try the call again. Qwen waits for the hooks before continuing; a hook failure is logged and does not change the outcome.
 
 **Matcher**: Matches against the tool id, like the other tool events.
 
@@ -1472,7 +1484,18 @@ To keep a session from being compacted while a long-running task is in progress:
 
 **Output Options**:
 
-- **None** - PermissionDenied output and exit codes are ignored.
+- `hookSpecificOutput.retry`: `true` adds a note to the denied call's result telling the model it may try the call again if the user asked for that action. The denial itself stands, and the retry goes through the permission checks again; a retry with the same arguments asks for manual approval. The note is added if any hook returns `retry: true`.
+- `retry` is ignored when repeated blocks have already sent the call to the user for approval, and prompt hooks cannot set it.
+- The exit code and all other output do not change the denial.
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PermissionDenied",
+    "retry": true
+  }
+}
+```
 
 #### TodoCreated
 

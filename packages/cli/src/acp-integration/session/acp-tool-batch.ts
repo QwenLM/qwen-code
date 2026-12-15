@@ -138,7 +138,6 @@ export interface AcpToolBatchHost {
   continueRelatedAgent(
     args: Record<string, unknown>,
   ): ((succeeded: boolean) => void) | undefined;
-  sendTerminalSequence(terminalSequence: string): void;
   /** The session's own refusal of a call, e.g. a Goal tool it cannot own. */
   refuseToolCall(request: ToolCallRequestInfo): string | undefined;
 }
@@ -743,9 +742,7 @@ export async function runAcpToolBatch(
         ...(host.readOnlyRefusalMessage !== undefined && {
           readOnlyRefusalMessage: host.readOnlyRefusalMessage,
         }),
-        onPermissionPromptTerminalSequence: (sequence) => {
-          if (!closed) host.sendTerminalSequence(sequence);
-        },
+        shouldEmitPermissionPromptTerminalSequence: () => !closed,
       }),
       beforeToolLaunch: (request) => {
         const approval = states.get(request.callId)?.todoPlanApproval;
