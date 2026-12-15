@@ -246,7 +246,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'extension_batch_activation_v2', 'extension_activation_explicit_refresh',
  'extension_state',
  'workspace_settings', 'workspace_init', 'workspace_mcp_restart',
- 'session_recap', 'session_mod_rows', 'session_generation', 'session_btw', 'session_btw_stream', 'session_shell_command',
+ 'session_recap', 'session_recap_cached', 'session_mod_rows', 'session_generation', 'session_btw', 'session_btw_stream', 'session_shell_command',
  'standalone_sessions_v1', 'standalone_session_options_v1',
  'mcp_workspace_pool', 'mcp_pool_restart',
  'require_auth', 'allow_origin', 'auth_device_flow',
@@ -5129,33 +5129,39 @@ After persistence the session publishes `session_messages_deleted` with data `{s
 
 ### `POST /session/:id/recap`
 
-Capability tag: `session_recap`. Bridge → ACP extMethod `qwen/control/session/recap`.
+Capability tag: `session_recap`; automatic result reuse requires `session_recap_cached`. Bridge → ACP extMethod `qwen/control/session/recap`.
 
-Generate a one-sentence "where did I leave off" summary of the session. Wraps core's `generateSessionRecap` (`packages/core/src/services/sessionRecap.ts`), which runs a side-query against the fast model with tools disabled, `maxOutputTokens: 300`, and a strict `<recap>...</recap>` output format. The side-query reads the session's existing GeminiClient chat history and does **not** add to it.
+Generate a one-sentence "where did I leave off" summary of the session. Wraps core's `SessionRecapGenerator` (`packages/core/src/services/sessionRecap.ts`), which runs a side-query against the fast model with tools disabled, `maxOutputTokens: 300`, and a strict `<recap>...</recap>` output format. The generator filters the session's existing GeminiClient chat history to visible user/model text, keeps at most the 30 most recent messages, and bounds input text to 8192 UTF-8 bytes including instructions and language. It hashes that budgeted dialog into `contentVersion`, coalesces concurrent identical generations, and — only for `trigger: 'automatic'` — reuses the last successful result for the same dialog version and model/provider/language key. The side-query does **not** add to the chat history.
 
-Request body is ignored (send `{}` or empty). Non-strict mutation gate — posture mirrors `/session/:id/prompt` (the call costs tokens but mutates no state). No SSE event is published.
+Request body:
+
+```json
+{
+  "trigger": "automatic"
+}
+```
+
+`trigger` is optional; omit it (or send `{}`) to request a manual refresh, which never reads the completed cache and starts (or joins) a fresh generation. Any value other than `"automatic"` is treated as manual. Non-strict mutation gate — posture mirrors `/session/:id/prompt` (the call costs tokens but mutates no state). No SSE event is published.
 
 Response (200):
 
 ```json
 {
   "sessionId": "sess:42",
-  "recap": "Debugging the auth retry race. Next: add deterministic timing to the integration test."
+  "recap": "Debugging the auth retry race. Next: add deterministic timing to the integration test.",
+  "outcome": "success",
+  "contentVersion": "64-hex-sha256"
 }
 ```
 
-`recap` is `null` (a normal 200, not an error) when:
-
-- the session has fewer than two dialog turns yet,
-- the side-query returned no extractable `<recap>...</recap>` payload,
-- or any underlying model error occurred (the core helper is best-effort and never throws).
+`recap` is `null` (a normal 200, not an error) when the session has fewer than two visible dialog messages after filtering (or instructions exhaust the input budget), the model/provider is unavailable, the side-query returned no extractable `<recap>...</recap>` payload, generation failed, or the request was cancelled. The core helper is best-effort and never throws. Optional `outcome` is one of `success`, `insufficient_context`, `model_unavailable`, `generation_failed`, or `cancelled`; optional `contentVersion` identifies the effective budgeted dialog and is not derived from the model, provider, or generated text. Older daemons omit both fields.
 
 Errors:
 
 - `400 {code: 'invalid_client_id'}` — malformed `X-Qwen-Client-Id` header.
 - `404` — session unknown.
 
-Cancellation: **none in v1**. The route does not listen for HTTP client disconnect, no `AbortSignal` is plumbed into the bridge, and the ACP child runs the side-query to completion regardless of whether the caller has disconnected. The only ceilings are the bridge's 60s backstop timeout (`SESSION_RECAP_TIMEOUT_MS`) and the transport-closed race against ACP channel death. This is acceptable because recap is short (single-attempt, `maxOutputTokens: 300`, ~1–5s typical); a request-id-based cancel ext-method can plumb full end-to-end cancellation in a future release if the bandwidth cost ever justifies it.
+Cancellation: no HTTP-disconnect cancellation is plumbed through the bridge; the child uses a 55s generation deadline shorter than the bridge's 60s backstop timeout (`SESSION_RECAP_TIMEOUT_MS`), and disposing the live session cancels its in-flight shared work. The transport-closed race covers ACP channel death. HTTP disconnect stops waiting on the response but does not cancel shared child work; a request-id-based cancel ext-method can plumb full end-to-end cancellation in a future release if the bandwidth cost ever justifies it.
 
 ### `POST /session/:id/mod-row`
 

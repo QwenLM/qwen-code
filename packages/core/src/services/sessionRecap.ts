@@ -210,7 +210,9 @@ export class SessionRecapGenerator {
         (error instanceof Error && error.name === 'AbortError')
       )
         return { recap: null, outcome: 'cancelled', contentVersion };
-      debugLogger.debug('Recap generation failed');
+      debugLogger.warn(
+        `Recap generation failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
       return { recap: null, outcome: 'generation_failed', contentVersion };
     }
   }

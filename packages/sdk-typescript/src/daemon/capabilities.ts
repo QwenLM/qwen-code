@@ -429,7 +429,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // posture mirrors `/session/:id/prompt` (token cost, not state
   // mutation). The route returns `{sessionId, recap}` where `recap`
   // may be `null` for too-short histories or transient model failures
-  // (best-effort, never throws). SDK helper: `DaemonClient.recapSession`.
+  // (best-effort, never throws), plus optional `outcome` and
+  // `contentVersion`. `session_recap_cached` advertises automatic reuse by
+  // content version and concurrent generation coalescing. SDK helper:
+  // `DaemonClient.recapSession`.
   session_recap: { since: 'v1' },
   session_recap_cached: { since: 'v1' },
   // Daemon hosts `POST /session/:id/title/suggest`,
