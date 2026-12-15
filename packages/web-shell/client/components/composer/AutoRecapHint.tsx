@@ -13,7 +13,7 @@ export function AutoRecapHint({
   if (!recap) return null;
   return (
     <div className="min-w-0" data-web-shell-automatic-recap>
-      <RecapCard key={recap} recap={recap} {...actions} />
+      <RecapCard recap={recap} {...actions} />
     </div>
   );
 }

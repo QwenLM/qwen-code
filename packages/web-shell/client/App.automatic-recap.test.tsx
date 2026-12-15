@@ -291,6 +291,30 @@ describe('App automatic recap', () => {
     expect(getAutoRecap(container)).toBeNull();
   });
 
+  it('hides regeneration while session writes are blocked', async () => {
+    const { recap, container, rerender } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+      await recap.promise;
+    });
+    const regenerate = () =>
+      getAutoRecap(container)?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Regenerate recap"]',
+      );
+    expect(regenerate()).not.toBeNull();
+    mockConnection.loadingTranscript = true;
+    try {
+      rerender();
+      await flush();
+      expect(regenerate()).toBeNull();
+    } finally {
+      mockConnection.loadingTranscript = false;
+    }
+    rerender();
+    await flush();
+    expect(regenerate()).not.toBeNull();
+  });
+
   it.each(['idle', 'responding'] as const)(
     'dismisses a displayed automatic recap when a message is submitted while %s',
     async (state) => {

@@ -30459,7 +30459,7 @@ export function App({
                       <AutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
                         onDismiss={dismissAutoRecap}
-                        onRegenerate={runVisibleRecap}
+                        onRegenerate={isDisabled ? undefined : runVisibleRecap}
                       />
                       {effectiveComposerCollapsed && (
                         <CollapsedComposerBar

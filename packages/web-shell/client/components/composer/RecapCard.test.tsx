@@ -28,6 +28,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+function getToggle() {
+  return container.querySelector<HTMLButtonElement>('[aria-expanded]')!;
+}
+
 it('keeps the original nullable interface and resets on replacement', () => {
   const render = (recap: string | null) =>
     act(() => {
@@ -41,14 +45,78 @@ it('keeps the original nullable interface and resets on replacement', () => {
   expect(container.firstChild).toBeNull();
   render('First');
   expect(container.querySelector('[aria-label="Regenerate recap"]')).toBeNull();
-  const toggle = () =>
-    container.querySelector<HTMLButtonElement>('[aria-expanded]')!;
-  expect(toggle().getAttribute('aria-expanded')).toBe('false');
-  act(() => toggle().click());
-  expect(toggle().getAttribute('aria-expanded')).toBe('true');
+  expect(container.querySelector('button [role="status"]')).toBeNull();
+  const firstToggle = getToggle();
+  expect(firstToggle.getAttribute('aria-expanded')).toBe('false');
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    'Recap: First',
+  );
+  act(() => firstToggle.click());
+  expect(firstToggle.getAttribute('aria-expanded')).toBe('true');
   render('Second');
-  expect(toggle().textContent).toContain('Second');
-  expect(toggle().getAttribute('aria-expanded')).toBe('false');
+  expect(getToggle()).toBe(firstToggle);
+  expect(firstToggle.textContent).toContain('Second');
+  expect(firstToggle.getAttribute('aria-expanded')).toBe('false');
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    'Recap: Second',
+  );
+});
+
+it('resets its own disclosure and copy feedback when recap changes without remounting', async () => {
+  const render = (recap: string) =>
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <RecapCard recap={recap} onDismiss={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+  render('First');
+  const toggle = getToggle();
+  act(() => toggle.click());
+  vi.mocked(writeClipboardText).mockResolvedValueOnce(undefined);
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Copy"]')!
+      .click(),
+  );
+  expect(
+    container.querySelector('button[aria-label="Copied!"]'),
+  ).not.toBeNull();
+  render('Second');
+  expect(getToggle()).toBe(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(container.querySelector('button[aria-label="Copy"]')).not.toBeNull();
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    'Recap: Second',
+  );
+});
+
+it('ignores an in-flight copy result after the recap is replaced', async () => {
+  let finishCopy!: () => void;
+  vi.mocked(writeClipboardText).mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finishCopy = resolve;
+    }),
+  );
+  const render = (recap: string) =>
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <RecapCard recap={recap} onDismiss={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+  render('First');
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Copy"]')!
+      .click(),
+  );
+  render('Second');
+  await act(async () => finishCopy());
+  expect(container.querySelector('button[aria-label="Copied!"]')).toBeNull();
+  expect(container.querySelector('button[aria-label="Copy"]')).not.toBeNull();
 });
 
 it('copies the full text and supports retry without dispatching other actions', async () => {
@@ -67,20 +135,118 @@ it('copies the full text and supports retry without dispatching other actions', 
     ),
   );
   expect(container.querySelector('b')).toBeNull();
+  const toggle = getToggle();
+  act(() => toggle.click());
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(container.querySelector('button [role="status"]')).toBeNull();
   const copy = container.querySelector<HTMLButtonElement>(
-    '[aria-label="Copy"]',
+    'button[aria-label="Copy"]',
   )!;
   vi.mocked(writeClipboardText)
     .mockRejectedValueOnce(new Error('denied'))
     .mockResolvedValueOnce(undefined);
   await act(async () => copy.click());
   expect(copy.title).toBe('Could not copy content');
+  expect(container.querySelectorAll('[role="status"]')[1]?.textContent).toBe(
+    'Could not copy content',
+  );
   await act(async () => copy.click());
   expect(copy.title).toBe('Copied!');
+  expect(container.querySelectorAll('[role="status"]')[1]?.textContent).toBe(
+    'Copied!',
+  );
   expect(vi.mocked(writeClipboardText).mock.calls).toEqual([[recap], [recap]]);
-  expect(container.querySelector('[aria-expanded="false"]')).not.toBeNull();
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
   expect(onDismiss).not.toHaveBeenCalled();
   expect(onRegenerate).not.toHaveBeenCalled();
+});
+
+it('restarts the copy feedback window on repeated copies', async () => {
+  vi.useFakeTimers();
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <RecapCard recap="Text" onDismiss={vi.fn()} />
+        </I18nProvider>,
+      ),
+    );
+    vi.mocked(writeClipboardText).mockResolvedValue(undefined);
+    const copy = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Copy"], button[aria-label="Copied!"]',
+      )!;
+    await act(async () => copy().click());
+    expect(copy().getAttribute('aria-label')).toBe('Copied!');
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    await act(async () => copy().click());
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(
+      container.querySelector('button[aria-label="Copied!"]'),
+    ).not.toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1800);
+    });
+    expect(container.querySelector('button[aria-label="Copy"]')).not.toBeNull();
+  } finally {
+    act(() => {
+      vi.clearAllTimers();
+    });
+    vi.useRealTimers();
+  }
+});
+
+it('scrolls the expanded body with keyboard keys', () => {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <RecapCard recap={'Line\n'.repeat(20)} onDismiss={vi.fn()} />
+      </I18nProvider>,
+    ),
+  );
+  const toggle = getToggle();
+  const body = toggle.querySelector<HTMLSpanElement>(
+    'span[aria-hidden="true"]',
+  )!;
+  Object.defineProperty(body, 'clientHeight', {
+    value: 40,
+    configurable: true,
+  });
+  Object.defineProperty(body, 'scrollHeight', {
+    value: 400,
+    configurable: true,
+  });
+  const press = (key: string) => {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => toggle.dispatchEvent(event));
+    return event;
+  };
+  expect(press('ArrowDown').defaultPrevented).toBe(false);
+  expect(body.scrollTop).toBe(0);
+  act(() => toggle.click());
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(press('ArrowDown').defaultPrevented).toBe(true);
+  expect(body.scrollTop).toBe(20);
+  expect(press('PageDown').defaultPrevented).toBe(true);
+  expect(body.scrollTop).toBe(40);
+  expect(press('End').defaultPrevented).toBe(true);
+  expect(body.scrollTop).toBe(400);
+  expect(press('Home').defaultPrevented).toBe(true);
+  expect(body.scrollTop).toBe(0);
+  body.scrollTop = 100;
+  expect(press('ArrowUp').defaultPrevented).toBe(true);
+  expect(body.scrollTop).toBe(80);
+  act(() => toggle.click());
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(body.scrollTop).toBe(0);
 });
 
 it.each([
