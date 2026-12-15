@@ -540,6 +540,18 @@ describe('header and details surfaces share one parent-navigation policy', () =>
 
     expect(
       resolveParentNavigationWorkspaceFacts({
+        workspaces: [],
+        workspaceCapabilities: undefined,
+        connectionCapabilities: { workspaceCwd: '/conn-caps' },
+        connectionWorkspaceCwd: undefined,
+      }),
+    ).toEqual({
+      workspaceCatalogAdvertised: false,
+      primaryWorkspaceCwd: '/conn-caps',
+    });
+
+    expect(
+      resolveParentNavigationWorkspaceFacts({
         workspaces: [ws('/p', { primary: true })],
         workspaceCapabilities: undefined,
         connectionCapabilities: undefined,
@@ -589,6 +601,16 @@ describe('header and details surfaces share one parent-navigation policy', () =>
     ).toEqual({
       workspaceCatalogAdvertised: false,
       primaryWorkspaceCwd: undefined,
+    });
+    expect(
+      resolveParentNavigationWorkspaceFacts({
+        workspaces: [],
+        workspace: { capabilities: undefined },
+        connection: { capabilities: { workspaceCwd: '/conn-raw-caps' } },
+      }),
+    ).toEqual({
+      workspaceCatalogAdvertised: false,
+      primaryWorkspaceCwd: '/conn-raw-caps',
     });
   });
 
