@@ -5108,7 +5108,7 @@ export function createSessionControlPlane(
           return false;
         if (preceding && preceding.promptId === afterPromptId)
           await preceding.promise;
-        while (entry.modelBoundary.applying) await entry.modelBoundary.applying;
+        await entry.modelBoundary.waitForApplying();
         if (
           byId.get(sessionId) !== entry ||
           entry.closing ||
@@ -12237,8 +12237,7 @@ export function createSessionControlPlane(
                   }
                   return copy;
                 })();
-                while (entry.modelBoundary.applying)
-                  await entry.modelBoundary.applying;
+                await entry.modelBoundary.waitForApplying();
                 // Resolving attachments can yield; a quarantine that began
                 // meanwhile still refuses the prompt before it is sent.
                 assertChannelAdmitsPrompts(entry);
@@ -15592,29 +15591,19 @@ export function createSessionControlPlane(
         context?.clientId,
       );
       if (ModelTurnBoundary.requested(req)) {
-        return entry.modelBoundary.select(entry, req, async (change) => {
-          try {
+        return entry.modelBoundary.run(
+          entry,
+          req,
+          originatorClientId,
+          context,
+          () => {
             assertLivePromptEntry(sessionId, entry);
             if (entry.closing) throw new SessionNotFoundError(sessionId);
             assertChannelAdmitsPrompts(entry);
-          } catch (error) {
-            entry.events.publish({
-              type: 'model_switch_failed',
-              data: {
-                sessionId: entry.sessionId,
-                requestedModelId: req.modelId,
-                error: extractErrorMessage(error),
-              },
-              ...(originatorClientId ? { originatorClientId } : {}),
-            });
-            throw error;
-          }
-          const source =
-            originatorClientId && entry.clientIds.has(originatorClientId)
-              ? context
-              : undefined;
-          return bridgeApi.setSessionModel(sessionId, change, source);
-        });
+          },
+          (change, source) =>
+            bridgeApi.setSessionModel(sessionId, change, source),
+        );
       }
       const persistDefault =
         req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;

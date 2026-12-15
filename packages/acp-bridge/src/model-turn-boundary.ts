@@ -6,9 +6,10 @@ import type {
 import type { EventBus } from './eventBus.js';
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from './bridgeTypes.js';
 
-interface Owner {
+export interface ModelTurnBoundaryOwner {
   sessionId: string;
   events: EventBus;
+  clientIds?: { has(clientId: string): boolean };
   promptActive: boolean;
   goalTurnActive?: boolean;
   backgroundTurn?: unknown;
@@ -40,7 +41,7 @@ export class ModelTurnBoundary {
     };
   }
 
-  private publish(owner: Owner) {
+  private publish(owner: ModelTurnBoundaryOwner) {
     this.revision++;
     owner.events.publish({
       type: 'model_pending_changed',
@@ -55,8 +56,46 @@ export class ModelTurnBoundary {
     );
   }
 
+  async waitForApplying() {
+    while (this.applying) await this.applying;
+  }
+
+  run<TSource>(
+    owner: ModelTurnBoundaryOwner,
+    req: SetSessionModelRequest,
+    originatorClientId: string | undefined,
+    source: TSource,
+    precheck: () => void,
+    dispatch: (
+      change: SetSessionModelRequest,
+      source: TSource | undefined,
+    ) => Promise<SetSessionModelResponse>,
+  ): Promise<SetSessionModelResponse> {
+    return this.select(owner, req, async (change) => {
+      try {
+        precheck();
+      } catch (error) {
+        owner.events.publish({
+          type: 'model_switch_failed',
+          data: {
+            sessionId: owner.sessionId,
+            requestedModelId: req.modelId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          ...(originatorClientId ? { originatorClientId } : {}),
+        });
+        throw error;
+      }
+      const applySource =
+        originatorClientId && owner.clientIds?.has(originatorClientId)
+          ? source
+          : undefined;
+      return dispatch(change, applySource);
+    });
+  }
+
   select(
-    owner: Owner,
+    owner: ModelTurnBoundaryOwner,
     req: SetSessionModelRequest,
     dispatch: (
       change: SetSessionModelRequest,
@@ -96,7 +135,7 @@ export class ModelTurnBoundary {
     return this.start(apply);
   }
 
-  drain(owner: Owner) {
+  drain(owner: ModelTurnBoundaryOwner) {
     if (
       !this.pending ||
       owner.promptActive ||
