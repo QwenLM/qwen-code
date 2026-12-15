@@ -176,7 +176,7 @@ async function worktreeFixture(options?: {
     }),
   });
   const cleanup = async () => {
-    launcher.stop();
+    await launcher.stop();
     await rm(root, { recursive: true, force: true });
   };
   const followUp = (completion: 'first-turn' | 'sent' = 'first-turn') =>
