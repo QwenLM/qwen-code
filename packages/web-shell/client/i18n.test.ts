@@ -32,6 +32,13 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-
 import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
 import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
+import {
+  READ_ALOUD_MESSAGES_AR,
+  READ_ALOUD_MESSAGES_EN,
+  READ_ALOUD_MESSAGES_RU,
+  READ_ALOUD_MESSAGES_ZH,
+  READ_ALOUD_MESSAGES_ZH_TW,
+} from './read-aloud/messages';
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
 import { RU_PART3 } from './i18n-ru-part3';
@@ -600,6 +607,29 @@ describe('web-shell i18n catalog', () => {
     expect(zh('browserNotifications.reply', { text: 'Task' })).toBe(
       '回复：Task',
     );
+  });
+
+  it('keeps every read-aloud translation across all five locales', () => {
+    const keys = Object.keys(READ_ALOUD_MESSAGES_EN);
+    expect(keys.length).toBeGreaterThan(10);
+    for (const catalog of [
+      READ_ALOUD_MESSAGES_ZH,
+      READ_ALOUD_MESSAGES_ZH_TW,
+      READ_ALOUD_MESSAGES_RU,
+      READ_ALOUD_MESSAGES_AR,
+    ]) {
+      expect(Object.keys(catalog).sort()).toEqual([...keys].sort());
+    }
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    for (const key of keys) {
+      const english = en(key, { count: 3 });
+      const chinese = zh(key, { count: 3 });
+      expect(english).not.toBe(key);
+      expect(chinese).not.toBe(key);
+      expect(chinese).not.toBe(english);
+    }
+    expect(READ_ALOUD_MESSAGES_RU['readAloud.play']).toBe('Прочитать вслух');
   });
 
   it('keeps every local files translation in both locales (R1-11)', () => {

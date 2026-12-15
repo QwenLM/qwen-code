@@ -5,11 +5,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
-import {
-  type ArenaManager,
-  AgentStatus,
-  ArenaSessionStatus,
-} from '@qwen-code/qwen-code-core';
+import type { ArenaManager } from '@qwen-code/qwen-code-core';
+import { ArenaSessionStatus } from '@qwen-code/qwen-code-core/agents/arena/types.js';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import { arenaCommand } from './arenaCommand.js';
 import type {
   CommandContext,

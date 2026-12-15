@@ -356,7 +356,24 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // The four dismissal keys remain this PR's only delta in the inlined EN/ZH-CN
 // catalogs; RestartRecoveryPanel code remains outside the document entry and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_149_676;
+// Merging main 96f6b408b4e0 on top of the 8cd4d89b76e3 row measures
+// 2,149,421 injected JS bytes on Node 22.23.4 x64 (component CSS 1,964,180),
+// including this Care Mode branch's 264 JS bytes of stable attribute hooks
+// while all Care Mode CSS, copy, attribute and prop stay out of the transcript
+// entry. Merging main f9537b888cad on top of that row (#20403 spreadsheet
+// preview, #20481 async user questions, #20516 turn-header follow-ups) measures
+// 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
+// Merging main 3e4c2df18843 (#20632 smoke shortening, #20376 read-aloud TTS,
+// #20657 arrow-key scrolling, #20544 managed OTEL, #20455 Care Mode, #20524
+// previews, #20560 visuals, #20598 barrel-import wave 3, #20638 stabilization)
+// on top of the 96f6b408b4e0 + dismissal-keys row measures 2,151,539 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,967,718), +1,053 over the
+// 2,150,486 row above (main's 37 incoming commits plus this PR's four dismissal
+// keys in the inlined EN/ZH-CN catalogs; RestartRecoveryPanel code remains
+// outside the document entry). FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_151_539;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
