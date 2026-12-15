@@ -494,7 +494,7 @@ const CHAT_EDITOR_THEME = {
   '.cm-followup-ghost': {
     color: 'var(--chat-editor-text-dimmed, #666)',
     opacity: '0.72',
-    pointerEvents: 'none',
+    cursor: 'pointer',
     userSelect: 'none',
   },
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
@@ -4583,10 +4583,7 @@ export const ChatEditor = memo(
       </button>
     );
 
-    // Touch accept fills the textarea without submitting (desktop Tab
-    // semantics); Send with an empty input still submits the suggestion
-    // directly. The chip bar is the single touch accept surface — its
-    // content is its label — and it hides once the user starts typing.
+    // The touch chip fills the textarea without submitting and hides on typing.
     const mobileFollowupSuggestion =
       !disabled &&
       core.mobileComposer &&
