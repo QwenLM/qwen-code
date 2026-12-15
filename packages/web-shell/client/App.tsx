@@ -13842,10 +13842,10 @@ export function App({
           }
         }
         const draftProviders = connectionRef.current.providers;
-        // An omitted model lets the workspace new-thread policy apply while a
-        // separately selected reasoning effort is still applied after create.
-        const atWorkspaceDefault =
-          catalogWorkspaceCwd !== undefined &&
+        // Reapplying the effective workspace default would save it again,
+        // potentially overwriting a different default in user settings.
+        const useWorkspaceDefault =
+          !reasoningEffort &&
           draftProviders?.workspaceCwd === catalogWorkspaceCwd &&
           draftProviders?.current?.modelId === modelId;
         try {
@@ -13853,7 +13853,8 @@ export function App({
           // new-thread policy. Do not collapse that choice into an omission.
           const picked = explicitWelcomeSelection.current;
           const explicitDefault =
-            atWorkspaceDefault &&
+            useWorkspaceDefault &&
+            catalogWorkspaceCwd &&
             picked?.version === composerSourceVersionRef.current &&
             picked.modelId === modelId &&
             connectionRef.current.capabilities?.features?.includes(
@@ -13867,7 +13868,7 @@ export function App({
               : undefined;
           preparedSession = await createAndAttachSessionForPrompt({
             sessionActions,
-            modelId: startupConfig || atWorkspaceDefault ? undefined : modelId,
+            modelId: startupConfig || useWorkspaceDefault ? undefined : modelId,
             startupConfig,
             supportsSessionStartupConfig:
               connectionRef.current.capabilities?.features?.includes(

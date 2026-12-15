@@ -363,25 +363,16 @@ export async function createAndAttachSessionForPrompt({
       const reasoningOptions = {
         persistIfUnset: sessionContext?.kind !== 'standalone',
       };
-      try {
-        if (detachedSession) {
-          await detachedSession.setConfigOption(
-            'reasoning_effort',
-            reasoningEffort,
-            reasoningOptions,
-          );
-        } else {
-          await sessionActions.setReasoningEffort(
-            reasoningEffort,
-            reasoningOptions,
-          );
-        }
-      } catch (error) {
-        if (normalizedModelId !== undefined || isSupersededSessionLoad(error))
-          throw error;
-        warn(
-          '[WebShell] reasoning effort was not accepted by the workspace-selected model; continuing with its defaults:',
-          error,
+      if (detachedSession) {
+        await detachedSession.setConfigOption(
+          'reasoning_effort',
+          reasoningEffort,
+          reasoningOptions,
+        );
+      } else {
+        await sessionActions.setReasoningEffort(
+          reasoningEffort,
+          reasoningOptions,
         );
       }
     }

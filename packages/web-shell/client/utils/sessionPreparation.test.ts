@@ -289,31 +289,6 @@ describe('createAndAttachSessionForPrompt', () => {
     );
   });
 
-  it('keeps the policy-selected session when its reasoning effort is rejected', async () => {
-    const error = new Error('unsupported reasoning');
-    const warn = vi.fn();
-    const actions = createActions({
-      setReasoningEffort: vi.fn(async () => {
-        throw error;
-      }),
-    });
-
-    await expect(
-      prepareSession({
-        sessionActions: actions,
-        reasoningEffort: 'high',
-        warn,
-      }),
-    ).resolves.toHaveProperty('detachedSession', undefined);
-
-    expect(actions.releaseSession).not.toHaveBeenCalled();
-    expect(actions.clearSession).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(
-      '[WebShell] reasoning effort was not accepted by the workspace-selected model; continuing with its defaults:',
-      error,
-    );
-  });
-
   it('fails closed when the target model cannot be set for an explicit reasoning effort', async () => {
     const error = new Error('model failed');
     const warn = vi.fn();
