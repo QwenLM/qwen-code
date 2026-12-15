@@ -1200,17 +1200,18 @@ describe('HTTP Managed Session store', () => {
         );
       }
     }
-    // The first commit uploaded it; the next read it back once to list its
-    // references, and the four after that needed neither.
+    // The first commit uploaded it and promoted the committed bytes into the
+    // session's verified resource cache, so neither the later closure walks
+    // nor subsequent direct reads need an HTTP GET back to the store.
     expect(
       server.fetch.mock.calls.filter(
         ([url, init]) =>
           (init?.method ?? 'GET') === 'GET' &&
           requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
       ),
-    ).toHaveLength(1);
-    // Subsequent direct reads of the verified persisted resource hit the
-    // bounded LRU cache without extra HTTP GETs and return defensive copies.
+    ).toHaveLength(0);
+    // Subsequent direct reads of the committed resource hit the bounded LRU
+    // cache without extra HTTP GETs and return defensive copies.
     const cached1 = await session.resources.read(definitionRef);
     const originalFirstByte = cached1[0];
     cached1[0] = (originalFirstByte ?? 0) ^ 0xff;
@@ -1222,8 +1223,22 @@ describe('HTTP Managed Session store', () => {
           (init?.method ?? 'GET') === 'GET' &&
           requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     await session.close();
+    // On a cold reopen by a fresh session instance, the first read fetches
+    // once from the server and subsequent reads hit the verified cache.
+    const reopened = await open('harness-b', TOKEN_B);
+    const cold1 = await reopened.resources.read(definitionRef);
+    const cold2 = await reopened.resources.read(definitionRef);
+    expect(cold1.equals(cold2)).toBe(true);
+    expect(
+      server.fetch.mock.calls.filter(
+        ([url, init]) =>
+          (init?.method ?? 'GET') === 'GET' &&
+          requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
+      ),
+    ).toHaveLength(1);
+    await reopened.close();
   });
 
   afterEach(async () => {
@@ -8837,10 +8852,12 @@ describe('HTTP Managed Session store', () => {
         { class: 'trusted_entry' },
       );
       // Simulate the pre-closure-edge shape: the persisted bundle names a
-      // contributions child the store never uploaded.
+      // contributions child the store never uploaded, observed from a cold
+      // resource cache.
       (
         server as unknown as { resources: Map<string, unknown> }
       ).resources.delete(contributionsRef.resourceId);
+      (stores.resourceStore as unknown as { clear(): void }).clear();
       // A later commit whose closure reaches the legacy bundle resolves and
       // keeps the bundle in the census; the absent child is dropped, not fatal.
       const census = await (
