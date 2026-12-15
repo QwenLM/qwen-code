@@ -38,8 +38,18 @@ import {
   SessionActionSheet,
   type SessionActionSheetItem,
 } from './sidebar/SessionActionSheet';
-import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import {
+  SessionDetailsTooltip,
+  type SessionDetailsContentProps,
+} from './sidebar/SessionDetailsTooltip';
 import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
+import {
+  createSessionPrWorkspaceBindings,
+  type SessionPrActionHandlers,
+} from './sidebar/session-pr-actions';
+import { useSessionCatalogController } from '../session-catalog/session-catalog-hooks';
+import { useOptionalWorkspaceRuntime } from '../utils/workspace-context';
+import type { DaemonWorkspaceContextValue } from '../daemon/workspace/types';
 import {
   useAutofixPrOptional,
   type AutofixPrContextValue,
@@ -210,7 +220,13 @@ interface SessionPrHeaderStatusProps {
   compact: boolean;
   hidePrSummary?: boolean;
   actionClassName?: string;
+  standalone?: boolean;
+  readOnly?: boolean;
+  capabilityFeatures?: readonly string[];
+  prActions?: SessionPrActionHandlers;
   onOpen: () => void;
+  /** Absent on hosts that cannot force a daemon-side PR re-read. */
+  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
   onSendSyncFollowUp?: (
     targetSessionId: string,
@@ -218,12 +234,97 @@ interface SessionPrHeaderStatusProps {
   ) => Promise<void>;
 }
 
-export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
+function SessionPrHeaderStatusWithWorkspace({
+  workspace,
+  ...props
+}: SessionPrHeaderStatusProps & { workspace: DaemonWorkspaceContextValue }) {
+  const { refreshWorkspace } = useSessionCatalogController(workspace.client);
+  const { session, standalone = false, capabilityFeatures, onOpen } = props;
+  const features = capabilityFeatures ?? workspace.capabilities?.features;
+  const primaryWorkspaceCwd =
+    workspace.capabilities?.workspaces?.find((entry) => entry.primary)?.cwd ??
+    workspace.capabilities?.workspaceCwd ??
+    workspace.workspaceCwd;
+
+  const derived = useMemo(
+    () =>
+      createSessionPrWorkspaceBindings({
+        sessionId: session.sessionId,
+        sessionWorkspaceCwd: session.workspaceCwd,
+        workspaces: workspace.capabilities?.workspaces,
+        primaryWorkspaceCwd,
+        features,
+        standalone,
+        client: workspace.client,
+        refreshWorkspace: async (cwd) => {
+          refreshWorkspace(cwd);
+          onOpen();
+        },
+      }),
+    [
+      features,
+      onOpen,
+      primaryWorkspaceCwd,
+      refreshWorkspace,
+      session.sessionId,
+      session.workspaceCwd,
+      standalone,
+      workspace.capabilities?.workspaces,
+      workspace.client,
+    ],
+  );
+  const derivedReadOnly =
+    props.readOnly ??
+    (standalone ||
+      derived.scope.kind === 'untrusted' ||
+      derived.scope.kind === 'unknown');
+  const derivedRefreshPr =
+    props.onRefreshPr !== undefined
+      ? props.onRefreshPr
+      : derivedReadOnly
+        ? undefined
+        : derived.onRefreshPr;
+  const derivedPrActions =
+    props.prActions !== undefined
+      ? props.prActions
+      : derivedReadOnly
+        ? undefined
+        : derived.prActions;
+
+  return (
+    <SessionPrHeaderStatusView
+      {...props}
+      readOnly={derivedReadOnly}
+      onRefreshPr={derivedRefreshPr}
+      prActions={derivedPrActions}
+    />
+  );
+}
+
+export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus(
+  props: SessionPrHeaderStatusProps,
+) {
+  const workspace = useOptionalWorkspaceRuntime();
+  if (
+    workspace &&
+    (props.onRefreshPr === undefined || props.prActions === undefined)
+  ) {
+    return (
+      <SessionPrHeaderStatusWithWorkspace workspace={workspace} {...props} />
+    );
+  }
+  return <SessionPrHeaderStatusView {...props} />;
+});
+
+const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   session,
   label,
   compact,
   hidePrSummary = false,
   actionClassName,
+  readOnly = false,
+  onRefreshPr,
+  prActions,
   onOpen,
   onSendSyncFollowUp,
 }: SessionPrHeaderStatusProps) {
@@ -379,6 +480,9 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       label={label}
       time=""
       completedUnread={false}
+      readOnly={readOnly}
+      onRefreshPr={onRefreshPr}
+      prActions={prActions}
       openOnClick
       open={detailsOpen}
       onOpenChange={handleOpenChange}
@@ -438,6 +542,9 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
           label={label}
           time=""
           completedUnread={false}
+          readOnly={readOnly}
+          onRefreshPr={onRefreshPr}
+          prActions={prActions}
           showDetails
           actions={NO_SESSION_ACTIONS}
           returnFocusEl={summaryElement}

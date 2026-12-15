@@ -117,6 +117,14 @@ describe('useAppWorkspaceLiveState overview scope', () => {
       workspaceCwds: ['/w1'],
     });
 
+    render('event-inbox');
+    expect(result?.appLiveStateEnabled).toBe(true);
+    expect(result?.appLiveStateWorkspaceCwds).toEqual(['/w1']);
+    expect(liveStateCalls.at(-1)).toMatchObject({
+      enabled: true,
+      workspaceCwds: ['/w1'],
+    });
+
     render('settings');
     expect(result?.appLiveStateEnabled).toBe(false);
     expect(result?.appLiveStateWorkspaceCwds).toEqual([]);
