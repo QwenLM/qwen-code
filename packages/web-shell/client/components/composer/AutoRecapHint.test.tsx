@@ -2,6 +2,18 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { AutoRecapHint } from './AutoRecapHint';
+import { DaemonAutoRecapHint } from './DaemonAutoRecapHint';
+
+it('renders a shared recap with just the original props', () => {
+  const hint = renderToStaticMarkup(
+    <I18nProvider language="en">
+      <AutoRecapHint recap="Managed progress" onDismiss={() => {}} />
+    </I18nProvider>,
+  );
+  expect(hint).toContain('Managed progress');
+  expect(hint).toContain('aria-label="Dismiss recap"');
+  expect(hint).not.toContain('Next step');
+});
 
 function render(
   recap: string | null,
@@ -10,7 +22,7 @@ function render(
 ) {
   return renderToStaticMarkup(
     <I18nProvider language="zh-CN">
-      <AutoRecapHint
+      <DaemonAutoRecapHint
         recap={recap}
         inline={inline}
         suggestions={suggestions}
@@ -27,7 +39,10 @@ it('does not turn suggestions into a recap or add actions', () => {
   expect(hint).toContain('Done');
   expect(hint).toContain('下一步见输入框');
   expect(hint).not.toContain('Run tests');
-  expect(hint.match(/<button/g)).toHaveLength(1);
+  expect(hint.match(/<button/g)?.length).toBe(
+    render('Done', null).match(/<button/g)?.length,
+  );
+  expect(render('Done', null, ['Done'])).toContain('下一步见回复下方');
 });
 
 it('deduplicates only a complete normalized match', () => {

@@ -428,7 +428,7 @@ import {
   useHostFanout,
 } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
-import { AutoRecapHint } from './components/composer/AutoRecapHint';
+import { DaemonAutoRecapHint } from './components/composer/DaemonAutoRecapHint';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import {
   CollapsedComposerBar,
@@ -19236,13 +19236,11 @@ export function App({
   const [recapInputEmpty, setRecapInputEmpty] = useState(true);
   const handleComposerTextChange = useCallback(
     (text: string) => {
-      if ((text === '') !== (composerTextRef.current === '')) {
-        setRecapInputEmpty(text === '');
-      }
       composerTextRef.current = text;
       if (mobileComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
+      setRecapInputEmpty(text === '');
       updateNewSessionSuggestionInput(text);
       trackSendCompletionTarget(text);
     },
@@ -30271,7 +30269,7 @@ export function App({
                           </button>
                         </div>
                       )}
-                      <AutoRecapHint
+                      <DaemonAutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
                         suggestions={tailDisabled ? [] : followupSuggestions}
                         inline={

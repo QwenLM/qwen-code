@@ -4228,7 +4228,9 @@ function mockRecapAwayCycle() {
 async function triggerAutoRecap({
   supported = true,
   enabled = true,
+  draft,
 }: {
+  draft?: string;
   supported?: boolean;
   enabled?: boolean;
 } = {}): Promise<{
@@ -4250,6 +4252,9 @@ async function triggerAutoRecap({
   const returnFromAway = mockRecapAwayCycle();
   const { container, rerender } = renderApp();
   await flush();
+  if (draft !== undefined) {
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.(draft));
+  }
   returnFromAway();
   expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
     supported && enabled ? 1 : 0,

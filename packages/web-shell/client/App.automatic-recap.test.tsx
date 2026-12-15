@@ -48,19 +48,26 @@ describe('App automatic recap', () => {
     expect(visibleRecapTexts()).toEqual([]);
   });
 
-  it('keeps the recap when a draft hides the inline suggestion', async () => {
-    mockFollowup.inline = 'Run tests';
-    const { recap, container } = await triggerAutoRecap();
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
-      await recap.promise;
-    });
-    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
-    act(() => testState.latestChatEditorProps?.onInputTextChange?.(' '));
-    expect(getAutoRecap(container)?.textContent).toContain('Run tests');
-    act(() => testState.latestChatEditorProps?.onInputTextChange?.(''));
-    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
-  });
+  it.each(['', ' '])(
+    'respects the existing draft %j when an inline suggestion matches the recap',
+    async (draft) => {
+      mockFollowup.inline = 'Run tests';
+      const { recap, container } = await triggerAutoRecap({ draft });
+      await act(async () => {
+        recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
+        await recap.promise;
+      });
+      const hint = getAutoRecap(container);
+      if (draft) {
+        expect(hint?.textContent).toContain('Run tests');
+        expect(hint?.textContent).not.toContain('Next step');
+      } else {
+        expect(hint?.textContent).toBe('Next step in composer');
+        act(() => hint?.querySelector('button')?.click());
+        expect(getAutoRecap(container)).toBeNull();
+      }
+    },
+  );
 
   it('tracks ready suggestions without a second recap request', async () => {
     mockFollowup.followupSuggestions = ['Run tests', 'Review changes'];
