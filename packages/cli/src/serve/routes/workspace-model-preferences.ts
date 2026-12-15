@@ -19,7 +19,7 @@ import {
   SettingScope,
   type LoadedSettings,
 } from '../../config/settings.js';
-import { getGlobalQwenDirLite } from '../../config/storage-paths-lite.js';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import {
   sanitizeDaemonLogLine,
   writeStderrLine,
