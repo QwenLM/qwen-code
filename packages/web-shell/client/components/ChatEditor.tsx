@@ -138,6 +138,7 @@ import {
   ComposerVoiceControls,
   useComposerVoiceBridge,
 } from './composer/ComposerVoiceControls';
+import { useSimpleComposerPress } from './composer/useSimpleComposerPress';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
 import {
@@ -387,6 +388,7 @@ interface ChatEditorProps {
     'sessionId' | 'workspaceId' | 'workspaceCwd' | 'daemonBaseUrl'
   >;
   availableModels?: Array<{ id: string; label?: string }>;
+  onConnectModel?: () => void;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onSelectMode?: (mode: string) => void;
@@ -1005,6 +1007,7 @@ function ToolbarPopover({
   trigger,
   tooltip,
   modelRefresh,
+  onConnectModel,
   effortLabel,
   reasoningControls,
   compact = false,
@@ -1022,6 +1025,7 @@ function ToolbarPopover({
   trigger: ReactNode;
   tooltip?: ReactNode;
   modelRefresh?: ModelRefreshState;
+  onConnectModel?: () => void;
   effortLabel?: string;
   reasoningControls?: ReactNode;
   compact?: boolean;
@@ -1144,13 +1148,27 @@ function ToolbarPopover({
           overlayRoot={overlayRoot}
         />
       ))}
-      {visibleItems.length === 0 && pickerContext && (
-        <div className={styles.dropdownEmpty} role="status">
-          {searchQuery
-            ? t('model.noMatch', { query: searchQuery })
-            : t('model.none')}
-        </div>
-      )}
+      {visibleItems.length === 0 &&
+        pickerContext &&
+        (onConnectModel && !searchQuery ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full"
+            onClick={() => {
+              onOpenChange(false);
+              onConnectModel();
+            }}
+          >
+            {t('auth.connectModel')}
+          </Button>
+        ) : (
+          <div className={styles.dropdownEmpty} role="status">
+            {searchQuery
+              ? t('model.noMatch', { query: searchQuery })
+              : t('model.none')}
+          </div>
+        ))}
     </div>
   );
   // iOS zooms the page when a focused field is under 16px. The sheet also
@@ -1651,11 +1669,39 @@ function SlashCommandPanel({
     });
   }, [menu.items, menu.selectedIndex, mobile]);
 
-  // A rebuild is not the pointer leaving: keep the detail if its row survives.
+  // Opening the card and refreshing it after a rebuild must agree on what there
+  // is to show. `side` is excluded: it comes from row geometry at hover time.
+  const hoverPayload = useCallback(
+    (item: SlashMenuState['items'][number] | undefined) => {
+      if (!item) return null;
+      const display = resolveSlashItemDisplay(
+        item,
+        menu.kind,
+        commandsByName,
+        skillsByName,
+      );
+      const detail = item.detail?.trim() ? item.detail : undefined;
+      if (!detail && !display.extensionName) return null;
+      return {
+        label: display.detailLabel,
+        extensionName: display.extensionName,
+        detail,
+      };
+    },
+    [menu.kind, commandsByName, skillsByName],
+  );
+
+  // A rebuild is not the pointer leaving: keep the card while its row survives,
+  // with its payload re-derived so it cannot show pre-rebuild text.
   useEffect(() => {
-    if (!itemRefs.current.includes(hoverAnchorRef.current))
-      setHoverDetail(null);
-  }, [menu.items]);
+    const payload = hoverPayload(
+      menu.items[itemRefs.current.indexOf(hoverAnchorRef.current)],
+    );
+    setHoverDetail((current) => {
+      if (!payload || stacked) return null;
+      return current ? { ...current, ...payload } : current;
+    });
+  }, [menu.items, hoverPayload, stacked]);
 
   useLayoutEffect(() => {
     setCollisionBoundary(
@@ -1901,10 +1947,8 @@ function SlashCommandPanel({
                         onMouseEnter={(event) => {
                           if (mobile) return;
                           onSelect(index);
-                          const detail = item.detail?.trim()
-                            ? item.detail
-                            : undefined;
-                          if ((!detail && !display.extensionName) || stacked) {
+                          const payload = hoverPayload(item);
+                          if (!payload || stacked) {
                             setHoverDetail(null);
                             return;
                           }
@@ -1928,12 +1972,7 @@ function SlashCommandPanel({
                                 : rowRect.top - top >= bottom - rowRect.bottom
                                   ? 'top'
                                   : 'bottom';
-                          setHoverDetail({
-                            label: display.detailLabel,
-                            extensionName: display.extensionName,
-                            detail,
-                            side,
-                          });
+                          setHoverDetail({ ...payload, side });
                         }}
                         onMouseDown={(event) => {
                           onPanelInteractStart?.();
@@ -2109,6 +2148,7 @@ export const ChatEditor = memo(
       modelRefresh,
       modelPickerScope,
       availableModels = [],
+      onConnectModel,
       unavailableModels,
       mountUnavailableModelTooltip,
       onSelectMode,
@@ -3200,6 +3240,28 @@ export const ChatEditor = memo(
     // must stay usable throughout (mobile/simple have no other composer exit).
     const cancelPreparing = isPreparing || core.pendingImageBatchCount > 0;
     const composerPreparing = cancelPreparing || core.submitPreparing;
+    const simpleIdle =
+      isSimple && !core.hasContent && !isRunning && !composerPreparing;
+    const simpleEditing =
+      isSimple &&
+      isMobile &&
+      !voiceActive &&
+      (mobileFocused || Boolean(core.mobileComposer?.value));
+    const canHold =
+      simpleIdle &&
+      core.mobileComposer?.value === '' &&
+      !mobileFocused &&
+      !core.disabled &&
+      showVoiceToolbarAction &&
+      voiceBridge.voiceAvailable &&
+      typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+      typeof AudioContext !== 'undefined';
+    const press = useSimpleComposerPress(
+      canHold,
+      voiceTarget?.ownerKey,
+      voiceButtonRef,
+      focusComposer,
+    );
     // With an empty draft during a run the submit button doubles as the Stop
     // control; finalization must not take that affordance away.
     const submitLoading = composerPreparing && !stopAffordance;
@@ -3338,7 +3400,9 @@ export const ChatEditor = memo(
           : getModelDisplayName(currentModel)))
       : '';
     const { modelLabel, modelLabelReady } = resolveToolbarModelLabel({
-      currentModelLabel,
+      currentModelLabel: onConnectModel
+        ? t('auth.connectModel')
+        : currentModelLabel,
       lastConfirmedModelLabel,
     });
     const effortLabel = !reasoning?.enabled
@@ -4294,6 +4358,7 @@ export const ChatEditor = memo(
               open={modelDropdownOpen}
               items={modelItems}
               modelRefresh={modelRefresh}
+              onConnectModel={onConnectModel}
               activeId={currentModel}
               onOpenChange={(open) => {
                 setModelDropdownOpen(open);
@@ -4560,7 +4625,10 @@ export const ChatEditor = memo(
     );
     const primaryInput = (
       <>
-        <div className={styles.editorArea}>
+        <div
+          className={styles.editorArea}
+          data-web-shell-hold-to-talk={canHold || undefined}
+        >
           {core.shellMode && (
             <span className={styles.shellPrefix} aria-hidden="true">
               !
@@ -4598,7 +4666,12 @@ export const ChatEditor = memo(
                       slashDetailRef.current?.contains(nextTarget)));
                 core.mobileComposer?.onBlur(event, { keepSlashMenu });
               }}
-              placeholder={core.mobileComposer.placeholder}
+              placeholder={
+                canHold &&
+                core.mobileComposer.placeholder === t('editor.placeholder')
+                  ? t('composerMobile.tapOrHold')
+                  : core.mobileComposer.placeholder
+              }
               // `disabled` makes the browser drop focus on the populated value
               // while a first prompt prepares, closing the keyboard before the
               // composer can clear and blur it. `readOnly` keeps focus; the
@@ -4627,11 +4700,7 @@ export const ChatEditor = memo(
           <div
             ref={toolbarRightRef}
             className={styles.toolbarRight}
-            data-web-shell-simple-idle={
-              isSimple && !core.hasContent && !isRunning && !composerPreparing
-                ? ''
-                : undefined
-            }
+            data-web-shell-simple-idle={simpleIdle ? '' : undefined}
           >
             {isMobile &&
               !isSimple &&
@@ -4687,11 +4756,7 @@ export const ChatEditor = memo(
                       ?.focus();
                   }}
                   isSimple={isSimple}
-                  hideSimpleVoice={
-                    isSimple &&
-                    (core.hasContent || isRunning || composerPreparing) &&
-                    !voiceActive
-                  }
+                  hideSimpleVoice={isSimple && !simpleIdle && !voiceActive}
                   disabled={disabled}
                   onVoiceActiveChange={setVoiceActive}
                   onVoiceAvailableChange={voiceBridge.setVoiceAvailable}
@@ -5493,7 +5558,11 @@ export const ChatEditor = memo(
                 </button>
               </div>
             )}
-            <div className={styles.inputRow}>
+            <div
+              className={styles.inputRow}
+              data-web-shell-simple-editing={simpleEditing || undefined}
+              {...press}
+            >
               {isSimple && renderAddMenu()}
               {primaryInput}
             </div>

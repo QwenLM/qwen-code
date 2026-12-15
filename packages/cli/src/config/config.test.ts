@@ -1671,10 +1671,14 @@ describe('loadCliConfig', () => {
     );
   });
 
-  it('derives skillListingMode: default names, full opt-out, bare/safe forced full', async () => {
+  it('derives skillListingMode: default full, names opt-in, bare/safe forced full', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
     await loadCliConfig({}, argv);
+    expect(
+      mockConfigConstructorParams.mock.lastCall?.[0].skillListingMode,
+    ).toBe('full');
+    await loadCliConfig({ skills: { listing: 'names' } }, argv);
     expect(
       mockConfigConstructorParams.mock.lastCall?.[0].skillListingMode,
     ).toBe('names');
