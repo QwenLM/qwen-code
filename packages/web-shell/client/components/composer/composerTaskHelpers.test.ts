@@ -86,6 +86,14 @@ describe('composerTaskHelpers', () => {
       'echo $(date; uptime)',
     );
     expect(formatShellTaskSummary('echo a\\;b')).toBe('echo a\\;b');
+    expect(
+      formatShellTaskSummary(
+        'export PATH=${HOME}/bin:$PATH && node script.js --case sensitive --select all',
+      ),
+    ).toBe('node script.js --case sensitive --select all');
+    expect(
+      formatShellTaskSummary('cd /repo && node scripts/if.mjs && echo done'),
+    ).toBe('node scripts/if.mjs');
   });
 
   it('fails closed to the whole command for grouping, loops, and line continuations it cannot model', () => {

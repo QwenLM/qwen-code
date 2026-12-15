@@ -128,13 +128,15 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     const descId = chip.getAttribute('aria-describedby');
     expect(descId).toBeTruthy();
     const srNode = document.getElementById(descId!);
-    expect(srNode?.textContent).toContain('1 shell');
-    expect(srNode?.textContent).toContain('Watch PR #20346 CI');
+    expect(srNode?.textContent).toContain('2h 41m');
     expect(srNode?.textContent).toContain(
       'Main chat idle · background task running',
     );
+    expect(srNode?.textContent).not.toContain('Watch PR #20346 CI');
     expect(
-      getByRole(container!, 'button', { name: /1 shell/ }).textContent,
+      getByRole(container!, 'button', {
+        name: '1 shell · Watch PR #20346 CI',
+      }).textContent,
     ).toContain('Watch PR #20346 CI');
 
     // Advance clock by 1 minute and confirm live timer updates smoothly.
@@ -378,6 +380,7 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
       '[data-testid="composer-task-confirm-stop"]',
     )!;
     confirmBtn.focus();
+    expect(document.activeElement).toBe(confirmBtn);
     await act(async () => {
       confirmBtn.click();
       await Promise.resolve();
@@ -387,6 +390,57 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     expect(document.activeElement).toBe(
       container!.querySelector('[data-kind="workflow"]'),
     );
+  });
+
+  it('keeps focus on Confirm stop when another task finishes stopping concurrently', async () => {
+    let resolveShellStop!: () => void;
+    const blockingWorkflow = makeWorkflow({
+      id: 'wf-confirm-stable',
+      isBackgrounded: false,
+    });
+    const shell = makeShell({ id: 'bg-concurrent-stop' });
+    const onCancelTask = vi.fn((task: { kind: string }) =>
+      task.kind === 'shell'
+        ? new Promise<void>((resolve) => {
+            resolveShellStop = resolve;
+          })
+        : Promise.resolve(),
+    );
+    mount(
+      <ComposerTaskChips
+        tasks={[shell, blockingWorkflow]}
+        includeAgents
+        onSelectTask={vi.fn()}
+        onCancelTask={onCancelTask}
+      />,
+    );
+
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-stop"][data-stop-kind="shell"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-stop"][data-stop-kind="workflow"]',
+        )!
+        .click();
+    });
+    const confirmBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-confirm-stop"]',
+    )!;
+    confirmBtn.focus();
+    expect(document.activeElement).toBe(confirmBtn);
+    await act(async () => {
+      resolveShellStop();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(confirmBtn);
   });
 
   it('requires two-step confirmation on the expanded list row surface for blocking tasks', async () => {

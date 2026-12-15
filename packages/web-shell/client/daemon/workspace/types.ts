@@ -114,6 +114,7 @@ import type {
   DaemonSessionExportFormat,
   DaemonSessionExportResult,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonUsageDashboard,
@@ -777,6 +778,10 @@ export interface DaemonWorkspaceActions
   ): Promise<DaemonMcpConfigMutationResult>;
 
   // Daemon status (read-only)
+  loadDaemonStatus(
+    detail: 'health',
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusHealthReport>;
   loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
     options?: DaemonStatusRequestOptions,

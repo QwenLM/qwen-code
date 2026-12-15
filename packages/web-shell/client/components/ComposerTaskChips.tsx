@@ -281,8 +281,13 @@ export const ComposerTaskChips = forwardRef<
     }
   }, [confirmingStopKey, groups, openKind]);
 
+  const prevConfirmingStopKeyRef = useRef<string | null>(null);
+
   useLayoutEffect(() => {
+    const prevConfirming = prevConfirmingStopKeyRef.current;
+    prevConfirmingStopKeyRef.current = confirmingStopKey;
     if (confirmingStopKey) {
+      if (prevConfirming === confirmingStopKey) return;
       const cancelButton =
         rootRef.current?.querySelector<HTMLButtonElement>(
           '[data-testid="composer-task-cancel-confirm"]',
@@ -824,14 +829,15 @@ export const ComposerTaskChips = forwardRef<
           const backgroundIdleSingle = Boolean(
             isSingleBackground && mainPromptIdle && single && isMoving(single),
           );
-          const descId = isSingleLocal
-            ? `${descIdPrefix}-${group.kind}`
-            : undefined;
-          const srText =
+          const srName =
+            isSingleLocal && singleSummary
+              ? [t(LABEL_KEYS[group.kind][0], { count: 1 }), singleSummary]
+                  .filter(Boolean)
+                  .join(' · ')
+              : undefined;
+          const srDetail =
             isSingleLocal && singleSummary
               ? [
-                  t(LABEL_KEYS[group.kind][0], { count: 1 }),
-                  singleSummary,
                   singleDuration,
                   backgroundIdleSingle
                     ? t('bgStatus.composer.backgroundIdleAria')
@@ -839,6 +845,10 @@ export const ComposerTaskChips = forwardRef<
                 ]
                   .filter(Boolean)
                   .join(' · ')
+              : undefined;
+          const descId =
+            isSingleLocal && srDetail
+              ? `${descIdPrefix}-${group.kind}`
               : undefined;
           const chip = (
             <button
@@ -863,7 +873,7 @@ export const ComposerTaskChips = forwardRef<
                     : undefined
               }
               aria-haspopup={multiple ? 'true' : undefined}
-              aria-label={isSingleLocal ? srText : undefined}
+              aria-label={srName}
               aria-describedby={descId}
               title={
                 single?.kind === 'remote-run'
@@ -927,9 +937,9 @@ export const ComposerTaskChips = forwardRef<
           return (
             <span key={group.kind} className={styles.chipWrap}>
               {chip}
-              {descId && srText && (
+              {descId && srDetail && (
                 <span id={descId} className="sr-only">
-                  {srText}
+                  {srDetail}
                 </span>
               )}
               {!multiple &&

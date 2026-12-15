@@ -49,7 +49,7 @@
   - `resolveLastChatTimestamp(session)` 按 `session.lastUserPromptAt ?? session.recencyAt` 解析主对话时间基准，绝不回退到维护型时间戳。
 - **`WebShellSidebar.tsx`（净增 `<= 40` 行）与 `WebShellSidebar.module.css`**：
   - 保留原有左侧状态圆点（`data-web-shell-session-background-running`、`data-web-shell-session-running`、未读优先级与 hover CSS 规则）。
-  - 在标题/元信息邻近位置增加紧凑的非 hover 双通道状态标记（`data-web-shell-session-background-tag="background-only" | "concurrent"`，`role="img"` 配无障碍名称）；详览行中它独占末尾网格列，使 meta 槽保持在首行而不会自动落到隐式第三行，并在静止时预留 hover 操作宽度：
+  - 在标题/元信息邻近位置增加紧凑的非 hover 双通道状态标记（`data-web-shell-session-background-tag="background-only" | "concurrent"`，`role="img"` 配无障碍名称）；详览行中它独占末尾网格列，使 meta 槽保持在首行而不会自动落到隐式第三行（触屏 action-sheet 的次级元信息与分隔线同步跨越 `1 / 4`），并在静止时预留 hover 操作宽度：
     - `background-only`（主对话空闲 + 后台运行）：渲染紧凑琥珀色徽标（终端图标 + 短文案 `后台` / `BG`），配完整 `aria-label` 与 `title`（`主对话空闲 · 后台任务运行中`），触屏、移动端、窄屏及详览行无需 hover 即可辨识。
     - `concurrent-background`（主对话运行中 + 同时存在后台任务）：在移动端/详览行增加紧凑次级 `+后台` / `+BG` 徽标，避免左侧圆点被主对话运行态占用后丢失后台任务信息。
 - **`SessionDetailsTooltip.tsx`**：
@@ -61,7 +61,7 @@
 ### 2. `ComposerTaskChips` 升级：单任务摘要、实时走秒与行内快捷停止
 
 - **新建辅助模块** `packages/web-shell/client/components/composer/composerTaskHelpers.ts`：
-  - `formatShellTaskSummary(command, description)`：优先使用与原始命令不同的 `description.trim()`；否则以支持引号、转义、`$(...)` 命令替换的片段扫描器剥离前导空行、注释行与 `export ...`、`set -...`、`shopt ...`、`umask ...`、`cd ... &&`、前导环境变量赋值等样板片段，完整保留 `echo $(date; uptime)`、`echo a\;b` 这类命令；未建模的分组、循环或反斜杠续行按 fail-closed 返回折叠空白后的完整命令。
+  - `formatShellTaskSummary(command, description)`：优先使用与原始命令不同的 `description.trim()`；否则以支持引号、转义、`${...}` 参数展开与 `$(...)` 命令替换的片段扫描器剥离前导空行、注释行与 `export ...`、`set -...`、`shopt ...`、`umask ...`、`cd ... &&`、前导环境变量赋值等样板片段，完整保留 `echo $(date; uptime)`、`echo a\;b` 与 `export PATH=${HOME}/bin:$PATH && node script.js --case sensitive` 这类命令；未建模的分组、命令首词控制关键字/循环或反斜杠续行按 fail-closed 返回折叠空白后的完整命令。
   - `getComposerTaskTitle(task)`：统一计算 shell、monitor、agent、workflow、跨会话与远端运行任务的可读摘要。
   - `canStopComposerTask(task)` 与 `requiresStopConfirmation(task)`：判定可停止任务（运行中的 shell/monitor、running/paused 的 agent、running/pausing/paused 的 workflow）与阻塞主回合的前台子代理/工作流（`(kind === 'agent' || kind === 'workflow') && isBackgrounded === false`）。
   - `isBackgroundChipTask(task)`：识别后台任务单胶囊（shell、monitor 或 `isBackgrounded === true` 的 agent/workflow），使其紧凑 `后台 / BG` 徽标在空闲与流式回合切换时保持等宽零水平位移，并在 `mainPromptIdle` 为真且任务实际运动中（`running`/`pausing`）时切换为醒目琥珀高亮。
@@ -70,7 +70,7 @@
 - **`ComposerTaskChips.tsx` 与 `ComposerTaskChips.module.css`**：
   - 新增可选 props：`onCancelTask?: (task: ComposerChipTask) => Promise<void> | void` 与 `mainPromptIdle?: boolean`。
   - 只要存在运行中的单任务胶囊，或展开列表内有运行中任务，即订阅 `useSharedNow` 平滑走秒。
-  - 单任务胶囊（非 waiting 态）直接展示：类别图标 + 单行省略摘要（`overflow: hidden; text-overflow: ellipsis; white-space: nowrap`，全文与任务类别通过 `aria-describedby` + `sr-only`、`aria-label` 与 `title` 暴露）+ 实时计时；后台任务单胶囊展示紧凑 `后台 / BG` 标识，当 `mainPromptIdle` 为真且任务在运动时以琥珀色高亮并附带 `data-background-idle="true"`，回合启停时不引发胶囊水平跳动，暂停态任务不会被播报为运行中。
+  - 单任务胶囊（非 waiting 态）直接展示：类别图标 + 单行省略摘要（`overflow: hidden; text-overflow: ellipsis; white-space: nowrap`，任务类别与完整摘要通过 `aria-label` 与 `title` 暴露，不重复的时长/空闲语境通过 `aria-describedby` + `sr-only` 补充）+ 实时计时；后台任务单胶囊展示紧凑 `后台 / BG` 标识，当 `mainPromptIdle` 为真且任务在运动时以琥珀色高亮并附带 `data-background-idle="true"`，回合启停时不引发胶囊水平跳动，暂停态任务不会被播报为运行中。
   - 多任务合并胶囊（`count > 1`）保持 `2 shells` / `2 workflows` 计数格式，展开列表每行展示优化摘要、实时计时与行内停止按钮。
   - 行内快捷停止按钮：
     - 单任务胶囊旁作为同组兄弟按钮渲染（避免非法嵌套 `<button>`），展开列表每行尾部同步提供。
@@ -87,7 +87,7 @@
   - `ShellDetailsOpenerProvider` 使 `App.tsx` 可将 `openShellPanel` 向下提供给 `SplitView` 内的 `ChatPane`，无需修改 `SplitView.tsx`。
 - **新建组件** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx`（含 `.module.css` 与 `.transcript-stub.tsx`）及共享解析模块 `backgroundShellMeta.ts`：
   - `parseBackgroundShellMeta(tool)`（位于 `backgroundShellMeta.ts`，与 transcript stub 共享）基于 `backgroundShellTaskId(tool)` 提取 `taskId`、`pid`（来自当前 `Background shell <id> started (pid …).` 横幅或旧版头部元信息）与 `outputFile`（旧版 `output file:` / `Output snapshot ...:` 头部）。
-  - `filterBackgroundShellOutput(rawOutput, taskId)`（位于 `BackgroundShellCard.tsx`）仅对 `trim` 后的副本做锚定整行匹配（`To inspect: ...`、`Status file: ...`、裸 `Process has already exited` 或其 `task_stop` 指导后缀、裸 `Background tasks dialog|pill`、裸 `↓ +`）与裸生产者横幅（`Background shell <id> started (pid …).`、`Promoted to background: <id>`），移除旧版信封元数据；对真实输出保留原始缩进、空行、`pid: 4242`、`output file: ...` 等形似元信息行及行内的 CLI 样式短语，除非整段载荷确为该元信息信封。渲染的剩余输出、摘要/title 与输出文件路径均经过 `sanitizeControlChars`，转义 ANSI/回车与 bidi 控制字符。
+  - `filterBackgroundShellOutput(rawOutput, taskId)`（位于 `BackgroundShellCard.tsx`）仅对 `trim` 后的副本做精确生产者模式匹配（`To inspect: /tasks...`、`To check whether this process is still running, ...`、`To stop the now-background process: ...`、`Status: running|completed|failed|settled. PID: ...`、裸 `Process has already exited` 或其 `task_stop` 指导后缀、裸 `Background tasks dialog|pill`、裸 `↓ +`）与裸生产者横幅（`Background shell <id> started (pid …).`、`Promoted to background: <id>`），仅在整段载荷确为已知元信息信封时移除旧版与 `status file:` 元数据；对真实输出保留原始缩进、空行、`pid: 4242`、`output file: ...`、`status file: ...`、`Status: 200 OK` 等形似元信息行及行内的 CLI 样式短语。渲染的剩余输出、摘要/title 与输出文件路径均经过 `sanitizeControlChars`，转义 ANSI/回车与 bidi 控制字符。
   - 交互模式展示：
     - 来自 `useShellDetails()?.getTask(taskId)` 的实时状态徽章：`running`（运行中 + `useSharedNow` 实时耗时）、`completed`（已完成 + `exitCode`）、`failed`（失败 + 退出码/错误）、`cancelled`（已停止）；无实时快照时优雅降级显示 `后台 Shell · <taskId>`（绝不误报仍在运行）。
     - 结构化元信息（`id`、优先取实时快照的 `pid` 及回退 `pid`、带完整 title 的输出文件路径）及仅在存在剩余有效输出时展示去噪输出。
@@ -114,7 +114,7 @@
     - 提供「放弃」操作按钮，经由宿主 `onCancelAgentTask`（复用既有 `cancelTask` 路径）或兜底的 `cancelSubagentSession` 执行，带防重入与失败提示，并在成功后清理/重新观测 resolution 以关闭暂停态并反映外部恢复。
   - 「在主对话中定位」按钮：仅在存在定位回调且宿主会话与子代理父会话一致时显示，点击滚动并高亮父对话中对应的 SubAgent 工具调用行。
 - **`SubagentDetail.tsx` 与 `SubagentDetail.module.css`**：
-  - 薄接入：仅在宿主会话与本详情父会话一致时通过 `findAgentTaskForSubagent(host.agentTasks, rootToolCallId, resolution.taskId)` 解析宿主 `agentTask`（按 `toolUseId` 或服务端返回的 `taskId` 匹配，不再接受显式 `agentTask`/定位/放弃 props），解析含 `paused` 的有效状态，在宿主任务 id/状态变化时重新观测 resolution，并在顶栏渲染 `<SubagentOverviewBar />`；`onCancelAgentTask` 会透传 daemon 拒绝原因供暂停态提示展示。
+  - 薄接入：仅在宿主会话与本详情父会话一致时通过 `findAgentTaskForSubagent(host.agentTasks, rootToolCallId, resolution.taskId)` 解析宿主 `agentTask`（按 `toolUseId`、直接 `task.id` 或服务端返回的 `taskId` 匹配，不再接受显式 `agentTask`/定位/放弃 props），解析含 `paused` 的有效状态，在宿主任务 id/状态变化时重新观测 resolution，并在顶栏渲染 `<SubagentOverviewBar />`；`onCancelAgentTask` 遇 `not_running`/`not_found` 竞态同步刷新并透传 daemon 拒绝原因供暂停态提示展示。
 
 ## 多语言与文档导出体积控制策略
 

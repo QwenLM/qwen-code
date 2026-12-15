@@ -33,6 +33,7 @@ import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-me
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
+import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -4234,13 +4235,6 @@ export const ZH: Messages = {
   ...CHANNEL_EVENTS_MESSAGES_ZH,
   'trajectory.title': '轨迹',
   'trajectory.description': '查看时间和 token',
-  'trajectory.empty': '这个会话还没有记录。',
-  'trajectory.noTiming': '这些记录没有请求或工具的耗时数据。',
-  'trajectory.loadingPages': (v) => `正在读取记录…（已 ${v?.pages ?? 0} 页）`,
-  'trajectory.olderFailed': (v) => `更早的记录没有读到：${v?.message ?? ''}`,
-  'trajectory.olderPartial': '更早的记录只读到一部分，所以没有显示。',
-  'trajectory.loadFailed': (v) => `读取会话记录失败：${v?.message ?? ''}`,
-  'trajectory.partial': '这份会话记录有一部分读不出来，缺少了一些记录。',
   'trajectory.turn': (v) => `第 ${v?.index ?? 0} 轮`,
   'trajectory.turnPartial': (v) => `第 ${v?.index ?? 0} 轮（接上文）`,
   'trajectory.turnSummary': (v) =>
@@ -5564,4 +5558,5 @@ export const ZH: Messages = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
+  ...MONITOR_MESSAGES_ZH,
 };

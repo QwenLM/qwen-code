@@ -141,7 +141,9 @@ function hasUnmodeledShellSyntax(line: string): boolean {
       stripped += ' ';
       continue;
     }
-    if (ch === '$' && line[i + 1] === '(') {
+    if (ch === '$' && (line[i + 1] === '(' || line[i + 1] === '{')) {
+      const openDelim = line[i + 1]!;
+      const closeDelim = openDelim === '(' ? ')' : '}';
       let depth = 1;
       let quote: '"' | "'" | '`' | null = null;
       let j = i + 2;
@@ -165,8 +167,8 @@ function hasUnmodeledShellSyntax(line: string): boolean {
           j += 1;
           continue;
         }
-        if (current === '(') depth += 1;
-        else if (current === ')') depth -= 1;
+        if (current === openDelim) depth += 1;
+        else if (current === closeDelim) depth -= 1;
         j += 1;
       }
       if (depth !== 0) return true;
@@ -178,8 +180,9 @@ function hasUnmodeledShellSyntax(line: string): boolean {
     i += 1;
   }
   if (/[(){}]/.test(stripped)) return true;
-  for (const match of stripped.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
-    if (SHELL_CONTROL_KEYWORDS.has(match[0])) return true;
+  for (const segment of stripped.split(/(?:&&|\|\||[;|&])/)) {
+    const firstWord = segment.trim().split(/\s+/, 1)[0];
+    if (firstWord && SHELL_CONTROL_KEYWORDS.has(firstWord)) return true;
   }
   return false;
 }

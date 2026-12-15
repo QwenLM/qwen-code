@@ -149,22 +149,29 @@ async function expectDetailedBackgroundRowLayout(
   await expect(
     parentRow.locator('[data-web-shell-session-tree-count]'),
   ).toBeVisible();
-  await expect(
-    parentRow.locator(
-      '[data-web-shell-session-background-tag="background-only"]',
-    ),
-  ).toBeVisible();
+  const bgTag = parentRow.locator(
+    '[data-web-shell-session-background-tag="background-only"]',
+  );
+  await expect(bgTag).toBeVisible();
   const rowBox = await parentRow.boundingBox();
   const metaBox = await parentRow
     .locator('[class*="sessionMetaSlot"]')
     .first()
     .boundingBox();
-  if (!rowBox || !metaBox) {
+  const bgTagBox = await bgTag.boundingBox();
+  const secondaryBox = await parentRow
+    .locator('[class*="sessionSecondaryMeta"]')
+    .first()
+    .boundingBox();
+  if (!rowBox || !metaBox || !bgTagBox || !secondaryBox) {
     throw new Error('Detailed background row is not laid out.');
   }
   expect(rowBox.height).toBeGreaterThan(minHeight);
   expect(rowBox.height).toBeLessThan(maxHeight);
   expect(metaBox.y - rowBox.y).toBeLessThan(12);
+  expect(secondaryBox.x + secondaryBox.width).toBeGreaterThanOrEqual(
+    bgTagBox.x + bgTagBox.width - 1,
+  );
 }
 
 test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line', async ({

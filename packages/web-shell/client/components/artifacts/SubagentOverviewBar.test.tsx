@@ -251,10 +251,11 @@ describe('SubagentOverviewBar', () => {
     ).toContain('11.2k tokens (in 9.1k · out 2.1k · cache 1.2k)');
   });
 
-  it('propagates the daemon refusal reason from useSubagentDetailHostValue', async () => {
+  it('propagates the daemon refusal reason and refreshes on benign not_running from useSubagentDetailHostValue', async () => {
     const cancelTask = vi
       .fn()
       .mockResolvedValue({ cancelled: false, reason: 'not_running' });
+    const setTasksRefresh = vi.fn();
     let host: ReturnType<typeof useSubagentDetailHostValue> | undefined;
     function Probe() {
       host = useSubagentDetailHostValue(
@@ -264,7 +265,7 @@ describe('SubagentOverviewBar', () => {
         { current: null },
         { request: () => {}, cancel: () => {} },
         { cancelTask },
-        () => {},
+        setTasksRefresh,
       );
       return null;
     }
@@ -273,11 +274,61 @@ describe('SubagentOverviewBar', () => {
       'not_running',
     );
     expect(cancelTask).toHaveBeenCalledWith('task-1', 'agent');
+    expect(setTasksRefresh).toHaveBeenCalledOnce();
   });
 
-  it('matches agent tasks by toolUseId or subagent session id and locates tool calls in transcript messages', () => {
+  it('ignores a stale abandon rejection after switching to another subagent task', async () => {
+    let rejectFirst!: (reason?: unknown) => void;
+    const onAbandonFirst = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    const taskA = makeAgentTask({ id: 'task-a', status: 'paused' });
+    const taskB = makeAgentTask({ id: 'task-b', status: 'paused' });
+    mount(
+      <SubagentOverviewBar
+        rootTool={makeRootTool({ callId: 'call-a' })}
+        agentTask={taskA}
+        effectiveStatus="paused"
+        onAbandon={onAbandonFirst}
+      />,
+    );
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="subagent-abandon-button"]',
+        )!
+        .click();
+    });
+    mount(
+      <SubagentOverviewBar
+        rootTool={makeRootTool({ callId: 'call-b' })}
+        agentTask={taskB}
+        effectiveStatus="paused"
+        onAbandon={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      rejectFirst(new Error('stale failure'));
+      await Promise.resolve();
+    });
+    expect(
+      container!.querySelector('[data-testid="subagent-abandon-error"]'),
+    ).toBeNull();
+  });
+
+  it('matches agent tasks by toolUseId, direct task id, or subagent task id and locates tool calls in transcript messages', () => {
     const task = makeAgentTask({ id: 'task-9', toolUseId: 'call-9' });
+    const noToolUseTask = makeAgentTask({
+      id: 'task-no-call',
+      toolUseId: undefined,
+    });
     expect(findAgentTaskForSubagent([task], 'call-9')).toEqual(task);
+    expect(findAgentTaskForSubagent([noToolUseTask], 'task-no-call')).toEqual(
+      noToolUseTask,
+    );
     expect(findAgentTaskForSubagent([task], 'other-call', 'task-9')).toEqual(
       task,
     );

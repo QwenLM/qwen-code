@@ -324,14 +324,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
 // with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
 // it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-// Merging main 24aab3c1e4a1 plus the background-status/task-surface review
-// fixes measures 2,148,753 injected JS bytes on Node 22.23.4 x64: +1,251 over
-// the 2,147,502 upstream row above, all from this branch's transcript-reaching
-// cards/filters. This re-track is required rather than fidelity: the merged
-// build failed at 2,146,936 before the review fixes and 2,148,753 after them.
-// Third-party inputs are identical, FORBIDDEN_DOCUMENT_INPUTS passes, and the
-// same 713 / 1,713 margins are kept.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_148_753;
+// Merging main 8cd4d89b76e3 (#20332 hidden-skill opacity, #20495 daemon perf
+// trim, #20377 managed kill, #20575 effort tiers, #20572 auth enforcedType,
+// #20580 stream timer arming, #20493 hook terminalSequence) on top of
+// fa1c00a68924 with the trajectory branch measures 2,150,380 injected JS bytes
+// on this host's full build (component CSS 1,949,531), unchanged from the
+// fa1c00a68924 row and +2,878 over main's 2,147,502 row; the
+// FORBIDDEN_DOCUMENT_INPUTS guard passes and the third-party input mix is
+// unchanged. Re-track the merged measurement and retain the derived 713 /
+// 1,713 byte warning and ceiling margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_380;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

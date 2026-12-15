@@ -522,7 +522,15 @@ export function SubagentDetail({
   const resolvedAgentTask = hostAgentTask;
   const locateInTranscript =
     host?.onLocateToolCall && host.sessionId === sessionId
-      ? () => host.onLocateToolCall!(rootToolCallId, sessionId)
+      ? () =>
+          host.onLocateToolCall!(
+            resolvedAgentTask &&
+              rootToolCallId === resolvedAgentTask.id &&
+              resolvedAgentTask.toolUseId
+              ? resolvedAgentTask.toolUseId
+              : rootToolCallId,
+            sessionId,
+          )
       : undefined;
   const markCancelled = () => {
     setResolution((current) =>

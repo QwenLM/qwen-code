@@ -24,19 +24,21 @@ const OUTPUT_BANNER_RE =
   /^Background shell(?:\s+\S+)?\s+started(?:\s+\(pid\s+\d+\))?\.$/i;
 const OUTPUT_PROMOTED_RE = /^Promoted to background:/i;
 const OUTPUT_CLI_NOISE_RE =
-  /^(?:To (?:inspect:|check|stop the now-background process:)|Status(?: file|:))|^Process has already exited$|^Process has already exited; no `task_stop` needed|^Background tasks (?:dialog|pill)$|^↓ \+$/i;
+  /^(?:To inspect:\s+`?\/tasks\b|To check whether this process is still running,|To stop the now-background process:|Status:\s+(?:running|completed|failed|settled)\.\s+PID:\s+)|^Process has already exited$|^Process has already exited; no `task_stop` needed|^Background tasks (?:dialog|pill)$|^↓ \+$/i;
 const OUTPUT_ID_RE = /^id:\s*(\S+)\s*$/;
 const OUTPUT_PID_RE = /^pid:\s*(\d+)\s*$/;
 const OUTPUT_FILE_RE =
   /^(?:output file|Output snapshot at promote time saved to):\s*(.+?)\s*$/i;
+const OUTPUT_STATUS_FILE_RE = /^status file:\s*(.+?)\s*$/i;
 
 const isEnvelopeLine = (line: string): boolean =>
   OUTPUT_BANNER_RE.test(line) ||
   OUTPUT_PROMOTED_RE.test(line) ||
   OUTPUT_CLI_NOISE_RE.test(line) ||
   Boolean(OUTPUT_ID_RE.exec(line)) ||
-  Boolean(OUTPUT_PID_RE.test(line)) ||
-  Boolean(OUTPUT_FILE_RE.exec(line));
+  OUTPUT_PID_RE.test(line) ||
+  OUTPUT_FILE_RE.test(line) ||
+  OUTPUT_STATUS_FILE_RE.test(line);
 
 export function filterBackgroundShellOutput(
   rawOutput: string,
@@ -68,7 +70,13 @@ export function filterBackgroundShellOutput(
         if (idMatch[1] !== taskId) remaining.push(rawLine);
         continue;
       }
-      if (OUTPUT_PID_RE.test(line) || OUTPUT_FILE_RE.test(line)) continue;
+      if (
+        OUTPUT_PID_RE.test(line) ||
+        OUTPUT_FILE_RE.test(line) ||
+        OUTPUT_STATUS_FILE_RE.test(line)
+      ) {
+        continue;
+      }
     }
     remaining.push(rawLine);
   }
@@ -293,13 +301,17 @@ export function BackgroundShellCard({
     if (!shellDetails || opening) return;
     setOpening(true);
     setUnavailable(false);
+    let token: object | null = null;
     openShellDetailsOnce(
       requestRef,
       async () => {
+        token = requestRef.current;
         try {
           return await shellDetails.onOpen({ taskId: meta.taskId });
         } finally {
-          if (mountedRef.current) setOpening(false);
+          if (mountedRef.current && requestRef.current === token) {
+            setOpening(false);
+          }
         }
       },
       () => {

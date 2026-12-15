@@ -145,6 +145,9 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
   it('preserves genuine output indentation, blank lines, and mid-line CLI-like text while stripping only exact noise lines', () => {
     const raw = [
       'Background shell bg_watch01 started (pid 98765).',
+      'Status: 200 OK',
+      'To check the dashboard, open http://localhost:3000',
+      'status file: ./app.status',
       'src/legacy.ts:12: // focus the footer Background tasks pill, then Enter',
       'docs/keys.md:9: ↓ + Enter opens the footer pill',
       ' src/',
@@ -154,6 +157,9 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     ].join('\n');
     expect(filterBackgroundShellOutput(raw, 'bg_watch01')).toBe(
       [
+        'Status: 200 OK',
+        'To check the dashboard, open http://localhost:3000',
+        'status file: ./app.status',
         'src/legacy.ts:12: // focus the footer Background tasks pill, then Enter',
         'docs/keys.md:9: ↓ + Enter opens the footer pill',
         ' src/',
@@ -162,6 +168,9 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
         ' done',
       ].join('\n'),
     );
+    expect(
+      filterBackgroundShellOutput('Status: running. PID: 98765.', 'bg_watch01'),
+    ).toBe('');
     expect(
       filterBackgroundShellOutput('Background tasks pill', 'bg_watch01'),
     ).toBe('');
@@ -310,6 +319,70 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     expect(onOpen).toHaveBeenCalledWith(
       expect.objectContaining({ taskId: 'bg_watch01' }),
     );
+  });
+
+  it('keeps the button in opening state when a superseded open request finishes before the newer request', async () => {
+    let resolveFirst!: (opened: boolean) => void;
+    let resolveSecond!: (opened: boolean) => void;
+    const onOpen = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const tool = makeBgShellTool();
+    const renderTask = (task: DaemonSessionShellTaskStatus) => {
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <ShellDetailsProvider onOpen={onOpen} getTask={() => task}>
+              <BackgroundShellCard tool={tool} />
+            </ShellDetailsProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+    renderTask(makeLiveShellTask({ status: 'running' }));
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="bg-shell-open-details"]',
+        )!
+        .click();
+    });
+    renderTask(makeLiveShellTask({ status: 'completed', exitCode: 0 }));
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="bg-shell-open-details"]',
+        )!
+        .click();
+    });
+    const openBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="bg-shell-open-details"]',
+    )!;
+    expect(openBtn.disabled).toBe(true);
+    await act(async () => {
+      resolveFirst(true);
+      await Promise.resolve();
+    });
+    expect(openBtn.disabled).toBe(true);
+    await act(async () => {
+      resolveSecond(true);
+      await Promise.resolve();
+    });
+    expect(openBtn.disabled).toBe(false);
   });
 
   it('renders completed exit code, failed, cancelled, and graceful unknown fallback states', async () => {

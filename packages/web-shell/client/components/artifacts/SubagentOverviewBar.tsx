@@ -135,6 +135,9 @@ export function useSubagentDetailHostValue(
           const reasonValue = (result as { reason?: unknown }).reason;
           const reason =
             typeof reasonValue === 'string' ? reasonValue.trim() : '';
+          if (reason === 'not_running' || reason === 'not_found') {
+            setTasksRefresh((value) => value + 1);
+          }
           throw new Error(reason);
         }
         setTasksRefresh((value) => value + 1);
@@ -160,6 +163,7 @@ export function findAgentTaskForSubagent(
   if (!agentTasks?.length) return undefined;
   return (
     agentTasks.find((task) => task.toolUseId === rootToolCallId) ??
+    agentTasks.find((task) => task.id === rootToolCallId) ??
     (subagentTaskId
       ? agentTasks.find((task) => task.id === subagentTaskId)
       : undefined)
@@ -370,15 +374,18 @@ export function SubagentOverviewBar({
   const [abandoning, setAbandoning] = useState(false);
   const [abandonError, setAbandonError] = useState<string>();
   const mountedRef = useRef(true);
+  const abandonSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      abandonSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
+    abandonSeqRef.current += 1;
     setAbandoning(false);
     setAbandonError(undefined);
   }, [agentTask?.id, effectiveStatus, rootTool.callId]);
@@ -444,14 +451,17 @@ export function SubagentOverviewBar({
 
   const handleAbandon = () => {
     if (!onAbandon || abandoning) return;
+    const seq = ++abandonSeqRef.current;
     setAbandoning(true);
     setAbandonError(undefined);
     void onAbandon().then(
       () => {
-        if (mountedRef.current) setAbandoning(false);
+        if (mountedRef.current && abandonSeqRef.current === seq) {
+          setAbandoning(false);
+        }
       },
       (error: unknown) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || abandonSeqRef.current !== seq) return;
         setAbandoning(false);
         setAbandonError(
           error instanceof Error && error.message
