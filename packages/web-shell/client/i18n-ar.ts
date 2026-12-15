@@ -1,5 +1,6 @@
 import type { Messages } from './i18n.js';
 import { BROWSER_NOTIFICATION_MESSAGES_AR } from './browser-notifications/messages.js';
+import { READ_ALOUD_MESSAGES_AR } from './read-aloud/messages.js';
 import { COLLAB_MESSAGES_AR } from './components/workspace-agents/messages.js';
 import { FILES_MESSAGES_AR } from './components/artifacts/files-messages.js';
 import { LIVE_MESSAGES_AR } from './live/messages.js';
@@ -18,15 +19,22 @@ import { WORKSPACE_REGISTRATION_MESSAGES_AR } from './components/managed/managed
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive.js';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
+import { SPREADSHEET_MESSAGES_AR } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
+import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
+import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
+import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
 
 export const AR: Messages = {
   ...AR_TRANSCRIPT_MESSAGES,
   ...AR_INTERACTIVE_MESSAGES,
   ...BROWSER_NOTIFICATION_MESSAGES_AR,
+  ...READ_ALOUD_MESSAGES_AR,
   ...COLLAB_MESSAGES_AR,
   ...FILES_MESSAGES_AR,
   ...LIVE_MESSAGES_AR,
@@ -43,8 +51,14 @@ export const AR: Messages = {
   ...VOICE_MESSAGES_AR,
   ...WORKSPACE_REGISTRATION_MESSAGES_AR,
   ...DAEMON_STATUS_MESSAGES_AR,
+  ...SPREADSHEET_MESSAGES_AR,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
+  ...CARE_MODE_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
+  ...MANAGED_LOCAL_OPS_MESSAGES_AR,
+  ...MONITOR_MESSAGES_AR,
+  ...WORKTREE_LOCK_MESSAGES_AR,
+  ...TASK_OBSERVABILITY_MESSAGES_AR,
 };

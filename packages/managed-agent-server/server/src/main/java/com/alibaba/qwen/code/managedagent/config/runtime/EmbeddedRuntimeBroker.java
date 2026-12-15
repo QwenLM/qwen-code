@@ -395,6 +395,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         for (HttpRuntimeTransport transport : httpTransports) {
             transport.withTracer(resolved);
         }
+        if (externalShellProducer != null) {
+            externalShellProducer.configureTracer(resolved);
+        }
         if (sshConnections != null) {
             sshConnections.configureTracer(resolved);
         }

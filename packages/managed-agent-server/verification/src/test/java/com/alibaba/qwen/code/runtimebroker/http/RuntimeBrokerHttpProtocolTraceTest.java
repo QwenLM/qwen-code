@@ -172,6 +172,7 @@ class RuntimeBrokerHttpProtocolTraceTest {
                     CountDownLatch closed = new CountDownLatch(1);
                     AtomicInteger status = new AtomicInteger();
                     ByteArrayOutputStream responseBody = new ByteArrayOutputStream();
+                    Map<String, String> responseHeaders = new java.util.concurrent.ConcurrentHashMap<>();
                     Map<String, String> headers = Map.of(
                             "Authorization", "Bearer broker-secret",
                             TraceContext.TRACEPARENT, "00-" + TRACE_ID + "-" + PARENT_SPAN_ID + "-01");
@@ -195,6 +196,7 @@ class RuntimeBrokerHttpProtocolTraceTest {
 
                         @Override
                         public void setResponseHeader(String name, String value) {
+                            responseHeaders.put(name, value);
                         }
 
                         @Override
@@ -232,6 +234,15 @@ class RuntimeBrokerHttpProtocolTraceTest {
                     assertThat(spans).hasSize(1);
                     SpanData span = spans.getFirst();
                     assertThat(span.getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(responseHeaders).containsEntry("X-Trace-Id", TRACE_ID);
+                    assertThat(span.getAttributes().get(AttributeKey.stringKey("managed_agent.surface")))
+                            .isEqualTo("internal");
+                    assertThat(span.getAttributes().get(AttributeKey.stringKey("session.id")))
+                            .isEqualTo("sess-1");
+                    assertThat(span.getAttributes().get(AttributeKey.stringKey("managed_agent.request_id")))
+                            .isEqualTo("req-1");
+                    assertThat(span.getAttributes().get(AttributeKey.stringKey("managed_agent.error_code")))
+                            .isEqualTo("runtime_broker_unavailable");
                     assertThat(span.getAttributes().get(AttributeKey.longKey("http.response.status_code")))
                             .isEqualTo(503L);
                     assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);

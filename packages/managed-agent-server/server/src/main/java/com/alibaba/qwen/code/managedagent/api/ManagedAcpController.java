@@ -1842,13 +1842,13 @@ public class ManagedAcpController {
                         return;
                     }
                     if ("action.updated".equals(event.type())) {
-                        lastSentId = handleActionEvent(tenant, connHash, sessionId, binding, event,
+                        lastSentId = handleActionEvent(tenant, connHash, sessionId, gen, binding, event,
                                 lastSentId, seenTools, presentedActions, sink);
                     }
                     if (binding.promptTurnId() != null && binding.promptTurnId().equals(event.turnId())) {
                         TerminalOutcome outcome = terminalOutcome(event);
                         if (outcome != null) {
-                            lastSentId = emitTurnTerminal(connection, sessionId, binding, event,
+                            lastSentId = emitTurnTerminal(connection, sessionId, gen, binding, event,
                                     outcome, lastSentId, sink);
                             if ("TRACKING".equals(binding.promptState())) {
                                 store.markPromptDone(connHash, sessionId, binding.promptKey());
@@ -1917,6 +1917,7 @@ public class ManagedAcpController {
                                     return;
                                 }
                                 requireReadable(tenant, sessionId);
+                                settleTrackingPromptBeforeSend(connHash, sessionId, gen, binding, termId);
                                 emitTerminal(connection, sessionId, binding, settled, termId, sink);
                                 lastSentId = Math.max(lastSentId, termId);
                             }
@@ -2149,9 +2150,9 @@ public class ManagedAcpController {
                 && !action.path("questions").isEmpty();
     }
 
-    private long handleActionEvent(TenantContext tenant, String connHash, String sessionId, SessionBinding binding,
-            PublicEvent event, long lastSentId, Set<String> seenTools, Set<String> presentedActions,
-            FrameSink sink) throws IOException {
+    private long handleActionEvent(TenantContext tenant, String connHash, String sessionId, long gen,
+            SessionBinding binding, PublicEvent event, long lastSentId, Set<String> seenTools,
+            Set<String> presentedActions, FrameSink sink) throws IOException {
         if (!(event.data().get("actionId") instanceof String actionId) || actionId.isBlank()) {
             return lastSentId;
         }
@@ -2191,9 +2192,9 @@ public class ManagedAcpController {
             long errId = event.sequence() * SESSION_STRIDE;
             if (errId > lastSentId) {
                 requireReadable(tenant, sessionId);
+                settleTrackingPromptBeforeSend(connHash, sessionId, gen, binding, errId);
                 sink.send(errId, errorFrame(mapper.readTree(binding.promptRpcIdJson()),
                         409, "acp_action_unsupported", "This Action cannot be handled over ACP."));
-                store.markPromptDone(connHash, sessionId, binding.promptKey());
                 return errId;
             }
             return lastSentId;
@@ -2244,7 +2245,7 @@ public class ManagedAcpController {
                 if (binding.promptTurnId().equals(event.turnId())) {
                     TerminalOutcome outcome = terminalOutcome(event);
                     if (outcome != null) {
-                        lastSentId = emitTurnTerminal(connection, sessionId, binding, event,
+                        lastSentId = emitTurnTerminal(connection, sessionId, gen, binding, event,
                                 outcome, lastSentId, sink);
                         return new DrainResult(seq, lastSentId, true);
                     }
@@ -2262,7 +2263,7 @@ public class ManagedAcpController {
         }
     }
 
-    private long emitTurnTerminal(Connection connection, String sessionId, SessionBinding binding,
+    private long emitTurnTerminal(Connection connection, String sessionId, long gen, SessionBinding binding,
             PublicEvent event, TerminalOutcome outcome, long lastSentId, FrameSink sink) throws IOException {
         TenantContext tenant = connection.tenant();
         long baseId = event.sequence() * SESSION_STRIDE;
@@ -2281,6 +2282,7 @@ public class ManagedAcpController {
             long termId = baseId + 1L;
             if (termId > current && !alreadySettledAtBase) {
                 requireReadable(tenant, sessionId);
+                settleTrackingPromptBeforeSend(connection.hash(), sessionId, gen, binding, termId);
                 emitTerminal(connection, sessionId, binding, outcome, termId, sink);
                 current = termId;
             }
@@ -2288,6 +2290,7 @@ public class ManagedAcpController {
         }
         if (baseId > current) {
             requireReadable(tenant, sessionId);
+            settleTrackingPromptBeforeSend(connection.hash(), sessionId, gen, binding, baseId);
             emitTerminal(connection, sessionId, binding, outcome, baseId, sink);
             current = baseId;
         } else if (lastSentId == baseId && ("TRACKING".equals(binding.promptState())
@@ -2295,10 +2298,22 @@ public class ManagedAcpController {
             // Reconnect resumed right after usage_update at baseId while diagnostics later went stale.
             long termId = baseId + 1L;
             requireReadable(tenant, sessionId);
+            settleTrackingPromptBeforeSend(connection.hash(), sessionId, gen, binding, termId);
             emitTerminal(connection, sessionId, binding, outcome, termId, sink);
             current = termId;
         }
         return current;
+    }
+
+    private void settleTrackingPromptBeforeSend(String connHash, String sessionId, long gen,
+            SessionBinding binding, long termId) {
+        if ("TRACKING".equals(binding.promptState())) {
+            // Persist last_emitted_id and DONE before flushing the terminal frame so
+            // an immediate follow-up prompt cannot race 409 acp_busy, while a failed
+            // send still replays on reconnect via lastEmittedId.
+            store.recordSessionEmittedId(connHash, sessionId, gen, termId);
+            store.markPromptDone(connHash, sessionId, binding.promptKey());
+        }
     }
 
     private TurnUsage loadTurnUsage(TenantContext tenant, String sessionId, String turnId) {
