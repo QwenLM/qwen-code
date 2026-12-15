@@ -654,7 +654,9 @@ export class ModelsConfig {
     }
 
     if (this.shouldUpdateModelDerivedDefault('contextWindowSize')) {
-      this._generationConfig.contextWindowSize = tokenLimit(modelId, 'input');
+      this._generationConfig.contextWindowSize = tokenLimit(modelId, 'input', {
+        baseUrl: this._generationConfig.baseUrl,
+      });
       this.generationConfigSources['contextWindowSize'] = {
         kind: 'computed',
         detail: 'auto-detected from model',
@@ -1169,7 +1171,9 @@ export class ModelsConfig {
 
     // contextWindowSize fallback: auto-detect from model when not set by provider
     if (gc.contextWindowSize === undefined) {
-      this._generationConfig.contextWindowSize = tokenLimit(model.id, 'input');
+      this._generationConfig.contextWindowSize = tokenLimit(model.id, 'input', {
+        baseUrl: model.baseUrl,
+      });
       this.generationConfigSources['contextWindowSize'] = {
         kind: 'computed',
         detail: 'auto-detected from model',
