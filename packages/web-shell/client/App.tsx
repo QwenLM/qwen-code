@@ -819,16 +819,8 @@ import {
   resolvePreparedSubmit,
 } from './utils/promptAdmission';
 import { base64ToBlob } from './utils/base64';
-import type {
-  ACPToolCall,
-  CommandInfo,
-  Message,
-  PermissionRequest,
-} from './adapters/types';
-import {
-  isBackgroundSubAgentToolCall,
-  isNamedSubSessionApproval,
-} from './adapters/toolClassification';
+import type { ACPToolCall, CommandInfo, Message } from './adapters/types';
+import { isBackgroundSubAgentToolCall } from './adapters/toolClassification';
 import {
   getAgentToolsForPlan,
   getFloatingTodos,
