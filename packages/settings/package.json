@@ -21,6 +21,7 @@
   "dependencies": {
     "@qwen-code/qwen-code-core": "file:../core",
     "jsonc-parser": "^3.3.1",
+    "strip-json-comments": "^3.1.1",
     "zod": "^4.6.6"
   },
   "devDependencies": {
