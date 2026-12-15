@@ -7,7 +7,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
 import {
   resetSessionTranscriptIndexCacheForTest,
@@ -81,13 +81,16 @@ describe('SessionTranscriptReader cooperative yield hook', () => {
       settled = true;
       return page;
     });
-    for (let i = 0; i < 100 && hookCalls === 0; i += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    expect(hookCalls).toBeGreaterThan(0);
-    for (let i = 0; i < 10; i += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
+    await vi.waitFor(
+      () => {
+        expect(hookCalls).toBeGreaterThan(0);
+      },
+      { timeout: 10_000, interval: 10 },
+    );
+    expect(hookCalls).toBe(1);
+    // If the hook were fire-and-forget the scan would settle (and keep
+    // yielding) promptly; while awaited it must stay parked on the gate.
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
     expect(hookCalls).toBe(1);
     expect(settled).toBe(false);
 
