@@ -28,6 +28,7 @@ import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 import { CONTEXT_INSPECTOR_MESSAGES_ZH_TW } from './components/artifacts/context-inspector-messages.js';
+import { CONTEXT_COMPOSITION_MESSAGES_ZH_TW } from './components/artifacts/context-composition-messages.js';
 
 type MessageValue =
   | string
@@ -7321,4 +7322,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
   ...CONTEXT_INSPECTOR_MESSAGES_ZH_TW,
+  ...CONTEXT_COMPOSITION_MESSAGES_ZH_TW,
 };

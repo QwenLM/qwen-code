@@ -178,6 +178,7 @@ import {
   parseChapterTitleRange,
   readClosedChapterTitleInput,
 } from './session-chapter-title.js';
+import { registerSessionContextCompositionRoutes } from './session-context-composition.js';
 import {
   parseOptionalApprovalMode,
   parseOptionalPlanMode,
@@ -8653,6 +8654,8 @@ export function registerSessionRoutes(
       },
     ),
   );
+
+  registerSessionContextCompositionRoutes(app, { withOwnerReadSession });
 
   app.get(
     '/session/:id/context-preview',

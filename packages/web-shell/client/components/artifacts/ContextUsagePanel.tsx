@@ -23,6 +23,8 @@ import type {
   ContextUsageReading,
   ContextUsageSource,
 } from './contextUsageView';
+import { ContextComposition } from './ContextComposition';
+import type { ContextCompositionSource } from './context-composition-view';
 import styles from './ContextUsagePanel.module.css';
 
 interface InFlightRead {
@@ -90,6 +92,7 @@ export function ContextUsagePanel({
   source,
   inspectorReader,
   canInspectContextPreview,
+  compositionSource,
   notices,
 }: {
   sessionActions?: DaemonSessionActions;
@@ -106,6 +109,8 @@ export function ContextUsagePanel({
   inspectorReader?: ContextInspectorReader;
   /** Whether the active host advertised `session_context_preview`. */
   canInspectContextPreview?: boolean;
+  /** Optional backend-neutral composition reader for on-demand inspection. */
+  compositionSource?: ContextCompositionSource;
   /** Backend-specific honesty annotations rendered above the reading. */
   notices?: ReactNode;
 }) {
@@ -114,6 +119,7 @@ export function ContextUsagePanel({
   const [status, setStatus] = useState<ContextUsageReading | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<false | 'transient' | 'hard'>(false);
+  const [compositionRevision, setCompositionRevision] = useState(0);
   const [activeInspectTarget, setActiveInspectTarget] =
     useState<ContextInspectorTarget | null>(null);
 
@@ -162,6 +168,7 @@ export function ContextUsagePanel({
       const completedHere = compressingSession.current === sessionId;
       if (compressionResult.usage.sessionId !== sessionId) return;
       compressionRevision.current++;
+      setCompositionRevision((n) => n + 1);
       setStatus(compressionResult.usage);
       // A retained result can restore the display, but has no collection time.
       setSamples(
@@ -174,6 +181,7 @@ export function ContextUsagePanel({
         compressionResult?.kind === 'noop')
     ) {
       // Managed compression results carry no usage payload; re-read instead.
+      setCompositionRevision((n) => n + 1);
       refreshRef.current(true);
     }
   }, [compressionResult, sessionId]);
@@ -310,6 +318,7 @@ export function ContextUsagePanel({
   const refreshDisabled = !hasReader || loading || liveControls?.compressing;
   const handleRefresh = () => {
     setDismissedResult(compressionResult);
+    setCompositionRevision((n) => n + 1);
     refreshRef.current();
   };
 
@@ -416,24 +425,32 @@ export function ContextUsagePanel({
           {t('common.loading')}
         </div>
       ) : status ? (
-        <ContextUsageMessage
-          status={status}
-          compact
-          onOpenMemoryFile={
-            onOpenMemoryFile
-              ? (file) => {
-                  // Resolve the owner from the stable admission root, not the
-                  // live cwd: a worktree/relocated session's cwd is under the
-                  // registered root and would not match it exactly.
-                  const root = status.workspaceRoot ?? status.workspaceCwd;
-                  if (root !== undefined) onOpenMemoryFile(file, root);
-                }
-              : undefined
-          }
-          onInspectTarget={
-            activeInspectorReader ? setActiveInspectTarget : undefined
-          }
-        />
+        <>
+          <ContextUsageMessage
+            status={status}
+            compact
+            onOpenMemoryFile={
+              onOpenMemoryFile
+                ? (file) => {
+                    // Resolve the owner from the stable admission root, not the
+                    // live cwd: a worktree/relocated session's cwd is under the
+                    // registered root and would not match it exactly.
+                    const root = status.workspaceRoot ?? status.workspaceCwd;
+                    if (root !== undefined) onOpenMemoryFile(file, root);
+                  }
+                : undefined
+            }
+            onInspectTarget={
+              activeInspectorReader ? setActiveInspectTarget : undefined
+            }
+          />
+          <ContextComposition
+            sessionId={sessionId}
+            sessionActions={sessionActions}
+            source={compositionSource}
+            refreshRevision={compositionRevision}
+          />
+        </>
       ) : (
         <div className={styles.state}>{t('contextUsage.unavailable')}</div>
       )}

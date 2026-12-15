@@ -653,6 +653,7 @@ import {
   collectContextData,
   formatContextUsageText,
 } from '../ui/commands/contextCommand.js';
+import { buildSessionContextCompositionStatus } from './session/context-composition.js';
 import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
 import * as initialCwd from './initial-cwd.js';
@@ -11160,6 +11161,20 @@ class QwenAgent implements Agent {
           session.getConfig(),
           sessionId,
           params,
+        )) as unknown as Record<string, unknown>;
+      }
+      case SERVE_STATUS_EXT_METHODS.sessionContextComposition: {
+        const sessionId = params['sessionId'];
+        if (typeof sessionId !== 'string' || sessionId.length === 0) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid or missing sessionId',
+          );
+        }
+        const session = this.sessionOrThrow(sessionId);
+        return (await buildSessionContextCompositionStatus(
+          sessionId,
+          session.getConfig(),
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionSupportedCommands: {

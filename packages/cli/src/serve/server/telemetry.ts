@@ -207,6 +207,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'GET',
+    path: '/session/:id/context-composition',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/context-composition',
+  },
+  {
+    method: 'GET',
     path: '/session/:id/stats',
     attribution: 'handler_resolved',
     route: 'GET /session/:id/stats',

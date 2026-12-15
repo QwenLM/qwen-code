@@ -43,6 +43,7 @@ export const ACP_CHILD_INDEX_CACHE_OVERSIZED_MAX_BYTES = 64 * 1024 * 1024;
 export const HYDRATING_ACP_EXT_METHODS: ReadonlySet<string> = new Set([
   SERVE_STATUS_EXT_METHODS.sessionContextUsage,
   SERVE_STATUS_EXT_METHODS.sessionContextPreview,
+  SERVE_STATUS_EXT_METHODS.sessionContextComposition,
   SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots,
   SERVE_CONTROL_EXT_METHODS.sessionCd,
   SERVE_CONTROL_EXT_METHODS.sessionChapterTitle,

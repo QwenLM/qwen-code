@@ -3137,6 +3137,14 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
         },
       };
     },
+    async getSessionContextComposition(sessionId) {
+      return {
+        v: 1,
+        sessionId,
+        collectedAt: '2026-12-15T00:00:00.000Z',
+        composition: {} as never,
+      };
+    },
     async getSessionSupportedCommandsStatus(sessionId) {
       sessionSupportedCommandsCalls.push(sessionId);
       return sessionSupportedCommandsImpl(sessionId);

@@ -141,6 +141,7 @@ export const SERVE_STATUS_EXT_METHODS = {
   sessionContext: 'qwen/status/session/context',
   sessionContextUsage: 'qwen/status/session/context_usage',
   sessionContextPreview: 'qwen/status/session/context_preview',
+  sessionContextComposition: 'qwen/status/session/context_composition',
   sessionSupportedCommands: 'qwen/status/session/supported_commands',
   sessionTasks: 'qwen/status/session/tasks',
   sessionTaskRuntime: 'qwen/status/session/task_runtime',
@@ -828,6 +829,18 @@ export interface ServeSessionContextUsageStatus {
   usage: ServeSessionContextUsage;
   formattedText: string;
 }
+
+export type {
+  ServeContextCompositionAccuracy,
+  ServeContextCompositionVisibility,
+  ServeContextCompositionSourceKind,
+  ServeContextCompositionPromptLayer,
+  ServeContextCompositionStartupItem,
+  ServeContextCompositionCompressionInfo,
+  ServeContextCompositionTurnItem,
+  ServeSessionContextComposition,
+  ServeSessionContextCompositionStatus,
+} from './context-composition-types.js';
 
 export interface ServeSessionSupportedCommandsStatus {
   v: typeof STATUS_SCHEMA_VERSION;

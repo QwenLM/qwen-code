@@ -86,6 +86,7 @@ import type {
   ServeSessionContextPreviewRequest,
   ServeSessionContextPreviewStatus,
   ServeSessionContextUsageStatus,
+  ServeSessionContextCompositionStatus,
   ServeSessionStatsStatus,
   SessionModelUsage,
 } from './status.js';
@@ -3024,6 +3025,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     request: ServeSessionContextPreviewRequest,
     opts?: { trusted?: boolean },
   ): Promise<ServeSessionContextPreviewStatus>;
+
+  /** Read structured context-window composition for a live session (on-demand, read-only). */
+  getSessionContextComposition(
+    sessionId: string,
+  ): Promise<ServeSessionContextCompositionStatus>;
 
   /** Read slash-command/skill command availability for a live session. */
   getSessionSupportedCommandsStatus(

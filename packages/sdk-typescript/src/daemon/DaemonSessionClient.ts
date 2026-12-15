@@ -22,6 +22,7 @@ import {
 } from './DaemonClient.js';
 import { parseDaemonBackgroundTurn } from './types.js';
 import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
+import type { DaemonSessionContextCompositionStatus } from './context-composition-types.js';
 import type {
   DaemonSessionContextPreviewRequest,
   DaemonSessionContextPreviewStatus,
@@ -1559,6 +1560,10 @@ export class DaemonSessionClient {
       clientId: this.clientId,
       signal: opts?.signal,
     });
+  }
+
+  contextComposition(): Promise<DaemonSessionContextCompositionStatus> {
+    return this.client.sessionContextComposition(this.sessionId, this.clientId);
   }
 
   supportedCommands(): Promise<DaemonSessionSupportedCommandsStatus> {

@@ -42,6 +42,7 @@ import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { CONTEXT_INSPECTOR_MESSAGES_ZH } from './components/artifacts/context-inspector-messages.js';
+import { CONTEXT_COMPOSITION_MESSAGES_ZH } from './components/artifacts/context-composition-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
@@ -5606,5 +5607,6 @@ export const ZH: Messages = {
   ...WORKTREE_LOCK_MESSAGES_ZH,
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
   ...CONTEXT_INSPECTOR_MESSAGES_ZH,
+  ...CONTEXT_COMPOSITION_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
 };

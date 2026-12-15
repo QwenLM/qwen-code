@@ -1164,3 +1164,15 @@ export type {
 } from './disk-space-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';
+
+export type {
+  DaemonContextCompositionAccuracy,
+  DaemonContextCompositionVisibility,
+  DaemonContextCompositionSourceKind,
+  DaemonContextCompositionPromptLayer,
+  DaemonContextCompositionStartupItem,
+  DaemonContextCompositionCompressionInfo,
+  DaemonContextCompositionTurnItem,
+  DaemonSessionContextComposition,
+  DaemonSessionContextCompositionStatus,
+} from './context-composition-types.js';

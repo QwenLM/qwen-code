@@ -33,6 +33,7 @@ import type {
   DaemonSessionContextPreviewRequest,
   DaemonSessionContextPreviewStatus,
   DaemonSessionContextUsageStatus,
+  DaemonSessionContextCompositionStatus,
   DaemonSessionRecapResult,
   DaemonRewindResult,
   DaemonRewindSnapshotInfo,
@@ -414,6 +415,7 @@ export type DaemonNoticeOperation =
   | 'list_sessions'
   | 'load_context'
   | 'load_context_usage'
+  | 'load_context_composition'
   | 'load_tasks'
   | 'load_artifacts'
   | 'read_attachment'
@@ -817,6 +819,10 @@ export interface DaemonSessionActions {
     request: DaemonSessionContextPreviewRequest,
     opts?: { signal?: AbortSignal },
   ): Promise<DaemonSessionContextPreviewStatus>;
+  /** On-demand read of active context composition (system prompt layers, startup context, compression summary, per-turn usage). */
+  getContextComposition?(opts?: {
+    silent?: boolean;
+  }): Promise<DaemonSessionContextCompositionStatus>;
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(

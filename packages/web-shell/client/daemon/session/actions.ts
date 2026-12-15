@@ -3699,6 +3699,25 @@ export function createDaemonSessionActions({
       );
     },
 
+    async getContextComposition(opts) {
+      const session = sessionRef.current;
+      if (!session) throw new Error('Daemon session is not connected');
+      try {
+        return await withActionTimeout(
+          session.contextComposition(),
+          'Load context composition timed out',
+        );
+      } catch (error) {
+        if (opts?.silent && isTransientSessionReadError(error)) throw error;
+        throw dispatchActionError(
+          noticeForSession(session),
+          'Load context composition failed',
+          error,
+          'load_context_composition',
+        );
+      }
+    },
+
     async renameSession(displayName) {
       const session = requireSessionForAction(
         addNotice,
