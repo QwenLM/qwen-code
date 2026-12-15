@@ -676,7 +676,7 @@ interface ToolLineProps {
   forceExpanded?: boolean;
   detailsVisible?: boolean;
   hideHeader?: boolean;
-  hideBackgroundShellBadge?: boolean;
+  hideBgShellBadge?: boolean;
   hideCollapsedOutput?: boolean;
   /** Bumped by the enclosing group to open this row from elsewhere. */
   revealSeq?: number;
@@ -1374,8 +1374,7 @@ function areToolLinePropsEqual(
   if (prev.forceExpanded !== next.forceExpanded) return false;
   if (prev.detailsVisible !== next.detailsVisible) return false;
   if (prev.hideHeader !== next.hideHeader) return false;
-  if (prev.hideBackgroundShellBadge !== next.hideBackgroundShellBadge)
-    return false;
+  if (prev.hideBgShellBadge !== next.hideBgShellBadge) return false;
   if (prev.hideCollapsedOutput !== next.hideCollapsedOutput) return false;
   if (prev.revealSeq !== next.revealSeq) return false;
   const a = prev.tool;
@@ -1495,7 +1494,7 @@ export const ToolLine = memo(function ToolLine({
   forceExpanded = false,
   detailsVisible = true,
   hideHeader = false,
-  hideBackgroundShellBadge = false,
+  hideBgShellBadge = false,
   hideCollapsedOutput = false,
   revealSeq,
 }: ToolLineProps) {
@@ -1808,7 +1807,7 @@ export const ToolLine = memo(function ToolLine({
     ? todoItems.filter((td) => td.status === 'completed').length
     : 0;
   const isShell = isShellToolName(name);
-  const isBackgroundShell = isShell && Boolean(backgroundShellTaskId(tool));
+  const bgShell = isShell && backgroundShellTaskId(tool);
   const isSearch =
     name === 'grep' ||
     name === 'grep_search' ||
@@ -1962,7 +1961,7 @@ export const ToolLine = memo(function ToolLine({
               workspaceCwd,
             }}
           />
-          {isBackgroundShell && !hideBackgroundShellBadge && (
+          {bgShell && !hideBgShellBadge && (
             <BackgroundShellSummaryBadge
               tool={tool}
               documentMode={transcriptRenderMode === 'document'}
@@ -2100,7 +2099,7 @@ export const ToolLine = memo(function ToolLine({
                   </>
                 ) : isShell ? (
                   <>
-                    {isBackgroundShell ? (
+                    {bgShell ? (
                       <BackgroundShellCard
                         tool={tool}
                         documentMode={transcriptRenderMode === 'document'}
@@ -2636,7 +2635,7 @@ export const ToolGroup = memo(function ToolGroup({
                         }
                         detailsVisible={showGroupContent}
                         hideHeader={!!singleTool && !compactToolLines}
-                        hideBackgroundShellBadge={!!singleTool}
+                        hideBgShellBadge={!!singleTool}
                         revealSeq={revealSeqFor(tool)}
                       />,
                     ];

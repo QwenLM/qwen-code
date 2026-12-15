@@ -86,14 +86,14 @@
   - `useShellDetailsValue` 优先读实时任务快照，缺失时回退调用 `sessionActions.getTasks()`，并在会话切换时做 owner 守卫校验。
   - `ShellDetailsOpenerProvider` 使 `App.tsx` 可将 `openShellPanel` 向下提供给 `SplitView` 内的 `ChatPane`，无需修改 `SplitView.tsx`。
 - **新建组件** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx`（含 `.module.css` 与 `.transcript-stub.tsx`）及共享解析模块 `backgroundShellMeta.ts`：
-  - `parseBackgroundShellMeta(tool)`（位于 `backgroundShellMeta.ts`，与 transcript stub 共享）基于 `backgroundShellTaskId(tool)` 提取 `taskId`、`pid`（来自当前 `Background shell <id> started (pid …).` 横幅或旧版头部元信息）与 `outputFile`（旧版 `output file:` / `Output snapshot ...:` 头部）。
+  - `parseBackgroundShellMeta(tool)`（位于 `backgroundShellMeta.ts`，供交互式卡片使用）基于 `backgroundShellTaskId(tool)` 提取 `taskId`、`pid`（来自当前 `Background shell <id> started (pid …).` 横幅或旧版头部元信息）与 `outputFile`（旧版 `output file:` / `Output snapshot ...:` 头部）。
   - `filterBackgroundShellOutput(rawOutput, taskId)`（位于 `BackgroundShellCard.tsx`）仅对 `trim` 后的副本做整行锚定的精确生产者模式匹配（`To inspect:` 仅匹配完整生产者句子、`To check whether this process is still running, ...`、`To stop the now-background process: ...`、完整 `Status: running|completed|failed|settled. PID: <数字|(unknown)>.`、裸 `Process has already exited` 或其完整 `task_stop` 后缀、裸 `Background tasks dialog|pill`、裸 `↓ +`）与裸生产者横幅（`Background shell <id> started (pid …).`、`Promoted to background: <id>`），仅在整段载荷确为已知元信息信封时移除旧版与 `status file:` 元数据（输出文件模式使用贪婪匹配，避免长空白串引起二次方回溯）；对真实输出保留原始缩进、空行、`pid: 4242`、`output file: ...`、`status file: ...`、`Status: 200 OK` 等形似元信息行及行内的 CLI 样式短语。渲染的剩余输出、摘要/title 与输出文件路径均经过 `sanitizeControlChars`，转义 ANSI/回车与 bidi 控制字符。
   - 交互模式展示：
     - 来自 `useShellDetails()?.getTask(taskId)` 的实时状态徽章：`running`（运行中 + `useSharedNow` 实时耗时）、`completed`（已完成 + `exitCode`）、`failed`（失败 + 退出码/错误）、`cancelled`（已停止）；无实时快照时优雅降级显示 `后台 Shell · <taskId>`（绝不误报仍在运行）。
     - 结构化元信息（`id`、优先取实时快照的 `pid` 及回退 `pid`、带完整 title 的输出文件路径）及仅在存在剩余有效输出时展示去噪输出。
     - 点击直达 `ShellTaskDetail` 面板的按钮（调用 `shellDetails.onOpen({ taskId })`，带防重入保护，详情不可用时优雅降级提示）。
   - 轻量徽标 `BackgroundShellSummaryBadge` 对每个后台 Shell 仅渲染一次（行头隐藏时在 `SingleToolSummary` 内，否则在行头）并展示实时状态，不嵌套交互按钮。
-  - 文档导出模式（`documentMode` 与 `BackgroundShellCard.transcript-stub.tsx`）降级为纯文本元信息（`后台 Shell · <id>`、`pid`、`output file` 以独立块元素渲染避免换行折叠，且输出文件路径经过净化）与纯文本摘要徽标（`Shell · <id>`），与真实组件共享 `backgroundShellMeta.ts` 中的 `parseBackgroundShellMeta` 且不带交互依赖。
+  - 文档导出模式（`documentMode` 与 `BackgroundShellCard.transcript-stub.tsx`）降级为纯文本元信息（`后台 Shell · <id>`、`pid`、`output file` 以独立块元素渲染避免换行折叠，且输出文件路径经过净化）与纯文本摘要徽标（`Shell · <id>`），使用与真实组件相同的生产者横幅/旧版信封语义的紧凑本地解析器且不带交互依赖，避免把共享解析模块打入导出包。
 - **`ToolGroup.tsx`（净增 `<= 35` 行）、`ChatPane.tsx`、`App.tsx`（净增 `<= 18` 行）**：
   - `ToolGroup.tsx` 对带 `backgroundShellTaskId` 的 Shell 工具在 `SingleToolSummary` / 行头接入一次 `BackgroundShellSummaryBadge`，并在 `ToolLine` 中接入 `BackgroundShellCard`。
   - `ChatPane.tsx` 基于自身 `sessionTasks` + `actions` + 继承自 `useShellDetailsOpener()` 的 opener 挂载 `OptionalShellDetailsProvider`。
@@ -120,7 +120,7 @@
 
 - 新增交互文案全部放在 `packages/web-shell/client/components/background-status-messages.ts`（同步覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar`），接入 5 份 `i18n*.ts`。
 - 新建 `packages/web-shell/client/components/background-status-messages.transcript-stub.ts` 并在 `packages/web-shell/vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 注册，与 `BackgroundShellCard.transcript-stub.tsx` 一同保障 `--mode transcript` 导出包体不膨胀。
-- 文档导出态仅复用既有 transcript-safe 词条（`tasks.kind.shell`、`tasks.detail.pid`、`tasks.detail.outputFile`），确保 `@qwen-code/web-templates` 导出文档 JS 字节体积稳定在门禁预算之内。
+- 文档导出态仅复用既有 transcript-safe 词条（`tasks.kind.shell`、`tasks.detail.pid`、`tasks.detail.outputFile`）并使用紧凑本地 stub 解析器，确保 `@qwen-code/web-templates` 导出文档 JS 字节体积保持在硬上限内且不改动 `packages/web-templates`。
 
 ## 验证计划与验收标准
 

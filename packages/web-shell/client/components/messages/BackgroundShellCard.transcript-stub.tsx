@@ -5,9 +5,23 @@
  */
 
 import type { ACPToolCall } from '../../adapters/types';
+import { backgroundShellTaskId } from '../../adapters/toolClassification';
 import { useI18n } from '../../i18n';
 import { sanitizeControlChars } from './toolFormatting';
-import { parseBackgroundShellMeta } from './backgroundShellMeta';
+
+function parseStubMeta(tool: ACPToolCall) {
+  const taskId = backgroundShellTaskId(tool);
+  if (!taskId) return;
+  const raw = typeof tool.rawOutput === 'string' ? tool.rawOutput.trim() : '';
+  const legacy = raw.startsWith('Background shell started');
+  const pid =
+    /\(pid\s*(\d+)\)/i.exec(raw)?.[1] ??
+    (legacy ? /^pid:\s*(\d+)/im.exec(raw)?.[1] : undefined);
+  const outputFile = legacy
+    ? /^(?:output file|Output snapshot[^:]*):\s*(.+)$/im.exec(raw)?.[1]?.trim()
+    : undefined;
+  return { taskId, pid, outputFile };
+}
 
 export function BackgroundShellSummaryBadge({
   tool,
@@ -16,13 +30,9 @@ export function BackgroundShellSummaryBadge({
   documentMode?: boolean;
 }) {
   const { t } = useI18n();
-  const meta = parseBackgroundShellMeta(tool);
-  if (!meta) return null;
-  return (
-    <span>
-      {t('tasks.kind.shell')} · {meta.taskId}
-    </span>
-  );
+  const taskId = backgroundShellTaskId(tool);
+  if (!taskId) return null;
+  return `${t('tasks.kind.shell')} · ${taskId}`;
 }
 
 export function BackgroundShellCard({
@@ -32,7 +42,7 @@ export function BackgroundShellCard({
   documentMode?: boolean;
 }) {
   const { t } = useI18n();
-  const meta = parseBackgroundShellMeta(tool);
+  const meta = parseStubMeta(tool);
   if (!meta) return null;
   const head = `${t('tasks.kind.shell')} · ${meta.taskId}${
     meta.pid ? ` · ${t('tasks.detail.pid')} ${meta.pid}` : ''
