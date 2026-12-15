@@ -8420,7 +8420,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
         cwd: '/tmp',
       });
-      expect(reloadEnvironment).toHaveBeenCalledWith(expect.anything(), '/tmp');
+      expect(reloadEnvironment).toHaveBeenCalledWith(
+        expect.anything(),
+        '/tmp',
+        undefined,
+        expect.anything(),
+      );
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -8441,7 +8446,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
         { cwd: '/tmp' },
       );
-      expect(reloadEnvironment).toHaveBeenCalledWith(expect.anything(), '/tmp');
+      expect(reloadEnvironment).toHaveBeenCalledWith(
+        expect.anything(),
+        '/tmp',
+        undefined,
+        expect.anything(),
+      );
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -34970,6 +34980,8 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
         expect(reloadEnvironment).toHaveBeenCalledWith(
           refreshedMergedSettings,
           '/tmp',
+          undefined,
+          expect.anything(),
         );
         expect(innerConfig.refreshAuth).toHaveBeenCalledOnce();
         expect(innerConfig.activateProvisionalWorkspace).toHaveBeenCalledOnce();
@@ -35120,6 +35132,8 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       expect(reloadEnvironment).toHaveBeenCalledWith(
         expect.anything(),
         subdirCwd,
+        undefined,
+        expect.anything(),
       );
     } finally {
       mockConnectionState.resolve();
@@ -35210,7 +35224,12 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       innerConfig.getTargetDir = vi.fn().mockReturnValue('/tmp');
       innerConfig.storage.getProjectRoot = vi.fn().mockReturnValue('/tmp');
       await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-      expect(reloadEnvironment).toHaveBeenCalledWith(expect.anything(), '/tmp');
+      expect(reloadEnvironment).toHaveBeenCalledWith(
+        expect.anything(),
+        '/tmp',
+        undefined,
+        expect.anything(),
+      );
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

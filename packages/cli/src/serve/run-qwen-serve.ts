@@ -6600,7 +6600,7 @@ async function runQwenServeImpl(
           trustedWorkspace,
           {
             failClosedOnEnvFileReadError: true,
-            workspaceSettingsEnv: fresh.workspace.settings.env,
+            workspaceSettingsEnv: fresh.workspace?.settings?.env,
           },
         );
         if (result.envFileReadFailed) {
@@ -7280,7 +7280,7 @@ async function runQwenServeImpl(
               secondaryTrusted,
               {
                 failClosedOnEnvFileReadError: true,
-                workspaceSettingsEnv: fresh.workspace.settings.env,
+                workspaceSettingsEnv: fresh.workspace?.settings?.env,
               },
             );
             if (result.envFileReadFailed) {
@@ -8053,7 +8053,7 @@ async function runQwenServeImpl(
                 trusted,
                 {
                   failClosedOnEnvFileReadError: true,
-                  workspaceSettingsEnv: fresh.workspace.settings.env,
+                  workspaceSettingsEnv: fresh.workspace?.settings?.env,
                 },
               );
               if (result.envFileReadFailed) {
