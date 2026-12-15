@@ -266,6 +266,16 @@ describe('core root barrel flat-config integration', () => {
         "import { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';\n",
         false,
       ],
+      [
+        'bare side-effect import',
+        "import '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'mixed value and inline type export',
+        "export { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
     ];
     for (const [label, code, expected] of cases) {
       const results = await eslint.lintText(code, { filePath: cliFile });
