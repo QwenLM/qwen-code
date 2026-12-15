@@ -12,6 +12,7 @@ import {
   DEFAULT_BOUND_ROLE_GUIDANCE,
   DEFAULT_BOUND_ROLE_GUIDANCE_BY_LANGUAGE,
 } from '@qwen-code/channel-base';
+import { ciFailureKey } from '@qwen-code/channel-github/pr-ci-failure';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { DaemonDrainingError } from './session-archive.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
@@ -395,6 +396,50 @@ describe('runPrWatchDrainTick', () => {
       ...overrides,
     };
   }
+
+  it.each([
+    [true, 'github.com', true],
+    [false, 'github.com', true],
+    [true, undefined, false],
+    [false, 'github.com:8443', false],
+  ] as const)(
+    'Patrol receipt live=%s endpoint=%s shared=%s',
+    async (live, endpoint, shared) => {
+      const pending = pendingState();
+      const entry = pending.pending![0];
+      entry.ciFailure = {
+        endpoint,
+        headSha: 'a'.repeat(40),
+        runId: 9001,
+        runAttempt: 1,
+        workflowName: 'CI',
+        checkName: 'Unit',
+      };
+      await writePrWatchState(dir, identity, pending);
+      const deps = makeDeps({
+        isSessionLive: () => live,
+        wakeSession: async () => ({
+          kind: 'restored',
+          release: async () => {},
+        }),
+        scanBindings: async () => ({
+          bindings: [summary('s1', { role: 'fix' })],
+          partial: false,
+        }),
+      });
+      await runPrWatchDrainTick([runtime()], deps, state);
+      await vi.waitFor(() => expect(state.restoring.size).toBe(0));
+      expect(deps.admitPrompt).toHaveBeenCalledWith(
+        expect.anything(),
+        's1',
+        expect.any(String),
+        shared ? ciFailureKey(identity, entry.ciFailure, 'fix') : entry.key,
+      );
+      expect(await readPrWatchState(dir, identity)).toMatchObject({
+        state: { delivered: [entry.key] },
+      });
+    },
+  );
 
   it('delivers a pending transition once, records it and removes it from pending', async () => {
     await writePrWatchState(dir, identity, pendingState());
