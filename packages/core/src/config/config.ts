@@ -158,6 +158,7 @@ import { setMemoryFilename } from '../utils/memory-constants.js';
 import { canUseRipgrep } from '../utils/ripgrepUtils.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import { ToolRegistry, type ToolFactory } from '../tools/tool-registry.js';
+import * as interaction from './interaction-tools.js';
 import type { McpBudgetEvent } from '../tools/mcp-client-manager.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
@@ -3093,6 +3094,8 @@ export class Config {
   private readonly executionShutdown = new AbortController();
   private executionCleanupPromise?: Promise<void>;
   private readonly modelProposedGoals: ModelProposedGoalsMode;
+  private asyncUserQuestionHostSupported = false;
+  private asyncUserQuestionWaiter?: interaction.Waiter;
   private goalProposalHostSupported = false;
   private goalProposalTurnKey: string | undefined;
   private readonly skipWorkflowUsageWarning: boolean = false;
@@ -11717,6 +11720,28 @@ export class Config {
     this.mcpAppHostSupported = supported;
   }
 
+  setAsyncUserQuestionHostSupported(supported: boolean): void {
+    this.asyncUserQuestionHostSupported = supported;
+  }
+
+  getAsyncUserQuestionHostSupported(): boolean {
+    return (
+      this.asyncUserQuestionHostSupported &&
+      this.getExperimentalZedIntegration() &&
+      !this.isWorkspaceAgentSession()
+    );
+  }
+
+  setAsyncUserQuestionWaiter(waiter: interaction.Waiter | undefined): boolean {
+    const changed = !!this.asyncUserQuestionWaiter !== !!waiter;
+    this.asyncUserQuestionWaiter = waiter;
+    return changed;
+  }
+
+  getAsyncUserQuestionWaiter() {
+    return interaction.getWaiter(this, this.asyncUserQuestionWaiter);
+  }
+
   setGoalProposalHostSupported(supported: boolean): void {
     this.goalProposalHostSupported = supported;
   }
@@ -13914,6 +13939,10 @@ export class Config {
       toolName: ToolName,
       factory: ToolFactory,
     ): Promise<void> => this.registerLazyTool(registry, toolName, factory);
+    const registerConfigTool = <T extends Awaited<ReturnType<ToolFactory>>>(
+      toolName: ToolName,
+      load: () => Promise<new (config: Config) => T>,
+    ) => registerLazy(toolName, async () => new (await load())(this));
 
     // The synthetic structured_output tool is the terminal contract for
     // --json-schema runs. It must be registered in BOTH the bare-mode
@@ -14070,14 +14099,7 @@ export class Config {
         const { LSTool } = await import('../tools/ls.js');
         return new LSTool(this);
       });
-      if (resolveInteractionMode(this) !== 'headless') {
-        await registerLazy(ToolNames.ASK_USER_QUESTION, async () => {
-          const { AskUserQuestionTool } = await import(
-            '../tools/askUserQuestion.js'
-          );
-          return new AskUserQuestionTool(this);
-        });
-      }
+      await interaction.registerTools(this, registry, registerLazy, options);
       await registerExecIfEnabled();
       await registerStructuredOutputIfRequested();
       return registry;
@@ -14124,28 +14146,28 @@ export class Config {
         return new ToolSearchTool(this);
       });
     }
-    await registerLazy(ToolNames.READ_MCP_RESOURCE, async () => {
-      const { ReadMcpResourceTool } = await import(
-        '../tools/read-mcp-resource.js'
-      );
-      return new ReadMcpResourceTool(this);
-    });
-    await registerLazy(ToolNames.AGENT, async () => {
-      const { AgentTool } = await import('../tools/agent/agent.js');
-      return new AgentTool(this);
-    });
-    await registerLazy(ToolNames.LIST_AGENTS, async () => {
-      const { ListAgentsTool } = await import('../tools/list-agents.js');
-      return new ListAgentsTool(this);
-    });
-    await registerLazy(ToolNames.TASK_STOP, async () => {
-      const { TaskStopTool } = await import('../tools/task-stop.js');
-      return new TaskStopTool(this);
-    });
-    await registerLazy(ToolNames.SEND_MESSAGE, async () => {
-      const { SendMessageTool } = await import('../tools/send-message.js');
-      return new SendMessageTool(this);
-    });
+    await registerConfigTool(ToolNames.READ_MCP_RESOURCE, () =>
+      import('../tools/read-mcp-resource.js').then(
+        (m) => m.ReadMcpResourceTool,
+      ),
+    );
+    await registerConfigTool(ToolNames.PRUNE_TOOL_RESULT, () =>
+      import('../tools/prune-tool-result.js').then(
+        (m) => m.PruneToolResultTool,
+      ),
+    );
+    await registerConfigTool(ToolNames.AGENT, () =>
+      import('../tools/agent/agent.js').then((m) => m.AgentTool),
+    );
+    await registerConfigTool(ToolNames.LIST_AGENTS, () =>
+      import('../tools/list-agents.js').then((m) => m.ListAgentsTool),
+    );
+    await registerConfigTool(ToolNames.TASK_STOP, () =>
+      import('../tools/task-stop.js').then((m) => m.TaskStopTool),
+    );
+    await registerConfigTool(ToolNames.SEND_MESSAGE, () =>
+      import('../tools/send-message.js').then((m) => m.SendMessageTool),
+    );
     // A subagent whose tool policy withholds skills gets a Config with no
     // SkillManager (#12424, SubagentManager.buildSubagentContextOverride).
     // SkillTool cannot be constructed without one, and a factory that throws
@@ -14166,22 +14188,18 @@ export class Config {
         return new LSTool(this);
       });
     }
-    await registerLazy(ToolNames.READ_FILE, async () => {
-      const { ReadFileTool } = await import('../tools/read-file.js');
-      return new ReadFileTool(this);
-    });
-    await registerLazy(ToolNames.MANAGE_MEMORY, async () => {
-      const { ManageMemoryTool } = await import('../tools/manage-memory.js');
-      return new ManageMemoryTool(this);
-    });
-    await registerLazy(ToolNames.SEARCH_MEMORY, async () => {
-      const { SearchMemoryTool } = await import('../tools/search-memory.js');
-      return new SearchMemoryTool(this);
-    });
-    await registerLazy(ToolNames.ZOOM_IMAGE, async () => {
-      const { ZoomImageTool } = await import('../tools/zoom-image.js');
-      return new ZoomImageTool(this);
-    });
+    await registerConfigTool(ToolNames.READ_FILE, () =>
+      import('../tools/read-file.js').then((m) => m.ReadFileTool),
+    );
+    await registerConfigTool(ToolNames.MANAGE_MEMORY, () =>
+      import('../tools/manage-memory.js').then((m) => m.ManageMemoryTool),
+    );
+    await registerConfigTool(ToolNames.SEARCH_MEMORY, () =>
+      import('../tools/search-memory.js').then((m) => m.SearchMemoryTool),
+    );
+    await registerConfigTool(ToolNames.ZOOM_IMAGE, () =>
+      import('../tools/zoom-image.js').then((m) => m.ZoomImageTool),
+    );
 
     // --- Grep / RipGrep (conditional) ---
     if (this.getUseRipgrep()) {
@@ -14249,27 +14267,7 @@ export class Config {
       );
       return new ReportFindingsTool();
     });
-    const supportsUserInteraction = resolveInteractionMode(this) !== 'headless';
-    if (supportsUserInteraction) {
-      await registerLazy(ToolNames.ASK_USER_QUESTION, async () => {
-        const { AskUserQuestionTool } = await import(
-          '../tools/askUserQuestion.js'
-        );
-        return new AskUserQuestionTool(this);
-      });
-    }
-    if (!this.sdkMode && (supportsUserInteraction || options?.forSubAgent)) {
-      await registerLazy(ToolNames.EXIT_PLAN_MODE, async () => {
-        const { ExitPlanModeTool } = await import('../tools/exitPlanMode.js');
-        return new ExitPlanModeTool(this);
-      });
-    }
-    if (!this.sdkMode && supportsUserInteraction) {
-      await registerLazy(ToolNames.ENTER_PLAN_MODE, async () => {
-        const { EnterPlanModeTool } = await import('../tools/enterPlanMode.js');
-        return new EnterPlanModeTool(this);
-      });
-    }
+    await interaction.registerTools(this, registry, registerLazy, options);
     await registerLazy(ToolNames.ENTER_WORKTREE, async () => {
       const { EnterWorktreeTool } = await import('../tools/enter-worktree.js');
       return new EnterWorktreeTool(this);

@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  Fragment,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -17,6 +18,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  ArrowLeftIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -30,6 +32,7 @@ import {
   RefreshCwIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import type { SessionStackDetails } from './SessionTreeControls';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
@@ -61,6 +64,7 @@ import {
   selectPrimaryPrAttentionItem,
 } from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { Button } from '../ui/button';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
@@ -86,6 +90,8 @@ export interface SessionDetailsContentProps {
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
+  /** Full stacked-session chain, bottom → top; hidden when omitted. */
+  stack?: SessionStackDetails;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: (
@@ -179,6 +185,7 @@ export function SessionDetailsContent({
   workspaceLabel,
   parentSession,
   childSessionCount,
+  stack,
   details,
   readOnly = false,
   onRefreshPr,
@@ -190,6 +197,7 @@ export function SessionDetailsContent({
   onActionTriggered,
 }: SessionDetailsContentProps) {
   const { t } = useI18n();
+  const openPrLinks = useAutofixPrOptional()?.openPrLinks;
   const openExternalLink = useExternalLinkOpener();
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
     'idle',
@@ -483,6 +491,21 @@ export function SessionDetailsContent({
               </span>
             </Button>
           )}
+          {!readOnly && openPrLinks && !session.isArchived && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              tabIndex={actionTabIndex}
+              onClick={(event) => {
+                event.stopPropagation();
+                onActionTriggered?.();
+                openPrLinks(pr.url);
+              }}
+            >
+              {t('autofixPrWatches.title')}
+            </Button>
+          )}
           {!readOnly && (
             <AutofixPrActionButton
               prNumber={pr.number}
@@ -628,6 +651,61 @@ export function SessionDetailsContent({
         >
           <ListTreeIcon aria-hidden="true" />
           <span>{t('sidebar.subSessions', { count: childSessionCount })}</span>
+        </div>
+      )}
+      {stack && stack.size >= 2 && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-details-stack=""
+        >
+          <ListTreeIcon aria-hidden="true" />
+          <span className="!whitespace-normal break-words">
+            {t('sidebar.sessionStackPosition', {
+              position: stack.position,
+              count: stack.size,
+            })}
+            {': '}
+            {stack.entries.map((entry, index) => (
+              <Fragment key={entry.sessionId}>
+                {index > 0 && (
+                  <ArrowLeftIcon
+                    className="mx-0.5 inline h-3 w-3 align-[-2px] rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
+                )}
+                {entry.onOpen ? (
+                  <button
+                    type="button"
+                    tabIndex={actionTabIndex}
+                    className="underline decoration-dotted underline-offset-2 hover:text-foreground"
+                    data-web-shell-session-details-stack-member=""
+                    title={entry.label}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onActionTriggered?.();
+                      entry.onOpen?.();
+                    }}
+                  >
+                    {entry.label}
+                  </button>
+                ) : (
+                  <span
+                    className={
+                      entry.current ? 'font-medium text-foreground' : undefined
+                    }
+                    data-web-shell-session-details-stack-current={
+                      entry.current ? '' : undefined
+                    }
+                  >
+                    {entry.label}
+                    {entry.current
+                      ? ` (${t('sidebar.sessionStackCurrent')})`
+                      : ''}
+                  </span>
+                )}
+              </Fragment>
+            ))}
+          </span>
         </div>
       )}
       {shouldCollapseTerminalPrs
@@ -802,6 +880,7 @@ interface SessionDetailsTooltipProps {
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
+  stack?: SessionStackDetails;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -822,6 +901,7 @@ export function SessionDetailsTooltip({
   workspaceLabel,
   parentSession,
   childSessionCount,
+  stack,
   details,
   readOnly = false,
   onRefreshPr,
@@ -1069,6 +1149,7 @@ export function SessionDetailsTooltip({
           workspaceLabel={workspaceLabel}
           parentSession={parentSession}
           childSessionCount={childSessionCount}
+          stack={stack}
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}

@@ -28,6 +28,7 @@ import type {
   PartListUnion,
   Tool,
 } from '@google/genai';
+import { ImageGenerationReminder } from './image-generation-reminder.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import { isDeferredToolBridgeAvailable } from '../tools/tool-search.js';
 import { createUserContent } from './genai-compat.js';
@@ -45,9 +46,14 @@ import {
   collectResidentMemoryBodies,
   formatMicrocompactionLog,
   microcompactHistory,
-  type MicrocompactMeta,
   type MicrocompactOptions,
 } from '../services/microcompaction/microcompact.js';
+import {
+  applyMicrocompactionResult,
+  disarmFileReadCacheAfterEviction,
+  pruneModelToolResult,
+  type ModelPruneOutcome,
+} from './microcompaction-apply.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
 import {
   EXTRACT_TAIL_ENTRIES,
@@ -97,6 +103,10 @@ import {
   restorableAskUserQuestionCallIds,
 } from './ask-user-question-restore.js';
 import { getRecentGitStatus } from '../utils/gitUtils.js';
+import {
+  buildWorkingDirectoryChangedContent,
+  ClientGitStatusState,
+} from '../utils/git-status-cache.js';
 import {
   assembleSystemPrompt,
   getArenaSystemReminder,
@@ -250,7 +260,6 @@ import {
   runUserPromptSubmit,
   type UserPromptSubmitDecision,
 } from '../hooks/user-prompt-submit.js';
-import fsPromises from 'node:fs/promises';
 import { MessageDisplayDispatcher } from './message-display-dispatcher.js';
 
 // IDE integration
@@ -565,6 +574,8 @@ interface IssuedUserPromptAdmission extends UserPromptSubmitDecision {
 
 export interface SteerInput {
   parts: Part[];
+  /** Runs after history accepts the input, before the model stream starts. */
+  onAdmitted?: () => void;
   /** Commits UI/recording side effects after the request accepts the input. */
   accept: () => void;
   /** Restores the input when the next model request never accepts it. */
@@ -757,7 +768,7 @@ export class LlmClient {
   private readonly stopHookChains = new Map<string, StopHookChain>();
   private toolCallCount = 0;
   private skillsModifiedInSession = false;
-  private cachedGitStatus: string | null | undefined;
+  private readonly gitStatusState = new ClientGitStatusState();
   private readonly surfacedRelevantAutoMemoryPaths = new Set<string>();
   private shutdownRequested = false;
   private readonly settledSteerInputs = new WeakSet<SteerInput>();
@@ -814,6 +825,7 @@ export class LlmClient {
   private eagerlyRevealedMcpToolNames = new Set<string>();
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
+  private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
   private warnedAboutUnreachableEagerTools = false;
@@ -2282,7 +2294,7 @@ export class LlmClient {
 
     this.initializedSessionId = undefined;
     this.surfacedRelevantAutoMemoryPaths.clear();
-    this.cachedGitStatus = undefined;
+    this.gitStatusState.invalidate();
     this.lastApiCompletionTimestamp = null;
     this.lastHookMicrocompactionTimestamp = null;
     this.recentCompletedToolNames = [];
@@ -2353,20 +2365,15 @@ export class LlmClient {
     this.surfacedRelevantAutoMemoryPaths.clear();
     this.lastDeliveredMemoryTreeRevision = undefined;
     this.config.getMemoryManager().resetMemoryBodyStateForSession();
-    this.cachedGitStatus = undefined;
+    this.gitStatusState.invalidate();
     await this.refreshSystemInstruction();
-    const gitStatus = this.getCachedGitStatus();
-    const context: Content = {
-      role: 'user',
-      parts: [
-        {
-          text:
-            `The session's working directory has changed from ${oldDir} to ${newDir} via /cd. ` +
-            `The startup directory context above is stale. All tool calls and relative paths now resolve from ${newDir}.`,
-        },
-        ...(gitStatus ? [{ text: wrapSystemReminder(gitStatus) }] : []),
-      ],
-    };
+    const gitStatus = await this.gitStatusState.getAsync(this.config, true);
+    const context: Content = buildWorkingDirectoryChangedContent(
+      oldDir,
+      newDir,
+      gitStatus,
+      wrapSystemReminder,
+    );
     const chat = this.getChat();
     const pendingQuestion = chat.peekLastHistoryEntry();
     if (findRestorableAskUserQuestion(pendingQuestion)) {
@@ -2395,21 +2402,13 @@ export class LlmClient {
   }
 
   private getCachedGitStatus(): string | null {
-    if (
-      this.config.getExecutionEnvironment?.() ||
-      this.config.getShellExecutionSandbox?.()
-    ) {
-      // Even git status can execute repository-configured filters on the host.
-      return null;
-    }
-    if (this.cachedGitStatus === undefined) {
-      // Git status (branch + recent commits) for the main agent's startup
-      // prelude, so it treats version history as authoritative context.
-      // Only injected when cwd is a git repo.
-      this.cachedGitStatus = getRecentGitStatus(this.config.getCwd());
-    }
-    return this.cachedGitStatus;
+    return this.gitStatusState.getSync(this.config, getRecentGitStatus);
   }
+
+  // Bound outside startChat() so its V8 Context never pins local `history`.
+  private readonly resolveMainSessionSystemInstruction = (
+    model?: string,
+  ): string => this.getMainSessionSystemInstruction(model);
 
   private getMainSessionSystemInstruction(
     model = getSystemPromptModel(
@@ -3231,9 +3230,9 @@ export class LlmClient {
       );
       [history, snapshotEntries] = await profiler.time(
         'initial_chat_history',
-        () =>
+        async () =>
           getInitialChatHistory(this.config, extraHistory, {
-            gitStatus: this.getCachedGitStatus(),
+            gitStatus: await this.gitStatusState.getAsync(this.config),
           }),
       );
       this.config
@@ -3265,8 +3264,8 @@ export class LlmClient {
             uiTelemetryService,
           ),
       );
-      chat.setSystemInstructionResolver((model) =>
-        this.getMainSessionSystemInstruction(model),
+      chat.setSystemInstructionResolver(
+        this.resolveMainSessionSystemInstruction,
       );
       chat.enableManualPlanExitNotices();
       chat.enableCodeModeSessionOwnership();
@@ -3326,6 +3325,10 @@ export class LlmClient {
         this.setTools({ skipHistoryReveal: true }),
       );
       signal?.throwIfAborted();
+      // Compaction retains the session, including any not-yet-announced change.
+      if (sessionStartSource !== SessionStartSource.Compact) {
+        this.imageReminder.reset(this.config);
+      }
 
       finishProfile(true);
       return this.chat;
@@ -3852,23 +3855,15 @@ export class LlmClient {
       const m = mcResult.meta;
       const changed = m.tokensSaved > 0;
       if (changed) {
-        this.config
-          .getChatRecordingService()
-          ?.recordMicrocompaction(history, mcResult.history);
-        // setHistory conservatively clears loaded-skill tracking.
-        this.getChat().setHistory(
+        await applyMicrocompactionResult(
+          this.config,
+          this.getChat(),
+          history,
           mcResult.history,
-          this.getChat().getCompletedToolCallIds(),
+          m,
+          'microcompaction',
+          true,
         );
-        await this.disarmFileReadCacheAfterEviction(m, 'microcompaction');
-        const memoryManager = this.config.getMemoryManager();
-        if (m.unresolvedEvictedMemoryBodies > 0) {
-          memoryManager.markAllMemoryBodiesEvictedFromHistory();
-        } else {
-          memoryManager.markMemoryBodiesEvictedFromHistory(
-            m.evictedMemoryBodies ?? [],
-          );
-        }
       }
       debugLogger.info(formatMicrocompactionLog(m));
       return changed;
@@ -3878,6 +3873,24 @@ export class LlmClient {
       );
       return false;
     }
+  }
+
+  /**
+   * Model-initiated single-call microcompaction; the reclamation sequence it
+   * shares with automatic microcompaction lives in microcompaction-apply.ts.
+   */
+  pruneToolResult(
+    callId: string,
+    summary: string,
+    opts?: { chat?: LlmChat },
+  ): Promise<ModelPruneOutcome> {
+    return pruneModelToolResult(
+      this.config,
+      () => (this.isInitialized() ? this.getChat() : undefined),
+      callId,
+      summary,
+      opts,
+    );
   }
 
   private restoreMemoryBodyStateFromHistory(): void {
@@ -4432,6 +4445,11 @@ export class LlmClient {
       // content's own pairing.
     }
 
+    // Input that starts an interaction or steers it is not hook-forced, so
+    // its Stop check starts a new chain even under a reused prompt id.
+    if (startsInteraction || messageType === SendMessageType.Steer) {
+      this.clearStopHookChain(prompt_id);
+    }
     // Fire UserPromptSubmit hook through MessageBus (only if hooks are enabled)
     const preHookUserPromptText =
       messageType === SendMessageType.UserQuery
@@ -4473,9 +4491,6 @@ export class LlmClient {
       } else {
         this.concurrentSideQueryPromptIds.add(prompt_id);
       }
-      // New input starts this interaction, so its first Stop is not
-      // hook-forced even when a retry or goal turn reuses the prompt id.
-      this.clearStopHookChain(prompt_id);
       if (!hostInteractionSpan) {
         startInteractionSpan(this.config, {
           promptId: prompt_id,
@@ -5233,6 +5248,7 @@ export class LlmClient {
         } catch (error) {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
+        this.imageReminder.drain(this.config, this.getChat());
         try {
           await this.drainSkillAndCommandReminders();
         } catch (error) {
@@ -5779,7 +5795,11 @@ export class LlmClient {
       pushInitiated = true;
       agentOutput.beginResponse();
       model = options?.modelOverride ?? this.config.getModel();
-      const resultStream = turn.run(model, requestToSend, signal);
+      const resultStream = attachedSteerInput?.onAdmitted
+        ? turn.run(model, requestToSend, signal, undefined, {
+            onStreamReady: attachedSteerInput.onAdmitted,
+          })
+        : turn.run(model, requestToSend, signal);
       let didUpdateIdeContextState = false;
       let steerInputSettled = false;
       // Call ids already counted toward the tool-call cap this attempt: a
@@ -6001,8 +6021,6 @@ export class LlmClient {
         const steerTurnBudget = boundedTurns - 1;
         const steerInput = await takeSteerInput(steerTurnBudget);
         if (steerInput) {
-          // A steered turn is user-driven, not forced by a Stop hook.
-          this.clearStopHookChain(prompt_id);
           const pushCountBefore = currentPushCount();
           let steeredTurn: Turn;
           try {
@@ -6794,73 +6812,6 @@ export class LlmClient {
   }
 
   /**
-   * Surgically disarm FileReadCache entries for files evicted by
-   * microcompaction. Falls back to a blanket clear() when a blanked read has
-   * no path or worker invalidation fails. Local path-resolution failures target
-   * only that path so one ghost file does not wipe unrelated cache entries.
-   *
-   * Shared by pre-send microcompaction and /compress-fast.
-   */
-  private async disarmFileReadCacheAfterEviction(
-    meta: MicrocompactMeta,
-    logTag: string,
-  ): Promise<void> {
-    const fileReadCache = this.config.getFileReadCache();
-    if (meta.unresolvedEvictedReads > 0) {
-      debugLogger.debug(
-        `[FILE_READ_CACHE] clear after ${logTag} ` +
-          `(${meta.unresolvedEvictedReads} unresolved blanked read(s))`,
-      );
-      fileReadCache.clear();
-      return;
-    }
-    if (meta.evictedReadPaths.length === 0) {
-      return;
-    }
-    const executionEnvironment = this.config.getExecutionEnvironment();
-    if (executionEnvironment) {
-      try {
-        await executionEnvironment.invalidateReadCache(meta.evictedReadPaths);
-      } catch (error) {
-        fileReadCache.clear();
-        debugLogger.warn(
-          'Execution cache invalidation after compression failed',
-          error,
-        );
-      }
-      return;
-    }
-    const statResults = await Promise.all(
-      meta.evictedReadPaths.map((p) =>
-        fsPromises.stat(p).catch(() => undefined),
-      ),
-    );
-    let usedPathFallback = false;
-    for (let i = 0; i < meta.evictedReadPaths.length; i++) {
-      const stats = statResults[i];
-      if (stats && fileReadCache.markReadEvictedFromHistory(stats)) {
-        continue;
-      }
-      const evictedPath = meta.evictedReadPaths[i];
-      if (evictedPath) {
-        fileReadCache.invalidateByPath(evictedPath);
-        usedPathFallback = true;
-      }
-    }
-    if (usedPathFallback) {
-      debugLogger.debug(
-        `[FILE_READ_CACHE] disarmed fast-path by path for ` +
-          `${meta.evictedReadPaths.length} file(s) after ${logTag}`,
-      );
-    } else {
-      debugLogger.debug(
-        `[FILE_READ_CACHE] disarmed fast-path for ` +
-          `${meta.evictedReadPaths.length} file(s) after ${logTag}`,
-      );
-    }
-  }
-
-  /**
    * Fast, rule-based compression without any LLM side-query.
    * Delegates to {@link LlmChat.compressFast} and handles post-compression
    * FileReadCache disarming.
@@ -6874,7 +6825,8 @@ export class LlmClient {
 
     this.config.getCodeModeSession?.()?.markCompacted();
     if (microcompactMeta) {
-      await this.disarmFileReadCacheAfterEviction(
+      await disarmFileReadCacheAfterEviction(
+        this.config,
         microcompactMeta,
         'compress-fast',
       );

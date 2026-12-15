@@ -309,31 +309,38 @@ export function runGit(
 
 const SEPARATOR = '\x00';
 
-const BRANCH_AND_TAG_FORMAT =
-  '%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)%00%(creatordate:unix)';
+const LOCAL_BRANCH_FORMAT =
+  '%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)%00';
+
+// Remote branches and tags never have HEAD, upstream, or push tracking info in
+// Git; omitting those atoms avoids evaluating tracking fields across thousands
+// of remote/tag refs while keeping the exact 11-field NUL layout for parsing.
+const REMOTE_AND_TAG_FORMAT =
+  '%(refname)%00%(refname:short)%00%00%00%00%(committerdate:unix)%00%(subject)%00%(symref)%00%00%00%(creatordate:unix)';
 
 const COMBINED_REFS_MAX_BUFFER = 32 * 1024 * 1024;
 
 /**
  * List all local branches, remote branches, tags, and recent branches for
- * the repository at `cwd`. Uses a single `git for-each-ref` call across
- * heads, remotes, and tags plus `git reflog` for recency.
+ * the repository at `cwd`. Runs local-branch tracking and remote/tag ref
+ * listing in parallel alongside `git reflog` for recency.
  */
 export async function fetchGitBranches(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<GitBranchesResult> {
-  // Single defining probe across local branches, remote branches, and tags:
-  // fails fast with git's "not a git repository" error outside a repo and
-  // collapses four subprocesses (`rev-parse` + three `for-each-ref` calls)
-  // into one.
-  const [refsRaw, reflogRaw] = await Promise.all([
+  const [localRaw, remoteAndTagsRaw, reflogRaw] = await Promise.all([
+    runGit(
+      cwd,
+      ['for-each-ref', `--format=${LOCAL_BRANCH_FORMAT}`, 'refs/heads/'],
+      env,
+      COMBINED_REFS_MAX_BUFFER,
+    ),
     runGit(
       cwd,
       [
         'for-each-ref',
-        `--format=${BRANCH_AND_TAG_FORMAT}`,
-        'refs/heads/',
+        `--format=${REMOTE_AND_TAG_FORMAT}`,
         'refs/remotes/',
         'refs/tags/',
       ],
@@ -347,6 +354,10 @@ export async function fetchGitBranches(
     ).catch(() => ''),
   ]);
 
+  const refsRaw =
+    localRaw && remoteAndTagsRaw
+      ? `${localRaw}\n${remoteAndTagsRaw}`
+      : localRaw || remoteAndTagsRaw;
   const { local, remote, tags, headFromRefs } = parseForEachRefOutput(refsRaw);
 
   let head = headFromRefs ?? '';

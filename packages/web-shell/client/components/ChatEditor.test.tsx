@@ -51,6 +51,20 @@ import type {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+const extraModels = Array.from({ length: 7 }, (_, index) => ({
+  id: `extra-${index}`,
+}));
+
+function openEffortMenu() {
+  act(() =>
+    document
+      .querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-submenu-trigger]',
+      )!
+      .click(),
+  );
+}
+
 Element.prototype.scrollIntoView = vi.fn();
 
 const mockComposerCoreState = vi.hoisted(() => ({
@@ -699,7 +713,7 @@ function rerenderChatEditor(
 }
 
 describe('ChatEditor composer glow', () => {
-  it('removes the glow and stops responding to keystrokes when disabled', () => {
+  it('defaults to off and responds to keystrokes only when explicitly enabled', () => {
     const contentDOM = document.createElement('div');
     composerCoreState.viewRef.current = { contentDOM };
     const container = renderChatEditor({});
@@ -707,9 +721,18 @@ describe('ChatEditor composer glow', () => {
       '[data-web-shell-composer-surface]',
     )!;
 
+    expect(surface.querySelector(`.${styles.dacAura}`)).toBeNull();
+    expect(surface.querySelector(`.${styles.dacHalo}`)).toBeNull();
+    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    expect(surface.hasAttribute('data-dac-typing')).toBe(false);
+
+    rerenderChatEditor(container, {
+      customization: { composerGlowEnabled: true },
+    });
+
     expect(surface.querySelector(`.${styles.dacAura}`)).not.toBeNull();
     expect(surface.querySelector(`.${styles.dacHalo}`)).not.toBeNull();
-    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'b' }));
     expect(surface.hasAttribute('data-dac-typing')).toBe(true);
     expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('1.0000');
 
@@ -720,16 +743,18 @@ describe('ChatEditor composer glow', () => {
     expect(surface.querySelector(`.${styles.dacAura}`)).toBeNull();
     expect(surface.querySelector(`.${styles.dacHalo}`)).toBeNull();
     expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('0.0000');
-    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'b' }));
+    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }));
     expect(surface.hasAttribute('data-dac-typing')).toBe(false);
     expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('0.0000');
 
     rerenderChatEditor(container, {
       customization: { composerGlowEnabled: true },
     });
+    expect(surface.querySelector(`.${styles.dacAura}`)).not.toBeNull();
     expect(surface.querySelector(`.${styles.dacHalo}`)).not.toBeNull();
-    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }));
+    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
     expect(surface.hasAttribute('data-dac-typing')).toBe(true);
+    expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('1.0000');
   });
 });
 
@@ -4683,28 +4708,29 @@ describe('ChatEditor toolbar popovers', () => {
     }
   });
 
-  it('refreshes only the local catalog each time the model popover opens', () => {
+  it('refreshes the catalog each time the model popover opens', () => {
     const refresh = vi.fn().mockResolvedValue(undefined);
-    const refreshLocal = vi.fn().mockResolvedValue(undefined);
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       availableModels: [{ id: 'qwen-plus', label: 'Qwen Plus' }],
-      modelRefresh: { refresh, refreshLocal, refreshing: false },
+      modelRefresh: { refresh, refreshing: false },
     });
     const openButton = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-model-button]',
     )!;
 
     act(() => openButton.click());
-    expect(refreshLocal).toHaveBeenCalledTimes(1);
-    expect(refresh).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelector('button[aria-label="Refresh models"]'),
+    ).toBeNull();
+    expect(document.querySelector('input[type="search"]')).toBeNull();
 
     act(() => openButton.click());
-    expect(refreshLocal).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
 
     act(() => openButton.click());
-    expect(refreshLocal).toHaveBeenCalledTimes(2);
-    expect(refresh).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it('opens a searchable model popover and selects the filtered model', () => {
@@ -4712,6 +4738,7 @@ describe('ChatEditor toolbar popovers', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       availableModels: [
+        ...extraModels,
         { id: 'qwen-plus', label: 'Qwen Plus' },
         { id: 'qwen-max', label: 'Qwen Max' },
       ],
@@ -4818,6 +4845,7 @@ describe('ChatEditor toolbar popovers', () => {
           .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
           ?.click(),
       );
+      openEffortMenu();
       const toggle = document.querySelector<HTMLButtonElement>(
         '[data-web-shell-thinking-toggle]',
       );
@@ -4860,6 +4888,7 @@ describe('ChatEditor toolbar popovers', () => {
           .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
           ?.click(),
       );
+      openEffortMenu();
       const controls = document.querySelector(
         '[data-web-shell-model-reasoning]',
       );
@@ -4915,6 +4944,35 @@ describe('ChatEditor toolbar popovers', () => {
     },
   );
 
+  it('ignores a second effort change while the first is pending', async () => {
+    const write = Promise.withResolvers<void>();
+    const onSelectReasoningEffort = vi.fn(() => write.promise);
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'reasoning-model',
+      availableModels: [{ id: 'reasoning-model' }],
+      reasoning: { enabled: true, effort: 'high', efforts: ['low', 'high'] },
+      onSelectReasoningEffort,
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')!
+        .click(),
+    );
+    openEffortMenu();
+    const low = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-effort="low"]',
+    )!;
+    const high = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-effort="high"]',
+    )!;
+    act(() => low.click());
+    expect(high.getAttribute('aria-disabled')).toBe('true');
+    act(() => high.click());
+    expect(onSelectReasoningEffort.mock.calls).toEqual([['low']]);
+    await act(async () => write.resolve());
+  });
+
   it('localizes every fixed effort tier after a runtime language change', () => {
     const props: ChatEditorRenderProps = {
       visibleToolbarActions: ['model'],
@@ -4933,23 +4991,13 @@ describe('ChatEditor toolbar popovers', () => {
         .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
         ?.click();
     });
-    let controls = document.querySelector('[data-web-shell-model-reasoning]');
+    openEffortMenu();
+    const controls = document.querySelector('[data-web-shell-model-reasoning]');
     expect(controls?.textContent).toContain('High');
     expect(controls?.textContent).toContain('Max');
     expect(controls?.textContent).not.toContain('reasoning.effort.');
 
-    act(() => {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
-    });
     rerenderChatEditor(container, { ...props, language: 'zh-CN' });
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
-        ?.click();
-    });
-    controls = document.querySelector('[data-web-shell-model-reasoning]');
     expect(controls?.textContent).toContain('高');
     expect(controls?.textContent).toContain('最高');
     expect(controls?.textContent).not.toContain('High');
@@ -4976,6 +5024,7 @@ describe('ChatEditor toolbar popovers', () => {
     expect(modelButton?.textContent).not.toContain('reasoning.effort.');
 
     act(() => modelButton?.click());
+    openEffortMenu();
     const controls = document.querySelector('[data-web-shell-model-reasoning]');
     expect(controls?.textContent).not.toContain('Default');
     expect(
@@ -5170,7 +5219,10 @@ describe('ChatEditor toolbar popovers', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       currentModel: 'qwen-plus',
-      availableModels: [{ id: 'qwen-plus', label: 'Qwen Plus' }],
+      availableModels: [
+        ...extraModels,
+        { id: 'qwen-plus', label: 'Qwen Plus' },
+      ],
       unavailableModels: [{ id: 'qwen-max', label: 'Qwen Max' }],
     });
 
@@ -5182,15 +5234,16 @@ describe('ChatEditor toolbar popovers', () => {
     const search = document.querySelector<HTMLInputElement>(
       '[data-web-shell-toolbar-popover] input[type="search"]',
     );
+    expect(search).not.toBeNull();
     act(() => {
-      if (!search) return;
       const valueSetter = Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
         'value',
       )?.set;
       valueSetter?.call(search, 'Max');
-      search.dispatchEvent(new Event('input', { bubbles: true }));
+      search!.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    expect(document.querySelector('[data-model-id="qwen-plus"]')).toBeNull();
     expect(
       document.querySelector(
         '[data-web-shell-unavailable-model][data-model-id="qwen-max"]',
@@ -5220,9 +5273,7 @@ describe('ChatEditor toolbar popovers', () => {
     });
     expect(modelButton?.getAttribute('aria-expanded')).toBe('true');
     expect(
-      document.querySelector(
-        '[data-web-shell-toolbar-popover] input[type="search"]',
-      ),
+      document.querySelector('[data-web-shell-model-picker]'),
     ).not.toBeNull();
 
     await act(async () => {
@@ -5230,11 +5281,7 @@ describe('ChatEditor toolbar popovers', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(modeButton?.getAttribute('aria-expanded')).toBe('true');
-    expect(
-      document.querySelector(
-        '[data-web-shell-toolbar-popover] input[type="search"]',
-      ),
-    ).toBeNull();
+    expect(document.querySelector('[data-web-shell-model-picker]')).toBeNull();
   });
 
   it('localizes the approval-mode button accessible name', () => {
@@ -5530,7 +5577,7 @@ describe('ChatEditor model picker host content', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       currentModel: first.id,
-      availableModels: [first, second],
+      availableModels: [first, second, ...extraModels],
       customization: {
         modelPicker: { displayContentByModelId: { [first.id]: mount } },
       },
@@ -5582,7 +5629,31 @@ describe('ChatEditor model picker host content', () => {
     expect(mountHeader.mock.calls[1]![1].sessionId).toBe('next-session');
   });
 
-  it('mounts the header with the reasoning submenu and follows only its composer selection', () => {
+  it('counts distinct unfiltered rows and clears a hidden query after a reload', () => {
+    const eight: ChatEditorRenderProps = {
+      visibleToolbarActions: ['model'],
+      availableModels: [modelA, ...extraModels],
+      unavailableModels: [modelA],
+    };
+    const nine = { ...eight, unavailableModels: [modelA, modelB] };
+    const container = renderChatEditor(eight);
+    open(container);
+    const search = () =>
+      document.querySelector<HTMLInputElement>('input[type="search"]');
+    expect(search()).toBeNull();
+    rerenderChatEditor(container, nine);
+    filter('anthropic');
+    expect(search()?.value).toBe('anthropic');
+    expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
+    rerenderChatEditor(container, eight);
+    expect(search()).toBeNull();
+    expect(document.querySelectorAll('[data-model-id]')).toHaveLength(8);
+    rerenderChatEditor(container, nine);
+    expect(search()?.value).toBe('');
+    expect(document.querySelectorAll('[data-model-id]')).toHaveLength(9);
+  });
+
+  it('mounts the header before model rows and follows only its composer selection', () => {
     const update = vi.fn<(context: WebShellModelPickerContext) => void>();
     const mountHeader = vi.fn<
       WebShellModelPickerMount<WebShellModelPickerContext>
@@ -5601,24 +5672,14 @@ describe('ChatEditor model picker host content', () => {
     };
     const container = renderChatEditor(props);
     open(container);
-    expect(mountHeader).not.toHaveBeenCalled();
-    act(() =>
-      document
-        .querySelector<HTMLButtonElement>(
-          '[data-web-shell-model-submenu-trigger]',
-        )!
-        .click(),
-    );
     const header = document.querySelector(
       '[data-testid="custom-model-header"]',
     )!;
-    expect(header.closest('[data-web-shell-model-submenu]')).not.toBeNull();
-    const search = header
-      .closest('[data-web-shell-model-submenu]')!
-      .querySelector('input[type="search"]')!;
     expect(
-      header.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING,
+      header.compareDocumentPosition(row(modelA.id)) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    openEffortMenu();
     expect(mountHeader.mock.calls[0]![1]).toMatchObject({
       ...scope,
       currentModelId: modelA.id,
@@ -5640,7 +5701,7 @@ describe('ChatEditor model picker host content', () => {
       const props: ChatEditorRenderProps = {
         visibleToolbarActions: ['model'],
         currentModel: modelA.id,
-        availableModels: [modelA, modelB],
+        availableModels: [modelA, modelB, ...extraModels],
         onSelectModel,
         reasoning: { enabled: true, effort: 'high', efforts: ['low', 'high'] },
       };
@@ -5659,13 +5720,12 @@ describe('ChatEditor model picker host content', () => {
       const sectionTrigger = sheet.querySelector<HTMLButtonElement>(
         '[data-web-shell-model-submenu-trigger]',
       )!;
-      act(() => sectionTrigger.click());
       const list = sheet.querySelector<HTMLElement>(
         '[data-web-shell-model-sheet-list]',
       )!;
       expect(list.contains(document.activeElement)).toBe(true);
       expect(
-        sectionTrigger.compareDocumentPosition(list) &
+        list.compareDocumentPosition(sectionTrigger) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(
@@ -5696,54 +5756,30 @@ describe('ChatEditor model picker host content', () => {
           .click(),
       );
       expect(onSelectModel).toHaveBeenCalledWith(modelB.id);
-      expect(document.activeElement).toBe(sectionTrigger);
+      expect(document.activeElement).toBe(
+        sheet.querySelector('[data-web-shell-model-sheet-footer]'),
+      );
       expect(
         document.querySelector('[data-web-shell-model-sheet]'),
       ).not.toBeNull();
-      expect(
-        sheet.querySelector('[data-web-shell-model-sheet-list]'),
-      ).toBeNull();
+      expect(sheet.querySelector('[data-web-shell-model-sheet-list]')).toBe(
+        list,
+      );
       rerenderChatEditor(container, { ...props, modelControlsDisabled: true });
       expect(
         document.querySelector('[data-web-shell-model-sheet]'),
       ).not.toBeNull();
       rerenderChatEditor(container, props);
-
+      expect(search.value).toBe('');
+      expect(sheet.querySelectorAll('[data-model-id]')).toHaveLength(9);
       act(() => sectionTrigger.click());
       expect(
-        sheet.querySelector<HTMLInputElement>('input[type="search"]')!.value,
-      ).toBe('');
-      expect(
-        sheet.querySelector(`[data-model-id="${modelA.id}"]`),
-      ).not.toBeNull();
-      expect(
-        sheet.querySelector(`[data-model-id="${modelB.id}"]`),
-      ).not.toBeNull();
-      act(() => {
-        const search = sheet.querySelector<HTMLInputElement>(
-          'input[type="search"]',
-        )!;
-        Object.getOwnPropertyDescriptor(
-          HTMLInputElement.prototype,
-          'value',
-        )!.set!.call(search, 'anthropic');
-        search.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      act(() => sectionTrigger.click());
-      expect(sheet.querySelector('[data-model-id]')).toBeNull();
-      expect(document.activeElement).toBe(sectionTrigger);
-      act(() => sectionTrigger.click());
-      expect(
-        sheet.querySelector<HTMLInputElement>('input[type="search"]')!.value,
-      ).toBe('');
-      expect(
-        sheet.querySelector(`[data-model-id="${modelA.id}"]`),
-      ).not.toBeNull();
-      expect(
-        sheet.querySelector(`[data-model-id="${modelB.id}"]`),
+        sheet.querySelector('[data-web-shell-model-reasoning]'),
       ).not.toBeNull();
       act(() => sectionTrigger.click());
-      expect(sheet.querySelector('[data-model-id]')).toBeNull();
+      expect(
+        sheet.querySelector('[data-web-shell-model-reasoning]'),
+      ).toBeNull();
 
       await act(async () => {
         sheet
@@ -5770,7 +5806,7 @@ describe('ChatEditor model picker host content', () => {
       const container = renderChatEditor({
         visibleToolbarActions: ['model'],
         currentModel: modelA.id,
-        availableModels: [modelA, modelB],
+        availableModels: [modelA, modelB, ...extraModels],
       });
       open(container);
       const sheet = document.querySelector('[data-web-shell-model-sheet]')!;
@@ -5799,7 +5835,7 @@ describe('ChatEditor model picker host content', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       currentModel: modelA.id,
-      availableModels: [modelA, modelB],
+      availableModels: [modelA, modelB, ...extraModels],
     });
     open(container);
     const search = document.querySelector<HTMLInputElement>(
@@ -5820,7 +5856,7 @@ describe('ChatEditor model picker host content', () => {
       const container = renderChatEditor({
         visibleToolbarActions: ['model'],
         currentModel: modelA.id,
-        availableModels: [modelA, modelB],
+        availableModels: [modelA, modelB, ...extraModels],
       });
       open(container);
       const sheet = document.querySelector('[data-web-shell-model-sheet]')!;
@@ -5894,13 +5930,6 @@ describe('ChatEditor model picker host content', () => {
         customization: { modelPicker: { mountHeader } },
       });
       open(container);
-      act(() =>
-        document
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-model-submenu-trigger]',
-          )!
-          .click(),
-      );
       const overlayRoot = document.querySelector<HTMLElement>(
         '[data-web-shell-model-picker-overlays]',
       )!;
@@ -5960,13 +5989,6 @@ describe('ChatEditor model picker host content', () => {
       act(() =>
         container
           .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')!
-          .click(),
-      );
-      act(() =>
-        document
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-model-submenu-trigger]',
-          )!
           .click(),
       );
       const backdrop = document.querySelector<HTMLElement>(

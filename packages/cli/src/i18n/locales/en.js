@@ -272,6 +272,7 @@ export default {
   'toolDisplayName.RecordSource': 'toolDisplayName.RecordSource',
   'toolDisplayName.ReportFindings': 'toolDisplayName.ReportFindings',
   'toolDisplayName.DisplayImage': 'toolDisplayName.DisplayImage',
+  'toolDisplayName.PruneToolResult': 'toolDisplayName.PruneToolResult',
   'toolDisplayName.Skill': 'toolDisplayName.Skill',
   'toolDisplayName.EnterPlanMode': 'toolDisplayName.EnterPlanMode',
   'toolDisplayName.ExitPlanMode': 'toolDisplayName.ExitPlanMode',
@@ -280,6 +281,9 @@ export default {
   'toolDisplayName.ListFiles': 'toolDisplayName.ListFiles',
   'toolDisplayName.Lsp': 'toolDisplayName.Lsp',
   'toolDisplayName.AskUserQuestion': 'toolDisplayName.AskUserQuestion',
+  'toolDisplayName.AskUserQuestionAsync':
+    'toolDisplayName.AskUserQuestionAsync',
+  'toolDisplayName.WaitForUserInput': 'toolDisplayName.WaitForUserInput',
   'toolDisplayName.CronCreate': 'toolDisplayName.CronCreate',
   'toolDisplayName.CronList': 'toolDisplayName.CronList',
   'toolDisplayName.CronDelete': 'toolDisplayName.CronDelete',
