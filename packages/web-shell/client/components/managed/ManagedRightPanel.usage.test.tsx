@@ -450,8 +450,10 @@ describe('ManagedRightPanel usage contribution', () => {
     const speedCard = [...hero.children].find((node) =>
       node.textContent?.startsWith('Output speed'),
     ) as HTMLElement;
-    expect(speedCard.textContent).toBe('Output speed300 tok/s');
-    expect(speedCard.getAttribute('title')).toContain('model-b');
+    expect(speedCard.textContent).toBe('Output speed188 tok/s');
+    expect(speedCard.getAttribute('title')).toContain(
+      'model-b · Recent 1 main request (incl. TTFT): 188 tok/s',
+    );
     const firstTokenCard = [...hero.children].find((node) =>
       node.textContent?.startsWith('First token'),
     ) as HTMLElement;

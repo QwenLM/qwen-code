@@ -369,9 +369,9 @@ describe('TokenUsagePanel active-model output speed alignment', () => {
     const speedCard = Array.from(hero.children).find((node) =>
       node.textContent?.startsWith('Output speed'),
     ) as HTMLElement | undefined;
-    expect(speedCard?.textContent).toBe('Output speed300 tok/s');
+    expect(speedCard?.textContent).toBe('Output speed250 tok/s');
     expect(speedCard?.getAttribute('title')).toContain(
-      'model-b · Recent 1 main request (generation only): 300 tok/s',
+      'model-b · Recent 1 main request (incl. TTFT): 250 tok/s',
     );
     expect(speedCard?.getAttribute('aria-label')).toContain('model-b');
     const firstTokenCard = Array.from(hero.children).find((node) =>

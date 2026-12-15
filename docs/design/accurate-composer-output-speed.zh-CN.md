@@ -35,7 +35,7 @@
   2. 匹配到的当前模型无主对话 `timingSamples`（仅有子代理样本、旧版 daemon 或测试夹具）但存在累计 `generation` → 取 `outputSpeed(matchedGeneration, matchedLegacy)`（`isRecent: false`）。
   3. 未传 `currentModel`，或刚切换到尚无请求的模型 → 选取最近一次有主对话 `timingSamples` 的模型，取其最近 10 条主对话样本（`isRecent: true`，标出模型名并抑制内部 `totals` 标签）。
   4. 全部模型均无主对话 `timingSamples` → 回退至会话级 `outputSpeed(totals.generation, totals.legacySpeed)`（`isRecent: false`）。
-- **速度公式**：非 legacy 路径沿用含首 token 的有效速度 `Σ outputTokens / (Σ (ttftMs + generationMs) / 1000)`；legacy / Managed 路径保持纯生成窗口口径（导出常量 `LEGACY_MIN_GENERATION_WINDOW_MS = 100`，`TokenUsageTrend` 复用同一常量）。
+- **速度公式**：非 legacy 路径沿用含首 token 的有效速度 `Σ outputTokens / (Σ (ttftMs + generationMs) / 1000)`；legacy 路径保持纯生成窗口口径（导出常量 `LEGACY_MIN_GENERATION_WINDOW_MS = 100`，`TokenUsageTrend` 复用同一常量）。Managed 桶在具备近期样本或成对的 TTFT/生成耗时汇总时同样计算完整请求有效速度，否则回退到生成窗口口径。
 - **透明拆解**：同时返回同窗口纯生成速度 `generationSpeed`（窗口内 `generationMs >= 100` 样本）、整场会话累计均值 `sessionAverageSpeed`、同口径首 token 均值 `firstTokenMs`、`modelLabel` 与 `sampleCount`；按模型限定的非 recent 累计读数同样生成口径提示，`totals` 回退桶不暴露内部标签。输入框下方与右侧面板均通过多语言 tooltip 与可访问名称（`aria-label`）暴露明细，recent 读数共用 `formatSpeed` 格式化（无样本 legacy 面板读数保留原一位小数输出）。`managedDiagnosticStatsToUsageSnapshot` 与面板一致输出带标签的按模型桶与 overflow 桶，仅在明细缺失时回退完整 `totals` 聚合桶。
 
 ### D2 — 不改变 prompt id 与生命周期记录的辅助计时打标
@@ -73,7 +73,7 @@
 ## 兼容性与约束
 
 - 网络协议只做向后兼容的新增：`ApiResponseEvent` 在持久化 `ui_telemetry` 中增加可选字段 `timing_excluded?: boolean`；旧读取方忽略该字段，缺少该字段的旧记录回退到 `prompt_id` 前缀规则。旧会话与未提供 `timingSamples` / `totalOutputSpeedDurationMs` 的旧 daemon 自动回退到原有累计口径。
-- Managed 模式在 `ComposerUsageStats`、`TokenUsagePanel` 与 `TokenUsageTrend` 三处保持一致（`legacySpeed: true`）口径，并输出按模型桶与明细缺失时的完整 `totals` 回退。
+- Managed 模式在 `ComposerUsageStats`、`TokenUsagePanel` 与 `TokenUsageTrend` 三处保持一致的完整请求有效速度口径（具备近期样本或成对 TTFT/生成耗时时），缺失时回退到生成窗口（`legacySpeed: true`）速率；并保留按模型桶与明细缺失时的完整 `totals` 回退。
 - 所有新增用户可见文案同步补齐 Web Shell 全量语言目录（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），含俄语与阿拉伯语的按数量变格。
 - 既有不含 `timingSamples` 的单元测试夹具保持原有一位小数面板输出，完全向后兼容。
 

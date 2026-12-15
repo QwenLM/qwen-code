@@ -320,7 +320,11 @@ describe('managedDiagnosticStatsToUsageSnapshot', () => {
       'model-b',
     );
     expect(reading?.modelLabel).toBe('model-b');
-    expect(reading?.speed).toBeCloseTo(300, 5);
+    expect(reading?.speed).toBeCloseTo(250, 5);
+    expect(reading?.isRecent).toBe(true);
+    expect(reading?.legacy).toBe(false);
+    expect(reading?.firstTokenMs).toBe(100);
+    expect(reading?.generationSpeed).toBeCloseTo(300, 5);
     expect(reading?.sampleCount).toBe(1);
   });
 
