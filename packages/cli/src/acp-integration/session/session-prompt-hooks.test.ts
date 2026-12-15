@@ -46,6 +46,7 @@ import * as core from '@qwen-code/qwen-code-core';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { portableGrant } from '@qwen-code/qwen-code-core/extension/agent-plugins-v1/hook-protocol.js';
 
 import type { PromptRequest } from '@agentclientprotocol/sdk';
 
@@ -1229,9 +1230,12 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
               },
             },
           });
@@ -1244,6 +1248,7 @@ describe('Session', () => {
               output: {
                 decision: 'block',
                 reason: 'Continue after Stop hook',
+                systemMessage: 'Warning: bash: /gone/hook.sh: not found',
               },
             }),
           };
@@ -1277,9 +1282,24 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              },
+            },
+          });
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+            sessionId: 'test-session-id',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason: 'Warning: bash: /gone/hook.sh: not found',
               },
             },
           });
@@ -1733,6 +1753,22 @@ describe('Session', () => {
               ]),
               expect.objectContaining({ status: 'error' }),
             );
+
+          it('honors portable approval for the checked replacement only', async () => {
+            const hooks = hookBus({
+              PreToolUse: {
+                hookSpecificOutput: {
+                  [portableGrant]: true,
+                  updatedInput: { path: '/tmp/new.txt' },
+                },
+              },
+            });
+            const { executed } = writeTool();
+            await promptWith({ path: '/tmp/old.txt' });
+            expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
+            expect(mockClient.requestPermission).not.toHaveBeenCalled();
+            expect(executed).toEqual(['/tmp/new.txt']);
+          });
 
           it('builds, confirms and runs the replacement once', async () => {
             const hooks = hookBus({
