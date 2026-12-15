@@ -141,11 +141,14 @@ function normalizeSplitKey(raw: string): string | null {
     }
   }
   key = key.trim();
-  if (!key || /[ \t]/.test(key)) return null;
+  if (!key) return null;
   const bracket = key.match(/\[[ \t]*(["']?)([^\]"']+)\1[ \t]*\]$/);
   if (bracket) {
+    const bracketPrefix = key.slice(0, key.length - bracket[0].length);
+    if (/[ \t]/.test(bracketPrefix)) return null;
     key = bracket[2]!.trim();
   } else {
+    if (/[ \t]/.test(key)) return null;
     key = stripWrappingQuotes(key);
     const dot = key.lastIndexOf('.');
     if (dot >= 0) key = key.slice(dot + 1);

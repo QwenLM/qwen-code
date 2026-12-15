@@ -297,6 +297,7 @@ describe('managed-local-fork extractor', () => {
         `export PASSWORD=\n${secret}`,
         `- password:\n  ${secret}`,
         `app.password:\n  ${secret}`,
+        `app[ "password" ]:\n  ${secret}`,
         `PASSWORD:\n${secret} # prod db`,
         `PASSWORD:\n${secret};`,
         `Authorization: Basic\n${secret} # header`,
@@ -317,13 +318,14 @@ describe('managed-local-fork extractor', () => {
     expect(result.text).toContain('export PASSWORD=\n[REDACTED]');
     expect(result.text).toContain('- password:\n  [REDACTED]');
     expect(result.text).toContain('app.password:\n  [REDACTED]');
+    expect(result.text).toContain('app[ "password" ]:\n  [REDACTED]');
     expect(result.text).toContain('PASSWORD:\n[REDACTED] # prod db');
     expect(result.text).toContain('PASSWORD:\n[REDACTED];');
     expect(result.text).toContain('"Authorization": [REDACTED]');
     for (const prose of benign) {
       expect(result.text).toContain(prose);
     }
-    expect(result.redactedCount).toBe(18);
+    expect(result.redactedCount).toBe(19);
 
     const secondPass = redactHandoffText(result.text);
     expect(secondPass.text).toBe(result.text);
