@@ -113,6 +113,13 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
     expect(script).toContain(
       'OPENAI_BASE_URL="http://127.0.0.1:${proxy_port}"',
     );
+    // The pinned CLI infers the openai auth type only when OPENAI_API_KEY,
+    // OPENAI_BASE_URL and OPENAI_MODEL/QWEN_MODEL are all present; the
+    // container gets no settings auth type, so the model variable must be
+    // forwarded into it as well as passed via --model.
+    expect(runStep.env?.OPENAI_MODEL).toBe('${{ vars.QWEN_PR_REVIEW_MODEL }}');
+    expect(script).toContain('-e OPENAI_MODEL');
+    expect(script).toContain('--model "${OPENAI_MODEL}"');
     expect(script.indexOf('rm -f -- "${proxy_key}"')).toBeLessThan(
       script.indexOf('qwen --approval-mode yolo'),
     );
