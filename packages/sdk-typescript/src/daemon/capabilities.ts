@@ -41,6 +41,7 @@ export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
   daemon_status: { since: 'v1' },
+  daemon_status_lightweight: { since: 'v1' },
   daemon_update: { since: 'v1' },
   capabilities: { since: 'v1' },
   session_create: { since: 'v1' },
@@ -103,6 +104,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // started a tool call, or whose tools run, ends and the queued messages
   // follow the prompt FIFO.
   session_mid_turn_send_now: { since: 'v1' },
+  // An attached client can opt in to non-blocking question cards per prompt.
+  session_async_user_questions: { since: 'v1' },
   session_cancel: { since: 'v1' },
   session_events: { since: 'v1' },
   session_events_multiplex: { since: 'v1' },
