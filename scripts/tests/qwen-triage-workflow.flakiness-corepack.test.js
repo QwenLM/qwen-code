@@ -70,7 +70,7 @@ describe('qwen-triage flakiness corepack', () => {
     // The base manifest is read in the parent before env -i strips HOME's
     // git trust config, and copied into the seed from RUNNER_TEMP.
     const manifestCleanup = seed.run.indexOf(
-      'rm -f -- "${RUNNER_TEMP:?}/flake-seed-package.json"',
+      '/usr/bin/rm -f -- "${RUNNER_TEMP:?}/flake-seed-package.json"',
     );
     const manifestRead = seed.run.indexOf(
       "/usr/bin/git show 'HEAD^1:package.json'",

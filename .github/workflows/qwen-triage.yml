@@ -4635,7 +4635,7 @@ jobs:
                 exit 1
               fi
               # The base manifest is read before env -i strips HOME (git trust config).
-              rm -f -- "${RUNNER_TEMP:?}/flake-seed-package.json"
+              /usr/bin/rm -f -- "${RUNNER_TEMP:?}/flake-seed-package.json"
               /usr/bin/git show 'HEAD^1:package.json' > "${RUNNER_TEMP:?}/flake-seed-package.json"
               LD_PRELOAD= LD_AUDIT= LD_LIBRARY_PATH= exec /usr/bin/env -i \
                 PATH="$PATH" RUNNER_TEMP="${RUNNER_TEMP:-}" \
