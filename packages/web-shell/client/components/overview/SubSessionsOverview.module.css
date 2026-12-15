@@ -417,6 +417,16 @@
     min-width: 44px;
   }
 
+  .rowSelect {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .rowSelect :global([data-slot='checkbox'])::after {
+    inset-inline: -14px;
+    inset-block: -14px;
+  }
+
   .rowTitleButton {
     min-height: 44px;
     display: inline-flex;

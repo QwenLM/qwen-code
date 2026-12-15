@@ -73,6 +73,20 @@ test('sub-sessions overview is touch-usable and opens sessions in the side panel
   );
   expect(overflow).toBeLessThanOrEqual(0);
 
+  const rowSelectHit = await panel
+    .locator('[data-web-shell-subsession-select="child-alpha-run"]')
+    .evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const target = document.elementFromPoint(
+        rect.left + rect.width / 2 + 18,
+        rect.top + rect.height / 2 + 18,
+      );
+      return Boolean(
+        target?.closest('[data-web-shell-subsession-select="child-alpha-run"]'),
+      );
+    });
+  expect(rowSelectHit).toBe(true);
+
   const filterWaiting = panel.locator(
     '[data-web-shell-subsession-filter="waiting"]',
   );

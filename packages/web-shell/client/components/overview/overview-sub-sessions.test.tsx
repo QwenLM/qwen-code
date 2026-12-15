@@ -423,5 +423,16 @@ describe('SessionOverviewPanel SubSessions view integration', () => {
       container!.querySelector('[data-web-shell-session-table-viewport]'),
     ).not.toBeNull();
     expect(container!.querySelector('[data-web-shell-subsessions]')).toBeNull();
+    act(() => {
+      container!
+        .querySelector('[data-web-shell-overview-view="sessions"]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+        );
+    });
+    await flushAsync();
+    expect(
+      container!.querySelector('[data-web-shell-subsessions]'),
+    ).not.toBeNull();
   });
 });

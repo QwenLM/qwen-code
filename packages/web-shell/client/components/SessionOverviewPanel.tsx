@@ -2788,6 +2788,36 @@ function SessionOverviewPanelInner({
     </div>
   );
 
+  const handleOverviewTabKeyDown = (event: {
+    key: string;
+    preventDefault: () => void;
+    currentTarget: HTMLButtonElement;
+  }): void => {
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const next =
+      event.key === 'Home'
+        ? 'sessions'
+        : event.key === 'End'
+          ? 'subSessions'
+          : overviewView === 'sessions'
+            ? 'subSessions'
+            : 'sessions';
+    setOverviewViewState(next);
+    event.currentTarget.parentElement
+      ?.querySelector<HTMLButtonElement>(
+        `[data-web-shell-overview-view="${next}"]`,
+      )
+      ?.focus();
+  };
+
   const overviewContent = (
     <div
       ref={panelRef}
@@ -2844,7 +2874,9 @@ function SessionOverviewPanelInner({
               variant={overviewView === 'sessions' ? 'secondary' : 'ghost'}
               aria-selected={overviewView === 'sessions'}
               aria-controls="sessions-overview-panel"
+              tabIndex={overviewView === 'sessions' ? 0 : -1}
               data-web-shell-overview-view="sessions"
+              onKeyDown={handleOverviewTabKeyDown}
               onClick={() => setOverviewViewState('sessions')}
             >
               {t('sessionsOverview.view.sessions')}
@@ -2857,7 +2889,9 @@ function SessionOverviewPanelInner({
               variant={overviewView === 'subSessions' ? 'secondary' : 'ghost'}
               aria-selected={overviewView === 'subSessions'}
               aria-controls="sessions-overview-panel"
+              tabIndex={overviewView === 'subSessions' ? 0 : -1}
               data-web-shell-overview-view="subSessions"
+              onKeyDown={handleOverviewTabKeyDown}
               onClick={() => setOverviewViewState('subSessions')}
             >
               {t('sessionsOverview.view.subSessions')}
