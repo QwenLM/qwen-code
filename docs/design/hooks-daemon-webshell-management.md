@@ -155,14 +155,15 @@ are untouched — a workspace-scope write cannot edit the user file.
 
 `packages/serve/src/support/runtime/hooks-key.ts` implements `hookKey`.
 `packages/cli/src/serve/hooks-management-contract.ts` re-exports it and
-checks health without executing hooks. Core's `inspectHookHealth` is the
-authority the TUI renders: the serve check runs it first and returns a
-`broken` verdict verbatim (the wire's redacted exec form is handed to core as
-an args-less invocation), so a shell interpreter flag core understands (for
-example `bash -e`) is probed identically here. The daemon's cross-platform path check runs before core, so a POSIX path on
-Windows reports `platform_path_mismatch` rather than core's
-`missing_executable`. Serve only adds the probes core cannot make without a
-workspace, re-checked when core reports no `broken` verdict:
+checks health without executing hooks. The daemon's cross-platform path check
+runs first, so a POSIX path on Windows reports `platform_path_mismatch`
+rather than core's `missing_executable`. Core's `inspectHookHealth` is then
+the authority the TUI renders: its `broken` verdict is returned verbatim (the
+wire's redacted exec form is handed to core as an args-less invocation), so a
+shell interpreter flag core understands (for example `bash -e`) is probed
+identically here. When core reports no `broken` verdict, serve adds the probes
+core cannot make without a workspace (keeping a legacy-timeout `warning` as
+the fallback verdict), and its own probes may still turn the result `broken`:
 
 - exec form: the executable must exist and be executable for the daemon's
   PATH/workspace resolution, expanding project-directory placeholders →

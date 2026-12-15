@@ -133,12 +133,13 @@ workspace 作用域的写入不能改 user 文件。
 `packages/serve/src/support/runtime/hooks-key.ts` 实现 `hookKey`。
 `packages/cli/src/serve/hooks-management-contract.ts` 重导出它并负责静态健康检查：
 
-core 的 `inspectHookHealth` 是 TUI 渲染的权威口径：serve 的跨平台路径判定
-先于 core 运行（Windows 上的 POSIX 路径报 `platform_path_mismatch`，而不是
-core 的 `missing_executable`）；随后 `inspectHookHealth` 的 `broken` 判定
-原样返回（线上脱敏后的 exec 形态以无 args 的方式交给 core），因此 core 认识
-的解释器旗标（例如 `bash -e`）在这里得到相同的探测结果。serve 只在 core 没有
-`broken` 判定时追加 core 没有工作区上下文就无法做的探针：
+serve 的跨平台路径判定先运行（Windows 上的 POSIX 路径报
+`platform_path_mismatch`，而不是 core 的 `missing_executable`）。随后 core 的
+`inspectHookHealth` 是 TUI 渲染的权威口径：其 `broken` 判定原样返回（线上
+脱敏后的 exec 形态以无 args 的方式交给 core），因此 core 认识的解释器旗标
+（例如 `bash -e`）在这里得到相同的探测结果。当 core 没有 `broken` 判定时，
+serve 追加 core 没有工作区上下文就无法做的探针（core 的遗留超时 `warning`
+作为兜底保留），且 serve 自己的探针仍可把结果判为 `broken`：
 
 - exec 形态：按 daemon 的 PATH/工作区展开项目目录占位符后可执行文件必须存在
   且可执行，否则 `broken / missing_executable`；
