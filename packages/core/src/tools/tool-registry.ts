@@ -245,10 +245,6 @@ export class ToolRegistry {
   // Deferred tools promoted into the declaration list by session setup,
   // compatibility replay, or an explicit runtime flow.
   private revealedDeferred: Set<string> = new Set();
-  // Reveals that are session setup rather than transient runtime state (see
-  // pinDeferredToolReveal): they survive the `/clear` reset that
-  // intentionally drops transient reveals so the new session starts clean.
-  private pinnedDeferredReveals: Set<string> = new Set();
   // Fingerprint of each tool as tool_search last returned it into the current
   // history. tool_call refuses a hidden tool with no entry, so an entry is the
   // claim "the model has this schema in context": history replacement rebuilds
@@ -273,6 +269,15 @@ export class ToolRegistry {
   private permissionDeferred: Set<string> = new Set();
   private config: Config;
   private mcpClientManager: McpClientManager;
+  /**
+   * Agent-scoped registries (in-process teammates) set this so their MCP
+   * clients stay out of the process-global, name-keyed status registry: a
+   * teammate shadowing a session server of the same name would otherwise
+   * republish the leader's entry and mark it DISCONNECTED on teardown. A
+   * field, not a method, so a stub registry reads it falsy instead of
+   * throwing.
+   */
+  mcpStatusIsolated = false;
 
   constructor(
     config: Config,
@@ -1098,6 +1103,7 @@ export class ToolRegistry {
         if (exposure === 'exec') return true;
         return (
           exposure === 'direct-only' &&
+          this.isAsyncUserQuestionAvailable(tool.name) &&
           (!allowedNames || allowedNames.has(tool.name))
         );
       })
@@ -1150,20 +1156,6 @@ export class ToolRegistry {
    */
   revealDeferredTool(name: string): void {
     this.revealedDeferred.add(name);
-  }
-
-  /**
-   * Marks a deferred tool's reveal as session-setup state that must survive
-   * `/clear` resets: {@link clearRevealedDeferredTools} re-reveals pinned
-   * tools (while still registered and deferred) so the fresh session's
-   * `startChat` → `setTools()` re-declares them. Without a pin, a tool
-   * revealed at session creation silently drops out of the declaration list
-   * on the first `/clear` whenever the budget-based startup preload
-   * withholds it — that preload is all-or-nothing on a schema-size budget
-   * and returns early when preloading is disabled.
-   */
-  pinDeferredToolReveal(name: string): void {
-    this.pinnedDeferredReveals.add(name);
   }
 
   /**
@@ -1340,18 +1332,10 @@ export class ToolRegistry {
    * Clears the set of revealed deferred tools. Called by {@link LlmClient}
    * when a chat session is reset (e.g. `/clear`) so the new session starts
    * with no transient deferred reveals — the same state as any fresh
-   * session. Session-setup reveals pinned via {@link pinDeferredToolReveal}
-   * survive the reset (while still registered and deferred): they are part
-   * of that fresh session's setup, not of the dropped session's discovery.
+   * session.
    */
   clearRevealedDeferredTools(): void {
     this.revealedDeferred.clear();
-    for (const name of this.pinnedDeferredReveals) {
-      const tool = this.tools.get(name);
-      if (tool && this.isEffectivelyDeferred(tool) && !tool.alwaysLoad) {
-        this.revealedDeferred.add(name);
-      }
-    }
   }
 
   /**
@@ -1420,6 +1404,20 @@ export class ToolRegistry {
       // via ToolSearch + ToolCall.
       if (this.permissionDeferred.has(tool.name)) continue;
       if (this.config.getVisibleTools().has(tool.name)) continue;
+      // Daemon sub-session schemas stay on demand even after /clear. One
+      // already revealed this session still counts toward the budget (it is
+      // declared, just never a new candidate), so repeated calls cannot
+      // ratchet past it.
+      if (
+        tool.name === ToolNames.CREATE_SUB_SESSION ||
+        tool.name === ToolNames.LIST_SUB_SESSIONS ||
+        tool.name === ToolNames.WAIT_SUB_SESSIONS
+      ) {
+        if (this.revealedDeferred.has(tool.name)) {
+          totalChars += JSON.stringify(tool.schema).length;
+        }
+        continue;
+      }
       candidates.push(tool.name);
       totalChars += JSON.stringify(tool.schema).length;
     }
@@ -1484,7 +1482,16 @@ export class ToolRegistry {
     return declarations;
   }
 
+  private isAsyncUserQuestionAvailable(name: string): boolean {
+    return (
+      (name !== ToolNames.ASK_USER_QUESTION_ASYNC &&
+        name !== ToolNames.WAIT_FOR_USER_INPUT) ||
+      this.config.getAsyncUserQuestionWaiter() !== undefined
+    );
+  }
+
   isToolDeclared(name: string): boolean {
+    if (!this.isAsyncUserQuestionAvailable(name)) return false;
     const tool = this.tools.get(name);
     if (tool && isMediaPolicyToolHiddenFromModel(this.config, tool)) {
       return false;

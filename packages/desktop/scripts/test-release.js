@@ -892,10 +892,20 @@ function testDesktopReleaseSigningWorkflow() {
     /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/,
     'the bundled Node.js runtime must keep its JIT entitlement',
   );
+  assert.match(
+    nodeEntitlements,
+    /<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\/>/,
+    'the bundled Node.js runtime must allow unsigned executable memory for V8 on Intel macOS',
+  );
   assert.doesNotMatch(
     nodeEntitlements,
     /com\.apple\.security\.device\.audio-input/,
     'Node.js must not receive microphone access',
+  );
+  assert.doesNotMatch(
+    nodeEntitlements,
+    /com\.apple\.security\.get-task-allow/,
+    'Node.js must not carry get-task-allow in notarized releases',
   );
   assert.match(
     workflow,
@@ -911,6 +921,16 @@ function testDesktopReleaseSigningWorkflow() {
     workflow,
     /Print :com\.apple\.security\.device\.audio-input/,
     'the macOS signature check must keep verifying the audio-input entitlement',
+  );
+  assert.match(
+    workflow,
+    /Print :com\.apple\.security\.cs\.allow-jit/,
+    'the macOS signature check must verify allow-jit on the packaged Node.js binary',
+  );
+  assert.match(
+    workflow,
+    /Print :com\.apple\.security\.cs\.allow-unsigned-executable-memory/,
+    'the macOS signature check must verify allow-unsigned-executable-memory on the packaged Node.js binary',
   );
   assert.match(
     workflow,
@@ -959,8 +979,17 @@ function testDesktopReleaseHardening() {
   );
   assert.match(
     workflow,
+    /\*\.rpm\.sig\) name="\$\{name%\.rpm\.sig\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm\.sig"/,
+    'rpm signature artifacts must carry the same unique root suffix as their rpm',
+  );
+  assert.match(
+    workflow,
     /\*\.rpm\) name="\$\{name%\.rpm\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm"/,
     'rpm artifacts must carry a unique root suffix',
+  );
+  assert.ok(
+    workflow.indexOf('*.rpm.sig)') < workflow.indexOf('*.rpm)'),
+    '*.rpm.sig) must appear before *.rpm) in Linux artifact collection',
   );
 
   const prepareRuntime = fs.readFileSync(
@@ -1209,6 +1238,7 @@ function rpmOverlayFloors() {
     path.join(repoRoot, '.github', 'workflows', 'desktop-release.yml'),
     'utf8',
   );
+  const manifestSource = fs.readFileSync(manifestScript, 'utf8');
   const pairs = [];
   for (const [, name, body] of workflow.matchAll(
     /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
@@ -1221,9 +1251,34 @@ function rpmOverlayFloors() {
       overlay,
       `${name} builds an rpm but declares no tauri_config overlay`,
     );
+    const artifactSuffix = field('artifact_suffix');
     const glibcFloor = field('glibc_floor');
     const config = JSON.parse(
       fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    const updaterTarget = config.plugins?.qwenDesktop?.updaterTarget;
+    assert.equal(
+      typeof updaterTarget,
+      'string',
+      `${overlay} must declare plugins.qwenDesktop.updaterTarget`,
+    );
+    assert.ok(
+      updaterTarget.trim().length > 0,
+      `${overlay} must declare a non-empty plugins.qwenDesktop.updaterTarget`,
+    );
+    assert.equal(
+      config.plugins?.updater,
+      undefined,
+      `${overlay} must not place custom keys inside plugins.updater`,
+    );
+    const escapedTarget = updaterTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedSuffix = artifactSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      manifestSource,
+      new RegExp(
+        `\\[\\s*'${escapedTarget}'\\s*,\\s*selectArtifact\\(\\s*assets\\s*,\\s*/-${escapedSuffix}\\\\\\.rpm\\$/i\\s*,\\s*'${escapedTarget}'\\s*,?\\s*\\)`,
+      ),
+      `${overlay} updaterTarget '${updaterTarget}' must match a manifest entry for -${artifactSuffix}.rpm`,
     );
     const declaredFloor = config.bundle.linux.rpm.depends
       .flatMap((dep) => {
@@ -2390,10 +2445,20 @@ globalThis.fetch = async (url) => {
 }
 
 function testUpdaterMirrorConfiguration() {
-  assert.deepEqual(tauriConfig.plugins?.updater?.endpoints, [
-    'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/desktop/latest/desktop-latest.json',
-    'https://github.com/QwenLM/qwen-code/releases/download/desktop-latest/desktop-latest.json',
-  ]);
+  assert.equal(
+    tauriConfig.plugins?.updater?.endpoints,
+    undefined,
+    'Updater feeds must have one source of truth in the client code.',
+  );
+  assert.equal(
+    typeof tauriConfig.plugins?.updater?.pubkey,
+    'string',
+    'The updater signature trust anchor must remain configured.',
+  );
+  assert.ok(
+    (tauriConfig.plugins?.updater?.pubkey ?? '').length > 0,
+    'The updater pubkey must be non-empty.',
+  );
   const main = fs.readFileSync(
     path.join(packageDir, 'src-tauri', 'src', 'main.rs'),
     'utf8',
@@ -2406,6 +2471,21 @@ function testUpdaterMirrorConfiguration() {
     main,
     /app\.updater_builder\(\)\s*\.timeout\(UPDATE_CHECK_TIMEOUT\)/,
   );
+  assert.match(
+    main,
+    /const UPDATE_FEED_URLS: \[&str; 2\] = \[\s*"https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/desktop\/latest\/desktop-latest\.json",\s*"https:\/\/github\.com\/QwenLM\/qwen-code\/releases\/download\/desktop-latest\/desktop-latest\.json",\s*\];/,
+  );
+  assert.match(main, /async fn check_update_feeds<T, F, Fut>\(/);
+  assert.match(
+    main,
+    /resolve_update_endpoints\(configured_updater_endpoints\(&app\)\)/,
+  );
+  assert.match(main, /check_update_feeds\(&endpoint_refs,/);
+  assert.match(main, /for endpoint in endpoints \{/);
+  assert.match(main, /\.endpoints\(vec!\[endpoint\]\)/);
+  assert.match(main, /configured_updater_target\(&app\)/);
+  assert.match(main, /builder\.target\(target\)/);
+  assert.match(main, /Ok\(Some\(update\)\) => return Ok\(Some\(update\)\)/);
   assert.match(main, /"QWEN_DESKTOP_DISABLE_UPDATES"/);
   // The adapter must actually read the env var: without this pin, rewiring
   // updates_disabled() to any other source keeps every other gate green.
@@ -2452,10 +2532,13 @@ function testBootstrapBridgeConfiguration() {
     'core:window:allow-start-dragging',
     'allow-bootstrap-state',
     'allow-change-zoom',
+    'allow-choose-conversations-dir',
     'allow-choose-workspace',
+    'allow-conversations-dir-state',
     'allow-install-update',
     'allow-open-download-page',
     'allow-open-logs',
+    'allow-reset-conversations-dir',
     'allow-restart-runtime',
   ]);
 
@@ -2522,9 +2605,9 @@ function testBootstrapBridgeConfiguration() {
     urls: ['http://127.0.0.1:*'],
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
-  // The daemon-served page reaches exactly two things: the external-URL opener
-  // and the zoom shortcut. The workspace, updater, and log commands stay
-  // bootstrap-only.
+  // The daemon-served page reaches the external-URL opener, the zoom
+  // shortcut, and the desktop Conversations-folder setting (#19428). The
+  // workspace, updater, and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2532,6 +2615,9 @@ function testBootstrapBridgeConfiguration() {
       allow: [{ url: 'http://*' }, { url: 'https://*' }, { url: 'mailto:*' }],
     },
     'allow-change-zoom',
+    'allow-choose-conversations-dir',
+    'allow-conversations-dir-state',
+    'allow-reset-conversations-dir',
   ]);
 
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);
@@ -2880,6 +2966,10 @@ function testUpdateManifest(directory) {
     'Qwen-Code_0.1.0_x64-setup.exe',
     'Qwen-Code_0.1.0_amd64.AppImage',
     'Qwen-Code_0.1.0_aarch64.AppImage',
+    'Qwen-Code_0.1.0_amd64.deb',
+    'Qwen-Code_0.1.0_arm64.deb',
+    'Qwen-Code-0.1.0-1.x86_64-linux-x64-rpm-fedora44.rpm',
+    'Qwen-Code-0.1.0-1.x86_64-linux-x64-rpm-rhel10.rpm',
   ];
   for (const artifact of artifacts) {
     assert.ok(
@@ -2914,7 +3004,11 @@ function testUpdateManifest(directory) {
     'darwin-aarch64',
     'darwin-x86_64',
     'linux-aarch64',
+    'linux-aarch64-deb',
     'linux-x86_64',
+    'linux-x86_64-deb',
+    'linux-x86_64-rpm-fedora44',
+    'linux-x86_64-rpm-rhel10',
     'windows-x86_64',
   ]);
   for (const [platform, artifact] of [
@@ -2923,6 +3017,10 @@ function testUpdateManifest(directory) {
     ['windows-x86_64', artifacts[2]],
     ['linux-x86_64', artifacts[3]],
     ['linux-aarch64', artifacts[4]],
+    ['linux-x86_64-deb', artifacts[5]],
+    ['linux-aarch64-deb', artifacts[6]],
+    ['linux-x86_64-rpm-fedora44', artifacts[7]],
+    ['linux-x86_64-rpm-rhel10', artifacts[8]],
   ]) {
     assert.equal(
       manifest.platforms[platform].signature,
@@ -2956,6 +3054,10 @@ function testUpdateManifest(directory) {
     ['windows-x86_64', artifacts[2]],
     ['linux-x86_64', artifacts[3]],
     ['linux-aarch64', artifacts[4]],
+    ['linux-x86_64-deb', artifacts[5]],
+    ['linux-aarch64-deb', artifacts[6]],
+    ['linux-x86_64-rpm-fedora44', artifacts[7]],
+    ['linux-x86_64-rpm-rhel10', artifacts[8]],
   ]) {
     assert.equal(
       mirrorManifest.platforms[platform].url,
@@ -3009,7 +3111,11 @@ function testUpdateManifest(directory) {
       'darwin-aarch64',
       'darwin-x86_64',
       'linux-aarch64',
+      'linux-aarch64-deb',
       'linux-x86_64',
+      'linux-x86_64-deb',
+      'linux-x86_64-rpm-fedora44',
+      'linux-x86_64-rpm-rhel10',
       'windows-x86_64',
     ],
     'a tolerated platform whose artifact did upload must still be published',
@@ -3104,7 +3210,16 @@ function testUpdateManifest(directory) {
   assert.equal(tolerant.status, 0, tolerant.stderr);
   assert.deepEqual(
     Object.keys(JSON.parse(fs.readFileSync(output, 'utf8')).platforms).sort(),
-    ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64'],
+    [
+      'darwin-aarch64',
+      'darwin-x86_64',
+      'linux-aarch64-deb',
+      'linux-x86_64',
+      'linux-x86_64-deb',
+      'linux-x86_64-rpm-fedora44',
+      'linux-x86_64-rpm-rhel10',
+      'windows-x86_64',
+    ],
   );
   // A dropped key is otherwise invisible: the run exits 0 and its log is
   // byte-identical to a complete one, so the omission is only discoverable by
@@ -3132,7 +3247,15 @@ function testUpdateManifest(directory) {
     assert.equal(both.status, 0, both.stderr);
     assert.deepEqual(
       Object.keys(JSON.parse(fs.readFileSync(output, 'utf8')).platforms).sort(),
-      ['darwin-x86_64', 'linux-x86_64', 'windows-x86_64'],
+      [
+        'darwin-x86_64',
+        'linux-aarch64-deb',
+        'linux-x86_64',
+        'linux-x86_64-deb',
+        'linux-x86_64-rpm-fedora44',
+        'linux-x86_64-rpm-rhel10',
+        'windows-x86_64',
+      ],
     );
   }
 

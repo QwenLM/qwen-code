@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -264,7 +264,9 @@ test('a recovered error drops the badge but a full-only error holds it @smoke', 
   retainFullOnlyError = true;
   // The full report is only pulled on open and on manual refresh, so the
   // retained full-only error arrives via Refresh rather than the summary poll.
-  await panel.getByRole('button', { name: 'Refresh' }).click();
+  // `exact` matters: the toolbar also carries "Pause refresh"/"Resume refresh",
+  // which a substring name match would resolve alongside this button.
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect(panel.getByText('preflight checks failed.')).toBeVisible({
     timeout: 20_000,
   });

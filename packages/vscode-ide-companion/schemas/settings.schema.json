@@ -32,7 +32,7 @@
         "maxSessions": {
           "description": "Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.",
           "type": "integer",
-          "default": 32,
+          "default": 128,
           "minimum": 0
         },
         "maxConcurrentSubSessionsPerCaller": {
@@ -70,6 +70,52 @@
               "additionalProperties": true
             }
           }
+        },
+        "oauth": {
+          "description": "Built-in third-party OAuth (GitHub and standard OIDC) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "autofixPr": {
+          "description": "Daemon-wide autofix PR concurrency cap, central watch driver, and post-merge closeout policy. Honored from operator scopes only.",
+          "type": "object",
+          "properties": {
+            "maxConcurrentRounds": {
+              "description": "Maximum number of autofix PR repair rounds allowed to run concurrently across the daemon (integer 1-16, default 2).",
+              "type": "integer",
+              "default": 2,
+              "minimum": 1,
+              "maximum": 16
+            },
+            "centralDriver": {
+              "description": "Drive bounded autofix rounds from the daemon central PR watch scheduler with a global concurrency cap. Legacy per-session durable watch crons are removed separately by Slices 1 and 2 and are not disabled by this setting.",
+              "type": "boolean",
+              "default": false
+            },
+            "onMerged": {
+              "description": "Post-merge handling when an observed PR transitions to merged: notify_only (default) or safe_closeout (one-shot per PR/workspace; refused closeouts are not retried until restart, while error sub-results retry). Options: notify_only, safe_closeout",
+              "enum": [
+                "notify_only",
+                "safe_closeout"
+              ],
+              "default": "notify_only"
+            },
+            "deleteMergedBranch": {
+              "description": "In safe_closeout mode, delete the merged local branch via its pinned OID and any origin branch still at that same OID (--force-with-lease) after detaching a clean dedicated linked worktree.",
+              "type": "boolean",
+              "default": false
+            }
+          }
+        }
+      }
+    },
+    "managed": {
+      "description": "Local Managed Agent launcher settings. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored.",
+      "type": "object",
+      "properties": {
+        "javaHome": {
+          "description": "Path to a local Java 21 installation directory (JAVA_HOME) used by `qwen serve --managed` when the JAVA_HOME environment variable is unset. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored so a repository cannot redirect Java execution.",
+          "type": "string"
         }
       }
     },
@@ -697,7 +743,7 @@
       "type": "object",
       "properties": {
         "enabled": {
-          "description": "Enable IDE integration mode",
+          "description": "Enable IDE integration mode. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored with a warning.",
           "type": "boolean",
           "default": false
         },
@@ -1405,6 +1451,14 @@
       "description": "Configuration for skills (SKILL.md-based capabilities) exposed to the model.",
       "type": "object",
       "properties": {
+        "listing": {
+          "description": "Tier for the session-start <available_skills> listing. 'names' (default) renders skill names only; descriptions are discovered on demand via the Skill tool's `query` parameter (select:<name> or keywords), cutting the resident listing by ~85%. 'full' renders name + description for every skill as before. Event-driven deltas (skills enabled mid-session or activated by file access) always carry full descriptions in either mode. Options: names, full",
+          "enum": [
+            "names",
+            "full"
+          ],
+          "default": "names"
+        },
         "disabledLevels": {
           "description": "Skill discovery levels to skip entirely. Supported levels are project, user, extension, and bundled. UNION-merged across settings scopes.",
           "type": "array",
@@ -1687,7 +1741,7 @@
               "minimum": 0,
               "maximum": 100,
               "default": 0,
-              "description": "Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback; and daemon ACP late registration, which explicitly reveals and pins create_sub_session."
+              "description": "Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback. Daemon ACP late registration leaves sub-session tools deferred."
             }
           }
         },
@@ -2143,7 +2197,7 @@
       }
     },
     "disableAllHooks": {
-      "description": "Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled).",
+      "description": "Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled). Changes take effect in running sessions without a restart; bare mode, safe mode and policy-locked sessions always keep hooks off.",
       "type": "boolean",
       "default": false
     },
@@ -2162,6 +2216,13 @@
       "description": "Hook event configurations for extending CLI behavior at various lifecycle points.",
       "type": "object",
       "properties": {
+        "disabled": {
+          "description": "Hooks to keep configured but switched off. Each entry matches either a stable hook key (v1:<Event>:<matcher>:<hash>, shown by hook listings) or a hook's non-empty \"name\". UNION-merged across settings scopes — a lower scope cannot re-enable a hook a higher scope disabled. Applies on the next hooks reload or session start.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "UserPromptSubmit": {
           "description": "Hooks that execute before agent processing. Can modify prompts or inject context.",
           "type": "array",
@@ -2238,6 +2299,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2276,6 +2340,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2365,6 +2433,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2403,6 +2474,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2492,6 +2567,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2530,6 +2608,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2619,6 +2701,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2657,6 +2742,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2746,6 +2835,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2784,6 +2876,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2873,6 +2969,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2911,6 +3010,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3000,6 +3103,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3038,6 +3144,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3127,6 +3237,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3165,6 +3278,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3254,6 +3371,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3292,6 +3412,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3381,6 +3505,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3419,6 +3546,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3508,6 +3639,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3546,6 +3680,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3635,6 +3773,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3673,6 +3814,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3762,6 +3907,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3800,6 +3948,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3889,6 +4041,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3927,6 +4082,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4016,6 +4175,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4054,6 +4216,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4143,6 +4309,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4181,6 +4350,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4270,6 +4443,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4308,6 +4484,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4397,6 +4577,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4435,6 +4618,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4524,6 +4711,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4562,6 +4752,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4651,6 +4845,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4689,6 +4886,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4778,6 +4979,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4816,6 +5020,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4905,6 +5113,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4943,6 +5154,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -5032,6 +5247,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -5070,6 +5288,10 @@
                         "continue",
                         "block"
                       ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -5167,12 +5389,17 @@
           "default": false
         },
         "unifiedAgentLoop": {
-          "description": "Run sessions on the shared agent loop. When unset, each surface uses its own default: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents run on the shared loop, while the Hosted Harness keeps its own loop (experimental there). `true` runs all of them on the shared loop (the Hosted Harness runs its model rounds on it while keeping its journaled tool dispatch), and `false` keeps ACP sessions, both TUIs and subagents on their own loop. Headless sessions always run on the shared loop, whatever this setting or the environment variable says. The QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP environment variable overrides this setting per surface: `1` enables every surface, `0` disables every surface, and a comma-separated list such as `headless,acp=0` forces individual surfaces (headless, acp, ink, opentui, agent-core, speculation, hosted). A bare `1`/`0` is only recognized as the whole value, not inside a list; surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.",
+          "description": "Run sessions on the shared agent loop. When unset, every surface runs on the shared loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI, subagents, speculation (the predicted next prompt in the Ink TUI) and the Hosted Harness, which runs its model rounds on it while keeping its journaled tool dispatch. `true` does the same, and `false` keeps speculation and the Hosted Harness on their own loop. Headless sessions, ACP sessions, the Ink TUI, OpenTUI and subagents always run on the shared loop, whatever this setting or the environment variable says, so a subagent of a session kept on its own loop still runs the shared loop. The QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP environment variable overrides this setting per surface: `1` enables every surface, `0` disables every surface, and a comma-separated list such as `speculation,hosted=0` forces individual surfaces (headless, acp, ink, opentui, agent-core, speculation, hosted). A bare `1`/`0` is only recognized as the whole value, not inside a list; surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.",
           "type": "boolean"
         },
         "eventBusAgentLoop": {
-          "description": "Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless and ACP sessions, the Ink TUI and subagents run on the kernel, and the other surfaces on the shared loop use its procedural path. `true` selects the kernel, and `false` selects the procedural path, including for those four. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.",
+          "description": "Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless and ACP sessions, the Ink TUI, OpenTUI and subagents run on the kernel. `true` selects the kernel, and `false` selects the procedural path, including for those five. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.",
           "type": "boolean"
+        },
+        "streamingToolDispatch": {
+          "description": "Start eligible local read-only tools (read_file, grep_search, glob, list_directory) on the event-bus kernel as soon as OpenAI Responses marks each call complete (response.output_item.done), instead of waiting for the full model stream to end. Stays off when tool lifecycle hooks, Mod tool hooks, managed remote execution, or finite headless tool budgets are active. Can be overridden via QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 or =0. A project `.env` or `settings.env` cannot set it.",
+          "type": "boolean",
+          "default": false
         },
         "modelAvailabilityTracking": {
           "description": "Remember model health across requests within a session (experimental). When a fallback model exhausts its retries on a capacity error (429/503/529), the model fallback chain skips it for the rest of the turn instead of re-trying it on every request, and re-probes it once on the next turn; an explicit retry also re-probes skipped models. The primary model is still attempted on every request. Permanent quota exhaustion still fails fast and is not treated as a transient capacity skip. When disabled, the fallback chain behaves exactly as before.",
@@ -5307,6 +5534,43 @@
           "default": 15,
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "autofixPr": {
+      "description": "Operator defaults for /autofix-pr watch loops, read from user-level settings.json only (never a PR repository checkout): default round instructions, first-round proactive self-audit, configurable push budget, context-compression threshold, and trusted bot report markers.",
+      "type": "object",
+      "properties": {
+        "defaultInstructions": {
+          "description": "Default round instructions applied when scheduling an /autofix-pr watch without explicit instructions.",
+          "type": "string",
+          "default": ""
+        },
+        "auditOnStart": {
+          "description": "When true, a fresh first round with no external CI failures or review comments emits proactiveAuditDue.",
+          "type": "boolean",
+          "default": false
+        },
+        "maxPushes": {
+          "description": "Maximum fix pushes an /autofix-pr watch may make (default 20, bounded 1..100).",
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100
+        },
+        "autoCompressContextRatio": {
+          "description": "Context usage ratio threshold at which round-begin recommends running /compress (default 0.65, bounded 0.2..0.95).",
+          "type": "number",
+          "default": 0.65,
+          "minimum": 0.2,
+          "maximum": 0.95
+        },
+        "trustedBotReportMarkers": {
+          "description": "Additional trusted HTML comment markers for bot issue_comment reports (each 4..200 chars, up to 32 markers).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

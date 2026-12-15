@@ -77,6 +77,13 @@ export interface AutoMemoryMetadata {
    * scaffold writes `meta.json` and the cursor from the same instant.
    */
   legacyMemoryImport?: 'imported' | 'empty';
+  /**
+   * High-water ISO timestamp recorded when the one-time legacy import (or a
+   * later `/memory migrate-worktree` reconciliation of the legacy directory)
+   * completed. Used to detect subsequent writes to the legacy directory (e.g.
+   * after a CLI rollback or mixed-version session) without false positives.
+   */
+  legacyMemoryImportedAt?: string;
 }
 
 export type UserAutoMemoryDreamStatus =

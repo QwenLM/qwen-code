@@ -44,13 +44,13 @@ class ManagedNativeJournalSnapshotsTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:native-snapshots-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new FaultJdbc(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);

@@ -16,6 +16,7 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -72,6 +73,16 @@ class SharedExternalDispatchTest {
             statement.executeUpdate();
         }
         assertNull(executions.claimValidatedDispatch(third.getExecutionCallId(), "owner-c", lease, read));
+        // findSharedSlotBlocker prioritizes the UNKNOWN occupant for both reads and writes.
+        var readBlocker = executions.findSharedSlotBlocker(fixture.binding.getBindingId(),
+                fixture.binding.getGeneration(), third.getExecutionCallId(), true);
+        assertNotNull(readBlocker);
+        assertEquals(first.getExecutionCallId(), readBlocker.getExecutionCallId());
+        assertEquals(ToolExecutionRecord.State.UNKNOWN, readBlocker.getState());
+        var writeBlocker = executions.findSharedSlotBlocker(fixture.binding.getBindingId(),
+                fixture.binding.getGeneration(), write.getExecutionCallId(), false);
+        assertNotNull(writeBlocker);
+        assertEquals(first.getExecutionCallId(), writeBlocker.getExecutionCallId());
     }
 
     @Test
@@ -115,6 +126,12 @@ class SharedExternalDispatchTest {
             statement.executeUpdate();
         }
         assertNotNull(executions.claimValidatedDispatch(lateReader.getExecutionCallId(), "owner-r2", lease, read));
+        assertNull(executions.findSharedSlotBlocker(fixture.binding.getBindingId(),
+                fixture.binding.getGeneration(), reader.getExecutionCallId(), true));
+        var writeBlocker = executions.findSharedSlotBlocker(fixture.binding.getBindingId(),
+                fixture.binding.getGeneration(), writer.getExecutionCallId(), false);
+        assertNotNull(writeBlocker);
+        assertEquals(lateReader.getExecutionCallId(), writeBlocker.getExecutionCallId());
     }
 
     private static ToolExecutionRecord prepare(RuntimeRecoveryContract.Fixture fixture, String suffix, String digest) {

@@ -2243,19 +2243,26 @@ describe('App session callbacks', () => {
     });
     await flush();
 
-    // Built-in header actions still exist (Local Control QR entry), but the
-    // token usage action stays behind its chat-header opt-in.
+    // Global Mobile access QR renders once in the Split View toolbar rather
+    // than duplicating inside every pane header; token/context usage stay
+    // behind their chat-header opt-ins.
     const actions = container.querySelector(
       '[data-testid="split-header-actions"]',
     );
     expect(actions).not.toBeNull();
-    expect(
-      actions!.querySelector('[aria-label="Mobile access"]'),
-    ).not.toBeNull();
+    expect(actions!.querySelector('[aria-label="Mobile access"]')).toBeNull();
     expect(
       actions!.querySelector('[aria-label="Session usage and time"]'),
     ).toBeNull();
     expect(actions!.querySelector('[aria-label="Context Usage"]')).toBeNull();
+
+    const toolbarActions = container.querySelector(
+      '[data-testid="split-toolbar-actions"]',
+    );
+    expect(toolbarActions).not.toBeNull();
+    expect(
+      toolbarActions!.querySelector('[aria-label="Mobile access"]'),
+    ).not.toBeNull();
   });
 
   it('deep-links Settings to Daemon from the QR entry and clears the link on any panel close', async () => {
@@ -2266,10 +2273,15 @@ describe('App session callbacks', () => {
     });
     await flush();
 
-    // Click the pane-header QR entry's settings action: leaves split view,
+    // Click the split-toolbar QR entry's settings action: leaves split view,
     // opens the Settings panel deep-linked to the Daemon category.
+    expect(
+      container.querySelector(
+        '[data-testid="split-header-actions"] [aria-label="Mobile access"]',
+      ),
+    ).toBeNull();
     const qrEntry = container.querySelector<HTMLButtonElement>(
-      '[data-testid="split-header-actions"] [aria-label="Mobile access"]',
+      '[data-testid="split-toolbar-actions"] [aria-label="Mobile access"]',
     );
     expect(qrEntry).not.toBeNull();
     await act(async () => {
@@ -3759,35 +3771,6 @@ describe('App session callbacks', () => {
       'boom',
       expect.any(Error),
     );
-  });
-
-  it('returns to the Session Overview when leaving the split view', async () => {
-    const { container } = renderApp();
-    await flush();
-
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="open-split-view"]')
-        ?.click();
-      await Promise.resolve();
-    });
-    expect(
-      container.querySelector('[data-testid="split-view-page"]'),
-    ).not.toBeNull();
-
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="split-back"]')
-        ?.click();
-      await Promise.resolve();
-    });
-    // Split closed; the Session Overview panel is shown instead of the chat.
-    expect(
-      container.querySelector('[data-testid="split-view-page"]'),
-    ).toBeNull();
-    const panel = container.querySelector('[data-testid="inline-panel"]');
-    expect(panel).not.toBeNull();
-    expect(panel?.getAttribute('aria-label')).toBe('Session Overview');
   });
 
   it('notifies controlled callers when leaving the split view', async () => {

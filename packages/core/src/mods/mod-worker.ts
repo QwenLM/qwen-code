@@ -795,7 +795,9 @@ async function hostCall(
   const store = MOD_STORE_EVENTS.includes(method);
   if (store && !keepsStore) throw new Error('This host keeps no Mod store.');
   if (MOD_HOST_READ_EVENTS.includes(method) && !readsHost)
-    throw new Error('This host gives Mods no environment or settings.');
+    throw new Error(
+      'This host gives Mods no environment, settings or transcript.',
+    );
   // A settings read carries the layers the host read, and answers their
   // merge beneath every hook.
   type SettingsSnapshot = { layers: ModInput[]; merged?: ModInput };
@@ -943,6 +945,28 @@ async function hostCall(
           return {
             value: await hostRead({ method, name: String(e['name']) }, owner),
           };
+        if (method === 'session.messages') {
+          if (e['as'] !== undefined)
+            throw new Error(
+              'Mod session.messages: Qwen Code answers rows only; as: "api" is not supported.',
+            );
+          if (e['agentId'] !== undefined)
+            return {
+              value: {
+                deny: `Qwen Code reads no conversation of agent ${String(e['agentId'])}.`,
+              },
+            };
+          return {
+            value: await hostRead(
+              {
+                method,
+                ...(e['last'] !== undefined && { last: Number(e['last']) }),
+                ...(e['after'] !== undefined && { after: String(e['after']) }),
+              },
+              owner,
+            ),
+          };
+        }
         if (settings)
           return {
             value:
@@ -1039,6 +1063,7 @@ async function hostCall(
 const SESSION_FACTS: Partial<Record<ModEvent, keyof ModSessionFacts>> = {
   'session.cwd': 'cwd',
   'session.id': 'id',
+  'session.identity': 'identity',
   'session.model': 'model',
   'session.root': 'root',
   'session.turns': 'turns',

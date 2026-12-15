@@ -11,6 +11,7 @@ export interface ManagedMcpRecipe {
   timeout?: number;
   discoveryTimeoutMs?: number;
   description?: string;
+  includeTools?: string[];
   url?: string;
   httpUrl?: string;
   headers?: Record<string, string>;
@@ -36,6 +37,7 @@ const fields = new Set([
   'timeout',
   'discoveryTimeoutMs',
   'description',
+  'includeTools',
   'url',
   'httpUrl',
   'headers',
@@ -45,6 +47,12 @@ const fields = new Set([
 
 function text(value: unknown): value is string {
   return typeof value === 'string' && !value.includes('\0');
+}
+
+export function isManagedMcpToolList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((name) => text(name) && name.length > 0)
+  );
 }
 
 function strings(value: unknown): value is Record<string, string> {
@@ -69,6 +77,8 @@ export function parseManagedMcpRecipe(
   const recipe = value as Record<string, unknown>;
   if (
     Object.keys(recipe).some((key) => !fields.has(key)) ||
+    (recipe['includeTools'] !== undefined &&
+      !isManagedMcpToolList(recipe['includeTools'])) ||
     (recipe['timeout'] !== undefined &&
       (!Number.isSafeInteger(recipe['timeout']) ||
         Number(recipe['timeout']) < 1 ||

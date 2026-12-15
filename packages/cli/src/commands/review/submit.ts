@@ -45,7 +45,7 @@
 
 import type { CommandModule } from 'yargs';
 import { roundModelIdFrom } from './lib/round-model.js';
-import { atomicWriteFileSync } from '@qwen-code/qwen-code-core';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { readFileSync } from 'node:fs';
 import {
   writeStdoutLine,
@@ -89,7 +89,17 @@ import {
   postReviewReply,
   resolveReviewThread,
   stampCarriedId,
+  type ReviewThread,
 } from './lib/thread-lifecycle.js';
+import {
+  dismissPullRequestReview,
+  fetchPullRequestReviews,
+  findOwnOpenCriticalThreads,
+  formatStaleDismissalMessage,
+  isEligibleForStaleReviewDismissal,
+  selectStaleOwnReviewsToDismiss,
+  trailingReviewLedger,
+} from './lib/stale-review-dismissal.js';
 import {
   recordedSeverityFloor,
   reviewWriteAuthorization,
@@ -454,8 +464,11 @@ function compose(
   trustedLedger?: { prNumber: number; prevLedger?: Ledger },
 ): {
   event: string;
+  baseEvent: string;
   body: string;
   cappedBy: string[];
+  scopeUnproven: boolean;
+  dimensionGapsAreDepthOnly: boolean;
   /**
    * Indices of drafted comments compose-review's floor enforcement moved
    * into the body's deferral list — the caller removes exactly these from
@@ -515,6 +528,7 @@ function compose(
     draftedComments: _droppedDrafted,
     ledgerPrNumber: _droppedLedgerPr,
     prevLedger: _droppedPrevLedger,
+    isolatedForkPublication: _droppedIsolatedFork,
     ...rest
   } = state;
   void _dropped;
@@ -522,6 +536,7 @@ function compose(
   void _droppedDrafted;
   void _droppedLedgerPr;
   void _droppedPrevLedger;
+  void _droppedIsolatedFork;
 
   const r = composeReview(
     {
@@ -529,6 +544,7 @@ function compose(
       ...(trustedLedger
         ? {
             ledgerPrNumber: trustedLedger.prNumber,
+            isolatedForkPublication: true,
             ...(trustedLedger.prevLedger
               ? { prevLedger: trustedLedger.prevLedger }
               : {}),
@@ -553,8 +569,11 @@ function compose(
   );
   return {
     event: r.event,
+    baseEvent: r.baseEvent,
     body: r.body,
     cappedBy: r.cappedBy,
+    scopeUnproven: r.scopeUnproven ?? true,
+    dimensionGapsAreDepthOnly: r.dimensionGapsAreDepthOnly ?? false,
     floorEnforced: r.floorEnforced,
     floorEnforcedEntries: r.floorEnforcedEntries ?? [],
     bodyWithoutInlineClause: r.bodyWithoutInlineClause,
@@ -1566,8 +1585,11 @@ function submit(
 
   // The verdict, computed here. It was never in the payload.
   let event: string;
+  let baseEvent: string;
   let body: string;
   let cappedBy: string[];
+  let scopeUnproven: boolean;
+  let dimensionGapsAreDepthOnly: boolean;
   let floorEnforced: number[];
   let floorEnforcedEntries: DeferredEntry[];
   let bodyWithoutInlineClause: string | undefined;
@@ -1584,8 +1606,11 @@ function submit(
   try {
     ({
       event,
+      baseEvent,
       body,
       cappedBy,
+      scopeUnproven,
+      dimensionGapsAreDepthOnly,
       floorEnforced,
       floorEnforcedEntries,
       bodyWithoutInlineClause,
@@ -1846,6 +1871,8 @@ function submit(
     commentId: number;
     body: string;
   }> = [];
+  let fetchedThreads: ReviewThread[] | undefined;
+  let resolvedLogin: string | undefined;
   // The DRAFTED bodies, at the same indices `finalComments` maps —
   // the projection the ledger builder and `stampCarriedId` read, so
   // this agrees with the id a comment is actually posted under. Reading
@@ -1899,10 +1926,11 @@ function submit(
   } else {
     // (commentOnly never reaches here: the gate above refused it.)
     if (carried.length > 0 || fixedFindings.length > 0) {
-      const threads = fetchReviewThreads(args.repo, args.pr);
+      fetchedThreads = fetchReviewThreads(args.repo, args.pr);
+      resolvedLogin = currentUser();
       const plan = planThreadActions(
-        threads,
-        currentUser(),
+        fetchedThreads,
+        resolvedLogin,
         carried.map(({ index, finding }) => ({ index, id: finding.id })),
         fixedFindings,
       );
@@ -2414,6 +2442,7 @@ function submit(
   let carriedRepliesPosted = 0;
   let threadsResolved = 0;
   let threadActionFailures = 0;
+  const resolvedThreadIds = new Set<string>();
   for (const reply of carriedReplies) {
     try {
       postReviewReply(args.repo, args.pr, reply.commentId, reply.body);
@@ -2443,6 +2472,7 @@ function submit(
     }
     try {
       resolveReviewThread(resolve.threadId);
+      resolvedThreadIds.add(resolve.threadId);
       threadsResolved++;
     } catch (err) {
       threadActionFailures++;
@@ -2450,6 +2480,78 @@ function submit(
         `WARNING: resolveReviewThread(${resolve.threadId}) failed: ` +
           `${(err as Error).message} — the reply landed; resolve the ` +
           `thread by hand.`,
+      );
+    }
+  }
+  let staleReviewsDismissed = 0;
+  let staleReviewDismissalFailures = 0;
+  if (
+    isEligibleForStaleReviewDismissal({
+      event,
+      baseEvent,
+      cappedBy,
+      scopeUnproven,
+      dimensionGapsAreDepthOnly,
+      aoneWrite,
+      commentOnly,
+    })
+  ) {
+    try {
+      const login = resolvedLogin ?? currentUser();
+      const currentRound = trailingReviewLedger(body)?.round;
+      const reviews = fetchPullRequestReviews(args.repo, args.pr);
+      const stale = selectStaleOwnReviewsToDismiss(reviews, login, {
+        excludeReviewId: reviewId,
+        currentRound,
+      });
+      if (stale.length > 0) {
+        const threads =
+          fetchedThreads ?? fetchReviewThreads(args.repo, args.pr);
+        const openCriticals = findOwnOpenCriticalThreads(
+          threads,
+          login,
+          resolvedThreadIds,
+        );
+        if (openCriticals.length > 0) {
+          writeStderrLine(
+            `Stale review dismissal skipped: ${openCriticals.length} ` +
+              `unresolved Critical thread(s) opened by ${login} still remain ` +
+              `open on ${args.repo}#${args.pr}.`,
+          );
+        } else {
+          const message = formatStaleDismissalMessage(
+            payload.commit_id as string,
+            currentRound,
+          );
+          const dismissedIds: number[] = [];
+          for (const review of stale) {
+            try {
+              dismissPullRequestReview(args.repo, args.pr, review.id, message);
+              staleReviewsDismissed++;
+              dismissedIds.push(review.id);
+            } catch (err) {
+              staleReviewDismissalFailures++;
+              writeStderrLine(
+                `WARNING: dismissing superseded review ${review.id} failed: ` +
+                  `${(err as Error).message} — dismiss it by hand if it still ` +
+                  `blocks the PR.`,
+              );
+            }
+          }
+          if (dismissedIds.length > 0) {
+            writeStderrLine(
+              `Dismissed ${dismissedIds.length} superseded /review ` +
+                `CHANGES_REQUESTED review(s): ${dismissedIds.join(', ')}.`,
+            );
+          }
+        }
+      }
+    } catch (err) {
+      staleReviewDismissalFailures++;
+      writeStderrLine(
+        `WARNING: stale CHANGES_REQUESTED review check failed: ` +
+          `${(err as Error).message} — superseded blocking reviews (if any) ` +
+          `were left untouched.`,
       );
     }
   }
@@ -2466,6 +2568,10 @@ function submit(
           : {}),
         ...(threadsResolved > 0 ? { threadsResolved } : {}),
         ...(threadActionFailures > 0 ? { threadActionFailures } : {}),
+        ...(staleReviewsDismissed > 0 ? { staleReviewsDismissed } : {}),
+        ...(staleReviewDismissalFailures > 0
+          ? { staleReviewDismissalFailures }
+          : {}),
         ...(reviewUrl ? { url: reviewUrl } : {}),
       },
       null,

@@ -57,6 +57,7 @@ const KERNEL_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
   'headless',
   'acp',
   'ink',
+  'opentui',
   'agent-core',
 ]);
 
@@ -67,6 +68,8 @@ const ON_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
   'ink',
   'opentui',
   'agent-core',
+  'speculation',
+  'hosted',
 ]);
 import { Storage } from './storage.js';
 import { ideContextStore } from '../ide/ideContext.js';
@@ -330,7 +333,8 @@ vi.mock('../memory/memoryDiscovery.js', () => ({
   }),
 }));
 
-vi.mock('../memory/store.js', () => ({
+vi.mock('../memory/store.js', async (importActual) => ({
+  ...(await importActual<typeof import('../memory/store.js')>()),
   readAutoMemoryIndexWithStats: vi.fn().mockResolvedValue(null),
   readUserAutoMemoryIndexWithStats: vi.fn().mockResolvedValue(null),
 }));
@@ -3876,6 +3880,13 @@ describe('Server Config (config.ts)', () => {
       // spelling comes back drive-qualified — compare the resolved form.
       expect(parent.getCwd()).toBe(path.resolve(baseParams.targetDir));
       expect(Object.getPrototypeOf(child)).toBe(parent);
+    });
+
+    it('defaults skill listing to full and inherits the tier through deriveConfig', () => {
+      expect(makeConfig().getSkillListingMode()).toBe('full');
+      const parent = makeConfig({ skillListingMode: 'names' });
+      expect(parent.getSkillListingMode()).toBe('names');
+      expect(deriveConfig(parent, {}).getSkillListingMode()).toBe('names');
     });
 
     it('ignores undefined getter overrides', () => {
@@ -7986,7 +7997,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to on for headless, ACP, the Ink TUI and AgentCore and off for every other surface', () => {
+      it('defaults to on for headless, ACP, both TUIs and AgentCore and off for every other surface', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().isEventBusAgentLoopEnabled(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface),
@@ -8055,6 +8066,37 @@ describe('Server Config (config.ts)', () => {
       });
     });
 
+    describe('isStreamingToolDispatchEnabled', () => {
+      it('defaults to off and honors setting and env overrides', () => {
+        vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', undefined);
+        expect(makeConfig().isStreamingToolDispatchEnabled()).toBe(false);
+        expect(
+          makeConfig({
+            streamingToolDispatch: true,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(true);
+        expect(
+          makeConfig({
+            streamingToolDispatch: false,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(false);
+
+        vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', '1');
+        expect(
+          makeConfig({
+            streamingToolDispatch: false,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(true);
+
+        vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', '0');
+        expect(
+          makeConfig({
+            streamingToolDispatch: true,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(false);
+      });
+    });
+
     describe('modelAvailabilityTracking', () => {
       it('defaults to off', () => {
         expect(makeConfig().isModelAvailabilityTrackingEnabled()).toBe(false);
@@ -8100,7 +8142,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to on for headless, ACP, both TUIs and AgentCore and off for every other surface', () => {
+      it('defaults to on for every surface', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(
             ON_BY_DEFAULT.has(surface),
@@ -8108,7 +8150,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['speculation', 'hosted'] as const)(
         'keeps %s on its own loop when the setting is false',
         (surface) => {
           expect(
@@ -8119,7 +8161,7 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['speculation', 'hosted'] as const)(
         'keeps %s on its own loop when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
@@ -8146,12 +8188,12 @@ describe('Server Config (config.ts)', () => {
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: true,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(true);
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: false,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(false);
       });
 
@@ -8160,7 +8202,7 @@ describe('Server Config (config.ts)', () => {
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: false,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(true);
       });
 
@@ -8169,26 +8211,32 @@ describe('Server Config (config.ts)', () => {
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: true,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(false);
       });
 
       it('forces only the surfaces named in an env list', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'acp=0,ink=0');
+        vi.stubEnv(
+          'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+          'speculation=0,opentui=0',
+        );
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('acp')).toBe(false);
-        expect(config.isUnifiedAgentLoopEnabled('ink')).toBe(false);
-        // Unnamed surfaces fall back to their own defaults.
-        expect(config.isUnifiedAgentLoopEnabled('headless')).toBe(true);
+        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
+        // A surface without its own loop ignores its entry, and an unnamed
+        // surface falls back to its own default.
         expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(true);
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
 
       it('resolves each surface independently', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'speculation');
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted=0');
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(true);
         expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(true);
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'speculation=0');
+        const off = makeConfig();
+        expect(off.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
+        expect(off.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
     });
 
@@ -8211,23 +8259,22 @@ describe('Server Config (config.ts)', () => {
         // table is flipped — re-merging the two tables reds this case.
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        UNIFIED_SURFACE_DEFAULTS.speculation = true;
+        // The tables disagree, so a merged table cannot satisfy both reads.
+        EVENT_BUS_SURFACE_DEFAULTS.hosted = true;
+        UNIFIED_SURFACE_DEFAULTS.hosted = false;
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(true);
-        expect(config.isEventBusAgentLoopEnabled('speculation')).toBe(
-          savedEventBus.speculation,
-        );
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(true);
       });
 
       it('flipping an event-bus surface default does not flip the unified default', () => {
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        EVENT_BUS_SURFACE_DEFAULTS.speculation = true;
+        UNIFIED_SURFACE_DEFAULTS.hosted = true;
+        EVENT_BUS_SURFACE_DEFAULTS.hosted = false;
         const config = makeConfig();
-        expect(config.isEventBusAgentLoopEnabled('speculation')).toBe(true);
-        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(
-          savedUnified.speculation,
-        );
+        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
     });
 
@@ -8238,7 +8285,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to the kernel for headless, ACP, the Ink TUI and AgentCore, shared for OpenTUI, and legacy elsewhere', () => {
+      it('defaults to the kernel for headless, ACP, both TUIs and AgentCore, and shared for speculation and the Hosted Harness', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().getAgentLoopPath(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface)
@@ -8274,20 +8321,20 @@ describe('Server Config (config.ts)', () => {
 
       it('stays legacy when only the kernel switch is on', () => {
         expect(
-          makeConfig({ eventBusAgentLoopEnabled: true }).getAgentLoopPath(
-            'hosted',
-          ),
+          makeConfig({
+            unifiedAgentLoopEnabled: false,
+            eventBusAgentLoopEnabled: true,
+          }).getAgentLoopPath('hosted'),
         ).toBe('legacy');
       });
 
       it('follows the env overrides that drive the switches', () => {
-        // Hosted's shared loop is off by default and the setting turns the
-        // kernel off, so each env override shows.
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted');
+        // The setting turns the kernel off, so each env override shows.
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted=0');
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', 'acp');
         const config = makeConfig({ eventBusAgentLoopEnabled: false });
         expect(config.getAgentLoopPath('acp')).toBe('kernel');
-        expect(config.getAgentLoopPath('hosted')).toBe('shared');
+        expect(config.getAgentLoopPath('hosted')).toBe('legacy');
         expect(config.getAgentLoopPath('opentui')).toBe('shared');
       });
 
@@ -8816,7 +8863,7 @@ describe('Server Config (config.ts)', () => {
     it('reports static overrides for the resolved configured tiered route', () => {
       const config = makeConfig();
       const cfg: ContentGeneratorConfig = {
-        model: 'qwen3.8-flash',
+        model: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         reasoning: { effort: 'low' },
@@ -10211,6 +10258,32 @@ describe('Server Config (config.ts)', () => {
     expect(config.getAutoMemoryContext()).toBe(emptyCatalog);
   });
 
+  it('surfaces legacy project memory notices through getWarnings and clears resolved divergence', async () => {
+    const config = makeConfig();
+    loadProjectRules();
+    const diverged = {
+      kind: 'diverged' as const,
+      legacyRoot: '/legacy/memory',
+      currentRoot: '/current/memory',
+      message: 'Legacy project memory diverged.',
+    };
+    const readWithNotice = (notice: typeof diverged | null) =>
+      vi
+        .mocked(readAutoMemoryIndexWithStats)
+        .mockImplementationOnce(async (_root, _owner, options) => {
+          options?.onLegacyNotice?.(notice);
+          return null;
+        });
+
+    readWithNotice(diverged);
+    await config.refreshHierarchicalMemory();
+    expect(config.getWarnings()).toContain(diverged.message);
+
+    readWithNotice(null);
+    await config.refreshHierarchicalMemory();
+    expect(config.getWarnings()).not.toContain(diverged.message);
+  });
+
   /**
    * A temp project whose auto-memory base dir is redirected under it, with the
    * managed index directory created; `cleanup` restores env and removes it.
@@ -10876,6 +10949,7 @@ describe('Server Config (config.ts)', () => {
     [
       {
         cwd: NEW_DIR,
+        projectRoot: NEW_DIR,
         name: sessionRegistry.deriveSessionName(NEW_DIR, sessionId),
       },
       sessionRegistry.SHARED_RECORD_SLOT,
@@ -10962,6 +11036,75 @@ describe('Server Config (config.ts)', () => {
     );
     expect(config.getWorkingDir()).toBe(NEW_DIR);
     expect(config.getProjectMemoryOwner()).toEqual(owner);
+  });
+
+  it('anchors storage, plansDir, savePlan, CronScheduler, stale-worktree sweep, and ExtensionManager to storageTargetDir when starting directly in a worktree cwd', async () => {
+    const workspaceRoot = path.resolve('/test/dir');
+    const worktreeRoot = path.join(workspaceRoot, '.qwen', 'worktrees', 'wt-1');
+    const absPlansDir = path.join(workspaceRoot, 'plans');
+    const config = makeConfig({
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: absPlansDir,
+    });
+
+    expect(config.getTargetDir()).toBe(worktreeRoot);
+    expect(config.getCwd()).toBe(worktreeRoot);
+    expect(config.getWorkingDir()).toBe(worktreeRoot);
+    expect(config.getWorkspaceContext().getDirectories()[0]).toBe(worktreeRoot);
+    expect(config.storage.getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getSessionService().getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getPlansDir()).toBe(absPlansDir);
+    expect(config.getPlanFilePath()).toContain(absPlansDir);
+    expect(() => config.savePlan('# Worktree Plan')).not.toThrow();
+    expect(
+      (config.getCronScheduler() as unknown as { projectRoot: string })
+        .projectRoot,
+    ).toBe(workspaceRoot);
+    expect(
+      (config.getExtensionManager() as unknown as { workspaceDir: string })
+        .workspaceDir,
+    ).toBe(workspaceRoot);
+
+    const debugSpy = vi.spyOn(
+      (
+        config as unknown as {
+          debugLogger: { debug: (...a: unknown[]) => void };
+        }
+      ).debugLogger,
+      'debug',
+    );
+    await config.initialize({ skipMcpDiscovery: true });
+    await vi.waitFor(() => {
+      expect(debugSpy).toHaveBeenCalledWith(
+        `Stale worktree sweep skipped: ${path.join(workspaceRoot, '.qwen', 'worktrees')} does not exist`,
+      );
+    });
+    expect(debugSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining(path.join(worktreeRoot, '.qwen', 'worktrees')),
+    );
+    debugSpy.mockRestore();
+
+    const relativePlansConfig = makeConfig({
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: './custom-plans',
+    });
+    expect(relativePlansConfig.getPlansDir()).toBe(
+      path.join(workspaceRoot, 'custom-plans'),
+    );
+    expect(() => relativePlansConfig.savePlan('# Relative Plan')).not.toThrow();
+
+    expect(() =>
+      makeConfig({
+        targetDir: worktreeRoot,
+        cwd: worktreeRoot,
+        storageTargetDir: workspaceRoot,
+        plansDirectory: path.resolve('/outside/plans'),
+      }),
+    ).toThrow('plansDirectory must resolve within the project root');
   });
 
   it('relocateWorkingDirectory should update the session working roots', async () => {
@@ -11146,6 +11289,7 @@ describe('Server Config (config.ts)', () => {
     const { newChatsDir, from, to } = sessionArtifacts(config, [
       '.jsonl',
       '.prompt-time.json',
+      '.recency.json',
       '.runtime.json',
       '.worktree.json',
       '.pr.json',
@@ -11153,6 +11297,7 @@ describe('Server Config (config.ts)', () => {
       '.branch.json',
       '.artifacts.json',
       '.goal.json',
+      '.attribution.json',
     ]);
     mockProcessCwd(NEW_DIR);
     existingPaths(...from);
@@ -12254,6 +12399,26 @@ describe('Server Config (config.ts)', () => {
           .mocked(ToolRegistry.prototype.registerTool)
           .mock.calls.map(([tool]) => tool?.name),
       ).not.toContain(ToolNames.CREATE_SUB_SESSION);
+    });
+
+    it('registers sub-session queries only with a daemon querier', async () => {
+      const config = await initConfig();
+      const names = [ToolNames.LIST_SUB_SESSIONS, ToolNames.WAIT_SUB_SESSIONS];
+      // Both entry points: a regression re-adding the tools eagerly via
+      // `registry.registerTool(new ListSubSessionsTool(this))` never touches
+      // `registerFactory`.
+      const eagerToolNames = vi
+        .mocked(ToolRegistry.prototype.registerTool)
+        .mock.calls.map(([tool]) => tool?.name);
+      for (const name of names) {
+        expect(registeredToolNames()).not.toContain(name);
+        expect(eagerToolNames).not.toContain(name);
+      }
+
+      config.setSubSessionQuerier(async () => ({}));
+      registerFactory().mockClear();
+      await rebuildForSubAgent(Object.create(config) as Config);
+      expect(registeredToolNames()).toEqual(expect.arrayContaining(names));
     });
 
     it('registers create_sub_session on a subagent registry rebuilt after the spawner is wired', async () => {

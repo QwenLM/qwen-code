@@ -8,6 +8,7 @@ import styles from './StreamingStatus.module.css';
 interface StreamingStatusProps {
   startedAt?: number;
   backgroundLabel?: string;
+  backgroundKind?: string;
   /**
    * When true, the daemon reports the session has an in-flight prompt. The
    * indicator stays visible even while streamingState is idle, so long tool
@@ -32,9 +33,44 @@ interface StreamingStatusProps {
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
+const PEER_DISPLAY_RE =
+  /^Message from (another session|a trusted controller|a process this session started) \((.+?)\):(?:\s*([\s\S]*))?$/;
+
+function formatBackgroundStatus(
+  label: string,
+  kind: string | undefined,
+  t: ReturnType<typeof useI18n>['t'],
+): { text: string; title: string } {
+  if (kind === 'peer') {
+    const match = PEER_DISPLAY_RE.exec(label);
+    if (match) {
+      const [, sender, who, body = ''] = match;
+      // Keep the receiver-authored sender class in front so a peer-chosen
+      // name can never occupy the attribution slot (peer-envelope.ts: a
+      // sender that could choose the class string could impersonate a grant).
+      const prefix =
+        sender === 'a trusted controller'
+          ? t('background.peerController', { who })
+          : sender === 'a process this session started'
+            ? t('background.peerProcess', { who })
+            : t('background.peerFrom', { who });
+      return {
+        text: body ? `${prefix}: ${body}` : prefix,
+        title: label,
+      };
+    }
+    if (label !== 'peer') {
+      return { text: label, title: label };
+    }
+  }
+  const full = t('background.processing', { label });
+  return { text: full, title: full };
+}
+
 export function StreamingStatus({
   startedAt,
   backgroundLabel,
+  backgroundKind,
   hasActivePrompt,
   showResponseTokensPerSecond = false,
   onCancel,
@@ -46,6 +82,7 @@ export function StreamingStatus({
     useStreamingLoadingMetrics();
   const { t } = useI18n();
   const estimateDescriptionId = useId();
+  const backgroundDescriptionId = useId();
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
@@ -121,14 +158,25 @@ export function StreamingStatus({
   const cancelLabel = cancelArmed
     ? t('stream.cancelArmed')
     : t('stream.cancel');
+  const backgroundStatus = backgroundLabel
+    ? formatBackgroundStatus(backgroundLabel, backgroundKind, t)
+    : undefined;
 
   return (
     <>
-      <div className={styles.status}>
+      <div
+        className={styles.status}
+        data-web-shell-streaming-status=""
+        data-has-background-label={backgroundStatus ? '' : undefined}
+      >
         <span className={styles.spinner}>{spinnerChar}</span>
-        {backgroundLabel && (
-          <span className={styles.label}>
-            {t('background.processing', { label: backgroundLabel })}
+        {backgroundStatus && (
+          <span
+            className={styles.label}
+            title={backgroundStatus.title}
+            aria-describedby={backgroundDescriptionId}
+          >
+            {backgroundStatus.text}
           </span>
         )}
         <span className={`${styles.meta} ${styles.streamingMeta}`}>
@@ -159,6 +207,11 @@ export function StreamingStatus({
       </div>
       {/* Outside the status div so the visible line's text stays exact for
           assistive tech and text assertions alike. */}
+      {backgroundStatus && (
+        <span id={backgroundDescriptionId} className={styles.srOnly}>
+          {backgroundStatus.title}
+        </span>
+      )}
       {estimatedOutputTokens > 0 && (
         <span id={estimateDescriptionId} className={styles.srOnly}>
           {t('stream.tokensEstimate')}

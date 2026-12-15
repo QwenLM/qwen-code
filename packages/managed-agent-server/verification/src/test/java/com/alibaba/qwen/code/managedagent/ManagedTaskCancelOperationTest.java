@@ -418,7 +418,7 @@ class ManagedTaskCancelOperationTest {
                 .extracting(OperationTarget::operationId)
                 .containsExactly(admitted.operationId());
         // The lifecycle coordinator's scan never sees a task cancel.
-        assertThat(store.findDeliverableOperations(now.get(), 10))
+        assertThat(store.findDeliverableOperations(10))
                 .extracting(OperationTarget::operationId)
                 .doesNotContain(admitted.operationId());
         OperationRecord claimed = claim(admitted);

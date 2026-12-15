@@ -369,6 +369,16 @@ export const RU_PART6: Record<
   'splitView.noOtherSessions': 'Других сессий нет',
   'splitView.empty': 'В разделении нет сессий. Добавьте одну, чтобы начать.',
   'splitView.composerPlaceholder': 'Сообщение этой сессии…',
+  'splitView.openInChat': 'Открыть в чате',
+  'splitView.paneReconnect': 'Переподключить',
+  'splitView.paneReconnecting': 'Переподключение…',
+  'splitView.paneStatusRunning': 'Выполняется',
+  'splitView.paneStatusApproval': 'Ожидает ввода',
+  'splitView.paneStatusError': 'Ошибка соединения',
+  'splitView.paneTabs': 'Панели разделённого вида',
+  'splitView.pickerSearchPlaceholder': 'Поиск сессий…',
+  'splitView.pickerSearchLabel': 'Фильтр сессий для добавления',
+  'splitView.pickerNoMatches': 'Подходящих сессий нет',
   'channels.title': 'Каналы',
   'channels.description':
     'Подключите Qwen Code к местам, где уже работает ваша команда.',
@@ -693,6 +703,9 @@ export const RU_PART6: Record<
     'Наблюдение за комментариями PR',
   'channels.editor.field.github.prCommentWatch.description':
     'Опрашивать комментарии обсуждения и встроенные замечания рецензии в том же аккаунте на привязанных PR и доставлять каждый новый во все привязанные сессии, которые его не отправили. Включено по умолчанию; выключите, чтобы отключить. Требуется «Доставлять в сессии, привязанные к PR».',
+  'channels.editor.field.github.trustedCiBotLogin': 'Логин доверенного CI-бота',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    'Необязательно: логин GitHub доверенного бота патруля сбоев CI. При включённом «Доставлять в сессии, привязанные к PR» проверенные уведомления о сбоях CI разделяют приватную квитанцию дедупликации с наблюдениями демона за PR.',
   'channels.editor.field.github.prWatchEvents': 'События наблюдения за PR',
   'channels.editor.field.github.prWatchEvents.description':
     'Устарело. Демон теперь сам обнаруживает переходы состояния PR: настройте serve.sessionPrWatch в параметрах демона. В течение одного minor-релиза ключ принимается и читается как псевдоним для хоста для PR на веб-хосте этого канала, пока этот параметр не задан и включено «Доставлять в сессии, привязанные к PR».',
@@ -999,6 +1012,7 @@ export const RU_PART6: Record<
   'welcome.exitShellForSuggestion':
     'Выйдите из режима командной оболочки, чтобы использовать предложенную задачу.',
   'welcome.modeHint': 'Shift+Tab или /approval-mode',
+  'welcome.placeholder': 'Опишите задачу или укажите файл через @',
   'welcome.prompt': 'Что вы хотите сделать?',
   'welcome.taskSuggestions': 'Предлагаемые задачи',
   'welcome.titlePrefix': 'Добро пожаловать в',

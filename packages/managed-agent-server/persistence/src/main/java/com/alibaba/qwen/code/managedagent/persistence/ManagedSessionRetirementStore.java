@@ -22,14 +22,23 @@ final class ManagedSessionRetirementStore {
         }
         var roots =
                 jdbc.queryForList(
-                        "SELECT retired_at FROM ma_session WHERE tenant_id = ? AND session_id = ?"
-                                + " FOR UPDATE",
+                        "SELECT retired_at, session_kind FROM ma_session WHERE tenant_id = ? AND"
+                                + " session_id = ? FOR UPDATE",
                         tenant,
                         session);
         if (roots.size() != 1 || roots.getFirst().get("retired_at") == null) {
             throw new IllegalStateException("Session has not been permanently retired");
         }
         ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
+        if ("PUBLIC".equals(roots.getFirst().get("session_kind"))) {
+            // Serialize with message projection, which locks only the stream row.
+            jdbc.queryForList(
+                    "SELECT id FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                            + " AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE",
+                    Long.class,
+                    tenant,
+                    session);
+        }
         var packs = jdbc.queryForList("SELECT pack_id FROM ma_journal_pack WHERE tenant_id = ? AND session_id = ?"
                 + " AND state <> 'RETIRED' ORDER BY pack_id LIMIT ?", tenant, session, limit);
         for (var pack : packs) {
@@ -353,7 +362,7 @@ final class ManagedSessionRetirementStore {
                 jdbc.queryForList(
                         "SELECT tenant_id, session_id, harness_session_id, head_kind, state,"
                             + " journal_revision, compacted_through_revision, writer_id,"
-                            + " writer_lease_until, latest_checkpoint_resource_id, recovery_status"
+                            + " writer_lease_until, writer_boot_epoch, latest_checkpoint_resource_id, recovery_status"
                             + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? FOR"
                             + " UPDATE",
                         tenant,
@@ -365,6 +374,7 @@ final class ManagedSessionRetirementStore {
                     || !"DELETED".equals(head.get("state"))
                     || head.get("writer_id") != null
                     || head.get("writer_lease_until") != null
+                    || head.get("writer_boot_epoch") != null
                     || head.get("latest_checkpoint_resource_id") != null
                     || !"READY".equals(head.get("recovery_status"))
                     || ToolPublicationRetentionStore.number(head, "compacted_through_revision")

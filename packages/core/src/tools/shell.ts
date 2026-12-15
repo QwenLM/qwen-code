@@ -42,10 +42,7 @@ import {
   getCurrentToolCallSource,
   shellReceipt,
 } from '../code-mode/tool-call-runtime.js';
-import {
-  CommitAttributionService,
-  type StagedFileInfo,
-} from '../services/commitAttribution.js';
+import type { StagedFileInfo } from '../services/commitAttribution.js';
 import { buildGitNotesCommand } from '../services/attributionTrailer.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
 import {
@@ -2482,7 +2479,7 @@ export function buildLongRunningForegroundHint(elapsedMs: number): string {
  * fine).
  */
 export function detectBlockedSleepPattern(command: string): string | null {
-  return detectBlockedSleepPatternDetails(command)?.description ?? null;
+  return detectBlockedSleepPatternDetails(command, true)?.description ?? null;
 }
 
 type BlockedSleepPatternDetails = {
@@ -2493,6 +2490,7 @@ type BlockedSleepPatternDetails = {
 
 function detectBlockedSleepPatternDetails(
   command: string,
+  monitorAvailable: boolean,
 ): BlockedSleepPatternDetails | null {
   // Strip trailing shell comments first; otherwise `sleep 5 # wait` would
   // present `# wait` as the suffix, which `getSleepSequentialSeparator`
@@ -2551,7 +2549,9 @@ function detectBlockedSleepPatternDetails(
         description,
         isStandalone,
         intentionalSleepRejection:
-          'The intentional-sleep comment was recognized, but foreground sleeps over 10 minutes are not allowed; use is_background: true or Monitor for longer waits.',
+          'The intentional-sleep comment was recognized, but foreground sleeps over 10 minutes are not allowed; use is_background: true' +
+          (monitorAvailable ? ' or Monitor' : '') +
+          ' for longer waits.',
       };
     }
     debugLogger.debug('intentional sleep allowed', {
@@ -2870,6 +2870,7 @@ function hasTopLevelTrailingBackgroundOperator(command: string): boolean {
 
 export interface ShellToolParams {
   command: string;
+  risk?: boolean;
   is_background: boolean;
   timeout?: number;
   description?: string;
@@ -3220,11 +3221,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
       if (!userModifiedSedContent) {
         try {
-          CommitAttributionService.getInstance().recordEdit(
-            edit.filePath,
-            edit.originalContent,
-            edit.newContent,
-          );
+          this.config
+            .getCommitAttributionService?.()
+            .recordEdit(edit.filePath, edit.originalContent, edit.newContent);
         } catch (err) {
           debugLogger.warn(
             `commit attribution recordEdit failed for sed edit ${edit.filePath}: ${getErrorMessage(err)}`,
@@ -6065,9 +6064,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     const postHead = await this.getGitHead(cwd);
     const commitCreated = postHead !== null && postHead !== preHead;
-    const attributionService = CommitAttributionService.getInstance();
+    const attributionService = this.config.getCommitAttributionService?.();
 
-    if (!commitCreated) {
+    if (!commitCreated || !attributionService) {
       // HEAD didn't move in this cwd. Possible causes:
       //   1. Commit failed (hook rejected, nothing staged, etc.)
       //   2. User did `git commit && git reset HEAD~1` — HEAD reverted
@@ -6084,7 +6083,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // Refuse to attribute when a single shell command produced more
     // than one commit (e.g. `git commit -m a && git commit -m b`).
-    // Our singleton has no way to partition the per-file AI
+    // The attribution tracker has no way to partition the per-file AI
     // contribution across the individual commits, so attaching the
     // combined note to HEAD would mis-attribute earlier commits'
     // changes to the last one. Snapshot prompt counters and bail.
@@ -6877,8 +6876,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       return command;
     }
 
-    const attributionService = CommitAttributionService.getInstance();
-    const shots = attributionService.getPromptsSinceLastCommit();
+    const attributionService = this.config.getCommitAttributionService?.();
+    const shots = attributionService?.getPromptsSinceLastCommit() ?? 0;
     const generator = gitCoAuthorSettings.name ?? 'Qwen-Coder';
 
     const attribution =
@@ -7149,6 +7148,11 @@ export class ShellTool extends BaseDeclarativeTool<
             type: 'string',
             description: getCommandDescription(shellConfiguration),
           },
+          risk: {
+            type: 'boolean',
+            description:
+              'Set true if the full command, including its arguments and any nested shell commands, could cause data loss or significant system changes. In Auto mode, true requests additional review. Set false for routine commands. Permission rules apply to either value.',
+          },
           is_background: {
             type: 'boolean',
             description:
@@ -7247,7 +7251,13 @@ export class ShellTool extends BaseDeclarativeTool<
     // `-c` script. This matches every other sensitive check in this file
     // (directory, read-only, command-root extraction, etc.).
     if (!params.is_background) {
-      const sleepPattern = detectBlockedSleepPatternDetails(strippedCommand);
+      const monitorAvailable = !this.config
+        .getDisabledTools()
+        .has(ToolNames.MONITOR);
+      const sleepPattern = detectBlockedSleepPatternDetails(
+        strippedCommand,
+        monitorAvailable,
+      );
       if (sleepPattern !== null) {
         const intentionalSleepGuidance =
           sleepPattern.intentionalSleepRejection ??
@@ -7258,7 +7268,9 @@ export class ShellTool extends BaseDeclarativeTool<
         return (
           `Blocked: ${sleepPattern.description}. ` +
           'Run blocking commands in the background with is_background: true. ' +
-          'For streaming events (watching logs, polling APIs), use the Monitor tool. ' +
+          (monitorAvailable
+            ? 'For streaming events (watching logs, polling APIs), use the Monitor tool. '
+            : '') +
           intentionalSleepGuidance
         );
       }

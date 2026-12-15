@@ -11,17 +11,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
-  SessionService,
-  SessionOrganizationService,
-  Storage,
   getCronFilePath,
   readCronTasks,
   cronTaskLegacyDeletionId,
   removeCronTasks,
   updateCronTasks,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SessionNotFoundError,
   SystemOverloadedError,

@@ -161,7 +161,10 @@ For an unknown alias, declare all three fields:
 ```
 
 `efforts` replaces the supported subset of `low/medium/high/xhigh/max`.
-An explicit default must belong to that subset. Profiles reuse existing formats:
+An explicit default must belong to that subset. On a Kimi K3 route that
+inherits its effort ladder, a default outside that ladder is clamped to the
+nearest supported tier even when the declaration names a wire profile.
+Profiles reuse existing formats:
 Chat accepts `openai-effort`, `openai-reasoning`, `deepseek-openai`,
 `dashscope-effort`, `dashscope-thinking` and `qwen-chat-template`;
 Responses accepts `openai-reasoning`; Anthropic accepts `anthropic-manual`,
@@ -646,9 +649,9 @@ Most local inference servers (vLLM, Ollama, LM Studio, etc.) provide an OpenAI-c
 For queued or slow local OpenAI-compatible servers, `streamIdleTimeoutMs`
 controls how long this model may stay silent between streamed chunks. It
 overrides the global `QWEN_STREAM_IDLE_TIMEOUT_MS` value for the selected
-provider entry; set it to `0` to disable the idle guard. The separate 15-minute
-stream lifetime cap still applies unless `QWEN_STREAM_MAX_LIFETIME_MS` is raised
-or disabled.
+provider entry; set it to `0` to disable the idle guard. The separate 30-minute
+stream lifetime cap and its 15-minute progress check still apply:
+`QWEN_STREAM_MAX_LIFETIME_MS` raises the cap, and `0` turns off both.
 
 For local servers that don't require authentication, you can use any placeholder value for the API key:
 
