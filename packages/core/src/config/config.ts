@@ -155,6 +155,7 @@ import {
   type SendSdkMcpMessage,
 } from '../tools/mcp-client.js';
 import { setMemoryFilename } from '../utils/memory-constants.js';
+import type { SessionAutomaticMemoryPolicy } from '../memory/automatic-memory-policy.js';
 import { canUseRipgrep } from '../utils/ripgrepUtils.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import { ToolRegistry, type ToolFactory } from '../tools/tool-registry.js';
@@ -1598,6 +1599,7 @@ export interface ConfigParameters {
   worktree?: WorktreeSettings;
   /** Enable managed auto-memory background extraction and dream. Defaults to true. */
   enableManagedAutoMemory?: boolean;
+  automaticMemory?: SessionAutomaticMemoryPolicy;
   /** Enable managed auto-dream consolidation separately from extraction. Defaults to true. */
   enableManagedAutoDream?: boolean;
   /**
@@ -3169,6 +3171,7 @@ export class Config {
   private readonly plansDirectoryConfigured: boolean;
   private readonly defaultFileEncoding: FileEncodingType | undefined;
   private readonly enableManagedAutoMemory: boolean;
+  private automaticMemoryPolicy: SessionAutomaticMemoryPolicy;
   private readonly enableManagedAutoDream: boolean;
   private readonly enableTeamMemory: boolean;
   private readonly enableTeamMemorySync: boolean;
@@ -3857,6 +3860,7 @@ export class Config {
       proxy: this.proxy,
     });
     this.enableManagedAutoMemory = params.enableManagedAutoMemory ?? true;
+    this.automaticMemoryPolicy = params.automaticMemory ?? 'default';
     this.enableManagedAutoDream = params.enableManagedAutoDream ?? true;
     this.enableTeamMemory = params.enableTeamMemory ?? false;
     this.enableTeamMemorySync = params.enableTeamMemorySync ?? false;
@@ -4077,6 +4081,7 @@ export class Config {
           : undefined,
       );
       await this.bindSessionExecutionEngine();
+      await this.bindSessionAutomaticMemory();
       // Overlap ACP's binary health check with resource I/O in this request.
       if (
         this.getExperimentalZedIntegration() &&
@@ -4161,6 +4166,15 @@ export class Config {
     // A Managed Session log records its owner itself, before its header.
     if (this.managedSession) return;
     await this.chatRecordingService?.recordExecutionEngine(engine);
+  }
+
+  private async bindSessionAutomaticMemory(): Promise<void> {
+    if (this.sessionRestoreProjectionSource || this.sessionData) {
+      if (this.chatRecordingService?.getSessionAutomaticMemory() === 'off')
+        this.automaticMemoryPolicy = 'off';
+    } else if (this.automaticMemoryPolicy === 'off') {
+      await this.chatRecordingService?.recordSessionAutomaticMemory('off');
+    }
   }
 
   private async initializeInternal(
@@ -9754,11 +9768,13 @@ export class Config {
 
   /** Managed-memory policy for the system prompt, without legacy indexes. */
   getAutoMemoryPrompt(): string {
+    if (this.automaticMemoryPolicy === 'off') return '';
     return this.autoMemoryPrompt;
   }
 
   /** Latest legacy catalog; scoped maintenance configs suppress it. */
   getAutoMemoryContext(): string {
+    if (this.automaticMemoryPolicy === 'off') return '';
     // Scoped maintenance configs override the policy getter to suppress session
     // memory. Respect that override rather than inheriting the parent's catalog.
     return this.memoryRecallMode === 'legacy' && this.getAutoMemoryPrompt()
@@ -12166,8 +12182,20 @@ export class Config {
     return this.stopHookBlockingCap;
   }
 
+  getAutomaticMemoryPolicy(): SessionAutomaticMemoryPolicy {
+    return this.automaticMemoryPolicy;
+  }
+  getEffectiveAutomaticMemory(): 'on' | 'off' {
+    return this.isManagedMemoryAvailable() && this.getManagedAutoMemoryEnabled()
+      ? 'on'
+      : 'off';
+  }
+  private isAutoMemoryOff(): boolean {
+    return !!this.shellExecutionSandbox || this.automaticMemoryPolicy === 'off';
+  }
+
   getManagedAutoMemoryEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     return (
       this.enableManagedAutoMemory && !this.getBareMode() && !this.isSafeMode()
     );
@@ -12179,7 +12207,7 @@ export class Config {
    * for tests / power users ('0' forces off, '1' forces on).
    */
   getTeamMemoryEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     if (this.getBareMode() || this.provisionalWorkspace) {
       return false;
     }
@@ -12200,7 +12228,7 @@ export class Config {
    * Off by default since it mutates the repo and pushes. Inert in bare mode.
    */
   getTeamMemorySyncEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     if (this.getBareMode() || this.provisionalWorkspace) {
       return false;
     }
@@ -12228,7 +12256,7 @@ export class Config {
    * consolidation for the life of the process.
    */
   getStructuredMemoryRecallEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     if (this.getBareMode() || this.isSafeMode()) return false;
     const override = process.env['QWEN_CODE_MEMORY_STRUCTURED_RECALL'];
     if (override === '0') {
@@ -12241,12 +12269,12 @@ export class Config {
   }
 
   isManagedMemoryAvailable(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     return this.enableManagedAutoMemory && !this.getBareMode();
   }
 
   getManagedAutoDreamEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     return (
       this.enableManagedAutoDream && !this.getBareMode() && !this.isSafeMode()
     );

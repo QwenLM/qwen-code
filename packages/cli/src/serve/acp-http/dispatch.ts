@@ -19,6 +19,10 @@ import {
   WorkspaceMemoryWriteTimeoutError,
   writeWorkspaceContextFile,
 } from '@qwen-code/qwen-code-core/memory/writeContextFile.js';
+import {
+  parseAcpAutomaticMemoryRequest,
+  withAutomaticMemoryReceipt,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import {
   GROUP_COLOR_OPTIONS,
@@ -1822,6 +1826,7 @@ export class AcpDispatcher {
             ),
           },
           imageCapability: IMAGE_CAPABILITY,
+          automaticMemory: { optOut: true },
         },
       },
     };
@@ -2079,6 +2084,19 @@ export class AcpDispatcher {
             return;
           }
           const meta = isObject(params['_meta']) ? params['_meta'] : undefined;
+          const parsedAutoMem = parseAcpAutomaticMemoryRequest(params, meta);
+          if (!parsedAutoMem.ok) {
+            conn.sendConn(
+              error(
+                id,
+                RPC.INVALID_PARAMS,
+                parsedAutoMem.message,
+                parsedAutoMem.data,
+              ),
+            );
+            return;
+          }
+          const automaticMemory = parsedAutoMem.value;
           const parsedSessionId = parseCallerSuppliedSessionId(
             meta?.[REQUESTED_SESSION_ID_META_KEY],
           );
@@ -2185,6 +2203,7 @@ export class AcpDispatcher {
                 ...(startupConfig ? { startupConfig } : {}),
                 ...(modelServiceId !== undefined ? { modelServiceId } : {}),
                 ...(approvalMode !== undefined ? { approvalMode } : {}),
+                ...(automaticMemory !== undefined ? { automaticMemory } : {}),
                 ...source,
                 ...(requestedSessionId
                   ? { sessionId: requestedSessionId }
@@ -2275,7 +2294,10 @@ export class AcpDispatcher {
                   ...(session.modelApplied !== undefined
                     ? { modelApplied: session.modelApplied }
                     : {}),
-                  ...withGeneratedUiReceipt(session.generatedUi),
+                  ...withAutomaticMemoryReceipt(
+                    session.automaticMemory,
+                    withGeneratedUiReceipt(session.generatedUi),
+                  ),
                   ...(session.startupConfigApplied
                     ? {
                         modelApplied: true,
@@ -2650,20 +2672,23 @@ export class AcpDispatcher {
                 conn,
                 id,
                 {
-                  ...withGeneratedUiReceipt(restored.generatedUi, {
-                    ...loadState,
-                    ...(replayStatus
-                      ? {
-                          _meta: {
-                            ...(loadMeta ?? {}),
-                            [QWEN_META_KEY]: {
-                              ...(loadQwenMeta ?? {}),
-                              sessionLoadReplay: replayStatus,
+                  ...withAutomaticMemoryReceipt(
+                    restored.automaticMemory,
+                    withGeneratedUiReceipt(restored.generatedUi, {
+                      ...loadState,
+                      ...(replayStatus
+                        ? {
+                            _meta: {
+                              ...(loadMeta ?? {}),
+                              [QWEN_META_KEY]: {
+                                ...(loadQwenMeta ?? {}),
+                                sessionLoadReplay: replayStatus,
+                              },
                             },
-                          },
-                        }
-                      : {}),
-                  }),
+                          }
+                        : {}),
+                    }),
+                  ),
                   sessionId: restored.sessionId,
                   workspaceCwd: restored.workspaceCwd,
                   attached: restored.attached,
@@ -2984,7 +3009,10 @@ export class AcpDispatcher {
                 id,
                 {
                   sessionId: result.sessionId,
-                  ...withGeneratedUiReceipt(result.generatedUi),
+                  ...withAutomaticMemoryReceipt(
+                    result.automaticMemory,
+                    withGeneratedUiReceipt(result.generatedUi),
+                  ),
                   ...(configOptions ? { configOptions } : {}),
                   ...(models ? { models } : {}),
                   ...(modes ? { modes } : {}),

@@ -451,9 +451,16 @@ class AcpSubagentExecutor implements SubagentExecutor {
     if (initialized.protocolVersion !== PROTOCOL_VERSION) {
       throw new Error('Unsupported external ACP protocol version');
     }
+    const automaticMemoryOptOut =
+      (
+        this.params.runtimeContext as {
+          getAutomaticMemoryPolicy?: () => 'default' | 'off';
+        }
+      ).getAutomaticMemoryPolicy?.() === 'off';
     const session = await this.connection.newSession({
       cwd: this.params.runtimeContext.getTargetDir(),
       mcpServers: [],
+      ...(automaticMemoryOptOut ? { _meta: { automaticMemory: 'off' } } : {}),
     });
     if (!session.sessionId)
       throw new Error('External ACP agent returned no sessionId');
