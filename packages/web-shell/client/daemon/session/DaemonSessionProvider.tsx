@@ -278,6 +278,7 @@ export type { DaemonTurnNavigationSnapshot } from './turn-navigation-store.js';
 
 export interface DaemonTranscriptHistory {
   hasMore: boolean;
+  boundary?: string;
   loading: boolean;
   capacityReached: boolean;
   paginationError: boolean;
@@ -6408,11 +6409,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     loadMoreTranscript,
   ]);
   const transcriptHistoryValue = useMemo<DaemonTranscriptHistory>(() => {
+    const history = transcriptHistoryRef.current;
     const active =
-      connection.sessionId === transcriptHistoryRef.current.sessionId &&
-      sessionRef.current?.sessionId === transcriptHistoryRef.current.sessionId;
+      connection.sessionId === history.sessionId &&
+      sessionRef.current?.sessionId === history.sessionId;
     return {
       hasMore: active && transcriptHistoryState.hasMore,
+      boundary: active ? (history.beforeRecordId ?? history.cursor) : undefined,
       loading: active && transcriptHistoryState.loading,
       capacityReached: active && transcriptHistoryState.capacityReached,
       paginationError: active && transcriptHistoryState.paginationError,
