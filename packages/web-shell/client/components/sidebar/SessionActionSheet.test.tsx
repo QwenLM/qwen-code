@@ -56,6 +56,7 @@ function renderSheet(props: {
   groupPicker?: SessionActionSheetGroupPicker;
   onOpenChange?: (open: boolean) => void;
   onRefreshPr?: SessionActionSheetProps['onRefreshPr'];
+  prActions?: SessionActionSheetProps['prActions'];
 }) {
   function Wrapper() {
     const [open, setOpen] = useState(props.open ?? true);
@@ -73,6 +74,7 @@ function renderSheet(props: {
             time="2m ago"
             completedUnread={false}
             onRefreshPr={props.onRefreshPr}
+            prActions={props.prActions}
             showDetails={props.showDetails ?? true}
             actions={props.actions}
             groupPicker={props.groupPicker}
@@ -858,5 +860,69 @@ describe('SessionActionSheet', () => {
     expect(
       portalRoot.querySelector('[role="menu"]')?.getAttribute('aria-label'),
     ).toBe('Pull requests');
+  });
+
+  it('forwards prActions into mobile sheet PR details and omits controls when capability is off', () => {
+    const prUrl = 'https://github.com/example/repo/pull/42';
+    const sessionWithActionablePr: DaemonSessionSummary = {
+      ...baseSession,
+      prs: [
+        {
+          number: 42,
+          url: prUrl,
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-13T11:00:00Z',
+            headSha: 'a'.repeat(40),
+            mergeable: 'mergeable',
+            mergeStateStatus: 'behind',
+            reviewDecision: 'changes_requested',
+          },
+        },
+      ],
+    };
+
+    renderSheet({
+      actions: [],
+      session: sessionWithActionablePr,
+      prActions: {
+        updateBranch: vi.fn(async () => ({ updated: true, message: 'ok' })),
+        listBlockingReviews: vi.fn(async () => ({
+          state: 'open',
+          reviews: [],
+        })),
+        dismissReview: vi.fn(async (_pr, reviewId) => ({
+          dismissed: true,
+          reviewId,
+        })),
+      },
+    });
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-update-branch="${prUrl}"]`,
+      ),
+    ).not.toBeNull();
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
+      ),
+    ).not.toBeNull();
+
+    // Without prActions (capability off), controls are omitted.
+    renderSheet({
+      actions: [],
+      session: sessionWithActionablePr,
+      prActions: undefined,
+    });
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-update-branch="${prUrl}"]`,
+      ),
+    ).toBeNull();
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
+      ),
+    ).toBeNull();
   });
 });
