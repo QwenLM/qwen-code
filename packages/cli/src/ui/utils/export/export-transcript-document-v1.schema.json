@@ -468,6 +468,7 @@
       "properties": {
         "label": { "type": "string", "maxLength": 409600 },
         "description": { "type": "string", "maxLength": 409600 },
+        "recommended": { "type": "boolean" },
         "raw": { "const": null }
       }
     },

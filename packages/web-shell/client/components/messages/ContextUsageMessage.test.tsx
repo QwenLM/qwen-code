@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
@@ -10,6 +10,7 @@ import {
   parseContextUsageMessage,
   serializeContextUsageMessage,
 } from './ContextUsageMessage';
+import { createContextUsageMessageHarness } from './context-usage-message.test-helpers';
 import {
   createDaemonTranscriptState,
   reduceDaemonTranscriptEvents,
@@ -17,16 +18,9 @@ import {
 import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
 import { SystemMessage } from './SystemMessage';
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const { mounted, render, cleanup } = createContextUsageMessageHarness();
 
-const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-
-afterEach(() => {
-  for (const { root, container } of mounted.splice(0)) {
-    act(() => root.unmount());
-    container.remove();
-  }
-});
+afterEach(cleanup);
 
 function makeStatus(
   totalTokens: number,
@@ -58,30 +52,6 @@ function makeStatus(
       isEstimated,
     },
   };
-}
-
-function render(
-  status: DaemonSessionContextUsageStatus,
-  compact?: boolean,
-  onShowDetail?: () => void,
-  language: 'en' | 'zh-CN' = 'en',
-): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => {
-    root.render(
-      <I18nProvider language={language}>
-        <ContextUsageMessage
-          status={status}
-          onShowDetail={onShowDetail}
-          {...(compact === undefined ? {} : { compact })}
-        />
-      </I18nProvider>,
-    );
-  });
-  mounted.push({ root, container });
-  return container;
 }
 
 describe('instruction and memory categories', () => {
@@ -252,9 +222,8 @@ describe('ContextUsageMessage', () => {
     },
   );
 
-  it('shows the cached prefix, startup context and unattributed rows only when present (#12235)', () => {
+  it('shows cached prefix and startup context while ignoring legacy residuals', () => {
     const status = makeStatus(60, false);
-    // Rows still sum to the total: 20 + 10 + 5 + 5 + 12 + 8 = 60.
     Object.assign(status.usage.breakdown, {
       messages: 0,
       startupContext: 12,
@@ -264,13 +233,30 @@ describe('ContextUsageMessage', () => {
     const text = render(status).textContent;
     expect(text).toContain('Cached prefix 30 (30.0%)');
     expect(text).toContain('Startup context 12 (12.0%)');
-    expect(text).toContain('Unattributed 8 (8.0%)');
+    expect(text).not.toContain('Unattributed');
 
     const plain = render(makeStatus(60, false)).textContent;
     expect(plain).not.toContain('Cached prefix');
     expect(plain).not.toContain('Startup context');
     expect(plain).not.toContain('Unattributed');
   });
+
+  it.each(['en', 'zh-CN'] as const)(
+    'preserves category estimates above the total and hides legacy residuals (%s)',
+    (language) => {
+      const status = makeStatus(7, false);
+      Object.assign(status.usage.breakdown, { messages: 193, unattributed: 8 });
+      const container = render(status, false, undefined, language);
+      const text = container.textContent;
+      expect(text).toContain(language === 'en' ? 'Messages 193' : '消息 193');
+      expect(text).not.toContain('Unattributed');
+      expect(text).not.toContain('未归因');
+      expect(text).not.toContain('NaN');
+      expect(
+        parseContextUsageMessage(serializeContextUsageMessage(status)),
+      ).toEqual(status);
+    },
+  );
 
   it('shows an estimated history as messages when the provider total is gone (#12235)', () => {
     const status = makeStatus(0, true);

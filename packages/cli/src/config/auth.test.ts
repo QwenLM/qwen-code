@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { AuthType } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { vi } from 'vitest';
 import { validateAuthMethod } from './auth.js';
 import * as settings from './settings.js';
@@ -531,4 +531,18 @@ describe('validateAuthMethod', () => {
     const result = validateAuthMethod(AuthType.USE_OPENAI);
     expect(result).toContain('CUSTOM_API_KEY');
   });
+});
+
+describe('Qwen Subscription authentication', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([undefined, 'false', 'true'])(
+    'accepts subscription auth without an API key when DEV=%s',
+    (dev) => {
+      vi.stubEnv('DEV', false);
+      if (dev === undefined) delete process.env['DEV'];
+      else process.env['DEV'] = dev;
+      expect(validateAuthMethod('qwen-subscription')).toBeNull();
+    },
+  );
 });

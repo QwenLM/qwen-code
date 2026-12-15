@@ -21,10 +21,21 @@ import {
 } from '@qwen-code/qwen-code-core';
 
 const recordAutoSkillUsageMock = vi.hoisted(() => vi.fn());
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  recordAutoSkillUsage: recordAutoSkillUsageMock,
-}));
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { applySkillSideEffects, buildSkillLlmContent } = await import(
+    '@qwen-code/qwen-code-core/tools/skill-utils.js'
+  );
+  return {
+    ...(await import('@qwen-code/qwen-code-core/utils/partUtils.js')),
+    applySkillSideEffects,
+    buildSkillLlmContent,
+    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+    ...(await import(
+      '@qwen-code/qwen-code-core/skills/turn-skill-snapshot.js'
+    )),
+    recordAutoSkillUsage: recordAutoSkillUsageMock,
+  };
+});
 
 function makeSkill(overrides: Partial<SkillConfig> = {}): SkillConfig {
   return {
@@ -70,7 +81,7 @@ describe('SkillCommandLoader', () => {
       getPermissionManager: vi
         .fn()
         .mockReturnValue({ addSessionAllowRule: mockAddSessionAllowRule }),
-      isTrustedFolder: vi.fn().mockReturnValue(true),
+      isExplicitlyTrustedFolder: vi.fn().mockReturnValue(true),
       // SkillCommandLoader filters via this. Default to empty so existing
       // assertions about "all skills surface" stay true; per-test cases
       // override to verify the filter behavior.
@@ -253,6 +264,7 @@ describe('SkillCommandLoader', () => {
     expect(commands[0].source).toBe('skill-dir-command');
     expect(commands[0].modelInvocable).toBe(true);
     expect(commands[0].skillDetail?.filePath).toBe(skill.filePath);
+    expect(commands[0].skillDetail).not.toHaveProperty('body');
 
     await recordAutoSkillCommandUsage(mockConfig, commands[0]);
     expect(recordAutoSkillUsageMock).toHaveBeenCalledWith('/test/project', {
@@ -346,13 +358,13 @@ describe('SkillCommandLoader', () => {
     }
 
     it('grants no session allow rules in an untrusted folder', async () => {
-      vi.mocked(mockConfig.isTrustedFolder).mockReturnValue(false);
+      vi.mocked(mockConfig.isExplicitlyTrustedFolder).mockReturnValue(false);
       await runProjectSkill();
       expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
     });
 
     it('grants them in a trusted folder — marked trust-gated for the live revocation check', async () => {
-      vi.mocked(mockConfig.isTrustedFolder).mockReturnValue(true);
+      vi.mocked(mockConfig.isExplicitlyTrustedFolder).mockReturnValue(true);
       await runProjectSkill();
       expect(mockAddSessionAllowRule).toHaveBeenCalledTimes(2);
       // Exactly `{ trustGated: true }`: suspension keys solely off the
@@ -709,9 +721,7 @@ describe('SkillCommandLoader', () => {
     });
 
     it('registers no hooks for a project skill in an untrusted folder', async () => {
-      (mockConfig.isTrustedFolder as ReturnType<typeof vi.fn>).mockReturnValue(
-        false,
-      );
+      vi.mocked(mockConfig.isExplicitlyTrustedFolder).mockReturnValue(false);
 
       await runSkillCommand(
         makeSkill({

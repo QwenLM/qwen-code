@@ -3,6 +3,7 @@ import type { WebShellUrlNavigationOptions } from './navigation';
 export type { WebShellUrlNavigationOptions, WebShellPage } from './navigation';
 import {
   DaemonWorkspaceProvider,
+  type DaemonInitialCapabilities,
   type DaemonProductSessionContext,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { App, type WebShellProps } from './App';
@@ -14,11 +15,23 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WorkspaceSessionProvider } from './components/WorkspaceSessionProvider';
 import { normalizeLanguage, type WebShellLanguage } from './i18n';
+import type { SessionAdapter } from './daemon/session/session-adapter';
+export type {
+  WebShellSessionAdapter,
+  WebShellWorkspaceSessionAdapter,
+} from './daemon/session/session-adapter';
 export { WebShellTranscript } from './components/WebShellTranscript';
 export type { WebShellTranscriptProps } from './components/WebShellTranscript';
 export * from './daemon-react-sdk';
 export type { WebShellApprovalMode } from './utils/planMode';
 export type { WebShellBrowserNotificationsOptions } from './browser-turn-notifications';
+export type {
+  WebShellWelcomeSuggestion,
+  WebShellWelcomeSuggestionRenderProps,
+  WebShellWelcomeSuggestionScope,
+  WebShellWelcomeSuggestionsOptions,
+  WebShellWelcomeSuggestionWorkspace,
+} from './welcome-suggestions';
 export {
   JavaManagedAgentClient,
   JavaManagedAgentHttpError,
@@ -35,6 +48,14 @@ export {
   createJavaManagedAgentProvider,
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
+export type {
+  ManagedSideQuery,
+  ManagedSideQueryKind,
+  ManagedSideQueryCreate,
+  ManagedSideQueryContext,
+  ManagedSideQueryPage,
+  ManagedSideQueriesProvider,
+} from './components/managed/managed-side-query-types';
 export {
   ManagedAgentWebShell,
   type ManagedAgentWebShellProps,
@@ -47,10 +68,34 @@ export type {
   ManagedToolResult,
   ManagedToolResultReader,
   ManagedToolResultResponse,
+  ManagedWorkspaceArtifactReader,
 } from './components/managed/managed-tool-result-types';
+export {
+  WEB_SHELL_CAPABILITIES,
+  WEB_SHELL_SESSION_ARTIFACTS_CAPABILITY,
+  isArtifactContentReadBlocked,
+  isHttpArtifactUrl,
+  type WebShellArtifactClickHandler,
+  type WebShellArtifactContentStatus,
+  type WebShellArtifactHookContext,
+  type WebShellArtifactMetaResolver,
+  type WebShellArtifactResolvedMeta,
+  type WebShellArtifactRole,
+  type WebShellArtifactTurnAction,
+  type WebShellArtifactTurnAttribution,
+  type WebShellArtifactsListParams,
+  type WebShellArtifactsListResult,
+  type WebShellArtifactsProvider,
+  type WebShellSessionArtifact,
+} from './components/artifacts/session-artifact-contract';
 export {
   type ManagedAgentCommandOptions,
   type ManagedAgentPendingAction,
+  type ManagedAgentPendingPermissionAction,
+  type ManagedAgentPendingQuestionAction,
+  type ManagedAgentQuestionAnswer,
+  type ManagedAgentQuestionResponse,
+  type ManagedAgentActionResponse,
   type ManagedAgentProvider,
   type ManagedAgentRequestOptions,
   type ManagedAgentRuntimeState,
@@ -67,6 +112,8 @@ export {
 } from './components/managed/managed-agent-provider';
 
 export interface WebShellWithProvidersProps extends WebShellProps {
+  /** Unmount the chat view and its portals while keeping the daemon session attached. */
+  viewHidden?: boolean;
   /**
    * Opt in to URL routing. Explicit initial session target props override the
    * URL; later target prop changes replace it. Stop host history writes when
@@ -77,6 +124,15 @@ export interface WebShellWithProvidersProps extends WebShellProps {
   browserNotifications?: WebShellBrowserNotificationsOptions;
   /** Daemon API base URL. Defaults to the browser origin when omitted. */
   baseUrl?: string;
+  /**
+   * Synchronous, one-shot `/capabilities` snapshot supplied by an embedding
+   * host to skip the initial mount fetch when `baseUrl` matches. Never a
+   * Promise, so mounting never blocks waiting on host bootstrap requests, and
+   * subsequent refreshes or reconnects continue fetching live data.
+   */
+  initialCapabilities?: DaemonInitialCapabilities;
+  /** Standalone by default. Workspace adapters must opt in via supportsWorkspace. */
+  sessionAdapter?: SessionAdapter;
   /** Bearer token passed to daemon requests. */
   token?: string;
   /** Session id to load. Undefined starts on an empty page. */
@@ -100,7 +156,7 @@ export interface WebShellWithProvidersProps extends WebShellProps {
    * prompt admission, regardless of this flag.
    */
   restartSseOnPrompt?: boolean;
-  /** Persisted transcript records requested per page. Defaults to 100; valid range is 1–500. */
+  /** Target records per chat history page. Defaults to 40 (range 1–500). */
   historyPageSize?: number;
 }
 
@@ -161,6 +217,8 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
     browserNotifications,
     urlNavigation,
     baseUrl,
+    initialCapabilities,
+    sessionAdapter,
     token,
     sessionId,
     workspaceId,
@@ -170,21 +228,39 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
     clientId,
     restartSseOnPrompt,
     historyPageSize,
+    viewHidden,
     ...webShellProps
   } = props;
   const resolvedBaseUrl = resolveBaseUrl(baseUrl);
+  const explicitlyScopedWorkspace =
+    sessionContext?.kind === 'workspace' ||
+    Boolean(lockWorkspaceCwd || workspaceCwd || workspaceId);
+  const activeAdapter =
+    (sessionContext?.kind === 'standalone' && !explicitlyScopedWorkspace) ||
+    (sessionAdapter?.supportsWorkspace &&
+      explicitlyScopedWorkspace &&
+      (!sessionContext || sessionContext.kind === 'workspace'))
+      ? sessionAdapter
+      : undefined;
   const shell = (
-    <DaemonWorkspaceProvider baseUrl={resolvedBaseUrl} token={token}>
+    <DaemonWorkspaceProvider
+      baseUrl={resolvedBaseUrl}
+      token={token}
+      initialCapabilities={initialCapabilities}
+      sessionAdapter={activeAdapter}
+    >
       <WorkspaceSessionProvider
         urlNavigation={urlNavigation}
         sessionId={sessionId}
         workspaceId={workspaceId}
         workspaceCwd={workspaceCwd}
         sessionContext={sessionContext}
+        sessionAdapter={activeAdapter}
         lockWorkspaceCwd={lockWorkspaceCwd}
         clientId={clientId}
         restartSseOnPrompt={restartSseOnPrompt}
         historyPageSize={historyPageSize}
+        viewHidden={viewHidden}
         webShellProps={webShellProps}
       />
     </DaemonWorkspaceProvider>
@@ -227,6 +303,8 @@ export type { WebShellShadowDom, WebShellShadowDomOptions } from './shadowDom';
 export type { ToastTone } from './components/ToastHost';
 export type {
   WebShellSidebarBranding,
+  WebShellSidebarCustomItem,
+  WebShellSidebarCustomPageContext,
   WebShellSidebarFooterItem,
   WebShellSidebarFooterOptions,
   WebShellSidebarLockedWorkspace,
@@ -314,8 +392,12 @@ export type {
   WebShellAssistantTurnOutcome,
   WebShellAssistantTurnSettledEvent,
   WebShellAssistantTurnFooterRenderInfo,
+  ArtifactActionsRenderInfo,
+  ArtifactActionsRenderer,
   ArtifactImageRenderer,
   WebShellArtifactCustomization,
+  WebShellBackendCapabilities,
+  ResolvedWebShellBackendCapabilities,
   WebShellIconSource,
   WebShellTaskInfo,
   WebShellUserMessagePart,
@@ -372,6 +454,12 @@ export type {
 
 export type { WebShellModelManagementOptions } from './modelManagement';
 export type {
+  WebShellModelPickerContext,
+  WebShellModelPickerItemContext,
+  WebShellModelPickerMount,
+  WebShellModelPickerOptions,
+} from './model-picker';
+export type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipHandle,
   WebShellUnavailableModelTooltipInfo,
@@ -383,3 +471,8 @@ export type {
 } from './hooks/useMessageNavigation';
 export { highlightCode } from './components/messages/codeHighlighter';
 export type { CodeHighlightRequest } from './components/messages/codeHighlighter';
+
+export {
+  QwenSubscriptionPanel,
+  QwenSubscriptionFlow,
+} from './components/messages/QwenSubscriptionPanel';

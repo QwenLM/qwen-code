@@ -5,6 +5,11 @@
  */
 
 import {
+  parseHookLifecycle,
+  type HookLifecycleEvent,
+} from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
+
+import {
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
   parseBackgroundNotificationTurn,
 } from './bridgeTypes.js';
@@ -32,6 +37,10 @@ import {
   EVENT_API_RESPONSE,
   EVENT_TOOL_CALL,
 } from '@qwen-code/qwen-code-core/telemetryConstants';
+// Node-free like the subpaths above: the compaction utils' only runtime
+// import is the pure shell-result helper, so the browser replay bundle
+// stays Node-free.
+import { compactToolResultDisplayForRecording } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import {
   GOAL_PAUSE_REASON_COMMAND,
   isGoalCheckpointBookkeepingRecord,
@@ -48,6 +57,7 @@ import type {
   SessionAgentAuthor,
   SessionAgentStep,
   SessionAgentTerminalStatus,
+  ToolResultDisplay,
 } from '@qwen-code/qwen-code-core';
 
 export const MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE =
@@ -101,6 +111,8 @@ export interface TranscriptReplayStateV1 {
 
 export interface TranscriptReplayToolMetadata {
   readonly title: string;
+  /** Present when the producer knows whether this title is machine text. */
+  readonly titleIsMachine?: boolean;
   readonly locations: readonly ToolCallLocation[];
   readonly kind: ToolKind;
 }
@@ -470,9 +482,25 @@ export function createAgentRecordTranscriptUpdate(
     typeof payload['error'] === 'string' && payload['error'].length > 0
       ? payload['error']
       : undefined;
+  const sentTo = isObjectRecord(payload['sentTo'])
+    ? payload['sentTo']
+    : undefined;
   const mentionMeta: QwenAgentMessageMeta = {
     kind: 'agent_mention',
     mentionedAgentIds,
+    ...(sentTo &&
+    typeof sentTo['sessionId'] === 'string' &&
+    typeof sentTo['workspaceCwd'] === 'string'
+      ? {
+          sentTo: {
+            sessionId: sentTo['sessionId'],
+            workspaceCwd: sentTo['workspaceCwd'],
+            ...(typeof sentTo['title'] === 'string'
+              ? { title: sentTo['title'] }
+              : {}),
+          },
+        }
+      : {}),
     ...(mentionedSquadIds.length > 0 ? { mentionedSquadIds } : {}),
     ...(mentionError ? { error: mentionError } : {}),
     ...(author ? { author } : {}),
@@ -549,9 +577,24 @@ export function createTranscriptUsageUpdate(
         }
       : {}),
   };
+  // ACP's usage fields are numeric, so an unreported side is sent as 0. The
+  // marker keeps "not reported" distinguishable from a measured zero for
+  // readers that chart or rank per-request usage.
+  const usageMissing = [
+    ...(finiteNumber(usageMetadata.promptTokenCount) === undefined
+      ? ['input']
+      : []),
+    ...(finiteNumber(usageMetadata.candidatesTokenCount) === undefined
+      ? ['output']
+      : []),
+  ];
   const meta = buildUpdateMeta({
     ...options,
-    extra: { usage, ...(options.extra ?? {}) },
+    extra: {
+      usage,
+      ...(usageMissing.length > 0 ? { usageMissing } : {}),
+      ...(options.extra ?? {}),
+    },
   });
   return {
     sessionUpdate: 'agent_message_chunk',
@@ -583,6 +626,8 @@ export interface TranscriptTimingMeta {
   readonly durationMs: number;
   /** `kind === 'request'`: dispatch to first user-visible content. */
   readonly ttftMs?: number;
+  /** `kind === 'request'`: request start to first user-visible content. */
+  readonly firstVisibleOffsetMs?: number;
   /** `kind === 'request'`: 'error' comes from an `api_error` record. */
   readonly status?: 'ok' | 'error';
   readonly responseId?: string;
@@ -840,6 +885,20 @@ export function parseExecutionLifecycle(
   };
 }
 
+export function createTranscriptHookLifecycleUpdate(
+  hookLifecycle: HookLifecycleEvent,
+  options: UpdateMetaOptions = {},
+): SessionUpdate {
+  return {
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: '' },
+    _meta: buildUpdateMeta({
+      ...options,
+      extra: { ...(options.extra ?? {}), hookLifecycle },
+    }),
+  } as SessionUpdate;
+}
+
 export function createTranscriptExecutionLifecycleUpdate(
   executionLifecycle: TranscriptExecutionLifecycle,
   options: UpdateMetaOptions = {},
@@ -896,7 +955,8 @@ function parseTelemetryTiming(
       ? payload['uiEvent']
       : undefined
     : undefined;
-  if (!uiEvent) return undefined;
+  // Classifier API metrics are replayed into session stats only.
+  if (!uiEvent || uiEvent['permission_classifier'] === true) return undefined;
   const eventName = uiEvent['event.name'];
   if (
     eventName !== EVENT_API_RESPONSE &&
@@ -950,6 +1010,7 @@ function parseTelemetryTiming(
   }
 
   const ttftMs = finiteNumber(uiEvent['ttft_ms']);
+  const firstVisibleOffsetMs = finiteNumber(uiEvent['first_visible_offset_ms']);
   const model = nonEmptyString(uiEvent['model']);
   // A request is logged the moment its stream ends, so its `event.timestamp`
   // really is this span's end and the start time follows from the duration.
@@ -971,6 +1032,11 @@ function parseTelemetryTiming(
     status: eventName === EVENT_API_RESPONSE ? 'ok' : 'error',
     ...(ttftMs !== undefined && ttftMs >= 0 && ttftMs <= durationMs
       ? { ttftMs }
+      : {}),
+    ...(firstVisibleOffsetMs !== undefined &&
+    firstVisibleOffsetMs >= 0 &&
+    firstVisibleOffsetMs <= durationMs
+      ? { firstVisibleOffsetMs }
       : {}),
     ...(model !== undefined ? { model } : {}),
   };
@@ -996,6 +1062,9 @@ export function createTranscriptToolCallStartUpdate(
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
         ...(options.extra ?? {}),
+        ...(options.metadata.titleIsMachine !== undefined
+          ? { titleIsMachine: options.metadata.titleIsMachine }
+          : {}),
       },
     }),
   } as SessionUpdate;
@@ -1005,7 +1074,17 @@ export function createTranscriptToolCallResultUpdate(
   options: TranscriptToolCallResultOptions,
 ): SessionUpdate {
   const provenance = resolveToolProvenance(options.toolName);
-  const content = buildToolResultContent(options);
+  // Live results reach the daemon's replay journal uncompacted, and every
+  // session/load embeds that journal. A single edit of a large file carries
+  // the whole old and new file contents twice (diff content + rawOutput),
+  // which ballooned one observed load response to ~40 MB (#16171). Emit the
+  // same bounded display the recorder persists, so warm replay matches what
+  // cold replay from the transcript already shows. Idempotent for the
+  // already-sanitized displays cold replay passes in.
+  const resultDisplay = compactToolResultDisplayForRecording(
+    options.resultDisplay as ToolResultDisplay | undefined,
+  );
+  const content = buildToolResultContent({ ...options, resultDisplay });
   const update: Record<string, unknown> = {
     sessionUpdate: 'tool_call_update',
     toolCallId: options.callId,
@@ -1026,7 +1105,7 @@ export function createTranscriptToolCallResultUpdate(
       },
     }),
   };
-  const rawOutput = getReplayRawOutput(options.resultDisplay);
+  const rawOutput = getReplayRawOutput(resultDisplay);
   if (rawOutput !== undefined) update['rawOutput'] = rawOutput;
   return update as unknown as SessionUpdate;
 }
@@ -1223,7 +1302,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           role: 'assistant',
           text: this.formatGap(gap),
           ...meta,
-          extra: { qwenDiscreteMessage: true },
+          extra: { source: 'history_gap', qwenDiscreteMessage: true },
         }),
       );
     }
@@ -1723,6 +1802,15 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       if (!this.options.includeTiming) return;
       const payload = record.systemPayload;
       const uiEvent = isObjectRecord(payload) ? payload['uiEvent'] : undefined;
+      if (
+        isObjectRecord(uiEvent) &&
+        uiEvent['event.name'] === 'hook_lifecycle'
+      ) {
+        const lifecycle = parseHookLifecycle(uiEvent);
+        if (lifecycle)
+          yield emit(createTranscriptHookLifecycleUpdate(lifecycle, meta));
+        return;
+      }
       if (
         isObjectRecord(uiEvent) &&
         uiEvent['event.name'] === 'request_lifecycle'

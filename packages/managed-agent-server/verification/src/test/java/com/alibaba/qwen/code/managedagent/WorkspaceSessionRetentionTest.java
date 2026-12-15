@@ -3,22 +3,30 @@ package com.alibaba.qwen.code.managedagent;
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.UnavailableHarnessConnector;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceLifecycleStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedSessionStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.SessionLifecycleCoordinator;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -32,9 +40,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -68,12 +78,12 @@ class WorkspaceSessionRetentionTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
     @Autowired ManagedAgentStore store;
-    @Autowired ManagedSessionStore journal;
+    @Autowired JdbcManagedSessionStore journal;
     @Autowired @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc;
     @Autowired OnceCloseRuntime runtime;
     @Autowired PlatformTransactionManager transactions;
     @Autowired SessionLifecycleCoordinator lifecycle;
-    @Autowired ManagedWorkspaceRegistry registry;
+    @Autowired JdbcManagedWorkspaceRegistry registry;
     @Autowired HarnessConnector harness;
     @Autowired com.alibaba.qwen.code.managedagent.session.HarnessCoordinator coordinator;
 
@@ -92,7 +102,7 @@ class WorkspaceSessionRetentionTest {
         var properties = new ManagedAgentProperties();
         properties.getHarness().setWorkspaceFilesEnabled(true);
         properties.getHarness().setWorkspaceShellEnabled(true);
-        var enabled = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules()));
+        var enabled = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         var projection = new com.alibaba.qwen.code.managedagent.session.ManagedAgentService(enabled,
                 new com.alibaba.qwen.code.managedagent.model.RequestDigests(), coordinator, harness, registry, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         org.springframework.test.util.ReflectionTestUtils.setField(projection, "runtimeWarmer", runtime);
@@ -196,8 +206,11 @@ class WorkspaceSessionRetentionTest {
         archive(tenant, session, "archive-again");
         request(post(PUBLIC + session + "/unarchive"), tenant, "owner", "unarchive")
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("archived"));
+        // D3: the session was closed on files-v2, so a protocol-2 lifecycle
+        // operation exists and the claim gate names the fence
+        // (workspace_lifecycle_claim_fenced) ahead of the v1 admission-closed code.
         assertThatThrownBy(() -> journal.acquireWriter(tenant, session, "b".repeat(43),
-                new AcquireWriterRequest("ws", "late", 60_000L))).isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("managed_session_lifecycle_active"));
+                new AcquireWriterRequest("ws", "late", 60_000L))).isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_claim_fenced"));
         assertThat(count(tenant, session, "session.archived")).isEqualTo(2);
         assertThat(count(tenant, session, "session.unarchived")).isEqualTo(1);
         assertThat(runtime.calls.get(session)).isEqualTo(1);
@@ -234,6 +247,30 @@ class WorkspaceSessionRetentionTest {
         assertThat(runtime.calls.get(session)).isEqualTo(1);
     }
 
+    @Test
+    void anActiveExternalShellSessionDeletesOnItsNegotiatedProtocol() throws Exception {
+        String tenant = tenant();
+        String session = create(tenant);
+        jdbc.update("UPDATE ma_session SET tool_profile = ?, approval_mode = 'default'"
+                + " WHERE tenant_id = ? AND session_id = ?",
+                WorkspaceToolProfiles.EXTERNAL_SHELL, tenant, session);
+        // The external Shell lane can only ever negotiate protocol 1, so a live
+        // Session on that profile must be admitted for DELETE instead of
+        // falling into the closed-only protocol-0 path. Reading the advertised
+        // capability first keeps the admission and the projection in step.
+        request(get(PUBLIC + session), tenant, "owner", null)
+                .andExpect(jsonPath("$.capabilities.session_delete").value(true));
+        String id = json(request(delete(PUBLIC + session), tenant, "owner", "delete")
+                .andExpect(status().isAccepted())).path("id").asText();
+        await().untilAsserted(() -> assertThat(store.findOperation(tenant, session, id)
+                .orElseThrow().state()).isEqualTo("COMPLETED"));
+        assertThat(jdbc.queryForObject("SELECT lifecycle_protocol_version FROM ma_operation"
+                + " WHERE tenant_id = ? AND session_id = ? AND operation_id = ?",
+                Integer.class, tenant, session, id)).isEqualTo(1);
+        assertThat(store.requireSession(tenant, session).status()).isEqualTo("DELETED");
+        assertThat(runtime.calls.get(session)).isEqualTo(1);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void recoversDeletionBlockedByAnOlderCoordinatorWithoutRuntime(boolean archived) throws Exception {
@@ -254,7 +291,7 @@ class WorkspaceSessionRetentionTest {
             return claim.operationId();
         });
         assertThat(store.findOperation(tenant, session, id).orElseThrow().state()).isEqualTo("RECOVERY_BLOCKED");
-        assertThat(store.findDeliverableOperations(Long.MAX_VALUE, 100)).noneMatch(target -> id.equals(target.operationId()));
+        assertThat(store.findDeliverableOperations(100)).noneMatch(target -> id.equals(target.operationId()));
         assertThat(store.claimOperation(tenant, session, id, "early-worker", Duration.ofMinutes(1))).isEmpty();
         jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE tenant_id = ? AND operation_id = ?", tenant, id);
         lifecycle.recoverOperations();
@@ -294,14 +331,11 @@ class WorkspaceSessionRetentionTest {
         // none. The recorded unarchive below keeps answering through it,
         // while the fresh key meets the same 404 every other read gets.
         String fence = UUID.randomUUID().toString();
-        if (jdbc.update("UPDATE ma_storage SET fence_operation_id = ? WHERE tenant_key = ? AND storage_key = ?",
-                fence, JdbcRuntimeBindingRepository.storageFenceKey(tenant),
-                JdbcRuntimeBindingRepository.storageFenceKey("storage")) == 0) {
-            jdbc.update("INSERT INTO ma_storage (alias_key, tenant_key, storage_key, tenant_id, storage_id,"
-                            + " fence_operation_id) VALUES (?, ?, ?, ?, 'storage', ?)",
-                    JdbcRuntimeBindingRepository.storageAliasKey(tenant, "storage"),
-                    JdbcRuntimeBindingRepository.storageFenceKey(tenant),
-                    JdbcRuntimeBindingRepository.storageFenceKey("storage"), tenant, fence);
+        if (jdbc.update("UPDATE ma_storage SET fence_operation_id = ? WHERE tenant_id = ? AND storage_id = ?",
+                fence, tenant, "storage") == 0) {
+            jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id,"
+                            + " fence_operation_id) VALUES (?, 'storage', ?)",
+                    tenant, fence);
         }
         // Replay-first, like every other mutation path: the recorded
         // success answers its body with the Session as last visible
@@ -415,11 +449,14 @@ class WorkspaceSessionRetentionTest {
             }
         }
         jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", tenant, session);
-        jdbc.update("INSERT INTO ma_operation (operation_key, scope_key, target_kind, target_key, target_id, request_json, phase, tenant_id, session_id, operation_id, operation_kind,"
+        String blockedOperationId = "op_" + UUID.randomUUID();
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind, target_id, request_json, phase, tenant_id, session_id, operation_id, operation_kind,"
                 + " actor_digest, idempotency_key, request_digest, state, admission_stage, delivery_state,"
                 + " session_status_before, available_at, gmt_create, gmt_modified)"
-                + " VALUES (?, ?, 'SESSION', ?, ?, '{}', 'RECOVERY_BLOCKED', ?, ?, ?, 'CLOSE', '', 'blocked', 'digest', 'RECOVERY_BLOCKED', 'JAVA_DURABLE',"
-                + " 'BLOCKED', 'ACTIVE', ?, 0, 0)", ManagedSchemaKeys.key("blocked", tenant, session), com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenant, session), ManagedSchemaKeys.key(session), session, tenant, session, "op_" + UUID.randomUUID(), Long.MAX_VALUE);
+                + " VALUES (?, 'SESSION', ?, 'SESSION', ?, '{}', 'RECOVERY_BLOCKED', ?, ?, ?, 'CLOSE', '', 'blocked', 'digest', 'RECOVERY_BLOCKED', 'JAVA_DURABLE',"
+                + " 'BLOCKED', 'ACTIVE', ?, 0, 0)",
+                ManagedIdentityRefs.operationRef("CLOSE", tenant, "SESSION", session, session, blockedOperationId),
+                session, session, tenant, session, blockedOperationId, Long.MAX_VALUE);
         web("archive", tenant, session, "owner", "fresh").andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("session_operation_active"));
         web("delete", tenant, session, "owner", "fresh").andExpect(status().isConflict())
@@ -483,7 +520,7 @@ class WorkspaceSessionRetentionTest {
     }
 
     private JsonNode json(ResultActions result) throws Exception { return mapper.readTree(result.andReturn().getResponse().getContentAsString()); }
-    private String tenant() { return "retention-" + UUID.randomUUID(); }
+    private String tenant() { return UUID.randomUUID().toString(); }
     private int count(String tenant, String session, String type) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ? AND session_id = ? AND event_type = ?",
                 Integer.class, tenant, session, type);
@@ -508,15 +545,27 @@ class WorkspaceSessionRetentionTest {
         @Bean @Primary HarnessConnector uninitializedHarness() {
             return new UnavailableHarnessConnector() {
                 public boolean supportsLifecycle() { return true; }
+                public boolean supportsSavedLifecycle(String profile) {
+                    // The external Shell lane negotiates a saved lifecycle on
+                    // protocol 1; its Runtime answers publish/settle directly.
+                    return WorkspaceToolProfiles.EXTERNAL_SHELL.equals(profile)
+                            || super.supportsSavedLifecycle(profile);
+                }
                 public void detachLifecycle(com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord operation) {}
             };
         }
         @Bean @Primary OnceCloseRuntime retentionRuntime() { return new OnceCloseRuntime(); }
         @Bean @Primary ManagedAgentStore retentionStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
-                ObjectMapper mapper, ManagedWorkspaceRegistry registry) {
+                ObjectMapper mapper, JdbcManagedWorkspaceRegistry registry,
+                WorktreeFiles worktreeFiles, JdbcManagedSessionSkills skills, ExtensionPackages extensions,
+                @Nullable JdbcWorkspaceLifecycleStore lifecycle, @Nullable JdbcManagedAgentDefinitionStore definitions,
+                @Nullable JdbcSessionWorktreeStore worktrees,
+                @Lazy @Nullable JdbcManagedExtensionRecordStore records) {
             var properties = new ManagedAgentProperties();
             properties.getHarness().setWorkspaceFilesEnabled(true);
-            return com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules()));
+            return new ManagedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {}, registry,
+                    properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules(), worktreeFiles,
+                    skills, extensions, lifecycle, definitions, worktrees, records);
         }
     }
 

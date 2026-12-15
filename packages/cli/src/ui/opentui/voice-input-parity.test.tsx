@@ -24,7 +24,7 @@ import {
   useVimModeState,
 } from '../contexts/VimModeContext.js';
 import type { OpenTuiComposerHandle } from './input-submission.js';
-import type { VoiceStreamCallbacks } from '../voice/voice-stream-session.js';
+import type { VoiceStreamCallbacks } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 
 const mocks = vi.hoisted(() => {
   const handlers = new Set<(key: KeyEvent) => void>();
@@ -63,6 +63,9 @@ const mocks = vi.hoisted(() => {
           let cursor = { row: 0, col: 0, offset: 0 };
           return {
             width: 78,
+            focusable: true,
+            focus: vi.fn(),
+            blur: vi.fn(),
             get plainText() {
               return text;
             },
@@ -210,14 +213,17 @@ vi.mock('../utils/clipboardUtils.js', () => ({
     throw new Error('Unexpected clipboard write');
   },
 }));
-vi.mock('../voice/voice-stream-session.js', () => ({
+vi.mock('@qwen-code/serve/support/ui/voice/voice-stream-session.js', () => ({
   openVoiceStream: () => {
     throw new Error('Unexpected streaming transport in batch voice test');
   },
 }));
-vi.mock('../voice/qwen-asr-realtime-session.js', () => ({
-  openQwenAsrRealtimeStream: mocks.stream,
-}));
+vi.mock(
+  '@qwen-code/serve/support/ui/voice/qwen-asr-realtime-session.js',
+  () => ({
+    openQwenAsrRealtimeStream: mocks.stream,
+  }),
+);
 vi.mock('../hooks/useShellHistory.js', () => {
   const history: string[] = [];
   return {
@@ -248,6 +254,12 @@ vi.mock('../hooks/extension-mention-ref.js', () => ({
 vi.mock('./slash-dispatch.js', () => ({
   loadInteractiveCommands: async () => [],
 }));
+vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
+  QwenSubscriptionSession: class {
+    isSignedIn = () => false;
+    onChange = () => () => {};
+  },
+}));
 vi.mock('./commands-dispatch.js', () => ({
   OpenTuiSlashDispatcher: class {
     commands = [];
@@ -271,6 +283,11 @@ vi.mock('../hooks/useMcpApproval.js', () => ({
   useMcpApproval: () => ({
     isMcpApprovalDialogOpen: false,
     pendingMcpApprovals: [],
+  }),
+}));
+vi.mock('../hooks/use-project-hooks-approval.js', () => ({
+  useProjectHooksApproval: () => ({
+    isProjectHooksApprovalDialogOpen: false,
   }),
 }));
 vi.mock('../hooks/useWorktreeSession.js', () => ({
@@ -298,14 +315,18 @@ vi.mock('./dialogs-confirm.js', () => ({
   OpenTuiShellConfirmation: () => null,
   OpenTuiActionConfirmation: () => null,
   OpenTuiMcpApprovalDialog: () => null,
+  OpenTuiProjectHooksApprovalDialog: () => null,
 }));
 vi.mock('./theme.js', () => ({ C: new Proxy({}, { get: () => '#ffffff' }) }));
 
 const extensionManager = {
   setRequestConsent: vi.fn(),
   setRequestSetting: vi.fn(),
+  setRequestChoicePlugin: vi.fn(),
 };
 const config = {
+  getAuthType: () => 'openai',
+  getResumedSessionData: () => undefined,
   getExtensionManager: () => extensionManager,
   getSessionId: () => 'owned-voice-session',
   getContextFilePaths: () => [],
@@ -314,6 +335,7 @@ const config = {
   getModel: () => 'owned-chat-model',
   getFastModel: mocks.fastModel,
   onModelChange: () => () => {},
+  setSubscriptionPlan: () => {},
 } as unknown as Config;
 const getSessionStats = () => ({}) as SessionStatsState;
 

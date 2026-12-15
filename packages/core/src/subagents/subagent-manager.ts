@@ -1118,7 +1118,9 @@ export class SubagentManager {
           eventEmitter: options?.eventEmitter,
           taskName: options?.taskName,
           subagentId: options?.subagentId,
-          runtimeContext: deriveConfig(runtimeContext),
+          runtimeContext: deriveConfig(runtimeContext, {
+            getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+          }),
         });
         return {
           subagent,
@@ -1208,11 +1210,11 @@ export class SubagentManager {
         if (config.hooks && Object.keys(config.hooks).length > 0) {
           const isSourceTrusted =
             config.level === 'project'
-              ? () => this.config.isTrustedFolder()
+              ? () => this.config.isExplicitlyTrustedFolder()
               : undefined;
           if (isSourceTrusted && !isSourceTrusted()) {
             debugLogger.warn(
-              `Subagent "${config.name}" is a project agent in an untrusted folder; ignoring its hooks.`,
+              `Subagent "${config.name}" requires explicit folder trust; ignoring its hooks. Enable security.folderTrust.enabled in user settings and trust this folder, or grant IDE workspace trust.`,
             );
           } else if (hookRegistry) {
             unregisterAgentHooks = hookRegistry.addAgentHooks(
@@ -1304,7 +1306,9 @@ export class SubagentManager {
      */
     cleanup?: () => Promise<void>;
   }> {
-    const subagentContext = deriveConfig(runtimeContext);
+    const subagentContext = deriveConfig(runtimeContext, {
+      getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+    });
 
     // Session Workflow plan-revision state is session-global on the base
     // Config. The prototype set/clear assign
@@ -1332,8 +1336,19 @@ export class SubagentManager {
     // CC's `scope: 'agent'` semantics). The runtime MCP loader still owns
     // the per-spec discriminated union validation; this only widens the set
     // of servers visible to the subagent's tool registry.
+    // Safe mode only keeps the caller-declared top-tier servers, which
+    // `runtimeContext.getMcpServers()` already narrows to; the frontmatter
+    // half is repo-shipped and must not join them.
+    const safeModeBlocksAgentMcp = runtimeContext.isSafeMode() === true;
     const hasAgentMcpServers =
-      config.mcpServers && Object.keys(config.mcpServers).length > 0;
+      !safeModeBlocksAgentMcp &&
+      config.mcpServers &&
+      Object.keys(config.mcpServers).length > 0;
+    if (safeModeBlocksAgentMcp && config.mcpServers) {
+      debugLogger.warn(
+        `Skipping per-agent MCP servers for subagent "${config.name}": safe mode disables agent-declared MCP servers`,
+      );
+    }
     if (hasAgentMcpServers) {
       const sessionServers = runtimeContext.getMcpServers() ?? {};
       // Cast: per-frontmatter specs share the same record-of-records shape as

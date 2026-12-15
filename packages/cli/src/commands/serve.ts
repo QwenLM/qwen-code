@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { commandMetadata } from './command-metadata.js';
 import { parseJoinLink } from '../serve/agent-host-join.js';
+import { listExplicitCandidates } from '../serve/local-control/lan-interfaces.js';
 import type { Argv, CommandModule } from 'yargs';
 import type { ServeChannelSelection } from '../serve/types.js';
 import type { RunHandle } from '../serve/run-qwen-serve.js';
@@ -15,7 +17,11 @@ import { normalizeServeChannelSelection } from '../serve/channel-selection.js';
 // with ~50ms of cold ESM resolution. The runtime import is deferred to the
 // handler below so it only loads when the user actually runs `qwen serve`.
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
-import { DEFAULT_RING_SIZE } from '@qwen-code/acp-bridge/eventBus';
+import {
+  DEFAULT_RING_SIZE,
+  DEFAULT_RING_MAX_BYTES,
+  normalizeMaxRingBytes,
+} from '@qwen-code/acp-bridge/eventBus';
 import {
   DEFAULT_COMPACTED_REPLAY_MAX_BYTES,
   DEFAULT_MAX_JOURNAL_BYTES,
@@ -55,6 +61,23 @@ function blockForever(): Promise<never> {
 }
 
 const DEFAULT_SERVE_HOSTNAME = '127.0.0.1';
+const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
+
+export function validateHostedHarnessPullFlags(args: readonly string[]): void {
+  const forbidden = new Set([
+    '--port',
+    '-p',
+    '--hostname',
+    '--tls-cert',
+    '--tls-key',
+  ]);
+  const match = args.find((arg) => forbidden.has(arg.split('=')[0]!));
+  if (match) {
+    throw new Error(
+      `${match.split('=')[0]} is not supported when ${HOSTED_HARNESS_WORK_URL_ENV} is set; pull-mode Hosted Harness runs without a local HTTP listener.`,
+    );
+  }
+}
 
 export function validateManagedLocalFlags(args: readonly string[]): void {
   const supported = new Set([
@@ -121,16 +144,44 @@ async function startLocalControl(
   }
   let status;
   try {
-    status = await service.enable(address ? { address } : {});
+    status = await service.enable(
+      // The flag is the operator's explicit opt-in: record the named address
+      // as the daemon's standing grant so the HTTP enable route (and the Web
+      // Shell card) can re-enable it, while ungranted non-candidate POSTs
+      // keep failing with unknown_lan_interface.
+      address ? { address, allowExplicitAddress: true } : {},
+    );
   } catch (err) {
     // The service reports ambiguity to its caller rather than picking for
     // them; in a terminal the way to answer is a flag, which only this caller
-    // knows about.
+    // knows about. The same holds for the no-candidate and unknown-address
+    // failures: their messages are rendered verbatim to browser clients, so
+    // the CLI-only remedy hints belong here, not in the shared errors.
     if (
       err instanceof Error &&
       (err as { code?: string }).code === 'ambiguous_lan_interface'
     ) {
       throw new Error(`${err.message}. Pass --local-control-address <ip>.`);
+    }
+    if (
+      err instanceof Error &&
+      (err as { code?: string }).code === 'no_lan_interface'
+    ) {
+      throw new Error(
+        `${err.message} If this host's usable address is outside private/link-local space, or sits on a VPN/tunnel interface, name it: --local-control-address <ip>.`,
+      );
+    }
+    if (
+      err instanceof Error &&
+      (err as { code?: string }).code === 'unknown_lan_interface'
+    ) {
+      // Enumerate the acceptance space, not the automatic-candidate list:
+      // the operator reaches this failure precisely on hosts whose usable
+      // address is one listLanCandidates would never offer (#14136).
+      const candidates = listExplicitCandidates();
+      throw new Error(
+        `${err.message}${candidates.length ? ` This host currently has: ${candidates.map((c) => `${c.interfaceName} (${c.address})`).join(', ')}.` : ''}`,
+      );
     }
     throw err;
   }
@@ -245,20 +296,26 @@ interface ServeArgs {
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
+  'openai-logging-dir'?: string | string[];
   'max-sessions'?: number;
   'max-total-sessions'?: number;
+  'load-admission': boolean;
   'max-pending-prompts-per-session': number;
   'max-connections': number;
+  'max-sse-connections'?: number;
   'event-ring-size': number;
+  'event-ring-max-bytes': number;
   'compacted-replay-max-bytes': number;
   'max-journal-events'?: number;
   'max-journal-bytes'?: number;
   workspace?: string | string[];
+  'conversations-dir'?: string;
   'memory-project-scope'?: MemoryProjectScope;
   'require-auth': boolean;
   'enable-session-shell': boolean;
   'tls-cert'?: string;
   'tls-key'?: string;
+  'oauth-config'?: string;
   web: boolean;
   open: boolean;
   'open-with-auth': boolean;
@@ -297,6 +354,7 @@ interface ServeArgs {
   'session-reap-interval-ms'?: number;
   'session-idle-timeout-ms'?: number;
   'session-prompt-settled-close-grace-ms'?: number;
+  'max-sessions-per-child'?: number;
   'permission-response-timeout-ms'?: number;
   'external-tool-guard-mode': 'off' | 'required';
   'external-tool-guard-endpoint'?: string;
@@ -318,9 +376,7 @@ function primaryWorkspaceArg(
 }
 
 export const serveCommand: CommandModule<unknown, ServeArgs> = {
-  command: 'serve',
-  describe:
-    'Run Qwen Code as a local HTTP daemon (Stage 1 experimental: --http-bridge)',
+  ...commandMetadata.serve,
   builder: (yargs: Argv) =>
     yargs
       .option('port', {
@@ -362,19 +418,24 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         requiresArg: true,
         description:
-          'Run only the authenticated Managed Web gateway using a JSON file with apiUrl, tenantId, actorId and signingKeyFile. Requires an independent browser token of at least 32 bytes via QWEN_SERVER_TOKEN or --token.',
+          'Run only the authenticated Managed Web gateway using a JSON file with apiUrl, tenantId, actorId and signingKeyFile. Requires a non-empty independent browser token via QWEN_SERVER_TOKEN or --token.',
       })
       .option('token', {
         type: 'string',
         description:
           'Bearer token required on every request. Falls back to the QWEN_SERVER_TOKEN env var; a non-loopback bind with neither generates an ephemeral token at startup, while loopback keeps the trusted tokenless mode unless --require-auth is set.',
       })
+      .option('openai-logging-dir', {
+        type: 'string',
+        description:
+          'Directory of OpenAI API logs managed by daemon background housekeeping. Defaults to model.openAILoggingDir or <workspace>/logs/openai.',
+      })
       .option('max-sessions', {
         type: 'number',
         description:
           'Cap on concurrent live sessions. New spawn requests beyond this return 503; ' +
           'attach to existing sessions still works. Set to 0 to disable. ' +
-          'Defaults to 32, or to the serve.maxSessions setting (user, system, and ' +
+          'Defaults to 128, or to the serve.maxSessions setting (user, system, and ' +
           'system-defaults scopes only); the flag wins when passed.',
       })
       .option('max-total-sessions', {
@@ -382,6 +443,15 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Non-negative integer cap on concurrent live sessions across all ' +
           'workspace runtimes. Set to 0 to disable.',
+      })
+      .option('load-admission', {
+        type: 'boolean',
+        default: true,
+        description:
+          'Refuse new sessions with 503 system_overloaded while host load ' +
+          'stays saturated corroborated by daemon event-loop lag, or while ' +
+          'event-loop lag alone is severe. Live sessions and the control ' +
+          'plane are never gated. Use --no-load-admission to disable.',
       })
       .option('max-pending-prompts-per-session', {
         type: 'number',
@@ -400,13 +470,17 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Defaults to process.cwd() when omitted. ' +
           'Repeat to register isolated workspace runtimes; the first is primary.',
       })
+      .option('conversations-dir', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Absolute working-directory root shared by standalone and Live Conversations. Overrides QWEN_CONVERSATIONS_DIR; defaults to ~/Documents/Qwen Code/Conversations.',
+      })
       .option('memory-project-scope', {
         type: 'string',
         choices: MEMORY_PROJECT_SCOPES,
         description:
-          'Choose how project memory is partitioned. ' +
-          'Defaults to "workspace" so each daemon workspace stays isolated; "git-root" preserves the legacy shared scope. ' +
-          'Overrides QWEN_CODE_MEMORY_PROJECT_SCOPE when provided.',
+          'Deprecated compatibility option. Project memory uses the registered workspace path.',
       })
       .option('max-connections', {
         type: 'number',
@@ -415,6 +489,19 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Listener-level TCP connection cap (server.maxConnections). Bounds raw ' +
           'sockets — slow/phantom SSE clients get rejected at accept time once full. ' +
           'Set to 0 to disable.',
+      })
+      .option('max-sse-connections', {
+        type: 'number',
+        description:
+          'Admission cap on concurrent long-lived streams: every SSE surface ' +
+          '(session events, agent session-events, generation, artifact-library, ' +
+          'hosted-harness events) plus ACP SSE/WebSocket. ' +
+          'Defaults to 80% of --max-connections so short requests (/health, static ' +
+          'assets) keep listener headroom; streams at the cap get 503 + Retry-After ' +
+          'instead of a silent socket close. Pairing listeners (local-control / ' +
+          'remote-access) additionally clamp at 80% of their own 64-socket budget. ' +
+          'Explicit values floor to at least one ' +
+          'stream and clamp to that headroom ceiling. Set to 0 to disable.',
       })
       .option('require-auth', {
         type: 'boolean',
@@ -448,6 +535,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         description:
           'Path to a PEM private key file. Must be used together with --tls-cert.',
+      })
+      .option('oauth-config', {
+        type: 'string',
+        description:
+          'Path to a JSON config file for built-in remote OAuth login (GitHub / OIDC). Overrides QWEN_SERVE_OAUTH_CONFIG and operator serve.oauth settings.',
       })
       .option('experimental-lsp', {
         type: 'boolean',
@@ -499,7 +591,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       .option('local-control-address', {
         type: 'string',
         description:
-          'Which local IPv4 address to share when the host is on more than one network. Only needed if --local-control reports an ambiguous choice.',
+          'Which local IPv4 address to share when the host is on more than one network. Only needed if --local-control reports an ambiguous choice. Naming an address outside RFC 1918/3927 space, or one on a VPN/tunnel interface (e.g. phone and laptop on the same corporate VPN), is accepted as an explicit opt-in; out-of-private-space picks are logged with a warning.',
       })
       .option('join', {
         type: 'string',
@@ -527,6 +619,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Allow unencrypted Agent Host HTTP connections outside loopback (trusted demo networks only).',
       })
       .check((argv) => {
+        if (Array.isArray(argv['conversations-dir'])) {
+          throw new Error('pass --conversations-dir once.');
+        }
+        normalizeMaxRingBytes(
+          argv['event-ring-max-bytes'] as number | undefined,
+        );
         if (argv['local-control'] === true && argv['web'] === false) {
           throw new Error('Local Control requires the Web Shell.');
         }
@@ -583,6 +681,13 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'that send a `Last-Event-ID: N` header. Larger = more reconnect ' +
           'headroom at the cost of a few hundred KB extra RAM per session. ' +
           'Must be a positive finite integer.',
+      })
+      .option('event-ring-max-bytes', {
+        type: 'number',
+        nargs: 1,
+        default: DEFAULT_RING_MAX_BYTES,
+        description:
+          'Per-session retained SSE replay ring byte cap, including the latest full commands snapshot. Must be a positive safe integer up to 256 MiB; no unlimited sentinel.',
       })
       .option('compacted-replay-max-bytes', {
         type: 'number',
@@ -659,11 +764,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Whether the daemon derives a memory-pressure level from its own ' +
           'RSS and V8 heap. `observe` (default) reports the level in daemon ' +
-          'status and raises a status issue when it leaves normal. `off` ' +
-          'still reports the underlying figures but raises no issue, so the ' +
-          'overall status rollup is unchanged — use it while calibrating, or ' +
-          'if you alert on the top-level status. Nothing remediates in ' +
-          'either mode.',
+          'status, raises a status issue when it leaves normal, and at ' +
+          'hard/critical pressure releases eligible detached-retention ' +
+          'entries through the conditional-close guard (attached sessions ' +
+          'and reported background work remain protected; there is no ' +
+          'general heap reduction). `off` still reports the underlying ' +
+          'figures but suppresses both the issue and targeted detached-' +
+          'retention reclamation, leaving the overall status rollup ' +
+          'unchanged.',
       })
       .option('child-heap-mode', {
         choices: ['off', 'observe', 'admit', 'enforce'] as const,
@@ -777,8 +885,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       .option('writer-idle-timeout-ms', {
         type: 'number',
         description:
-          'Per-SSE-connection idle deadline (ms). ' +
-          'Falls back to QWEN_SERVE_WRITER_IDLE_TIMEOUT_MS. Positive integer.',
+          'Per-SSE-connection writer stall budget (ms): evict a stream whose ' +
+          'write is stuck waiting for drain (consumer stopped reading) longer ' +
+          'than this. Default 60000 when unset; healthy idle streams are never ' +
+          'evicted. Falls back to QWEN_SERVE_WRITER_IDLE_TIMEOUT_MS. Positive integer.',
       })
       .option('channel-idle-timeout-ms', {
         type: 'number',
@@ -812,10 +922,20 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       .option('session-prompt-settled-close-grace-ms', {
         type: 'number',
         description:
-          'Grace period after a prompt settles before an otherwise-idle ' +
-          'session may be auto-closed (ms). Poll-based SSE clients use this ' +
-          'window to reconnect without triggering a session rebuild. ' +
-          '0 = disabled (immediate close). Default: 0.',
+          'Grace period after a prompt settles or the last client detaches ' +
+          'before an otherwise-idle session may be auto-closed (ms). Clients ' +
+          'use this window to reconnect without triggering a session rebuild, ' +
+          'unless released early by hard/critical memory pressure, ' +
+          'maxSessions admission eviction, worktree reset, condemned-channel ' +
+          'drain, or explicit teardown. 0 = disabled (immediate close). ' +
+          'Default: 90000.',
+      })
+      .option('max-sessions-per-child', {
+        type: 'number',
+        description:
+          'Maximum live sessions per ACP child process before sharding ' +
+          'to an additional child for the same workspace. ' +
+          '0 = disabled (single child per workspace). Default: 8.',
       })
       .option('permission-response-timeout-ms', {
         type: 'number',
@@ -881,7 +1001,8 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           argv.managed ||
           argv.profile !== 'default' ||
           !argv.web ||
-          argv.workspace !== undefined
+          argv.workspace !== undefined ||
+          argv['conversations-dir'] !== undefined
         ) {
           throw new Error(
             '--managed-web-config cannot be combined with daemon execution or Managed local mode.',
@@ -916,6 +1037,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           argv.profile !== 'default' ||
           !argv.web ||
           argv.workspace !== undefined ||
+          argv['conversations-dir'] !== undefined ||
           argv.token !== undefined ||
           argv['tls-cert'] ||
           argv['tls-key'] ||
@@ -961,6 +1083,22 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     if (argv['managed-data-dir'] !== undefined) {
       writeStderrLine('qwen serve: --managed-data-dir requires --managed.');
       process.exit(1);
+    }
+    if (
+      argv.profile === 'hosted-harness' &&
+      process.env[HOSTED_HARNESS_WORK_URL_ENV] !== undefined
+    ) {
+      try {
+        const serveIndex = process.argv.indexOf('serve');
+        if (serveIndex >= 0) {
+          validateHostedHarnessPullFlags(process.argv.slice(serveIndex + 1));
+        }
+      } catch (error) {
+        writeStderrLine(
+          `qwen serve: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        process.exit(1);
+      }
     }
     const managedRuntimeBrokerUrl =
       argv['managed-runtime-broker-url'] ??
@@ -1158,6 +1296,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     const openWithAuth = argv['open-with-auth'];
     const open = argv.open || openWithAuth;
 
+    const rawOpenAILoggingDir = argv['openai-logging-dir'];
+    const lastOpenAILoggingDir = Array.isArray(rawOpenAILoggingDir)
+      ? rawOpenAILoggingDir.at(-1)
+      : rawOpenAILoggingDir;
+
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
     const { runQwenServe } = await import('../serve/run-qwen-serve.js');
@@ -1167,14 +1310,24 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         hostname: argv.hostname,
         profile: argv.profile,
         token: argv.token,
+        openaiLoggingDir:
+          typeof lastOpenAILoggingDir === 'string' &&
+          lastOpenAILoggingDir.length > 0
+            ? lastOpenAILoggingDir
+            : undefined,
         mode: 'http-bridge',
         maxSessions: argv['max-sessions'],
         ...(argv['max-total-sessions'] !== undefined
           ? { maxTotalSessions: argv['max-total-sessions'] }
           : {}),
+        loadAdmission: argv['load-admission'],
         maxPendingPromptsPerSession,
         maxConnections: argv['max-connections'],
+        ...(argv['max-sse-connections'] !== undefined
+          ? { maxSseConnections: argv['max-sse-connections'] }
+          : {}),
         eventRingSize: argv['event-ring-size'],
+        eventRingMaxBytes: argv['event-ring-max-bytes'],
         compactedReplayMaxBytes: argv['compacted-replay-max-bytes'],
         ...(argv['max-journal-events'] !== undefined
           ? { maxJournalEvents: argv['max-journal-events'] }
@@ -1183,6 +1336,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           ? { maxJournalBytes: argv['max-journal-bytes'] }
           : {}),
         workspace: argv.workspace,
+        ...(argv['conversations-dir'] !== undefined
+          ? { conversationsDir: argv['conversations-dir'] }
+          : {}),
         ...(argv['memory-project-scope'] !== undefined
           ? { memoryProjectScope: argv['memory-project-scope'] }
           : {}),
@@ -1196,6 +1352,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           ? { tlsCert: argv['tls-cert'] }
           : {}),
         ...(argv['tls-key'] !== undefined ? { tlsKey: argv['tls-key'] } : {}),
+        ...(argv['oauth-config'] !== undefined
+          ? { oauthConfig: argv['oauth-config'] }
+          : {}),
         allowPrivateAuthBaseUrl: argv['allow-private-auth-base-url'],
         mcpClientBudget,
         mcpBudgetMode: resolvedMcpMode,
@@ -1276,6 +1435,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
                 argv['session-prompt-settled-close-grace-ms'],
             }
           : {}),
+        ...(argv['max-sessions-per-child'] !== undefined
+          ? { maxSessionsPerChild: argv['max-sessions-per-child'] }
+          : {}),
         ...(argv['permission-response-timeout-ms'] !== undefined
           ? {
               permissionResponseTimeoutMs:
@@ -1344,6 +1506,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           );
           await startAgentHostConnection({
             bridge: runtime.bridge,
+            localWorkspaceId: runtime.workspaceId,
             serverUrl: hostTarget.serverUrl,
             workspaceId: hostTarget.workspaceId,
             workspaceCwd: runtime.workspaceCwd,

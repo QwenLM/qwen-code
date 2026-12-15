@@ -23,8 +23,11 @@
 import {
   isAdvisorDisplay,
   formatAdvisorDisplay,
+  type ToolCallConfirmationDetails,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { GoalSnapshotLike } from '../utils/goal-card-view.js';
+import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
+import { t } from '../../i18n/index.js';
 import type {
   AnsiToken,
   ChatCompressionInfo,
@@ -38,6 +41,7 @@ import type { TodoItem } from '../components/TodoDisplay.js';
 import type {
   ArenaAgentCardData,
   CompressionProps,
+  HistoryItemInfo,
   HistoryItemBase,
   HistoryItem,
 } from '../types.js';
@@ -111,7 +115,13 @@ type OpenTuiStreamEventData =
        * machine via the vision model. */
       visionBridgeNotice?: string;
     }
-  | { type: 'confirm'; id: string; tool: string; title: string }
+  | {
+      type: 'confirm';
+      id: string;
+      tool: string;
+      title: string;
+      confirmType?: ToolCallConfirmationDetails['type'];
+    }
   /** The call left awaiting_approval (approved, declined, or bounced):
    * releases the transcript card's pending marker and records how it left
    * — 'rejected' when the scheduler cancelled the call (No/Esc), otherwise
@@ -132,7 +142,12 @@ type OpenTuiStreamEventData =
   | { type: 'compaction'; compression: CompressionProps }
   /** Info notice row (ink `addItem({type: INFO})` → InfoMessage): `●` prefix
    * + primary-colored text, e.g. the auto-compact `chat_compressed` notice. */
-  | { type: 'info'; text: string; historyIsSynthetic?: false }
+  | {
+      type: 'info';
+      text: string;
+      historyIsSynthetic?: false;
+      presentation?: HistoryItemInfo['presentation'];
+    }
   /** Error notice row (ink `type: 'error'` → ErrorMessage): `✕` prefix +
    * error-colored text with an optional inline hint. */
   | { type: 'error'; text: string; hint?: string }
@@ -324,6 +339,8 @@ export function extractAnsiOutput(
 
 /** Stringifies a ToolResultDisplay (string | FileDiff | structured) losslessly. */
 export function renderResultDisplay(display: unknown): string {
+  const quota = formatSubscriptionQuotaDisplay(display, t);
+  if (quota) return quota;
   if (isAdvisorDisplay(display)) return formatAdvisorDisplay(display);
   if (display == null) return '';
   if (typeof display === 'string') return display;
@@ -659,7 +676,10 @@ export function createEventMapper(
             name: string;
             args?: Record<string, unknown>;
           };
-          details: { title?: string };
+          details: {
+            title?: string;
+            type?: ToolCallConfirmationDetails['type'];
+          };
         };
         const id = v.request.callId ?? `tool-${++toolSeq}`;
         out.push({
@@ -667,6 +687,9 @@ export function createEventMapper(
           id,
           tool: v.request.name,
           title: v.details.title ?? v.request.name,
+          ...(v.details.type !== undefined
+            ? { confirmType: v.details.type }
+            : {}),
         });
         const args = formatToolArgs(v.request.args);
         if (args) out.push({ type: 'tool-args', id, args });
@@ -796,9 +819,7 @@ export function createEventMapper(
       }
       case 'loop_detected': {
         closeThought();
-        // ink shows a disable/keep confirmation dialog; until that dialog
-        // exists here, surface the halt itself (the dialog's "keep" outcome,
-        // which ink adds as `{type: 'info'}`).
+        // ink parity: the halt is an `{type: 'info'}` item.
         out.push({
           type: 'info',
           text: formatInteractiveLoopDetectedMessage(
@@ -943,8 +964,16 @@ export function createEventMapper(
         out.push({ type: 'retry-countdown-clear' });
         // ink parity: handleFinishedEvent adds `{type: 'info'}` for
         // non-STOP finish reasons.
-        const reason = (ev.value as { reason?: string } | undefined)?.reason;
-        const message = reason ? FINISH_REASON_NOTICES[reason] : undefined;
+        const value = ev.value as
+          | { reason?: string; finishMessage?: string }
+          | undefined;
+        const reason = value?.reason;
+        // `finishMessage` is provider-authored free text; only the safety path
+        // curates it (Anthropic refusal details), so other reasons keep their
+        // maintained notice even if a provider fills the field (#9005).
+        const message =
+          (reason === 'SAFETY' ? value?.finishMessage : undefined) ??
+          (reason ? FINISH_REASON_NOTICES[reason] : undefined);
         if (message) out.push({ type: 'info', text: `⚠  ${message}` });
         // Segment marker only — the turn settles when the live generator
         // returns (backend emits `done`), NOT here: `finished` arrives

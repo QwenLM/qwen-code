@@ -17,6 +17,7 @@ import {
   type MemoryScopedAgentConfigOptions,
 } from './memory-scoped-agent-config.js';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME as ARCHIVE,
   AUTO_MEMORY_PINNED_DIRNAME as PINNED,
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
@@ -137,6 +138,39 @@ describe('createMemoryScopedAgentConfig', () => {
     await evalIs(pm, READ_FILE, getAutoMemoryRoot(projectRoot), 'deny');
   });
 
+  it('protects only the exact root indexes and their aliases when enabled', async () => {
+    const projectIndex = projMem('MEMORY.md');
+    const userIndex = userMem('MEMORY.md');
+    const alias = projMem('project', 'index-link.md');
+    await fs.writeFile(projectIndex, 'project index');
+    await fs.writeFile(userIndex, 'user index');
+    await fs.symlink(projectIndex, alias);
+    const pm = scopedPm({
+      protectMemoryIndexes: true,
+      restrictReadsToMemoryPaths: true,
+    });
+
+    for (const filePath of [projectIndex, userIndex, alias]) {
+      await evalIs(pm, WRITE_FILE, filePath, 'deny');
+      await evalIs(pm, EDIT, filePath, 'deny');
+      await evalIs(pm, READ_FILE, filePath, 'allow');
+      denyRuleIs(
+        pm,
+        EDIT,
+        filePath,
+        'ManagedAutoMemory(edit: memory indexes are read-only)',
+      );
+    }
+    const caseVariant = projMem('memory.md');
+    const sameIndex = await fs.access(caseVariant).then(
+      () => true,
+      () => false,
+    );
+    await evalIs(pm, WRITE_FILE, caseVariant, sameIndex ? 'deny' : 'allow');
+    await evalIs(pm, WRITE_FILE, projMem('project', 'MEMORY.md'), 'allow');
+    await evalIs(scopedPm(), WRITE_FILE, projectIndex, 'allow');
+  });
+
   it('protects project pinned memory and aliases while leaving ordinary memory writable', async () => {
     const pinnedDir = projMem(PINNED);
     const pinnedFile = path.join(pinnedDir, 'architecture.md');
@@ -175,6 +209,55 @@ describe('createMemoryScopedAgentConfig', () => {
     denyRuleIs(pm, EDIT, pinnedFile, readOnly('edit'));
     denyRuleIs(pm, EDIT, aliasFile, readOnly('edit'));
     denyRuleIs(pm, WRITE_FILE, pinnedNew, readOnly('write_file'));
+  });
+
+  it('protects project and user archive directories and aliases while leaving nested archive paths writable', async () => {
+    const archiveDir = projMem(ARCHIVE);
+    const archiveFile = path.join(archiveDir, 'retired.md');
+    const archiveAlias = projMem('project', `${ARCHIVE}-alias`);
+    const userArchiveFile = userMem(ARCHIVE, 'old-pref.md');
+    await fs.mkdir(archiveDir, { recursive: true });
+    await fs.writeFile(archiveFile, 'retired project note');
+    await fs.symlink(archiveDir, archiveAlias);
+    await fs.mkdir(path.dirname(userArchiveFile), { recursive: true });
+    await fs.writeFile(userArchiveFile, 'retired user note');
+
+    const pm = scopedPm();
+
+    await evalIs(pm, EDIT, archiveFile, 'deny');
+    await evalIs(pm, WRITE_FILE, path.join(archiveDir, 'new.md'), 'deny');
+    await evalIs(
+      pm,
+      WRITE_FILE,
+      projMem(ARCHIVE.toUpperCase(), 'retired.md'),
+      'deny',
+    );
+    await evalIs(pm, EDIT, path.join(archiveAlias, 'retired.md'), 'deny');
+    await evalIs(pm, EDIT, userArchiveFile, 'deny');
+    await evalIs(
+      pm,
+      WRITE_FILE,
+      projMem(`${ARCHIVE}-notes`, 'ordinary.md'),
+      'allow',
+    );
+    await evalIs(
+      pm,
+      WRITE_FILE,
+      projMem('project', ARCHIVE, 'notes.md'),
+      'allow',
+    );
+    denyRuleIs(
+      pm,
+      EDIT,
+      archiveFile,
+      'ManagedAutoMemory(edit: archived memory is read-only)',
+    );
+    denyRuleIs(
+      pm,
+      WRITE_FILE,
+      path.join(archiveDir, 'new.md'),
+      'ManagedAutoMemory(write_file: archived memory is read-only)',
+    );
   });
 
   it('protects user pinned memory when user memory is included', async () => {

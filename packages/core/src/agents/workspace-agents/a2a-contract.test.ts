@@ -85,6 +85,16 @@ describe('A2A contract', () => {
     expect(a2aMentionText('lead', prose, roster)).toBe(`@lead ${prose}`);
   });
 
+  it('preserves session references while neutralizing other agent mentions', () => {
+    const text = a2aMentionText(
+      'lead',
+      'Compare @session:Notes\\ @other and ask @other',
+      roster,
+    );
+    expect(text).toContain('@session:Notes\\ @other');
+    expect(parseMentions(text, roster).ids).toEqual(['ag_lead']);
+  });
+
   it('refuses a name that would not parse as a mention', () => {
     expect(() => a2aMentionText('two words', 'hi', roster)).toThrow(
       'Invalid agent name',

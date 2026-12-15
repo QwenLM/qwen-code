@@ -12,6 +12,10 @@ import {
 } from './local-control/credentials.js';
 import { listenerIdentityOf } from './local-control/listener-identity.js';
 import { ACCESS_LOG_REJECT_LOCAL } from './server/access-log.js';
+import {
+  isCookieCsrfRequestAllowed,
+  setRequestOAuthSession,
+} from './remote-oauth/csrf.js';
 
 /**
  * Stamp the access-log reject marker so the line is charged to the
@@ -338,17 +342,18 @@ function toMatcher(
  */
 export function allowOriginCors(
   patterns: ParsedAllowOriginPatterns | OriginMatcher,
+  options?: { includeAcpHeaders?: boolean },
 ): RequestHandler {
   const matcher = toMatcher(patterns);
-  const allowedMethods = 'GET, POST, PATCH, DELETE, OPTIONS';
+  const allowedMethods = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
   // `X-Qwen-Event-Epoch` pairs with `Last-Event-ID` on SSE reconnects
   // (DAEMON-001): it must survive preflight AND be readable from the
   // response, or cross-origin clients silently lose stale-cursor detection.
   const allowedHeaders =
-    'Authorization, Content-Type, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch';
+    'Authorization, Content-Type, Cache-Control, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch, X-Qwen-Mux-Stream-Token, If-None-Match, traceparent, tracestate, X-Request-Id';
   const maxAgeSeconds = '86400';
   const exposedHeaders =
-    'Retry-After, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id';
+    'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token, X-Request-Id, X-Trace-Id';
   return (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
     if (!origin) {
@@ -369,7 +374,11 @@ export function allowOriginCors(
       res.status(403).json({ error: 'Request denied by CORS policy' });
       return;
     }
-    const matched = matcher.allows(origin);
+    const listener = listenerIdentityOf(req);
+    const matched =
+      listener.kind === 'remote-access'
+        ? listener.allowedOrigins?.allows(origin) === true
+        : matcher.allows(origin);
     if (matched) {
       // Echo the request's origin verbatim (not literal `*`) even under
       // the any-origin pattern. Browser caches use the echo paired with
@@ -378,10 +387,28 @@ export function allowOriginCors(
       // a schema change (the CORS spec forbids `*` with credentials).
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', allowedMethods);
-      res.setHeader('Access-Control-Allow-Headers', allowedHeaders);
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        listener.kind === 'remote-access'
+          ? `${allowedMethods}, PUT`
+          : allowedMethods,
+      );
+      const exposeAcpHeaders =
+        listener.kind === 'remote-access' ||
+        options?.includeAcpHeaders === true;
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        exposeAcpHeaders
+          ? `${allowedHeaders}, Acp-Connection-Id, Acp-Session-Id`
+          : allowedHeaders,
+      );
       res.setHeader('Access-Control-Max-Age', maxAgeSeconds);
-      res.setHeader('Access-Control-Expose-Headers', exposedHeaders);
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        exposeAcpHeaders
+          ? `${exposedHeaders}, Acp-Connection-Id`
+          : exposedHeaders,
+      );
       if (
         req.method === 'OPTIONS' &&
         (req.headers['access-control-request-method'] ||
@@ -419,7 +446,7 @@ export function hostAllowlist(
   const primaryGate = buildPrimaryHostGate(bind, getPort);
   return (req: Request, res: Response, next: NextFunction) => {
     const listener = listenerIdentityOf(req);
-    if (listener.kind !== 'local-control') {
+    if (listener.kind === 'primary') {
       primaryGate(req, res, next);
       return;
     }
@@ -533,6 +560,32 @@ export function bearerAuth(
     }
     const header = req.headers.authorization;
     if (!header) {
+      const browserSession = credentials.verifyBrowserSession?.(
+        req.headers.cookie,
+        listener,
+      );
+      if (!browserSession) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      if (
+        !isCookieCsrfRequestAllowed(
+          req,
+          credentials.trustedBrowserOrigin?.(listener),
+        )
+      ) {
+        markPreAuthReject(res);
+        res.status(403).json({ error: 'Cross-site request rejected' });
+        return;
+      }
+      setRequestOAuthSession(req, browserSession);
+      (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
+        AUTHENTICATED_REQUEST
+      ] = true;
+      next();
+      return;
+    }
+    if (credentials.allowsBearer?.(listener) === false) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }

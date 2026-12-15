@@ -43,6 +43,10 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { extractErrorMessage } from '@qwen-code/acp-bridge/bridge';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../../prompt-terminal-ledger.js';
 import type {
   AgentAdapter,
   AgentAdapterTurnInput,
@@ -54,7 +58,7 @@ import type {
   AcpSessionBridge,
   BridgeClientRequestContext,
 } from '../../acp-session-bridge.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 /** Idle time after which a hidden agent session is closed. */
 export const QWEN_AGENT_SESSION_IDLE_CLOSE_MS = 10 * 60_000;
@@ -99,6 +103,8 @@ export interface QwenAcpAdapterOptions {
   cancelSettleMs?: number;
   /** See the file header. Absent means the session gets no `session_send`. */
   sessionSend?: QwenSessionSendBinding;
+  /** Optional lazy resolver for the workspace's `worktree.root` setting (or fail-closed sentinel). */
+  getWorktreeRoot?: () => string | undefined;
   /** Test seam. */
   sessionExists?: (sessionId: string) => Promise<boolean>;
 }
@@ -236,10 +242,14 @@ export function createQwenAcpAdapter(
   const { bridge, workspaceCwd, agentId } = options;
   const idleCloseMs = options.idleCloseMs ?? QWEN_AGENT_SESSION_IDLE_CLOSE_MS;
   const cancelSettleMs = options.cancelSettleMs ?? QWEN_AGENT_CANCEL_SETTLE_MS;
-  const sessions = new SessionService(workspaceCwd);
   const sessionExists =
     options.sessionExists ??
-    ((sessionId: string) => sessions.sessionExists(sessionId));
+    ((sessionId: string) => {
+      const worktreeRoot = options.getWorktreeRoot?.();
+      return new SessionService(workspaceCwd, {
+        ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+      }).sessionExists(sessionId);
+    });
 
   const findSession = (sessionId: string) =>
     bridge
@@ -356,7 +366,10 @@ export function createQwenAcpAdapter(
             sessionId,
             requestId,
             { outcome: { outcome: 'cancelled' } },
-            options.permissionVoteContext?.(requestId),
+            {
+              ...options.permissionVoteContext?.(requestId),
+              abandonedPermission: true,
+            },
           );
         } catch {
           // Already resolved, or the session is gone.
@@ -521,6 +534,9 @@ export function createQwenAcpAdapter(
       // Removed when the turn ends: the run's signal outlives it.
       let onStop: (() => void) | undefined;
       try {
+        const primedTailUuid = input.signal.aborted
+          ? undefined
+          : await prefetchBridgeTranscriptTailUuid(bridge, sessionId);
         if (input.signal.aborted) {
           result = await cancel();
         } else {
@@ -531,26 +547,32 @@ export function createQwenAcpAdapter(
             onStop = () => resolve('stopped');
             input.signal.addEventListener('abort', onStop, { once: true });
           });
-          const sent = bridge.sendPrompt(
+          const sent = withPrimedTranscriptTailUuid(
+            bridge,
             sessionId,
-            {
-              sessionId,
-              prompt: [
+            primedTailUuid,
+            () =>
+              bridge.sendPrompt(
+                sessionId,
                 {
-                  type: 'text',
-                  // The id is planned, so "resume" means it is on disk. A
-                  // session created now (the transcript is gone) gets the
-                  // conversation from the start, not the delta. Not reported
-                  // as `resumeRejected`: this prompt covers the history, so
-                  // the read cursor may advance past it.
-                  text: created
-                    ? (input.freshPrompt ?? input.prompt)
-                    : input.prompt,
-                },
-              ],
-            } as Parameters<QwenAcpAdapterBridge['sendPrompt']>[1],
-            input.signal,
-            { promptId },
+                  sessionId,
+                  prompt: [
+                    {
+                      type: 'text',
+                      // The id is planned, so "resume" means it is on disk. A
+                      // session created now (the transcript is gone) gets the
+                      // conversation from the start, not the delta. Not reported
+                      // as `resumeRejected`: this prompt covers the history, so
+                      // the read cursor may advance past it.
+                      text: created
+                        ? (input.freshPrompt ?? input.prompt)
+                        : input.prompt,
+                    },
+                  ],
+                } as Parameters<QwenAcpAdapterBridge['sendPrompt']>[1],
+                input.signal,
+                { promptId },
+              ),
           );
           const first = await Promise.race([
             sent.then(() => 'sent' as const),

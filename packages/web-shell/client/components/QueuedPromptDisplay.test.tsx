@@ -8,6 +8,7 @@ import {
   type UserMessageContentParser,
 } from '../customization';
 import { getTranslator } from '../i18n';
+import { formatAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import { QueuedPromptDisplay, type QueuedPrompt } from './QueuedPromptDisplay';
 
 (
@@ -72,6 +73,27 @@ describe('QueuedPromptDisplay', () => {
     const { container } = setup();
     expect(container.textContent).toContain('排队消息一');
     expect(container.textContent).toContain('排队消息二');
+  });
+
+  it('previews just the answer and offers delete without editing', () => {
+    const text = formatAsyncUserReply('q1', { 0: '五月' });
+    const { container, handlers } = setup({ prompts: [{ id: 1, text }] });
+    expect(container.textContent).toContain('五月');
+    expect(container.textContent).not.toContain('ask_user_reply');
+    expect(container.textContent).not.toContain(t('queue.footer'));
+    const edit = container.querySelector<HTMLButtonElement>(
+      `[aria-label="${t('queue.edit')}"]`,
+    )!;
+    const remove = container.querySelector<HTMLButtonElement>(
+      `[aria-label="${t('queue.delete')}"]`,
+    )!;
+    expect(edit.disabled).toBe(true);
+    act(() => {
+      edit.click();
+      remove.click();
+    });
+    expect(handlers.onEdit).not.toHaveBeenCalled();
+    expect(handlers.onDelete).toHaveBeenCalledWith(1);
   });
 
   it('renders image thumbnails after the text', () => {
@@ -197,14 +219,22 @@ describe('QueuedPromptDisplay', () => {
     const buttons = [...container.querySelectorAll('button')];
     expect(buttons).toHaveLength(2);
     expect(buttons.every((button) => !button.disabled)).toBe(true);
-    expect(container.textContent).not.toContain('插入');
+    expect(container.textContent).not.toContain(t('queue.insert'));
   });
 
-  it('shows an explicit insert action for a locally held message', () => {
-    const { container } = setup({
-      prompts: [{ id: 1, text: '等待主动插入' }],
+  it('keeps insert, delete and edit inline for a local prompt', () => {
+    const { container, handlers } = setup({
+      prompts: [{ id: 42, text: '等待处理' }],
     });
-    expect(container.textContent).toContain('插入');
+    const buttons = [...container.querySelectorAll('button')];
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+      t('queue.insert'),
+      t('queue.delete'),
+      t('queue.edit'),
+    ]);
+    expect(buttons[0]!.textContent).toBe('插队');
+    act(() => buttons[2]!.click());
+    expect(handlers.onEdit).toHaveBeenCalledExactlyOnceWith(42);
   });
 
   it('hides insert when mid-turn mutation is unavailable', () => {
@@ -328,7 +358,50 @@ describe('QueuedPromptDisplay', () => {
     ).toBe(true);
   });
 
-  it('offers send-now on a queued mid-turn row when the daemon supports it', () => {
+  it('shares one pending send action across queued mid-turn rows only', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const onSendNow = vi.fn(() => pending);
+    const { container } = setup({
+      canSendMidTurnNow: true,
+      onSendNow,
+      prompts: [
+        { id: 1, text: 'local' },
+        { id: 2, text: 'a', midTurnState: 'queued', midTurnMessageId: 'a' },
+        { id: 3, text: 'b', midTurnState: 'queued', midTurnMessageId: 'b' },
+      ],
+    });
+    const buttons = [...container.querySelectorAll('button')];
+    const send = buttons.filter((b) => b.textContent === t('queue.sendAll'));
+    expect(send).toHaveLength(1);
+    const marked = [...container.querySelectorAll('span')].filter(
+      (span) => span.textContent === t('queue.thisTurn'),
+    );
+    expect(marked.map((span) => span.nextElementSibling?.textContent)).toEqual([
+      'a',
+      'b',
+    ]);
+    expect(send[0].parentElement?.textContent).toContain(
+      t('queue.midTurnCount', { count: 2 }),
+    );
+    expect(buttons.map((b) => b.textContent)).not.toContain(t('queue.sendNow'));
+    for (const label of [t('queue.edit'), t('queue.delete')]) {
+      expect(
+        buttons.filter((b) => b.getAttribute('aria-label') === label),
+      ).toHaveLength(3);
+    }
+    act(() => send[0].click());
+    expect(send[0].disabled).toBe(true);
+    act(() => send[0].click());
+    expect(onSendNow).toHaveBeenCalledTimes(1);
+    expect(onSendNow).toHaveBeenCalledWith(2);
+    await act(async () => finish());
+    expect(send[0].disabled).toBe(false);
+  });
+
+  it('offers send-now on a queued mid-turn row when the daemon supports it', async () => {
     const onSendNow = vi.fn();
     const { container } = setup({
       canSendMidTurnNow: true,
@@ -349,7 +422,7 @@ describe('QueuedPromptDisplay', () => {
     ].filter((button) => button.textContent === t('queue.sendNow'));
     expect(sendNow).toHaveLength(1);
     expect(sendNow[0]?.title).toBe(t('queue.sendNowTip'));
-    act(() => sendNow[0]?.click());
+    await act(async () => sendNow[0]?.click());
     expect(onSendNow).toHaveBeenCalledWith(2);
   });
 

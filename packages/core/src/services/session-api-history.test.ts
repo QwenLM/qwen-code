@@ -28,14 +28,21 @@ import {
   getLastApiPromptCancellation,
   markApiHistoryPrompt,
   cloneApiHistory,
+  SessionApiHistoryAccumulator,
 } from './session-api-history.js';
 import { composePostCompactHistory } from './postCompactAttachments.js';
-import { microcompactHistory } from './microcompaction/microcompact.js';
+import {
+  collectMicrocompactionEdits,
+  microcompactHistory,
+} from './microcompaction/microcompact.js';
 import {
   InMemoryImagePayloadStore,
   replaceImagePayloadsInPlace,
 } from './image-payload-references.js';
-import { getStartupContextLength } from '../core/environmentContext.js';
+import {
+  getStartupContextLength,
+  RETAINED_COMPACTION_TAIL_REMINDER,
+} from '../core/environmentContext.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
 import {
   countApiUserPrompts,
@@ -65,6 +72,62 @@ describe('compressed recovery boundaries', () => {
   const pending = (text: string): Content => ({
     role: 'user',
     parts: [{ text }],
+  });
+
+  it('replays microcompaction without replacing pending records or duplicate media', () => {
+    const attachment = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
+    const toolResult = (id: string): Content => ({
+      role: 'user',
+      parts: [
+        {
+          functionResponse: { id, name: 'read_file', response: { output: id } },
+        },
+      ],
+    });
+    const history: Content[] = [
+      { role: 'user', parts: [attachment] },
+      toolResult('old output'),
+      { role: 'user', parts: [{ ...attachment }] },
+      toolResult('recent output'),
+    ];
+    const compacted = microcompactHistory(
+      history,
+      null,
+      { toolResultsNumToKeep: 1 },
+      { force: true },
+    ).history;
+    const edits = collectMicrocompactionEdits(history, compacted);
+    expect(edits.map(({ kind }) => kind)).toEqual(['media', 'tool']);
+
+    const original = checkpoint(history);
+    const sourceBeforeRestore = JSON.stringify(original);
+    const pendingInput: ChatRecord = {
+      ...original,
+      uuid: 'pending',
+      parentUuid: original.uuid,
+      type: 'user',
+      subtype: undefined,
+      message: { role: 'user', parts: [{ ...attachment }] },
+      systemPayload: undefined,
+    };
+    const replayed = buildApiHistoryFromConversation({
+      messages: [
+        original,
+        pendingInput,
+        {
+          ...original,
+          uuid: 'microcompaction',
+          parentUuid: pendingInput.uuid,
+          subtype: 'microcompaction',
+          systemPayload: { edits },
+        },
+      ],
+    });
+    expect(JSON.parse(JSON.stringify(replayed))).toEqual([
+      ...compacted,
+      pendingInput.message,
+    ]);
+    expect(JSON.stringify(original)).toBe(sourceBeforeRestore);
   });
 
   it.each([false, true])(
@@ -708,6 +771,82 @@ describe('Goal turn end history metadata', () => {
   });
 });
 
+describe('tool loop end history metadata', () => {
+  it.each([
+    ['tool_loop_end', 'stopped-call', 'clean'],
+    [undefined, 'stopped-call', 'interrupted_prompt'],
+    ['tool_loop_end', 'another-call', 'interrupted_prompt'],
+  ] as const)(
+    'classifies a tool result with subtype %s and call %s as %s',
+    (subtype, callId, expectedKind) => {
+      const base = {
+        sessionId: 'session',
+        timestamp: '2026-11-10T00:00:00.000Z',
+        cwd: '/workspace',
+        version: 'test',
+      };
+      const messages: ChatRecord[] = [
+        {
+          ...base,
+          uuid: 'prompt',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'Read a file' }] },
+        },
+        {
+          ...base,
+          uuid: 'call',
+          parentUuid: 'prompt',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [
+              { functionCall: { id: 'stopped-call', name: 'read_file' } },
+            ],
+          },
+        },
+        {
+          ...base,
+          uuid: 'result',
+          parentUuid: 'call',
+          type: 'tool_result',
+          subtype,
+          toolCallResult: {
+            callId,
+            status: 'cancelled',
+            executionStatus: 'not_started',
+          },
+          message: {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  id: 'stopped-call',
+                  name: 'read_file',
+                  response: { error: 'Skipped after a tool loop' },
+                },
+              },
+            ],
+          },
+        },
+      ];
+      const restored = buildSessionHistoryFromConversation({ messages });
+      expect(restored.completedToolCallIds).toEqual(
+        expectedKind === 'clean' ? ['stopped-call'] : undefined,
+      );
+      expect(JSON.stringify(restored.apiHistory)).toBe(
+        JSON.stringify(messages.map((record) => record.message)),
+      );
+      expect(
+        buildSessionRecoveryPlanFromApiHistory({
+          sessionId: 'session',
+          ...restored,
+        }).kind,
+      ).toBe(expectedKind);
+    },
+  );
+});
+
 describe('trailingSystemNotifications provenance signal', () => {
   const envelope =
     '<task-notification><task-id>agent-1</task-id>' +
@@ -902,6 +1041,72 @@ describe('trailingSystemNotifications provenance signal', () => {
     const built = buildSessionHistoryFromConversation({ messages });
     expect(built.apiHistory).toHaveLength(1);
     expect(built.trailingSystemNotifications).toBe(0);
+  });
+
+  it('recovers notifications still awaiting delivery when history is compressed', () => {
+    const pending = (taskId: string): ChatRecord => ({
+      ...notificationRecord(taskId),
+      notificationAwaitingDelivery: true,
+      systemPayload: {
+        displayText: taskId,
+        backgroundTask: { taskId, kind: 'agent', status: 'completed' },
+      },
+    });
+    const delivered = (taskId: string): ChatRecord => ({
+      ...base,
+      uuid: 'delivery',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'background_notification_delivery',
+      systemPayload: { taskId },
+    });
+    const summary = { role: 'model', parts: [{ text: 'Summary' }] };
+    const compression: ChatRecord = {
+      ...base,
+      uuid: 'compression',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'chat_compression',
+      systemPayload: {
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 50,
+          compressionStatus: CompressionStatus.COMPRESSED,
+        },
+        compressedHistory: [summary],
+      },
+    };
+    const messages = [
+      pending('delivered-before-compression'),
+      delivered('delivered-before-compression'),
+      pending('delivered-after-compression'),
+      pending('before-compression'),
+      compression,
+      delivered('delivered-after-compression'),
+      pending('still-pending'),
+    ];
+    const history = new SessionApiHistoryAccumulator({
+      recoverPendingNotifications: true,
+    });
+    for (const record of messages) history.add(record);
+
+    expect(history.getPendingBackgroundNotificationTaskIds()).toEqual([
+      'before-compression',
+      'still-pending',
+    ]);
+    expect(history.finishSession()).toEqual({
+      apiHistory: [
+        summary,
+        notificationRecord('delivered-after-compression').message,
+        notificationRecord('before-compression').message,
+        notificationRecord('still-pending').message,
+      ],
+      trailingSystemNotifications: 3,
+    });
+    expect(buildApiHistoryFromConversation({ messages })).toEqual([
+      summary,
+      notificationRecord('still-pending').message,
+    ]);
   });
 
   it('makes recovery keep an envelope-shaped real prompt and trim a cold notification', () => {
@@ -1346,9 +1551,37 @@ describe('prompt resolution across tool-loop continuations', () => {
     const toolLap = continuation();
     markApiHistoryPrompt(userPrompt, 'session########1');
     markApiHistoryPrompt(toolLap, 'session########1');
-    const history = [userPrompt, toolLap];
+    const modelReply: Content = { role: 'model', parts: [{ text: 'reply' }] };
+    markApiHistoryPrompt(modelReply, 'session########1');
+    const history = [userPrompt, modelReply, toolLap];
 
     expect(findApiHistoryPromptIndex(history, 'session########1')).toBe(0);
+  });
+
+  it('refuses a retained model owner as a rewind prompt after compaction', async () => {
+    const history = await composePostCompactHistory(
+      [],
+      '<state_snapshot>Earlier work.</state_snapshot>',
+    );
+    history.push(
+      { role: 'user', parts: [{ text: RETAINED_COMPACTION_TAIL_REMINDER }] },
+      {
+        role: 'model',
+        parts: [
+          { functionCall: { id: 'call-1', name: 'read_file', args: {} } },
+        ],
+      },
+      continuation(),
+    );
+    markApiHistoryPrompt(history[3]!, 'session########1');
+    const prefix = getStartupContextLength(history, {
+      includeCompressed: true,
+    });
+    expect(prefix).toBe(3);
+    expect(findApiHistoryPromptIndex(history, 'session########1', prefix)).toBe(
+      -1,
+    );
+    expect(getApiHistoryPromptId(history[3]!)).toBe('session########1');
   });
 
   it('still refuses two prompt entries sharing one id', () => {

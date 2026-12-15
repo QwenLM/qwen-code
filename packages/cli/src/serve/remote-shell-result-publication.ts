@@ -35,6 +35,7 @@ import {
   managedRuntimeNoStore,
 } from './managed-runtime-attestation-contract.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
+import { extractWorkerTraceHeaders } from './worker-trace-headers.js';
 
 export const PUBLICATION_INSTALL_ROUTE = Object.freeze({
   key: 'publication-install',
@@ -144,7 +145,10 @@ class PublicationClient {
   private readonly key: Record<string, unknown>;
   private tail: Promise<void> = Promise.resolve();
 
-  constructor(private readonly installed: InstalledPublication) {
+  constructor(
+    private readonly installed: InstalledPublication,
+    private readonly traceHeaders: Record<string, string> = {},
+  ) {
     this.base = endpoint(installed.serviceBaseUrl);
     this.key = record(installed.binding['sessionKey']);
   }
@@ -172,11 +176,11 @@ class PublicationClient {
         'X-Qwen-Tenant-Id': String(this.key['tenantId']),
         'X-Qwen-Tool-Publication-Token': this.installed.publicationToken,
         'X-Qwen-Tool-Publication-Operation': operationId,
-        'X-Qwen-Tool-Publication-Async': '1',
         'Cache-Control': 'no-store',
+        ...this.traceHeaders,
         ...headers,
       },
-      ...(body ? { body } : {}),
+      ...(body ? { body: body as BodyInit } : {}),
       redirect: 'error',
       signal: AbortSignal.timeout(30_000),
     });
@@ -276,8 +280,8 @@ class PublicationClient {
           continue;
         }
       }
-      if (initial['state'] === undefined) return initial;
       let status = initial;
+      let pollDelay = 25;
       while (Date.now() < deadline) {
         if (status['state'] === 'SUCCEEDED') return record(status['receipt']);
         if (status['state'] === 'FAILED') {
@@ -323,7 +327,8 @@ class PublicationClient {
           throw new Error(
             `Publication operation ended as ${String(status['state'])}.`,
           );
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await new Promise((resolve) => setTimeout(resolve, pollDelay));
+        pollDelay = Math.min(pollDelay * 2, 250);
         const current = await observe();
         if (current === null)
           throw new Error(
@@ -350,7 +355,11 @@ export class RemoteShellResultPublisher {
     return this.grants.has(executionCallId);
   }
 
-  install(value: unknown, boot: ManagedContextBoot): void {
+  install(
+    value: unknown,
+    boot: ManagedContextBoot,
+    traceHeaders: Record<string, string> = {},
+  ): void {
     const body = record(value);
     if (
       !same(Object.keys(body).sort(), [
@@ -396,7 +405,7 @@ export class RemoteShellResultPublisher {
     if (!prior)
       this.clients.set(
         binding['executionCallId'],
-        new PublicationClient(grant),
+        new PublicationClient(grant, extractWorkerTraceHeaders(traceHeaders)),
       );
   }
 
@@ -660,7 +669,7 @@ export class RemoteShellResultPublisher {
         try {
           if (!admissionOpen())
             throw new Error('Publication admission is sealed.');
-          this.install(req.body, boot);
+          this.install(req.body, boot, extractWorkerTraceHeaders(req.headers));
           res.json({
             protocolVersion: 3,
             publication: 'managed-tool-publication/1',

@@ -52,6 +52,8 @@ export interface UseVoiceCaptureOptions {
   baseUrl: string;
   token?: string;
   target: VoiceCaptureTarget | undefined;
+  /** Session the dictation's usage is recorded against, when there is one. */
+  sessionId?: string;
   /** Called with the final transcript (may be empty). */
   onFinal: (text: string) => void;
   onError?: (message: string) => void;
@@ -66,7 +68,16 @@ export interface UseVoiceCaptureReturn {
   errorMessage: string | undefined;
   start: () => void;
   stop: () => void;
+  releaseHold: () => void;
   abort: () => void;
+  /**
+   * Stop an active capture and resolve with its final transcript once the
+   * server finalizes ('' when idle, empty, failed, or aborted). While a flush
+   * is pending the final transcript is delivered only through this promise —
+   * `onFinal` is suppressed so the caller owns insertion (e.g. a send that
+   * must include the dictation).
+   */
+  flush: () => Promise<string>;
 }
 
 const SAMPLE_RATE = 16_000;
@@ -93,15 +104,23 @@ interface CaptureSnapshot {
   generation: number;
   ownerKey: string;
   streamPath: string;
+  sessionId?: string;
   onFinal: (text: string) => void;
   onError?: (message: string) => void;
   onUnexpectedClose?: (event: VoiceUnexpectedClose) => void;
+}
+
+interface PendingFlush {
+  promise: Promise<string>;
+  resolve: (text: string) => void;
+  timeout?: ReturnType<typeof setTimeout>;
 }
 
 export function useVoiceCapture({
   baseUrl,
   token,
   target,
+  sessionId,
   onFinal,
   onError,
   onUnexpectedClose,
@@ -118,6 +137,7 @@ export function useVoiceCapture({
   const stopWhenConnectedRef = useRef(false);
   const statusRef = useRef<VoiceCaptureStatus>('idle');
   const snapshotRef = useRef<CaptureSnapshot | undefined>(undefined);
+  const flushRef = useRef<PendingFlush | null>(null);
 
   const applyStatus = useCallback((next: VoiceCaptureStatus) => {
     statusRef.current = next;
@@ -129,6 +149,14 @@ export function useVoiceCapture({
     if (!resources.transcribeTimeout) return;
     clearTimeout(resources.transcribeTimeout);
     resources.transcribeTimeout = undefined;
+  }, []);
+
+  const settleFlush = useCallback((text: string) => {
+    const pending = flushRef.current;
+    if (!pending) return;
+    flushRef.current = null;
+    if (pending.timeout) clearTimeout(pending.timeout);
+    pending.resolve(text);
   }, []);
 
   const teardownAudio = useCallback(() => {
@@ -194,6 +222,7 @@ export function useVoiceCapture({
           ? error.message
           : String(error);
       cleanup();
+      settleFlush('');
       if (!mountedRef.current) return;
       applyStatus('error');
       setInterimText('');
@@ -201,20 +230,25 @@ export function useVoiceCapture({
       setErrorMessage(message);
       snapshot.onError?.(message);
     },
-    [applyStatus, cleanup, snapshotIsCurrent],
+    [applyStatus, cleanup, settleFlush, snapshotIsCurrent],
   );
 
   const finishWith = useCallback(
     (text: string, snapshot: CaptureSnapshot) => {
       if (!snapshotIsCurrent(snapshot)) return;
+      const flushing = flushRef.current !== null;
       cleanup();
+      settleFlush(text);
       if (!mountedRef.current) return;
       applyStatus('idle');
       setInterimText('');
       setAudioLevel(0);
-      snapshot.onFinal(text);
+      // A pending flush owns the transcript: its caller inserts the text
+      // (e.g. into the composer right before a send), so onFinal must not
+      // insert it a second time.
+      if (!flushing) snapshot.onFinal(text);
     },
-    [applyStatus, cleanup, snapshotIsCurrent],
+    [applyStatus, cleanup, settleFlush, snapshotIsCurrent],
   );
 
   const abort = useCallback(() => {
@@ -227,12 +261,13 @@ export function useVoiceCapture({
       }
     }
     cleanup();
+    settleFlush('');
     if (!mountedRef.current) return;
     applyStatus('idle');
     setInterimText('');
     setAudioLevel(0);
     setErrorMessage(undefined);
-  }, [applyStatus, cleanup]);
+  }, [applyStatus, cleanup, settleFlush]);
 
   const finalize = useCallback(
     (ws: WebSocket, snapshot: CaptureSnapshot) => {
@@ -240,7 +275,12 @@ export function useVoiceCapture({
       setAudioLevel(0);
       applyStatus('transcribing');
       try {
-        ws.send(JSON.stringify({ type: 'stop' }));
+        ws.send(
+          JSON.stringify({
+            type: 'stop',
+            ...(snapshot.sessionId ? { sessionId: snapshot.sessionId } : {}),
+          }),
+        );
         clearTranscribeTimeout();
         resourcesRef.current.transcribeTimeout = setTimeout(() => {
           if (
@@ -294,6 +334,7 @@ export function useVoiceCapture({
       generation: ++generationRef.current,
       ownerKey: target.ownerKey,
       streamPath: target.streamPath,
+      ...(sessionId ? { sessionId } : {}),
       onFinal,
       ...(onError ? { onError } : {}),
       ...(onUnexpectedClose ? { onUnexpectedClose } : {}),
@@ -521,6 +562,7 @@ export function useVoiceCapture({
     onError,
     onFinal,
     onUnexpectedClose,
+    sessionId,
     snapshotIsCurrent,
     target,
     token,
@@ -543,6 +585,36 @@ export function useVoiceCapture({
     finalize(ws, snapshot);
   }, [abort, clearTranscribeTimeout, finalize, teardownAudio]);
 
+  const releaseHold = useCallback(() => {
+    if (!snapshotRef.current) return;
+    // Before audio setup completes there is nothing to flush. Waiting for a
+    // suspended context to resume could leave the microphone live after release.
+    if (!resourcesRef.current.ws) abort();
+    else stop();
+  }, [abort, stop]);
+
+  const flush = useCallback((): Promise<string> => {
+    if (flushRef.current) return flushRef.current.promise;
+    if (!snapshotRef.current) return Promise.resolve('');
+    let resolve!: (text: string) => void;
+    const promise = new Promise<string>((resolver) => {
+      resolve = resolver;
+    });
+    const pending: PendingFlush = { promise, resolve };
+    flushRef.current = pending;
+    // stop() while still connecting clears the start timeout, so a flush
+    // needs its own bound. Route the expiry through fail() like the regular
+    // transcribe timeout: the send proceeds without the dictation, but the
+    // user sees why instead of a silent abort that also clears the error.
+    pending.timeout = setTimeout(() => {
+      const snapshot = snapshotRef.current;
+      if (snapshot) fail('Transcription timed out.', snapshot);
+      else settleFlush('');
+    }, TRANSCRIPTION_TIMEOUT_MS);
+    stop();
+    return promise;
+  }, [fail, settleFlush, stop]);
+
   useEffect(() => {
     const unsubscribe = availability?.subscribe(() => {
       const snapshot = snapshotRef.current;
@@ -560,9 +632,10 @@ export function useVoiceCapture({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      settleFlush('');
       cleanup();
     };
-  }, [cleanup]);
+  }, [cleanup, settleFlush]);
 
   return {
     status,
@@ -571,6 +644,8 @@ export function useVoiceCapture({
     errorMessage,
     start,
     stop,
+    releaseHold,
     abort,
+    flush,
   };
 }

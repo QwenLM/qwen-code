@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ruPlural } from '../utils/plural.js';
+
 type FilterMessage =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -72,4 +74,67 @@ export const TRAJECTORY_FILTER_MESSAGES_ZH: Record<string, FilterMessage> = {
   'trajectory.filter.truncated': (v) =>
     `部分已记录正文未纳入搜索（${v?.count ?? 0} 条记录）。`,
   'trajectory.filter.hidden': '此记录不符合当前筛选。',
+};
+
+export const TRAJECTORY_FILTER_MESSAGES_RU: Record<string, FilterMessage> = {
+  'trajectory.filter.search': 'Поиск по загруженным записям…',
+  'trajectory.filter.type': 'Тип записи',
+  'trajectory.filter.type.all': 'Все типы',
+  'trajectory.filter.type.request': 'Запросы',
+  'trajectory.filter.type.tool': 'Инструменты',
+  'trajectory.filter.type.user': 'Ввод пользователя',
+  'trajectory.filter.type.message': 'Сообщения',
+  'trajectory.filter.type.other': 'Другое',
+  'trajectory.filter.status': 'Статус выполнения',
+  'trajectory.filter.status.all': 'Все статусы',
+  'trajectory.filter.status.success': 'Успех',
+  'trajectory.filter.status.error': 'Ошибка',
+  'trajectory.filter.status.cancelled': 'Отменено',
+  'trajectory.filter.status.running': 'В процессе',
+  'trajectory.filter.status.unknown': 'Неизвестно',
+  'trajectory.filter.count': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'совпадение', 'совпадения', 'совпадений')}`,
+  'trajectory.filter.position': (v) =>
+    `${v?.position ?? 0} из ${v?.count ?? 0}`,
+  'trajectory.filter.button': 'Фильтр',
+  'trajectory.filter.active': (v) => `${v?.count ?? 0} активных`,
+  'trajectory.filter.clearSearch': 'Очистить поиск',
+  'trajectory.filter.previous': 'Предыдущая',
+  'trajectory.filter.next': 'Следующая',
+  'trajectory.filter.clear': 'Сбросить фильтры',
+  'trajectory.filter.empty': 'В текущей области поиска нет совпадений.',
+  'trajectory.filter.truncated': (v) =>
+    `Часть записанного текста исключена из поиска (${v?.count ?? 0} ${ruPlural(v?.count, 'запись', 'записи', 'записей')}).`,
+  'trajectory.filter.hidden': 'Эта запись не соответствует текущим фильтрам.',
+};
+
+export const TRAJECTORY_FILTER_MESSAGES_AR: Record<string, FilterMessage> = {
+  'trajectory.filter.search': 'البحث في السجلات المحمّلة…',
+  'trajectory.filter.type': 'نوع السجل',
+  'trajectory.filter.type.all': 'كل الأنواع',
+  'trajectory.filter.type.request': 'الطلبات',
+  'trajectory.filter.type.tool': 'الأدوات',
+  'trajectory.filter.type.user': 'إدخال المستخدم',
+  'trajectory.filter.type.message': 'الرسائل',
+  'trajectory.filter.type.other': 'أخرى',
+  'trajectory.filter.status': 'حالة التنفيذ',
+  'trajectory.filter.status.all': 'كل الحالات',
+  'trajectory.filter.status.success': 'نجح',
+  'trajectory.filter.status.error': 'فشل',
+  'trajectory.filter.status.cancelled': 'ملغى',
+  'trajectory.filter.status.running': 'قيد التنفيذ',
+  'trajectory.filter.status.unknown': 'غير معروف',
+  'trajectory.filter.count': (v) => `${v?.count ?? 0} تطابق`,
+  'trajectory.filter.position': (v) =>
+    `${v?.position ?? 0} من ${v?.count ?? 0}`,
+  'trajectory.filter.button': 'تصفية',
+  'trajectory.filter.active': (v) => `${v?.count ?? 0} نشط`,
+  'trajectory.filter.clearSearch': 'مسح البحث',
+  'trajectory.filter.previous': 'السابق',
+  'trajectory.filter.next': 'التالي',
+  'trajectory.filter.clear': 'مسح الفلاتر',
+  'trajectory.filter.empty': 'لا توجد تطابقات في نطاق البحث الحالي.',
+  'trajectory.filter.truncated': (v) =>
+    `بعض النصوص المسجلة مستبعدة من البحث (${v?.count ?? 0} سجل).`,
+  'trajectory.filter.hidden': 'لا يطابق هذا السجل الفلاتر الحالية.',
 };

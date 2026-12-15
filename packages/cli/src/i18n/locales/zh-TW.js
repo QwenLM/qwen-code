@@ -9,6 +9,66 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  user: '使用者',
+  assistant: '助手',
+  thinking: '思考',
+  task: '任務',
+  compaction: '壓縮',
+  info: '資訊',
+  warning: '警告',
+  retry: '重試',
+  'stop-hook': '停止掛鉤',
+  'away-recap': '離開摘要',
+  'user-shell': '使用者命令',
+  advisor: '顧問',
+  'arena-agent': '競技場代理',
+  'arena-session': '競技場工作階段',
+  goal: '目標',
+  'Protected input': '受保護的輸入',
+  'Focused input. Cursor: {{position}}': '輸入已聚焦。游標：{{position}}',
+  'Unfocused input.': '輸入未聚焦。',
+  'Focused Prompt: {{value}}': '已聚焦的提示輸入：{{value}}',
+  'Prompt: {{value}}': '提示輸入：{{value}}',
+  'Focused Input: {{value}}': '已聚焦的輸入：{{value}}',
+  'Input: {{value}}': '輸入：{{value}}',
+  'Placeholder: {{value}}': '預留提示：{{value}}',
+  'Cursor: {{position}}': '游標：{{position}}',
+  'Selected {{value}}': '已選取 {{value}}',
+  'Disabled {{value}}': '已停用 {{value}}',
+  'Focused Toggle on: {{value}}': '已聚焦，開關已開啟：{{value}}',
+  'Focused Toggle off: {{value}}': '已聚焦，開關已關閉：{{value}}',
+  'Toggle on: {{value}}': '開關已開啟：{{value}}',
+  'Toggle off: {{value}}': '開關已關閉：{{value}}',
+  'Conversation cleared.': '對話已清空。',
+  '{{role}}: {{value}}': '{{role}}：{{value}}',
+  'Revision {{value}}': '修訂 {{value}}',
+  Dialog: '對話框',
+  'Dialog closed. Focus: prompt.': '對話框已關閉。焦點：提示輸入。',
+  'Dialog closed.': '對話框已關閉。',
+  'Waiting for confirmation': '等待確認',
+  'Working. Escape to cancel.': '處理中。按 Escape 取消。',
+  'History items {{start}}-{{end}} of {{total}}':
+    '歷史記錄 {{start}}-{{end}}，共 {{total}} 筆。',
+  'Worktree: {{value}}': '工作樹：{{value}}',
+  'Workflow mode: on': '工作流模式：已開啟',
+  'Workflow mode: on (unavailable)': '工作流模式：已開啟（不可用）',
+  'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.':
+    '按 Shift+上/下或 PageUp/PageDown 閱讀歷史；按 Ctrl+Home/End 跳至最早/最新。',
+  "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
+    '週額度已用完{{reset}}。您可以等待額度恢復，或執行 /upgrade 升級方案以取得更多額度。',
+  "You've used up your weekly credits.{{reset}} Please try again after the reset.":
+    '週額度已用完{{reset}}，請在額度恢復後重試。',
+  "You've used up your credits.{{reset}} Please try again after the reset.":
+    '額度已用完{{reset}}，請在額度恢復後重試。',
+  ' Your credits are expected to reset in {{time}}.':
+    '，預計將於{{time}}後恢復',
+  '{{days}} and {{hours}}': '{{days}} {{hours}}',
+  '1 day': '1天',
+  '{{count}} days': '{{count}}天',
+  '1 hour': '1小時',
+  '{{count}} hours': '{{count}}小時',
+  Retry: '重試',
+  'Connecting…': '正在連線…',
   'Generated UI': 'Generated UI 生成式介面',
   'Enable bundled Generated UI in supported local sessions. Restart the owning session to apply changes.':
     '在支援的本機工作階段中啟用內建 Generated UI。重新建立所屬工作階段後生效。',
@@ -198,6 +258,7 @@ export default {
   'toolDisplayName.RecordSource': '記錄來源',
   'toolDisplayName.ReportFindings': '上報評審發現',
   'toolDisplayName.DisplayImage': '顯示圖片',
+  'toolDisplayName.PruneToolResult': '精簡工具結果',
   'toolDisplayName.Skill': '技能',
   'toolDisplayName.EnterPlanMode': '進入計畫模式',
   'toolDisplayName.ExitPlanMode': '退出計畫模式',
@@ -206,12 +267,16 @@ export default {
   'toolDisplayName.ListFiles': '列出檔案',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': '詢問使用者',
+  'toolDisplayName.AskUserQuestionAsync': '非同步詢問使用者',
+  'toolDisplayName.WaitForUserInput': '等待使用者回覆',
   'toolDisplayName.CronCreate': '建立定時任務',
   'toolDisplayName.CronList': '定時任務清單',
   'toolDisplayName.CronDelete': '刪除定時任務',
   'toolDisplayName.AutofixPr': 'PR 自動修復',
   'toolDisplayName.LoopWakeup': '循環喚醒',
   'toolDisplayName.CreateSubSession': '建立子會話',
+  'toolDisplayName.ListSubSessions': '列出子會話',
+  'toolDisplayName.WaitSubSessions': '等待子會話',
   'toolDisplayName.ListAgents': '列出 Agent',
   'toolDisplayName.TaskCreate': '建立任務',
   'toolDisplayName.TaskUpdate': '更新任務',
@@ -332,6 +397,7 @@ export default {
   Auth: '認證',
   Model: '模型',
   'Fast Model': '快速模型',
+  'Agent Loop': 'Agent 迴圈',
   Sandbox: '沙箱',
   'Session ID': '會話 ID',
   'Base URL': 'Base URL',
@@ -345,6 +411,8 @@ export default {
   'Open the skills panel (browse, search, toggle, pick).':
     '開啟技能面板（瀏覽、搜尋、啟停、選擇）。',
   'Move this session to a new working directory': '將此會話移動到新的工作目錄',
+  'Wait for background agents to finish or stop them in /tasks before changing directories.':
+    '請等待背景智能體完成，或在 /tasks 中停止它們後再切換目錄。',
   'Manage Skills': '管理技能',
   'Skills configuration saved.': '技能設定已儲存。',
   'Skills configuration saved, but refresh failed: {{error}}. Restart to ensure the new state is applied.':
@@ -653,6 +721,9 @@ export default {
   'Stopped because': '停止原因',
   'Version:': '版本：',
   'Status:': '狀態：',
+  'Key:': '鍵：',
+  'Mute:': '靜音：',
+  'Health:': '健康：',
   'Are you sure you want to uninstall extension "{{name}}"?':
     '確定要卸載擴展 "{{name}}" 嗎？',
   'This action cannot be undone.': '此操作無法撤銷。',
@@ -666,8 +737,14 @@ export default {
   'disabled (bare mode)': '已禁用（精簡模式）',
   'disabled (safe mode)': '已禁用（安全模式）',
   'disabled (disableAllHooks)': '已禁用（disableAllHooks）',
+  'disabled (not approved)': '已禁用（未核准）',
+  'disabled (rejected)': '已禁用（已拒絕）',
   'disabled (folder not trusted)': '已禁用（資料夾未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（於設定中持續禁用，修改設定後重載恢復）',
   'disabled (turned off for this session)': '已禁用（本工作階段中已關閉）',
+  'disabled (auto-muted after repeated failures)':
+    '已禁用（連續失敗後本工作階段自動靜音）',
   'View Details': '查看詳情',
   'Update failed:': '更新失敗：',
   'Updating {{name}}...': '正在更新 {{name}}...',
@@ -718,10 +795,15 @@ export default {
   Settings: '設置',
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     '要查看更改，必須重啟 Qwen Code。按 r 退出並立即應用更改。',
-  'Code Mode Only (Experimental)': '僅程式碼模式（實驗性）',
+  'Tool Mode': '工具呼叫模式',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    '直接呼叫工具、每次 exec 使用新的 JavaScript 沙箱，或在主工作階段的多次 exec 呼叫之間保留 JavaScript 變數。 安全模式與精簡模式使用直接呼叫。',
+  Direct: '直接呼叫',
+  'Code Mode': '程式碼模式',
+  'Persistent REPL': '持久化 REPL',
   'Mods (Experimental)': 'Mods（實驗性）',
-  'Enable experimental Mods from enabled extensions in trusted local terminal and headless sessions. Restart required.':
-    '在受信任的本機互動終端和無介面工作階段中載入已啟用擴充功能的實驗性 Mods。修改後需重新啟動。',
+  'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
+    '在受信任的本機互動終端、無介面工作階段和 ACP 工作階段中載入已啟用擴充功能的實驗性 Mods。修改後需重新啟動。',
   'Vim Mode': 'Vim 模式',
   'Attribution: commit': '署名：提交',
   'Terminal Bell Notification': '終端響鈴通知',
@@ -732,6 +814,7 @@ export default {
   'Debug Keystroke Logging': '調試按鍵記錄',
   'Language: UI': '語言：界面',
   'Language: Model': '語言：模型',
+  'Language: Display Translation': '語言：顯示翻譯',
   'Output Format': '輸出格式',
   'Hide Window Title': '隱藏窗口標題',
   'Show Status in Title': '在標題中顯示狀態',
@@ -750,7 +833,6 @@ export default {
   'Screen Reader Mode': '屏幕閱讀器模式',
   'Max Session Turns': '最大會話輪次',
   'Skip Next Speaker Check': '跳過下一個說話者檢查',
-  'Skip Loop Detection': '跳過循環檢測',
   'Skip Startup Context': '跳過啟動上下文',
   'Enable OpenAI Logging': '啟用 OpenAI 日誌',
   'OpenAI Logging Directory': 'OpenAI 日誌目錄',
@@ -984,6 +1066,7 @@ export default {
     '擴展 "{{name}}" 沒有可配置的設置。',
   'Settings for "{{name}}":': '"{{name}}" 的設置：',
   '(workspace)': '（工作區）',
+  '(workspace default)': '（工作區預設）',
   '(user)': '（用戶）',
   '[not set]': '［未設置］',
   '[value stored in keychain]': '［值存儲在鑰匙串中］',
@@ -1038,7 +1121,10 @@ export default {
     '您的終端已配置為支持多行輸入（Shift+Enter 和 Ctrl+Enter）的最佳體驗。',
   'Manage Qwen Code hooks': '管理 Qwen Code Hook',
   'List all configured hooks': '列出所有已配置的 Hook',
+  'No hooks were loaded.': '未載入任何 Hook。',
+  'skipped (invalid args)': '已略過（args 無效）',
   Hooks: 'Hook',
+  'A hook stopped the turn: {{reason}}': 'Hook 已結束本輪對話：{{reason}}',
   'Loading hooks...': '正在加載 Hook...',
   'Error loading hooks:': '加載 Hook 出錯：',
   'Press Escape to close': '按 Escape 關閉',
@@ -1049,8 +1135,6 @@ export default {
   'No hook events found.': '未找到 Hook 事件。',
   '{{count}} hook configured': '{{count}} 個 Hook 已配置',
   '{{count}} hooks configured': '{{count}} 個 Hook 已配置',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    '此選單為只讀。要添加或修改 Hook，請直接編輯 settings.json 或詢問 Qwen Code。',
   'Reopen this menu to reload hook definitions.':
     '重新開啟此選單可重新載入 Hook 定義。',
   'Hook controls and HTTP security settings require a restart.':
@@ -1258,6 +1342,26 @@ export default {
   'Usage: /forget <memory text to remove>': '用法：/forget <要刪除的記憶文本>',
   'No managed auto-memory entries matched: {{query}}':
     '沒有匹配的託管自動記憶條目：{{query}}',
+  'Bind a GitHub pull request to this session':
+    '將 GitHub 提取請求綁定到本會話',
+  'Usage: /pr <number | url>': '用法：/pr <編號 | url>',
+  'No PRs bound to this session.': '本會話尚未綁定 PR。',
+  'Bound PRs: {{list}}': '已綁定 PR：{{list}}',
+  'Invalid PR reference. Usage: /pr <number | url>':
+    '無效的 PR 引用。用法：/pr <編號 | url>',
+  'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
+    '無法透過 gh 解析 PR #{{number}}。請改用完整 PR URL。',
+  'Bound PR #{{number}} to this session: {{url}}':
+    '已將 PR #{{number}} 綁定到本會話：{{url}}',
+  'PR #{{number}} is already bound to this session: {{url}}':
+    'PR #{{number}} 已綁定到本會話：{{url}}',
+  'Failed to bind PR #{{number}}.': '綁定 PR #{{number}} 失敗。',
+  'Failed to bind PR #{{number}}: {{message}}':
+    '綁定 PR #{{number}} 失敗：{{message}}',
+  'Could not read the PR bindings for this session.':
+    '無法讀取本會話的 PR 綁定。',
+  'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
+    'GitHub CLI (gh) 不可用或逾時。請改用完整 PR URL 直接綁定。',
   'Consolidate managed auto-memory topic files.': '整理託管自動記憶主題檔案',
   'Import MCP servers from Claude configs': '從 Claude 設定匯入 MCP 伺服器',
   'Open MCP management dialog': '打開 MCP 管理對話框',
@@ -1426,6 +1530,7 @@ export default {
   'Image Model': '圖像模型',
   'Compaction Model': '壓縮模型',
   'Voice Model': '語音模型',
+  'No voice detected. Please start speaking': '暫未偵測到聲音，請開始說話。',
   'Selected compaction model is unavailable.': '所選壓縮模型不可用。',
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     '在 settings.modelProviders 中配置模型並確保設置了所需的環境變量。在交互模式下，運行 /auth 配置或切換 provider，或運行 /model --compaction（不帶模型參數）從已配置的模型中選擇。',
@@ -1498,6 +1603,8 @@ export default {
     '由於壓縮摘要被截斷，無法壓縮聊天歷史。',
   'Could not compress chat history due to an API error.':
     '由於 API 錯誤，無法壓縮聊天歷史。',
+  'Could not compress chat history because it is too large for the context window.':
+    '聊天歷史過大，超出上下文窗口，無法壓縮。',
   'Configuration is not available.': '配置不可用。',
   'Please provide at least one path to add.': '請提供至少一個要添加的路徑。',
   'The /directory add command is not supported in restrictive sandbox profiles. Please use --include-directories when starting the session instead.':
@@ -1602,9 +1709,6 @@ export default {
   'Press any key to return to authentication type selection.':
     '按任意鍵返回認證類型選擇',
   'Waiting for Qwen OAuth authentication...': '正在等待 Qwen OAuth 認證...',
-  'Authentication timed out. Please try again.': '認證超時。請重試。',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    '正在等待認證...（按 ESC 或 CTRL+C 取消）',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     '缺少 OpenAI 兼容認證的 API Key。請設置 settings.security.auth.apiKey 或設置 {{envKeyHint}} 環境變量。',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1643,6 +1747,18 @@ export default {
     '當前語音模型：{{voiceModel}}\n使用 "/model --voice <model-id>" 設置語音模型。',
   'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.':
     '當前視覺模型：{{visionModel}}\n使用 "/model --vision <model-id>" 設置視覺橋接模型。',
+  'Set the vision bridge timeout in seconds (use with --vision)':
+    '設置視覺橋接逾時（秒，搭配 --vision 使用）',
+  '--timeout can only be used with --vision.':
+    '--timeout 只能與 --vision 一起使用。',
+  'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.':
+    '無效的 --timeout 值 "{{value}}"。請使用正整數秒數，例如 60、60s 或 90000ms。',
+  'Vision bridge timeout: {{timeout}}': '視覺橋接逾時：{{timeout}}',
+  'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.':
+    '已儲存視覺橋接逾時 {{timeout}}{{scope}}。較高優先順序的設定使實際逾時為 {{effectiveTimeout}}。',
+  'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.':
+    '視覺橋接逾時：{{timeout}}\n使用 "/model --vision --timeout <seconds>" 修改。',
+  '{{timeout}} (default)': '{{timeout}}（預設）',
   'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.':
     '當前圖像模型：{{imageModel}}\n使用 "/model --image <model-id>" 設置圖像生成模型。',
   'Compaction model override cleared': '壓縮模型覆蓋已清除',
@@ -1828,6 +1944,7 @@ export default {
   'Model Usage': '模型使用情況',
   'Input Tokens': '輸入 token 數',
   'Output Tokens': '輸出 token 數',
+  'Output (incl. Reasoning)': '輸出（含推理）',
   'Savings Highlight:': '節省亮點：',
   'of input tokens were served from the cache, reducing costs.':
     '從緩存載入 token ，降低了成本',
@@ -1891,32 +2008,6 @@ export default {
   '(Backups will be created and original files will be preserved)':
     '（將創建備份，原始檔案將保留）',
   'Waiting for user confirmation...': '等待用戶確認...',
-  WITTY_LOADING_PHRASES: [
-    '正在努力搬磚，請稍候...',
-    '老闆在身後，快加載啊！',
-    '頭髮掉光前，一定能加載完...',
-    '伺服器正在深呼吸，準備放大招...',
-    '正在向伺服器投餵咖啡...',
-    '正在賦能全鏈路，尋找關鍵抓手...',
-    '正在降本增效，優化加載路徑...',
-    '正在打破部門壁壘，沉澱方法論...',
-    '正在擁抱變化，迭代核心價值...',
-    '正在對齊顆粒度，打磨底層邏輯...',
-    '大力出奇跡，正在強行加載...',
-    '只要我不寫代碼，代碼就沒有 Bug...',
-    '正在把 Bug 轉化為 Feature...',
-    '只要我不尷尬，Bug 就追不上我...',
-    '正在試圖理解去年的自己寫了什麼...',
-    '正在猿力覺醒中，請耐心等待...',
-    '正在詢問產品經理：這需求是真的嗎？',
-    '正在給產品經理畫餅，請稍等...',
-    '每一行代碼，都在努力讓世界變得更好一點點...',
-    '每一個偉大的想法，都值得這份耐心的等待...',
-    '別急，美好的事物總是需要一點時間去醞釀...',
-    '願你的代碼永無 Bug，願你的夢想終將成真...',
-    '哪怕只有 0.1% 的進度，也是在向目標靠近...',
-    '加載的是字節，承載的是對技術的熱愛...',
-  ],
   'Enter value...': '請輸入值...',
   'Enter sensitive value...': '請輸入敏感值...',
   'Press Enter to submit, Escape to cancel': '按 Enter 提交，Escape 取消',
@@ -2034,6 +2125,8 @@ export default {
     '運行 /context detail 查看詳細分解。',
   'Show context window usage breakdown. Use "/context detail" for per-item breakdown.':
     '顯示上下文窗口使用情況分解。輸入 "/context detail" 查看詳細分解。',
+  'Save the context window for the current model.':
+    '儲存目前模型的上下文窗口。',
   'body loaded': '內容已加載',
   memory: '記憶',
   '{{region}} configuration updated successfully.': '{{region}} 配置更新成功。',
@@ -2047,9 +2140,16 @@ export default {
   Cancel: '取消',
   'Your answers:': '您的答案：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '（推薦）',
   'Ready to submit your answers?': '準備好提交您的答案了嗎？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Space: 切換 | Enter: 確認 | Esc: 取消',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇 | Esc: 取消',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | Space: 切換 | Enter: 確認 | Esc: 取消',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: 導航 | Enter: 選擇 | Esc: 取消',
   'Authenticate using Qwen OAuth': '使用 Qwen OAuth 進行認證',
@@ -2175,6 +2275,8 @@ export default {
   'Advisor review failed: {{error}}': '審查失敗：{{error}}',
   'No conversation context available for /advisor':
     '沒有可供 /advisor 使用的對話上下文',
+  'No conversation context available for /btw':
+    '沒有可供 /btw 使用的對話上下文',
   'Focus too long (max {{max}} chars)': '關注點過長（最多 {{max}} 個字元）',
   'Another operation is in progress, wait for it to complete before running /advisor':
     '另一個操作正在進行中，請等待其完成後再執行 /advisor',
@@ -2394,6 +2496,8 @@ export default {
   'Unable to check for updates: {{reason}}': '無法檢查更新：{{reason}}',
   'Update successful! The new version will be used on your next run.':
     '更新成功！新版本將在下次執行時生效。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新正在進行中。請在更新完成後重新啟動 Qwen Code。',
   'Update downloaded. It will be applied after you exit this session.':
     '更新已下載。將在結束目前工作階段後套用。',
   'Update failed: {{error}}': '更新失敗：{{error}}',
@@ -2541,4 +2645,202 @@ export default {
     '檢視其他 Qwen Code 工作階段傳來的待處理訊息（accept | deny），並管理受信任控制器（controllers | revoke）',
   'Create a git commit with an AI-drafted message':
     '使用 AI 起草的提交訊息建立 git 提交',
+  'Authentication timed out. Please try again or select a different authentication method.':
+    '驗證逾時，請重試或選擇其他驗證方式。',
+  'Authorization or access was denied.': '授權或存取遭拒。',
+  'Retry Connection': '重試',
+  'Checking your subscription…': '正在檢查你的訂閱…',
+  'Choose another model provider': '選擇其他模型服務供應商',
+  'Could not complete authorization. Please try signing in again.':
+    '無法完成授權，請重新登入。',
+  'Could not read or save Qwen credentials. Check local file permissions and disk space.':
+    '無法讀取或儲存 Qwen 憑證，請檢查本機檔案權限和磁碟空間。',
+  'Could not refresh your Qwen session. Please try again.':
+    '無法更新 Qwen 登入憑證，請重試。',
+  'Could not remove local Qwen credentials. Check local file permissions.':
+    '無法清除本機 Qwen 憑證，請檢查檔案權限。',
+  'Could not request an authorization link. Please try signing in again.':
+    '無法申請授權連結，請重新登入。',
+  'Enter to select, ↑↓ to navigate · Esc to close':
+    '按 Enter 選取，↑↓ 切換 · Esc 關閉',
+  "If the browser didn't open, visit:": '如果瀏覽器未開啟，請前往：',
+  'Loading models from provider…': '正在從服務供應商載入模型…',
+  'Model: {{model}}': '模型：{{model}}',
+  'View Plans': '檢視方案',
+  'Opening chat.qwen.ai in your browser… Sign in there to connect Qwen Code.':
+    '正在瀏覽器中開啟 chat.qwen.ai… 請登入以連接 Qwen Code。',
+  'Opens the Qwen Code plans page in your browser':
+    '在瀏覽器中開啟 Qwen Code 方案頁面',
+  'Qwen Account with Subscription': '使用 Qwen 訂閱帳號',
+  'Qwen Code is included with Qwen Plus and Pro':
+    'Qwen Plus 和 Pro 包含 Qwen Code',
+  'Qwen Subscription': 'Qwen 訂閱',
+  'Qwen {{plan}} is active · usage is included with your plan':
+    'Qwen {{plan}} 已啟用 · 用量包含在你的方案中',
+  'Recommended models · provider list unavailable, showing built-ins':
+    '推薦模型 · 無法取得服務供應商清單，顯示內建模型',
+  'Could not list models. Enter model IDs manually.':
+    '無法取得模型清單，請手動輸入模型 ID。',
+  'Sign out': '登出',
+  'Signed in as {{email}}': '已登入 {{email}}',
+  'Signed in successfully · {{email}}': '登入成功 · {{email}}',
+  'Current plan: Qwen {{plan}}. Qwen Code is ready.':
+    '目前方案：Qwen {{plan}}，已可使用 Qwen Code',
+  'Model: {{model}}. Run /upgrade to upgrade your plan, /usage to view usage, /model to switch models, or /effort to change reasoning effort.':
+    '模型：{{model}}，輸入 /upgrade 升級方案，/usage 查看用量，/model 切換模型，/effort 修改思考強度。',
+  'Common commands: /usage   /upgrade   /model   /effort   /status   /logout':
+    '常用指令：/usage   /upgrade   /model   /effort   /status   /logout',
+  'Signed in as {{email}} (Qwen {{plan}})': '已登入 {{email}}（Qwen {{plan}}）',
+  'The network request failed or timed out.': '網路請求失敗或逾時。',
+  'The service returned an invalid response.': '服務回傳的資料格式無效。',
+  'Too many requests. Please try again later.': '請求過多，請稍後重試。',
+  'Unlock Qwen Code + Agent with Plus/Pro Plan at chat.qwen.ai':
+    '在 chat.qwen.ai 訂閱 Plus／Pro，解鎖 Qwen Code 和 Agent 能力',
+  'Your login credentials are no longer valid. Run /auth to sign in again.':
+    '登入憑證已失效，請執行 /auth 重新登入。',
+  'Switch Provider': '切換供應商',
+  'Use another account': '使用其他帳號',
+  'Waiting for sign-in…': '正在等待登入…',
+  'Waiting for your subscription to become active…': '正在等待你的訂閱生效…',
+  'You are signed out locally, but the remote session could not be revoked.':
+    '本機已登出，但未能撤銷遠端工作階段。',
+  "You're signed in with a {{plan}} account, which doesn't include Qwen Code. Choose Plus or Pro in your browser; this terminal continues automatically after you subscribe.":
+    '你目前登入的 {{plan}} 帳號未包含 Qwen Code。請在瀏覽器中選擇 Plus 或 Pro；訂閱後此終端機將自動繼續。',
+  'Your Qwen session has expired. Run /auth to sign in again.':
+    '你的 Qwen 登入已過期，請執行 /auth 重新登入。',
+  'c to copy link · Esc to cancel': '按 c 複製連結 · Esc 取消',
+  'Model: {{model}} · Run /usage to see your plan usage':
+    '模型：{{model}} · 執行 /usage 查看方案用量',
+  'Type your request, or /usage': '輸入你的請求，或 /usage',
+  'Try:': '試試：',
+  'Open Qwen subscription plans': '開啟 Qwen 訂閱方案頁',
+  'Could not open your browser. Visit {{url}}':
+    '無法開啟瀏覽器，請造訪 {{url}}',
+  'Qwen subscription plans: {{url}}': 'Qwen 訂閱方案：{{url}}',
+  'Sign out of your Qwen account': '登出 Qwen 帳號',
+  'This connection does not require /logout. Use /auth to switch model providers.':
+    '目前連線無需透過 /logout 登出。如需切換模型服務，請使用 /auth。',
+  'This command is only available with Qwen Subscription login. Use /auth to sign in to Qwen Subscription.':
+    '此命令僅適用於 Qwen 訂閱登入。如需使用 Qwen 訂閱，請透過 /auth 登入。',
+  'Wait for the current response to finish before signing out.':
+    '請等待目前回覆結束後再登出。',
+  'You are signed out, but the saved authentication selection could not be cleared.':
+    '已登出，但無法清除儲存的驗證方式。',
+  'Signed out of Qwen. Use /auth to sign in with another account.':
+    '已登出 Qwen，請使用 /auth 登入其他帳號。',
+  'Tip: Run /usage to see your plan usage.': '提示：執行 /usage 查看方案用量。',
+  'Copied to clipboard': '已複製到剪貼簿',
+  'Copy failed': '複製失敗',
+  '(API error: {{error}})': '（API 錯誤：{{error}}）',
+  'API error': 'API 錯誤',
+  '{{reason}} · retrying in {{seconds}}s · attempt {{attempt}}/{{max}}':
+    '{{reason}} · {{seconds}} 秒後重試 · 第 {{attempt}}/{{max}} 次',
+  '←/→ browse earlier answers': '←/→ 瀏覽先前的回答',
+  'c copy': 'c 複製',
+  'x clear history': 'x 清除歷史',
+  'Tip: Use /btw to ask a quick side question without interrupting the current work':
+    '提示：用 /btw 順帶問一個旁路問題，不打斷目前的工作',
+  '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
+    '（模型嘗試呼叫 {{tool}}，而沒有直接回答。請換個問法，或在主對話中提問。）',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    '用法：/hooks [list | doctor | disable <目標|--broken|--all> | enable <目標|--all> | remove <目標> [--scope <範圍>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    '沒有可重新載入的活動 hook 系統。對 hook 設定的變更將在重啟本工作階段後生效。',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    '全部 hook 開關已儲存，但其值在工作階段初始化時讀取；請重啟本工作階段以套用。',
+  'Settings could not be read; the previous hooks are still active.':
+    '無法讀取設定；先前的 hooks 仍處於活動狀態。',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    '無法讀取系統設定（{{paths}}）；其中的 hooks 保持不變，其他 hook 編輯已套用。',
+  'Settings written to {{scope}} could not be reloaded.':
+    '已寫入 {{scope}} 的設定無法重新載入。',
+  'Workspace settings are not active here; use --scope user.':
+    '工作區設定在此處未啟用；請使用 --scope user。',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    '{{scope}} 設定中未設定 {{event}} hooks。',
+  'The {{event}} definition no longer exists.': '{{event}} 定義已不存在。',
+  'Already disabled in user settings: {{key}}.':
+    '使用者設定中已停用：{{key}}。',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    '使用者設定中已停用全部 {{count}} 個損壞的 hook。',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    '在 hooks.disabled 中未找到 {{key}} 的相符項目。',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    '已保留 hooks.disabled 中的名稱項目 {{name}}：另一個 hook 仍在使用它。',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    '同一個 hook 仍在系統設定中定義並繼續執行；該檔案擁有者為管理員。',
+  'Remove: /hooks remove {{target}}': '刪除：/hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    '單一 hook 開關會持久化設定；不保證立即變更執行中的工作階段。',
+  'A target is required.': '需要指定目標。',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    '系統 Hook 位於管理員擁有的設定檔中，無法在此處刪除。',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    '完整金鑰在此範圍內符合多個 hook 定義。請以唯一 hook 名稱刪除，或編輯 settings.json。',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    '此完整 key 在不同作用域中比對到不同的 Hook 定義。請指定 --scope user 或 --scope workspace，或使用唯一名稱刪除。',
+  'Removed {{key}} from {{scope}} settings.':
+    '已從 {{scope}} 設定中刪除 {{key}}。',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '「{{target}}」符合多個 Hook：{{candidates}}',
+  'No hook matches "{{target}}".': '沒有 Hook 符合「{{target}}」。',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Hook 健康狀態：已設定 {{total}} 個，失效 {{broken}} 個，告警 {{warning}} 個。',
+  'No hook problems found.': '未發現 Hook 問題。',
+  'Disable: /hooks disable {{key}}': '停用：/hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    '停用所有失效 Hook：/hooks disable --broken',
+  'No broken hooks found.': '未發現失效的 Hook。',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    '已在使用者設定中停用 {{count}} 個失效 Hook。',
+  'A target is required, or use --broken or --all.':
+    '需要指定目標，或使用 --broken 或 --all。',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '已將 {{key}} 加入使用者設定的 hooks.disabled。',
+  'disableAllHooks set to false in user settings.':
+    '已在使用者設定中將 disableAllHooks 設為 false。',
+  'Another scope overrides disableAllHooks with false.':
+    '另一個作用域將 disableAllHooks 覆寫為 false。',
+  'disableAllHooks set to true in user settings.':
+    '已在使用者設定中將 disableAllHooks 設為 true。',
+  'Another scope still sets disableAllHooks: true.':
+    '另一個作用域仍設定了 disableAllHooks: true。',
+  'A target is required, or use --all.': '需要指定目標，或使用 --all。',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    '仍被以下作用域的 hooks.disabled 停用：{{scopes}}。',
+  'Failed to update hooks: {{error}}': '更新 Hook 失敗：{{error}}',
+  'Hook definitions reloaded.': 'Hook 定義已重新載入。',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Hook 已儲存，但重新載入失敗：{{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    '工作階段 Hook 無法切換：它們僅為本工作階段註冊。',
+  'Hook enabled in {{scopes}} settings.': '已在{{scopes}}設定中啟用該 Hook。',
+  'Hook disabled in {{scopes}} settings.': '已在{{scopes}}設定中停用該 Hook。',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    '已變更{{scopes}}設定中的 hooks.disabled。',
+  'All hooks are disabled by disableAllHooks.':
+    'disableAllHooks 已啟用，所有 Hook 均已停用。',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    '工作區未受信任：其中的 Hook 已列出但不會執行。',
+  'All hooks are still disabled by disableAllHooks: true.':
+    '所有 Hook 仍被 disableAllHooks: true 停用。',
+  'Failed to toggle hook: {{error}}': '切換 Hook 失敗：{{error}}',
+  'disabled (hooks.disabled)': '已停用（hooks.disabled）',
+  'disabled (enabled: false)': '已停用（enabled: false）',
+  'Project hook settings are not available in this session.':
+    '本工作階段無法使用專案 hook 設定。',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '此 hook 因其擴充定義中的 "enabled": false 而停用；請編輯擴充的 hooks 檔案以重新啟用。',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '此 Hook 在定義中設定了 "enabled": false；請編輯 settings.json 以重新啟用。',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '仍因其擴充定義中的 "enabled": false 而停用；請編輯擴充的 hooks 檔案以重新啟用。',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '仍被定義中的 "enabled": false 停用；請編輯 settings.json 以重新啟用。',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    '空白鍵或 d 切換 · Enter 選擇 · Esc 返回',
+  'Press Space or d to toggle this hook.': '按空白鍵或 d 切換此 Hook。',
+  'Space or d to toggle · Esc to go back': '空白鍵或 d 切換 · Esc 返回',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    '要添加或修改 Hook，請直接編輯 settings.json 或詢問 Qwen Code。',
 };

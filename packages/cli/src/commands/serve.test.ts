@@ -11,8 +11,13 @@ import * as path from 'node:path';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import yargs, { type Argv } from 'yargs';
 import {
+  DEFAULT_RING_MAX_BYTES,
+  MAX_RING_MAX_BYTES,
+} from '@qwen-code/acp-bridge/eventBus';
+import {
   maybeOpenWebShellBrowser,
   serveCommand,
+  validateHostedHarnessPullFlags,
   validateManagedLocalFlags,
   validateManagedWebFlags,
 } from './serve.js';
@@ -52,6 +57,23 @@ vi.mock('../serve/run-qwen-serve.js', () => ({
 vi.mock('../serve/managed-web-serve.js', () => ({
   runManagedWebServe: mockRunManagedWebServe,
 }));
+const mockListLanCandidates = vi.hoisted(() =>
+  vi.fn((): Array<{ interfaceName: string; address: string }> => []),
+);
+const mockListExplicitCandidates = vi.hoisted(() =>
+  vi.fn((): Array<{ interfaceName: string; address: string }> => []),
+);
+vi.mock('../serve/local-control/lan-interfaces.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../serve/local-control/lan-interfaces.js')
+    >();
+  return {
+    ...actual,
+    listLanCandidates: mockListLanCandidates,
+    listExplicitCandidates: mockListExplicitCandidates,
+  };
+});
 vi.mock('../serve/open-with-auth.js', () => ({
   applyOpenWithAuth: mockApplyOpenWithAuth,
 }));
@@ -62,7 +84,170 @@ function buildParser(): Argv {
   );
 }
 
+const sharedMocks = [
+  ['openBrowserSecurely', mockOpenBrowserSecurely],
+  ['shouldLaunchBrowser', mockShouldLaunchBrowser],
+  ['runQwenServe', mockRunQwenServe],
+  ['runManagedWebServe', mockRunManagedWebServe],
+  ['applyOpenWithAuth', mockApplyOpenWithAuth],
+  ['qrcode.generate', mockQr.generate],
+  ['qrcode.setErrorLevel', mockQr.setErrorLevel],
+  ['listLanCandidates', mockListLanCandidates],
+  ['listExplicitCandidates', mockListExplicitCandidates],
+] as const;
+
+// Catch any fire-and-forget handler continuation that invokes a shared mock
+// after its owning test body has already returned.
+async function assertNoLateSharedMockCalls(): Promise<void> {
+  const countsAtTestEnd = sharedMocks.map(([, fn]) => fn.mock.calls.length);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const lateCalls = sharedMocks.flatMap(([name, fn], index) => {
+    const delta = fn.mock.calls.length - countsAtTestEnd[index];
+    return delta > 0 ? [`${name} (+${delta})`] : [];
+  });
+  expect(
+    lateCalls,
+    `shared mock(s) called after test body returned: ${lateCalls.join(', ')}`,
+  ).toEqual([]);
+}
+
+async function startServeHandlerWithArgs(
+  args: string,
+  settle?: () => void,
+): Promise<void> {
+  const handler = serveCommand.handler;
+  if (!handler) throw new Error('serve handler missing');
+  const priorRunCalls = mockRunQwenServe.mock.calls.length;
+  const priorQrCalls = mockQr.generate.mock.calls.length;
+  const priorShouldLaunchCalls = mockShouldLaunchBrowser.mock.calls.length;
+  const priorOpenBrowserCalls = mockOpenBrowserSecurely.mock.calls.length;
+
+  const argv = buildParser().parseSync(args);
+  let handlerFailed = false;
+  let handlerError: unknown;
+  void Promise.resolve(handler(argv as Parameters<typeof handler>[0])).catch(
+    (err) => {
+      handlerFailed = true;
+      handlerError = err;
+    },
+  );
+
+  const waitForCondition = async (check: () => void) => {
+    await vi.waitFor(() => {
+      if (handlerFailed) return;
+      check();
+    });
+    if (handlerFailed) {
+      throw handlerError;
+    }
+  };
+
+  await waitForCondition(() => {
+    expect(mockRunQwenServe.mock.calls.length).toBeGreaterThan(priorRunCalls);
+  });
+
+  const lastRunResult = mockRunQwenServe.mock.results.at(-1);
+  let handle:
+    | { webShellMounted?: boolean; runtimeReady?: Promise<void> }
+    | undefined;
+  if (lastRunResult?.type === 'return') {
+    try {
+      handle = (await lastRunResult.value) as
+        | { webShellMounted?: boolean; runtimeReady?: Promise<void> }
+        | undefined;
+    } catch {
+      // Handler catch block processes the rejection and updates handlerFailed.
+    }
+  }
+  if (handlerFailed) {
+    throw handlerError;
+  }
+
+  if (argv['local-control']) {
+    await waitForCondition(() => {
+      expect(mockQr.generate.mock.calls.length).toBeGreaterThan(priorQrCalls);
+    });
+  }
+
+  const openRequested = Boolean(argv['open'] || argv['open-with-auth']);
+  if (openRequested && handle?.webShellMounted) {
+    await waitForCondition(() => {
+      expect(mockShouldLaunchBrowser.mock.calls.length).toBeGreaterThan(
+        priorShouldLaunchCalls,
+      );
+    });
+    const shouldLaunch = Boolean(
+      mockShouldLaunchBrowser.mock.results.at(-1)?.value,
+    );
+    if (shouldLaunch || argv['open-with-auth']) {
+      let runtimeReadyRejected = false;
+      try {
+        await handle.runtimeReady;
+      } catch {
+        runtimeReadyRejected = true;
+      }
+      if (shouldLaunch && !runtimeReadyRejected) {
+        await waitForCondition(() => {
+          expect(mockOpenBrowserSecurely.mock.calls.length).toBeGreaterThan(
+            priorOpenBrowserCalls,
+          );
+        });
+        const openResult = mockOpenBrowserSecurely.mock.results.at(-1);
+        if (openResult?.type === 'return') {
+          await Promise.resolve(openResult.value).catch(() => undefined);
+        }
+      } else {
+        await Promise.resolve();
+      }
+    }
+  }
+
+  if (settle) {
+    await waitForCondition(settle);
+  }
+  if (handlerFailed) {
+    throw handlerError;
+  }
+}
+
 describe('serve command args', () => {
+  afterEach(async () => {
+    await assertNoLateSharedMockCalls();
+  });
+
+  it('accepts a Conversations root without changing the supplied path', () => {
+    const root = '/persistent/Qwen Conversations ';
+    expect(
+      buildParser().parseSync(['--conversations-dir', root])[
+        'conversations-dir'
+      ],
+    ).toBe(root);
+    expect(buildParser().parseSync([])['conversations-dir']).toBeUndefined();
+    expect(() => buildParser().parseSync('--conversations-dir')).toThrow(
+      /Not enough arguments/u,
+    );
+  });
+
+  it.each([
+    ['--conversations-dir', '/srv/a', '--conversations-dir', '/srv/b'],
+    ['--conversations-dir=/srv/a', '--conversations-dir=/srv/b'],
+  ])(
+    'rejects repeated Conversations roots in %j before dispatch',
+    (...args) => {
+      const handler = vi.fn();
+      const parser = yargs([])
+        .exitProcess(false)
+        .fail(false)
+        .locale('en')
+        .command({ ...serveCommand, handler });
+
+      expect(() => parser.parseSync(['serve', ...args])).toThrow(
+        'pass --conversations-dir once.',
+      );
+      expect(handler).not.toHaveBeenCalled();
+    },
+  );
+
   it('parses and isolates the Managed Web gateway deployment options', () => {
     const parsed = buildParser().parseSync(
       '--managed-web-config /etc/qwen-web/gateway.json --hostname 0.0.0.0 --port 4171 --allow-origin https://managed.example',
@@ -83,6 +268,7 @@ describe('serve command args', () => {
     for (const flag of [
       '--managed',
       '--workspace=/run/secrets',
+      '--conversations-dir=/persistent/conversations',
       '--profile=hosted-harness',
       '--enable-session-shell',
       '--channel=telegram',
@@ -129,6 +315,31 @@ describe('serve command args', () => {
     expect(() =>
       validateManagedLocalFlags(['--managed', '--port=0', '--no-open']),
     ).not.toThrow();
+    expect(() =>
+      validateHostedHarnessPullFlags([
+        '--profile',
+        'hosted-harness',
+        '--no-web',
+      ]),
+    ).not.toThrow();
+    for (const flag of [
+      '--port',
+      '--port=4170',
+      '-p',
+      '--hostname',
+      '--hostname=127.0.0.1',
+      '--tls-cert',
+      '--tls-key',
+    ]) {
+      expect(() =>
+        validateHostedHarnessPullFlags([
+          '--profile',
+          'hosted-harness',
+          '--no-web',
+          flag,
+        ]),
+      ).toThrow(/QWEN_MANAGED_HARNESS_WORK_URL/);
+    }
     for (const flag of [
       '--workspace',
       '--max-sessions=2',
@@ -229,6 +440,37 @@ describe('serve command args', () => {
     expect(parsed['permission-response-timeout-ms']).toBe(60000);
   });
 
+  it('defaults and parses --event-ring-max-bytes', () => {
+    expect(buildParser().parseSync('')['event-ring-max-bytes']).toBe(
+      DEFAULT_RING_MAX_BYTES,
+    );
+    for (const value of [1, 1024 * 1024, MAX_RING_MAX_BYTES]) {
+      expect(
+        buildParser().parseSync(`--event-ring-max-bytes ${value}`)[
+          'event-ring-max-bytes'
+        ],
+      ).toBe(value);
+    }
+    expect(() => buildParser().parseSync('--event-ring-max-bytes')).toThrow(
+      /Not enough arguments/,
+    );
+  });
+
+  it.each([
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+    MAX_RING_MAX_BYTES + 1,
+  ])('rejects --event-ring-max-bytes=%s', (value) => {
+    expect(() =>
+      buildParser().parseSync(`--event-ring-max-bytes=${value}`),
+    ).toThrow(/eventRingMaxBytes/);
+  });
+
   it('parses --compacted-replay-max-bytes as a number', () => {
     const parsed = buildParser().parseSync(
       '--compacted-replay-max-bytes 4194304',
@@ -303,6 +545,13 @@ describe('serve command args', () => {
   it('parses --web (default true) and --no-web', () => {
     expect(buildParser().parseSync('')['web']).toBe(true);
     expect(buildParser().parseSync('--no-web')['web']).toBe(false);
+  });
+
+  it('parses --load-admission (default true) and --no-load-admission', () => {
+    expect(buildParser().parseSync('')['load-admission']).toBe(true);
+    expect(
+      buildParser().parseSync('--no-load-admission')['load-admission'],
+    ).toBe(false);
   });
 
   it('parses --open (default false)', () => {
@@ -462,9 +711,13 @@ describe('serve rate limit env parsing', () => {
     process.env = { ...originalEnv, QWEN_CODE_SUPPRESS_YOLO_WARNING: '1' };
   });
 
-  afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+  afterEach(async () => {
+    try {
+      await assertNoLateSharedMockCalls();
+    } finally {
+      process.env = originalEnv;
+      vi.restoreAllMocks();
+    }
   });
 
   async function invokeServeHandler() {
@@ -472,29 +725,6 @@ describe('serve rate limit env parsing', () => {
     if (!handler) throw new Error('serve handler missing');
     const argv = buildParser().parseSync('--rate-limit --no-web');
     await handler(argv as Parameters<typeof handler>[0]);
-  }
-
-  async function startServeHandler() {
-    const handler = serveCommand.handler;
-    if (!handler) throw new Error('serve handler missing');
-    const argv = buildParser().parseSync('--rate-limit --no-web');
-    void handler(argv as Parameters<typeof handler>[0]);
-    await vi.waitFor(() => {
-      expect(mockRunQwenServe).toHaveBeenCalled();
-    });
-  }
-
-  // Call this at most once per test: it waits on `toHaveBeenCalled()`, which a
-  // previous call in the same test already satisfies, so a second invocation
-  // returns before its own args land and assertions read the first call's.
-  async function startServeHandlerWithArgs(args: string) {
-    const handler = serveCommand.handler;
-    if (!handler) throw new Error('serve handler missing');
-    const argv = buildParser().parseSync(args);
-    void handler(argv as Parameters<typeof handler>[0]);
-    await vi.waitFor(() => {
-      expect(mockRunQwenServe).toHaveBeenCalled();
-    });
   }
 
   it.each([
@@ -524,7 +754,7 @@ describe('serve rate limit env parsing', () => {
       webShellMounted: false,
     });
 
-    await startServeHandler();
+    await startServeHandlerWithArgs('--rate-limit --no-web');
 
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -558,6 +788,41 @@ describe('serve rate limit env parsing', () => {
     ).toBe(expected);
   });
 
+  it.each([
+    ['', DEFAULT_RING_MAX_BYTES],
+    ['--event-ring-max-bytes 1048576', 1024 * 1024],
+  ] as const)(
+    'forwards the event ring byte cap %s to the daemon',
+    async (args, expected) => {
+      mockRunQwenServe.mockResolvedValueOnce({
+        url: 'http://127.0.0.1:4170/',
+        webShellMounted: false,
+      });
+      await startServeHandlerWithArgs(`--no-web ${args}`);
+      expect(mockRunQwenServe.mock.calls[0]?.[0]).toMatchObject({
+        eventRingMaxBytes: expected,
+      });
+    },
+  );
+
+  it.each([
+    ['', true],
+    ['--no-load-admission', false],
+    ['--load-admission', true],
+  ] as const)(
+    'forwards the load-admission flag %s to the daemon',
+    async (args, expected) => {
+      mockRunQwenServe.mockResolvedValueOnce({
+        url: 'http://127.0.0.1:4170/',
+        webShellMounted: false,
+      });
+      await startServeHandlerWithArgs(`--no-web ${args}`);
+      expect(mockRunQwenServe.mock.calls[0]?.[0]).toMatchObject({
+        loadAdmission: expected,
+      });
+    },
+  );
+
   it('applies authenticated open before the yargs path starts the daemon', async () => {
     let tokenAtBoot: string | undefined;
     mockRunQwenServe.mockImplementationOnce(
@@ -573,9 +838,6 @@ describe('serve rate limit env parsing', () => {
     );
 
     await startServeHandlerWithArgs('--open-with-auth');
-    // Wait out the fire-and-forget handler's browser-open phase so its
-    // openBrowserSecurely call cannot land in the next test.
-    await vi.waitFor(() => expect(mockOpenBrowserSecurely).toHaveBeenCalled());
 
     expect(mockApplyOpenWithAuth).toHaveBeenCalledWith(expect.any(Object));
     expect(tokenAtBoot).toBe('generated-token');
@@ -595,12 +857,11 @@ describe('serve rate limit env parsing', () => {
       resolvedToken: 'generated-token',
     });
 
-    await startServeHandlerWithArgs('--open-with-auth');
-    await vi.waitFor(() =>
+    await startServeHandlerWithArgs('--open-with-auth', () => {
       expect(stderrWrites.join('')).toContain(
         'http://127.0.0.1:4170/#token=generated-token',
-      ),
-    );
+      );
+    });
     expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
   });
 
@@ -615,6 +876,23 @@ describe('serve rate limit env parsing', () => {
     const options = mockRunQwenServe.mock.calls[0]?.[0];
     expect(options).not.toHaveProperty('maxJournalEvents');
     expect(options).not.toHaveProperty('maxJournalBytes');
+  });
+
+  it('forwards the explicit Conversations root to runQwenServe', async () => {
+    process.env['QWEN_CONVERSATIONS_DIR'] = '/environment/conversations';
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: false,
+    });
+    await startServeHandlerWithArgs(
+      '--conversations-dir "/persistent/Qwen Conversations" --no-web',
+    );
+    expect(mockRunQwenServe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationsDir: '/persistent/Qwen Conversations',
+      }),
+      expect.anything(),
+    );
   });
 
   it('forwards pinned journal caps to runQwenServe', async () => {
@@ -695,7 +973,6 @@ describe('serve rate limit env parsing', () => {
     await startServeHandlerWithArgs(
       '--local-control --open --port 443 --tls-cert cert.pem --tls-key key.pem',
     );
-    await vi.waitFor(() => expect(mockQr.generate).toHaveBeenCalled());
 
     const options = mockRunQwenServe.mock.calls[0]?.[0];
     expect(options).toEqual(
@@ -715,11 +992,7 @@ describe('serve rate limit env parsing', () => {
     expect(stdoutWrites.join('')).toContain('Local Control is on');
     expect(stdoutWrites.join('')).toContain('Sleep is inhibited');
     expect(stdoutWrites.join('')).toContain('Traffic is encrypted');
-    await vi.waitFor(() =>
-      expect(mockOpenBrowserSecurely).toHaveBeenCalledWith(
-        'https://127.0.0.1/',
-      ),
-    );
+    expect(mockOpenBrowserSecurely).toHaveBeenCalledWith('https://127.0.0.1/');
   });
 
   it('keeps Local Control pairing separate from the temporary primary token', async () => {
@@ -740,7 +1013,6 @@ describe('serve rate limit env parsing', () => {
     });
 
     await startServeHandlerWithArgs('--local-control --open-with-auth');
-    await vi.waitFor(() => expect(mockQr.generate).toHaveBeenCalled());
 
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({ token: 'generated-token' }),
@@ -755,6 +1027,45 @@ describe('serve rate limit env parsing', () => {
       expect.stringContaining('generated-token'),
       expect.anything(),
       expect.anything(),
+    );
+  });
+
+  it('quiesces delayed pairing and browser-open phases inside startServeHandlerWithArgs', async () => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const delay = <T>(ms: number, value: T) =>
+      new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+    const enable = vi.fn(() =>
+      delay(60, {
+        active: true,
+        url: 'http://192.168.1.20:4170/#token=pairing-token',
+        interfaceName: 'en0',
+        sleepInhibited: false,
+        encrypted: false,
+      }),
+    );
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: true,
+      resolvedToken: 'generated-token',
+      runtimeReady: delay(60, undefined),
+      getLocalControl: () => ({ enable }),
+    });
+
+    await startServeHandlerWithArgs('--local-control --open-with-auth');
+
+    expect(mockQr.generate).toHaveBeenCalledOnce();
+    expect(mockOpenBrowserSecurely).toHaveBeenCalledWith(
+      'http://127.0.0.1:4170/#token=generated-token',
+    );
+  });
+
+  it('detects shared mock calls fired after a test body returns', async () => {
+    queueMicrotask(() => {
+      mockOpenBrowserSecurely('http://127.0.0.1:4170/');
+    });
+    await expect(assertNoLateSharedMockCalls()).rejects.toThrow(
+      /openBrowserSecurely/,
     );
   });
 
@@ -778,9 +1089,6 @@ describe('serve rate limit env parsing', () => {
     await startServeHandlerWithArgs(
       '--local-control --token fixed --allow-origin http://localhost:3000 --port 0',
     );
-    // Wait out the fire-and-forget handler's pairing phase so it cannot
-    // consume the one-shot QR mock the next test installs.
-    await vi.waitFor(() => expect(mockQr.generate).toHaveBeenCalled());
 
     const options = mockRunQwenServe.mock.calls[0]?.[0];
     expect(options).toEqual(
@@ -851,6 +1159,230 @@ describe('serve rate limit env parsing', () => {
     ).rejects.toThrow('process.exit(1) called');
     expect(close).toHaveBeenCalledOnce();
     expect(mockQr.generate).not.toHaveBeenCalled();
+  });
+
+  it('marks --local-control-address as the operator explicit opt-in (#14136)', async () => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const enable = vi.fn().mockResolvedValue({
+      active: true,
+      url: 'http://203.0.113.10:4170/#token=pairing',
+      interfaceName: 'en0',
+      sleepInhibited: false,
+      encrypted: false,
+    });
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: true,
+      runtimeReady: Promise.resolve(),
+      getLocalControl: () => ({ enable }),
+    });
+
+    await startServeHandlerWithArgs(
+      '--local-control --local-control-address 203.0.113.10',
+    );
+
+    // The flag is what distinguishes the operator's explicit pick from an
+    // HTTP-posted string; the service records it as the standing grant.
+    expect(enable).toHaveBeenCalledWith({
+      address: '203.0.113.10',
+      allowExplicitAddress: true,
+    });
+  });
+
+  it('points a no-LAN-interface failure at --local-control-address (#14136)', async () => {
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    // No private candidate exists; the escape hatch is exactly the flag the
+    // CLI must name. The shared error message stays client-neutral, so the
+    // hint is added here and not in NoLanInterfaceError itself.
+    const enable = vi.fn().mockRejectedValue(
+      Object.assign(new Error('No private IPv4 address is available.'), {
+        code: 'no_lan_interface',
+      }),
+    );
+    const close = vi.fn().mockResolvedValue(undefined);
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: true,
+      runtimeReady: Promise.resolve(),
+      close,
+      getLocalControl: () => ({ enable }),
+    });
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync('--local-control');
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+
+    const stderr = stderrWrites.join('');
+    expect(stderr).toContain('No private IPv4 address is available.');
+    expect(stderr).toContain('--local-control-address');
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("lists the host's current addresses when a named address is unknown (#14136)", async () => {
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    // The named address is gone (typo, or the network changed after the hint
+    // was read): the retry must not be a blind guess. The shared error stays
+    // client-neutral; the candidate list is the CLI-only remedy, added here.
+    const enable = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(
+          new Error(
+            '203.0.113.99 is not an IPv4 address this host can expose right now.',
+          ),
+          { code: 'unknown_lan_interface' },
+        ),
+      );
+    const close = vi.fn().mockResolvedValue(undefined);
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: true,
+      runtimeReady: Promise.resolve(),
+      close,
+      getLocalControl: () => ({ enable }),
+    });
+    mockListExplicitCandidates.mockReturnValue([
+      { interfaceName: 'eth0', address: '172.21.106.31' },
+    ]);
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync(
+      '--local-control --local-control-address 203.0.113.99',
+    );
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+
+    const stderr = stderrWrites.join('');
+    expect(stderr).toContain(
+      '203.0.113.99 is not an IPv4 address this host can expose right now.',
+    );
+    expect(stderr).toContain('eth0 (172.21.106.31)');
+    expect(close).toHaveBeenCalledOnce();
+    mockListExplicitCandidates.mockReturnValue([]);
+  });
+
+  it('enumerates addresses the automatic filter excludes when a named address is unknown (#14136)', async () => {
+    // The host shapes --local-control-address was widened for — VPN-only or
+    // public-range intranet — have an EMPTY automatic candidate list; listing
+    // only that list would tell the operator nothing about what the host
+    // holds. The hint enumerates the acceptance space instead.
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    const enable = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(
+          new Error(
+            '203.0.113.99 is not an IPv4 address this host can expose right now.',
+          ),
+          { code: 'unknown_lan_interface' },
+        ),
+      );
+    const close = vi.fn().mockResolvedValue(undefined);
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: true,
+      runtimeReady: Promise.resolve(),
+      close,
+      getLocalControl: () => ({ enable }),
+    });
+    mockListLanCandidates.mockReturnValue([]);
+    mockListExplicitCandidates.mockReturnValue([
+      { interfaceName: 'en0', address: '203.0.113.10' },
+    ]);
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync(
+      '--local-control --local-control-address 203.0.113.99',
+    );
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+
+    const stderr = stderrWrites.join('');
+    expect(stderr).toContain(
+      '203.0.113.99 is not an IPv4 address this host can expose right now.',
+    );
+    expect(stderr).toContain('en0 (203.0.113.10)');
+    expect(close).toHaveBeenCalledOnce();
+    mockListExplicitCandidates.mockReturnValue([]);
+  });
+
+  it('omits the enumeration when the host has no exposable address at all (#14136)', async () => {
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    const enable = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(
+          new Error(
+            '203.0.113.99 is not an IPv4 address this host can expose right now.',
+          ),
+          { code: 'unknown_lan_interface' },
+        ),
+      );
+    const close = vi.fn().mockResolvedValue(undefined);
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: true,
+      runtimeReady: Promise.resolve(),
+      close,
+      getLocalControl: () => ({ enable }),
+    });
+    mockListLanCandidates.mockReturnValue([]);
+    mockListExplicitCandidates.mockReturnValue([]);
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync(
+      '--local-control --local-control-address 203.0.113.99',
+    );
+    await expect(
+      handler(argv as Parameters<typeof handler>[0]),
+    ).rejects.toThrow('process.exit(1) called');
+
+    const stderr = stderrWrites.join('');
+    expect(stderr).toContain(
+      '203.0.113.99 is not an IPv4 address this host can expose right now.',
+    );
+    expect(stderr).not.toContain('This host currently has');
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it('passes normalized named channels to runQwenServe', async () => {
@@ -1476,23 +2008,17 @@ describe('serve tokenQr resolution', () => {
     });
   });
 
-  afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+  afterEach(async () => {
+    try {
+      await assertNoLateSharedMockCalls();
+    } finally {
+      process.env = originalEnv;
+      vi.restoreAllMocks();
+    }
   });
 
-  async function startWith(args: string) {
-    const handler = serveCommand.handler;
-    if (!handler) throw new Error('serve handler missing');
-    const argv = buildParser().parseSync(args);
-    void handler(argv as Parameters<typeof handler>[0]);
-    await vi.waitFor(() => {
-      expect(mockRunQwenServe).toHaveBeenCalled();
-    });
-  }
-
   it('sets tokenQr from the --token-qr flag', async () => {
-    await startWith('--token-qr --no-web');
+    await startServeHandlerWithArgs('--token-qr --no-web');
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({ tokenQr: true }),
       expect.objectContaining({ updateRestartArgv: process.argv.slice(2) }),
@@ -1500,7 +2026,7 @@ describe('serve tokenQr resolution', () => {
   });
 
   it('passes an explicit --no-token-qr through as false', async () => {
-    await startWith('--no-token-qr --no-web');
+    await startServeHandlerWithArgs('--no-token-qr --no-web');
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({ tokenQr: false }),
       expect.objectContaining({ updateRestartArgv: process.argv.slice(2) }),
@@ -1508,7 +2034,7 @@ describe('serve tokenQr resolution', () => {
   });
 
   it('leaves tokenQr unset by default', async () => {
-    await startWith('--no-web');
+    await startServeHandlerWithArgs('--no-web');
     expect(mockRunQwenServe.mock.calls[0]?.[0]).not.toHaveProperty('tokenQr');
   });
 });

@@ -77,6 +77,7 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
   private readonly preparationAbort = new AbortController();
   private modification?: PendingModification;
   private readonly abortListeners = new Map<AbortSignal, () => void>();
+  private originalShellCommand?: string | null;
 
   constructor(
     private readonly owner: ExecutionTool,
@@ -88,6 +89,11 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
   setCallId(callId: string): void {
     this.callId = callId;
     this.modification = this.owner.replaceInvocation(callId, this);
+  }
+
+  setOriginalShellCommand(command: string | null): void {
+    if (this.owner.name === ToolNames.SHELL)
+      this.originalShellCommand = command;
   }
 
   release(): Promise<void> {
@@ -236,10 +242,16 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
   ): Promise<ToolResult> {
     try {
       await this.prepare(signal);
+      const effectiveCommand = (this.params as Record<string, unknown>)[
+        'command'
+      ];
       const result = await this.owner.environment.execute(
         this.id,
         signal,
         updateOutput,
+        effectiveCommand === this.originalShellCommand
+          ? undefined
+          : this.originalShellCommand,
       );
       // Worker paths belong to its filesystem, never to host artifact storage.
       return {
@@ -268,6 +280,7 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
 }
 
 class ExecutionTool extends DeclarativeTool<object, ToolResult> {
+  override readonly alwaysListsWhenToUse?: boolean;
   private readonly modifications = new Map<string, PendingModification>();
   private readonly invocations = new Map<string, ExecutionToolInvocation>();
 
@@ -293,6 +306,7 @@ class ExecutionTool extends DeclarativeTool<object, ToolResult> {
       original.alwaysLoad,
       original.searchHint,
     );
+    this.alwaysListsWhenToUse = original.alwaysListsWhenToUse;
     if (isModifiableDeclarativeTool(original)) {
       Object.defineProperty(this, 'getModifyContext', {
         value: (

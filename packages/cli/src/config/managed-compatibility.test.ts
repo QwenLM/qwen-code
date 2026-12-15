@@ -13,6 +13,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { describeTree as describeTreeUnder } from '../test-utils/describe-tree.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
+import yargs from 'yargs';
+import { acpChildExtraArgs } from '../serve/acp-child-extra-args.js';
+import {
+  DEFAULT_COMMAND_OPTIONS,
+  TOP_LEVEL_GLOBAL_OPTIONS,
+} from './top-level-options.js';
 import {
   evaluateManagedCompatibility,
   type ManagedCompatibilityRuntime,
@@ -146,13 +152,6 @@ describe('evaluateManagedCompatibility', () => {
         runtime.workspaceTrusted = false;
       },
       'the workspace is not trusted',
-    ],
-    [
-      'forwarded LSP',
-      () => {
-        runtime.forwardedArgs = ['--experimental-lsp'];
-      },
-      'the daemon enables LSP for its sessions',
     ],
     [
       'restored user questions',
@@ -300,6 +299,112 @@ describe('evaluateManagedCompatibility', () => {
     await arrange();
 
     await expect(evaluate()).resolves.toEqual({ status: 'deferred', reason });
+  });
+
+  it('certifies a forwarded LSP flag that the runtime resolves off', async () => {
+    // Only the kill switch produces this combination: the daemon still
+    // forwards `--experimental-lsp`, but every child inherits
+    // QWEN_CODE_DISABLE_LSP and resolves LSP off, so deferring would strand
+    // the session for a capability that will not start.
+    runtime.forwardedArgs = ['--experimental-lsp'];
+    runtime = {
+      ...runtime,
+      environment: {
+        ...runtime.environment,
+        QWEN_CODE_DISABLE_LSP: '1',
+      },
+    };
+
+    await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+  });
+
+  it('classifies an OpenAI logging directory option without admitting injected or unknown arguments', async () => {
+    const unknownArg = {
+      status: 'unknown',
+      reason: 'the daemon forwards an argument the evaluation does not know',
+    };
+    runtime.forwardedArgs = [
+      `--openai-logging-dir=${path.join(root, 'session-openai-logs')}`,
+    ];
+    await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+
+    runtime.forwardedArgs = ['--openai-logging-dir=--yolo'];
+    await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+
+    runtime.forwardedArgs = [
+      '--openai-logging-dir',
+      path.join(root, 'session-openai-logs'),
+    ];
+    await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+
+    for (const rejected of [
+      ['--openai-logging-dir'],
+      ['--openai-logging-dir='],
+      ['--openai-logging-dir', ''],
+      ['--openai-logging-dir', '--yolo'],
+      ['--openai-logging-dir', '-logs'],
+      [
+        `--openai-logging-dir=${path.join(root, 'session-openai-logs')}`,
+        '--managed-extensions',
+      ],
+    ]) {
+      runtime.forwardedArgs = rejected;
+      await expect(evaluate()).resolves.toEqual(unknownArg);
+    }
+
+    for (const dirValue of ['--yolo', '-logs']) {
+      const forwarded = acpChildExtraArgs({ openaiLoggingDir: dirValue });
+      expect(forwarded).toEqual([`--openai-logging-dir=${dirValue}`]);
+      const parsed = yargs(['--acp', ...(forwarded ?? [])])
+        .options(TOP_LEVEL_GLOBAL_OPTIONS)
+        .options(DEFAULT_COMMAND_OPTIONS)
+        .strict()
+        .exitProcess(false)
+        .fail((msg) => {
+          throw new Error(msg);
+        })
+        .parseSync() as Record<string, unknown>;
+      expect(parsed['openaiLoggingDir']).toBe(dirValue);
+      expect(parsed['yolo']).not.toBe(true);
+    }
+  });
+
+  it('defers when a user-scoped setting enables LSP', async () => {
+    writeJson(userSettings(), { tools: { lspEnabled: true } });
+
+    await expect(evaluate()).resolves.toEqual({
+      status: 'deferred',
+      reason: 'the daemon enables LSP for its sessions',
+    });
+  });
+
+  it('defers when the runtime environment enables LSP', async () => {
+    runtime = {
+      ...runtime,
+      environment: {
+        ...runtime.environment,
+        QWEN_CODE_ENABLE_LSP: '1',
+      },
+    };
+
+    await expect(evaluate()).resolves.toEqual({
+      status: 'deferred',
+      reason: 'the daemon enables LSP for its sessions',
+    });
+  });
+
+  it('re-reads LSP enablement after the settings file changes', async () => {
+    // A daemon caches nothing between evaluations: a settings write that
+    // arrives after the runtime was constructed must be seen by the next
+    // selection, not only by the next process.
+    await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+
+    writeJson(userSettings(), { tools: { lspEnabled: true } });
+
+    await expect(evaluate()).resolves.toEqual({
+      status: 'deferred',
+      reason: 'the daemon enables LSP for its sessions',
+    });
   });
 
   it('defers plan mode requested by the session', async () => {

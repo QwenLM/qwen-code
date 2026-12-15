@@ -5,7 +5,79 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { matchesToolPattern } from './rule-parser.js';
+import {
+  buildPermissionRules,
+  matchesPathPattern,
+  matchesToolPattern,
+  splitCompoundCommandSegments,
+} from './rule-parser.js';
+import type { CompoundCommandSegment } from './rule-parser.js';
+
+describe('root directory permissions', () => {
+  it.each([
+    ['read_file', '/notes.txt'],
+    ['list_directory', '/'],
+    ['read_file', '/a/../notes.txt'],
+    ['list_directory', '/./'],
+    ['read_file', 'D:\\notes.txt'],
+    ['read_file', 'D:/notes.txt'],
+    ['glob', 'D:\\'],
+  ])('does not persist %s on %s', (toolName, filePath) => {
+    expect(buildPermissionRules({ toolName, filePath })).toEqual([]);
+  });
+
+  it.each([
+    ['///**', '/'],
+    ['//D://**', 'D:/'],
+    ['D:\\/**', 'D:/'],
+  ])('ignores legacy %s for allows only', (pattern, root) => {
+    expect(matchesPathPattern(pattern, root, '/p', '/p')).toBe(false);
+    expect(matchesPathPattern(pattern, root, '/p', '/p', 'canonical')).toBe(
+      true,
+    );
+  });
+
+  it('keeps explicit whole-volume patterns and ordinary directories', () => {
+    expect(matchesPathPattern('//**', '/notes.txt', '/p', '/p')).toBe(true);
+    expect(matchesPathPattern('//D:/**', 'D:/notes.txt', '/p', '/p')).toBe(
+      true,
+    );
+    expect(
+      buildPermissionRules({
+        toolName: 'read_file',
+        filePath: '/docs/notes.txt',
+      }),
+    ).toEqual(['Read(//docs/**)']);
+  });
+});
+
+// A lone CR right after a clobber operator is the whole redirect target: bash
+// writes a file named `\r`, so the CR stays in the segment instead of being
+// dropped as a line ending. `1>|` and `2>|` name it exactly as `>|` does.
+describe('splitCompoundCommandSegments', () => {
+  it.each<[title: string, command: string, expected: CompoundCommandSegment[]]>(
+    [
+      [
+        '1>|',
+        'cat 1>|\r\necho hi',
+        [
+          { command: 'cat 1>|\r', terminator: '\n' },
+          { command: 'echo hi', terminator: '' },
+        ],
+      ],
+      [
+        '2>|',
+        'cat 2>|\r\necho hi',
+        [
+          { command: 'cat 2>|\r', terminator: '\n' },
+          { command: 'echo hi', terminator: '' },
+        ],
+      ],
+    ],
+  )('keeps the CR target behind %s', (_title, command, expected) => {
+    expect(splitCompoundCommandSegments(command)).toEqual(expected);
+  });
+});
 
 // The predicate a subagent's declaration filter applies to each deny entry,
 // and that callers predicting the filter share.

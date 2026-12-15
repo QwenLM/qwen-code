@@ -12,9 +12,58 @@
 // process cannot see, so composing a link there could point away from the
 // host the write actually took.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { githubReader } from './github.js';
-import { getGhHost, setGhHost } from '../gh.js';
+import { getGhHost, gh, ghApi, setGhHost } from '../gh.js';
+
+vi.mock('../gh.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../gh.js')>()),
+  gh: vi.fn(),
+  ghApi: vi.fn(),
+}));
+
+describe('githubReader.getFetchMeta', () => {
+  const view = {
+    headRefName: 'feature',
+    headRefOid: 'head-sha',
+    baseRefName: 'main',
+    additions: 7,
+    deletions: 3,
+    changedFiles: 2,
+    isCrossRepository: true,
+    body: 'PR body',
+  };
+
+  beforeEach(() => {
+    vi.mocked(gh).mockImplementation((...args) => {
+      if (args.at(-1)?.split(',').includes('authorAssociation')) {
+        throw new Error('Unknown JSON field: "authorAssociation"');
+      }
+      return JSON.stringify(view);
+    });
+    vi.mocked(ghApi).mockReset();
+  });
+
+  it('reads the author association from REST and preserves PR view metadata', () => {
+    vi.mocked(ghApi).mockReturnValue({ author_association: ' COLLABORATOR ' });
+
+    expect(githubReader.getFetchMeta(19881, 'QwenLM/qwen-code')).toEqual({
+      ...view,
+      authorAssociation: 'COLLABORATOR',
+    });
+    expect(ghApi).toHaveBeenCalledWith('repos/QwenLM/qwen-code/pulls/19881');
+  });
+
+  it.each([null, {}, { author_association: ' ' }])(
+    'leaves the author association unknown when REST returns %j',
+    (response) => {
+      vi.mocked(ghApi).mockReturnValue(response);
+      expect(githubReader.getFetchMeta(19881, 'QwenLM/qwen-code')).toEqual(
+        view,
+      );
+    },
+  );
+});
 
 describe('githubReader.composeUrl', () => {
   let savedEnvHost: string | undefined;

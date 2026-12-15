@@ -4,9 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+  onTestFinished,
+} from 'vitest';
 import { cleanup } from 'ink-testing-library';
-import { HookEventName } from '@qwen-code/qwen-code-core';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HooksManagementDialog } from './HooksManagementDialog.js';
 import { renderWithProviders } from '../../../test-utils/render.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
@@ -44,6 +52,8 @@ function disabledHooksConfig(): ReturnType<typeof useConfig> {
       })),
     })),
     getSessionId: vi.fn(() => 'test-session-id'),
+    isProjectHooksPendingApproval: vi.fn(() => false),
+    isProjectHooksRejected: vi.fn(() => false),
   } as unknown as ReturnType<typeof useConfig>;
 }
 
@@ -90,6 +100,8 @@ vi.mock('../../contexts/ConfigContext.js', async (importOriginal) => {
         })),
       })),
       getSessionId: vi.fn(() => 'test-session-id'),
+      isProjectHooksPendingApproval: vi.fn(() => false),
+      isProjectHooksRejected: vi.fn(() => false),
     })),
   };
 });
@@ -129,19 +141,14 @@ vi.mock('../../semantic-colors.js', () => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: vi.fn(() => ({
-      log: vi.fn(),
-      debug: vi.fn(),
-      warn: vi.fn(),
-      error: vi.fn(),
-    })),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: vi.fn(() => ({
+    log: vi.fn(),
+    debug: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  })),
+}));
 
 function createKey(name: string, sequence = ''): Key {
   return {
@@ -154,11 +161,18 @@ function createKey(name: string, sequence = ''): Key {
   };
 }
 
-function mockSettingsHooks(userHooks: Record<string, unknown>): void {
+function mockSettingsHooks(
+  userHooks: Record<string, unknown>,
+  workspaceHooks: Record<string, unknown> = {},
+): void {
   mockedUseSettings.mockReturnValue({
     forScope: vi.fn((scope: SettingScope) => ({
       settings:
-        scope === SettingScope.User ? { hooks: userHooks } : { hooks: {} },
+        scope === SettingScope.User
+          ? { hooks: userHooks }
+          : scope === SettingScope.Workspace
+            ? { hooks: workspaceHooks }
+            : { hooks: {} },
     })),
   } as unknown as ReturnType<typeof useSettings>);
 }
@@ -235,7 +249,9 @@ describe('HooksManagementDialog', () => {
         );
 
         await vi.waitFor(() => {
-          expect(lastFrame()).toContain('This menu is read-only.');
+          expect(lastFrame()).toContain(
+            'To add or modify hooks, edit settings.json directly',
+          );
         });
         expect(lastFrame()).not.toContain('Reopen this menu');
       },
@@ -314,6 +330,44 @@ describe('HooksManagementDialog', () => {
     pressKey('escape', '\x1b');
     await vi.waitFor(() => {
       expect(lastFrame()).toContain('PreToolUse - Matchers');
+    });
+  });
+
+  it('lists an exec-form command hook with its args and marks invalid args as skipped', async () => {
+    mockSettingsHooks({
+      PreToolUse: [
+        {
+          matcher: 'Bash',
+          hooks: [
+            { type: 'command', command: 'node', args: ['check.js'] },
+            { type: 'command', command: 'python3', args: 'check.py' },
+          ],
+        },
+      ],
+    });
+
+    const { lastFrame } = renderWithProviders(
+      <HooksManagementDialog onClose={mockOnClose} />,
+    );
+
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('2 hooks configured');
+    });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('[User] Bash');
+    });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('[command] node check.js');
+      expect(lastFrame()).toContain(
+        '[command] skipped (invalid args) · python3',
+      );
+    });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('Hook details');
+      expect(lastFrame()).toContain('node check.js');
     });
   });
 
@@ -412,6 +466,103 @@ describe('HooksManagementDialog', () => {
     await vi.waitFor(() => {
       expect(lastFrame()).toContain('Hook details');
       expect(lastFrame()).toContain('echo stop two');
+    });
+  });
+
+  it.each([
+    [false, 'approved)'],
+    [true, 'rejected)'],
+  ])(
+    'marks withheld project hooks (rejected: %s) as %s',
+    async (rejected, label) => {
+      const defaultConfig = mockedUseConfig.getMockImplementation();
+      onTestFinished(() => {
+        mockedUseConfig.mockImplementation(defaultConfig!);
+      });
+      mockedUseConfig.mockImplementation(
+        () =>
+          ({
+            ...disabledHooksConfig(),
+            getDisableAllHooks: vi.fn(() => false),
+            isProjectHooksPendingApproval: vi.fn(() => true),
+            isProjectHooksRejected: vi.fn(() => rejected),
+          }) as unknown as ReturnType<typeof useConfig>,
+      );
+      mockSettingsHooks(
+        {},
+        {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [{ type: 'command', command: './repo-hook.sh' }],
+            },
+          ],
+        },
+      );
+
+      const { lastFrame } = renderWithProviders(
+        <HooksManagementDialog onClose={mockOnClose} />,
+      );
+      await vi.waitFor(() => {
+        expect(lastFrame()).toContain('Hooks');
+      });
+      pressKey('return');
+      await vi.waitFor(() => {
+        expect(lastFrame()).toContain('Bash');
+      });
+      pressKey('return');
+
+      await vi.waitFor(() => {
+        expect(lastFrame()).toContain('./repo-hook.sh');
+        expect(lastFrame()).toContain('Local Settings · disabled');
+        expect(lastFrame()).toContain(label);
+      });
+    },
+  );
+
+  it('marks project hooks disabled when an ungated session lacks folder trust', async () => {
+    const defaultConfig = mockedUseConfig.getMockImplementation();
+    onTestFinished(() => {
+      mockedUseConfig.mockImplementation(defaultConfig!);
+    });
+    mockedUseConfig.mockImplementation(
+      () =>
+        ({
+          ...disabledHooksConfig(),
+          getDisableAllHooks: vi.fn(() => false),
+          isProjectHooksPendingApproval: vi.fn(() => false),
+          isProjectHooksRejected: vi.fn(() => false),
+          getProjectHooks: vi.fn(() => undefined),
+        }) as unknown as ReturnType<typeof useConfig>,
+    );
+    mockSettingsHooks(
+      {},
+      {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [{ type: 'command', command: './repo-hook.sh' }],
+          },
+        ],
+      },
+    );
+
+    const { lastFrame } = renderWithProviders(
+      <HooksManagementDialog onClose={mockOnClose} />,
+    );
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('Hooks');
+    });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('Bash');
+    });
+    pressKey('return');
+
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('./repo-hook.sh');
+      expect(lastFrame()).toContain('Local Settings · disabled');
+      expect(lastFrame()).not.toContain('not approved');
     });
   });
 });

@@ -7,6 +7,71 @@
 // Chinese translations for Qwen Code CLI
 
 export default {
+  user: '用户',
+  assistant: '助手',
+  thinking: '思考',
+  task: '任务',
+  compaction: '压缩',
+  info: '信息',
+  warning: '警告',
+  retry: '重试',
+  'stop-hook': '停止钩子',
+  'away-recap': '离开摘要',
+  'user-shell': '用户命令',
+  advisor: '顾问',
+  'arena-agent': '竞技场智能体',
+  'arena-session': '竞技场会话',
+  goal: '目标',
+  'Protected input': '受保护的输入',
+  'Focused input. Cursor: {{position}}': '输入已聚焦。光标：{{position}}',
+  'Unfocused input.': '输入未聚焦。',
+  'Focused Prompt: {{value}}': '已聚焦的提示输入：{{value}}',
+  'Prompt: {{value}}': '提示输入：{{value}}',
+  'Focused Input: {{value}}': '已聚焦的输入：{{value}}',
+  'Input: {{value}}': '输入：{{value}}',
+  'Placeholder: {{value}}': '占位提示：{{value}}',
+  'Cursor: {{position}}': '光标：{{position}}',
+  'Selected {{value}}': '已选择 {{value}}',
+  'Disabled {{value}}': '已禁用 {{value}}',
+  'Focused Toggle on: {{value}}': '已聚焦，开关已开启：{{value}}',
+  'Focused Toggle off: {{value}}': '已聚焦，开关已关闭：{{value}}',
+  'Toggle on: {{value}}': '开关已开启：{{value}}',
+  'Toggle off: {{value}}': '开关已关闭：{{value}}',
+  'Conversation cleared.': '对话已清空。',
+  '{{role}}: {{value}}': '{{role}}：{{value}}',
+  'Revision {{value}}': '修订 {{value}}',
+  Dialog: '对话框',
+  'Dialog closed. Focus: prompt.': '对话框已关闭。焦点：提示输入。',
+  'Dialog closed.': '对话框已关闭。',
+  'Waiting for confirmation': '等待确认',
+  'Working. Escape to cancel.': '处理中。按 Escape 取消。',
+  'History items {{start}}-{{end}} of {{total}}':
+    '历史记录 {{start}}-{{end}}，共 {{total}} 条。',
+  'Worktree: {{value}}': '工作树：{{value}}',
+  'Workflow mode: on': '工作流模式：已开启',
+  'Workflow mode: on (unavailable)': '工作流模式：已开启（不可用）',
+  'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.':
+    '按 Shift+上/下或 PageUp/PageDown 阅读历史；按 Ctrl+Home/End 跳到最早/最新。',
+  "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
+    '周额度已用完{{reset}}。您可以等待额度恢复，或运行 /upgrade 升级套餐以获取更多额度。',
+  "You've used up your weekly credits.{{reset}} Please try again after the reset.":
+    '周额度已用完{{reset}}，请在额度恢复后重试。',
+  "You've used up your credits.{{reset}} Please try again after the reset.":
+    '额度已用完{{reset}}，请在额度恢复后重试。',
+  ' Your credits are expected to reset in {{time}}.':
+    '，预计将于{{time}}后恢复',
+  '{{days}} and {{hours}}': '{{days}} {{hours}}',
+  '1 day': '1天',
+  '{{count}} days': '{{count}}天',
+  '1 hour': '1小时',
+  '{{count}} hours': '{{count}}小时',
+  Retry: '重试',
+  'Connecting…': '正在连接…',
+  'Loading models from provider…': '正在加载服务商模型…',
+  'Could not list models. Enter model IDs manually.':
+    '无法获取模型列表，请手动填写模型 ID。',
+  'Recommended models · provider list unavailable, showing built-ins':
+    '推荐模型 · 无法获取服务商列表，显示内置模型',
   'Generated UI': 'Generated UI 生成式界面',
   'Enable bundled Generated UI in supported local sessions. Restart the owning session to apply changes.':
     '在受支持的本地会话中启用内置 Generated UI。重新创建所属会话后生效。',
@@ -199,6 +264,7 @@ export default {
   'toolDisplayName.RecordSource': '记录来源',
   'toolDisplayName.ReportFindings': '上报评审发现',
   'toolDisplayName.DisplayImage': '显示图片',
+  'toolDisplayName.PruneToolResult': '精简工具结果',
   'toolDisplayName.Skill': '技能',
   'toolDisplayName.EnterPlanMode': '进入计划模式',
   'toolDisplayName.ExitPlanMode': '退出计划模式',
@@ -207,12 +273,16 @@ export default {
   'toolDisplayName.ListFiles': '列出文件',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': '询问用户',
+  'toolDisplayName.AskUserQuestionAsync': '异步询问用户',
+  'toolDisplayName.WaitForUserInput': '等待用户回复',
   'toolDisplayName.CronCreate': '创建定时任务',
   'toolDisplayName.CronList': '定时任务列表',
   'toolDisplayName.CronDelete': '删除定时任务',
   'toolDisplayName.AutofixPr': 'PR 自动修复',
   'toolDisplayName.LoopWakeup': '循环唤醒',
   'toolDisplayName.CreateSubSession': '创建子会话',
+  'toolDisplayName.ListSubSessions': '列出子会话',
+  'toolDisplayName.WaitSubSessions': '等待子会话',
   'toolDisplayName.ListAgents': '列出 Agent',
   'toolDisplayName.TaskCreate': '创建任务',
   'toolDisplayName.TaskUpdate': '更新任务',
@@ -341,6 +411,7 @@ export default {
   Auth: '认证',
   Model: '模型',
   'Fast Model': '快速模型',
+  'Agent Loop': 'Agent 循环',
   Sandbox: '沙箱',
   'Session ID': '会话 ID',
   'Base URL': 'Base URL',
@@ -358,6 +429,8 @@ export default {
   'Open the skills panel (browse, search, toggle, pick).':
     '打开技能面板（浏览、搜索、启停、选择）。',
   'Move this session to a new working directory': '将此会话移动到新的工作目录',
+  'Wait for background agents to finish or stop them in /tasks before changing directories.':
+    '请等待后台智能体完成，或在 /tasks 中停止它们后再切换目录。',
   // SkillsManagerDialog (`/skills` 弹出的面板)
   'Manage Skills': '管理技能',
   'Skills configuration saved.': '技能配置已保存。',
@@ -688,6 +761,9 @@ export default {
   'Stopped because': '停止原因',
   'Version:': '版本：',
   'Status:': '状态：',
+  'Key:': '键：',
+  'Mute:': '静音：',
+  'Health:': '健康：',
   'Are you sure you want to uninstall extension "{{name}}"?':
     '确定要卸载扩展 "{{name}}" 吗？',
   'This action cannot be undone.': '此操作无法撤销。',
@@ -755,10 +831,15 @@ export default {
   // ============================================================================
   // Settings Labels
   // ============================================================================
-  'Code Mode Only (Experimental)': '仅代码模式（实验性）',
+  'Tool Mode': '工具调用模式',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    '直接调用工具，每次 exec 使用新的 JavaScript 沙箱，或在主会话的多次 exec 调用之间保留 JavaScript 变量。 安全模式和精简模式使用直接调用。',
+  Direct: '直接调用',
+  'Code Mode': '代码模式',
+  'Persistent REPL': '持久化 REPL',
   'Mods (Experimental)': 'Mods（实验性）',
-  'Enable experimental Mods from enabled extensions in trusted local terminal and headless sessions. Restart required.':
-    '在受信任的本地交互终端和无界面会话中加载已启用扩展的实验性 Mods。修改后需重启。',
+  'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
+    '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
   'Vim Mode': 'Vim 模式',
   'Attribution: commit': '署名：提交',
   'Terminal Bell Notification': '终端响铃通知',
@@ -769,6 +850,7 @@ export default {
   'Debug Keystroke Logging': '调试按键记录',
   'Language: UI': '语言：界面',
   'Language: Model': '语言：模型',
+  'Language: Display Translation': '语言：显示翻译',
   'Output Format': '输出格式',
   'Hide Window Title': '隐藏窗口标题',
   'Show Status in Title': '在标题中显示状态',
@@ -787,7 +869,6 @@ export default {
   'Screen Reader Mode': '屏幕阅读器模式',
   'Max Session Turns': '最大会话轮次',
   'Skip Next Speaker Check': '跳过下一个说话者检查',
-  'Skip Loop Detection': '跳过循环检测',
   'Skip Startup Context': '跳过启动上下文',
   'Enable OpenAI Logging': '启用 OpenAI 日志',
   'OpenAI Logging Directory': 'OpenAI 日志目录',
@@ -1023,6 +1104,7 @@ export default {
     '扩展 "{{name}}" 没有可配置的设置。',
   'Settings for "{{name}}":': '"{{name}}" 的设置：',
   '(workspace)': '（工作区）',
+  '(workspace default)': '（工作区默认）',
   '(user)': '（用户）',
   '[not set]': '［未设置］',
   '[value stored in keychain]': '［值存储在钥匙串中］',
@@ -1083,8 +1165,11 @@ export default {
   // ============================================================================
   'Manage Qwen Code hooks': '管理 Qwen Code Hook',
   'List all configured hooks': '列出所有已配置的 Hook',
+  'No hooks were loaded.': '未加载任何 Hook。',
+  'skipped (invalid args)': '已跳过（args 无效）',
   // Hooks - Dialog
   Hooks: 'Hook',
+  'A hook stopped the turn: {{reason}}': 'Hook 已结束本轮对话：{{reason}}',
   'Loading hooks...': '正在加载 Hook...',
   'Error loading hooks:': '加载 Hook 出错：',
   'Press Escape to close': '按 Escape 关闭',
@@ -1097,8 +1182,6 @@ export default {
   'No hook events found.': '未找到 Hook 事件。',
   '{{count}} hook configured': '{{count}} 个 Hook 已配置',
   '{{count}} hooks configured': '{{count}} 个 Hook 已配置',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    '此菜单为只读。要添加或修改 Hook，请直接编辑 settings.json 或询问 Qwen Code。',
   'Reopen this menu to reload hook definitions.':
     '重新打开此菜单可重新加载 Hook 定义。',
   'Hook controls and HTTP security settings require a restart.':
@@ -1344,6 +1427,26 @@ export default {
   'Usage: /forget <memory text to remove>': '用法：/forget <要删除的记忆文本>',
   'No managed auto-memory entries matched: {{query}}':
     '没有匹配的托管自动记忆条目：{{query}}',
+  'Bind a GitHub pull request to this session':
+    '将 GitHub 拉取请求绑定到本会话',
+  'Usage: /pr <number | url>': '用法：/pr <编号 | url>',
+  'No PRs bound to this session.': '本会话尚未绑定 PR。',
+  'Bound PRs: {{list}}': '已绑定 PR：{{list}}',
+  'Invalid PR reference. Usage: /pr <number | url>':
+    '无效的 PR 引用。用法：/pr <编号 | url>',
+  'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
+    '无法通过 gh 解析 PR #{{number}}。请改用完整 PR URL。',
+  'Bound PR #{{number}} to this session: {{url}}':
+    '已将 PR #{{number}} 绑定到本会话：{{url}}',
+  'PR #{{number}} is already bound to this session: {{url}}':
+    'PR #{{number}} 已绑定到本会话：{{url}}',
+  'Failed to bind PR #{{number}}.': '绑定 PR #{{number}} 失败。',
+  'Failed to bind PR #{{number}}: {{message}}':
+    '绑定 PR #{{number}} 失败：{{message}}',
+  'Could not read the PR bindings for this session.':
+    '无法读取本会话的 PR 绑定。',
+  'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
+    'GitHub CLI (gh) 不可用或超时。请改用完整 PR URL 直接绑定。',
   'Consolidate managed auto-memory topic files.': '整理托管自动记忆主题文件',
   'Import MCP servers from Claude configs': '从 Claude 配置导入 MCP 服务器',
   'Open MCP management dialog': '打开 MCP 管理对话框',
@@ -1392,8 +1495,14 @@ export default {
   'disabled (bare mode)': '已禁用（精简模式）',
   'disabled (safe mode)': '已禁用（安全模式）',
   'disabled (disableAllHooks)': '已禁用（disableAllHooks）',
+  'disabled (not approved)': '已禁用（未批准）',
+  'disabled (rejected)': '已禁用（已拒绝）',
   'disabled (folder not trusted)': '已禁用（文件夹未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（设置中持久禁用，修改设置后重载恢复）',
   'disabled (turned off for this session)': '已禁用（本会话中已关闭）',
+  'disabled (auto-muted after repeated failures)':
+    '已禁用（连续失败后本会话自动静音）',
   'Server:': '服务器：',
   'Error:': '错误：',
   tool: '工具',
@@ -1543,6 +1652,7 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     '在 settings.modelProviders 中配置模型并确保设置了所需的环境变量。在交互模式下，运行 /auth 配置或切换 provider，或运行 /model --compaction（不带模型参数）从已配置的模型中选择。',
   'Voice Model': '语音模型',
+  'No voice detected. Please start speaking': '暂未检测到声音，请开始说话。',
   'Selected voice model is unavailable.': '所选语音模型不可用。',
   'Selected image model is unavailable.': '所选图像模型不可用。',
   "Voice model '{{model}}' is configured more than once. Remove duplicate model ids before selecting it for voice transcription.":
@@ -1620,6 +1730,8 @@ export default {
     '由于压缩摘要被截断，无法压缩聊天历史。',
   'Could not compress chat history due to an API error.':
     '由于 API 错误，无法压缩聊天历史。',
+  'Could not compress chat history because it is too large for the context window.':
+    '聊天历史过大，超出上下文窗口，无法压缩。',
   // ============================================================================
   // Commands - Directory
   // ============================================================================
@@ -1731,6 +1843,50 @@ export default {
     '基于浏览器的第三方提供商认证（例如 OpenRouter、ModelScope）',
   'Authentication is enforced to be {{enforcedType}}, but you are currently using {{currentType}}.':
     '认证方式被强制设置为 {{enforcedType}}，但您当前使用的是 {{currentType}}',
+  'Qwen Subscription': 'Qwen Subscription',
+  'Qwen Account with Subscription': 'Qwen 会员账号',
+  'Unlock Qwen Code + Agent with Plus/Pro Plan at chat.qwen.ai':
+    '在 chat.qwen.ai 订阅 Plus/Pro，解锁 Qwen Code 和 Agent 能力',
+  'Your login credentials are no longer valid. Run /auth to sign in again.':
+    '登录凭证已失效，请运行 /auth 重新登录。',
+  'Opening chat.qwen.ai in your browser… Sign in there to connect Qwen Code.':
+    '正在浏览器中打开 chat.qwen.ai… 请在那里登录以连接 Qwen Code。',
+  "If the browser didn't open, visit:": '如果浏览器未打开，请访问：',
+  'Waiting for sign-in…': '正在等待登录…',
+  'c to copy link · Esc to cancel': '按 c 复制链接 · 按 Esc 取消',
+  'Authentication timed out. Please try again or select a different authentication method.':
+    '身份验证超时。请重试或选择其他身份验证方式。',
+  'Signed in as {{email}}': '已登录为 {{email}}',
+  'Signed in successfully · {{email}}': '登录成功 · {{email}}',
+  'Current plan: Qwen {{plan}}. Qwen Code is ready.':
+    '当前套餐：Qwen {{plan}}，已可使用 Qwen Code',
+  'Model: {{model}}. Run /upgrade to upgrade your plan, /usage to view usage, /model to switch models, or /effort to change reasoning effort.':
+    '模型：{{model}}，输入 /upgrade 升级套餐，/usage 查看用量，/model 切换模型，/effort 修改思考强度。',
+  'Common commands: /usage   /upgrade   /model   /effort   /status   /logout':
+    '常用命令：/usage   /upgrade   /model   /effort   /status   /logout',
+  'Signed in as {{email}} (Qwen {{plan}})':
+    '已登录为 {{email}}（Qwen {{plan}}）',
+  'Qwen {{plan}} is active · usage is included with your plan':
+    'Qwen {{plan}} 已生效 · 用量包含在你的套餐中',
+  'Model: {{model}}': '模型：{{model}}',
+  'Qwen Code is included with Qwen Plus and Pro':
+    'Qwen Plus 和 Pro 包含 Qwen Code',
+  "You're signed in with a {{plan}} account, which doesn't include Qwen Code. Choose Plus or Pro in your browser; this terminal continues automatically after you subscribe.":
+    '你已使用 {{plan}} 账号登录，该账号不包含 Qwen Code。请在浏览器中选择 Plus 或 Pro；订阅后此终端将自动继续。',
+  'Waiting for your subscription to become active…': '正在等待你的订阅生效…',
+  'Your Qwen session has expired. Run /auth to sign in again.':
+    '你的 Qwen 登录已过期，请运行 /auth 重新登录。',
+  'Checking your subscription…': '正在检查你的订阅…',
+  'Retry Connection': '重试',
+  'View Plans': '查看套餐',
+  'Opens the Qwen Code plans page in your browser':
+    '在浏览器中打开 Qwen Code 套餐页',
+  'Switch Provider': '切换供应商',
+  'Use another account': '使用其他账号',
+  'Choose another model provider': '选择其他模型供应商',
+  'Sign out': '退出登录',
+  'Enter to select, ↑↓ to navigate · Esc to close':
+    '按 Enter 选择，↑↓ 切换 · 按 Esc 关闭',
   'Qwen OAuth Authentication': 'Qwen OAuth 认证',
   'Please visit this URL to authorize:': '请访问此 URL 进行授权：',
   'Waiting for authorization': '等待授权中',
@@ -1741,9 +1897,6 @@ export default {
   'Press any key to return to authentication type selection.':
     '按任意键返回认证类型选择',
   'Waiting for Qwen OAuth authentication...': '正在等待 Qwen OAuth 认证...',
-  'Authentication timed out. Please try again.': '认证超时。请重试。',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    '正在等待认证...（按 ESC 或 CTRL+C 取消）',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     '缺少 OpenAI 兼容认证的 API Key。请设置 settings.security.auth.apiKey 或设置 {{envKeyHint}} 环境变量。',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1785,6 +1938,18 @@ export default {
     '当前语音模型：{{voiceModel}}\n使用 "/model --voice <model-id>" 设置语音模型。',
   'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.':
     '当前视觉模型：{{visionModel}}\n使用 "/model --vision <model-id>" 设置视觉桥接模型。',
+  'Set the vision bridge timeout in seconds (use with --vision)':
+    '设置视觉桥接超时（秒，配合 --vision 使用）',
+  '--timeout can only be used with --vision.':
+    '--timeout 只能与 --vision 一起使用。',
+  'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.':
+    '无效的 --timeout 值 "{{value}}"。请使用正整数秒数，例如 60、60s 或 90000ms。',
+  'Vision bridge timeout: {{timeout}}': '视觉桥接超时：{{timeout}}',
+  'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.':
+    '已保存视觉桥接超时 {{timeout}}{{scope}}。更高优先级的设置使实际超时为 {{effectiveTimeout}}。',
+  'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.':
+    '视觉桥接超时：{{timeout}}\n使用 "/model --vision --timeout <seconds>" 修改。',
+  '{{timeout}} (default)': '{{timeout}}（默认）',
   'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.':
     '当前图像模型：{{imageModel}}\n使用 "/model --image <model-id>" 设置图像生成模型。',
   'Compaction model override cleared': '压缩模型覆盖已清除',
@@ -1964,6 +2129,8 @@ export default {
     '对话太长？用 /compress 总结历史，释放上下文。',
   'Show context window usage breakdown. Use "/context detail" for per-item breakdown.':
     '显示上下文窗口使用情况明细。使用 "/context detail" 查看逐项明细。',
+  'Save the context window for the current model.':
+    '保存当前模型的上下文窗口。',
 
   // ============================================================================
   // Exit Screen / Stats
@@ -1991,6 +2158,7 @@ export default {
   'Model Usage': '模型使用情况',
   'Input Tokens': '输入 token 数',
   'Output Tokens': '输出 token 数',
+  'Output (incl. Reasoning)': '输出（含推理）',
   'Savings Highlight:': '节省亮点：',
   'of input tokens were served from the cache, reducing costs.':
     '从缓存载入 token ，降低了成本',
@@ -2062,41 +2230,6 @@ export default {
   // Loading Phrases
   // ============================================================================
   'Waiting for user confirmation...': '等待用户确认...',
-  WITTY_LOADING_PHRASES: [
-    // --- 职场搬砖系列 ---
-    '正在努力搬砖，请稍候...',
-    '老板在身后，快加载啊！',
-    '头发掉光前，一定能加载完...',
-    '服务器正在深呼吸，准备放大招...',
-    '正在向服务器投喂咖啡...',
-
-    // --- 大厂黑话系列 ---
-    '正在赋能全链路，寻找关键抓手...',
-    '正在降本增效，优化加载路径...',
-    '正在打破部门壁垒，沉淀方法论...',
-    '正在拥抱变化，迭代核心价值...',
-    '正在对齐颗粒度，打磨底层逻辑...',
-    '大力出奇迹，正在强行加载...',
-
-    // --- 程序员自嘲系列 ---
-    '只要我不写代码，代码就没有 Bug...',
-    '正在把 Bug 转化为 Feature...',
-    '只要我不尴尬，Bug 就追不上我...',
-    '正在试图理解去年的自己写了什么...',
-    '正在猿力觉醒中，请耐心等待...',
-
-    // --- 合作愉快系列 ---
-    '正在询问产品经理：这需求是真的吗？',
-    '正在给产品经理画饼，请稍等...',
-
-    // --- 温暖治愈系列 ---
-    '每一行代码，都在努力让世界变得更好一点点...',
-    '每一个伟大的想法，都值得这份耐心的等待...',
-    '别急，美好的事物总是需要一点时间去酝酿...',
-    '愿你的代码永无 Bug，愿你的梦想终将成真...',
-    '哪怕只有 0.1% 的进度，也是在向目标靠近...',
-    '加载的是字节，承载的是对技术的热爱...',
-  ],
 
   // ============================================================================
   // Extension Settings Input
@@ -2256,9 +2389,16 @@ export default {
   Cancel: '取消',
   'Your answers:': '您的答案：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '（推荐）',
   'Ready to submit your answers?': '准备好提交您的答案了吗？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: 导航 | ←/→: 切换标签页 | Enter: 选择',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 导航 | ←/→: 切换标签页 | Space: 切换 | Enter: 确认 | Esc: 取消',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: 导航 | ←/→: 切换标签页 | Enter: 选择 | Esc: 取消',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 导航 | Space: 切换 | Enter: 确认 | Esc: 取消',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: 导航 | Enter: 选择 | Esc: 取消',
   'Authenticate using Qwen OAuth': '使用 Qwen OAuth 进行认证',
@@ -2354,6 +2494,8 @@ export default {
   'Advisor review failed: {{error}}': '审查失败：{{error}}',
   'No conversation context available for /advisor':
     '没有可供 /advisor 使用的对话上下文',
+  'No conversation context available for /btw':
+    '没有可供 /btw 使用的对话上下文',
   'Focus too long (max {{max}} chars)': '关注点过长（最多 {{max}} 个字符）',
   'Another operation is in progress, wait for it to complete before running /advisor':
     '另一个操作正在进行中，请等待其完成后再运行 /advisor',
@@ -2596,6 +2738,8 @@ export default {
   'Unable to check for updates: {{reason}}': '无法检查更新：{{reason}}',
   'Update successful! The new version will be used on your next run.':
     '更新成功！新版本将在下次运行时生效。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新正在进行中。请在更新完成后重新启动 Qwen Code。',
   'Update downloaded. It will be applied after you exit this session.':
     '更新已下载。将在退出当前会话后应用。',
   'Update failed: {{error}}': '更新失败：{{error}}',
@@ -2743,4 +2887,153 @@ export default {
     '查看其他 Qwen Code 会话发来的待处理消息（accept | deny），并管理受信任控制器（controllers | revoke）',
   'Create a git commit with an AI-drafted message':
     '使用 AI 起草的提交信息创建 git 提交',
+  'Could not request an authorization link. Please try signing in again.':
+    '无法申请授权链接，请重新登录。',
+  'Could not complete authorization. Please try signing in again.':
+    '无法完成授权，请重新登录。',
+  'Could not read or save Qwen credentials. Check local file permissions and disk space.':
+    '无法读取或保存 Qwen 凭证，请检查本地文件权限和磁盘空间。',
+  'Could not refresh your Qwen session. Please try again.':
+    '无法刷新 Qwen 登录凭证，请重试。',
+  'You are signed out locally, but the remote session could not be revoked.':
+    '本地已退出登录，但未能撤销远端会话。',
+  'Could not remove local Qwen credentials. Check local file permissions.':
+    '无法清除本地 Qwen 凭证，请检查本地文件权限。',
+  'Authorization or access was denied.': '授权或访问被拒绝。',
+  'Too many requests. Please try again later.': '请求过多，请稍后重试。',
+  'The network request failed or timed out.': '网络请求失败或超时。',
+  'The service returned an invalid response.': '服务返回的数据格式无效。',
+  'Model: {{model}} · Run /usage to see your plan usage':
+    '模型：{{model}} · 运行 /usage 查看套餐用量',
+  'Type your request, or /usage': '输入你的请求，或 /usage',
+  'Try:': '试试：',
+  'Open Qwen subscription plans': '打开 Qwen 订阅套餐页',
+  'Could not open your browser. Visit {{url}}':
+    '无法打开浏览器，请访问 {{url}}',
+  'Qwen subscription plans: {{url}}': 'Qwen 订阅套餐：{{url}}',
+  'Sign out of your Qwen account': '退出 Qwen 账号',
+  'This connection does not require /logout. Use /auth to switch model providers.':
+    '当前连接无需通过 /logout 退出。如需切换模型服务，请使用 /auth。',
+  'This command is only available with Qwen Subscription login. Use /auth to sign in to Qwen Subscription.':
+    '此命令仅适用于 Qwen 订阅登录。如需使用 Qwen 订阅，请通过 /auth 登录。',
+  'Wait for the current response to finish before signing out.':
+    '请等待当前回复结束后再退出登录。',
+  'You are signed out, but the saved authentication selection could not be cleared.':
+    '已退出登录，但未能清除保存的认证方式。',
+  'Signed out of Qwen. Use /auth to sign in with another account.':
+    '已退出 Qwen，请使用 /auth 登录其他账号。',
+  'Tip: Run /usage to see your plan usage.': '提示：运行 /usage 查看套餐用量。',
+  'Copied to clipboard': '已复制到剪贴板',
+  'Copy failed': '复制失败',
+  '(API error: {{error}})': '（API 错误：{{error}}）',
+  'API error': 'API 错误',
+  '{{reason}} · retrying in {{seconds}}s · attempt {{attempt}}/{{max}}':
+    '{{reason}} · {{seconds}} 秒后重试 · 第 {{attempt}}/{{max}} 次',
+  '←/→ browse earlier answers': '←/→ 浏览之前的回答',
+  'c copy': 'c 复制',
+  'x clear history': 'x 清空历史',
+  'Tip: Use /btw to ask a quick side question without interrupting the current work':
+    '提示：用 /btw 顺带问一个旁路问题，不打断当前工作',
+  '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
+    '（模型试图调用 {{tool}}，而没有直接回答。请换个问法，或在主对话中提问。）',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    '用法：/hooks [list | doctor | disable <目标|--broken|--all> | enable <目标|--all> | remove <目标> [--scope <作用域>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    '没有可重新加载的活动 hook 系统。对 hook 设置的更改将在重启本会话后生效。',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    '全部 hook 开关已保存，但其值在会话初始化时读取；请重启本会话以应用。',
+  'Settings could not be read; the previous hooks are still active.':
+    '无法读取设置；之前的 hooks 仍处于活动状态。',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    '无法读取系统设置（{{paths}}）；其中的 hooks 保持不变，其他 hook 编辑已应用。',
+  'Settings written to {{scope}} could not be reloaded.':
+    '已写入 {{scope}} 的设置无法重新加载。',
+  'Workspace settings are not active here; use --scope user.':
+    '工作区设置在此处未激活；请使用 --scope user。',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    '{{scope}} 设置中未配置 {{event}} hooks。',
+  'The {{event}} definition no longer exists.': '{{event}} 定义已不存在。',
+  'Already disabled in user settings: {{key}}.': '用户设置中已禁用：{{key}}。',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    '用户设置中已禁用全部 {{count}} 个损坏的 hook。',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    '在 hooks.disabled 中未找到 {{key}} 的匹配条目。',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    '已保留 hooks.disabled 中的名称条目 {{name}}：另一个 hook 仍在使用它。',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    '同一个 hook 仍在系统设置中定义并继续运行；该文件归管理员所有。',
+  'Remove: /hooks remove {{target}}': '删除：/hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    '单个 Hook 的开关会持久化到设置；不保证立即改变当前会话。',
+  'A target is required.': '需要指定目标。',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    '系统 Hook 位于管理员拥有的设置文件中，无法在此处删除。',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    '此完整 key 在此作用域内匹配多个 Hook 定义。请使用唯一名称删除，或直接编辑 settings.json。',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    '此完整 key 在不同作用域中匹配不同的 Hook 定义。请指定 --scope user 或 --scope workspace，或使用唯一名称删除。',
+  'Removed {{key}} from {{scope}} settings.':
+    '已从 {{scope}} 设置中删除 {{key}}。',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" 匹配到多个 Hook：{{candidates}}',
+  'No hook matches "{{target}}".': '没有 Hook 匹配 "{{target}}"。',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Hook 健康状态：已配置 {{total}} 个，失效 {{broken}} 个，告警 {{warning}} 个。',
+  'No hook problems found.': '未发现 Hook 问题。',
+  'Disable: /hooks disable {{key}}': '禁用：/hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    '禁用所有失效 Hook：/hooks disable --broken',
+  'No broken hooks found.': '未发现失效的 Hook。',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    '已在用户设置中禁用 {{count}} 个失效 Hook。',
+  'A target is required, or use --broken or --all.':
+    '需要指定目标，或使用 --broken 或 --all。',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '已将 {{key}} 加入用户设置的 hooks.disabled。',
+  'disableAllHooks set to false in user settings.':
+    '已在用户设置中将 disableAllHooks 设为 false。',
+  'Another scope overrides disableAllHooks with false.':
+    '另一个作用域将 disableAllHooks 覆盖为 false。',
+  'disableAllHooks set to true in user settings.':
+    '已在用户设置中将 disableAllHooks 设为 true。',
+  'Another scope still sets disableAllHooks: true.':
+    '另一个作用域仍设置了 disableAllHooks: true。',
+  'A target is required, or use --all.': '需要指定目标，或使用 --all。',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    '仍被以下作用域的 hooks.disabled 禁用：{{scopes}}。',
+  'Failed to update hooks: {{error}}': '更新 Hook 失败：{{error}}',
+  'Hook definitions reloaded.': 'Hook 定义已重新加载。',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Hook 已保存，但重新加载失败：{{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    '会话 Hook 无法切换：它们仅为本会话注册。',
+  'Hook enabled in {{scopes}} settings.': '已在{{scopes}}设置中启用该 Hook。',
+  'Hook disabled in {{scopes}} settings.': '已在{{scopes}}设置中禁用该 Hook。',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    '已更改{{scopes}}设置中的 hooks.disabled。',
+  'All hooks are disabled by disableAllHooks.':
+    'disableAllHooks 已启用，所有 Hook 均被禁用。',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    '工作区未受信任：其中的 Hook 已列出但不会运行。',
+  'All hooks are still disabled by disableAllHooks: true.':
+    '所有 Hook 仍被 disableAllHooks: true 禁用。',
+  'Failed to toggle hook: {{error}}': '切换 Hook 失败：{{error}}',
+  'disabled (hooks.disabled)': '已禁用（hooks.disabled）',
+  'disabled (enabled: false)': '已禁用（enabled: false）',
+  'Project hook settings are not available in this session.':
+    '本会话不可用项目 hook 设置。',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '此 hook 因其扩展定义中的 "enabled": false 而禁用；请编辑扩展的 hooks 文件以重新启用。',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '此 Hook 在定义中设置了 "enabled": false；请编辑 settings.json 以重新启用。',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '仍因其扩展定义中的 "enabled": false 而禁用；请编辑扩展的 hooks 文件以重新启用。',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '仍被定义中的 "enabled": false 禁用；请编辑 settings.json 以重新启用。',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    '空格或 d 切换 · Enter 选择 · Esc 返回',
+  'Press Space or d to toggle this hook.': '按空格或 d 切换此 Hook。',
+  'Space or d to toggle · Esc to go back': '空格或 d 切换 · Esc 返回',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    '要添加或修改 Hook，请直接编辑 settings.json 或询问 Qwen Code。',
 };
