@@ -725,9 +725,10 @@ describe('registerSessionRoutes route table parity', () => {
 
   it('does not record the app.get(setting) getter form as a route', () => {
     const app = buildApp();
-    const before = deriveRouteTable(routerStackOf(app));
     expect(app.get('env')).toBeTypeOf('string');
-    expect(deriveRouteTable(routerStackOf(app))).toEqual(before);
+    expect(deriveRouteTable(routerStackOf(app))).toHaveLength(
+      EXPECTED_SESSION_ROUTES.length,
+    );
   });
 
   it('preserves testing re-exports from routes/session.ts', () => {

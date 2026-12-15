@@ -36,15 +36,16 @@
 
 ### 闭包状态归属审计
 
-对 `registerSessionRoutes()` 的 AST 依赖审计表明，全文件仅有 7 组带状态的闭包变量，其中 5 组严格私有于单一业务域，拆出后可直接私有下沉进各自模块：
+对 `registerSessionRoutes()` 的 AST 依赖审计表明，全文件仅有 9 组带状态的闭包变量，其中 7 组严格私有于单一业务域，拆出后可直接私有下沉进各自模块：
 
 | 闭包状态                                                                                                | 真实消费方                                                            | 归属方式                                            |
 | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------- |
 | `transcriptCursorMasterKey`、`transcriptCursorCodecs`、`transcriptCursorCodecByRuntime`                 | Transcript / tool-calls / turn-index / turn-hooks 路由                | 私有化至 `session/transcript-routes.ts`             |
 | `workspaceArtifactCaches` / `artifactCache`                                                             | Artifact Library 路由                                                 | 私有化至后续 `session/artifact-routes.ts`           |
 | `skillPreparations`                                                                                     | `POST /session/:id/prompt`                                            | 私有化至后续 `session/prompt-attachment-routes.ts`  |
-| `restartRecoveryCache`（含 `addAppDrain` 清理）                                                         | `POST /sessions/recovery`                                             | 私有化至后续 `session/discovery-recovery-routes.ts` |
+| `restartRecoveryCache`、`recoveryContinueFailureCache`（二者均由共享 `addAppDrain` 清理）               | `POST /sessions/recovery`、`POST /sessions/recovery/continue`         | 私有化至后续 `session/discovery-recovery-routes.ts` |
 | `btwStreams`                                                                                            | BTW 流式路由                                                          | 私有化至后续 `session/turn-control-routes.ts`       |
+| `prepareLiveStateCatalogReconcile`（`createLiveStateCatalogReconciler`）                                | 经 `readWorkspaceLiveState` 的 live-state 路由                        | 私有化至后续 `session/discovery-recovery-routes.ts` |
 | `requestedSessionIdAdmission`                                                                           | `POST /session`、`/session/:id/branch`、`/sessions/recovery/continue` | 共享依赖                                            |
 | `activeBranchSessions`、`inFlightBranchWorkspaces`、`clearBranchSessionEntry`、`rollbackBranchCreation` | `POST /session`（写入/回滚）与 `move`/`delete`（清理）                | 共享分支会话追踪器                                  |
 
@@ -61,7 +62,7 @@
    - `session/transcript-routes.ts`：私有 cursor 编解码缓存、`redactSdkSurfaceEvent`、`readDaemonLocalTranscriptPage`、`handleSessionExport`、`workspaceTranscriptCursorExceedsLimit`、嵌套的 `registerAgentTranscriptRoute`，以及 11 条路由（export 3、transcript 2、agent-transcript 1、tool-calls 1、turn-hooks 2、turn-index 2）。它复用 `server/request-helpers.ts` 的共享 `withRequestAbortSignal`，不再自行定义。
    - `packages/cli/src/serve/routes/session-route-table.test.ts`：路由表黄金顺序守卫单测，逐条钉住全部 132 条路由的顺序、handler 数量、`mutate` 模式（`none` / `default` / `strict`）、handler 名字链，以及每个 `mutate` 守卫都是首个 handler。
 
-2. **PR 2（计划中）**：`session/topology-routes.ts`（`move`、`subagents`、`branch`、`side-task`、`fork`、`sub-sessions`、`cd`、`retirements`）与 `session/discovery-recovery-routes.ts`（`sessions`、`sessions/search`、`live-state`、`sessions/recovery`、`recovery/continue`、`session-info`，内置私有 `restartRecoveryCache`）。
+2. **PR 2（计划中）**：`session/topology-routes.ts`（`move`、`subagents`、`branch`、`side-task`、`fork`、`sub-sessions`、`cd`、`retirements`）与 `session/discovery-recovery-routes.ts`（`sessions`、`sessions/search`、`live-state`、`sessions/recovery`、`recovery/continue`、`session-info`，内置私有 `restartRecoveryCache`、`recoveryContinueFailureCache` 与 `prepareLiveStateCatalogReconcile`）。
 3. **PR 3（计划中）**：`session/prompt-attachment-routes.ts`（`attachment-uploads`、`attachments`、`prompt`、`generate`、`heartbeat`、`detach`、`cancel`，内置私有 `skillPreparations`）、`session/artifact-routes.ts`（`artifact-library`、`/session/:id/artifacts/*`，内置私有 `workspaceArtifactCaches`）与 `session/inspection-routes.ts`（`status`、`context`、`context-usage`、`stats`、`supported-commands`、`tasks`、`agents`、`agent-trace`、`saved-workflows`、`lsp`、`mcp-app`、`generated-ui`、`resources`、`hooks`、`sources`、`goal`、`continue`）。
 4. **PR 4（计划中）**：`session/organization-batch-routes.ts`（`DELETE /session/:id`、批量 `delete`/`archive`/`unarchive`、`metadata`、`organization`、`session-groups`）与 `session/turn-control-routes.ts`（`model`、`feedback`、`config-option`、`recap`、`mod-row`、内置私有 `btwStreams` 的 `btw`、`mid-turn-messages`、`pending-prompts`、`turns/current`、`turns/:promptId`、`shell`、`message-groups`、`messages/delete`、`rewind`、`approval-mode`、`language`）。
 5. **PR 5（计划中）**：抽离共享 runtime/所有权解析器（`session/runtime-resolvers.ts`）与 `session/lifecycle-routes.ts`（`POST /session`、`/load`、`/resume`），使 `routes/session.ts` 归薄至约 150 行入口，远低于守卫软目标。
@@ -74,7 +75,7 @@
 
 ## 约束与风险
 
-- **并行合并保真风险**：在 PR 1–5 渐进拆分期间，并行 PR 可能编辑正在搬运的行。每批 PR 严格保持纯搬运（不夹带行为改动）并按内聚业务域切分，可最小化冲突面并让合并对齐可机械核对。
+- **并行合并保真风险**：在 PR 1–5 渐进拆分期间，并行 PR 可能编辑正在搬运的行。每批 PR 严格保持纯搬运（不夹带行为改动）并按内聚业务域切分，可最小化冲突面；解冲突时仍需把 main 的改动移植进对应子模块，并通过 `npm run build && npm run typecheck`、路由表守卫（只钉 handler 名字，不钉实现体）以及将移植块与 main 原文逐字比对来核验。
 - **跨模块抽离的类型标注**：将闭包函数移出到独立模块时，隐式推断的参数或返回值类型可能丢失（触发 `TS7022` 或隐式 `any`）。所有抽离函数均显式保留 TypeScript 类型签名，并通过 `npm run build && npm run typecheck` 验证。
 - **导入清理不得误删仍在使用的符号**：删除 `routes/session.ts` 搬运段时不得误删剩余路由仍依赖的导入（如 `#20290` 事故）。每次抽离后均执行全仓 `build` 与 `typecheck` 把关。
 
@@ -83,7 +84,7 @@
 PR 1 及后续每个拆分 PR 均须满足：
 
 1. `packages/cli/src/serve/routes/session-route-table.test.ts` 通过。它读取 Express router stack（而非包装 `app.<verb>` 调用），因此能观测到全部注册形态，并按顺序钉住 132 条 `(method, path, handlers, mutate, chain)` 元组、每条路由各自独立的终止 handler、每个 `mutate` 守卫均注册在首位，以及两处 `*ForTesting` 导出。守卫位置与守卫存在性分开断言，因为 `withOwnerMutableSession` 这类包装返回的是不调用 `next()` 的两参 handler：守卫被移到其后就永不执行，而前四列保持不变。`chain` 列是该路由上每个 handler 的 `Function.name` 以 `|` 连接（匿名的记为 `<anon>`），因此同元数的中间件替换也会被捕获：两个 owner 作用域返回形状相同的 handler，但在归档协调与 generation 守卫上行为不同，故在构造处分别命名（`ownerMutableHandler`、`ownerReadHandler`），二者互换会改变该行。对匿名内联 handler 改名或替换仍不在其覆盖范围内。fixture 的出处记录在测试文件中：它最初由 `ab4b5d675d7d` 上拆分前的单体推导而来，此后每次同步 main 都按 router stack 重新推导，并只增补 main 在该基线之后新增的路由（当前为 `turn-chapter-title`，使表达到 132 条）。因此它与拆分前的表一致的是**基线上已存在的那些路由**，而非逐行相等——`turn-chapter-title` 在 `ab4b5d675d7d` 上并不存在。此后一次绿运行证明的是 head == fixture，并不会每次重新推导基线。
-2. 既有路由单测套件未经修改直接通过：`session-worktree-reset.test.ts`、`session-worktree-restore.test.ts`、`session-worktree-branch.test.ts`、`session-worktree-handoff.test.ts`、`session-worktree-custom-root.test.ts`、`session-persisted-index-trust.test.ts`、`session-pr-refresh-route.test.ts`、`session-telemetry.test.ts`、`multi-workspace-sessions.test.ts`、`server/session-list-worktree-workspace.test.ts` 与 `server/telemetry-catalog.test.ts`。
+2. 既有路由单测套件未经修改直接通过：`packages/cli/src/serve/routes/session-worktree-reset.test.ts`、`packages/cli/src/serve/routes/session-worktree-restore.test.ts`、`packages/cli/src/serve/routes/session-worktree-branch.test.ts`、`packages/cli/src/serve/routes/session-worktree-handoff.test.ts`、`packages/cli/src/serve/routes/session-worktree-custom-root.test.ts`、`packages/cli/src/serve/routes/session-persisted-index-trust.test.ts`、`packages/cli/src/serve/routes/session-pr-refresh-route.test.ts`、`packages/cli/src/serve/routes/session-telemetry.test.ts`、`packages/cli/src/serve/multi-workspace-sessions.test.ts`、`packages/cli/src/serve/server/session-list-worktree-workspace.test.ts` 与 `packages/cli/src/serve/server/telemetry-catalog.test.ts`。
 3. 全仓 `npm run build && npm run typecheck` 零报错通过。
 4. `node scripts/ts-file-size-ratchet.mjs --base origin/main --head HEAD` 与 `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` 通过。该守卫已改为 diff-scoped（`#20461` 删除了静态清单），因此计分的是本 PR 自身的增量：会话路由模块缩小，且所有新增模块均低于 1,500 行。必须显式传 base，原因与直觉相反：既不传 `--base` 也没有 `BASE_SHA` 时，守卫根本不求 merge-base——它回退为把工作树与 `HEAD` 取差并加上未跟踪文件，于是干净检出上量到 **0 个文件**并报成功，分支上每个已推送提交都没被检查。传 `--base origin/main` 才会按本分支自己的提交计分。
 5. 所有新增与改动文件通过 ESLint 与 Prettier 检查。
