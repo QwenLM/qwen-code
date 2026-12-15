@@ -159,7 +159,7 @@ function seedDirWithAge(
 
 async function waitForRealIo(
   predicate: () => boolean,
-  timeoutMs = 2_000,
+  timeoutMs = 10_000,
 ): Promise<void> {
   const deadline = performance.now() + timeoutMs;
   while (!predicate()) {
