@@ -177,6 +177,7 @@ export function createsThreadSession(
   return (
     sessionScope === 'thread' ||
     body['planMode'] === true ||
+    body['automaticMemory'] === 'off' ||
     requestedSessionId !== undefined ||
     (body['branch'] !== undefined && body['branch'] !== null) ||
     (body['worktree'] !== undefined && body['worktree'] !== null)

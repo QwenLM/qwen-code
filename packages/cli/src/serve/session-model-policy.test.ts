@@ -96,6 +96,12 @@ describe('workspace session model policy', () => {
     expect(createsThreadSession('single', { worktree: {} })).toBe(true);
     expect(createsThreadSession(undefined, { planMode: true })).toBe(true);
     expect(createsThreadSession('single', { planMode: false })).toBe(false);
+    expect(createsThreadSession(undefined, { automaticMemory: 'off' })).toBe(
+      true,
+    );
+    expect(createsThreadSession('single', { automaticMemory: 'on' })).toBe(
+      false,
+    );
     expect(createsThreadSession(undefined, {}, 'session-id')).toBe(true);
     expect(createsThreadSession(undefined, {})).toBe(false);
     expect(
