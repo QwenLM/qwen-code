@@ -84,7 +84,7 @@ Web Shell 默认面向高信息密度的开发者工作流：正文为 `14px`、
 1. **属性驱动的单一作用域样式表，而非改动百余个 CSS Module**：直接修改各组件 CSS Module 会与并行推进的切片 1、切片 2 产生大量合并冲突，并使适老规则分散难维护。将规则收敛在 `[data-web-shell-care-mode='true']` 单文件下，关闭时零开销，开启时整体生效且完全可逆。
 2. **使用 `max()` 派生 `--web-shell-care-font-scale`**：直接重写 `--web-shell-font-scale` 会触发 CSS 自定义属性循环失效；使用独立派生变量 `max(var(--web-shell-font-scale, 1), 1.2857)` 既确保单独启用本 PR 时正文即达约 `18px`，又在切片 1 选择更大倍率时无缝尊重而不双重放大。
 3. **聊天顶栏快捷标识默认关闭时隐藏（`showWhenOff={false}`）**：避免在默认开发者模式下挤压顶栏宽度或影响既有测试，同时确保一旦开启关怀模式，用户随时能在对话顶部一眼确认当前状态并一键退出。
-4. **以稳定属性钩子取代哈希后的 CSS Module 类名**：消息操作栏、时间戳、思考箭头/翻译与子代理展开开关均带专用 `data-web-shell-*` 属性，关怀模式不再依赖 Vite 生成的类名，且不改动任何 CSS Module。仅保留由 `VoiceButton.module.css`（`.iconBtn`）与 `LiveVoiceButton.module.css`（`.trigger`）拥有的两个子串钩子；任一类名改名都必须同步更新 `care-mode.css` 与构建产物门禁。该门禁用 PostCSS / selector-parser 解析样式表，校验每个顶层选择器分支都带属性门，并按属性边界逐个核对每个 `data-*` 钩子确实由非测试的生产组件设置。
+4. **以稳定属性钩子取代哈希后的 CSS Module 类名**：消息操作栏、时间戳、思考箭头/翻译与子代理展开开关均带专用 `data-web-shell-*` 属性，关怀模式不再依赖 Vite 生成的类名，且不改动任何 CSS Module。仅保留由 `VoiceButton.module.css`（`.iconBtn`）与 `LiveVoiceButton.module.css`（`.trigger`）拥有的两个子串钩子；任一类名改名都必须同步更新 `care-mode.css` 与构建产物门禁。该门禁用 PostCSS / selector-parser 解析样式表，校验每个选择器分支的首个复合选择器内都以正向属性节点形式带属性门，并通过 TypeScript AST 扫描逐个核对每个 `data-*` 钩子确实出现在非测试生产组件的 JSX 属性位置（注释与字符串字面量不算数）。
 
 ## 约束与风险
 
@@ -97,7 +97,7 @@ Web Shell 默认面向高信息密度的开发者工作流：正文为 `14px`、
 1. **单元测试（Vitest / jsdom）**：
    - `care-mode.test.tsx`：覆盖持久化读写、默认关闭、存储异常安全降级、关闭清理 key、同标签自定义事件、跨标签 `storage` 事件（含 `clear()`）、`applyCareModeAttribute` 同步与清除，以及经生产 `applyTo` 路径的多消费者施加/清除。
    - `care-mode-messages.test.ts`：校验 EN / ZH / ZH_TW / RU / AR 五语种键集合完全一致、值非空、`zh-TW` 不含简体专用字，以及 transcript-stub 导出集合完整匹配。
-   - `CareModeComponents.test.tsx`：校验 `CareModeSettingsRow` 与 `CareModeQuickToggle` 渲染、可访问名称与状态语义、受控/非受控组合、`forwardRef`、`showWhenOff`、非英语（`zh-CN`）本地化文案、以及 `ShadowDomBoundary` 插件挂载点在重建后的属性同步；transcript 产物不含关怀模式 CSS（`--web-shell-care-font-scale` 缺失）。
+   - `CareModeComponents.test.tsx`：校验 `CareModeSettingsRow` 与 `CareModeQuickToggle` 渲染、可访问名称与状态语义、受控/非受控组合、`forwardRef`、`showWhenOff`、非英语（`zh-CN`）本地化文案、以及 `ShadowDomBoundary` 插件挂载点在重建后的属性同步（包含显式 `careMode={false}` 覆盖且不改写存储的用例）；transcript 产物不含关怀模式 CSS（`--web-shell-care-font-scale` 缺失）。
    - `care-mode-settings.test.tsx` 与 `settings.test.ts`：校验 `builtin:care-mode` 导出、`UI` 分组展示、`includeItems`/`excludeItems` 过滤以及中英文搜索（「关怀模式」「老年」「Care mode」「accessibility」）。
    - `care-mode-managed-sync.test.tsx`、`care-mode-build-artifact.test.ts` 与 `build-artifact.test.ts`：校验 `ManagedAgentWebShell` 双根与宿主插槽 portal 同步，以及 `dist/` 中 `@scope` 规则重写与 transcript 空桩。
 2. **真实浏览器渲染见证（Playwright / Headless Chromium，独立未占用端口）**：
