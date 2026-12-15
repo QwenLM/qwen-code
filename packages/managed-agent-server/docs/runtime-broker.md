@@ -211,7 +211,7 @@ slice: it allocates, attests, and recovers Session-exclusive workers without a
 registered Workspace binding (so scratch Sessions expose no Workspace-bound
 file/Shell tool profile). For Workspace-backed remote tool execution against
 registered `EXTERNAL` storage, select `external-workspace`
-(`ExternalWorkspaceRuntimeProvisioner` in `runtime-external`); see the
+(`ExternalWorkspaceProvisioner` in `runtime-external`); see the
 [application README](../README.md#embedded-runtime-broker).
 
 Placement state is bounded at 1024 active retained seeds per Broker process.
