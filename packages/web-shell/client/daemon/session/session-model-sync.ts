@@ -11,24 +11,35 @@ import type {
   DaemonWorkspaceProvidersStatus,
 } from '@qwen-code/sdk/daemon';
 import {
+  beginModelStateRead,
   getModelStateOrder,
   mapSessionContextModels,
   recordModelStateOrder,
 } from './mappers.js';
 
-export function shouldRefreshConfigOnModelSwitch(
+export function startMetadataModelRead(
+  readRecovery: boolean,
+): number | undefined {
+  return readRecovery ? beginModelStateRead() : undefined;
+}
+
+export function maybeRefreshConfigOnModelSwitch(
   event: DaemonEvent,
   replayingEvents: boolean,
   activeWorkspaceScoped: boolean,
-): boolean {
-  if (event.type !== 'model_switched' || replayingEvents) return false;
+  refreshConfig: () => void,
+): void {
+  if (event.type !== 'model_switched' || replayingEvents) return;
   const data = event.data as unknown;
-  return !(
+  if (
     activeWorkspaceScoped &&
     data &&
     typeof data === 'object' &&
     (data as Record<string, unknown>)['subscriptionSignedOut'] === true
-  );
+  ) {
+    return;
+  }
+  refreshConfig();
 }
 
 export function adoptMetadataModelContext(
@@ -36,9 +47,12 @@ export function adoptMetadataModelContext(
   context: DaemonSessionContextStatus | undefined,
   configCurrent: boolean,
   readOrder: number | undefined,
+  recoverySnapshotCurrent: boolean,
+  activeSessionId: string,
 ): {
   staleMetadataModelState: boolean;
   acceptedMetadataContext: DaemonSessionContextStatus | undefined;
+  recovery: DaemonSessionContextStatus['recovery'];
 } {
   const staleMetadataModelState =
     context !== undefined &&
@@ -53,7 +67,16 @@ export function adoptMetadataModelContext(
   if (acceptedMetadataContext && readOrder !== undefined) {
     recordModelStateOrder(acceptedMetadataContext.state.models, readOrder);
   }
-  return { staleMetadataModelState, acceptedMetadataContext };
+  const recovery =
+    recoverySnapshotCurrent && !staleMetadataModelState
+      ? context?.recovery
+      : ((current.context?.sessionId === activeSessionId
+          ? current.context.recovery
+          : undefined) ??
+        (context?.recovery
+          ? { ...context.recovery, canContinue: false }
+          : undefined));
+  return { staleMetadataModelState, acceptedMetadataContext, recovery };
 }
 
 type MappedModels = NonNullable<ReturnType<typeof mapSessionContextModels>>;

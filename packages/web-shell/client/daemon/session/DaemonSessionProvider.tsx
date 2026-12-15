@@ -184,7 +184,8 @@ import {
 } from './mappers.js';
 import {
   adoptMetadataModelContext,
-  shouldRefreshConfigOnModelSwitch,
+  maybeRefreshConfigOnModelSwitch,
+  startMetadataModelRead,
 } from './session-model-sync.js';
 import {
   selectDaemonActiveTodoList,
@@ -3860,9 +3861,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeSession,
               )
             : undefined;
-          const metadataModelReadOrder = readRecovery
-            ? beginModelStateRead()
-            : undefined;
+          const metadataReadOrder = startMetadataModelRead(readRecovery);
           const metadataPromise = Promise.allSettled([
             canReuseSessionMetadata || !activeWorkspaceScoped
               ? Promise.resolve(undefined)
@@ -3978,13 +3977,23 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               if (current.sessionId !== activeSession.sessionId) {
                 return current;
               }
-              const { staleMetadataModelState, acceptedMetadataContext } =
-                adoptMetadataModelContext(
-                  current,
-                  context,
-                  configSnapshotCurrent,
-                  metadataModelReadOrder,
-                );
+              const recoverySnapshotCurrent =
+                context?.sessionId === activeSession.sessionId &&
+                recoveryGeneration !== undefined &&
+                sessionRecoveryGenerationRef.current.get(activeSession) ===
+                  recoveryGeneration;
+              const {
+                staleMetadataModelState,
+                acceptedMetadataContext,
+                recovery: metadataRecovery,
+              } = adoptMetadataModelContext(
+                current,
+                context,
+                configSnapshotCurrent,
+                metadataReadOrder,
+                recoverySnapshotCurrent,
+                activeSession.sessionId,
+              );
               const catalogCurrent =
                 current.models === atLoad.models &&
                 current.providers === atLoad.providers;
@@ -4004,11 +4013,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const commandsCurrent =
                 current.commands === atLoad.commands &&
                 current.skills === atLoad.skills;
-              const recoverySnapshotCurrent =
-                context?.sessionId === activeSession.sessionId &&
-                recoveryGeneration !== undefined &&
-                sessionRecoveryGenerationRef.current.get(activeSession) ===
-                  recoveryGeneration;
               const nextContext =
                 acceptedMetadataContext ??
                 current.context ??
@@ -4076,19 +4080,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     ? (supportedCommands ?? current.supportedCommands)
                     : current.supportedCommands,
                 context: nextContext
-                  ? {
-                      ...nextContext,
-                      recovery:
-                        recoverySnapshotCurrent && !staleMetadataModelState
-                          ? context?.recovery
-                          : ((current.context?.sessionId ===
-                            activeSession.sessionId
-                              ? current.context.recovery
-                              : undefined) ??
-                            (context?.recovery
-                              ? { ...context.recovery, canContinue: false }
-                              : undefined)),
-                    }
+                  ? { ...nextContext, recovery: metadataRecovery }
                   : undefined,
                 gitBranch:
                   activeWorkspaceScoped &&
@@ -4283,14 +4275,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               break;
             }
             if (event.type === 'replay_complete') replayingEvents = false;
-            if (
-              shouldRefreshConfigOnModelSwitch(
-                event,
-                replayingEvents,
-                activeWorkspaceScoped,
-              )
-            )
-              refreshConfig();
+            maybeRefreshConfigOnModelSwitch(
+              event,
+              replayingEvents,
+              activeWorkspaceScoped,
+              refreshConfig,
+            );
             requestInitialConfigRead();
             const configUpdate = getConfigOptionsUpdate(event);
             if (configUpdate && !replayingEvents && isConfigOwner()) {
