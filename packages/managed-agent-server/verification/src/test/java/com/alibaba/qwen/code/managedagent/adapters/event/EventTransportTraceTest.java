@@ -44,6 +44,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -472,6 +473,72 @@ class EventTransportTraceTest {
                     assertThat(wakeContext.get().traceId()).isEqualTo(wakeConsume.getTraceId());
                     assertThat(wakeContext.get().spanId()).isEqualTo(wakeConsume.getSpanId());
                 });
+    }
+
+    @Test
+    void producerRetryBufferPreservesCallerTraceContextAcrossBufferedRetry() throws Exception {
+        SpanRecorder spans = new SpanRecorder();
+        AtomicReference<Producer> producerRef = new AtomicReference<>(null);
+        ProducerRetryBuffer buffer = new ProducerRetryBuffer(
+                producerRef::get,
+                ClientServiceProvider.loadService(),
+                TOPIC,
+                16,
+                System::nanoTime,
+                Duration.ZERO,
+                Duration.ofMillis(10));
+        var envelope = ManagedEventEnvelopes.fromPublicEventRow(
+                ManagedEventEnvelopes.publicEventRow(eventRecordRow(SESSION, 9), JSON), WORKSPACE);
+
+        String callerSpanId = spans.tracer.spanBuilder("caller-commit").root().call(span -> {
+            buffer.publish(SESSION, envelope, spans.tracer);
+            return span.traceContext().orElseThrow().spanId();
+        });
+        assertThat(buffer.bufferedCount()).isEqualTo(1);
+
+        Producer recovered = mock(Producer.class);
+        SendReceipt retryReceipt = receipt("msg-retry-9");
+        ArgumentCaptor<Message> sentCaptor = ArgumentCaptor.forClass(Message.class);
+        when(recovered.sendAsync(sentCaptor.capture()))
+                .thenReturn(CompletableFuture.completedFuture(retryReceipt));
+        producerRef.set(recovered);
+        buffer.flush();
+
+        List<SpanData> publishes = spans.spans("managed_agent.event_transport.publish");
+        assertThat(publishes).hasSize(1);
+        SpanData retryPublish = publishes.getFirst();
+        assertThat(retryPublish.getParentSpanId()).isEqualTo(callerSpanId);
+        assertThat(retryPublish.getAttributes().get(
+                io.opentelemetry.api.common.AttributeKey.booleanKey("managed_agent.event_transport.retry")))
+                .isTrue();
+        assertThat(sentCaptor.getValue().getProperties()).containsEntry(
+                TraceContext.TRACEPARENT,
+                "00-" + retryPublish.getTraceId() + "-" + retryPublish.getSpanId() + "-01");
+    }
+
+    @Test
+    void consumerMarksSpanErrorOnMalformedEnvelopeWhileReturningSuccess() {
+        SpanRecorder spans = new SpanRecorder();
+        MessageView bad = mock(MessageView.class);
+        when(bad.getTopic()).thenReturn(TOPIC);
+        when(bad.getProperties()).thenReturn(Map.of());
+        when(bad.getMessageId()).thenReturn(messageId("msg-bad-1"));
+        when(bad.getBody()).thenReturn(ByteBuffer.wrap("{not-json".getBytes(StandardCharsets.UTF_8)));
+
+        try (EventTransportConsumer consumer = new EventTransportConsumer(
+                mock(TransportWakeActivator.class),
+                mock(TransportConsumerStore.class),
+                mock(MessageMaterializer.class))) {
+            consumer.configureTracer(spans.tracer);
+            ConsumeResult result = RocketMqMessages.consume(consumer, bad, spans.tracer, "owner-group");
+            assertThat(result).isEqualTo(ConsumeResult.SUCCESS);
+        }
+
+        List<SpanData> consumes = spans.spans("managed_agent.event_transport.consume");
+        assertThat(consumes).hasSize(1);
+        SpanData consume = consumes.getFirst();
+        assertThat(consume.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+        assertThat(SpanRecorder.attribute(consume, "managed_agent.outcome")).isEqualTo("malformed_envelope");
     }
 
     private static void assertErrorSpan(SpanData span, String expectedType) {
