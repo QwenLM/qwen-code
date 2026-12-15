@@ -1,0 +1,149 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { X } from 'lucide-react';
+import { useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { followupKey } from '../../daemon/useDaemonFollowupSuggestion';
+import type { EditorHandle } from '../../hooks/useComposerCore';
+import { useI18n } from '../../i18n';
+import { SessionActionSheet } from '../sidebar/SessionActionSheet';
+import { Button } from '../ui/button';
+import { statusActions, type StatusInput } from './actions';
+import { statusMessages } from './messages';
+
+interface Options extends Omit<StatusInput, 'sessionId'> {
+  connection: {
+    sessionId?: string;
+    workspaceCwd?: string;
+    runtimeStopped?: boolean;
+    catchingUp?: boolean;
+    loadingTranscript?: boolean;
+  };
+  settings?: {
+    settings: readonly { key: string; values: { effective?: unknown } }[];
+  };
+  leading: ReactNode;
+  enabled: boolean;
+  sessionKey?: string;
+  suggestions?: readonly string[];
+  empty: boolean;
+  editorRef: RefObject<Pick<EditorHandle, 'getText' | 'insertText'> | null>;
+  expand: () => void;
+  onGit: () => void;
+  onTasks?: () => void;
+}
+
+export function useStatusTail(options: Options) {
+  const {
+    leading,
+    sessionKey,
+    enabled,
+    summary,
+    editorRef,
+    onTasks,
+    suggestions,
+  } = options;
+  const { language } = useI18n();
+  const text = statusMessages[language];
+  const [dismissed, setDismissed] = useState<string>();
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  const [, expire] = useState(0);
+  const { connection, settings } = options;
+  const visible =
+    enabled &&
+    sessionKey &&
+    dismissed !== sessionKey &&
+    !connection.runtimeStopped &&
+    !connection.catchingUp &&
+    !connection.loadingTranscript &&
+    connection.workspaceCwd === options.workspaceCwd &&
+    settings &&
+    settings.settings.find((s) => s.key === 'ui.enableFollowupSuggestions')
+      ?.values.effective !== false;
+  const items = visible
+    ? statusActions(
+        { ...options, sessionId: connection.sessionId },
+        Date.now(),
+      ).filter(({ kind }) => {
+        if (kind === 'failed' && !onTasks) return false;
+        if (kind === 'draft' && !options.empty) return false;
+        const key = followupKey(kind === 'draft' ? text.prompt : text[kind]);
+        return !suggestions?.some((s) => followupKey(s) === key);
+      })
+    : [];
+  const deadline = Math.min(...items.map((item) => item.expires));
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return;
+    const timer = setTimeout(
+      () => expire((n) => n + 1),
+      Math.max(0, deadline - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [deadline]);
+  const pr = items.find((item) => item.number !== undefined);
+  useEffect(() => setTrigger(null), [sessionKey, pr?.number, pr?.kind]);
+  if (!items.length) return leading;
+  return (
+    <>
+      {leading}
+      <div
+        role="group"
+        aria-label={text.title}
+        className="mt-3 flex min-w-0 flex-wrap items-center gap-1 text-sm"
+      >
+        <span className="text-muted-foreground">{text.title}</span>
+        {items.map(({ kind, number, expires }) => (
+          <Button
+            key={kind}
+            variant="outline"
+            type="button"
+            className="h-auto min-h-9 max-w-full whitespace-normal break-words pointer-coarse:min-h-[44px]"
+            onClick={(event) => {
+              event.stopPropagation();
+              if (Date.now() >= expires) return;
+              if (kind === 'git') options.onGit();
+              else if (kind === 'failed') onTasks?.();
+              else if (kind === 'draft') {
+                const editor = editorRef.current;
+                if (!editor || editor.getText() !== '') return;
+                options.expand();
+                editor.insertText(text.prompt);
+              } else setTrigger(event.currentTarget);
+            }}
+          >
+            {text[kind]}
+            {number !== undefined && ` · #${number}`}
+          </Button>
+        ))}
+        <Button
+          variant="ghost"
+          type="button"
+          className="size-9 pointer-coarse:size-[44px]"
+          aria-label={text.dismiss}
+          onClick={() => setDismissed(sessionKey)}
+        >
+          <X aria-hidden="true" />
+        </Button>
+      </div>
+      {pr && summary && trigger && (
+        <SessionActionSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) setTrigger(null);
+          }}
+          session={summary}
+          label={summary.displayName || summary.sessionId}
+          time=""
+          completedUnread={false}
+          showDetails
+          readOnly
+          actions={[]}
+          returnFocusEl={trigger}
+        />
+      )}
+    </>
+  );
+}

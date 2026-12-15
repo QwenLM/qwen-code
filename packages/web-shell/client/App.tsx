@@ -80,6 +80,7 @@ import {
   getLatestUserBlockId,
 } from './utils/userBlocks';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import { useStatusTail } from './components/status-actions/StatusTail';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
@@ -26288,9 +26289,41 @@ export function App({
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
     (collaborationAvailable && agentChatEntry.pending);
+  const leadingTail = useStatusTail({
+    leading: sessionAgentTail,
+    enabled:
+      !tailDisabled &&
+      connected &&
+      !transcriptSummary.rawPendingApproval &&
+      streamingState === 'idle' &&
+      !sessionHasActivePrompt,
+    connection,
+    settings:
+      mainVoiceTarget?.route === 'legacy-primary' &&
+      !workspaceSettingsState.error
+        ? workspaceSettingsState.status
+        : qualifiedWorkspaceSettings,
+    sessionKey: logicalSessionKey,
+    workspaceCwd: activeWorkspaceCwd,
+    summary: currentSessionSummary,
+    checkout:
+      worktreeResolvedSessionId === connection.sessionId && gitDiffWorkspaceCwd
+        ? (sessionWorktree?.path ?? gitDiffWorkspaceCwd)
+        : undefined,
+    git: selectedWorkspaceGitStatus,
+    tasks: subSessions.currentTasks,
+    onTasks: environmentPanelItems.includes('subSessions')
+      ? subSessions.banner.onOpenPanel
+      : undefined,
+    onGit: handleOpenGitDiff,
+    suggestions: followupSuggestions,
+    empty: !hasComposerText && !hasComposerAttachments,
+    editorRef,
+    expand: expandMobileComposerIfCollapsed,
+  });
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
-      leadingTail: sessionAgentTail,
+      leadingTail,
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
       disabled: tailDisabled,
