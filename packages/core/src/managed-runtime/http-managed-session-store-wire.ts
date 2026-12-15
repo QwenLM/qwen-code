@@ -20,6 +20,8 @@ export interface WriterGrant {
   readonly wakeActionParking: boolean;
   readonly suspensionPlacementRelease: boolean;
   readonly ephemeralTextDeltas: boolean;
+  /** The Store binds recovery images published at seal. */
+  readonly recoveryImages: boolean;
   /** The writer's boot holds a live boot lease, so the writer may take the longest lease. */
   readonly bootLease: boolean;
   readonly actionParkIdleMs?: number;
@@ -57,6 +59,7 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     wakeActionParking: record['wakeActionParking'] === true,
     suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
+    recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
     ...(typeof record['actionParkIdleMs'] === 'number' &&
     Number.isSafeInteger(record['actionParkIdleMs']) &&

@@ -192,6 +192,11 @@ public class JdbcManagedSessionStore
         return writerLifecycle.lockSnapshotWriter(tenant, session, token, request);
     }
 
+    RestoreHead lockRecoveryImageWriter(String tenant, String workspace, String session, String writer,
+            long generation, String token) {
+        return writerLifecycle.lockRecoveryImageWriter(tenant, workspace, session, writer, generation, token);
+    }
+
     PublicationWriter lockPublicationWriter(String tenant, String workspace,
             String session, String writer, long generation, String token) {
         return writerLifecycle.lockPublicationWriter(tenant, workspace, session, writer, generation, token);

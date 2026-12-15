@@ -96,9 +96,24 @@ import {
   type DurableToolResultResourceStore,
 } from './resource-tool-result-store.js';
 import {
+  MANAGED_RECOVERY_IMAGE_FORMAT,
+  MANAGED_RECOVERY_IMAGE_MAX_BYTES,
+  MANAGED_RECOVERY_IMAGE_SCHEMA_VERSION,
+  decodeManagedRecoveryImage,
+  encodeManagedRecoveryImage,
+  type ManagedRecoveryImage,
+  type ManagedRecoveryImageBinding,
+} from './managed-recovery-image.js';
+import {
+  MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+  evictManagedSessionJournal,
+} from './managed-session-journal-eviction.js';
+import {
   ManagedSessionCommitRejectedError,
   ManagedSessionIdempotencyConflictError,
   decodeManagedSessionJournalLine,
+  managedSessionActivationStateFrom,
+  managedSessionCommandKey,
   scanManagedSessionJournal,
   scanManagedSessionJournalLines,
   type ManagedSessionActivationLease,
@@ -191,6 +206,12 @@ export interface HttpManagedSessionStoreOptions {
    * without this flag.
    */
   readonly allowInsecureHttp?: boolean;
+  /**
+   * Recovery images: `publish` binds one at seal; `shadow` also restores from
+   * the image beside every full replay and reports a mismatch; `read`
+   * restores from the image. Off when absent.
+   */
+  readonly recoveryImages?: 'publish' | 'shadow' | 'read';
 }
 
 export interface ManagedSessionLifecycleAuthority {
@@ -935,10 +956,11 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     return this.client.blockRecovery(request);
   }
 
-  seal(
+  async seal(
     _commit?: ManagedSessionCommitProof,
     wake?: ManagedSessionWakeStamp,
   ): Promise<void> {
+    await this.client.publishRecoveryImage();
     return this.client.seal(wake);
   }
 
@@ -1710,6 +1732,21 @@ class ManagedSessionStoreHttpClient {
     });
   }
   private readonly publicationAdmissions = new Map<string, string>();
+  private readonly recoveryImages: HttpManagedSessionStoreOptions['recoveryImages'];
+  /**
+   * What the next recovery image is built from: the evicted scan this writer
+   * restored, the transactions it committed since, and the newest image's
+   * coverage. Unset when an append bypassed it, so no image is published.
+   */
+  private imageState:
+    | {
+        base: ManagedSessionJournalScan;
+        pending: RecoveryImageAppend[];
+        revision: number;
+        latestCheckpointResourceId: string | null;
+        coverage: number;
+      }
+    | undefined;
   private readonly revisionAnchors: Array<{
     readonly firstSequence: number;
     readonly journalRevision: number;
@@ -1806,6 +1843,7 @@ class ManagedSessionStoreHttpClient {
     }
     this.baseUrl = parsed.toString().replace(/\/$/, '');
     this.fetchFn = options.fetchFn ?? managedSessionStoreFetch;
+    this.recoveryImages = options.recoveryImages;
   }
 
   async acquireWriter(): Promise<void> {
@@ -1840,15 +1878,15 @@ class ManagedSessionStoreHttpClient {
 
   async readJournal(maxBytes?: number): Promise<ManagedSessionJournalScan> {
     await this.ensureWriter();
+    const images = this.recoveryImages !== undefined && maxBytes === undefined;
     const response = asRecord(
       await this.json(
-        `/restore?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&includeNativeSnapshot=true`,
+        `/restore?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&includeNativeSnapshot=true${images ? '&includeRecoveryImage=true' : ''}`,
         'GET',
       ),
       'restore head',
     );
     const head = parseRestoreHead(response);
-    const usesSnapshot = response['nativeSnapshot'] != null;
     this.requireHeadMatchesGrant(head);
     // Sanitized grant/head pair (review #14522): a restored head that
     // matches the acquired writer generation proves the previous boot's
@@ -1857,14 +1895,91 @@ class ManagedSessionStoreHttpClient {
     debugLogger.debug(
       `Managed Session Store restore head matches grant: session=${this.sessionKey.sessionId} writerId=${this.writerId} acquiredWriterGeneration=${this.requireGrant().writerGeneration} headGeneration=${head.writerGeneration} journalRevision=${head.journalRevision} committedSequence=${head.committedSequence} state=${head.state}`,
     );
+    if (!images) return this.replayJournal(head, response, maxBytes);
+    this.imageState = undefined;
+    const usesSnapshot = response['nativeSnapshot'] != null;
+    const descriptor =
+      usesSnapshot || response['recoveryImage'] == null
+        ? undefined
+        : response['recoveryImage'];
+    let fromImage: ManagedSessionJournalScan | undefined;
+    let coverage = 0;
+    if (descriptor !== undefined) {
+      try {
+        const found = parseRecoveryImageDescriptor(descriptor, head);
+        coverage = found.coveredJournalRevision;
+        if (this.recoveryImages !== 'publish') {
+          const image = decodeManagedRecoveryImage(
+            await this.readRecoveryImage(found),
+            this.sessionKey,
+            found,
+          );
+          if (
+            image.maxOrdinaryTransactions !==
+            MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS
+          )
+            throw corrupt('the recovery image has another receipt bound.');
+          fromImage = await this.replayJournal(head, response, maxBytes, image);
+        }
+      } catch (error) {
+        // The image is derived from a journal that is still complete, so a
+        // full replay of the same frozen head restores the same state.
+        debugLogger.warn(
+          `recovery_image_rejected: session=${this.sessionKey.sessionId} reason=${error instanceof Error ? error.message : String(error)}`,
+        );
+        fromImage = undefined;
+      }
+    }
+    let scan: ManagedSessionJournalScan;
+    if (fromImage !== undefined && this.recoveryImages === 'read') {
+      scan = fromImage;
+    } else {
+      scan = await this.replayJournal(head, response, maxBytes);
+      if (fromImage !== undefined) {
+        const mismatch = recoveryImageMismatch(scan, fromImage);
+        if (mismatch === undefined)
+          debugLogger.debug(
+            `recovery_image_shadow_match: session=${this.sessionKey.sessionId} coverage=${coverage}`,
+          );
+        else
+          debugLogger.warn(
+            `recovery_image_shadow_mismatch: session=${this.sessionKey.sessionId} coverage=${coverage} field=${mismatch}`,
+          );
+      }
+    }
+    this.imageState = {
+      base: evictedScan(scan),
+      revision: head.journalRevision,
+      latestCheckpointResourceId: head.latestCheckpointResourceId,
+      pending: [],
+      coverage,
+    };
+    return scan;
+  }
+
+  /**
+   * Reads and checks the committed transactions after `image`, or all of them,
+   * through the frozen `head`.
+   */
+  private async replayJournal(
+    head: RestoreHead,
+    response: Record<string, unknown>,
+    maxBytes: number | undefined,
+    image?: ManagedRecoveryImage,
+  ): Promise<ManagedSessionJournalScan> {
+    const usesSnapshot = response['nativeSnapshot'] != null;
+    const chained = usesSnapshot || image !== undefined;
     const chunks: Buffer[] = [];
     const lines: ManagedSessionJournalLine[] = [];
     this.revisionAnchors.length = 0;
-    let afterRevision = 0;
-    let activationEpoch = 0;
-    let committedSequence = 0;
-    let lastCommitDigest: string | null = null;
-    let latestCheckpointResourceId: string | null = null;
+    if (image !== undefined) this.revisionAnchors.push(...image.anchors);
+    let afterRevision = image?.binding.coveredJournalRevision ?? 0;
+    let activationEpoch = image?.binding.activationEpoch ?? 0;
+    let committedSequence = image?.binding.committedSequence ?? 0;
+    let lastCommitDigest: string | null =
+      image?.binding.lastCommitDigest ?? null;
+    let latestCheckpointResourceId: string | null =
+      image?.binding.latestCheckpointResourceId ?? null;
     const intern = createManagedSessionEventInterner(this.sessionKey);
     const append = (value: unknown): TransactionDescriptor => {
       const transaction = parseStoredTransaction(value);
@@ -1893,7 +2008,7 @@ class ManagedSessionStoreHttpClient {
       );
       requireStoredTransactionMatches(transaction, descriptor);
       if (
-        usesSnapshot &&
+        chained &&
         (transaction.previousCommitDigest !== lastCommitDigest ||
           (afterRevision === 0
             ? transaction.operation !== 'session.create' ||
@@ -1901,7 +2016,11 @@ class ManagedSessionStoreHttpClient {
             : transaction.operation === 'session.create' ||
               transaction.firstSequence !== committedSequence + 1))
       ) {
-        throw corrupt('snapshot transaction chain is discontinuous.');
+        throw corrupt(
+          image === undefined
+            ? 'snapshot transaction chain is discontinuous.'
+            : 'the journal tail does not chain to the recovery image.',
+        );
       }
       activationEpoch = descriptor.activationEpoch;
       committedSequence = transaction.lastSequence;
@@ -1963,7 +2082,7 @@ class ManagedSessionStoreHttpClient {
     }
     const scan =
       usesSnapshot || maxBytes === undefined
-        ? scanManagedSessionJournalLines(lines, this.sessionKey)
+        ? scanManagedSessionJournalLines(lines, this.sessionKey, image?.scan)
         : scanManagedSessionJournal(
             Buffer.concat(chunks),
             this.sessionKey,
@@ -1974,7 +2093,7 @@ class ManagedSessionStoreHttpClient {
       (scan.committed !== head.committedSequence ||
         scan.lastMarkerDigest !== head.lastCommitDigest ||
         (scan.activation?.epoch ?? 0) !== head.activationEpoch ||
-        (usesSnapshot &&
+        (chained &&
           latestCheckpointResourceId !== head.latestCheckpointResourceId))
     ) {
       throw corrupt('journal bytes do not match the durable head.');
@@ -2722,9 +2841,162 @@ class ManagedSessionStoreHttpClient {
       activationEpoch: descriptor.activationEpoch,
     };
     this.recordRevisionAnchor(descriptor.firstSequence, revision);
+    this.trackImageAppend(records, recordBytes, descriptor, revision, parsed);
     this.resources.releaseCommitted(commitResources);
     for (const ref of descriptor.refs)
       this.publicationAdmissions.delete(ref.resourceId);
+  }
+
+  private trackImageAppend(
+    records: readonly unknown[],
+    recordBytes: Buffer,
+    descriptor: TransactionDescriptor,
+    revision: number,
+    parsed?: ManagedSessionParsedTransaction,
+  ): void {
+    const state = this.imageState;
+    if (state === undefined) return;
+    if (revision !== state.revision + 1) {
+      this.imageState = undefined;
+      return;
+    }
+    if (parsed === undefined) {
+      // Only the header transaction that creates a Session comes unparsed,
+      // and it is then the whole journal.
+      if (revision !== 1) {
+        this.imageState = undefined;
+        return;
+      }
+      const scan = scanManagedSessionJournalLines(
+        decodeLines(
+          recordBytes,
+          createManagedSessionEventInterner(this.sessionKey),
+        ),
+        this.sessionKey,
+      );
+      // The header has no marker; the next marker counts its bytes.
+      state.base = evictedScan({
+        ...scan,
+        committedBytes: recordBytes.byteLength,
+        uncommittedBytes: 0,
+      });
+      state.revision = revision;
+      return;
+    }
+    let lastRecordUuid: string | null = null;
+    for (const record of records) {
+      const uuid = (record as { uuid?: unknown }).uuid;
+      if (typeof uuid === 'string') lastRecordUuid = uuid;
+    }
+    state.pending.push({
+      events: parsed.events,
+      marker: parsed.marker,
+      commitDigest: parsed.commitDigest,
+      lastRecordUuid,
+      byteLength: recordBytes.byteLength,
+    });
+    state.revision = revision;
+    state.latestCheckpointResourceId =
+      descriptor.latestCheckpointResourceId ?? state.latestCheckpointResourceId;
+    // Folding bounds what a long-lived writer holds between seals.
+    if (state.pending.length >= RECOVERY_IMAGE_FOLD_TRANSACTIONS) {
+      state.base = evictedScan(continuedScan(state.base, state.pending));
+      state.pending = [];
+    }
+  }
+
+  /**
+   * Binds a recovery image of the current head before the writer seals, once
+   * enough transactions committed since the newest image. Best effort: any
+   * failure leaves the Session to restore by its older image or full replay.
+   */
+  async publishRecoveryImage(): Promise<void> {
+    const state = this.imageState;
+    const grant = this.grant;
+    if (
+      state === undefined ||
+      grant === undefined ||
+      !grant.recoveryImages ||
+      grant.lastCommitDigest === null ||
+      grant.leaseUntil <= Date.now() ||
+      this.sealed ||
+      this.locallyStopped ||
+      this.ownershipRelease ||
+      this.retirementJoin ||
+      this.pendingAppend !== undefined ||
+      state.revision !== grant.journalRevision ||
+      state.revision - state.coverage < RECOVERY_IMAGE_MIN_TAIL_TRANSACTIONS
+    )
+      return;
+    try {
+      const scan = continuedScan(state.base, state.pending);
+      const binding: ManagedRecoveryImageBinding = {
+        coveredJournalRevision: state.revision,
+        committedSequence: grant.committedSequence,
+        lastCommitDigest: grant.lastCommitDigest,
+        activationEpoch: grant.activationEpoch,
+        latestCheckpointResourceId: state.latestCheckpointResourceId,
+      };
+      const bytes = encodeManagedRecoveryImage(
+        scan,
+        binding,
+        this.revisionAnchors,
+        MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+      );
+      if (bytes.byteLength > MANAGED_RECOVERY_IMAGE_MAX_BYTES) {
+        debugLogger.debug(
+          `recovery_image_skipped: session=${this.sessionKey.sessionId} bytes=${bytes.byteLength}`,
+        );
+        return;
+      }
+      await this.json('/recovery-images:publish', 'POST', {
+        workspaceId: this.sessionKey.workspaceId,
+        writerId: this.writerId,
+        writerGeneration: grant.writerGeneration,
+        imageId: randomUUID(),
+        expectedJournalRevision: binding.coveredJournalRevision,
+        expectedCommittedSequence: binding.committedSequence,
+        expectedLastCommitDigest: binding.lastCommitDigest,
+        expectedActivationEpoch: binding.activationEpoch,
+        expectedLatestCheckpointResourceId: binding.latestCheckpointResourceId,
+        format: MANAGED_RECOVERY_IMAGE_FORMAT,
+        schemaVersion: MANAGED_RECOVERY_IMAGE_SCHEMA_VERSION,
+        byteLength: bytes.byteLength,
+        sha256: sha256(bytes),
+        bytesBase64: bytes.toString('base64'),
+      });
+      state.coverage = state.revision;
+    } catch (error) {
+      debugLogger.warn(
+        `recovery_image_publish_failed: session=${this.sessionKey.sessionId} reason=${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  private async readRecoveryImage(
+    descriptor: RecoveryImageDescriptor,
+  ): Promise<Buffer> {
+    await this.ensureWriter();
+    const path = `/recovery-images/${encodeURIComponent(descriptor.imageId)}?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}`;
+    const bytes = await this.withRetry(true, 'GET', path, async (timeoutMs) =>
+      readBoundedBody(
+        await this.request(
+          path,
+          'GET',
+          undefined,
+          timeoutMs,
+          'application/octet-stream, application/json',
+        ),
+        descriptor.byteLength,
+        'recovery image',
+      ),
+    );
+    if (
+      bytes.byteLength !== descriptor.byteLength ||
+      sha256(bytes) !== descriptor.sha256
+    )
+      throw corrupt('the recovery image does not match its descriptor.');
+    return bytes;
   }
 
   /**
@@ -2790,6 +3062,7 @@ class ManagedSessionStoreHttpClient {
           pending.descriptor.firstSequence,
           head.journalRevision,
         );
+        this.imageState = undefined;
         this.pendingAppend = undefined;
         this.adoptHead(head);
         return 'landed';
@@ -3262,35 +3535,7 @@ class ManagedSessionStoreHttpClient {
         timeoutMs,
         'application/octet-stream, application/json',
       );
-      if (!response.body) throw corrupt('resource response has no body.');
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let length = 0;
-      try {
-        while (true) {
-          let chunk: ReadableStreamReadResult<Uint8Array>;
-          try {
-            chunk = await reader.read();
-          } catch (error) {
-            if (error instanceof TypeError || error instanceof DOMException) {
-              throw new ManagedSessionStoreTransportError(
-                `Managed Session Store response failed: ${error.message}.`,
-              );
-            }
-            throw error;
-          }
-          if (chunk.done) break;
-          length += chunk.value.byteLength;
-          if (length > ref.byteLength) {
-            await reader.cancel();
-            throw corrupt('resource response exceeds its declared length.');
-          }
-          chunks.push(chunk.value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      const bytes = Buffer.concat(chunks);
+      const bytes = await readBoundedBody(response, ref.byteLength, 'resource');
       if (
         response.headers.get('X-Qwen-Resource-Kind') !== ref.kind ||
         response.headers.get('X-Qwen-Resource-Schema-Version') !==
@@ -4689,6 +4934,206 @@ export function requireStoredTransactionMatches(
   ) {
     throw corrupt('stored transaction metadata does not match its records.');
   }
+}
+
+/** Recovery images are published at seal after this many transactions. */
+const RECOVERY_IMAGE_MIN_TAIL_TRANSACTIONS = 64;
+const RECOVERY_IMAGE_FOLD_TRANSACTIONS = 1_024;
+
+interface RecoveryImageAppend {
+  readonly events: readonly ManagedSessionEvent[];
+  readonly marker: ManagedSessionCommitMarker;
+  readonly commitDigest: string;
+  /** Null when no record of the transaction carries one. */
+  readonly lastRecordUuid: string | null;
+  readonly byteLength: number;
+}
+
+interface RecoveryImageDescriptor extends ManagedRecoveryImageBinding {
+  readonly imageId: string;
+  readonly byteLength: number;
+  readonly sha256: string;
+}
+
+function parseRecoveryImageDescriptor(
+  value: unknown,
+  head: RestoreHead,
+): RecoveryImageDescriptor {
+  const record = asRecord(value, 'recovery image descriptor');
+  const descriptor: RecoveryImageDescriptor = {
+    imageId: assertManagedSessionStableId(
+      string(record['imageId'], 'imageId'),
+      'imageId',
+    ),
+    coveredJournalRevision: safeCounter(
+      record['coveredJournalRevision'],
+      'coveredJournalRevision',
+    ),
+    committedSequence: safeCounter(
+      record['committedSequence'],
+      'committedSequence',
+    ),
+    lastCommitDigest: digest(record['lastCommitDigest'], 'lastCommitDigest'),
+    activationEpoch: safeCounter(record['activationEpoch'], 'activationEpoch'),
+    latestCheckpointResourceId: nullableString(
+      record['latestCheckpointResourceId'],
+      'latestCheckpointResourceId',
+    ),
+    byteLength: safeCounter(record['byteLength'], 'byteLength'),
+    sha256: digest(record['sha256'], 'sha256'),
+  };
+  if (
+    record['format'] !== MANAGED_RECOVERY_IMAGE_FORMAT ||
+    record['schemaVersion'] !== MANAGED_RECOVERY_IMAGE_SCHEMA_VERSION
+  )
+    throw corrupt('the recovery image format is not supported.');
+  if (
+    descriptor.coveredJournalRevision < 1 ||
+    descriptor.coveredJournalRevision > head.journalRevision ||
+    descriptor.committedSequence > head.committedSequence ||
+    descriptor.activationEpoch > head.activationEpoch ||
+    descriptor.byteLength > MANAGED_RECOVERY_IMAGE_MAX_BYTES
+  )
+    throw corrupt('the recovery image does not lie within the restore head.');
+  return descriptor;
+}
+
+/** The scan after restore-time eviction, with the facts it recorded. */
+function evictedScan(
+  scan: ManagedSessionJournalScan,
+): ManagedSessionJournalScan {
+  const evicted = evictManagedSessionJournal(scan, {
+    evictDeltas: true,
+    evictOrdinaryTransactions: true,
+    maxOrdinaryTransactions: MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+  });
+  return {
+    ...scan,
+    events: evicted.events,
+    transactions: evicted.transactions,
+    evicted: evicted.facts,
+  };
+}
+
+/** A committed scan continued by transactions this writer appended. */
+function continuedScan(
+  base: ManagedSessionJournalScan,
+  appended: readonly RecoveryImageAppend[],
+): ManagedSessionJournalScan {
+  const last = appended.at(-1);
+  if (last === undefined) return base;
+  const events = [...base.events];
+  const transactions = new Map(base.transactions);
+  let { activation, committedBytes, lastRecordUuid } = base;
+  for (const append of appended) {
+    const { events: added, marker, byteLength } = append;
+    lastRecordUuid = append.lastRecordUuid ?? lastRecordUuid;
+    for (const event of added) {
+      events.push(event);
+      if (event.kind === 'activation.changed')
+        activation = managedSessionActivationStateFrom(event);
+    }
+    transactions.set(
+      managedSessionCommandKey(marker.operation, marker.commandId),
+      {
+        contentDigest: marker.contentDigest,
+        receipt: {
+          transactionId: marker.transactionId,
+          commandId: marker.commandId,
+          operation: marker.operation,
+          firstSequence: marker.firstSequence,
+          lastSequence: marker.lastSequence,
+          committedSequence: marker.lastSequence,
+          replayed: false,
+        },
+      },
+    );
+    committedBytes += byteLength;
+  }
+  return {
+    ...base,
+    events,
+    transactions,
+    committed: last.marker.lastSequence,
+    lastMarkerDigest: last.commitDigest,
+    lastRecordUuid,
+    activation,
+    committedBytes,
+  };
+}
+
+/**
+ * The first part of the evicted state on which a full replay and an image
+ * restore disagree, or undefined when they agree.
+ */
+function recoveryImageMismatch(
+  full: ManagedSessionJournalScan,
+  image: ManagedSessionJournalScan,
+): string | undefined {
+  const parts = (scan: ManagedSessionJournalScan) => {
+    const evicted = evictedScan(scan);
+    const facts = evicted.evicted!;
+    return {
+      header: evicted.header,
+      events: evicted.events,
+      transactions: [...evicted.transactions],
+      committed: evicted.committed,
+      lastMarkerDigest: evicted.lastMarkerDigest,
+      lastRecordUuid: evicted.lastRecordUuid,
+      activation: evicted.activation,
+      committedBytes: evicted.committedBytes,
+      headerBytes: evicted.headerBytes,
+      foreignRecords: evicted.foreignRecords,
+      engineRecords: evicted.engineRecords,
+      evictedDeltas: facts.evictedDeltas,
+      evictedTransactions: facts.evictedTransactions,
+      streamedDeltaFirstSequence: facts.streamedDeltaFirstSequence,
+      latestEvictedDelta: facts.latestEvictedDelta,
+      installedActivations: facts.installedActivations,
+    };
+  };
+  const expected = parts(full);
+  const actual = parts(image);
+  return (Object.keys(expected) as Array<keyof typeof expected>).find(
+    (key) => !isDeepStrictEqual(expected[key], actual[key]),
+  );
+}
+
+/** Reads a response body, refusing one longer than `limit` bytes. */
+async function readBoundedBody(
+  response: Response,
+  limit: number,
+  label: string,
+): Promise<Buffer> {
+  if (!response.body) throw corrupt(`${label} response has no body.`);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof DOMException) {
+          throw new ManagedSessionStoreTransportError(
+            `Managed Session Store response failed: ${error.message}.`,
+          );
+        }
+        throw error;
+      }
+      if (chunk.done) break;
+      length += chunk.value.byteLength;
+      if (length > limit) {
+        await reader.cancel();
+        throw corrupt(`${label} response exceeds its declared length.`);
+      }
+      chunks.push(chunk.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
 }
 
 function applyActivationLease(
