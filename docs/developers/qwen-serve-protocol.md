@@ -222,6 +222,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'unstable_session_resume',
  'session_list', 'session_last_user_prompt_sort', 'session_recency_sort', 'session_created_at_sort', 'session_catalog_batch', 'session_info', 'session_prompt', 'session_mid_turn_message_mutation',
  'session_mid_turn_send_now',
+ 'session_async_user_questions',
  'session_cancel', 'session_events', 'session_events_multiplex',
  'slow_client_warning', 'typed_event_schema',
  'session_set_model', 'client_identity', 'client_heartbeat',
@@ -725,6 +726,21 @@ where `clones` omits any clone whose grouped members all closed mid-flight.
 Clients pre-flight `autofix_pr_watches_batch` once before batching polls and
 retain the single-workspace `GET` routes for single-workspace daemons and older
 daemons.
+
+**Autofix PR fleet control (`process-global` scope).** The daemon also mounts
+three authenticated process-global routes governing the shared autofix PR
+repair concurrency gate (`serve.autofixPr`):
+
+- `GET /autofix-pr/fleet` (`read` rate-limit tier, `Cache-Control: no-store`):
+  returns `{ v: 1, paused, maxConcurrentRounds, centralDriverEnabled, running, queued }`
+  where each `running` entry carries `{ prKey, sessionId, workspaceCwd, startedAt }`
+  and each `queued` entry carries `{ prKey, sessionId, workspaceCwd, enqueuedAt, reason }`.
+- `POST /autofix-pr/fleet/pause` (`mutation` rate-limit tier): idempotently
+  freezes further dispatches from the wait queue without interrupting rounds
+  already running, answering `200` `{ ok: true, paused: true }`.
+- `POST /autofix-pr/fleet/resume` (`mutation` rate-limit tier): idempotently
+  clears the pause and drains queued PRs in FIFO order up to
+  `maxConcurrentRounds`, answering `200` `{ ok: true, paused: false }`.
 
 **Conditional tags.** These feature tags are advertised only when their deployment toggle, runtime wiring, or availability condition is active. Tag presence means the documented behavior is available; absence means either an older daemon predating the tag or a current daemon where that condition is false. Currently:
 
@@ -3121,6 +3137,16 @@ top-level session). Agents launched by the top-level session omit
 `parentAgentId` and `parentName`; clients should treat all three fields as
 optional and fall back to a flat list when they are absent.
 
+Monitor tasks may carry optional `cwd`, `maxEvents`, `idleTimeoutMs`, and a
+bounded `recentEvents` ring (`{ at, line }[]`, at most 50 sanitized entries).
+Running monitors include `recentEvents` in the default snapshot once their
+bounded ring buffer (capped at 50 events and 8 KiB aggregate UTF-8 text) is
+non-empty; settled monitors omit it unless the request passes
+`?includeMonitorEvents=true` (ACP `_qwen/session/tasks` parameter
+`includeMonitorEvents`) so a client with an open monitor detail panel can still
+inspect the final buffered events without re-sending settled rings on every
+list poll.
+
 With `?includeSubSessions=true` (capability `session_sub_session_send`), the
 response also carries `subSessions`: the `sent` launches the daemon reports
 back to this session, from `POST /session/:id/sub-sessions` or from the
@@ -3146,13 +3172,17 @@ re-read this route.
 
 ### `GET /session/:id/tasks/:taskId/runtime`
 
-On-demand detail for one shell task. `GET /session/:id/tasks` carries lifecycle
-facts only; this route reads the captured output file and probes the process
-tree, so an open detail panel asks for it separately.
+On-demand detail for one shell task. `GET /session/:id/tasks` carries task
+lifecycle metadata (plus bounded `recentEvents` rings for monitors as noted
+above), without reading shell output files or probing shell process trees; this
+route reads the captured output file and probes the process tree, so an open
+shell detail panel asks for it separately.
 
 The ACP method is `_qwen/session/task_runtime`, with `sessionId` and `taskId`
-parameters. Both transports resolve the live session owner; ACP also requires
-the connection to own the session.
+parameters and an optional positive integer `tailBytes` (HTTP query
+`?tailBytes=`). Invalid `tailBytes` values return HTTP 400 or ACP
+`INVALID_PARAMS` naming `tailBytes`. Both transports resolve the live session
+owner; ACP also requires the connection to own the session.
 
 The path's `taskId` is resolved against the session's own shell registry;
 callers never pass a file path. When a completed, failed, or cancelled shell
@@ -3172,8 +3202,21 @@ is sampled only while running):
   "taskId": "bg_0123abcd",
   "runtime": {
     "memoryBytes": 104857600,
+    "processState": "R",
+    "cpuTimeMs": 14250,
+    "childProcesses": [
+      {
+        "pid": 4012,
+        "command": "node gh-pr-watch.mjs 20309",
+        "state": "R"
+      }
+    ],
+    "childProcessCount": 1,
+    "processSampledAt": 1700000001200,
+    "outputRedirectedTarget": "/tmp/watch.log",
     "outputBytes": 65536,
     "outputModifiedAt": 1700000000000,
+    "outputAgeMs": 1200,
     "outputTail": "ready in 120ms\n",
     "outputTailTruncated": true
   }
@@ -3223,10 +3266,24 @@ render evicted tasks without widening `GET /session/:id/tasks`. `runtime` is
 sidecar on disk, or is not a shell task. `memoryBytes` is the resident set of
 the shell's process tree, sampled only while the task is running; shared pages
 are counted once per process, and a container sandbox may expose only the
-wrapper process. `outputTail` is capped at the same 8 KiB limit used by the
-completion notification, and `outputTailTruncated` marks a tail that starts
-mid-file. `outputError` is set when the file cannot be read; fields from a part
-that did succeed may still be present.
+wrapper process. `processState` is a normalized active-state code (`R`, `S`,
+`D`, `T`, `Z`) chosen across the process tree; `cpuTimeMs` is cumulative
+process-tree CPU time; `childProcesses` is a bounded summary (at most five
+descendants) while `childProcessCount` reports the total descendant count.
+Process-tree samples are cached for a short minimum interval (with in-flight
+single-flight deduplication) so repeated read-only polls (for example detail
+polling plus a download click) do not respawn the OS probe; `processSampledAt`
+reports the epoch ms when the process sample was collected so clients can
+distinguish fresh CPU samples from cached ones. `outputAgeMs` is the age of
+the captured file at sample time so clients do not compare browser and daemon
+clocks. `outputRedirectedTarget`
+is a purely static heuristic hint derived from the command string (it never
+opens or reads the target path), and `outputTail` is capped at the same 8 KiB
+limit used by the completion notification unless `?tailBytes=<positive-int>`
+(`tailBytes` in ACP) asks for more; requests are clamped to 64 KiB and
+`outputTailTruncated` marks a tail that starts mid-file. `outputError` is set
+when the file cannot be read; fields from a part that did succeed may still be
+present.
 
 ### `POST /session/:id/tasks/:taskId/workflow-action`
 
@@ -4346,6 +4403,24 @@ If a crash during a move left both transcripts, session deletion can reclaim res
 When `multi_workspace_sessions` is advertised, live-session operations identify their workspace from the `sessionId`; clients do not add a workspace selector to the URL. In addition to the existing owner-routed lifecycle operations, this applies to `PATCH /session/:id/metadata`, `POST /session/:id/recap`, `POST /session/:id/mod-row`, `POST /session/:id/generate`, `POST /session/:id/btw`, `POST /session/:id/btw/stream`, `DELETE /session/:id/btw/stream/:requestId`, `POST /session/:id/mid-turn-message`, `GET /session/:id/mid-turn-messages`, `POST /session/:id/mid-turn-messages/send-now`, `DELETE /session/:id/mid-turn-messages/:messageId`, `POST /session/:id/tasks/:taskId/cancel`, `POST /session/:id/goal/clear`, `POST /session/:id/continue`, `POST /session/:id/language`, `POST /session/:id/artifacts`, `DELETE /session/:id/artifacts/:artifactId`, `GET /session/:id/sources`, `POST /session/:id/sources`, `DELETE /session/:id/sources/:sourceId`, `GET /session/:id/generated-ui/state/:cardId`, and `PUT /session/:id/generated-ui/state/:cardId`. The daemon routes each request to the trusted runtime that owns the live session. An untrusted non-primary owner returns `403 untrusted_workspace`, a missing live owner returns `404 session_not_found`, and an ambiguous owner fails closed with `500 ambiguous_session_owner`.
 
 This rule is live-session-only and does not make every workspace-less session route multi-workspace-aware. Persisted or archived operations use their documented workspace-qualified routes. `POST /session/:id/branch`, `POST /session/:id/fork`, and `POST /session/:id/cd` intentionally remain primary-only and return `non_primary_session_route_not_supported` for non-primary owners.
+
+### Asynchronous user questions
+
+With `session_async_user_questions`, an attached interactive client can send
+`_meta["qwen.asyncUserQuestions"] = true` on a prompt. Render the questions
+in the completed `ask_user_question_async` tool call's input. The tool result
+acknowledges publication only. Use the normal mid-turn message queue for a
+reply during execution, or a regular prompt after the session becomes idle.
+Send the following user text with the original tool call ID and zero-based
+question index. Escape `<` as `\u003c` inside the JSON so answer text cannot
+close the envelope. A reply never approves a tool or a plan.
+
+```text
+<ask_user_reply>{"toolUseId":"call_1","answers":[{"questionIndex":0,"answer":"Customers"}]}</ask_user_reply>
+```
+
+`wait_for_user_input` waits up to 30 seconds for user input. The ordinary
+tool boundary delivers it. A timeout supplies no answer.
 
 ### Mid-turn messages
 

@@ -199,7 +199,8 @@ export interface GoalRuntime {
    * Every host resolves `startGoalTurn` at enqueue time, before the model
    * sees the prompt, so acceptance is not delivery. A continuation dropped
    * after this call keeps its announcement; one dropped before it leaves
-   * its notice owed to the replacement continuation.
+   * its notice, and any verifier feedback it carried, owed to the
+   * replacement continuation.
    */
   markTurnDelivered(turnKey: string): void;
   permitForTurn(turnKey: string): GoalTurnPermit | undefined;
@@ -1258,7 +1259,8 @@ export function createGoalRuntime(
           // prompt was sent under it: a system message or a direct user
           // query can claim a queued continuation's permit and send its own
           // text instead. Only the host's delivery mark says the model saw
-          // the objective; without it the notice stays owed.
+          // the objective and any verifier feedback; without it both stay
+          // owed.
           const delivered = currentTurnDelivered;
           settleCurrentTurnAnnouncement(delivered);
           const recordUuid = randomUUID();
@@ -1388,6 +1390,9 @@ export function createGoalRuntime(
           currentPermit = undefined;
           currentPermitHost = undefined;
           currentTurnKey = undefined;
+          if (!delivered && currentTurnFeedback !== undefined) {
+            nextVerifierFeedback ??= currentTurnFeedback;
+          }
           currentTurnFeedback = undefined;
           queuedTurnKey = verifying ? nextTurnKey : undefined;
           continuationQueued = false;

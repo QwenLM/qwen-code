@@ -32,7 +32,6 @@ import {
   currentSessionId,
   isRegularFile,
   isRegularFileAsync,
-  MAX_PUSHES,
   readGateCursor,
   readGateCursorAsync,
   readState,
@@ -48,6 +47,11 @@ import {
   type AutofixPrWatchOptions,
   type NeedsHumanItem,
 } from './state.js';
+import {
+  loadWatchProfile,
+  resolveEffectiveMaxPushes,
+  userWatchProfileSettingsPath,
+} from './watch-profile.js';
 import {
   fixInFlight,
   fixSnapshotPath,
@@ -350,6 +354,7 @@ export function runStatus(args: {
     now: new Date(now).toISOString(),
     watches: [],
   };
+  const profile = loadWatchProfile();
   for (const pr of numbers) {
     const root = rootByPr.get(pr)!;
     const paths = autofixPrPaths(root, pr);
@@ -380,7 +385,7 @@ export function runStatus(args: {
         pushTarget: state.pushTarget,
         headSha: state.lastKnownHeadSha,
         pushes: state.pushCount ?? 0,
-        maxPushes: MAX_PUSHES,
+        maxPushes: resolveEffectiveMaxPushes(state, profile),
         session: state.sessionId,
         preparedAt: state.preparedAt ?? null,
         thisSession: state.sessionId === session,
@@ -567,6 +572,8 @@ export async function runStatusAsync(args: {
     watches: [],
   };
   const watchTimeInputs: WatchTimeInputs[] = [];
+  const profile = loadWatchProfile();
+  await recordSig(userWatchProfileSettingsPath(), true);
 
   for (const pr of numbers) {
     const root = rootByPr.get(pr)!;
@@ -626,7 +633,7 @@ export async function runStatusAsync(args: {
         pushTarget: state.pushTarget,
         headSha: state.lastKnownHeadSha,
         pushes: state.pushCount ?? 0,
-        maxPushes: MAX_PUSHES,
+        maxPushes: resolveEffectiveMaxPushes(state, profile),
         session: state.sessionId,
         preparedAt: state.preparedAt ?? null,
         thisSession: state.sessionId === session,

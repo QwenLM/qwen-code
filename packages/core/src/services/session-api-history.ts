@@ -85,7 +85,12 @@ function copyPartContainer(part: Part): Part {
 
 export function buildChatCompressionRecordPayload(
   payload: ChatCompressionRecordPayload,
-  previous: ChatCompressionRecordPayload | undefined,
+  previous:
+    | Pick<
+        ChatCompressionRecordPayload,
+        'summaryPrefixLength' | 'compressedHistory'
+      >
+    | undefined,
 ): ChatCompressionRecordPayload {
   // Own the containers before hook rescue replaces parts on live entries;
   // spread preserves the symbol metadata used to derive prompt identities.

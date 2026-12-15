@@ -85,7 +85,7 @@ public class AutomationScanner {
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
-        this.tracer = value;
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     @Autowired
@@ -420,7 +420,7 @@ public class AutomationScanner {
             try {
                 return fire(row, occurrence.get(), owner, fence, now);
             } catch (RuntimeException error) {
-                span.setError(error.getClass().getSimpleName(), null);
+                span.recordSafeError(error);
                 defer(row, occurrence.get(), owner, fence, error, now);
                 return false;
             }
