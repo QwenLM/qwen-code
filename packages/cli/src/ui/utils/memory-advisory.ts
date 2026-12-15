@@ -14,8 +14,9 @@ export function getMemoryAdvisoryNotice(): string {
 
 export function formatMemorySavedText(
   writtenCount: number,
-  verb = 'Saved',
+  // Projected records pass verb through an unchecked cast: null must fall back.
+  verb?: string | null,
 ): string {
   const label = writtenCount === 1 ? 'memory' : 'memories';
-  return `${verb} ${writtenCount} ${label} (${t('advisory context only; use /permissions for enforced rules')})`;
+  return `${verb ?? 'Saved'} ${writtenCount} ${label} (${t('advisory context only; use /permissions for enforced rules')})`;
 }

@@ -37,4 +37,10 @@ describe('MemorySavedMessage', () => {
     expect(lastFrame()).toContain(expected);
     expect(projectMemorySaved(3, 'Updated')).toBe(expected);
   });
+
+  it('falls back to Saved when a projected record carries a null verb', () => {
+    expect(projectMemorySaved(1, null)).toBe(
+      'Saved 1 memory (advisory context only; use /permissions for enforced rules)',
+    );
+  });
 });

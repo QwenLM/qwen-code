@@ -857,7 +857,7 @@ export function projectExtensionsList(
 /** Parity of messages/MemorySavedMessage. */
 export function projectMemorySaved(
   writtenCount: number,
-  verb?: string,
+  verb?: string | null,
 ): string {
   return formatMemorySavedText(writtenCount, verb);
 }
