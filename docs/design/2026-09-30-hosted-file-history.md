@@ -120,9 +120,12 @@ The private Hosted API adds `GET /session/:id/files/history` and
 Both are live-session-owner scoped and require the existing client identity;
 undo additionally requires an idle, writable, unblocked file-tool Session.
 Closing, busy or recovering owners refuse undo before acquiring a runtime.
-While a file rewind is active, `POST /session/:id/cancel` is refused with
-`409 hosted_file_rewind_active` instead of appending a turn cancellation event
-for the rewind request ID; normal prompt cancellation is unchanged.
+While a file rewind is active, an untargeted `POST /session/:id/cancel` is
+refused with `409 hosted_file_rewind_active` instead of appending a turn
+cancellation event for the rewind request ID. Targeted cancellation keeps its
+earlier outcomes: naming the rewind request ID returns
+`409 hosted_cancel_identity_mismatch`, and an already-settled target still
+returns 204. Normal prompt cancellation is unchanged.
 The request uses its own acquired runtime Session and restores the saved state.
 Workspace busy/unavailable returns a retryable 409. A definite bind refusal
 releases the acquired runtime and returns `409 hosted_file_history_refused`

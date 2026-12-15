@@ -88,8 +88,11 @@ Write/Edit 可能需要新 Session。重复撤销也可能耗尽相同预算；�
 两者均为 live-session-owner 范围，要求现有客户端身份；撤销还要求文件工具 Session
 空闲、可写且未阻塞。请求获取独立 runtime Session，并恢复已保存状态。
 所有者正在关闭、忙碌或恢复时，在获取 runtime 前拒绝撤销。文件撤销进行期间，
-`POST /session/:id/cancel` 返回 `409 hosted_file_rewind_active`，不会为撤销请求
-ID 写入回合取消事件；正常 prompt 取消行为保持不变。
+不带目标的 `POST /session/:id/cancel` 返回
+`409 hosted_file_rewind_active`，不会为撤销请求 ID 写入回合取消事件；定向取消
+保留此前结果：指向撤销请求 ID 返回
+`409 hosted_cancel_identity_mismatch`，指向已结算回合仍返回 204；正常 prompt
+取消行为保持不变。
 Workspace 忙或暂不可用时返回可重试的 409。明确的 bind 拒绝在写入 pending 前
 释放已获取的 runtime，并返回 `409 hosted_file_history_refused`。已释放的请求
 ID 不能再次获取：重试原 ID 返回 `409 runtime_session_not_acquirable`，不阻塞
