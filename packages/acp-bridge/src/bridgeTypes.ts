@@ -3058,7 +3058,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   /** Read the live background task snapshot for a live session. */
   getSessionTasksStatus(
     sessionId: string,
-    opts?: { includeWorkflows?: boolean },
+    opts?: { includeWorkflows?: boolean; includeMonitorEvents?: boolean },
   ): Promise<ServeSessionTasksStatus>;
 
   /**
@@ -3069,6 +3069,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionTaskRuntime(
     sessionId: string,
     taskId: string,
+    options?: { tailBytes?: number },
   ): Promise<ServeSessionTaskRuntimeStatus>;
 
   /** Read persisted and live subagents for a live session. */

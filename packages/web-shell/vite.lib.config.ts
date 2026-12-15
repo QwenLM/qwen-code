@@ -293,7 +293,7 @@ function injectCssModules(): Plugin {
 // `path.resolve` returns backslashes on Windows, so both sides go through
 // `normalizePath`: compared raw, the stub would never apply there and the
 // Windows build would blow the budget this exists to protect.
-const TRANSCRIPT_STUBS = new Map(
+export const TRANSCRIPT_STUBS = new Map(
   [
     [
       './client/components/messages/AssistantMessageRow.tsx',
@@ -331,6 +331,18 @@ const TRANSCRIPT_STUBS = new Map(
     [
       './client/browser-notifications/messages.ts',
       './client/browser-notifications/messages.transcript-stub.ts',
+    ],
+    [
+      './client/read-aloud/messages.ts',
+      './client/read-aloud/messages.transcript-stub.ts',
+    ],
+    [
+      './client/read-aloud/ReadAloudButton.tsx',
+      './client/read-aloud/ReadAloudButton.transcript-stub.tsx',
+    ],
+    [
+      './client/read-aloud/read-aloud-controller.ts',
+      './client/read-aloud/read-aloud-controller.transcript-stub.ts',
     ],
     [
       './client/mcp-app/messages.ts',
@@ -429,6 +441,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
     [
+      './client/care-mode/care-mode-messages.ts',
+      './client/care-mode/care-mode-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/artifacts/spreadsheet-messages.ts',
       './client/components/artifacts/spreadsheet-messages.transcript-stub.ts',
     ],
@@ -455,6 +471,18 @@ const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/worktree-lock-messages.ts',
       './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/tasks/task-observability-messages.ts',
+      './client/components/tasks/task-observability-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/tasks/ShellTaskDetail.tsx',
+      './client/components/tasks/ShellTaskDetail.transcript-stub.tsx',
+    ],
+    [
+      './client/components/tasks/MonitorTaskDetail.tsx',
+      './client/components/tasks/MonitorTaskDetail.transcript-stub.tsx',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
