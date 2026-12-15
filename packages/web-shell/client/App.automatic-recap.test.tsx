@@ -539,7 +539,6 @@ describe('App automatic recap', () => {
     });
     expect(getAutoRecap(container)?.textContent).toContain('First away recap');
 
-    testState.blocks = Array.from({ length: 8 }, () => ({}));
     returnFromAway();
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
     await act(async () => {

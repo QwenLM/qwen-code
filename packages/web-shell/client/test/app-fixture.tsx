@@ -4217,6 +4217,11 @@ function mockRecapAwayCycle() {
     hidden = true;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
     now += 3 * 60 * 1000;
+    testState.blocks.push({
+      kind: 'assistant',
+      id: `reply-${now}`,
+      text: `Progress ${now}`,
+    });
     hidden = false;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
   };
