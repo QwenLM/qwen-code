@@ -16,6 +16,10 @@ import {
   type FileHistorySnapshot,
 } from './fileHistoryService.js';
 import { remapSessionArtifactPayloadForFork } from './session-artifact-persistence.js';
+import {
+  slimUiTelemetryEventForPersistence,
+  type PersistableUiTelemetryEvent,
+} from './ui-telemetry-persistence-slim.js';
 
 export function remapForkPromptId(
   promptId: string,
@@ -146,7 +150,7 @@ export function remapSystemPayloadForFork(
     if (remapEventPrompt || typeof adjustment?.promptId === 'string') {
       return {
         ...(payload ?? {}),
-        uiEvent: {
+        uiEvent: slimUiTelemetryEventForPersistence({
           ...payload?.uiEvent,
           ...(remapEventPrompt
             ? {
@@ -161,7 +165,15 @@ export function remapSystemPayloadForFork(
                 },
               }
             : {}),
-        },
+        } as unknown as PersistableUiTelemetryEvent),
+      } as unknown as ChatRecord['systemPayload'];
+    }
+    if (payload?.uiEvent && typeof payload.uiEvent === 'object') {
+      return {
+        ...payload,
+        uiEvent: slimUiTelemetryEventForPersistence(
+          payload.uiEvent as unknown as PersistableUiTelemetryEvent,
+        ),
       } as unknown as ChatRecord['systemPayload'];
     }
     return payload as ChatRecord['systemPayload'];
