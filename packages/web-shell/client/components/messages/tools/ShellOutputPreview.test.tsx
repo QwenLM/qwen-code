@@ -89,6 +89,13 @@ it('bounds a megabyte line after escaping without splitting emoji', () => {
   render('\u0007'.repeat(5000) + 'END');
   expect(container.querySelector('[dir="ltr"]')?.textContent).toHaveLength(160);
 });
+it('does not leak an ANSI sequence cut by the tail window boundary', () => {
+  render('a'.repeat(100) + '\x1b[31m' + '\n' + 'b'.repeat(4093));
+  const lines = [...container.querySelectorAll('[dir="ltr"]')].map(
+    (el) => el.textContent,
+  );
+  expect(lines).toEqual(['…' + 'b'.repeat(159)]);
+});
 it('replaces live frames without traversing the whole token array', () => {
   const tokens = Array.from({ length: 10000 }, () => ({ text: '' }));
   Object.defineProperty(tokens, 0, {
@@ -155,12 +162,15 @@ it('does not claim an empty result when only the tail is blank or the version is
 it('copies the command separately even when already embedded in legacy output', async () => {
   render(`Command: ${command}\nOutput: ok`);
   toggle();
-  await act(async () =>
-    container
-      .querySelector<HTMLButtonElement>('button:not([aria-expanded])')!
-      .click(),
-  );
+  const button = container.querySelector<HTMLButtonElement>(
+    'button:not([aria-expanded])',
+  )!;
+  expect(button.querySelector('.lucide-copy')).not.toBeNull();
+  expect(button.querySelector('.lucide-check')).toBeNull();
+  await act(async () => button.click());
   expect(writeClipboardText).toHaveBeenCalledWith(command);
+  expect(button.querySelector('.lucide-check')).not.toBeNull();
+  expect(button.querySelector('.lucide-copy')).toBeNull();
 });
 it.each([
   ['en', 'View command and output', 'Hide details', 'No preview available'],

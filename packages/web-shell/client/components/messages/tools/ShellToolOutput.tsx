@@ -223,7 +223,11 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
             variant="ghost"
             onClick={() => copy(command, flashCopied)}
           >
-            {copied && <CheckIcon aria-hidden="true" />}
+            {copied ? (
+              <CheckIcon aria-hidden="true" />
+            ) : (
+              <CopyIcon aria-hidden="true" />
+            )}
             {t('shell.result.copy')}
           </Button>
         )}

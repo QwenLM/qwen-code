@@ -10,7 +10,7 @@ Opening a Shell row mounts the entire command and available output, even for a q
 
 `ShellOutputPreview` shares the `ShellToolOutput` heading. Use structured terminal `shell_result` v1 outcomes and errors, never infer failure from exit code alone or parse legacy log footers. Show the latest three nonblank lines within a 4096 UTF-16 unit tail, at most 160 characters per line, after ANSI handling and control escaping. Bound live token traversal too. Very long blank tails may hide earlier content. Do not serialize unknown objects in the preview or read beyond the projected payload.
 
-Mount the existing full card only on demand, inline on desktop or in the shared bottom Drawer on mobile, preserving scrolling, available command/output copy and truncation notices. Use a CSS module, five `runningCommands.output.*` translations and transcript build isolation. No new polling or wire changes.
+Mount the existing full card only on demand, inline on desktop or in the shared bottom Drawer on mobile, preserving scrolling, available command/output copy and truncation notices. Use a CSS module, five language catalogs of `runningCommands.output.*` messages and transcript build isolation. No new polling or wire changes.
 
 ## Acceptance and open questions
 

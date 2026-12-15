@@ -75,10 +75,26 @@ function previewText(tool: ACPToolCall, active: boolean) {
   return text ?? '';
 }
 
-function latest(text: string, count: number) {
-  return parseAnsi(text.slice(-tailLimit))
+function tailWindow(text: string) {
+  const start = Math.max(0, text.length - tailLimit);
+  let from = start;
+  for (let i = start - 1; i >= Math.max(0, start - 256); i--) {
+    if (
+      text.startsWith('\x1b[', i) &&
+      /^[0-9;]*$/.test(text.slice(i + 2, start))
+    ) {
+      from = i;
+      break;
+    }
+  }
+  const parsed = parseAnsi(text.slice(from))
     .map((segment) => segment.text)
-    .join('')
+    .join('');
+  return parsed.length > tailLimit ? parsed.slice(-tailLimit) : parsed;
+}
+
+function latest(text: string, count: number) {
+  return tailWindow(text)
     .split(/[\r\n\u2028\u2029]/)
     .map((line) => line.trim())
     .filter(Boolean)
