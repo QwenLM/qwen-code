@@ -70,6 +70,8 @@ CREATE TABLE ma_session (
     CONSTRAINT ck_ma_session_plan CHECK (is_plan_enabled = 0 OR (selected_approval_mode IS NOT NULL AND approval_revision >= 1)),
     public_child_agents_version INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Public child-Agent protocol version, with zero meaning disabled.',
     CONSTRAINT ck_ma_public_child_agents CHECK (public_child_agents_version >= 0 AND public_child_agents_version <= 1),
+    external_package_child_proof_json LONGTEXT COMMENT 'Immutable shared external-workspace binding and package proof persisted when admitting a depth-1 external package child Session.',
+    CONSTRAINT ck_ma_session_external_package_child_proof CHECK (external_package_child_proof_json IS NULL OR (parent_session_id IS NOT NULL AND child_depth = 1 AND OCTET_LENGTH(external_package_child_proof_json) <= 65536)),
     harness_instance_id VARCHAR(128) COMMENT 'Harness pool instance currently assigned to the Session.',
     harness_owner_boot_id VARCHAR(64) COMMENT 'Boot identity of the Harness process owning the assignment.',
     harness_placement_epoch BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Monotonic Harness assignment generation.',

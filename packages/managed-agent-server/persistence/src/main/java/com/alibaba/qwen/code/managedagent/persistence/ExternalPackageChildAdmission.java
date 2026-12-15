@@ -15,7 +15,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.TreeSet;
 
 /** The external-package-child launch snapshot: its admitted MCP server names
  * and its extension pins, resolved against the parent's package proof. */
@@ -27,31 +26,22 @@ final class ExternalPackageChildAdmission {
         if (!sessionQueries.hasExternalPackageChildAdmission(session.tenantId(), session.sessionId())) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The external package admission is missing");
         }
-        if (sessionQueries.findChildLineage(session.tenantId(), session.sessionId()) == null) {
+        var lineage = sessionQueries.findChildLineage(session.tenantId(), session.sessionId());
+        if (lineage == null) {
             return Optional.empty();
+        }
+        if (!sessionQueries.hasExternalPackageChildAdmission(session.tenantId(), lineage.parentSessionId())) {
+            throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The parent external package admission is missing");
         }
         var proof = WorkspaceAttachmentAuthorizer.packageChildProof(jdbc, session.workspace(), session.sessionId(), binding, false);
         if (proof == null || packages.size() != 1) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The child needs its original shared binding and package");
         }
-        var agent = proof.launch().required("extensionAgent");
-        Map<String, Object> pin = objectMapper.convertValue(agent.required("pin"), new com.fasterxml.jackson.core.type.TypeReference<>() { });
+        Map<String, Object> pin = objectMapper.convertValue(proof.pin(), new com.fasterxml.jackson.core.type.TypeReference<>() { });
         if (!BrokerValues.sameJsonMap(pin, packages.getFirst())) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The child package conflicts with its launch snapshot");
         }
-        var names = new TreeSet<String>();
-        var grants = agent.path("mcpGrants");
-        if (!grants.isMissingNode() && !grants.isArray()) {
-            throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Invalid saved MCP grants");
-        }
-        for (var grant : grants) {
-            var name = grant.path("serverName");
-            if (!name.isTextual() || name.textValue().isBlank()) {
-                throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Invalid saved MCP server");
-            }
-            names.add(name.textValue());
-        }
-        return Optional.of(List.copyOf(names));
+        return Optional.of(proof.mcpServers());
     }
 
     static ArrayNode extensionPins(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore configRecords, ObjectMapper objectMapper,

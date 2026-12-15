@@ -139,6 +139,21 @@ class ManagedSchemaCatalogTest {
                 }
             }
         }
+        String childProofBody = "\n    CONSTRAINT ck_probe CHECK (external_package_child_proof_json IS NULL OR ("
+                + "parent_session_id IS NOT NULL AND child_depth = 1"
+                + " AND OCTET_LENGTH(external_package_child_proof_json) <= 65536))\n";
+        String childProofStored = "(`external_package_child_proof_json` is null) or ((`parent_session_id` is not null)"
+                + " and (`child_depth` = 1) and (length(`external_package_child_proof_json`) <= 65536))";
+        try (var data = fixture(true); var update = data.prepareStatement(
+                "UPDATE catalog_fixture.check_constraints SET check_clause=?")) {
+            update.setString(1, childProofStored);
+            update.executeUpdate();
+            ManagedSchemaCatalog.validateChecks(data, "ma_operation", childProofBody);
+            update.setString(1, childProofStored.replace("65536", "65537"));
+            update.executeUpdate();
+            assertThrows(SQLException.class,
+                    () -> ManagedSchemaCatalog.validateChecks(data, "ma_operation", childProofBody));
+        }
     }
 
     @Test

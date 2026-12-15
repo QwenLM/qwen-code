@@ -147,7 +147,7 @@ public enum ManagedSchemaProjection {
                     + "retirement_operation_id, retirement_generation, retired_at, is_recovery_protected, "
                     + "is_resource_gc_completed, is_publication_retention_registered, model_id, model_revision, "
                     + "model_config_digest, model_config_key_id, model_config_ciphertext, "
-                    + "selected_approval_mode, approval_revision, is_plan_enabled, permission_rules_json, public_child_agents_version, harness_instance_id, "
+                    + "selected_approval_mode, approval_revision, is_plan_enabled, permission_rules_json, public_child_agents_version, external_package_child_proof_json, harness_instance_id, "
                     + "harness_owner_boot_id, harness_placement_epoch, harness_placement_state, "
                     + "harness_claim_requested_at, harness_claim_reserved_until, is_harness_pull_held"),
     SESSION_HEAD(

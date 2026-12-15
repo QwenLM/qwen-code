@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceAttachmentAuthorizer;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
@@ -23,7 +22,6 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry.RegisteredExternalStorage;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -262,12 +260,21 @@ public final class JdbcExternalWorkspaceOwnership {
                 saved = new ContextBinding(scope.getTenantId(), scope.getWorkspaceId(), row.getLong("workspace_generation"),
                         row.getString("workspace_storage_id"), row.getString("cwd_relative"),
                         row.getString("context_config_ref"), row.getLong("context_revision"));
-                if (row.getObject("parent_session_id") != null && (!isExternalWorkspaceRequest(binding.getRequest())
+                String parentSessionId = row.getString("parent_session_id");
+                if (parentSessionId != null && (!isExternalWorkspaceRequest(binding.getRequest())
                         || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
-                        || !ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
-                        || !WorkspaceAttachmentAuthorizer.packageChildOwner(
-                                new ManagedSchemaJdbcTemplate(new SingleConnectionDataSource(connection, true)),
-                                saved, harness, binding, !acquiring))) {
+                        || !ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                                .equals(scope.getCapabilityDigest())
+                        || !parentSessionId.equals(row.getString("root_session_id"))
+                        || row.getObject("child_depth") == null || row.getInt("child_depth") != 1
+                        || row.getString("parent_child_run_id") == null
+                        || row.getInt("public_child_agents_version") != 1
+                        || !WorkspaceToolProfiles.SHELL.equals(row.getString("tool_profile"))
+                        || "qwen-code".equals(row.getString("agent_id"))
+                        || !WorkspaceAttachmentAuthorizer.verifyPackageChildOwner(
+                                connection, saved, parentSessionId,
+                                row.getString("external_package_child_proof_json"),
+                                binding, !acquiring))) {
                     throw unavailable();
                 }
             }

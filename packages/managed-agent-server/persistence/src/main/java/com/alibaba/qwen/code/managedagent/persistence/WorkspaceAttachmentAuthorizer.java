@@ -1,11 +1,10 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
-import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
-import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
-import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -13,12 +12,25 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRepositorySupport;
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -44,6 +56,28 @@ public final class WorkspaceAttachmentAuthorizer {
             + " AND m.isolation_class=b.isolation_class AND m.capability_digest=b.capability_digest"
             + " AND m.harness_session_id=? AND m.runtime_session_id=? AND m.is_rewind_pending=FALSE"
             + " AND m.session_state IN ('READY','RELEASING','RELEASED'))";
+    private static final String SHARED_PACKAGE_BINDING_QUERY =
+            "SELECT b.binding_id FROM ma_runtime_binding b"
+                    + " WHERE b.binding_id=? AND b.runtime_generation=? AND b.tenant_id=?"
+                    + " AND b.workspace_id=? AND b.storage_id=? AND b.workspace_generation=?"
+                    + " AND " + SHARED_PACKAGE_BINDING;
+    private static final String SHARED_PACKAGE_OWNER_QUERY =
+            "SELECT b.binding_id FROM ma_runtime_binding b"
+                    + " JOIN ma_runtime_slot s ON s.request_id=b.request_id"
+                    + " AND s.active_binding_id=b.binding_id AND s.last_generation=b.runtime_generation"
+                    + " WHERE b.binding_id=? AND b.runtime_generation=? AND b.tenant_id=?"
+                    + " AND b.workspace_id=? AND b.storage_id=? AND b.workspace_generation=?"
+                    + " AND " + SHARED_PACKAGE_OWNER
+                    + " AND b.binding_state='READY' AND b.is_drain_requested=FALSE";
+    private static final Set<String> PROOF_FIELDS = Set.of(
+            "version", "bindingId", "runtimeGeneration", "workspaceGeneration",
+            "installerRuntimeSessionId", "pin", "mcpServers");
+    private static final ObjectMapper PROOF_JSON = JsonMapper.builder(JsonFactory.builder()
+                    .streamReadConstraints(StreamReadConstraints.builder()
+                            .maxNestingDepth(ManagedSessionStoreModels.MAX_JSON_DEPTH).build()).build())
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
     private final JdbcWorkspaceExecutionStore store;
     private final JdbcTemplate jdbc;
 
@@ -257,16 +291,42 @@ public final class WorkspaceAttachmentAuthorizer {
     }
 
     private String externalExecutionActor(ContextBinding binding, String sessionId, boolean cleanup) {
-        var rows = jdbc.query("SELECT parent_session_id, COALESCE(owner_actor_key, creator_actor_key) FROM ma_session"
-                + " WHERE tenant_id=? AND session_id=?", (row, index) -> new String[] {row.getString(1), row.getString(2)},
+        var rows = jdbc.query("SELECT parent_session_id, root_session_id, child_depth, parent_child_run_id,"
+                        + " public_child_agents_version, tool_profile, agent_id, agent_definition_digest,"
+                        + " COALESCE(owner_actor_key, creator_actor_key), external_package_child_proof_json"
+                        + " FROM ma_session WHERE tenant_id=? AND session_id=?",
+                (row, index) -> new ExternalSessionRow(
+                        row.getString(1), row.getString(2),
+                        row.getObject(3) == null ? null : row.getInt(3),
+                        row.getString(4), row.getInt(5), row.getString(6),
+                        row.getString(7), row.getString(8), row.getString(9), row.getString(10)),
                 binding.getTenantId(), sessionId);
-        if (rows.size() != 1 || rows.getFirst()[1] == null) {
+        if (rows.size() != 1 || rows.getFirst().actor() == null) {
             throw unavailable();
         }
-        if (rows.getFirst()[0] != null && !packageChildOwner(jdbc, binding, sessionId, null, cleanup)) {
+        ExternalSessionRow row = rows.getFirst();
+        if (row.parentSessionId() != null
+                && (!row.validPackageChild()
+                        || verifyPackageChildProof(jdbc, binding, row.parentSessionId(),
+                                row.proofJson(), null, cleanup) == null)) {
             throw unavailable();
         }
-        return rows.getFirst()[1];
+        return row.actor();
+    }
+
+    private record ExternalSessionRow(String parentSessionId, String rootSessionId, Integer childDepth,
+            String parentChildRunId, int publicChildAgentsVersion, String toolProfile, String agentId,
+            String agentDefinitionDigest, String actor, String proofJson) {
+        boolean validPackageChild() {
+            return parentSessionId != null
+                    && parentSessionId.equals(rootSessionId)
+                    && Integer.valueOf(1).equals(childDepth)
+                    && parentChildRunId != null
+                    && publicChildAgentsVersion == 1
+                    && WorkspaceToolProfiles.SHELL.equals(toolProfile)
+                    && agentId != null && !"qwen-code".equals(agentId)
+                    && agentDefinitionDigest != null;
+        }
     }
 
     public static boolean packageChildOwner(JdbcTemplate jdbc, ContextBinding context, String sessionId,
@@ -274,100 +334,166 @@ public final class WorkspaceAttachmentAuthorizer {
         return packageChildProof(jdbc, context, sessionId, binding, cleanup) != null;
     }
 
-    record PackageChildProof(String parentSessionId, String runId, String bootstrapTurnId, JsonNode run, JsonNode launch) { }
+    public static boolean verifyPackageChildOwner(Connection connection, ContextBinding context,
+            String parentSessionId, String proofJson, RuntimeBindingRecord binding, boolean cleanup)
+            throws SQLException {
+        PackageChildProof proof = PackageChildProof.parse(proofJson);
+        return proof != null && parentSessionId != null && proof.matches(context, binding)
+                && runtimeBindingLive(connection, context, parentSessionId, proof, cleanup);
+    }
+
+    record PackageChildProof(String bindingId, long runtimeGeneration, long workspaceGeneration,
+            String installerRuntimeSessionId, JsonNode pin, List<String> mcpServers) {
+        PackageChildProof {
+            mcpServers = mcpServers == null ? List.of() : List.copyOf(mcpServers);
+        }
+
+        String toJson() {
+            Map<String, Object> wire = new LinkedHashMap<>();
+            wire.put("version", 1);
+            wire.put("bindingId", bindingId);
+            wire.put("runtimeGeneration", runtimeGeneration);
+            wire.put("workspaceGeneration", workspaceGeneration);
+            wire.put("installerRuntimeSessionId", installerRuntimeSessionId);
+            wire.put("pin", pin);
+            wire.put("mcpServers", mcpServers);
+            try {
+                return PROOF_JSON.writeValueAsString(wire);
+            } catch (JsonProcessingException error) {
+                throw new IllegalStateException("Cannot encode external package child proof", error);
+            }
+        }
+
+        static PackageChildProof parse(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return null;
+            }
+            try {
+                JsonNode node = PROOF_JSON.readTree(raw);
+                if (node == null || !node.isObject() || !PROOF_FIELDS.equals(fieldNames(node))) {
+                    return null;
+                }
+                JsonNode version = node.get("version");
+                if (!version.isIntegralNumber() || !version.canConvertToLong() || version.longValue() != 1L) {
+                    return null;
+                }
+                String bindingId = nonBlankText(node.get("bindingId"));
+                Long runtimeGeneration = positiveLong(node.get("runtimeGeneration"));
+                Long workspaceGeneration = positiveLong(node.get("workspaceGeneration"));
+                String installerSessionId = nonBlankText(node.get("installerRuntimeSessionId"));
+                JsonNode pin = node.get("pin");
+                JsonNode serversNode = node.get("mcpServers");
+                if (bindingId == null || runtimeGeneration == null || workspaceGeneration == null
+                        || installerSessionId == null || pin == null || !pin.isObject()
+                        || serversNode == null || !serversNode.isArray() || serversNode.size() > 256) {
+                    return null;
+                }
+                ManagedConfigInstall.pins(PROOF_JSON.createArrayNode().add(pin));
+                List<String> servers = new ArrayList<>(serversNode.size());
+                Set<String> seen = new HashSet<>();
+                for (JsonNode entry : serversNode) {
+                    String server = nonBlankText(entry);
+                    if (server == null || !server.matches("[A-Za-z0-9_.-]{1,128}")
+                            || server.contains("__") || !seen.add(server)) {
+                        return null;
+                    }
+                    servers.add(server);
+                }
+                return new PackageChildProof(bindingId, runtimeGeneration, workspaceGeneration,
+                        installerSessionId, pin, List.copyOf(servers));
+            } catch (JsonProcessingException | ManagedExtensionRecords.InvalidRecordException error) {
+                return null;
+            }
+        }
+
+        boolean matches(ContextBinding context, RuntimeBindingRecord binding) {
+            return workspaceGeneration == context.getWorkspaceGeneration()
+                    && (binding == null
+                            || bindingId.equals(binding.getBindingId())
+                                    && runtimeGeneration == binding.getGeneration());
+        }
+    }
 
     static PackageChildProof packageChildProof(JdbcTemplate jdbc, ContextBinding context, String sessionId,
             RuntimeBindingRecord binding, boolean cleanup) {
-        String tenant = context.getTenantId();
-        var lineage = jdbc.query("SELECT p.session_id, c.parent_child_run_id FROM ma_session c"
-                + " JOIN ma_session p ON p.tenant_id=c.tenant_id AND p.session_id=c.parent_session_id"
-                + " JOIN ma_agent_definition d ON d.tenant_id=p.tenant_id AND d.agent_id=p.agent_id"
-                + " AND CONCAT('', d.revision)=p.agent_revision AND d.digest=p.agent_definition_digest"
-                + " WHERE c.tenant_id=? AND c.session_id=? AND c.root_session_id=p.session_id AND c.child_depth=1"
-                + " AND p.parent_session_id IS NULL AND p.root_session_id IS NULL AND p.child_depth IS NULL"
-                + " AND p.public_child_agents_version=1 AND c.public_child_agents_version=1 AND p.tool_profile=?"
-                + " AND p.tool_profile=c.tool_profile AND p.agent_id=c.agent_id AND p.agent_id<>'qwen-code'"
-                + " AND p.agent_revision=c.agent_revision AND p.agent_definition_digest=c.agent_definition_digest"
-                + " AND c.owner_actor_key=COALESCE(p.owner_actor_key,p.creator_actor_key)"
-                + " AND c.workspace_id=p.workspace_id AND c.workspace_generation=p.workspace_generation"
-                + " AND c.workspace_storage_id=p.workspace_storage_id AND c.cwd_relative=p.cwd_relative"
-                + " AND c.context_config_ref=p.context_config_ref AND c.context_revision=p.context_revision"
-                + " AND c.workspace_config_ref=p.workspace_config_ref AND c.workspace_policy_ref=p.workspace_policy_ref"
-                + " AND c.workspace_id=? AND c.workspace_generation=? AND c.workspace_storage_id=? AND c.cwd_relative=?"
-                + " AND c.context_config_ref=? AND c.context_revision=?"
-                + " AND EXISTS (SELECT 1 FROM ma_request_receipt r WHERE r.tenant_id=p.tenant_id AND r.session_id=p.session_id"
-                + " AND r.namespace='SESSION_CREATE_ACTOR' AND r.operation=? AND r.state='COMPLETED')",
-                (row, index) -> new String[] {row.getString(1), row.getString(2)}, tenant, sessionId, WorkspaceToolProfiles.SHELL,
-                context.getWorkspaceId(), context.getWorkspaceGeneration(), context.getStorageId(), context.getCwdRelative(),
-                context.getContextConfigRef(), context.getContextRevision(), SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
-        if (lineage.size() != 1 || lineage.getFirst()[1] == null) {
+        if (context == null) {
             return null;
         }
-        String parent = lineage.getFirst()[0];
-        String runId = lineage.getFirst()[1];
-        String key = ManagedExtensionProjection.recordKey(parent, "child_run", runId);
-        var actor = ManagedWorkspaceRegistry.actorKey(tenant, ChildSessionAdmissions.childActorOf(parent));
-        var receipt = ManagedReceipts.creation(jdbc, tenant, actor, key);
-        if (receipt == null || !SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION.equals(receipt.operation())
-                || !sessionId.equals(receipt.sessionId()) || !"COMPLETED".equals(receipt.state()) || receipt.turnId() == null) {
+        var rows = jdbc.query("SELECT parent_session_id, external_package_child_proof_json FROM ma_session"
+                        + " WHERE tenant_id=? AND session_id=?"
+                        + " AND parent_session_id IS NOT NULL AND root_session_id=parent_session_id"
+                        + " AND child_depth=1 AND parent_child_run_id IS NOT NULL"
+                        + " AND public_child_agents_version=1 AND tool_profile=?"
+                        + " AND agent_id<>'qwen-code' AND agent_definition_digest IS NOT NULL"
+                        + " AND workspace_id=? AND workspace_generation=? AND workspace_storage_id=?"
+                        + " AND cwd_relative=? AND context_config_ref=? AND context_revision=?"
+                        + " AND workspace_config_ref=? AND workspace_policy_ref=?",
+                (row, index) -> new String[] {row.getString(1), row.getString(2)},
+                context.getTenantId(), sessionId, WorkspaceToolProfiles.SHELL,
+                context.getWorkspaceId(), context.getWorkspaceGeneration(), context.getStorageId(),
+                context.getCwdRelative(), context.getContextConfigRef(), context.getContextRevision(),
+                WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
+        if (rows.size() != 1) {
             return null;
         }
-        var records = new JdbcManagedExtensionRecordStore(jdbc);
-        var run = records.findRecord(tenant, parent, "child_run", runId).orElse(null);
-        if (run == null || !runId.equals(run.path("childRunId").textValue()) || !"shared".equals(run.path("workspaceMode").textValue())
-                || !"child_agent".equals(run.path("kind").textValue()) || !parent.equals(run.path("rootSessionId").textValue())
-                || run.path("depth").asLong(-1) != 1 || !run.path("childSessionId").isNull() && !sessionId.equals(run.path("childSessionId").textValue())) {
+        return verifyPackageChildProof(jdbc, context, rows.getFirst()[0], rows.getFirst()[1], binding, cleanup);
+    }
+
+    private static PackageChildProof verifyPackageChildProof(JdbcTemplate jdbc, ContextBinding context,
+            String parentSessionId, String proofJson, RuntimeBindingRecord binding, boolean cleanup) {
+        PackageChildProof proof = PackageChildProof.parse(proofJson);
+        if (proof == null || parentSessionId == null || !proof.matches(context, binding)) {
             return null;
         }
-        var launch = records.readRecordResource(tenant, parent, run.required("inputRef")).path("publicLaunch");
-        var agent = launch.path("extensionAgent");
-        if (!launch.path("version").isIntegralNumber() || launch.path("version").longValue() != 2
-                || !agent.path("agentName").isTextual() || agent.path("agentName").textValue().isBlank()
-                || !agent.path("pin").isObject() || !agent.path("toolNames").isArray()
-                || !"managed-extension-contributions".equals(agent.path("contributionsRef").path("kind").textValue())) {
-            return null;
-        }
-        var config = ManagedMcpSettings.find(jdbc, tenant, parent);
-        for (int step = 0; step < 4096 && ManagedConfigInstall.isPackageConfig(config); step++) {
-            if ("active".equals(config.path("phase").textValue()) && config.path("configRevision").equals(agent.get("configRevision"))
-                    && config.path("bundleRef").equals(agent.get("bundleRef"))) {
-                if (!"managed-extension-root".equals(config.path("rootSnapshotRef").path("kind").textValue())) {
-                    return null;
-                }
-                var owner = records.readRecordResource(tenant, parent, config.required("rootSnapshotRef"));
-                var runtime = owner.path("runtime");
-                String id = runtime.path("bindingId").textValue();
-                String generation = runtime.path("generation").textValue();
-                if (!"developer-process-group".equals(owner.path("executionMode").textValue()) || generation == null
-                        || !generation.matches("[1-9][0-9]{0,18}") || !Long.toString(context.getWorkspaceGeneration()).equals(runtime.path("workspaceGeneration").textValue())
-                        || binding != null && (!binding.getBindingId().equals(id) || !Long.toString(binding.getGeneration()).equals(generation))) {
-                    return null;
-                }
-                // A release clears the slot's active binding and a retention
-                // prune removes the installer member; a CLOSING/DELETING child
-                // must still tear down without re-proving the binding is the
-                // slot's current active generation or that the installer member
-                // still exists.
-                var args = new ArrayList<Object>(List.of(id, generation, tenant, context.getWorkspaceId(),
-                        context.getStorageId(), Long.toString(context.getWorkspaceGeneration()),
-                        ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST));
-                if (!cleanup) {
-                    args.add(parent);
-                    args.add(owner.path("runtimeSessionId").textValue());
-                }
-                boolean current = !jdbc.queryForList("SELECT b.binding_id FROM ma_runtime_binding b"
-                        + (cleanup ? "" : " JOIN ma_runtime_slot s ON s.request_id=b.request_id AND s.active_binding_id=b.binding_id AND s.last_generation=b.runtime_generation")
-                        + " WHERE b.binding_id=? AND b.runtime_generation=? AND b.tenant_id=? AND b.workspace_id=? AND b.storage_id=?"
-                        + " AND b.workspace_generation=? AND " + (cleanup ? SHARED_PACKAGE_BINDING : SHARED_PACKAGE_OWNER)
-                        + (cleanup ? "" : " AND b.binding_state='READY' AND b.is_drain_requested=FALSE"), String.class,
-                        args.toArray()).isEmpty();
-                return current ? new PackageChildProof(parent, runId, receipt.turnId(), run, launch) : null;
+        Boolean live = jdbc.execute((ConnectionCallback<Boolean>) connection ->
+                runtimeBindingLive(connection, context, parentSessionId, proof, cleanup));
+        return Boolean.TRUE.equals(live) ? proof : null;
+    }
+
+    private static boolean runtimeBindingLive(Connection connection, ContextBinding context,
+            String parentSessionId, PackageChildProof proof, boolean cleanup) throws SQLException {
+        // A release clears the slot's active binding and a retention prune removes
+        // the installer member; a CLOSING/DELETING child must still tear down
+        // without re-proving the binding is active or the installer member exists.
+        try (var statement = connection.prepareStatement(
+                cleanup ? SHARED_PACKAGE_BINDING_QUERY : SHARED_PACKAGE_OWNER_QUERY)) {
+            statement.setString(1, proof.bindingId());
+            statement.setLong(2, proof.runtimeGeneration());
+            statement.setString(3, context.getTenantId());
+            statement.setString(4, context.getWorkspaceId());
+            statement.setString(5, context.getStorageId());
+            JdbcRepositorySupport.setIdentity(statement, 6, Long.toString(context.getWorkspaceGeneration()));
+            JdbcRepositorySupport.setIdentity(statement, 7,
+                    ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+            if (!cleanup) {
+                statement.setString(8, parentSessionId);
+                statement.setString(9, proof.installerRuntimeSessionId());
             }
-            if (config.path("previousRecordRef").isNull()) {
-                break;
+            try (var rows = statement.executeQuery()) {
+                return rows.next();
             }
-            config = records.readRecordResource(tenant, parent, config.required("previousRecordRef"));
         }
-        return null;
+    }
+
+    private static Set<String> fieldNames(JsonNode node) {
+        Set<String> names = new HashSet<>();
+        node.fieldNames().forEachRemaining(names::add);
+        return names;
+    }
+
+    private static String nonBlankText(JsonNode node) {
+        if (node == null || !node.isTextual()) {
+            return null;
+        }
+        String text = node.textValue();
+        return text == null || text.isBlank() ? null : text;
+    }
+
+    private static Long positiveLong(JsonNode node) {
+        if (node == null || !node.isIntegralNumber() || !node.canConvertToLong()) {
+            return null;
+        }
+        long value = node.longValue();
+        return value > 0 ? value : null;
     }
 }

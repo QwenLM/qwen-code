@@ -276,14 +276,17 @@ class ExternalWorkspaceOwnershipTest {
     }
 
     void preparePackageChild() throws Exception {
-        preparePackageRoot(0);
+        var launch = preparePackageRoot(0);
+        String proofJson = new WorkspaceAttachmentAuthorizer.PackageChildProof(
+                binding.getBindingId(), binding.getGeneration(), 1L, "parent-member",
+                launch.at("/extensionAgent/pin"), List.of()).toJson();
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_definition_digest, gmt_create, gmt_modified,"
                 + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
                 + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key, owner_actor_key, public_child_agents_version,"
-                + " parent_session_id, root_session_id, parent_child_run_id, child_depth)"
+                + " external_package_child_proof_json, parent_session_id, root_session_id, parent_child_run_id, child_depth)"
                 + " SELECT tenant_id,'child',agent_id,agent_definition_digest,0,0,workspace_id, workspace_generation, workspace_storage_id,"
                 + " cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, tool_profile,"
-                + " creator_actor_key, owner_actor_key,1,'harness','harness','run-1',1 FROM ma_session WHERE session_id='harness'");
+                + " creator_actor_key, owner_actor_key,1,?,'harness','harness','run-1',1 FROM ma_session WHERE session_id='harness'", proofJson);
         jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, covered_sequence, gmt_modified)"
                 + " VALUES ('tenant','child','SESSION','',0,0)");
         var childActor = ManagedWorkspaceRegistry.actorKey("tenant", ChildSessionAdmissions.childActorOf("harness"));
@@ -407,10 +410,30 @@ class ExternalWorkspaceOwnershipTest {
         assertThat(receipt.operation()).isEqualTo(SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
         assertThat(receipt.sessionId()).isEqualTo(child.sessionId());
         assertThat(receipt.turnId()).isEqualTo(admitted.turnId());
+        String savedProofJson = jdbc.queryForObject(
+                "SELECT external_package_child_proof_json FROM ma_session WHERE tenant_id='tenant' AND session_id=?",
+                String.class, child.sessionId());
+        var savedProof = WorkspaceAttachmentAuthorizer.PackageChildProof.parse(savedProofJson);
+        assertThat(savedProof).isNotNull();
+        assertThat(savedProof.bindingId()).isEqualTo(binding.getBindingId());
+        assertThat(savedProof.runtimeGeneration()).isEqualTo(binding.getGeneration());
+        assertThat(savedProof.workspaceGeneration()).isEqualTo(1L);
+        assertThat(savedProof.installerRuntimeSessionId()).isEqualTo("parent-member");
+        assertThat(savedProof.pin()).isEqualTo(launch.at("/extensionAgent/pin"));
+        assertThat(savedProof.mcpServers()).isEmpty();
         var childMember = readyMember(child.sessionId(), "admitted-child-member");
         ownership.claim(context, session, binding, bindings);
         ownership.claim(context, childMember, binding, bindings);
         assertThat(memberStorageKey(childMember)).isNotNull().isEqualTo(memberStorageKey(session));
+
+        // Runtime verification reads only the immutable ma_session proof column plus
+        // ma_runtime_binding liveness — never walking parent config_install history.
+        jdbc.update("DELETE FROM ma_session_record WHERE tenant_id='tenant' AND session_id='harness'");
+        jdbc.update("DELETE FROM ma_resource WHERE tenant_id='tenant' AND session_id='harness'");
+        ownership.assertHeld(context, childMember, binding, bindings);
+        ownership.authorizePassiveAttachment(child);
+        var expectedPins = List.of(Map.<String, Object>of("extensionId", "suite", "packageRevision", 1L, "packageDigest", "a".repeat(64)));
+        assertThat(store.externalPackageChildMcpServers(child, binding, expectedPins)).contains(List.of());
 
         jdbc.update("UPDATE ma_session SET approval_revision=2, permission_rules_json=NULL WHERE session_id='harness'");
         var replay = admitPackageChild(store, lineage, launch, "request-digest");
@@ -435,6 +458,19 @@ class ExternalWorkspaceOwnershipTest {
         assertThatThrownBy(() -> store.externalPackageChildMcpServers(child, binding, List.of(pins.getFirst(), pins.getFirst())))
                 .isInstanceOf(ManagedAgentException.class);
         jdbc.update("UPDATE ma_request_receipt SET operation=NULL WHERE session_id='harness'");
+        assertThatThrownBy(() -> store.externalPackageChildMcpServers(child, binding, pins)).isInstanceOf(ManagedAgentException.class);
+        jdbc.update("UPDATE ma_request_receipt SET operation=? WHERE session_id='harness'",
+                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
+        String withServers = new WorkspaceAttachmentAuthorizer.PackageChildProof(
+                binding.getBindingId(), binding.getGeneration(), 1L, "parent-member",
+                new ObjectMapper().valueToTree(pins.getFirst()), List.of("alpha", "beta")).toJson();
+        jdbc.update("UPDATE ma_session SET external_package_child_proof_json=? WHERE session_id='child'", withServers);
+        assertThat(store.externalPackageChildMcpServers(child, binding, pins)).contains(List.of("alpha", "beta"));
+        jdbc.update("UPDATE ma_session SET external_package_child_proof_json=? WHERE session_id='child'",
+                withServers.replace("\"alpha\",\"beta\"", "\"alpha\",\"alpha\""));
+        assertThatThrownBy(() -> store.externalPackageChildMcpServers(child, binding, pins)).isInstanceOf(ManagedAgentException.class);
+        jdbc.update("UPDATE ma_session SET external_package_child_proof_json=? WHERE session_id='child'",
+                withServers.replace("\"version\":1", "\"version\":2"));
         assertThatThrownBy(() -> store.externalPackageChildMcpServers(child, binding, pins)).isInstanceOf(ManagedAgentException.class);
     }
 
@@ -482,8 +518,18 @@ class ExternalWorkspaceOwnershipTest {
         ownership.release(context, child, binding, bindings);
         assertThat(memberStorageKey(child)).isNull();
         assertThat(memberStorageKey(session)).isNotNull();
-        jdbc.update("UPDATE ma_request_receipt SET operation=NULL WHERE session_id='child'");
+        String originalProof = jdbc.queryForObject(
+                "SELECT external_package_child_proof_json FROM ma_session WHERE session_id='child'", String.class);
+        jdbc.update("UPDATE ma_session SET external_package_child_proof_json='{\"version\":1}' WHERE session_id='child'");
         assertThatThrownBy(() -> ownership.assertOriginalExternal(context, child, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+        jdbc.update("UPDATE ma_session SET external_package_child_proof_json=? WHERE session_id='child'",
+                originalProof.replace(binding.getBindingId(), "other-binding"));
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, child, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+        jdbc.update("UPDATE ma_session SET external_package_child_proof_json=NULL WHERE session_id='child'");
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, child, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE ma_session SET external_package_child_proof_json=? WHERE session_id='harness'", originalProof))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
     }
 
     @org.junit.jupiter.api.Tag("shared-external-workspace")

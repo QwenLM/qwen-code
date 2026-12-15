@@ -17,7 +17,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 /** Resolves an immutable package descriptor under the locked parent Session. */
 public final class ManagedExtensionAgentLaunch {
@@ -27,8 +29,9 @@ public final class ManagedExtensionAgentLaunch {
 
     private ManagedExtensionAgentLaunch() { }
 
-    public static void require(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore records,
-            SessionRecord parent, JsonNode launch, ExtensionPackages extensionPackages) {
+    static WorkspaceAttachmentAuthorizer.PackageChildProof require(JdbcTemplate jdbc,
+            JdbcManagedExtensionRecordStore records, SessionRecord parent, JsonNode launch,
+            ExtensionPackages extensionPackages) {
         try {
             ManagedExtensionRecords.closed(launch, Set.of("version", "sourcePromptId", "approvalMode", "approvalRevision",
                     "modelId", "modelRevision", "modelRoute", "skillsRef", "extensionAgent"), "Package agent launch");
@@ -142,6 +145,38 @@ public final class ManagedExtensionAgentLaunch {
             } else if (!launch.path("approvalMode").asText().equals(expectedMode)) {
                 throw refused();
             }
+            if (!packageOnly) {
+                return null;
+            }
+            JsonNode runtime = owner.path("runtime");
+            String bindingId = runtime.path("bindingId").textValue();
+            String generationText = runtime.path("generation").textValue();
+            String installerSessionId = owner.path("runtimeSessionId").textValue();
+            if (!"developer-process-group".equals(owner.path("executionMode").textValue())
+                    || bindingId == null || bindingId.isBlank()
+                    || generationText == null || !generationText.matches("[1-9][0-9]{0,18}")
+                    || installerSessionId == null || installerSessionId.isBlank()) {
+                throw refused();
+            }
+            long runtimeGeneration;
+            try {
+                runtimeGeneration = Long.parseLong(generationText);
+            } catch (NumberFormatException invalid) {
+                throw refused();
+            }
+            Set<String> mcpServers = new TreeSet<>();
+            if (hasMcpGrants) {
+                for (JsonNode grant : agent.get("mcpGrants")) {
+                    String serverName = grant.path("serverName").textValue();
+                    if (serverName == null || serverName.isBlank()) {
+                        throw refused();
+                    }
+                    mcpServers.add(serverName);
+                }
+            }
+            return new WorkspaceAttachmentAuthorizer.PackageChildProof(
+                    bindingId, runtimeGeneration, parent.workspace().getWorkspaceGeneration(),
+                    installerSessionId, agent.required("pin").deepCopy(), List.copyOf(mcpServers));
         } catch (ManagedExtensionRecords.InvalidRecordException error) {
             throw refused();
         }

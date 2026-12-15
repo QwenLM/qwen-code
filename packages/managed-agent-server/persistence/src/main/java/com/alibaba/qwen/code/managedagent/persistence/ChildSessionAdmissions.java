@@ -122,6 +122,7 @@ final class ChildSessionAdmissions {
                     "The parent Session cannot admit a child.");
         }
         String inheritedRules = null;
+        WorkspaceAttachmentAuthorizer.PackageChildProof externalPackageProof = null;
         if (external) {
             if (parent.publicChildAgentsVersion() != 1 || !WorkspaceToolProfiles.SHELL.equals(parent.toolProfile())
                     || parent.agentDefinitionDigest() == null || !ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenantId, parentSessionId)
@@ -160,7 +161,10 @@ final class ChildSessionAdmissions {
                 if (configRecords == null) {
                     throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Package agent validation is unavailable");
                 }
-                ManagedExtensionAgentLaunch.require(jdbc, configRecords, parent, snapshot, extensionPackages);
+                externalPackageProof = ManagedExtensionAgentLaunch.require(jdbc, configRecords, parent, snapshot, extensionPackages);
+                if (external && externalPackageProof == null) {
+                    throw invalidExternalLaunch();
+                }
             }
             if (snapshot.path("modelRoute").has("origin")) {
                 var origin = snapshot.path("modelRoute").get("origin");
@@ -268,9 +272,12 @@ final class ChildSessionAdmissions {
         }
         if (snapshot != null) {
             String mode = snapshot.path("approvalMode").asText();
-            jdbc.update("UPDATE ma_session SET public_child_agents_version=1, approval_mode=?, selected_approval_mode=?,"
-                            + " approval_revision=?, permission_rules_json=?, model_id=?, model_revision=1 WHERE tenant_id=? AND session_id=?",
-                    mode, inheritedRules == null ? null : mode, inheritedRules == null ? 0 : 1, inheritedRules,
+            jdbc.update("UPDATE ma_session SET public_child_agents_version=1, external_package_child_proof_json=?,"
+                            + " approval_mode=?, selected_approval_mode=?,"
+                            + " approval_revision=?, permission_rules_json=?, model_id=?, model_revision=1"
+                            + " WHERE tenant_id=? AND session_id=?",
+                    external ? externalPackageProof.toJson() : null, mode, inheritedRules == null ? null : mode,
+                    inheritedRules == null ? 0 : 1, inheritedRules,
                     snapshot.path("modelId").asText(), tenantId, sessionId);
         }
         if (turnId != null) {
