@@ -287,7 +287,10 @@ button.row:disabled {
   min-width: 0;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -307,7 +310,10 @@ button.row:disabled {
   min-width: 18px;
   padding: 0 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 17px;
   font-variant-numeric: tabular-nums;
@@ -346,7 +352,10 @@ button.row:disabled {
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   text-align: start;
 }
