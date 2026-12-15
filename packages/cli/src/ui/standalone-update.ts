@@ -902,19 +902,17 @@ function atomicReplace(
     // must leave the current installation in place.
     const waitForExit = [
       "$ErrorActionPreference = 'Stop';",
-      '$timer = [Diagnostics.Stopwatch]::StartNew();',
       `foreach ($processId in @(${pids.join(', ')})) {`,
       '  try { $target = [Diagnostics.Process]::GetProcessById($processId) }',
       '  catch [ArgumentException] { continue };',
       '  try {',
-      '    $remaining = [Math]::Max(0, 30000 - [int]$timer.ElapsedMilliseconds);',
-      '    if (!$target.WaitForExit($remaining)) { exit 1 }',
+      '    if (!$target.WaitForExit(30000)) { exit 1 }',
       '  } finally { $target.Dispose() }',
       '};',
       'exit 0',
     ].join(' ');
     // Bat script runs detached after Node exits. It must:
-    // 1. Wait for the CLI and its launcher to release file locks (<= 30s).
+    // 1. Wait up to 30 seconds per process for the CLI and launcher to exit.
     // 2. Run both moves with errorlevel checks; if move #2 fails, roll back
     //    move #1 so the user is never left without a working install.
     // 3. Log success/failure to qwen-update.log for post-mortem (the bat
@@ -946,7 +944,7 @@ function atomicReplace(
       ')',
       'goto cleanup',
       ':wait_failed',
-      `echo [%DATE% %TIME%] ERROR: could not confirm the CLI and launcher exited within 30 seconds; swap cancelled >> "${logFile}"`,
+      `echo [%DATE% %TIME%] ERROR: could not confirm the CLI and launcher exited; swap cancelled >> "${logFile}"`,
       // Keep the helper PID so checkDeferredSwap can discard the staged
       // update on retry once this batch process has exited.
       'goto cleanup_lock',
