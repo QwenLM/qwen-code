@@ -14,7 +14,40 @@ import {
   isAcpChildCapacityError,
   isSessionLimitExceededError,
   isSystemOverloadedError,
+  isWorktreeRestoreIntegrityError,
 } from './httpErrors';
+
+describe('worktree restore integrity errors', () => {
+  it.each([
+    'worktree_sidecar_invalid',
+    'worktree_workspace_unavailable',
+    'worktree_workspace_mismatch',
+    'worktree_checkout_unavailable',
+    'worktree_path_invalid',
+    'worktree_marker_invalid',
+    'worktree_marker_missing',
+    'worktree_active_session_conflict',
+    'worktree_relocation_rejected',
+  ])('recognizes %s as a non-retryable restore error', (code) => {
+    expect(
+      isWorktreeRestoreIntegrityError(
+        new DaemonHttpError(409, { code }, 'conflict'),
+      ),
+    ).toBe(true);
+    expect(
+      isWorktreeRestoreIntegrityError(
+        new DaemonHttpError(500, { code }, 'error'),
+      ),
+    ).toBe(false);
+  });
+  it('does not classify unrelated conflicts', () => {
+    expect(
+      isWorktreeRestoreIntegrityError(
+        new DaemonHttpError(409, { code: 'restore_in_progress' }, 'busy'),
+      ),
+    ).toBe(false);
+  });
+});
 
 describe('child capacity classification', () => {
   const code = 'acp_child_capacity_exhausted';

@@ -22607,7 +22607,8 @@ describe('createServeApp', () => {
         // An active restored prompt whose cwd the bridge never reported is
         // unlocated: the restore must fail closed rather than assigning the
         // worktree without relocation or attestation.
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_active_session_conflict');
         expect(res.body.error).toBe('Active session is outside its worktree');
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -22799,7 +22800,8 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_active_session_conflict');
         expect(res.body.error).toBe('Active session is outside its worktree');
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -22863,7 +22865,8 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_active_session_conflict');
         expect(res.body.error).toBe('Active session is outside its worktree');
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -23384,7 +23387,8 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_workspace_mismatch');
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
       } finally {
@@ -23478,8 +23482,9 @@ describe('createServeApp', () => {
             .set('Host', `127.0.0.1:${baseOpts.port}`)
             .send({ cwd: WS_BOUND });
 
-          expect(res.status).toBe(field === 'workspaceCwd' ? 500 : 200);
+          expect(res.status).toBe(field === 'workspaceCwd' ? 409 : 200);
           if (field === 'workspaceCwd') {
+            expect(res.body.code).toBe('worktree_workspace_unavailable');
             expect(res.body.error).toBe(
               'Worktree sidecar workspace is missing or inaccessible',
             );
@@ -23586,7 +23591,8 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_sidecar_invalid');
         expect(res.body.error).toBe('Worktree sidecar is missing or invalid');
         expect(bridge.killCalls).toEqual([
           {
@@ -23626,7 +23632,8 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_marker_invalid');
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
         expect(bridge.killCalls).toEqual([
@@ -23772,7 +23779,8 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_relocation_rejected');
         expect(res.body.error).toBe('Worktree relocation was rejected');
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
         expect(bridge.killCalls).toHaveLength(1);
@@ -23816,7 +23824,8 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_checkout_unavailable');
         expect(res.body.error).toBe(
           'Worktree checkout is missing or inaccessible',
         );
@@ -23852,7 +23861,8 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_path_invalid');
         expect(res.body.worktree).toBeUndefined();
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -23869,7 +23879,7 @@ describe('createServeApp', () => {
     });
 
     it.each([
-      { label: 'Part 4A', workspaceCwd: WS_BOUND, expectedStatus: 500 },
+      { label: 'Part 4A', workspaceCwd: WS_BOUND, expectedStatus: 409 },
       { label: 'legacy', workspaceCwd: undefined, expectedStatus: 200 },
     ])(
       'rejects the managed worktree root itself for a $label sidecar',
@@ -23908,6 +23918,9 @@ describe('createServeApp', () => {
             .send({ cwd: WS_BOUND });
 
           expect(res.status).toBe(expectedStatus);
+          if (expectedStatus === 409) {
+            expect(res.body.code).toBe('worktree_path_invalid');
+          }
           expect(res.body.worktree).toBeUndefined();
           expect(bridge.changeSessionCwdCalls).toHaveLength(0);
           expect(bridge.setSessionWorktreeCalls).toHaveLength(0);

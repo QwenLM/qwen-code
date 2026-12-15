@@ -38,7 +38,10 @@ import {
   readRuntimeWorktreeRoot,
   resolveRuntimeWorktreeRootSetting,
 } from './worktree-root.js';
-import { WorktreeRestoreUnavailableError } from './worktree-restore-errors.js';
+import {
+  WorktreeRestoreIntegrityError,
+  WorktreeRestoreUnavailableError,
+} from './worktree-restore-errors.js';
 import {
   WorktreeMarkerMissingError,
   WorktreeResetInterruptedError,
@@ -316,7 +319,10 @@ async function reconcileRestoredSessionWorktree({
   } else if (sidecarResult.state !== 'missing') {
     try {
       if (sidecarResult.state !== 'valid') {
-        throw new Error('Worktree sidecar is missing or invalid');
+        throw new WorktreeRestoreIntegrityError(
+          'worktree_sidecar_invalid',
+          'Worktree sidecar is missing or invalid',
+        );
       }
       const sidecar = sidecarResult.session;
       // The ownership lock was keyed by the read before the bridge
@@ -343,18 +349,30 @@ async function reconcileRestoredSessionWorktree({
           'This session has a retained worktree. Use /session/:id/worktree-restore to restore its snapshot.',
         );
       }
-      const realWorkspace = fs.realpathSync(workspaceCwd);
+      let realWorkspace: string;
+      try {
+        realWorkspace = fs.realpathSync(workspaceCwd);
+      } catch {
+        throw new WorktreeRestoreIntegrityError(
+          'worktree_workspace_unavailable',
+          'Worktree sidecar workspace is missing or inaccessible',
+        );
+      }
       if (sidecar.workspaceCwd !== undefined) {
         let realSidecarWorkspace: string;
         try {
           realSidecarWorkspace = fs.realpathSync(sidecar.workspaceCwd);
         } catch {
-          throw new Error(
+          throw new WorktreeRestoreIntegrityError(
+            'worktree_workspace_unavailable',
             'Worktree sidecar workspace is missing or inaccessible',
           );
         }
         if (realSidecarWorkspace !== realWorkspace) {
-          throw new Error('Worktree sidecar belongs to another workspace');
+          throw new WorktreeRestoreIntegrityError(
+            'worktree_workspace_mismatch',
+            'Worktree sidecar belongs to another workspace',
+          );
         }
       }
       const workspaceRoots = [realWorkspace];
@@ -365,18 +383,29 @@ async function reconcileRestoredSessionWorktree({
         // A missing repository makes containment validation fail below.
       }
       if (repoTop && repoTop !== realWorkspace) {
-        workspaceRoots.push(fs.realpathSync(repoTop));
+        try {
+          workspaceRoots.push(fs.realpathSync(repoTop));
+        } catch {
+          throw new WorktreeRestoreIntegrityError(
+            'worktree_workspace_unavailable',
+            'Worktree sidecar workspace is missing or inaccessible',
+          );
+        }
       }
       let realOriginalCwd: string;
       try {
         realOriginalCwd = fs.realpathSync(sidecar.originalCwd);
       } catch {
-        throw new Error(
+        throw new WorktreeRestoreIntegrityError(
+          'worktree_workspace_unavailable',
           'Worktree sidecar workspace is missing or inaccessible',
         );
       }
       if (!workspaceRoots.includes(realOriginalCwd)) {
-        throw new Error('Worktree sidecar belongs to another workspace');
+        throw new WorktreeRestoreIntegrityError(
+          'worktree_workspace_mismatch',
+          'Worktree sidecar belongs to another workspace',
+        );
       }
       const parsedWorktreeRoot = readRuntimeWorktreeRoot(runtime);
       const candidateRoots = workspaceRoots.map((root) =>
@@ -388,7 +417,10 @@ async function reconcileRestoredSessionWorktree({
       try {
         realTarget = fs.realpathSync(sidecar.worktreePath);
       } catch {
-        throw new Error('Worktree checkout is missing or inaccessible');
+        throw new WorktreeRestoreIntegrityError(
+          'worktree_checkout_unavailable',
+          'Worktree checkout is missing or inaccessible',
+        );
       }
       // Again on the path the checks below act on, in case the
       // checkout appeared since the key was derived from the raw path.
@@ -399,7 +431,10 @@ async function reconcileRestoredSessionWorktree({
         parsedWorktreeRoot,
       );
       if (!contained) {
-        throw new Error('Worktree sidecar path failed containment');
+        throw new WorktreeRestoreIntegrityError(
+          'worktree_path_invalid',
+          'Worktree sidecar path failed containment',
+        );
       }
       const marker = await readWorktreeSessionMarkerStrict(realTarget);
       if (
@@ -441,7 +476,10 @@ async function reconcileRestoredSessionWorktree({
         if (marker.state === 'missing') {
           throw new WorktreeMarkerMissingError(restoredStorageSessionId);
         }
-        throw new Error('Worktree marker ownership is invalid');
+        throw new WorktreeRestoreIntegrityError(
+          'worktree_marker_invalid',
+          'Worktree marker ownership is invalid',
+        );
       }
       const worktree = {
         slug: sidecar.slug,
@@ -481,7 +519,10 @@ async function reconcileRestoredSessionWorktree({
       } else {
         if (session.hasActivePrompt) {
           if (session.currentCwd !== realTarget) {
-            throw new Error('Active session is outside its worktree');
+            throw new WorktreeRestoreIntegrityError(
+              'worktree_active_session_conflict',
+              'Active session is outside its worktree',
+            );
           }
         } else {
           const changed = await runtime.bridge.changeSessionCwd(sessionId, {
@@ -489,7 +530,10 @@ async function reconcileRestoredSessionWorktree({
             allowedRoots: candidateRoots,
           });
           if (changed.newCwd !== realTarget) {
-            throw new Error('Worktree relocation was rejected');
+            throw new WorktreeRestoreIntegrityError(
+              'worktree_relocation_rejected',
+              'Worktree relocation was rejected',
+            );
           }
           session.currentCwd = changed.newCwd;
         }

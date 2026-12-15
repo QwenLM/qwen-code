@@ -94,7 +94,10 @@ import {
   WorktreeResetUnsupportedError,
   WorktreeSessionSupersededError,
 } from './worktree-reset-errors.js';
-import { WorktreeRestoreUnavailableError } from './worktree-restore-errors.js';
+import {
+  WorktreeRestoreIntegrityError,
+  WorktreeRestoreUnavailableError,
+} from './worktree-restore-errors.js';
 
 export type BridgeErrorContext = {
   route?: string;
@@ -793,7 +796,10 @@ export function sendBridgeError(
     });
     return;
   }
-  if (err instanceof WorktreeRestoreUnavailableError) {
+  if (
+    err instanceof WorktreeRestoreIntegrityError ||
+    err instanceof WorktreeRestoreUnavailableError
+  ) {
     res.status(409).json({
       error: err.message,
       code: err.code,
