@@ -1725,7 +1725,9 @@ function SessionOverviewPanelInner({
             cancelSession:
               typeof workspace.client?.cancel === 'function'
                 ? (sessionId, clientId) =>
-                    workspace.client.cancel(sessionId, clientId)
+                    workspace.client.cancel(sessionId, clientId, {
+                      cancelReason: 'user',
+                    })
                 : undefined,
             releaseSession:
               typeof actions.releaseSession === 'function'

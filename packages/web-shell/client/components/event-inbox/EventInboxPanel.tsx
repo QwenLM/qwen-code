@@ -776,7 +776,9 @@ export function EventInboxPanel({
           currentClientId: connectionRef.current.clientId,
           cancelCurrentSession: actions.cancel,
           cancelSession: (sessionId, clientId) =>
-            workspace.client.cancel(sessionId, clientId),
+            workspace.client.cancel(sessionId, clientId, {
+              cancelReason: 'user',
+            }),
           releaseSession: (sessionId) =>
             actions.releaseSession
               ? actions.releaseSession(sessionId)

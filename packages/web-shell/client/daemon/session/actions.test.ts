@@ -5544,6 +5544,7 @@ describe('createDaemonSessionActions', () => {
       await actions.cancel();
       await expect(pending).resolves.toBeUndefined();
       expect(session.cancel).toHaveBeenCalledOnce();
+      expect(session.cancel).toHaveBeenCalledWith({ cancelReason: 'user' });
       expect(activePromptsRef.current.size).toBe(0);
       expect(store.dispatch).toHaveBeenCalledWith({
         type: 'assistant.done',
