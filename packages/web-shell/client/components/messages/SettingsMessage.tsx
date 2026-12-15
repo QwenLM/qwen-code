@@ -13,6 +13,7 @@ import {
   ArchiveIcon,
   BotIcon,
   CableIcon,
+  ChevronDownIcon,
   DatabaseIcon,
   FileSearchIcon,
   FlaskConicalIcon,
@@ -69,6 +70,11 @@ import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '../ui/collapsible';
 import {
   Empty,
   EmptyContent,
@@ -1398,6 +1404,17 @@ export function SettingsMessage({
   const showModelManagement = activeGroup?.items.some(
     (item) => item.type === 'model-management',
   );
+  const auxiliaryRows = showModelManagement
+    ? activeRows.filter(
+        (item) =>
+          item.type === 'setting' &&
+          SUB_DIALOG_KEYS.has(item.setting.key) &&
+          item.setting.key !== 'modelFallbacks',
+      )
+    : [];
+  const advancedRows = auxiliaryRows.length
+    ? activeRows.filter((item) => !auxiliaryRows.includes(item))
+    : [];
   const modelPreferencesCwd =
     showModelManagement &&
     modelManagementSectionProps &&
@@ -2322,15 +2339,34 @@ export function SettingsMessage({
                     <CardHeader>
                       <CardTitle className="flex items-center gap-2">
                         <CategoryIcon category={activeGroup.id} />
-                        {activeGroup.label}
+                        {auxiliaryRows.length
+                          ? t('settings.models.auxiliary')
+                          : activeGroup.label}
                       </CardTitle>
                     </CardHeader>
                     <CardContent className="-mb-(--card-spacing) p-0">
                       <FieldGroup className="gap-0">
-                        {activeRows.map((item, index) =>
-                          renderPageRowItem(item, index),
-                        )}
+                        {(auxiliaryRows.length
+                          ? auxiliaryRows
+                          : activeRows
+                        ).map(renderPageRowItem)}
                       </FieldGroup>
+                      {advancedRows.length > 0 && (
+                        <Collapsible className="border-t">
+                          <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between px-5 text-sm font-medium max-md:px-4">
+                            {t('settings.models.advanced')}
+                            <ChevronDownIcon
+                              aria-hidden
+                              className="size-4 group-data-[state=open]:rotate-180"
+                            />
+                          </CollapsibleTrigger>
+                          <CollapsibleContent>
+                            <FieldGroup className="gap-0">
+                              {advancedRows.map(renderPageRowItem)}
+                            </FieldGroup>
+                          </CollapsibleContent>
+                        </Collapsible>
+                      )}
                     </CardContent>
                   </Card>
                 )}
