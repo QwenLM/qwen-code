@@ -35,6 +35,7 @@ import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-mess
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
+import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
@@ -1292,11 +1293,12 @@ export const ZH: Messages = {
   'hooks.title': '钩子统计',
   'hooks.thisTurn': '本轮对话 · 主 Agent',
   'hooks.executions': '执行',
-  'hooks.blocked': '阻止',
+  'hooks.blocked': '拦截',
   'hooks.unsuccessful': '失败',
+  'hooks.count': (v) => `${v?.count ?? 0} 次`,
   'hooks.duration': '总耗时',
   'hooks.compactSummary': (v) =>
-    `${v?.executions ?? 0} 次执行 · ${v?.blocked ?? 0} 阻止 · ${v?.unsuccessful ?? 0} 失败 · ${v?.duration ?? '—'}`,
+    `执行 ${v?.executions ?? 0} 次 · 拦截 ${v?.blocked ?? 0} 次 · 失败 ${v?.unsuccessful ?? 0} 次 · 总耗时 ${v?.duration ?? '—'}`,
   'hooks.partial': '记录不完整，总计仅覆盖已记录的执行。',
   'hooks.more': '更多回复操作',
   'hooks.loading': '正在加载钩子…',
@@ -1314,7 +1316,7 @@ export const ZH: Messages = {
   'hooks.status.unknown': '结果未知',
   'hooks.status.dispatched': '已转后台',
   'hooks.status.success': '成功',
-  'hooks.status.blocked': '已阻止',
+  'hooks.status.blocked': '已拦截',
   'hooks.status.error': '失败',
   'hooks.status.timeout': '超时',
   'hooks.status.cancelled': '已取消',
@@ -3392,6 +3394,9 @@ export const ZH: Messages = {
   'local.approvalMode': '切换审批模式',
   'local.auth': '连接模型供应商',
   'auth.title': '连接供应商',
+  'auth.connectModel': '连接模型',
+  'auth.required': '请先连接模型，再发送消息。',
+  'auth.saved': '模型配置已保存。',
   'auth.step.group': '类型',
   'auth.step.authorization': '授权',
   'auth.step.provider': '供应商',
@@ -5587,6 +5592,7 @@ export const ZH: Messages = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
+  ...WATCH_FLEET_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,

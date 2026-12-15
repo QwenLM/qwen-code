@@ -19,13 +19,13 @@ export const SKILL_SETTINGS_PROPERTIES = {
     label: 'Skill Listing Mode',
     category: 'Advanced',
     requiresRestart: true,
-    default: 'names',
+    default: 'full',
     description:
       'Tier for the session-start <available_skills> listing. ' +
-      "'names' (default) renders skill names only; descriptions are " +
-      "discovered on demand via the Skill tool's `query` parameter " +
-      '(select:<name> or keywords), cutting the resident listing by ~85%. ' +
-      "'full' renders name + description for every skill as before. " +
+      "'full' (default) includes skill names and descriptions. " +
+      "'names' lists only names to reduce context usage; the model can " +
+      "request descriptions via the Skill tool's `query` parameter " +
+      '(select:<name> or keywords). ' +
       'Event-driven deltas (skills enabled mid-session or activated by ' +
       'file access) always carry full descriptions in either mode.',
     showInDialog: false,

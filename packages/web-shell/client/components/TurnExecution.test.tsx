@@ -138,6 +138,80 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(stats[7]?.getAttribute('aria-label')).toBe('其他工具 1 次');
   });
 
+  it('shows a confirmed edit basename and keeps the duration and toggle', () => {
+    const write = makeTool('w', 'write_file', 'completed', {
+      args: { path: '/work/report.md' },
+    });
+    const container = renderNode(
+      <MessageList
+        messages={[
+          { id: 'u', role: 'user', content: 'Write', timestamp: 1000 },
+          {
+            id: 'g',
+            role: 'tool_group',
+            content: '',
+            timestamp: 2000,
+            tools: [write],
+          },
+          { id: 'a', role: 'assistant', content: 'Done', timestamp: 4000 },
+        ]}
+        isResponding={false}
+      />,
+      'zh-CN',
+    );
+    const action = container.querySelector<HTMLElement>(
+      '[data-turn-execution]',
+    )!;
+    expect(action.textContent).toBe('编辑文件 report.md');
+    const row = action.closest('[aria-expanded]')!;
+    expect(row.textContent).toContain('3秒');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    act(() => action.click());
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-testid="msg-g"]')).not.toBeNull();
+
+    const edit = makeTool('e', 'edit', 'completed', {
+      args: { file_path: '/work/report.md' },
+    });
+    expect(renderNode(<TurnExecution tools={[edit]} />).textContent).toBe(
+      'Edit report.md',
+    );
+    const narrow = renderNode(
+      <TurnExecution tools={[write, edit]} compactIcons />,
+      'zh-CN',
+    );
+    const stat = narrow.querySelector('[data-turn-stat="editedFiles"]')!;
+    expect(stat.textContent).toBe('report.md');
+    expect(stat.getAttribute('aria-label')).toBe('编辑文件 report.md');
+    expect(stat.querySelector('svg')).not.toBeNull();
+  });
+
+  it('keeps call summaries for mixed, failed, incomplete or ambiguous edits', () => {
+    const edit = makeTool('e', 'edit', 'completed', {
+      args: { file_path: '/src/a.ts' },
+    });
+    for (const tools of [
+      [
+        edit,
+        makeTool('w', 'write_file', 'completed', {
+          args: { path: '/test/a.ts' },
+        }),
+      ],
+      [edit, makeTool('r', 'read_file')],
+      [edit, makeTool('w', 'write_file', 'failed')],
+      [edit, makeTool('w', 'write_file', 'pending')],
+      [edit, makeTool('w', 'write_file')],
+      [{ ...edit, args: { file_path: '/src/a.ts\u202etxt' } }],
+      [{ ...edit, args: { file_path: '/src/a.ts\n.txt' } }],
+      [{ ...edit, locations: [{ file: '/test/a.ts' }] }],
+      [{ ...edit, content: [{ type: 'diff' as const, path: '/test/a.ts' }] }],
+    ]) {
+      const container = renderNode(<TurnExecution tools={tools} />, 'zh-CN');
+      expect(container.textContent).toMatch(/编辑文件 [12] 次/);
+      expect(container.textContent).not.toContain('a.ts');
+    }
+  });
+
   it('switches MessageList turn headers to compact icon-plus-count + right duration + cache-percent layout below 640px', () => {
     const originalClientWidth = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
