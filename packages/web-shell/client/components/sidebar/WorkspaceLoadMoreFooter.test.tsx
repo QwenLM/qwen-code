@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe('WorkspaceLoadMoreFooter', () => {
-  it('keeps the load-more error notice visible while the local preview is still limited', () => {
+  it('keeps the load-more error notice and retry button visible while the local preview is limited', () => {
     renderFooter({
       previewLimited: true,
       rootCount: 6,
@@ -74,7 +74,7 @@ describe('WorkspaceLoadMoreFooter', () => {
       Array.from(container!.querySelectorAll('button')).map((button) =>
         button.textContent?.trim(),
       ),
-    ).toEqual(['Show 1 more']);
+    ).toEqual(['Load more']);
   });
 
   it('shows the error notice above the retry button when the local preview is fully expanded', () => {

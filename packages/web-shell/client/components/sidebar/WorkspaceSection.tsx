@@ -1516,7 +1516,9 @@ export function WorkspaceSection({
         ) : undefined
       }
       showMore={
-        showsDirectList && directPreview.previewLimited
+        showsDirectList &&
+        directPreview.previewLimited &&
+        !pagedWorkspaceSessions.loadMoreError
           ? {
               label: t('sidebar.showMoreSessions', {
                 count: Math.min(

@@ -36,7 +36,7 @@ export function WorkspaceLoadMoreFooter({
 }: WorkspaceLoadMoreFooterProps) {
   const { t } = useI18n();
   let action: ReactNode = null;
-  if (previewLimited && onExpandVisible) {
+  if (previewLimited && onExpandVisible && !pages.loadMoreError) {
     action = (
       <ShowMoreButton
         label={t('sidebar.showMoreSessions', {
