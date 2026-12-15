@@ -299,18 +299,28 @@ test.describe('Managed standalone V5/V6 P0 regressions (desktop)', () => {
           kind: 'question',
           state: 'requested',
           inputRevision: 1,
-          policyRevision: 1,
+          policyRevision: 'hosted-tool-approval/1',
           createdAt: Date.now() - 2000,
           expiresAt: Date.now() + 300_000,
           toolName: 'ask_user_question',
           questions: [
             {
               id: 'q1',
-              header: 'Scope',
-              question: 'Which targets should verification cover?',
+              prompt: 'Which targets should verification cover?',
+              required: true,
+              multiple: true,
+              allowText: false,
               options: [
-                { label: 'Core only', description: 'Core and CLI artifacts' },
-                { label: 'Full suite', description: 'Include web-shell UI' },
+                {
+                  id: 'core-only',
+                  label: 'Core only',
+                  description: 'Core and CLI artifacts',
+                },
+                {
+                  id: 'full-suite',
+                  label: 'Full suite',
+                  description: 'Include web-shell UI',
+                },
               ],
             },
           ],
@@ -325,10 +335,14 @@ test.describe('Managed standalone V5/V6 P0 regressions (desktop)', () => {
     await page.goto(
       '/e2e/fixtures/managed-usability.html?session=s-p0&language=en&theme=dark',
     );
-    await expect(page.getByTestId('managed-approval')).toBeVisible();
-    const submitAction = page
-      .getByTestId('managed-approval')
-      .getByRole('button', { name: /Submit/i });
+    const approvalCard = page.getByTestId('managed-approval');
+    await expect(approvalCard).toBeVisible();
+    await expect(approvalCard).toContainText(
+      'Which targets should verification cover?',
+    );
+    const submitAction = approvalCard.getByRole('button', {
+      name: /Submit/i,
+    });
     await expect(submitAction).toBeVisible();
 
     const layout = await page.evaluate(() => {

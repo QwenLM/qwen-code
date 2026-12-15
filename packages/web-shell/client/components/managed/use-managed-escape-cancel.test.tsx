@@ -104,7 +104,7 @@ describe('useManagedEscapeCancel', () => {
 
     act(() => {
       fireKey(page, 'Escape', { isComposing: true });
-      fireKey(page, 'Escape', { keyCode: 229 });
+      fireKey(page, 'Escape', { keyCode: 229 } as KeyboardEventInit);
       fireKey(terminal, 'Escape');
       fireKey(terminal, 'Escape');
       fireKey(dialog, 'Escape');
@@ -116,6 +116,7 @@ describe('useManagedEscapeCancel', () => {
     expect(onCancel).not.toHaveBeenCalled();
 
     // An open modal overlay blocks Escape even when focus lands on document.body.
+    dialog.setAttribute('data-slot', 'dialog-content');
     dialog.setAttribute('data-state', 'open');
     act(() => {
       fireKey(document.body, 'Escape');
@@ -124,7 +125,29 @@ describe('useManagedEscapeCancel', () => {
     expect(result.current).toBe(false);
     expect(onCancel).not.toHaveBeenCalled();
 
+    // A non-modal details popover carrying role=dialog does not block the
+    // two-press cancel while it is open.
+    dialog.removeAttribute('data-state');
+    dialog.removeAttribute('data-slot');
+    const popover = document.createElement('div');
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('data-state', 'open');
+    document.body.appendChild(popover);
+    act(() => {
+      fireKey(document.body, 'Escape');
+      fireKey(document.body, 'Escape');
+    });
+    expect(onCancel).toHaveBeenCalledOnce();
+    onCancel.mockClear();
+    popover.remove();
+
     // Removing the open state restores two-press Escape.
+    dialog.setAttribute('data-slot', 'dialog-content');
+    dialog.setAttribute('data-state', 'open');
+    act(() => {
+      fireKey(document.body, 'Escape');
+      fireKey(document.body, 'Escape');
+    });
     dialog.removeAttribute('data-state');
     act(() => {
       fireKey(document.body, 'Escape');
@@ -166,37 +189,61 @@ describe('useManagedEscapeCancel', () => {
     });
     expect(onShadowCancel).toHaveBeenCalledOnce();
 
-    // A Radix popover/select/dropdown open outside the shadow root also blocks
-    // Escape and disarms any earlier half-armed confirmation.
-    drawer.setAttribute('role', 'dialog');
-    drawer.removeAttribute('data-slot');
-    drawer.removeAttribute('data-state');
-    shadowHook.unmount();
-    const onPopoverCancel = vi.fn();
-    const { result: popoverArmed, unmount: unmountPopover } = renderHook(() =>
+    // Holding Escape must not supply the confirming second press.
+    const repeatCancel = vi.fn();
+    const { result: repeatArmed, unmount: unmountRepeat } = renderHook(() =>
       useManagedEscapeCancel({
         canCancel: true,
         blocked: false,
-        sessionKey: 'p:s3',
+        sessionKey: 'p:s4',
         pageRef: { current: page },
-        onCancel: onPopoverCancel,
+        onCancel: repeatCancel,
       }),
     );
     act(() => {
       fireKey(page, 'Escape');
     });
-    expect(popoverArmed.current).toBe(true);
-    const dropdown = document.createElement('div');
-    dropdown.setAttribute('data-slot', 'dropdown-menu-content');
-    dropdown.setAttribute('data-state', 'open');
-    document.body.appendChild(dropdown);
+    expect(repeatArmed.current).toBe(true);
     act(() => {
-      fireKey(document.body, 'Escape');
+      fireKey(page, 'Escape', { repeat: true });
     });
-    expect(popoverArmed.current).toBe(false);
-    expect(onPopoverCancel).not.toHaveBeenCalled();
-    dropdown.removeAttribute('data-state');
-    unmountPopover();
+    expect(repeatCancel).not.toHaveBeenCalled();
+    expect(repeatArmed.current).toBe(false);
+    act(() => {
+      fireKey(page, 'Escape');
+      fireKey(page, 'Escape');
+    });
+    expect(repeatCancel).toHaveBeenCalledOnce();
+    unmountRepeat();
+
+    // An ignored Escape disarms an earlier half-armed confirmation.
+    const ignoredCancel = vi.fn();
+    const { result: ignoredArmed, unmount: unmountIgnored } = renderHook(() =>
+      useManagedEscapeCancel({
+        canCancel: true,
+        blocked: false,
+        sessionKey: 'p:s5',
+        pageRef: { current: page },
+        onCancel: ignoredCancel,
+      }),
+    );
+    act(() => {
+      fireKey(page, 'Escape');
+    });
+    expect(ignoredArmed.current).toBe(true);
+    act(() => {
+      fireKey(terminal, 'Escape');
+    });
+    expect(ignoredArmed.current).toBe(false);
+    act(() => {
+      fireKey(page, 'Escape');
+    });
+    expect(ignoredCancel).not.toHaveBeenCalled();
+    act(() => {
+      fireKey(page, 'Escape');
+    });
+    expect(ignoredCancel).toHaveBeenCalledOnce();
+    unmountIgnored();
   });
 
   it('resets an armed confirmation when switching sessions or losing cancel authority', () => {

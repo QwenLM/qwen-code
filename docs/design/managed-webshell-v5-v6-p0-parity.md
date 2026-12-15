@@ -74,7 +74,9 @@ Shell and blocked daily use:
   both `App.tsx` and `ManagedAgentWebShell.tsx`.
 - `ManagedAgentWebShell` observes its root container width (`<= 760px`, matching
   `ManagedStandaloneSidebar`) to toggle `data-compact-sidebar` and enables
-  `useVisualViewportInset` whenever compact or touch-composer mode is active.
+  `useVisualViewportInset` whenever compact or the raw device matches the
+  coarse-pointer query (`isCoarsePointerDevice`), independent of the
+  `?composer=codemirror` editor backend override.
 - In `App.module.css`, apply `--web-shell-visual-viewport-inset-bottom` to
   `.app[data-compact-sidebar] .chatPane` and
   `.app[data-visual-viewport-occluded] .chatPane`, and clear `padding-bottom: 0`
@@ -90,30 +92,44 @@ Shell and blocked daily use:
 - Extract `useManagedEscapeCancel` (`use-managed-escape-cancel.ts`) wrapping
   `decideEscapeIntent` with a 2000ms confirmation window (`cancelArmed` passed
   to `ChatEditor`), resetting on non-Escape keypresses, timeout, session switch,
-  or loss of cancel authority, and blocking on IME composition (`isComposing`,
-  `keyCode === 229`), terminals (`[data-web-terminal]`), dialogs/drawers/sidebars
-  (`[role="dialog"]`, `[role="alertdialog"]`, `[data-keyboard-scope]`,
-  `[data-sidebar-shell]`), open Radix dialog/drawer/popover/dropdown/select
-  content surfaces (including inside shadow roots), and disarming any
-  half-confirmed Escape whenever such an overlay owns the key.
+  or loss of cancel authority. Blocking covers IME composition (`isComposing`,
+  `keyCode === 229`), held-key repeats (`event.repeat`), already-consumed keys
+  (`event.defaultPrevented`), blocked targets (terminals,
+  `[role="dialog"]`/`[role="alertdialog"]`, keyboard-scoped cards, sidebar
+  shells), and open modal surfaces detected through the shared
+  `hasOpenModalSurface(portalRoot)` helper (Radix dialog/alert-dialog/drawer
+  content, including inside shadow roots; non-modal popovers/details sheets do
+  not arm the modal backstop). Any ignored Escape — blocked target, open modal,
+  consumed key, or repeat — resets an already-armed confirmation.
 - Use `useIsTouchComposer()` in `ManagedSessionsPage` so the external
   `Cancel turn` button inside `composerFooter` renders only on non-touch
-  viewports when queued text turns the primary composer button into Send (while
-  keeping the standalone fallback when `!composerVisible`, e.g.
-  `workspaceTurns: false`). Every running state renders exactly one stop control.
+  viewports when draft text or attachments turn the primary composer button
+  into Send, and keep the fallback outside `ChatSurface` whenever
+  `!composerVisible` (`workspaceTurns: false`) or a decision card hides the
+  composer. Every running state renders exactly one reachable stop control.
+  Task-cancel live-status spans render outside the hideable standalone meta row.
 - Stamp `source: 'turn_error'` on Managed `failed` transcript events and on a
   summary `failureMessage` only while `summary.phase === 'failed'` (stream-level
   `detail.stoppedReason` values such as `session gone` / `history pruned` are
   never mislabeled) so `SystemMessage` renders its standard Copy error button.
+  Forward the failed event `code` as message `data.errorKind` and reuse
+  `isRetryableTurnErrorKind` so non-retryable classes such as `loop_detected`
+  never offer Retry.
 - Extract `managed-turn-retry.ts` to identify a terminal `turn_error` whose
   preceding user prompt is plain text (no unrecoverable attachments), has not
   been superseded by a newer turn or a newer retryable system error, and is
   allowed to send (`recoveryCanSend`, `capabilities.canSend`, `!sendsBlocked`,
-  `!pendingHere`, `summary.phase === 'failed'`). Mark that error
-  `retryable: true` and wire both click and `Ctrl+Y` to resubmit the prompt. If
-  the retried submission itself is rejected (encoding, pending persistence,
-  guard, or admission failure), clear the attempted error id so the retry
-  affordance is restored.
+  `!pendingHere`, `!pendingElsewhere`, `!requestFailure`, lifecycle blocked,
+  model-change and approval-change gates, `summary.phase === 'failed'`). Keep
+  the failed-send and turn-error retry affordances mutually exclusive and route
+  a failed-send Retry through the composer draft instead of an older turn
+  prompt. Mark the turn error `retryable: true` and wire click plus a
+  capture-phase `Ctrl+Y` listener (so a composer keymap that prevents default
+  cannot hide the shortcut) to resubmit the prompt. A retry that overrides the
+  submitted text preserves any unrelated composer draft and never clears or
+  overwrites drafts on success or rejection. If the retried submission itself is
+  rejected (encoding, pending persistence, guard, or admission failure), clear
+  the attempted error id so the retry affordance is restored.
 
 ### 3. Bounded Decision Sheet & Short-Viewport Standalone Chrome (P0-B & P0-C)
 

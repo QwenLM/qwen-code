@@ -24,7 +24,7 @@ import {
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WindowToastHost } from './components/ToastHost';
-import { useIsTouchComposer } from './hooks/useIsTouchComposer';
+import { isCoarsePointerDevice } from './hooks/useIsTouchComposer';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
 import {
   WebShellCustomizationProvider,
@@ -332,7 +332,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       typeof window !== 'undefined' &&
       window.innerWidth <= COMPACT_SHELL_BREAKPOINT,
   );
-  const isTouchComposer = useIsTouchComposer();
+  const isCoarsePointer = useRef(isCoarsePointerDevice()).current;
   // Stable, or React detaches the inline callback with null in every commit's
   // mutation phase and `syncSlot` below sees no root.
   const setShellRoot = useCallback((element: HTMLDivElement | null) => {
@@ -357,7 +357,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
   }, [portalRoot]);
   useVisualViewportInset(
     shellRootRef,
-    Boolean(portalRoot) && (compactShell || isTouchComposer),
+    Boolean(portalRoot) && (compactShell || isCoarsePointer),
   );
   // A wrapper can mount in a commit where none of the sync effect's deps
   // changed (the provider arrives later, hostSessionOnly flips, the provider

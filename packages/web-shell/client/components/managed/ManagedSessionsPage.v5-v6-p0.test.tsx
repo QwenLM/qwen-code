@@ -18,6 +18,7 @@ import type {
 
 const hoisted = vi.hoisted(() => ({
   touchComposer: false,
+  coarsePointer: false,
   lastMessageListProps: undefined as
     | {
         messages: Message[];
@@ -31,6 +32,7 @@ const hoisted = vi.hoisted(() => ({
         cancelArmed?: boolean;
         onCancel?: () => void;
         onInputTextChange?: (text: string) => void;
+        onAttachmentsChange?: (hasAttachments: boolean) => void;
       }
     | undefined,
 }));
@@ -42,6 +44,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 
 vi.mock('../../hooks/useIsTouchComposer', () => ({
   useIsTouchComposer: () => hoisted.touchComposer,
+  isCoarsePointerDevice: () => hoisted.coarsePointer,
 }));
 
 vi.mock('../MessageList', () => ({
@@ -92,10 +95,19 @@ vi.mock('../ChatEditor', async () => {
           cancelArmed?: boolean;
           onCancel?: () => void;
           onInputTextChange?: (text: string) => void;
+          onAttachmentsChange?: (hasAttachments: boolean) => void;
+          onSubmit?: (
+            text: string,
+            images?: unknown,
+            files?: unknown,
+            commit?: unknown,
+            metadata?: unknown,
+          ) => boolean | void;
         },
         ref,
       ) => {
         const [value, setValue] = useState('');
+        const [hasAttachments, setHasAttachments] = useState(false);
         hoisted.lastChatEditorProps = props;
         useImperativeHandle(ref, () => ({
           focus: () => {},
@@ -120,15 +132,47 @@ vi.mock('../ChatEditor', async () => {
                 props.onInputTextChange?.(event.target.value);
               }}
             />
-            {props.isRunning && props.onCancel && (
-              <button
-                type="button"
-                data-testid="mock-composer-stop"
-                onClick={props.onCancel}
-              >
-                {props.cancelArmed ? 'Press Esc again to stop' : 'Stop turn'}
-              </button>
-            )}
+            <button
+              type="button"
+              data-testid="mock-composer-attach"
+              onClick={() => {
+                setHasAttachments(true);
+                props.onAttachmentsChange?.(true);
+              }}
+            >
+              Attach
+            </button>
+            <button
+              type="button"
+              data-testid="mock-composer-send"
+              onClick={() => props.onSubmit?.(value)}
+            >
+              Send
+            </button>
+            {props.isRunning &&
+              props.onCancel &&
+              !value.trim() &&
+              !hasAttachments && (
+                <button
+                  type="button"
+                  data-testid="mock-composer-stop"
+                  onClick={props.onCancel}
+                >
+                  {props.cancelArmed ? 'Press Esc again to stop' : 'Stop turn'}
+                </button>
+              )}
+            {props.isRunning &&
+              props.onCancel &&
+              hoisted.touchComposer &&
+              (Boolean(value.trim()) || hasAttachments) && (
+                <button
+                  type="button"
+                  data-testid="mock-composer-stop"
+                  onClick={props.onCancel}
+                >
+                  Stop turn
+                </button>
+              )}
           </div>
         );
       },
@@ -137,6 +181,7 @@ vi.mock('../ChatEditor', async () => {
 });
 
 import { ManagedSessionsPage } from './ManagedSessionsPage';
+import { getManagedClientId } from './managed-session-storage';
 import { ManagedAgentWebShell } from '../../ManagedAgentWebShell';
 import {
   emptyManagedEventStream,
@@ -190,6 +235,15 @@ function makeProvider(
       turnId: 't-active',
       operationId: 'op-cancel-1',
     }),
+    queryCancelOperation: vi.fn().mockResolvedValue({
+      operationId: 'op-cancel-1',
+      sessionId: summary.sessionId,
+      type: 'cancel',
+      status: 'completed',
+      admissionStage: 'harness_confirmed',
+      deliveryState: 'confirmed',
+      replayed: false,
+    }),
     ...overrides,
   } as unknown as ManagedAgentProvider;
 }
@@ -206,6 +260,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     hoisted.touchComposer = false;
+    hoisted.coarsePointer = false;
     hoisted.lastMessageListProps = undefined;
     hoisted.lastChatEditorProps = undefined;
     stubMatchMedia(true);
@@ -355,6 +410,9 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         (b) => b.textContent === 'Cancel turn',
       ),
     ).toBe(false);
+    expect(
+      container.querySelectorAll('[data-testid="mock-composer-stop"]').length,
+    ).toBe(1);
   });
 
   it('P0-A: marks failed turn errors with source turn_error and supports click and Ctrl+Y retry', async () => {
@@ -592,8 +650,14 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       await flush();
     });
 
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    input.addEventListener('keydown', (event) => event.preventDefault(), {
+      once: true,
+    });
     await act(async () => {
-      document.body.dispatchEvent(
+      input.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'y',
           ctrlKey: true,
@@ -620,7 +684,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       functionCallId: 'fc-1',
       toolName: 'run_shell_command',
       inputRevision: 1,
-      policyRevision: 1,
+      policyRevision: 'hosted-tool-approval/1',
       createdAt: Date.now() - 1000,
       expiresAt: Date.now() + 60_000,
       options: [
@@ -751,5 +815,530 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       ),
     ).toBe('406.5px');
     expect(shellRoot?.hasAttribute('data-visual-viewport-occluded')).toBe(true);
+  });
+  it('R1-1: retrying a failed turn preserves an unrelated composer draft', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'failed',
+      capabilities: { canSend: true, canCancel: false },
+      failure: {
+        code: 'model_request_timeout',
+        message: 'Upstream model timed out',
+      },
+    });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-draft',
+      getTranscript: vi.fn().mockResolvedValue({
+        ...makeManagedSessionTranscript('s1'),
+        events: [
+          {
+            id: 1,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'accepted',
+            at: 1000,
+            data: { prompt: [{ type: 'text', text: 'Turn one prompt' }] },
+          },
+          {
+            id: 2,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'failed',
+            at: 2000,
+            data: { message: 'Upstream model timed out' },
+          },
+        ],
+      }),
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(input, 'keep my draft');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush(2);
+    });
+
+    const retryBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-retry-btn"]',
+    )!;
+    await act(async () => {
+      retryBtn.click();
+      await flush();
+    });
+
+    expect(provider.submitPrompt).toHaveBeenCalledWith(
+      's1',
+      { text: 'Turn one prompt' },
+      expect.any(Object),
+    );
+    expect(input.value).toBe('keep my draft');
+  });
+
+  it('R1-4: failed-send retry keeps mutually exclusive affordance and submits the composer draft', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'failed',
+      capabilities: { canSend: true, canCancel: false },
+      failure: {
+        code: 'model_request_timeout',
+        message: 'Upstream model timed out',
+      },
+    });
+    const submitPrompt = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Rejected input'), { status: 400 }),
+      )
+      .mockResolvedValueOnce({ sessionId: 's1', turnId: 't-retry' });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-two-rows',
+      submitPrompt,
+      getTranscript: vi.fn().mockResolvedValue({
+        ...makeManagedSessionTranscript('s1'),
+        events: [
+          {
+            id: 1,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'accepted',
+            at: 1000,
+            data: { prompt: [{ type: 'text', text: 'Turn A prompt' }] },
+          },
+          {
+            id: 2,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'failed',
+            at: 2000,
+            data: { message: 'Upstream model timed out' },
+          },
+        ],
+      }),
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(input, 'Draft B');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush(2);
+    });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="mock-composer-send"]')!
+        .click();
+      await flush();
+    });
+    expect(submitPrompt).toHaveBeenCalledWith(
+      's1',
+      { text: 'Draft B' },
+      expect.any(Object),
+    );
+
+    const retryableRows = [
+      ...container.querySelectorAll('[data-msg-retryable="true"]'),
+    ];
+    expect(retryableRows.length).toBe(1);
+    const turnErrorRows = [
+      ...container.querySelectorAll('[data-msg-source="turn_error"]'),
+    ];
+    expect(
+      turnErrorRows.every(
+        (row) => row.getAttribute('data-msg-retryable') === 'false',
+      ),
+    ).toBe(true);
+
+    const retryBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-retry-btn"]',
+    );
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn!.click();
+      await flush();
+    });
+    expect(submitPrompt).toHaveBeenCalledTimes(2);
+    expect(submitPrompt).toHaveBeenLastCalledWith(
+      's1',
+      { text: 'Draft B' },
+      expect.any(Object),
+    );
+  });
+
+  it('R1-8: suppresses retry while another session owns an unconfirmed pending send', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'failed',
+      capabilities: { canSend: true, canCancel: false },
+      failure: {
+        code: 'model_request_timeout',
+        message: 'Upstream model timed out',
+      },
+    });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-pending-elsewhere',
+      getTranscript: vi.fn().mockResolvedValue({
+        ...makeManagedSessionTranscript('s1'),
+        events: [
+          {
+            id: 1,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'accepted',
+            at: 1000,
+            data: { prompt: [{ type: 'text', text: 'Retry when free' }] },
+          },
+          {
+            id: 2,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'failed',
+            at: 2000,
+            data: { message: 'Upstream model timed out' },
+          },
+        ],
+      }),
+    });
+    const pendingKey = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
+    window.sessionStorage.setItem(
+      pendingKey,
+      JSON.stringify({
+        idempotencyKey: 'other-pending',
+        text: 'Other session pending',
+        queued: false,
+        sessionId: 'other-session',
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    expect(
+      container.querySelector('[data-testid="mock-retry-btn"]'),
+    ).toBeNull();
+    await act(async () => {
+      hoisted.lastMessageListProps?.onRetryClick?.();
+      await flush();
+    });
+    expect(provider.submitPrompt).not.toHaveBeenCalled();
+  });
+
+  it('R1-9: renders a reachable stop control when a decision card hides the composer', async () => {
+    const pendingAction: ManagedAgentPendingAction = {
+      actionId: 'act-card-stop',
+      sessionId: 's1',
+      turnId: 't-active',
+      functionCallId: 'fc-card-stop',
+      toolName: 'run_shell_command',
+      inputRevision: 1,
+      policyRevision: 'hosted-tool-approval/1',
+      createdAt: Date.now() - 1000,
+      expiresAt: Date.now() + 60_000,
+      options: [
+        { id: 'deny', label: 'Deny' },
+        { id: 'allow', label: 'Allow once' },
+      ],
+    };
+    const summary = makeRunningSummary('s1', {
+      capabilities: { canSend: false, canCancel: true, actions: true },
+    });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-card-stop',
+      actions: {
+        listPending: vi.fn().mockResolvedValue([pendingAction]),
+        respond: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const stopButtons = [...container.querySelectorAll('button')].filter(
+      (button) => button.textContent === 'Cancel turn',
+    );
+    expect(stopButtons.length).toBe(1);
+    expect(stopButtons[0]!.closest('[class*="composerHidden"]')).toBeNull();
+    await act(async () => {
+      stopButtons[0]!.click();
+      await flush();
+    });
+    expect(provider.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('R1-9/R1-13: attachment-only draft replaces the hidden composer stop with the footer Cancel turn', async () => {
+    const summary = makeRunningSummary('s1');
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-attach-stop',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="mock-composer-attach"]',
+        )!
+        .click();
+      await flush(2);
+    });
+
+    expect(
+      container.querySelectorAll('[data-testid="mock-composer-stop"]').length,
+    ).toBe(0);
+    const cancelButtons = [...container.querySelectorAll('button')].filter(
+      (button) => button.textContent === 'Cancel turn',
+    );
+    expect(cancelButtons.length).toBe(1);
+  });
+
+  it('R1-13: non-touch typed draft shows exactly the footer Cancel turn as stop control', async () => {
+    const summary = makeRunningSummary('s1');
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-typed-stop',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(input, 'Queued follow-up');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush(2);
+    });
+
+    expect(
+      container.querySelectorAll('[data-testid="mock-composer-stop"]').length,
+    ).toBe(0);
+    const cancelButtons = [...container.querySelectorAll('button')].filter(
+      (button) => button.textContent === 'Cancel turn',
+    );
+    expect(cancelButtons.length).toBe(1);
+  });
+
+  it('R1-7: coarse-pointer wide shell keeps the visualViewport inset even with the editor override', async () => {
+    hoisted.coarsePointer = true;
+    hoisted.touchComposer = false;
+    const summary = makeManagedSessionSummary('s1');
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-coarse',
+    });
+    let vpHeight = 844;
+    const listeners = new Map<string, Set<EventListener>>();
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        get height() {
+          return vpHeight;
+        },
+        get width() {
+          return 834;
+        },
+        get offsetTop() {
+          return 0;
+        },
+        get offsetLeft() {
+          return 0;
+        },
+        get pageTop() {
+          return 0;
+        },
+        get pageLeft() {
+          return 0;
+        },
+        get scale() {
+          return 1;
+        },
+        addEventListener(type: string, fn: EventListener) {
+          const s = listeners.get(type) ?? new Set();
+          s.add(fn);
+          listeners.set(type, s);
+        },
+        removeEventListener(type: string, fn: EventListener) {
+          listeners.get(type)?.delete(fn);
+        },
+      },
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 844,
+      left: 0,
+      right: 834,
+      width: 834,
+      height: 844,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    await act(async () => {
+      root.render(
+        <ManagedAgentWebShell
+          managedAgentProvider={provider}
+          sessionId="s1"
+          language="en"
+        />,
+      );
+      await flush();
+    });
+
+    const shellRoot = container.querySelector<HTMLElement>(
+      '[data-web-shell-root]',
+    )!;
+    expect(shellRoot.hasAttribute('data-compact-sidebar')).toBe(false);
+
+    await act(async () => {
+      vpHeight = 437.5;
+      for (const listener of listeners.get('resize') ?? []) {
+        listener(new Event('resize'));
+      }
+      await flush(2);
+    });
+
+    expect(
+      shellRoot.style.getPropertyValue(
+        '--web-shell-visual-viewport-inset-bottom',
+      ),
+    ).toBe('406.5px');
+    expect(shellRoot.hasAttribute('data-visual-viewport-occluded')).toBe(true);
+  });
+  it('R1-11: task cancel live status stays mounted outside the hideable standalone meta row', async () => {
+    const summary = makeRunningSummary('s1');
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-task-status',
+      tasks: {
+        list: vi.fn().mockResolvedValue({ data: [], hasMore: false }),
+        get: vi.fn(),
+        listEvents: vi.fn(),
+        cancel: {
+          submit: vi.fn(),
+          query: vi.fn().mockResolvedValue({
+            operationId: 'op-task-1',
+            sessionId: 's1',
+            taskId: 'task-1',
+            type: 'task_cancel',
+            status: 'failed',
+            failureCode: 'task_forbidden',
+          }),
+        },
+      },
+    });
+    const cancelKey = `qwen-managed-task-cancel:${JSON.stringify([provider.storageKey, 's1'])}`;
+    window.sessionStorage.setItem(
+      cancelKey,
+      JSON.stringify({
+        'task-1': {
+          sessionId: 's1',
+          taskId: 'task-1',
+          idempotencyKey: 'idem-task-1',
+          operationId: 'op-task-1',
+          accepted: false,
+        },
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush(8);
+    });
+
+    const statusSpans = [
+      ...container.querySelectorAll('[role="status"]'),
+    ].filter((span) => span.textContent === 'Cancellation request failed.');
+    expect(statusSpans.length).toBeGreaterThan(0);
+    expect(
+      statusSpans.every(
+        (span) => span.closest('[class*="standaloneMetaRow"]') === null,
+      ),
+    ).toBe(true);
   });
 });

@@ -33,16 +33,16 @@ V5（会话主区域）与 V6（移动端布局）跨模式验收识别出 3 类
 ### 1. 共享 `useVisualViewportInset` 原语与嵌套 `.chatPane` 去重（P0-C）
 
 - 将 `App.tsx` 中基于 `visualViewportBottomInset` 的同步副作用抽离为共享 Hook `packages/web-shell/client/hooks/useVisualViewportInset.ts`，由 `App.tsx` 与 `ManagedAgentWebShell.tsx` 共同复用，避免重复造轮子。
-- `ManagedAgentWebShell` 通过 `ResizeObserver` 监测根容器宽度（`<= 760px`，与 `ManagedStandaloneSidebar` 对齐）维护 `data-compact-sidebar`，并在紧凑壳或触屏 Composer 模式下启用 `useVisualViewportInset`。
+- `ManagedAgentWebShell` 通过 `ResizeObserver` 监测根容器宽度（`<= 760px`，与 `ManagedStandaloneSidebar` 对齐）维护 `data-compact-sidebar`，并在紧凑壳或设备本身命中粗指针查询（`isCoarsePointerDevice`）时启用 `useVisualViewportInset`，不受 `?composer=codemirror` 编辑器后端覆盖影响。
 - 在 `App.module.css` 中，将 `--web-shell-visual-viewport-inset-bottom` 应用于 `.app[data-compact-sidebar] .chatPane` 与 `.app[data-visual-viewport-occluded] .chatPane`，并对任意嵌套后代 `.chatPane .chatPane` 显式清零 `padding-bottom: 0`，确保统一壳只做一次键盘抬升。
 
 ### 2. 两段式 `Escape`、统一停止权限、触屏单停止键与失败 Turn 重试（P0-A）
 
 - 移除 `composerCancelEnabled`、`composerProps.isRunning` 与 `Escape` 监听中的 `home` 门控，使独立模式与统一壳共享同一套停止权限判定（`cancellationEnabled`、`!busy`、`summary.capabilities.canCancel`、`summary.activeTurnId`）。
-- 抽离 `useManagedEscapeCancel`（`use-managed-escape-cancel.ts`），复用 `decideEscapeIntent` 实现 2000ms 两段式确认窗口（将 `cancelArmed` 透传给 `ChatEditor`）；在任意非 `Escape` 按键、超时、切换会话或丧失取消权限时自动复位，并在 IME 组合态（`isComposing`、`keyCode === 229`）、终端（`[data-web-terminal]`）、弹窗/抽屉/侧栏（`[role="dialog"]`、`[role="alertdialog"]`、`[data-keyboard-scope]`、`[data-sidebar-shell]`）、打开的 Radix dialog/drawer/popover/dropdown/select 内容浮层（含 Shadow DOM 内）期间屏蔽；任一浮层消费 `Escape` 时同步复位已武装状态，避免陈旧确认窗口。
-- 在 `ManagedSessionsPage` 中复用 `useIsTouchComposer()`：仅当非触屏且输入了排队文字（主按钮切为发送键）时才在 `composerFooter` 中渲染外置 `Cancel turn` 按钮（保留 `!composerVisible` 如 `workspaceTurns: false` 时的外置兜底），保证任何运行态下屏幕上严格只有 1 个停止键。
-- 为 Managed `failed` 转录事件以及仅在 `summary.phase === 'failed'` 时的摘要 `failureMessage` 补充 `source: 'turn_error'`（流级 `detail.stoppedReason` 如 `session gone`/`history pruned` 绝不误标），使 `SystemMessage` 自动显示复制错误按钮。
-- 抽离纯函数模块 `managed-turn-retry.ts`：当会话允许发送（`recoveryCanSend`、`capabilities.canSend`、`!sendsBlocked`、`!pendingHere`、`summary.phase === 'failed'`）、最新 Turn 以 `turn_error` 结束且对应前序用户消息为无附件纯文本（且未被新 Turn 或更新的可重试系统错误覆盖、未重复点击）时，将其标记为 `retryable: true`，并将点击重试与 `Ctrl+Y` 统一接入重新提交；若重试提交本身被拒绝（编码、持久化、守卫或准入失败），复位已尝试错误 ID 以恢复重试入口。
+- 抽离 `useManagedEscapeCancel`（`use-managed-escape-cancel.ts`），复用 `decideEscapeIntent` 实现 2000ms 两段式确认窗口（将 `cancelArmed` 透传给 `ChatEditor`）；在任意非 `Escape` 按键、超时、切换会话或丧失取消权限时自动复位。屏蔽条件覆盖 IME 组合态（`isComposing`、`keyCode === 229`）、按住重复（`event.repeat`）、已被消费的按键（`event.defaultPrevented`）、受限目标（终端、`[role="dialog"]`/`[role="alertdialog"]`、键盘作用域卡片、侧栏壳），以及通过共享 `hasOpenModalSurface(portalRoot)` 识别的打开模态面（Radix dialog/alert-dialog/drawer 内容，含 Shadow DOM 内；非模态 popover/details 不触发模态兜底）。任何被忽略的 `Escape`（目标受限、模态打开、按键已被消费或重复）都会复位已武装状态。
+- 在 `ManagedSessionsPage` 中复用 `useIsTouchComposer()`：仅当非触屏且草稿含文字或附件（主按钮切为发送键）时才在 `composerFooter` 中渲染外置 `Cancel turn` 按钮；当决策卡片隐藏 Composer 或 `!composerVisible`（如 `workspaceTurns: false`）时在隐藏 Composer 之外保留兜底停止键，保证任何运行态下屏幕上严格只有 1 个可达停止键。任务取消活区状态渲染在可隐藏的独立元数据行之外。
+- 为 Managed `failed` 转录事件以及仅在 `summary.phase === 'failed'` 时的摘要 `failureMessage` 补充 `source: 'turn_error'`（流级 `detail.stoppedReason` 如 `session gone`/`history pruned` 绝不误标），使 `SystemMessage` 自动显示复制错误按钮；将失败事件的 `code` 透传为消息 `data.errorKind` 并复用 `isRetryableTurnErrorKind`，使 `loop_detected` 等不可重试类别不提供 Retry。
+- 抽离纯函数模块 `managed-turn-retry.ts`：当会话允许发送（`recoveryCanSend`、`capabilities.canSend`、`!sendsBlocked`、`!pendingHere`、`!pendingElsewhere`、`!requestFailure`、生命周期阻断、模型切换与审批切换门控、`summary.phase === 'failed'`）、最新 Turn 以 `turn_error` 结束且对应前序用户消息为无附件纯文本（且未被新 Turn 或更新的可重试系统错误覆盖、未重复点击）时，将其标记为 `retryable: true`，并将点击重试与捕获阶段 `Ctrl+Y`（避免 Composer 键盘映射先 `preventDefault` 吞掉快捷键）统一接入重新提交。失败发送与 Turn 错误两类重试入口互斥，失败发送的 Retry 走 Composer 当前草稿而非旧 Turn 提示词；覆盖提交文本的重试在成功或拒绝时都不清理/覆盖无关草稿。若重试提交本身被拒绝（编码、持久化、守卫或准入失败），复位已尝试错误 ID 以恢复重试入口。
 
 ### 3. 有界滚动决策区与矮视口独立模式紧凑头部（P0-B 与 P0-C）
 

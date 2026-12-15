@@ -1,34 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { decideEscapeIntent } from '../../utils/escapeIntent';
+import { hasOpenModalSurface } from '../../utils/dom';
+import { useWebShellPortalRoot } from '../../portalRoot';
 
 export const MANAGED_ESC_CANCEL_CONFIRM_WINDOW_MS = 2000;
 
 const ESCAPE_BLOCKING_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [data-keyboard-scope], [data-sidebar-shell], [data-web-terminal]';
 
-const OPEN_MODAL_SELECTOR =
-  '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], ' +
-  '[data-slot="dialog-content"][data-state="open"], ' +
-  '[data-slot="alert-dialog-content"][data-state="open"], ' +
-  '[data-slot="drawer-content"][data-state="open"], ' +
-  '[data-slot="popover-content"][data-state="open"], ' +
-  '[data-slot="dropdown-menu-content"][data-state="open"], ' +
-  '[data-slot="dropdown-menu-sub-content"][data-state="open"], ' +
-  '[data-slot="select-content"][data-state="open"]';
-
 function isBlockedEscapeTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return Boolean(target.closest(ESCAPE_BLOCKING_SELECTOR));
 }
 
-export function hasOpenBlockingModal(root: HTMLElement | null): boolean {
-  if (document.querySelector(OPEN_MODAL_SELECTOR)) return true;
+export function hasOpenBlockingModal(
+  root: HTMLElement | null,
+  portalRoot: ParentNode | null = null,
+): boolean {
+  if (hasOpenModalSurface(portalRoot)) return true;
   const node = root?.getRootNode();
-  return (
-    (node instanceof Document || node instanceof ShadowRoot) &&
-    node !== document &&
-    node.querySelector(OPEN_MODAL_SELECTOR) !== null
-  );
+  return node instanceof ShadowRoot && hasOpenModalSurface(node);
 }
 
 export interface ManagedEscapeCancelOptions {
@@ -61,12 +52,15 @@ export function useManagedEscapeCancel({
   const [cancelArmed, setCancelArmed] = useState(false);
   const cancelArmedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const portalRoot = useWebShellPortalRoot();
 
+  const portalRootRef = useRef(portalRoot);
   const canCancelRef = useRef(canCancel);
   const blockedRef = useRef(blocked);
   const pageRefRef = useRef(pageRef);
   const onCancelRef = useRef(onCancel);
 
+  portalRootRef.current = portalRoot;
   canCancelRef.current = canCancel;
   blockedRef.current = blocked;
   pageRefRef.current = pageRef;
@@ -93,15 +87,16 @@ export function useManagedEscapeCancel({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.keyCode === 229
-      ) {
+      if (event.key !== 'Escape') {
+        resetEscapeState();
         return;
       }
-
-      if (event.key !== 'Escape') {
+      if (
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.repeat ||
+        event.defaultPrevented
+      ) {
         resetEscapeState();
         return;
       }
@@ -119,7 +114,7 @@ export function useManagedEscapeCancel({
         blockedRef.current ||
         !inScope ||
         isBlockedEscapeTarget(target) ||
-        hasOpenBlockingModal(pageRefRef.current.current);
+        hasOpenBlockingModal(pageRefRef.current.current, portalRootRef.current);
 
       if (overlayBlocking) {
         resetEscapeState();

@@ -1,4 +1,5 @@
 import type { Message } from '../../adapters/types';
+import { isRetryableTurnErrorKind } from '../../adapters/transcriptToMessages';
 
 export interface RetryableManagedTurnTarget {
   /** ID of the terminal `turn_error` system message to mark as retryable. */
@@ -18,6 +19,13 @@ export interface RetryableManagedTurnTarget {
  * - a newer non-error turn already followed the error, or
  * - the error message was already retried (`alreadyRetriedErrorId`).
  */
+function managedTurnErrorKind(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const record = data as Record<string, unknown>;
+  const kind = record['errorKind'] ?? record['code'];
+  return typeof kind === 'string' ? kind : undefined;
+}
+
 export function findRetryableManagedTurnError(
   messages: readonly Message[],
   canRetryTurn: boolean,
@@ -31,6 +39,13 @@ export function findRetryableManagedTurnError(
     if (!message) continue;
     if (message.role === 'system' && message.variant === 'error') {
       if (message.source === 'turn_error') {
+        if (
+          !isRetryableTurnErrorKind(
+            managedTurnErrorKind((message as { data?: unknown }).data),
+          )
+        ) {
+          return undefined;
+        }
         errorIndex = i;
         break;
       }

@@ -36,8 +36,9 @@ describe('managed-turn-retry', () => {
       messages,
       target?.errorMessageId,
     );
+    const markedError = marked.find((message) => message.id === 'err2');
     expect(
-      marked.find((m) => m.id === 'err2' && m.role === 'system')?.retryable,
+      markedError?.role === 'system' ? markedError.retryable : undefined,
     ).toBe(true);
   });
 
@@ -98,6 +99,36 @@ describe('managed-turn-retry', () => {
       },
     ];
     expect(findRetryableManagedTurnError(withImage, true)).toBeUndefined();
+  });
+
+  it('returns undefined for a non-retryable failure class such as loop_detected', () => {
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: 'Looping prompt', timestamp: 1 },
+      {
+        id: 'err-loop',
+        role: 'system',
+        variant: 'error',
+        source: 'turn_error',
+        content: 'Stopped for loop protection',
+        data: { errorKind: 'loop_detected' },
+        timestamp: 2,
+      },
+    ];
+    expect(findRetryableManagedTurnError(messages, true)).toBeUndefined();
+
+    const codeShape: Message[] = [
+      messages[0]!,
+      {
+        id: 'err-loop-code',
+        role: 'system',
+        variant: 'error',
+        source: 'turn_error',
+        content: 'Stopped for loop protection',
+        data: { code: 'loop_detected' },
+        timestamp: 2,
+      },
+    ];
+    expect(findRetryableManagedTurnError(codeShape, true)).toBeUndefined();
   });
 
   it('yields to a newer retryable system error so only one retry affordance is marked', () => {

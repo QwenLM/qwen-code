@@ -126,6 +126,7 @@ import { ComposerUsageStats } from '../ComposerUsageStats';
 import { TodoFullList } from '../messages/TodoView';
 import { getLatestSuccessfulTodos } from '../../utils/todos';
 import { getShadowAwareActiveElement } from '../../utils/dom';
+import { useWebShellPortalRoot } from '../../portalRoot';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -563,6 +564,7 @@ function ManagedSessionsContent({
     [fileReferences.actions, mcp],
   );
   const pageRef = useRef<HTMLDivElement>(null);
+  const portalRoot = useWebShellPortalRoot();
   const taskTriggerRef = useRef<HTMLButtonElement>(null);
   const diagnosticsTriggerRef = useRef<HTMLButtonElement>(null);
   const [diagnosticsOwner, setDiagnosticsOwner] = useState<{
@@ -724,6 +726,7 @@ function ManagedSessionsContent({
   const pageError = raisedError?.pageLevel ? raisedError.message : undefined;
   const [discarded, setDiscarded] = useState(false);
   const [text, setText] = useState('');
+  const [hasComposerAttachments, setHasComposerAttachments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(true);
   const userMessages = useManagedUserMessages(
@@ -1124,14 +1127,13 @@ function ManagedSessionsContent({
         .filter(Boolean)
         .join('\n')
     : undefined;
+  const requestFailure =
+    requestError ?? (pendingHere && !busy ? t('managed.uncertain') : undefined);
   const baseMessages = useMemo<Message[]>(() => {
     // Only the unconfirmed request itself can be retried via the pending key.
     // A transcript read failure or a recovery verdict describes a different
     // condition; terminal turn failures are marked with `source: 'turn_error'`
     // so they gain copy + retry controls when the session allows sending.
-    const requestFailure =
-      requestError ??
-      (pendingHere && !busy ? t('managed.uncertain') : undefined);
     const failures = [
       ...new Set(
         [
@@ -1188,16 +1190,13 @@ function ManagedSessionsContent({
     detail.events,
     detail.stoppedReason,
     detail.error,
-    requestError,
+    requestFailure,
     submitMessage,
     failureMessage,
     summary?.phase,
     recoveryError,
     recoveryNotice,
     sessionId,
-    pendingHere,
-    busy,
-    t,
   ]);
   const latestSuccessfulTodos = useMemo(
     () => getLatestSuccessfulTodos(baseMessages),
@@ -1291,11 +1290,16 @@ function ManagedSessionsContent({
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
     !pendingHere &&
+    !pendingElsewhere &&
+    !requestFailure &&
     !busy &&
     !compression.blocked &&
     !active &&
     !approvals.action &&
     !pendingRestoreFailed &&
+    !lifecycle.blocked(sessionId) &&
+    !modelChange.isBlocked() &&
+    !approvalChange.isBlocked() &&
     interactive &&
     recoveryCanSend !== false &&
     !sendsBlocked &&
@@ -1392,10 +1396,12 @@ function ManagedSessionsContent({
   pendingHereRef.current = pendingHere;
   const retryTargetRef = useRef(retryableTurnTarget);
   retryTargetRef.current = retryableTurnTarget;
+  const requestFailureRef = useRef(requestFailure);
+  requestFailureRef.current = requestFailure;
   // MessageItem compares this prop by identity, so an inline arrow would
   // re-render every visible message row on each page render.
   const retryMessage = useCallback(() => {
-    if (pendingHereRef.current) {
+    if (pendingHereRef.current || requestFailureRef.current) {
       void submitRef.current();
       return;
     }
@@ -1416,7 +1422,9 @@ function ManagedSessionsContent({
       </Button>
     ) : undefined;
 
-  const hasRetryAction = Boolean(pendingHere || retryableTurnTarget);
+  const hasRetryAction = Boolean(
+    pendingHere || requestFailure || retryableTurnTarget,
+  );
   useEffect(() => {
     if (
       !interactive ||
@@ -1452,16 +1460,14 @@ function ManagedSessionsContent({
         !(target instanceof Node) ||
         (target !== document.body && !pageRef.current?.contains(target)) ||
         editableElsewhere ||
-        hasOpenBlockingModal(pageRef.current) ||
-        (target instanceof Element &&
-          target.closest('[role="dialog"], [role="alertdialog"]'))
+        hasOpenBlockingModal(pageRef.current, portalRoot)
       )
         return;
       event.preventDefault();
       retryMessage();
     };
-    window.addEventListener('keydown', retry);
-    return () => window.removeEventListener('keydown', retry);
+    window.addEventListener('keydown', retry, true);
+    return () => window.removeEventListener('keydown', retry, true);
   }, [
     interactive,
     hasRetryAction,
@@ -1469,6 +1475,7 @@ function ManagedSessionsContent({
     compression.blocked,
     pendingApproval,
     retryMessage,
+    portalRoot,
   ]);
 
   useEffect(() => {
@@ -1877,6 +1884,9 @@ function ManagedSessionsContent({
       `managed:${provider.storageKey}:${ownerSession ?? 'new'}`,
     );
     const isDraftUnchanged = captureComposerDraftGuard(draftKey);
+    const submittedFromComposer =
+      submittedText === text ||
+      submittedText === composerRef.current?.getText();
     if (!attempt) {
       if (
         (!submittedText.trim() && !images?.length && !files?.length) ||
@@ -2054,7 +2064,7 @@ function ManagedSessionsContent({
       await persistPending(pendingKey, undefined);
       if (abort.signal.aborted) return;
       setListRevision((current) => current + 1);
-      const clearDraft = isDraftUnchanged();
+      const clearDraft = submittedFromComposer && isDraftUnchanged();
       composerCommit.current?.();
       composerCommit.current = undefined;
       if (clearDraft)
@@ -2090,8 +2100,9 @@ function ManagedSessionsContent({
         setPending(undefined);
         await persistPending(pendingKey, undefined);
         if (abort.signal.aborted) return;
-        if (selection.current === selectedAtSubmit) setText(attempt.text);
-        if (selection.current === selectedAtSubmit)
+        if (selection.current === selectedAtSubmit && submittedFromComposer)
+          setText(attempt.text);
+        if (selection.current === selectedAtSubmit && submittedFromComposer)
           restoreManagedAttachments(composerRef.current, attempt.input);
       }
       if (selection.current === selectedAtSubmit) {
@@ -3024,12 +3035,12 @@ function ManagedSessionsContent({
                   {gateway && <ManagedSurfaceDecisionsDialog />}
                 </div>
               </div>
+              {Object.entries(taskCancel.states).map(([taskId, state]) => (
+                <span key={taskId} role="status">
+                  {t(taskCancelMessage(state))}
+                </span>
+              ))}
               <div className={pageStyles.standaloneMetaRow}>
-                {Object.entries(taskCancel.states).map(([taskId, state]) => (
-                  <span key={taskId} role="status">
-                    {t(taskCancelMessage(state))}
-                  </span>
-                ))}
                 <Badge variant="secondary">
                   {t(`managed.phase.${summary.phase}`)}
                 </Badge>
@@ -3177,7 +3188,9 @@ function ManagedSessionsContent({
                 transcriptClassName={`${shellStyles.content} ${pageStyles.chatTranscript}`}
                 transcriptProps={{
                   showRetryHint:
-                    (Boolean(pendingHere) || Boolean(retryableTurnTarget)) &&
+                    (Boolean(pendingHere) ||
+                      Boolean(requestFailure) ||
+                      Boolean(retryableTurnTarget)) &&
                     !busy &&
                     !compression.blocked,
                   onRetryClick: retryMessage,
@@ -3496,6 +3509,7 @@ function ManagedSessionsContent({
                       : undefined,
                   composerInputVersion: 0,
                   onInputTextChange: setText,
+                  onAttachmentsChange: setHasComposerAttachments,
                   btwEnabled: sideQueries.available('btw'),
                   skills: skills.skills,
                   onSkillsOpenChange: skills.supported
@@ -3901,7 +3915,7 @@ function ManagedSessionsContent({
                         </p>
                       )}
                     {!isTouchComposer &&
-                      Boolean(text.trim()) &&
+                      (Boolean(text.trim()) || hasComposerAttachments) &&
                       cancelButton && (
                         <div className="flex items-center justify-end gap-2">
                           {cancelButton}
@@ -3924,7 +3938,7 @@ function ManagedSessionsContent({
               />
             </ToolDetailsContext.Provider>
           )}
-          {!composerVisible && cancelButton && (
+          {(!composerVisible || Boolean(pendingApproval)) && cancelButton && (
             <div className="flex shrink-0 justify-end">{cancelButton}</div>
           )}
           {interactive &&

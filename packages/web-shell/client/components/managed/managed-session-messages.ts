@@ -480,12 +480,19 @@ function appendManagedEvents(
         }
       }
       if (event.type === 'failed' && typeof data['message'] === 'string') {
+        const errorKind =
+          typeof data['errorKind'] === 'string'
+            ? data['errorKind']
+            : typeof data['code'] === 'string'
+              ? data['code']
+              : undefined;
         messages.push({
           id,
           role: 'system',
           variant: 'error',
           source: 'turn_error',
           content: data['message'],
+          ...(errorKind ? { data: { errorKind } } : {}),
           timestamp: event.at,
         });
       }

@@ -48,6 +48,24 @@ describe('Managed transcript projection', () => {
       expect(mergeManagedEvents([first], [second])).toEqual([second]);
     },
   );
+  it('preserves the failed event code as errorKind data for retry classification', () => {
+    const messages = managedEventsToMessages([
+      event(1, 'failed', {
+        message: 'Stopped for loop protection',
+        code: 'loop_detected',
+      }),
+    ]);
+    expect(messages).toEqual([
+      expect.objectContaining({
+        role: 'system',
+        variant: 'error',
+        source: 'turn_error',
+        content: 'Stopped for loop protection',
+        data: { errorKind: 'loop_detected' },
+      }),
+    ]);
+  });
+
   it('keeps distinct Items separate even when their tool call id matches', () => {
     const messages = managedEventsToMessages(
       [

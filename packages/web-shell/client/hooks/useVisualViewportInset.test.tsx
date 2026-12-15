@@ -40,6 +40,14 @@ function createMockVisualViewport(initialHeight: number) {
   };
   return {
     viewport,
+    setHeight(nextHeight: number) {
+      height = nextHeight;
+    },
+    emit(type: string) {
+      for (const listener of listeners.get(type) ?? []) {
+        listener(new Event(type));
+      }
+    },
     setGeometry(nextHeight: number, nextOffsetTop = 0) {
       height = nextHeight;
       offsetTop = nextOffsetTop;
@@ -107,6 +115,26 @@ describe('useVisualViewportInset', () => {
       root.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
     ).toBe('406.5px');
     expect(root.hasAttribute('data-visual-viewport-occluded')).toBe(true);
+    expect(mockVp.listenerCount('scroll')).toBe(1);
+
+    // A scroll event that reports the keyboard closed clears the occlusion
+    // while the inset stays enabled.
+    act(() => {
+      mockVp.setHeight(844);
+      mockVp.emit('scroll');
+    });
+    expect(
+      root.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
+    ).toBe('0px');
+    expect(root.hasAttribute('data-visual-viewport-occluded')).toBe(false);
+
+    act(() => {
+      mockVp.setGeometry(437.5);
+    });
+    expect(
+      root.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
+    ).toBe('406.5px');
+    expect(root.hasAttribute('data-visual-viewport-occluded')).toBe(true);
 
     rerender({ enabled: false });
     expect(
@@ -114,6 +142,7 @@ describe('useVisualViewportInset', () => {
     ).toBe('');
     expect(root.hasAttribute('data-visual-viewport-occluded')).toBe(false);
     expect(mockVp.listenerCount('resize')).toBe(0);
+    expect(mockVp.listenerCount('scroll')).toBe(0);
 
     rerender({ enabled: true });
     expect(
@@ -127,5 +156,6 @@ describe('useVisualViewportInset', () => {
     ).toBe('');
     expect(root.hasAttribute('data-visual-viewport-occluded')).toBe(false);
     expect(mockVp.listenerCount('resize')).toBe(0);
+    expect(mockVp.listenerCount('scroll')).toBe(0);
   });
 });
