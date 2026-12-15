@@ -284,6 +284,27 @@ test('row opens an interactive side session without selecting it and supports fu
   await expect(page).toHaveURL(/\/session\/idle-session/);
 });
 
+test('Escape closes only the side pane and keeps the overview mounted @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const panel = page.locator('[data-web-shell-session-panel]');
+  await panel
+    .getByRole('row')
+    .filter({ hasText: 'Idle fixture' })
+    .locator('[data-web-shell-session-status]')
+    .click();
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  await expect(sidePane).toBeVisible();
+  await sidePane.locator('[data-web-shell-overview-side-title]').click();
+  await page.keyboard.press('Escape');
+  await expect(sidePane).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(
+    panel.getByRole('columnheader', { name: 'Status' }),
+  ).toBeVisible();
+});
+
 test('toggling side panel off restores direct full-page navigation @smoke', async ({
   page,
 }) => {
