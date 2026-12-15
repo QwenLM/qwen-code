@@ -209,6 +209,7 @@ interface WorkspaceSectionProps {
     },
   ) => ReactNode;
   creations?: SidebarCreations;
+  detailed?: boolean;
   pendingSession?: {
     key: string;
     sessionId?: string;
@@ -361,6 +362,7 @@ export function WorkspaceSection({
   renderSessions = true,
   renderSession,
   creations,
+  detailed,
   pendingSession,
   mapSession,
   showSessionDetails = true,
@@ -585,6 +587,8 @@ export function WorkspaceSection({
     workspace.cwd,
     sourceType,
     pagedWorkspaceSessions.sessions,
+    detailed,
+    isTouchActions,
   );
   const loadError =
     Boolean(sessionsResult.error) || (!available && !sessionsPage);

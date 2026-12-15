@@ -441,11 +441,23 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       });
     }
     // The two-line pills keep their own sizing, so the line still renders them.
+    expect(
+      declsOf('.sessionSecondaryMeta').get('--session-secondary-meta-height'),
+    ).toBe('20px');
     for (const marker of ['sessionAttention', 'sessionContinuation']) {
       expect({
         [marker]: declsOf(`.sessionSecondaryMeta .${marker}`).get('height'),
-      }).toEqual({ [marker]: '20px' });
+      }).toEqual({ [marker]: 'var(--session-secondary-meta-height)' });
     }
+    expect(
+      declsOf('.sessionSecondaryMeta .sessionSourceIcon').get('height'),
+    ).toBe('var(--session-secondary-meta-height)');
+    expect(declsOf('.sessionWorktreeBadge').get('height')).toBe(
+      'var(--session-secondary-meta-height)',
+    );
+    expect(declsOf('.sessionSecondaryMetaPlaceholder').get('height')).toBe(
+      'var(--session-secondary-meta-height)',
+    );
 
     // Pin the trigger paths, not just the selectors that happen to be found.
     // The row-hover arm carries :not(.runningSession), so on a running row the
