@@ -128,14 +128,15 @@ export function registerUsageStatsRoutes(
   let settled: SettledSources | null = null;
   let settledSeq = 0;
   let nextLoadSeq = 0;
-  let inFlight: InFlightRefresh | null = null;
+  const inFlightByRootsKey = new Map<string | null, InFlightRefresh>();
 
   const startRefresh = (
     background: boolean,
     roots: readonly string[] | undefined,
     rootsKey: string | null,
   ): Promise<SettledSources> => {
-    if (inFlight && inFlight.rootsKey === rootsKey) return inFlight.promise;
+    const existing = inFlightByRootsKey.get(rootsKey);
+    if (existing) return existing.promise;
     const seq = ++nextLoadSeq;
     const loadPromise = deps.loadSources
       ? deps.loadSources()
@@ -155,10 +156,12 @@ export function registerUsageStatsRoutes(
     });
     const entryRef: InFlightRefresh = { promise: pending, rootsKey };
     const tracked = pending.finally(() => {
-      if (inFlight === entryRef) inFlight = null;
+      if (inFlightByRootsKey.get(rootsKey) === entryRef) {
+        inFlightByRootsKey.delete(rootsKey);
+      }
     });
     entryRef.promise = tracked;
-    inFlight = entryRef;
+    inFlightByRootsKey.set(rootsKey, entryRef);
     if (background) {
       void tracked.catch((err) => {
         writeStderrLine(
@@ -177,11 +180,8 @@ export function registerUsageStatsRoutes(
     if (forceRefresh) {
       return startRefresh(false, roots, rootsKey);
     }
-    if (
-      inFlight &&
-      inFlight.rootsKey === rootsKey &&
-      (settled === null || settled.rootsKey !== rootsKey)
-    ) {
+    const inFlight = inFlightByRootsKey.get(rootsKey);
+    if (inFlight && (settled === null || settled.rootsKey !== rootsKey)) {
       return inFlight.promise;
     }
     if (settled !== null && settled.rootsKey === rootsKey) {

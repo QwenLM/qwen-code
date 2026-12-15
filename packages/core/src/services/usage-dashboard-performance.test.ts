@@ -40,6 +40,7 @@ import {
   getTokenUsageFilePath,
   loadTokenUsageDailyByModel,
   pruneCompletedMonthCache,
+  type TokenUsageCompletedMonthCache,
   type TokenUsageRecord,
 } from './tokenUsageService.js';
 
@@ -81,7 +82,7 @@ describe('usage dashboard performance & compact cache', () => {
   let chatsDir: string;
 
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(tmpdir(), 'usage-perf-'));
+    root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'usage-perf-')));
     vi.stubEnv('QWEN_HOME', root);
     vi.stubEnv('QWEN_RUNTIME_DIR', root);
     chatsDir = path.join(new Storage('/proj', root).getProjectDir(), 'chats');
@@ -209,6 +210,32 @@ describe('usage dashboard performance & compact cache', () => {
       'sess-1',
       'sess-solo',
     ]);
+
+    // Same execution IDs with different consumption are not exact copies.
+    const conflictA = makeRunRecord({
+      sessionId: 'sess-conflict',
+      requestExecutionIds: ['same-1', 'same-2'],
+      successfulRequestExecutionIds: ['same-1', 'same-2'],
+    });
+    const conflictB = makeRunRecord({
+      sessionId: 'sess-conflict',
+      requestExecutionIds: ['same-2', 'same-1'],
+      successfulRequestExecutionIds: ['same-2', 'same-1'],
+      models: {
+        'qwen-max': {
+          requests: 2,
+          inputTokens: 200,
+          outputTokens: 40,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 240,
+          totalLatencyMs: 500,
+        },
+      },
+    });
+    const conflictHistory = [conflictA, conflictB];
+    deduplicateIdentifiedRootHistory([conflictHistory]);
+    expect(conflictHistory).toHaveLength(2);
   });
 
   it.skipIf(!native)(
@@ -494,21 +521,26 @@ describe('usage dashboard performance & compact cache', () => {
         return origRename(src, dst);
       });
 
-      const recs = await loadUsageHistoryWithLive({
-        qwenHomeDir: root,
-        sinceMs: 0,
-        omitUnneededExecutionIds: true,
-        persistCacheInBackground: true,
-      });
-      expect(recs).toHaveLength(1);
-      expect(recs[0]!.models['qwen-max']!.totalTokens).toBe(110);
-      // Caller returned before the gated background rename completed.
-      expect(fs.existsSync(getUsageSummaryCachePath(root))).toBe(false);
-
-      releaseRename();
+      try {
+        const recs = await loadUsageHistoryWithLive({
+          qwenHomeDir: root,
+          sinceMs: 0,
+          omitUnneededExecutionIds: true,
+          persistCacheInBackground: true,
+        });
+        expect(recs).toHaveLength(1);
+        expect(recs[0]!.models['qwen-max']!.totalTokens).toBe(110);
+        // Caller returned before the gated background rename completed.
+        expect(fs.existsSync(getUsageSummaryCachePath(root))).toBe(false);
+      } finally {
+        releaseRename();
+      }
       await _flushPendingUsageSummaryCacheWritesForTest();
       expect(renameEntered).toBe(true);
       expect(fs.existsSync(getUsageSummaryCachePath(root))).toBe(true);
+      expect(_getReplayCacheStatsForTest().hasPersistedSnapshot(root)).toBe(
+        true,
+      );
     },
   );
 
@@ -628,6 +660,22 @@ describe('usage dashboard performance & compact cache', () => {
       fs.writeFileSync(fileA, makeTranscript('sess-co-a', 100));
 
       const cachePath = getUsageSummaryCachePath(root);
+      const cacheDir = path.dirname(cachePath);
+      const origOpen = fs.promises.open.bind(fs.promises);
+      let tempOpenCount = 0;
+      vi.spyOn(fs.promises, 'open').mockImplementation(((
+        file: fs.PathLike,
+        flags?: string | number,
+        mode?: fs.Mode,
+      ) => {
+        if (
+          path.dirname(String(file)) === cacheDir &&
+          path.basename(String(file)).startsWith('usage-summary.v2.tmp.')
+        ) {
+          tempOpenCount++;
+        }
+        return origOpen(file, flags as number, mode);
+      }) as typeof fs.promises.open);
       const origRename = fs.promises.rename.bind(fs.promises);
       let activeRenames = 0;
       let maxConcurrentRenames = 0;
@@ -658,34 +706,38 @@ describe('usage dashboard performance & compact cache', () => {
         return origRename(src, dst);
       });
 
-      // Load 1 schedules background write #1 (contains only fileA).
-      await loadUsageHistoryWithLive({
-        qwenHomeDir: root,
-        sinceMs: 0,
-        omitUnneededExecutionIds: true,
-        persistCacheInBackground: true,
-      });
-      await waitFirstRenameEntered;
+      try {
+        // Load 1 schedules background write #1 (contains only fileA).
+        await loadUsageHistoryWithLive({
+          qwenHomeDir: root,
+          sinceMs: 0,
+          omitUnneededExecutionIds: true,
+          persistCacheInBackground: true,
+        });
+        await waitFirstRenameEntered;
 
-      // While write #1 is gated, add fileB and trigger load 2 (queues write #2).
-      fs.writeFileSync(fileB, makeTranscript('sess-co-b', 250));
-      await loadUsageHistoryWithLive({
-        qwenHomeDir: root,
-        sinceMs: 0,
-        omitUnneededExecutionIds: true,
-        persistCacheInBackground: true,
-      });
-      // Yield macrotasks so an unserialized second drain would have time to
-      // open/write/close its tmp file and enter rename while write #1 is gated.
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      // Second rename must NOT have entered while write #1 is still gated.
-      expect(renameCount).toBe(1);
-      expect(maxConcurrentRenames).toBe(1);
-
-      releaseFirstRename();
+        // While write #1 is gated, add fileB and trigger load 2 (queues write #2).
+        fs.writeFileSync(fileB, makeTranscript('sess-co-b', 250));
+        await loadUsageHistoryWithLive({
+          qwenHomeDir: root,
+          sinceMs: 0,
+          omitUnneededExecutionIds: true,
+          persistCacheInBackground: true,
+        });
+        // Deterministic rendezvous: an unserialized second drain starts
+        // synchronously during load 2 and opens its tmp file before load 2
+        // resolves. With the per-root queue guard, no second tmp open exists
+        // yet while write #1 is gated.
+        expect(tempOpenCount).toBe(1);
+        expect(renameCount).toBe(1);
+        expect(maxConcurrentRenames).toBe(1);
+      } finally {
+        releaseFirstRename();
+      }
       await _flushPendingUsageSummaryCacheWritesForTest();
       expect(maxConcurrentRenames).toBe(1);
       expect(renameCount).toBe(2);
+      expect(tempOpenCount).toBe(2);
 
       // Final on-disk cache must include BOTH fileA and fileB.
       const disk = await readPersistedUsageSummaryCache(root);
@@ -697,7 +749,10 @@ describe('usage dashboard performance & compact cache', () => {
   it.skipIf(!native)(
     'does not resurrect an evicted root into lastPersistedSnapshotByRoot when its background write finishes late',
     async () => {
-      const rootsDir = fs.mkdtempSync(path.join(tmpdir(), 'usage-evict-'));
+      const rootsDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(tmpdir(), 'usage-evict-')),
+      );
+      let releaseRoot0: () => void = () => {};
       try {
         const makeRoot = (idx: number): string => {
           const r = path.join(rootsDir, `r-${idx}`);
@@ -744,7 +799,6 @@ describe('usage dashboard performance & compact cache', () => {
         const root0 = makeRoot(0);
         const root0CachePath = getUsageSummaryCachePath(root0);
         const origRename = fs.promises.rename.bind(fs.promises);
-        let releaseRoot0: () => void = () => {};
         const root0Gate = new Promise<void>((resolve) => {
           releaseRoot0 = resolve;
         });
@@ -784,6 +838,7 @@ describe('usage dashboard performance & compact cache', () => {
         expect(stats.hasPersistedSnapshot(root0)).toBe(false);
         expect(stats.persistedSnapshotRoots).toBeLessThanOrEqual(64);
       } finally {
+        releaseRoot0();
         fs.rmSync(rootsDir, { recursive: true, force: true });
       }
     },
@@ -791,7 +846,9 @@ describe('usage dashboard performance & compact cache', () => {
 
   it('retains completed-month ledger cache across 12 roots x 11 interior completed months (> old 128 cap) without thrashing', async () => {
     vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', String(Number.MAX_SAFE_INTEGER));
-    const multiDir = fs.mkdtempSync(path.join(tmpdir(), 'usage-multi-months-'));
+    const multiDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(tmpdir(), 'usage-multi-months-')),
+    );
     try {
       const now = new Date();
       // Pick 11 strictly interior completed months (1..11 months ago, all strictly
@@ -836,19 +893,35 @@ describe('usage dashboard performance & compact cache', () => {
         });
       }
 
+      const ledgerTokenTotal = (
+        ledger: Awaited<
+          ReturnType<typeof loadUsageDashboardSources>
+        >['ledgerDaily'],
+      ) =>
+        [...ledger.values()].reduce(
+          (total, models) =>
+            total +
+            [...models.values()].reduce(
+              (dayTotal, model) => dayTotal + model.totalTokens,
+              0,
+            ),
+          0,
+        );
       const streamSpy = vi.spyOn(fs, 'createReadStream');
-      await loadUsageDashboardSources(roots);
+      const firstSources = await loadUsageDashboardSources(roots);
       const load1Reads = streamSpy.mock.calls.filter(([p]) =>
         seededLedgerPaths.has(String(p)),
       ).length;
       expect(load1Reads).toBe(12 * 11);
+      expect(ledgerTokenTotal(firstSources.ledgerDaily)).toBe(12 * 11 * 15);
 
       streamSpy.mockClear();
-      await loadUsageDashboardSources(roots);
+      const secondSources = await loadUsageDashboardSources(roots);
       const load2Reads = streamSpy.mock.calls.filter(([p]) =>
         seededLedgerPaths.has(String(p)),
       ).length;
       expect(load2Reads).toBe(0);
+      expect(ledgerTokenTotal(secondSources.ledgerDaily)).toBe(12 * 11 * 15);
     } finally {
       fs.rmSync(multiDir, { recursive: true, force: true });
     }
@@ -1176,16 +1249,26 @@ describe('usage dashboard performance & compact cache', () => {
   });
 
   it('preserves a tool named __proto__ as an own property when cloning summary records', () => {
-    const byName = JSON.parse(
+    const toolByName = JSON.parse(
       '{"__proto__":{"count":2,"success":2,"fail":0,"totalDurationMs":7},"read_file":{"count":1,"success":1,"fail":0,"totalDurationMs":3}}',
+    ) as UsageSummaryRecord['tools']['byName'];
+    const skillByName = JSON.parse(
+      '{"__proto__":{"count":3,"success":3,"fail":0,"totalDurationMs":9}}',
     ) as UsageSummaryRecord['tools']['byName'];
     const original = makeRunRecord({
       tools: {
         totalCalls: 3,
         totalSuccess: 3,
         totalFail: 0,
-        byName,
+        byName: toolByName,
       },
+      skills: {
+        totalCalls: 3,
+        totalSuccess: 3,
+        totalFail: 0,
+        byName: skillByName,
+      },
+      successfulRequestExecutionIds: ['req-1', 'req-2'],
     });
     const cloned = _cloneUsageSummaryRecordForTest(original);
     expect(
@@ -1193,7 +1276,81 @@ describe('usage dashboard performance & compact cache', () => {
     ).toBe(true);
     expect(Object.getPrototypeOf(cloned.tools.byName)).toBeNull();
     expect(cloned.tools.byName['__proto__']?.count).toBe(2);
+    expect(
+      Object.prototype.hasOwnProperty.call(cloned.skills!.byName, '__proto__'),
+    ).toBe(true);
+    expect(Object.getPrototypeOf(cloned.skills!.byName)).toBeNull();
+    expect(cloned.skills!.byName['__proto__']?.count).toBe(3);
     cloned.tools.byName['read_file']!.count = 999;
+    cloned.skills!.byName['__proto__']!.count = 888;
+    cloned.successfulRequestExecutionIds!.push('poison');
     expect(original.tools.byName['read_file']!.count).toBe(1);
+    expect(original.skills!.byName['__proto__']!.count).toBe(3);
+    expect(original.successfulRequestExecutionIds).toEqual(['req-1', 'req-2']);
+  });
+
+  it('prunes completed-month cache entries past the configured limit', () => {
+    const cache: TokenUsageCompletedMonthCache = new Map();
+    cache.set('month-a', new Map());
+    cache.set('month-b', new Map());
+    pruneCompletedMonthCache(cache, 1);
+    expect([...cache.keys()]).toEqual(['month-b']);
+    pruneCompletedMonthCache(cache, 0);
+    expect(cache.size).toBe(0);
+  });
+
+  it('treats a rebuilt completed month as most-recently-used', async () => {
+    vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', String(Number.MAX_SAFE_INTEGER));
+    const now = new Date();
+    const older = new Date(now.getFullYear(), now.getMonth() - 2, 15);
+    const newer = new Date(now.getFullYear(), now.getMonth() - 1, 15);
+    const formatMonth = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const olderMonth = formatMonth(older);
+    const newerMonth = formatMonth(newer);
+
+    await Storage.runWithResolvedRuntimeBaseDir(root, async () => {
+      const appendRow = (month: string, date: Date, id: string) => {
+        const ledgerPath = getTokenUsageFilePath(month);
+        fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+        const row: TokenUsageRecord = {
+          schemaVersion: 1,
+          id,
+          timestamp: date.toISOString(),
+          localDate: `${month}-15`,
+          localMonth: month,
+          sessionId: id,
+          model: 'qwen-max',
+          authType: 'qwen-oauth',
+          source: 'main',
+          inputTokens: 10,
+          outputTokens: 5,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 15,
+          apiDurationMs: 5,
+        };
+        fs.appendFileSync(ledgerPath, JSON.stringify(row) + '\n');
+      };
+
+      appendRow(olderMonth, older, 'older-a');
+      appendRow(newerMonth, newer, 'newer-a');
+      const cache: TokenUsageCompletedMonthCache = new Map();
+      await loadTokenUsageDailyByModel(`${olderMonth}-01`, cache);
+      const olderPath = getTokenUsageFilePath(olderMonth);
+      const newerPath = getTokenUsageFilePath(newerMonth);
+      const olderTable = cache.get(olderPath)!;
+      const newerTable = cache.get(newerPath)!;
+      // Arrange LRU order so the newer (last-processed) month is currently oldest.
+      cache.clear();
+      cache.set(newerPath, newerTable);
+      cache.set(olderPath, olderTable);
+
+      appendRow(newerMonth, newer, 'newer-b');
+      await loadTokenUsageDailyByModel(`${olderMonth}-01`, cache);
+      pruneCompletedMonthCache(cache, 1);
+      expect(cache.has(newerPath)).toBe(true);
+      expect(cache.has(olderPath)).toBe(false);
+    });
   });
 });

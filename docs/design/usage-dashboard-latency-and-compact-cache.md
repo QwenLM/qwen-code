@@ -21,7 +21,7 @@ Profiling a real 0.30.0 daemon (53 GB transcripts, 307 MB token ledgers, 31 MB `
   - Eliminate the synchronous main-thread CPU bottlenecks in `usage-dashboard-service.ts` and `usageHistoryService.ts` while preserving exact semantic parity.
   - Shrink `usage-summary.v2.json` and move routine dashboard disk flushes off the HTTP response critical path without invalidating existing v2 caches on upgrade.
   - Make `GET /usage/dashboard` return immediately via stale-while-revalidate (SWR) and per-snapshot result caching, with explicit `?refresh=1` opt-in for forced reloads.
-  - Coalesce prefetch + tab open into a single Web Shell request, increase the cold-load timeout budget to 60s, and surface a Retry button on load failures.
+  - Coalesce prefetch + tab open into a single Web Shell request, give the Usage dashboard a 60s default timeout through the SDK without overriding explicit caller/client timeouts, and surface a Retry button on load failures.
 - **Non-goals**:
   - Modifying the vendored Rust `qwen-session-scan` binary (kept out of scope so no cross-platform native binary rebuild is required).
   - Changing the durable `usage_record.jsonl` schema or the `usage-summary.v2.json` format version (`v2` remains forward- and backward-compatible).
@@ -31,7 +31,7 @@ Profiling a real 0.30.0 daemon (53 GB transcripts, 307 MB token ledgers, 31 MB `
 ### 1. Core CPU & I/O fast paths (`packages/core`)
 
 - **`ledgerCoversModel` / `hasScopedExecutionEvidence` / `buildUsageDayTable`** (`usage-dashboard-service.ts`): short-circuit `runtimeScopes` and `hasScopedExecutionEvidence` before calling `successfulRequestIds` when no table has complete execution evidence, and reuse `SessionService` instances per `(root, project)` across a `buildUsageDayTable` pass.
-- **Single-root `stat` skip & completed-month ledger cache** (`usage-dashboard-service.ts`, `tokenUsageService.ts`): skip per-recording transcript `stat` loops when `historyRoots.length === 1`, and pass a bounded LRU module-level `TokenUsageCompletedMonthCache` (minimum 512 files, scaling to `min(2048, max(512, roots * 14))`, refreshed on hits and trimmed post-load alongside its signature map) into `loadLedgerOrEmpty`.
+- **Single-root `stat` skip & completed-month ledger cache** (`usage-dashboard-service.ts`, `tokenUsageService.ts`): skip per-recording transcript `stat` loops when `historyRoots.length === 1`, and pass a bounded LRU module-level `TokenUsageCompletedMonthCache` (minimum 512 files, scaling to `min(2048, max(512, roots * 14))`, refreshed on hits and rebuilds, and trimmed post-load alongside its signature map) into `loadLedgerOrEmpty`.
 - **Identification & dedup fast paths** (`usageHistoryService.ts`, `usage-dashboard-service.ts`): split out `hasValidIdentifiedConsumption()` (validates without sorting or `JSON.stringify`), pre-bucket `deduplicateIdentifiedRootHistory` and `identityConflicts` by `(sessionId, project, ids.length)` so singletons skip sorting/stringifying, and use a `Set` in `rebuildCoversRun` instead of `Array.prototype.includes`.
 - **Typed caller clone & serialized background disk flush** (`usageHistoryService.ts`, `usage-dashboard-service.ts`): replace `structuredClone` with a typed `cloneUsageSummaryRecord` (preserving full mutation isolation for callers), and add `persistCacheInBackground?: boolean` (default `false` for direct callers/tests; enabled by `GET /usage/dashboard` in `usage-stats.ts`) backed by a serialized, coalescing per-root flush queue with epoch and root-residency guards so evicted roots are never resurrected in `lastPersistedSnapshotByRoot`.
 
@@ -52,7 +52,7 @@ Profiling a real 0.30.0 daemon (53 GB transcripts, 307 MB token ledgers, 31 MB `
 ### 4. SDK & Web Shell (`packages/sdk-typescript`, `packages/web-shell`)
 
 - **`DaemonClient.usageDashboard`**: accept `refresh?: boolean` (`?refresh=1`) and `timeoutMs?: number`; apply the 60s default only when neither the caller nor the client (`fetchTimeoutMs`) specified an explicit timeout.
-- **`createDaemonWorkspaceActions.loadUsageDashboard`**: coalesce concurrent identical `(range, heatmapDays, refresh)` requests per `DaemonClient` (`WeakMap`) and align `withActionTimeout` to 60s.
+- **`createDaemonWorkspaceActions.loadUsageDashboard`**: coalesce concurrent identical `(range, heatmapDays, refresh)` requests per `DaemonClient` (`WeakMap`) and leave timeout policy to the SDK instead of overriding it with a hard-coded timeout.
 - **`DaemonStatusDialog` & `UsageDashboardTab` & `useDaemonUsageDashboard`**:
   - Align dialog prefetch to `{ range: 'today', heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS }` (365) so prefetch and tab open share one HTTP request.
   - Wrap both `reload()` and `reloadWithOutcome()` with consistent `refresh` option handling (defaulting to `refresh: true` for explicit Refresh clicks, while accepting `{ refresh: false }`).
@@ -66,6 +66,6 @@ Profiling a real 0.30.0 daemon (53 GB transcripts, 307 MB token ledgers, 31 MB `
 
 ## Validation plan and acceptance criteria
 
-- Unit tests covering core compact persistence + lazy hydration + legacy v2 migration + background flush + single-root/completed-month caching (`packages/core/src/services/usage-dashboard-performance.test.ts`), route SWR / `?refresh=1` / local-midnight invalidation (`packages/cli/src/serve/routes/usage-stats.test.ts`), SDK query encoding + 60s timeout (`packages/sdk-typescript/test/unit/DaemonClient.usage-dashboard.test.ts`), Web Shell request coalescing, `useDaemonUsageDashboard` refresh scoping, and `UsageDashboardTab` Retry button.
+- Unit tests covering core compact persistence + lazy hydration + legacy v2 migration + background flush + single-root/completed-month caching (`packages/core/src/services/usage-dashboard-performance.test.ts`), route SWR / `?refresh=1` / local-midnight invalidation (`packages/cli/src/serve/routes/usage-stats.swr.test.ts`), SDK query encoding + 60s timeout + per-call timeout precedence (`packages/sdk-typescript/test/unit/DaemonClient.usage-dashboard.test.ts`), Web Shell request coalescing, `useDaemonUsageDashboard` refresh scoping, and `UsageDashboardTab` Retry button.
 - Full workspace `npm run build`, `npm run typecheck`, ESLint, Prettier, and `scripts/ts-file-size-ratchet.mjs`.
 - Real-data before/after benchmark against the host's 53 GB transcript / 307 MB ledger corpus and real isolated `qwen serve` + headless Chromium verification of `Daemon Status -> Usage`.

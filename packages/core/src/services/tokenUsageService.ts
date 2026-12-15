@@ -878,6 +878,9 @@ export async function loadTokenUsageDailyByModel(
         const stats = await fs.promises.stat(filePath);
         monthTable = new Map();
         await accumulateMonthByDay(filePath, '', monthTable);
+        // Mirror the hit-path recency touch so a just-rebuilt month is not the
+        // next eviction victim of the bounded LRU cache.
+        completedMonthCache.delete(filePath);
         completedMonthCache.set(filePath, monthTable);
         const signatures =
           completedMonthSignatures.get(completedMonthCache) ?? new Map();

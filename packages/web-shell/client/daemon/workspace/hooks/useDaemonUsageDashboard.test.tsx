@@ -119,18 +119,19 @@ describe('useDaemonUsageDashboard', () => {
       refresh: true,
     });
 
+    // A range switch immediately after a FORCED reload must not inherit
+    // refresh: true (pins the one-shot ref reset).
     await act(async () => {
-      await currentReloadWithOutcome!({ refresh: false });
+      root!.render(<Harness range="week" />);
     });
     expect(loadUsageDashboard).toHaveBeenCalledTimes(5);
     expect(loadUsageDashboard).toHaveBeenLastCalledWith({
-      range: 'today',
+      range: 'week',
       heatmapDays: 365,
     });
 
-    // Subsequent range change must not inherit refresh: true.
     await act(async () => {
-      root!.render(<Harness range="week" />);
+      await currentReloadWithOutcome!({ refresh: false });
     });
     expect(loadUsageDashboard).toHaveBeenCalledTimes(6);
     expect(loadUsageDashboard).toHaveBeenLastCalledWith({

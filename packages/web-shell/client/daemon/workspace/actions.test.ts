@@ -1043,7 +1043,7 @@ describe('workspace actions', () => {
     expect(events).toEqual(['start', 'complete']);
   });
 
-  it('coalesces concurrent loadUsageDashboard requests per client and uses a 60s timeout', async () => {
+  it('coalesces concurrent loadUsageDashboard requests per client without overriding SDK timeout policy', async () => {
     let resolveFirst: (value: unknown) => void = () => {};
     const firstPromise = new Promise((resolve) => {
       resolveFirst = resolve;
@@ -1074,13 +1074,11 @@ describe('workspace actions', () => {
     expect(usageDashboard1).toHaveBeenNthCalledWith(1, {
       range: 'today',
       heatmapDays: 365,
-      timeoutMs: 60_000,
     });
     expect(usageDashboard1).toHaveBeenNthCalledWith(2, {
       range: 'today',
       heatmapDays: 365,
       refresh: true,
-      timeoutMs: 60_000,
     });
 
     // Switching client isolates in-flight promises.
@@ -1101,5 +1099,52 @@ describe('workspace actions', () => {
     activeClient = client1;
     await actions.loadUsageDashboard({ range: 'today', heatmapDays: 365 });
     expect(usageDashboard1).toHaveBeenCalledTimes(3);
+  });
+
+  it('separates coalescing by range and heatmapDays and clears rejected in-flight entries', async () => {
+    const usageDashboard = vi
+      .fn()
+      .mockResolvedValueOnce({ range: 'today' })
+      .mockResolvedValueOnce({ range: 'week' })
+      .mockResolvedValueOnce({ range: 'today', heatmapDays: 183 })
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce({ range: 'month', ok: true });
+    const client = { usageDashboard } as unknown as DaemonClient;
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => client,
+      getWorkspaceCwd: () => '/ws',
+      baseUrl: '',
+    });
+
+    await expect(
+      actions.loadUsageDashboard({ range: 'today', heatmapDays: 365 }),
+    ).resolves.toEqual({ range: 'today' });
+    await expect(
+      actions.loadUsageDashboard({ range: 'week', heatmapDays: 365 }),
+    ).resolves.toEqual({ range: 'week' });
+    await expect(
+      actions.loadUsageDashboard({ range: 'today', heatmapDays: 183 }),
+    ).resolves.toEqual({ range: 'today', heatmapDays: 183 });
+    expect(usageDashboard).toHaveBeenCalledTimes(3);
+    expect(usageDashboard).toHaveBeenNthCalledWith(1, {
+      range: 'today',
+      heatmapDays: 365,
+    });
+    expect(usageDashboard).toHaveBeenNthCalledWith(2, {
+      range: 'week',
+      heatmapDays: 365,
+    });
+    expect(usageDashboard).toHaveBeenNthCalledWith(3, {
+      range: 'today',
+      heatmapDays: 183,
+    });
+
+    await expect(
+      actions.loadUsageDashboard({ range: 'month', heatmapDays: 365 }),
+    ).rejects.toThrow('boom');
+    await expect(
+      actions.loadUsageDashboard({ range: 'month', heatmapDays: 365 }),
+    ).resolves.toEqual({ range: 'month', ok: true });
+    expect(usageDashboard).toHaveBeenCalledTimes(5);
   });
 });

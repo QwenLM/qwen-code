@@ -21,7 +21,7 @@
   - 在严格保持语义一致的前提下，消除 `usage-dashboard-service.ts` 与 `usageHistoryService.ts` 的主线程同步 CPU 热点。
   - 压低 `usage-summary.v2.json` 体积并将常规仪表盘写盘移出 HTTP 响应关键路径，同时保证从现有 v2 缓存升级时零 cache miss。
   - 为 `GET /usage/dashboard` 引入 stale-while-revalidate（SWR）与同快照结果缓存，并提供 `?refresh=1` 强刷出口。
-  - 统一 Web Shell 预取与 Tab 参数并合并并发请求，放宽冷扫超时预算至 60 秒，并在错误态提供重试按钮。
+  - 统一 Web Shell 预取与 Tab 参数并合并并发请求，由 SDK 为 Usage 请求提供 60 秒默认超时（不覆盖调用方或客户端的显式配置），并在错误态提供重试按钮。
 - **非目标**：
   - 不修改内置的 Rust `qwen-session-scan` 二进制（避免跨平台原生二进制重编）。
   - 不改变权威账本 `usage_record.jsonl` 结构或 `usage-summary.v2.json` 版本号（保持 `v2` 前向/后向兼容）。
@@ -31,7 +31,7 @@
 ### 1. Core 计算与 I/O 快路径（`packages/core`）
 
 - **`ledgerCoversModel` / `hasScopedExecutionEvidence` / `buildUsageDayTable`**（`usage-dashboard-service.ts`）：在无任何表具备完整执行证据时先于 `successfulRequestIds` 短路，并在单次 `buildUsageDayTable` 中按 `(root, project)` 复用 `SessionService`。
-- **单 root 跳过 `stat` 与历史月账本 LRU 缓存**（`usage-dashboard-service.ts`、`tokenUsageService.ts`）：`historyRoots.length === 1` 时直接归属唯一 root；引入有界 LRU 模块级 `TokenUsageCompletedMonthCache`（基线 512 文件，随根目录数按 `min(2048, max(512, roots * 14))` 伸缩，命中刷新顺序并在加载完成后连同签名表一并裁剪）传给 `loadLedgerOrEmpty`。
+- **单 root 跳过 `stat` 与历史月账本 LRU 缓存**（`usage-dashboard-service.ts`、`tokenUsageService.ts`）：`historyRoots.length === 1` 时直接归属唯一 root；引入有界 LRU 模块级 `TokenUsageCompletedMonthCache`（基线 512 文件，随根目录数按 `min(2048, max(512, roots * 14))` 伸缩，命中与重建均刷新顺序，并在加载完成后连同签名表一并裁剪）传给 `loadLedgerOrEmpty`。
 - **身份校验与去重快路径**（`usageHistoryService.ts`、`usage-dashboard-service.ts`）：拆分免排序/免序列化的 `hasValidIdentifiedConsumption()`；`deduplicateIdentifiedRootHistory` 与 `identityConflicts` 先按 `(sessionId, project, ids.length)` 预分桶，单条桶跳过排序和 `JSON.stringify`；`rebuildCoversRun` 改用 `Set.has` 替代 `Array.prototype.includes`。
 - **专用克隆与按根串行后台落盘**（`usageHistoryService.ts`、`usage-dashboard-service.ts`）：用类型化 `cloneUsageSummaryRecord` 替换 `structuredClone`（保持对调用方的完整写隔离）；新增 `persistCacheInBackground?: boolean`（直接调用与单测默认 `false`，由 `usage-stats.ts` 的 `GET /usage/dashboard` 显式开启），按根串行合并写盘并配 epoch 与驻留守卫，确保已被淘汰的 root 不会在写盘完成后复活进 `lastPersistedSnapshotByRoot`。
 
@@ -52,7 +52,7 @@
 ### 4. SDK 与 Web Shell（`packages/sdk-typescript`、`packages/web-shell`）
 
 - **`DaemonClient.usageDashboard`**：支持 `refresh?: boolean`（透传 `?refresh=1`）与 `timeoutMs?: number`；仅在调用方与客户端（`fetchTimeoutMs`）均未显式设定超时时才应用 60 秒默认值。
-- **`createDaemonWorkspaceActions.loadUsageDashboard`**：按 `DaemonClient` 实例（`WeakMap`）合并相同 `(range, heatmapDays, refresh)` 的在途并发请求，并将 `withActionTimeout` 对齐到 60 秒。
+- **`createDaemonWorkspaceActions.loadUsageDashboard`**：按 `DaemonClient` 实例（`WeakMap`）合并相同 `(range, heatmapDays, refresh)` 的在途并发请求，不再用前端硬编码超时覆盖 SDK 超时策略。
 - **`DaemonStatusDialog` / `UsageDashboardTab` / `useDaemonUsageDashboard`**：
   - 将弹窗预取参数统一为 `{ range: 'today', heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS }`（365），使预取与打开 Usage 标签共享同一请求。
   - 统一包装 `reload()` 与 `reloadWithOutcome()`（显式刷新默认 `refresh: true`，同时支持传 `{ refresh: false }`）。
@@ -66,6 +66,6 @@
 
 ## 验证计划与验收标准
 
-- 单元测试覆盖：core 紧凑持久化 + 惰性水合 + 旧键迁移 + 后台落盘 + 单 root/历史月缓存（`packages/core/src/services/usage-dashboard-performance.test.ts`）、路由 SWR / `?refresh=1` / 本地午夜失效（`packages/cli/src/serve/routes/usage-stats.test.ts`）、SDK 参数编码与 60 秒超时（`packages/sdk-typescript/test/unit/DaemonClient.usage-dashboard.test.ts`）、Web Shell 并发合并、`useDaemonUsageDashboard` 刷新隔离及 `UsageDashboardTab` 重试按钮。
+- 单元测试覆盖：core 紧凑持久化 + 惰性水合 + 旧键迁移 + 后台落盘 + 单 root/历史月缓存（`packages/core/src/services/usage-dashboard-performance.test.ts`）、路由 SWR / `?refresh=1` / 本地午夜失效（`packages/cli/src/serve/routes/usage-stats.swr.test.ts`）、SDK 参数编码、60 秒默认超时与调用级超时优先级（`packages/sdk-typescript/test/unit/DaemonClient.usage-dashboard.test.ts`）、Web Shell 并发合并、`useDaemonUsageDashboard` 刷新隔离及 `UsageDashboardTab` 重试按钮。
 - 全仓 `npm run build`、`npm run typecheck`、ESLint、Prettier 及 `scripts/ts-file-size-ratchet.mjs` 全部通过。
 - 在本机真实 53 GB 转录 / 307 MB 账本语料上完成改前/改后基准对拍，并在隔离真实 `qwen serve` + 无头 Chromium 中端到端验证 `Daemon Status -> Usage`。

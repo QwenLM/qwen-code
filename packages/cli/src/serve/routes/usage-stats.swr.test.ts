@@ -58,8 +58,14 @@ function makeRec(timestamp: number, totalTokens: number): UsageSummaryRecord {
   };
 }
 
-function mount(deps: RegisterUsageStatsRoutesDeps) {
+function mount(deps: RegisterUsageStatsRoutesDeps, onRequest?: () => void) {
   const app = express();
+  if (onRequest) {
+    app.use((_req, _res, next) => {
+      onRequest();
+      next();
+    });
+  }
   registerUsageStatsRoutes(app, deps);
   return app;
 }
@@ -69,7 +75,9 @@ describe('usage-stats route SWR duration, trust invalidation, and background cac
   let originalQwenHome: string | undefined;
 
   beforeEach(() => {
-    tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-usage-swr-'));
+    tmpHome = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-usage-swr-')),
+    );
     originalQwenHome = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = path.join(tmpHome, '.qwen');
     fs.mkdirSync(process.env['QWEN_HOME'], { recursive: true });
@@ -379,6 +387,410 @@ describe('usage-stats route SWR duration, trust invalidation, and background cac
       expect(loads).toBe(2);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('reuses the settled snapshot for a stable roots-bearing mount within the TTL', async () => {
+    const rootA = path.join(tmpHome, 'stable-ws');
+    fs.mkdirSync(rootA, { recursive: true });
+    let loads = 0;
+    const app = mount({
+      cacheTtlMs: 60_000,
+      getLedgerRuntimeBaseDirs: () => [rootA],
+      loadSources: async () => {
+        loads++;
+        return {
+          records: [makeRec(Date.now(), 33)],
+          ledgerDaily: new Map(),
+        };
+      },
+    });
+    const r1 = await request(app).get('/usage/dashboard');
+    const r2 = await request(app).get('/usage/dashboard');
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r1.body.summary.totalTokens).toBe(33);
+    expect(r2.body.summary.totalTokens).toBe(33);
+    expect(loads).toBe(1);
+  });
+
+  it('keys in-flight loads by rootsKey so A->B->A coalesces onto the still-pending roots-A load', async () => {
+    const rootA = path.join(tmpHome, 'inflight-a');
+    const rootB = path.join(tmpHome, 'inflight-b');
+    fs.mkdirSync(rootA, { recursive: true });
+    fs.mkdirSync(rootB, { recursive: true });
+    let roots = [rootA];
+    let loads = 0;
+    const pending = new Map<number, (s: UsageDashboardSources) => void>();
+    let arrivals = 0;
+    let waitArrival: (() => void) | null = null;
+    const app = mount(
+      {
+        cacheTtlMs: 60_000,
+        getLedgerRuntimeBaseDirs: () => [...roots],
+        loadSources: () => {
+          loads++;
+          return new Promise<UsageDashboardSources>((resolve) => {
+            pending.set(loads, resolve);
+          });
+        },
+      },
+      () => {
+        arrivals++;
+        waitArrival?.();
+        waitArrival = null;
+      },
+    );
+    const nextArrival = () => {
+      const target = arrivals + 1;
+      return new Promise<void>((resolve) => {
+        if (arrivals >= target) resolve();
+        else waitArrival = resolve;
+      });
+    };
+
+    const a1 = nextArrival();
+    const p1 = request(app)
+      .get('/usage/dashboard')
+      .then((r) => r);
+    await a1;
+    while (loads < 1) await new Promise<void>((r) => setImmediate(r));
+
+    roots = [rootB];
+    const a2 = nextArrival();
+    const p2 = request(app)
+      .get('/usage/dashboard')
+      .then((r) => r);
+    await a2;
+    while (loads < 2) await new Promise<void>((r) => setImmediate(r));
+
+    roots = [rootA];
+    const a3 = nextArrival();
+    const p3 = request(app)
+      .get('/usage/dashboard')
+      .then((r) => r);
+    await a3;
+    expect(loads).toBe(2);
+
+    pending.get(1)!({
+      records: [makeRec(Date.now(), 11)],
+      ledgerDaily: new Map(),
+    });
+    pending.get(2)!({
+      records: [makeRec(Date.now(), 22)],
+      ledgerDaily: new Map(),
+    });
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(r1.body.summary.totalTokens).toBe(11);
+    expect(r2.body.summary.totalTokens).toBe(22);
+    expect(r3.body.summary.totalTokens).toBe(11);
+  });
+
+  it('keeps a newer roots-B settle when an older roots-A background load resolves late', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const baseTime = new Date('2026-12-14T12:00:00Z').getTime();
+      vi.setSystemTime(baseTime);
+      const rootA = path.join(tmpHome, 'late-a');
+      const rootB = path.join(tmpHome, 'late-b');
+      fs.mkdirSync(rootA, { recursive: true });
+      fs.mkdirSync(rootB, { recursive: true });
+      let roots = [rootA];
+      let loads = 0;
+      const pending = new Map<number, (s: UsageDashboardSources) => void>();
+      const app = mount({
+        cacheTtlMs: 1_000,
+        staleWhileRevalidateMs: 10_000,
+        getLedgerRuntimeBaseDirs: () => [...roots],
+        loadSources: () => {
+          loads++;
+          const idx = loads;
+          if (idx === 1) {
+            return Promise.resolve({
+              records: [makeRec(baseTime, 10)],
+              ledgerDaily: new Map(),
+            });
+          }
+          if (idx === 2 || idx === 3) {
+            return new Promise<UsageDashboardSources>((resolve) => {
+              pending.set(idx, resolve);
+            });
+          }
+          return Promise.resolve({
+            records: [makeRec(baseTime, 777)],
+            ledgerDaily: new Map(),
+          });
+        },
+      });
+
+      const r1 = await request(app).get('/usage/dashboard');
+      expect(r1.body.summary.totalTokens).toBe(10);
+      vi.setSystemTime(baseTime + 2_000);
+      const r2 = await request(app).get('/usage/dashboard');
+      expect(r2.body.summary.totalTokens).toBe(10);
+      expect(loads).toBe(2);
+
+      roots = [rootB];
+      const p3 = request(app)
+        .get('/usage/dashboard')
+        .then((r) => r);
+      while (!pending.has(3)) await new Promise<void>((r) => setImmediate(r));
+      pending.get(3)!({
+        records: [makeRec(baseTime, 99)],
+        ledgerDaily: new Map(),
+      });
+      const r3 = await p3;
+      expect(r3.body.summary.totalTokens).toBe(99);
+      expect(loads).toBe(3);
+
+      // Old background roots-A load settles last; it must not overwrite B.
+      pending.get(2)!({
+        records: [makeRec(baseTime, 10)],
+        ledgerDaily: new Map(),
+      });
+      await new Promise<void>((r) => setImmediate(r));
+      const r4 = await request(app).get('/usage/dashboard');
+      expect(r4.body.summary.totalTokens).toBe(99);
+      expect(loads).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serves the settled snapshot during the default 10-minute SWR window after the 60s TTL', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const baseTime = new Date('2026-12-14T12:00:00Z').getTime();
+      vi.setSystemTime(baseTime);
+      let loads = 0;
+      const app = mount({
+        loadSources: async () => {
+          loads++;
+          return {
+            records: [makeRec(baseTime, loads === 1 ? 1 : 77)],
+            ledgerDaily: new Map(),
+          };
+        },
+      });
+      const r1 = await request(app).get('/usage/dashboard');
+      expect(r1.body.summary.totalTokens).toBe(1);
+      expect(loads).toBe(1);
+
+      vi.setSystemTime(baseTime + 60_000 + 1);
+      const r2 = await request(app).get('/usage/dashboard');
+      expect(r2.body.summary.totalTokens).toBe(1);
+      expect(loads).toBe(2);
+      await new Promise<void>((r) => setImmediate(r));
+      const r3 = await request(app).get('/usage/dashboard');
+      expect(r3.body.summary.totalTokens).toBe(77);
+      expect(loads).toBe(2);
+
+      vi.setSystemTime(baseTime + 60_000 + 10 * 60_000 + 2);
+      const r4 = await request(app).get('/usage/dashboard');
+      expect(r4.body.summary.totalTokens).toBe(77);
+      expect(loads).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds the per-snapshot dashboard cache at 32 entries', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const baseTime = new Date('2026-12-14T12:00:00Z').getTime();
+      vi.setSystemTime(baseTime);
+      let loads = 0;
+      const app = mount({
+        cacheTtlMs: 60_000,
+        loadSources: async () => {
+          loads++;
+          return {
+            records: [makeRec(baseTime, 42)],
+            ledgerDaily: new Map(),
+          };
+        },
+      });
+      const first = await request(app).get('/usage/dashboard?heatmapDays=1');
+      expect(first.body.summary.totalTokens).toBe(42);
+      for (let days = 2; days <= 32; days++) {
+        vi.setSystemTime(baseTime + days);
+        const res = await request(app).get(
+          `/usage/dashboard?heatmapDays=${days}`,
+        );
+        expect(res.status).toBe(200);
+      }
+      // The 33rd distinct key clears the per-snapshot cache.
+      vi.setSystemTime(baseTime + 40);
+      const thirtyThird = await request(app).get(
+        '/usage/dashboard?heatmapDays=33',
+      );
+      expect(thirtyThird.status).toBe(200);
+      vi.setSystemTime(baseTime + 50);
+      const again = await request(app).get('/usage/dashboard?heatmapDays=1');
+      expect(again.status).toBe(200);
+      expect(again.body.generatedAt).not.toBe(first.body.generatedAt);
+      expect(loads).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serves a settled snapshot immediately during SWR and refreshes once in the background', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date('2026-12-14T12:00:00Z').getTime();
+      vi.setSystemTime(baseTime);
+      let loads = 0;
+      let resolveRefresh: (r: UsageDashboardSources) => void = () => {};
+      const app = mount({
+        cacheTtlMs: 1_000,
+        staleWhileRevalidateMs: 10_000,
+        loadSources: () => {
+          loads++;
+          if (loads === 1) {
+            return Promise.resolve({
+              records: [makeRec(baseTime, 10)],
+              ledgerDaily: new Map(),
+            });
+          }
+          return new Promise<UsageDashboardSources>((resolve) => {
+            resolveRefresh = resolve;
+          });
+        },
+      });
+
+      const r1 = await request(app).get('/usage/dashboard?range=today');
+      expect(r1.status).toBe(200);
+      expect(r1.body.summary.totalTokens).toBe(10);
+      expect(loads).toBe(1);
+
+      // Advance past cacheTtlMs (still inside staleWhileRevalidateMs): returns
+      // the settled snapshot immediately while triggering one background load.
+      vi.setSystemTime(baseTime + 2_000);
+      const r2 = await request(app).get('/usage/dashboard?range=today');
+      const r3 = await request(app).get('/usage/dashboard?range=today');
+      expect(r2.status).toBe(200);
+      expect(r2.body.summary.totalTokens).toBe(10);
+      expect(r3.body.summary.totalTokens).toBe(10);
+      expect(loads).toBe(2);
+
+      // Once background refresh settles, subsequent reads see the new totals.
+      resolveRefresh({
+        records: [makeRec(baseTime, 99)],
+        ledgerDaily: new Map(),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      const r4 = await request(app).get('/usage/dashboard?range=today');
+      expect(r4.status).toBe(200);
+      expect(r4.body.summary.totalTokens).toBe(99);
+      expect(loads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves the last settled snapshot when a background SWR refresh fails and honors ?refresh=1', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date('2026-12-14T12:00:00Z').getTime();
+      vi.setSystemTime(baseTime);
+      let loads = 0;
+      let resolveThird: (r: UsageDashboardSources) => void = () => {};
+      const app = mount({
+        cacheTtlMs: 1_000,
+        staleWhileRevalidateMs: 10_000,
+        loadSources: async () => {
+          loads++;
+          if (loads === 1) {
+            return {
+              records: [makeRec(baseTime, 15)],
+              ledgerDaily: new Map(),
+            };
+          }
+          if (loads === 2) {
+            throw new Error('transient bg failure');
+          }
+          if (loads === 3) {
+            return await new Promise<UsageDashboardSources>((resolve) => {
+              resolveThird = resolve;
+            });
+          }
+          return {
+            records: [makeRec(baseTime, 77)],
+            ledgerDaily: new Map(),
+          };
+        },
+      });
+
+      const r1 = await request(app).get('/usage/dashboard');
+      expect(r1.body.summary.totalTokens).toBe(15);
+
+      // Background failure starts on r2 and settles asynchronously.
+      vi.setSystemTime(baseTime + 2_000);
+      const r2 = await request(app).get('/usage/dashboard');
+      expect(r2.status).toBe(200);
+      expect(r2.body.summary.totalTokens).toBe(15);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // After the rejection settles, a non-forced GET still receives the
+      // preserved settled snapshot immediately (without waiting on load #3).
+      const rAfterFail = await request(app).get('/usage/dashboard');
+      expect(rAfterFail.status).toBe(200);
+      expect(rAfterFail.body.summary.totalTokens).toBe(15);
+      expect(loads).toBe(3);
+
+      // Complete load #3, then verify explicit ?refresh=1 awaits a fresh load #4.
+      resolveThird({
+        records: [makeRec(baseTime, 55)],
+        ledgerDaily: new Map(),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const r3 = await request(app).get('/usage/dashboard?refresh=1');
+      expect(r3.status).toBe(200);
+      expect(r3.body.summary.totalTokens).toBe(77);
+      expect(loads).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reuses built dashboard per (localDay, range, heatmapDays) and invalidates at local midnight', async () => {
+    vi.useFakeTimers();
+    try {
+      const beforeMidnight = new Date(2026, 11, 14, 23, 59, 50).getTime();
+      const afterMidnight = new Date(2026, 11, 15, 0, 0, 10).getTime();
+      vi.setSystemTime(beforeMidnight);
+      const app = mount({
+        cacheTtlMs: 60_000,
+        loadSources: async () => ({
+          records: [makeRec(beforeMidnight, 50)],
+          ledgerDaily: new Map(),
+        }),
+      });
+
+      const r1 = await request(app).get(
+        '/usage/dashboard?range=today&heatmapDays=365',
+      );
+      vi.setSystemTime(beforeMidnight + 1_000);
+      const r2 = await request(app).get(
+        '/usage/dashboard?range=today&heatmapDays=365',
+      );
+      expect(r1.body.generatedAt).toBe(r2.body.generatedAt);
+      expect(r1.body.summary.totalTokens).toBe(50);
+
+      // Crossing local midnight invalidates the cached dashboard even inside cacheTtlMs.
+      vi.setSystemTime(afterMidnight);
+      const r3 = await request(app).get(
+        '/usage/dashboard?range=today&heatmapDays=365',
+      );
+      expect(r3.body.generatedAt).not.toBe(r1.body.generatedAt);
+      expect(r3.body.summary.totalTokens).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

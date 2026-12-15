@@ -118,4 +118,38 @@ describe('DaemonClient.usageDashboard', () => {
       vi.useRealTimers();
     }
   });
+
+  it('prefers per-call timeoutMs over an explicit client fetchTimeoutMs', async () => {
+    vi.useFakeTimers();
+    try {
+      let aborted = false;
+      const fetch = vi.fn(
+        (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              aborted = true;
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          }),
+      );
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        token: 'secret',
+        fetch,
+        fetchTimeoutMs: 300_000,
+      });
+      const pending = client.usageDashboard({
+        range: 'today',
+        timeoutMs: 5_000,
+      });
+      pending.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

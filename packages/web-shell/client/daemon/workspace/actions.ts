@@ -36,7 +36,6 @@ import type {
 } from './types.js';
 
 const AGENT_GENERATE_TIMEOUT_MS = 330_000;
-const USAGE_DASHBOARD_TIMEOUT_MS = 60_000;
 const AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE = 100;
 const inFlightUsageDashboardByClient = new WeakMap<
   DaemonClient,
@@ -696,14 +695,7 @@ export function createDaemonWorkspaceActions({
       }
       const existing = byKey.get(key);
       if (existing) return existing;
-      const pending = withActionTimeout(
-        client.usageDashboard({
-          ...opts,
-          timeoutMs: USAGE_DASHBOARD_TIMEOUT_MS,
-        }),
-        'Load usage dashboard timed out',
-        USAGE_DASHBOARD_TIMEOUT_MS,
-      ).finally(() => {
+      const pending = client.usageDashboard(opts).finally(() => {
         if (byKey.get(key) === pending) byKey.delete(key);
       });
       byKey.set(key, pending);
