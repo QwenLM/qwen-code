@@ -213,7 +213,10 @@ test('Plan menu keeps its checked state visible in forced colors @smoke', async 
   const checkedPosition = await visibleIndicator();
   await plan.screenshot({ path: info.outputPath('plan-forced-checked.png') });
   await plan.click();
-  await expect(trigger).toHaveAttribute('data-pending-next-prompt', '');
+  await expect(page.locator(modeButton)).toHaveAttribute(
+    'data-pending-next-prompt',
+    '',
+  );
   expect(modeRequests(daemon)).toHaveLength(0);
   await expect(trigger).toBeEnabled();
   await trigger.click();

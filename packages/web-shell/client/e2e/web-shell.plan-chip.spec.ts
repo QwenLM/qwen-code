@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from './utils/test';
+import { submitLocalCommand } from './visuals/harness';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -75,74 +76,32 @@ test('@smoke hands keyboard focus to the input when Plan ends under a focused ch
   await expect(page.locator(EDITOR)).toBeFocused();
 });
 
-test('@smoke keeps tint, close mark, and focus on the chip while its own request is in flight', async ({
+test('@smoke dismissing Plan restores focus and defers the mode change until the next prompt', async ({
   page,
 }, testInfo) => {
-  await gotoPlanningSession(page, testInfo);
-  // The busy state lasts exactly as long as the mode change the click starts,
-  // so hold that request: without it the browser would settle before the
-  // assertions below could see the state they exist to pin.
-  let releaseModeChange!: () => void;
-  const modeChangeHeld = new Promise<void>((resolve) => {
-    releaseModeChange = resolve;
-  });
-  await page.route('**/session/*/approval-mode', async (route) => {
-    await modeChangeHeld;
-    await route.fallback();
-  });
+  const { daemon } = await gotoPlanningSession(page, testInfo);
   const chip = page.locator(CHIP);
-  const width = async () => (await chip.boundingBox())!.width;
-  const background = async () =>
-    chip.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const mode = page.locator('[data-web-shell-mode-button]');
+  const requests = () =>
+    daemon.requests.filter((request) =>
+      /\/(approval-mode|prompt)$/.test(request.path),
+    );
 
-  try {
-    // The click leaves the pointer on the chip and hands focus to the input,
-    // as it does for every composer control.
-    await chip.click();
-    // Playwright actionability follows aria-disabled: click()/dblclick()/tap()
-    // aimed at the chip once it is busy never land — they retry until the
-    // test timeout. Drive a busy press via chip.focus() + chip.press('Enter')
-    // (a real activation click) or dispatchEvent('click'); focus()/hover()
-    // are ungated.
-    await expect(chip).toHaveAttribute('aria-disabled', 'true');
-    // Inert, never natively disabled — toBeDisabled follows aria-disabled,
-    // so the native attribute needs the JS property.
-    await expect(chip).toHaveJSProperty('disabled', false);
-    // Keep this sequence mouse-only and never focus the chip: the reveal
-    // assertions pin hover alone, and a visible focus would keep the mark
-    // shown when the pointer leaves.
-    await expect(page.locator(MARK)).toHaveCSS('opacity', '1');
-    await expect(page.locator(ICON)).toHaveCSS('opacity', '0');
-    const hoveredWidth = await width();
-    const hoveredBackground = await background();
+  await chip.hover();
+  await expect(page.locator(MARK)).toHaveCSS('opacity', '1');
+  await chip.click();
+  await expect(chip).toHaveCount(0);
+  await expect(page.locator(EDITOR)).toBeFocused();
+  await expect(mode).toHaveAttribute('data-pending-next-prompt', '');
+  expect(requests()).toHaveLength(0);
 
-    await page.mouse.move(0, 0);
-    await expect(page.locator(MARK)).toHaveCSS('opacity', '0');
-    expect(await width()).toBe(hoveredWidth);
-    // The tint must not drop under the pointer mid-request: it only survives
-    // because the chip is never natively disabled, so `:not(:disabled):hover`
-    // keeps matching while the request the click started is in flight.
-    const restBackground = await background();
-    expect(restBackground).not.toBe('rgba(0, 0, 0, 0)');
-    expect(hoveredBackground).not.toBe(restBackground);
-
-    // The busy chip stays reachable by keyboard. The mode button beside it is
-    // natively disabled for the request and Shift+Tab is the host's mode-cycle
-    // hotkey, so the keypress comes forward from the add-menu trigger; reached
-    // by keyboard is what makes the focus a visible one, revealing the mark
-    // with the pointer off the chip.
-    await page.getByTestId('composer-add-menu-trigger').focus();
-    await page.keyboard.press('Tab');
-    await expect(chip).toBeFocused();
-    await expect(page.locator(MARK)).toHaveCSS('opacity', '1');
-    await expect(page.locator(ICON)).toHaveCSS('opacity', '0');
-
-    await chip.hover();
-    await expect(page.locator(MARK)).toHaveCSS('opacity', '1');
-    expect(await background()).toBe(hoveredBackground);
-  } finally {
-    releaseModeChange();
-  }
+  await submitLocalCommand(page, 'Continue outside Plan');
+  await expect.poll(() => requests().length).toBe(2);
+  const [change, prompt] = requests();
+  expect(change.path).toMatch(/\/approval-mode$/);
+  expect(change.body).toMatchObject({ mode: 'default', planMode: false });
+  expect(prompt.path).toMatch(/\/prompt$/);
+  await expect(mode).not.toHaveAttribute('data-pending-next-prompt');
 });
 
 async function gotoPlanningSession(
