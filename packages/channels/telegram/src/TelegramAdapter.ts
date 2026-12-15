@@ -368,22 +368,29 @@ export class TelegramChannel extends ChannelBase {
     super.onSessionDied(sessionId);
   }
 
-  override async handleInbound(envelope: Envelope): Promise<void> {
-    const route =
-      envelope.threadId === undefined ? {} : { threadId: envelope.threadId };
-    await this.inboundRoute.run(route, () => super.handleInbound(envelope));
-  }
+	protected override runInInboundContext<T>(
+		envelope: Envelope,
+		callback: () => T,
+	): T {
+		const route =
+			envelope.threadId === undefined ? {} : { threadId: envelope.threadId };
+		return this.inboundRoute.run(route, callback);
+	}
 
-  protected override async prepareThenHandleInbound(
-    envelope: Envelope,
-    prepare: () => Promise<boolean | void>,
-  ): Promise<void> {
-    const route =
-      envelope.threadId === undefined ? {} : { threadId: envelope.threadId };
-    await this.inboundRoute.run(route, () =>
-      super.prepareThenHandleInbound(envelope, prepare),
-    );
-  }
+	override async handleInbound(envelope: Envelope): Promise<void> {
+		await this.runInInboundContext(envelope, () =>
+			super.handleInbound(envelope),
+		);
+	}
+
+	protected override async prepareThenHandleInbound(
+		envelope: Envelope,
+		prepare: () => Promise<boolean | void>,
+	): Promise<void> {
+		await this.runInInboundContext(envelope, () =>
+			super.prepareThenHandleInbound(envelope, prepare),
+		);
+	}
 
   async sendMessage(chatId: string, text: string): Promise<void> {
     await this.sendTelegramMessage(
