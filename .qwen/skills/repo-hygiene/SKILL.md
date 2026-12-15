@@ -53,7 +53,8 @@ nothing worth fixing is a valid, silent outcome.
   reserve `<workdir>/failure.md` for blockers that stop the whole run, such
   as phase-level verification you cannot fix.
 - Regenerate committed generated artifacts when you change their source. If
-  you edit `packages/cli/src/config/settingsSchema.ts` (or `settings.ts`), run
+  you edit `packages/settings/src/config/settingsSchema.ts` (or
+  `packages/cli/src/config/settings.ts`), run
   `npm run generate:settings-schema` and commit the regenerated
   `packages/vscode-ide-companion/schemas/settings.schema.json` in the same
   commit. CI has a "Check settings schema is up-to-date" step that fails when

@@ -25,8 +25,12 @@ conversation, where it stays after the user sends a new message.
   no longer current.
   The hint remains visible when the mobile composer is collapsed.
 - Keep the manual `/recap` command available regardless of the setting. It
-  closes the automatic hint and uses the existing inline transcript
-  presentation. A later automatic recap leaves the manual result in place.
+  closes the automatic hint and shows the result in the transcript. A later
+  automatic recap leaves the manual result in place.
+- Show the manual result in a rounded card with a history icon and a localized
+  heading. Break the plain text into bullets at sentence boundaries, line
+  breaks and Chinese semicolons. Emphasize a leading “Next:” or “下一步：”
+  and let long lines wrap.
 
 The change is scoped to the daemon Web Shell app. It reuses the existing
 settings and recap endpoints and keeps the three-minute browser absence
@@ -40,4 +44,5 @@ closes the hint without adding a transcript card. Verify that manual `/recap`
 still produces an inline result when the setting is off. Cover late results
 after switching sessions, sending, and turning off the setting in focused
 tests. Verify the user preference fallback when qualified settings are
-unavailable and dismissal after an accepted mid-message agent mention.
+unavailable and dismissal after an accepted mid-message agent mention. Check
+the list layout in light and dark themes and on narrow screens.

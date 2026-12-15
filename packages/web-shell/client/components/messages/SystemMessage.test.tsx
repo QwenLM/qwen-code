@@ -39,6 +39,26 @@ function render(node: ReactNode, language: 'en' | 'zh-CN' = 'en'): HTMLElement {
   return container;
 }
 
+describe('SystemMessage — recap', () => {
+  it('shows a localized heading and a list with the next step highlighted', () => {
+    const container = render(
+      <SystemMessage
+        variant="info"
+        source="recap"
+        content={'图表已完成；缺少数据源。\n下一步：选择工作空间。'}
+      />,
+      'zh-CN',
+    );
+    const card = container.querySelector('[role="status"]')!;
+    expect(card.textContent).toMatch(/^上轮回顾/);
+    expect(
+      Array.from(card.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual(['图表已完成；', '缺少数据源。', '下一步：选择工作空间。']);
+    expect(card.querySelector('li span')?.textContent).toBe('下一步：');
+    expect(card.querySelector('button')).toBeNull();
+  });
+});
+
 describe('manual recap', () => {
   it('shows unknowns without inventing actions in Chinese', () => {
     const data = new ManualRecap(
@@ -55,6 +75,11 @@ describe('manual recap', () => {
       />,
       'zh-CN',
     );
+    expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-manual-recap]')).toHaveLength(1);
+    expect(
+      Array.from(container.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual(['摘要']);
     expect(container.textContent).toContain('目标（请求摘录）');
     expect(container.textContent?.match(/未知/g)).toHaveLength(3);
     const buttons = container.querySelectorAll('button');
@@ -74,8 +99,11 @@ describe('manual recap', () => {
         data={{ evidence: { next: 'run' } }}
       />,
     );
-    expect(container.textContent).toBe(content);
-    expect(container.querySelector('a,button')).toBeNull();
+    const card = container.querySelector('[role="status"]')!;
+    expect(
+      Array.from(card.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual([content]);
+    expect(container.querySelector('a,button,[data-manual-recap]')).toBeNull();
   });
 });
 

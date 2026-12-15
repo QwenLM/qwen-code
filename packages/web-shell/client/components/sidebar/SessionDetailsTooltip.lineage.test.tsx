@@ -268,6 +268,12 @@ describe('SessionDetailsTooltip stack chain', () => {
       '#101',
       '#103',
     ]);
+    // A bare `#101` says nothing about navigating to another stacked session,
+    // and `title` only repeats the visible text.
+    expect(members.map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Open stacked session: #101',
+      'Open stacked session: #103',
+    ]);
     expect(
       row?.querySelector('[data-web-shell-session-details-stack-current]')
         ?.textContent,

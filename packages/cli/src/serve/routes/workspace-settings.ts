@@ -24,7 +24,7 @@ import {
   type SettingEnumOption,
   type SettingsType,
   type SettingsValue,
-} from '../../config/settingsSchema.js';
+} from '@qwen-code/settings/config/settingsSchema.js';
 import {
   getDialogSettingKeys,
   getNestedProperty,

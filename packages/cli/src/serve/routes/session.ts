@@ -5,6 +5,7 @@
  */
 
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
+import { forwardSessionTaskRuntimeRead } from './shell-task-runtime-route.js';
 import {
   sendSessionStatsConditional,
   sendSessionTasksConditional,
@@ -205,6 +206,7 @@ import {
   parseSessionPrBody,
 } from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
+import { registerSessionPrActionsRoutes } from './session-pr-actions-route.js';
 import {
   HiddenRestartRecoverySessionError,
   mapRestartRecoveryContinueError,
@@ -373,7 +375,7 @@ import {
   parseVirtualSubagentSessionId,
   type VirtualSubagentSessions,
 } from '../virtual-subagent-sessions.js';
-import { isWithinRoot } from '../../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   captureWorkspaceEntryCurrency,
   failedBatchMember,
@@ -3093,6 +3095,7 @@ export function registerSessionRoutes(
           service: createWorkspaceRuntimeSessionService(runtime),
           bridge: runtime.bridge,
           coordinator: archiveCoordinator,
+          runtimeWorkspaceCwd: workspaceCwd,
         }),
       );
 
@@ -3649,6 +3652,7 @@ export function registerSessionRoutes(
                 service: createWorkspaceRuntimeSessionService(runtime),
                 bridge: runtime.bridge,
                 coordinator: archiveCoordinator,
+                runtimeWorkspaceCwd: runtime.workspaceCwd,
               }),
             );
             if (removed) {
@@ -3826,6 +3830,7 @@ export function registerSessionRoutes(
                 service: createWorkspaceRuntimeSessionService(runtime),
                 bridge: runtime.bridge,
                 coordinator: archiveCoordinator,
+                runtimeWorkspaceCwd: runtime.workspaceCwd,
               }),
             );
           } catch {
@@ -3911,6 +3916,7 @@ export function registerSessionRoutes(
               service: createWorkspaceRuntimeSessionService(runtime),
               bridge: runtime.bridge,
               coordinator: archiveCoordinator,
+              runtimeWorkspaceCwd: runtime.workspaceCwd,
             }),
         ).catch((cleanupError: unknown) => {
           rollbackError = cleanupError;
@@ -4588,6 +4594,7 @@ export function registerSessionRoutes(
                         service: sessionService,
                         bridge: runtime.bridge,
                         coordinator: archiveCoordinator,
+                        runtimeWorkspaceCwd: runtime.workspaceCwd,
                       }),
                   ).catch(() => false);
                   if (!removed) {
@@ -4955,6 +4962,7 @@ export function registerSessionRoutes(
                         service: sessionService,
                         bridge: runtime.bridge,
                         coordinator: archiveCoordinator,
+                        runtimeWorkspaceCwd: runtime.workspaceCwd,
                       }),
                   ).catch(() => false);
                   if (!removed) {
@@ -8719,6 +8727,9 @@ export function registerSessionRoutes(
           // supported-commands surface on an untrusted workspace.
           includeWorkflows:
             runtime.trusted && req.query['includeWorkflows'] === 'true',
+          ...(req.query['includeMonitorEvents'] === 'true'
+            ? { includeMonitorEvents: true }
+            : {}),
         });
         if (req.query['includeSubSessions'] !== 'true') {
           sendSessionTasksConditional(req, res, status);
@@ -8765,9 +8776,17 @@ export function registerSessionRoutes(
           });
           return;
         }
-        res
-          .status(200)
-          .json(await runtime.bridge.getSessionTaskRuntime(sessionId, taskId));
+        const result = await forwardSessionTaskRuntimeRead(
+          runtime.bridge,
+          sessionId,
+          taskId,
+          req.query['tailBytes'],
+        );
+        if (!result.ok) {
+          res.status(400).json({ error: result.error });
+          return;
+        }
+        res.status(200).json(result.data);
       },
     ),
   );
@@ -11290,6 +11309,12 @@ export function registerSessionRoutes(
   );
 
   registerSessionPrRefreshRoute(app, {
+    mutate,
+    requireTrustedRuntimeForWorkspaceRoute,
+    sendBridgeError,
+  });
+
+  registerSessionPrActionsRoutes(app, {
     mutate,
     requireTrustedRuntimeForWorkspaceRoute,
     sendBridgeError,

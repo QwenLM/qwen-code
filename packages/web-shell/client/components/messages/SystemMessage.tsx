@@ -37,11 +37,13 @@ import { StatusMessage, parseStatusMessage } from './StatusMessage';
 import { useDaemonStatusCards } from './daemon-status-cards-context';
 import { GoalStatusMessage, parseGoalStatusMessage } from './GoalStatusMessage';
 import { Markdown } from './Markdown';
-import { ManualRecapDetails } from './ManualRecapDetails';
+import { RecapCard } from './RecapCard';
 import { ManualRecap } from './manual-recap';
 import { UserMessage } from './UserMessage';
 import { Button } from '../ui/button';
 import styles from './SystemMessage.module.css';
+
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 interface SystemMessageProps {
   content: string;
@@ -414,6 +416,23 @@ export const SystemMessage = memo(function SystemMessage({
       </div>
     );
   }
+  // Manual recaps are inserted into the live message list, outside saved transcript blocks.
+  if (
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    variant === 'info' &&
+    source === 'recap'
+  ) {
+    return (
+      <RecapCard
+        recap={content}
+        data={
+          import.meta.env.MODE !== 'transcript' && data instanceof ManualRecap
+            ? data
+            : undefined
+        }
+      />
+    );
+  }
   const contextUsage =
     variant === 'info' ? parseContextUsageMessage(content, data) : null;
   if (contextUsage) {
@@ -483,7 +502,6 @@ export const SystemMessage = memo(function SystemMessage({
 
   const preserveWhitespace =
     variant === 'info' && source === 'model_switch_summary';
-  const isRecap = variant === 'info' && source === 'recap';
   const isTaskNotification =
     variant === 'info' &&
     (source === 'background_notification' ||
@@ -608,22 +626,10 @@ export const SystemMessage = memo(function SystemMessage({
     <div
       className={`${styles.message} ${styles[variant]} ${
         preserveWhitespace ? styles.modelSwitch : ''
-      } ${isRecap ? styles.recap : ''}`}
+      }`}
     >
       <div className={styles.content}>
-        {import.meta.env.MODE !== 'transcript' && isRecap ? (
-          <div
-            dir="auto"
-            className="whitespace-pre-wrap [overflow-wrap:anywhere]"
-          >
-            {content}
-          </div>
-        ) : (
-          renderedContent
-        )}
-        {import.meta.env.MODE !== 'transcript' &&
-          isRecap &&
-          data instanceof ManualRecap && <ManualRecapDetails recap={data} />}
+        {renderedContent}
         {showRetryHint && onRetryClick && (
           <div className={styles.retryHint}>
             <button
