@@ -36,6 +36,14 @@ export interface ManagedLocalServeOptions {
   dataDirectory?: string;
 }
 
+// Java TenantContextFilter, BrokerValues.requireTenantId, and ma_*.tenant_id
+// all enforce a 36-character tenant budget; bare UUID v4 installationId fits.
+export function resolveManagedLocalTenantId(
+  state: Pick<ManagedLocalState, 'installationId'>,
+): string {
+  return state.installationId;
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -364,7 +372,7 @@ export async function runManagedLocalServe(
           body.pollStatus === 'ok',
       );
     });
-    const tenantId = `local-${state.installationId}`;
+    const tenantId = resolveManagedLocalTenantId(state);
     const actorId = 'local-user';
     const modelPresets: Array<{
       agentId: string;
