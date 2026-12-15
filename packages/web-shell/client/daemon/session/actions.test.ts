@@ -1003,6 +1003,25 @@ describe('getConnectionAfterSessionClear', () => {
     expect(h.setPromptStatus).toHaveBeenLastCalledWith('idle');
   });
 
+  it('opts in to async questions on a compatible daemon without losing prompt metadata', async () => {
+    const session = createMockSession('session-a');
+    const { actions } = createActionsHarness({
+      session,
+      connection: {
+        status: 'connected',
+        workspaceCwd: '/workspace',
+        capabilities: {
+          features: ['session_async_user_questions'],
+        } as DaemonCapabilities,
+      },
+    });
+    await actions.submitPrompt('expanded', { submittedPrompt: 'original' });
+    expect(session.submitPrompt.mock.calls[0][0]._meta).toEqual({
+      'qwen.submittedPrompt': 'original',
+      'qwen.asyncUserQuestions': true,
+    });
+  });
+
   it('uses the current provider mode for mid-turn admission', async () => {
     const session = {
       ...createMockSession('session-a'),
@@ -10416,6 +10435,9 @@ describe('sendPrompt idempotent admission auto-retry', () => {
       onPromptSettled,
       connection: {
         status: 'connected',
+        capabilities: {
+          features: ['session_async_user_questions'],
+        } as DaemonCapabilities,
         sessionId: 'sa-prompt',
         sessionContext: { kind: 'standalone' },
       },
@@ -10510,6 +10532,9 @@ describe('sendPrompt idempotent admission auto-retry', () => {
     });
     await expect(actions.submitPrompt('queued prompt')).resolves.toEqual({
       promptId: 'p-queued',
+    });
+    expect(submitPrompt.mock.calls.at(-1)?.[1]._meta).toMatchObject({
+      'qwen.asyncUserQuestions': true,
     });
     store.dispatch.mockClear();
     queued.resolve();

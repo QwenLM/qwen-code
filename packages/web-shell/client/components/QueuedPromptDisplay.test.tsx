@@ -8,6 +8,7 @@ import {
   type UserMessageContentParser,
 } from '../customization';
 import { getTranslator } from '../i18n';
+import { formatAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import { QueuedPromptDisplay, type QueuedPrompt } from './QueuedPromptDisplay';
 
 (
@@ -72,6 +73,27 @@ describe('QueuedPromptDisplay', () => {
     const { container } = setup();
     expect(container.textContent).toContain('排队消息一');
     expect(container.textContent).toContain('排队消息二');
+  });
+
+  it('previews just the answer and offers delete without editing', () => {
+    const text = formatAsyncUserReply('q1', { 0: '五月' });
+    const { container, handlers } = setup({ prompts: [{ id: 1, text }] });
+    expect(container.textContent).toContain('五月');
+    expect(container.textContent).not.toContain('ask_user_reply');
+    expect(container.textContent).not.toContain(t('queue.footer'));
+    const edit = container.querySelector<HTMLButtonElement>(
+      `[aria-label="${t('queue.edit')}"]`,
+    )!;
+    const remove = container.querySelector<HTMLButtonElement>(
+      `[aria-label="${t('queue.delete')}"]`,
+    )!;
+    expect(edit.disabled).toBe(true);
+    act(() => {
+      edit.click();
+      remove.click();
+    });
+    expect(handlers.onEdit).not.toHaveBeenCalled();
+    expect(handlers.onDelete).toHaveBeenCalledWith(1);
   });
 
   it('renders image thumbnails after the text', () => {
