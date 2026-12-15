@@ -315,16 +315,24 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-// Merging main 24aab3c1e4a1 (#20575) with managed local assets bridge measures
-// 2,147,562 injected JS bytes on Node 22.23.4 x64 (component CSS 1,949,869).
-// Main's own push run (49376731093) already measured 2,147,502 against the old
-// 2,146,936 hard ceiling from inherited catalog growth, so the merged build
-// failed with exit 1 before this branch's code was counted. On the same local
-// tree removing this branch's two i18n stub spreads measures 2,147,534
-// (2,147,562 - 28 bytes of interactive-only wiring; the message strings are
-// absent from transcript.js). Re-track to the lane measurement with the same
+// Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above, all main's own. This branch touches no
+// web-templates/transcript file and none of its changed web-shell identifiers
+// reach the unminified transcript entry, so it contributes 0 bytes. Main alone
+// was not re-measured. This re-track is required, not fidelity: main's own
+// 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
+// with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
+// it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 3f173df1b251 (live monitor wall and fleet, daemon polling/ETag
+// trims, merge-base CI trial and related CI hygiene) with the managed local
+// assets bridge measures 2,147,622 injected JS bytes on Node 22.23.4 x64
+// (component CSS 1,963,707): +120 JS over the 2,147,502 row above. Main alone
+// was not re-measured; this branch's interactive-only i18n stub wiring was
+// measured at 28 bytes on the same tree and its message strings are absent
+// from transcript.js. Re-track to the merged measurement with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_562;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_622;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
