@@ -17,6 +17,11 @@ import {
   proposeMemoryImport,
   type MemoryImportModelInput,
 } from '@qwen-code/qwen-code-core/memory/import-model.js';
+import {
+  buildAutomaticMemoryMeta,
+  parseAcpAutomaticMemoryRequest,
+  type SessionAutomaticMemoryPolicy,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 
 import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import {
@@ -5077,16 +5082,22 @@ class QwenAgent implements Agent {
     const backgroundTurn = session?.getBackgroundTurn?.();
     const hasRunningBackgroundTasks = session?.hasRunningBackgroundTasks?.();
     const generatedUi = session?.getConfig().getBundledGeneratedUiStatus?.();
+    const automaticMemoryMeta = buildAutomaticMemoryMeta(
+      session?.getConfig().getEffectiveAutomaticMemory?.(),
+      session?.getConfig().getAutomaticMemoryPolicy?.() === 'off',
+    );
     if (
       backgroundTurn ||
       hasRunningBackgroundTasks !== undefined ||
-      generatedUi
+      generatedUi ||
+      Object.keys(automaticMemoryMeta).length > 0
     ) {
       response = {
         ...response,
         _meta: {
           ...response._meta,
           ...(generatedUi ? { generatedUi } : {}),
+          ...automaticMemoryMeta,
           ...(backgroundTurn ? { backgroundTurn } : {}),
           ...(hasRunningBackgroundTasks !== undefined
             ? { hasRunningBackgroundTasks }
@@ -5952,6 +5963,7 @@ class QwenAgent implements Agent {
         },
         _meta: {
           imageCapability: IMAGE_CAPABILITY,
+          automaticMemory: { optOut: true },
         },
       },
     };
@@ -6211,6 +6223,17 @@ class QwenAgent implements Agent {
 
   async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
     const { cwd, mcpServers } = params;
+    const parsedAutoMem = parseAcpAutomaticMemoryRequest(
+      params as Record<string, unknown>,
+      params._meta as Record<string, unknown> | undefined,
+    );
+    if (!parsedAutoMem.ok) {
+      throw RequestError.invalidParams(
+        parsedAutoMem.data,
+        parsedAutoMem.message,
+      );
+    }
+    const automaticMemory = parsedAutoMem.value;
     const parsedSessionId = parseCallerSuppliedSessionId(
       params._meta?.[REQUESTED_SESSION_ID_META_KEY],
     );
@@ -6338,6 +6361,7 @@ class QwenAgent implements Agent {
                 executionEngine,
                 startupSubscriptionModel,
                 initialWorkingDir,
+                automaticMemory,
               ),
             );
             let session: Session;
@@ -17377,6 +17401,7 @@ class QwenAgent implements Agent {
     executionEngine?: SessionExecutionEngine,
     startupSubscriptionModel?: string,
     initialWorkingDir?: string,
+    automaticMemory?: SessionAutomaticMemoryPolicy,
   ): Promise<Config> {
     // Transcript replay is the only recording-disabled Config and must remain
     // id-less; it borrows the validated target session context from extMethod.
@@ -17416,6 +17441,7 @@ class QwenAgent implements Agent {
             executionEngine,
             startupSubscriptionModel,
             initialWorkingDir,
+            automaticMemory,
           );
         }),
       );
@@ -17458,6 +17484,7 @@ class QwenAgent implements Agent {
     executionEngine?: SessionExecutionEngine,
     startupSubscriptionModel?: string,
     initialWorkingDir?: string,
+    automaticMemory?: SessionAutomaticMemoryPolicy,
   ): Promise<Config> {
     const provisionalWorkspace = isReservedStandaloneSessionSourceType(
       sessionSource?.sourceType,
@@ -17652,6 +17679,7 @@ class QwenAgent implements Agent {
         initialWorkingDir ||
         agentHostReadOnly ||
         executionEngine ||
+        automaticMemory ||
         workflowAncestorTrustProvider ||
         useModelPreferences ||
         readGeneratedUiStartupSetting
@@ -17675,6 +17703,7 @@ class QwenAgent implements Agent {
               : {}),
             ...(initialWorkingDir ? { initialWorkingDir } : {}),
             ...(executionEngine ? { executionEngine } : {}),
+            ...(automaticMemory !== undefined ? { automaticMemory } : {}),
             ...(agentHostReadOnly ? { agentHostReadOnly: true as const } : {}),
             // Only the Managed host accepts `managed`: its tools run in the
             // session's Runtime worker.

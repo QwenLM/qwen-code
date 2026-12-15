@@ -108,10 +108,13 @@ it('only offers model retry for recognized turn failures', () => {
     'You have exceeded your current quota',
     'quota exceeded',
     'insufficient quota',
+    'terminated (cause: UND_ERR_SOCKET: other side closed)',
   ]) {
     expect(isModelTurnError({ ...error, code: '-32603', text })).toBe(true);
   }
   for (const text of [
+    'terminated (cause: tool failed while reading)',
+    'terminated by user',
     'file not found',
     'tool failed: unauthorized',
     'tool failed: request failed with status: 429',

@@ -33,8 +33,9 @@ export function isModelTurnError(block: DaemonTranscriptBlock | undefined) {
   if (block?.kind !== 'error' || block.source !== 'turn_error') return false;
   if (block.errorKind) return block.errorKind === 'model_stream_interrupted';
   const text = block.text?.trim().toLowerCase() ?? '';
+  if (LOCAL_FAILURE_TEXT.test(text)) return false;
   if (
-    text === 'terminated' ||
+    /^terminated(?:\s+\(cause:|$)/.test(text) ||
     block.code === '429' ||
     block.code === 'model_not_found' ||
     block.code === 'rate_limit_exceeded' ||
@@ -46,7 +47,6 @@ export function isModelTurnError(block: DaemonTranscriptBlock | undefined) {
   ) {
     return true;
   }
-  if (LOCAL_FAILURE_TEXT.test(text)) return false;
   return PROVIDER_MODEL_ERROR_PATTERNS.some((pattern) => pattern.test(text));
 }
 
