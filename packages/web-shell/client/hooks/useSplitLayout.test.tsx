@@ -612,12 +612,52 @@ describe('useSplitLayout hook', () => {
   });
 
   it('does not floor when restoring columns after maximize without adding panes', () => {
-    const width = 1200;
+    let width = 1200;
     const hook = mountHook(['s1', 's2', 's3'], () => width);
     act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
     const tuned = hook.latest().weights;
     hook.rerender(['s1', 's2', 's3'], undefined, true);
+    width = 700;
     hook.rerender(['s1', 's2', 's3'], undefined, false);
+    const after = hook.latest().weights;
+    expect(after.s1! / after.s2!).toBeCloseTo(tuned.s1! / tuned.s2!, 6);
+  });
+
+  it('does not floor when an added pane and maximize exit happen in one render', () => {
+    let width = 1600;
+    const hook = mountHook(['s1', 's2'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    const tuned = hook.latest().weights;
+    hook.rerender(['s1', 's2'], undefined, true);
+    hook.rerender(['s1', 's2', 's3'], undefined, true);
+    width = 900;
+    hook.rerender(['s1', 's2'], undefined, false);
+    const after = hook.latest().weights;
+    expect(after.s1! / after.s2!).toBeCloseTo(tuned.s1! / tuned.s2!, 6);
+  });
+
+  it('clears pending floor after applying it at unmaximize', () => {
+    let width = 1200;
+    const hook = mountHook(['s1', 's2', 's3'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    hook.rerender(['s1', 's2', 's3'], undefined, true);
+    hook.rerender(['s1', 's2', 's3', 's4'], undefined, true);
+    hook.rerender(['s1', 's2', 's3', 's4'], undefined, false);
+    const floored = { ...hook.latest().weights };
+    hook.rerender(['s1', 's2', 's3', 's4'], undefined, true);
+    width = 800;
+    hook.rerender(['s1', 's2', 's3', 's4'], undefined, false);
+    expect(hook.latest().weights).toEqual(floored);
+  });
+
+  it('preserves ratios when grid simultaneously adds and drops to two panes', () => {
+    let width = 1600;
+    const hook = mountHook(['s1', 's2', 's3'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    const tuned = hook.latest().weights;
+    act(() => hook.latest().setLayoutMode('grid'));
+    width = 610;
+    hook.rerender(['s1', 's2', 's4']);
     const after = hook.latest().weights;
     expect(after.s1! / after.s2!).toBeCloseTo(tuned.s1! / tuned.s2!, 6);
   });

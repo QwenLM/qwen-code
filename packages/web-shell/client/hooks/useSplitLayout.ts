@@ -360,7 +360,9 @@ export function useSplitLayout(
       }
       return;
     }
-    const hadPendingFloor = pendingFloorIds.size > 0;
+    const hadPendingFloor = Array.from(pendingFloorIds).some((id) =>
+      paneIds.includes(id),
+    );
     pendingFloorIds.clear();
     const returnedFromSolo =
       previousEffectiveLayout === 'solo' && paneIds.length > 1;
