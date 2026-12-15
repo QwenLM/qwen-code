@@ -14596,6 +14596,10 @@ export function App({
           text: preparedPrompt,
           images,
           files,
+          shellCommandEnabled:
+            workspace.capabilities?.features?.includes(
+              SESSION_SHELL_COMMAND_FEATURE,
+            ) === true,
         })
       ) {
         pendingWelcomeToken = Symbol('pending-welcome-prompt');
@@ -15039,6 +15043,7 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       store,
+      workspace.capabilities?.features,
     ],
   );
 
@@ -15600,6 +15605,10 @@ export function App({
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
     canInjectMidTurnMedia,
+    shellCommandEnabled:
+      workspace.capabilities?.features?.includes(
+        SESSION_SHELL_COMMAND_FEATURE,
+      ) === true,
     workspaceFileActions: artifactWorkspaceActions,
     streamingState,
     sessionHasActivePrompt,
@@ -23838,10 +23847,19 @@ export function App({
         workspace.capabilities?.features?.includes(
           SESSION_SHELL_COMMAND_FEATURE,
         ) === true &&
-        text.startsWith('!')
+        text.startsWith('!') &&
+        (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
         const cmd = text.slice(1).trim();
         if (!cmd) return false;
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0
+        ) {
+          pushToast('error', t('composerShell.attachmentsUnsupported'));
+          return false;
+        }
         const needsSession = !connectionRef.current.sessionId;
         if (
           needsSession &&
@@ -30575,6 +30593,10 @@ export function App({
                             queued={{
                               prompts: queuedPrompts,
                               t,
+                              shellCommandEnabled:
+                                workspace.capabilities?.features?.includes(
+                                  SESSION_SHELL_COMMAND_FEATURE,
+                                ) === true,
                               canMutateMidTurn,
                               canInsertMidTurn:
                                 streamingState !== 'idle' ||

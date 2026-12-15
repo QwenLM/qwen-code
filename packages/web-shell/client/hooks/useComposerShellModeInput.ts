@@ -9,6 +9,7 @@ import type {
   SetStateAction,
 } from 'react';
 import {
+  isShellBang,
   resolveEditorShellInsert,
   resolveMobileShellChange,
   resolveShellComposition,
@@ -77,7 +78,30 @@ export function useComposerShellModeInput(
         shellModeEnabled: current.shellModeEnabledRef.current,
         composing: current.composingRef.current,
       });
-      if (!change) return false;
+      if (!change) {
+        if (
+          current.shellModeRef.current &&
+          current.mobileTextRef.current !== '' &&
+          isShellBang(nextValue)
+        ) {
+          const previous = current.mobileTextRef.current;
+          const selectionStart =
+            typeof target.selectionStart === 'number'
+              ? target.selectionStart
+              : previous.length;
+          const caret = Math.min(
+            previous.length,
+            Math.max(0, selectionStart - 1),
+          );
+          target.value = previous;
+          target.setSelectionRange?.(caret, caret);
+          current.setMobileText(previous);
+          current.mobileSelectionRef.current = [caret, caret];
+          current.pendingMobileCaretRef.current = caret;
+          return true;
+        }
+        return false;
+      }
       const removed = nextValue.length - change.text.length;
       const selectionStart =
         typeof target.selectionStart === 'number'
@@ -103,8 +127,6 @@ export function useComposerShellModeInput(
         event.nativeEvent?.isComposing ||
         event.keyCode === 229 ||
         !current.shellModeRef.current ||
-        current.mobileTextRef.current !== '' ||
-        event.key !== 'Backspace' ||
         event.shiftKey ||
         event.metaKey ||
         event.ctrlKey ||
@@ -112,6 +134,10 @@ export function useComposerShellModeInput(
       ) {
         return false;
       }
+      const isEscape = event.key === 'Escape';
+      const isEmptyBackspace =
+        event.key === 'Backspace' && current.mobileTextRef.current === '';
+      if (!isEscape && !isEmptyBackspace) return false;
       event.preventDefault();
       current.setShellMode(false);
       return true;

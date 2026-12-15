@@ -673,7 +673,7 @@ export function AddMenu({
             <button
               type="button"
               className={`${styles.toolBtn} ${styles.addMenuBtn}`}
-              disabled={disabled && !workflowControl}
+              disabled={disabled && (!workflowControl || shellModeActive)}
               aria-label={
                 commandsOnly
                   ? t('composerMobile.commands')
@@ -1131,7 +1131,7 @@ export function AddMenu({
             <button
               type="button"
               className={`${styles.toolBtn} ${styles.addMenuBtn}`}
-              disabled={disabled && !workflowControl}
+              disabled={disabled && (!workflowControl || shellModeActive)}
               aria-label={t('composerAdd.trigger')}
               data-testid="composer-add-menu-trigger"
               onClick={(event) => event.stopPropagation()}

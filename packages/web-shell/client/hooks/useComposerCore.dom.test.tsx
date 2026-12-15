@@ -1839,6 +1839,13 @@ describe('useComposerCore paste', () => {
 
   it.each([
     { draft: 'old draft', from: 0, to: 9, paste: 'x'.repeat(8000) },
+    {
+      draft: '',
+      from: 0,
+      to: 0,
+      paste: '!echo ' + 'x'.repeat(8000),
+      shellModeEnabled: false,
+    },
     { draft: '', from: 0, to: 0, paste: '/fork ' + 'x'.repeat(8000) },
     { draft: '/fork ', from: 6, to: 6, paste: 'x'.repeat(8000) },
     { draft: '/clear', from: 0, to: 0, paste: 'x'.repeat(8000) },
@@ -1847,8 +1854,8 @@ describe('useComposerCore paste', () => {
     { draft: '  !echo ', from: 8, to: 8, paste: 'x'.repeat(8000) },
   ])(
     'keeps replacement and command pastes inline: $draft',
-    async ({ draft, from, to, paste }) => {
-      const { onSubmit } = await mount();
+    async ({ draft, from, to, paste, shellModeEnabled }) => {
+      const { onSubmit } = await mount({ shellModeEnabled });
       act(() => {
         latest!.setText(draft);
         latest!.viewRef.current!.dispatch({

@@ -87,6 +87,13 @@
   user-select: none;
 }
 
+.tooltipBody {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
 .tooltipLine {
   display: block;
 }

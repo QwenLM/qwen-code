@@ -964,6 +964,10 @@ export function ChatPane({
     true;
   const canInjectMidTurnMedia =
     connection.capabilities?.features.includes('session_attachments') === true;
+  const shellCommandEnabled =
+    connection.capabilities?.features.includes(
+      SESSION_SHELL_COMMAND_FEATURE,
+    ) === true;
   const {
     queuedPrompts,
     queuedTexts,
@@ -991,6 +995,7 @@ export function ChatPane({
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
     canInjectMidTurnMedia,
+    shellCommandEnabled,
     workspaceFileActions: attachmentWorkspaceTarget?.actions,
     streamingState,
     sessionHasActivePrompt,
@@ -1463,10 +1468,28 @@ export function ChatPane({
         connectionRef.current.capabilities?.features.includes(
           SESSION_SHELL_COMMAND_FEATURE,
         ) === true &&
-        text.startsWith('!')
+        text.startsWith('!') &&
+        (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
         const command = text.slice(1).trim();
         if (!command) return false;
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (inputAnnotations?.length ?? 0) > 0
+        ) {
+          const message = t('composerShell.attachmentsUnsupported');
+          reportError(new Error(message), message);
+          return false;
+        }
+        if (
+          streamingStateRef.current !== 'idle' ||
+          sessionHasActivePromptRef.current
+        ) {
+          const message = t('composerShell.busy');
+          reportError(new Error(message), message);
+          return false;
+        }
         const owner = sessionOwnerGuard.capture();
         void actions
           .sendShellCommand(command)
@@ -2877,6 +2900,7 @@ export function ChatPane({
                             queued={{
                               prompts: queuedPrompts,
                               t,
+                              shellCommandEnabled,
                               canMutateMidTurn,
                               canInsertMidTurn:
                                 streamingState !== 'idle' ||
@@ -2919,10 +2943,7 @@ export function ChatPane({
                     onComposerSubmit={handleSubmit}
                     composerProps={{
                       sessionId: connection.sessionId,
-                      shellModeEnabled:
-                        connection.capabilities?.features.includes(
-                          SESSION_SHELL_COMMAND_FEATURE,
-                        ) === true,
+                      shellModeEnabled: shellCommandEnabled,
                       oneShotShellMode: true,
                       isRunning: isResponding || sessionHasActivePrompt,
                       skills,

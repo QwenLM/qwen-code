@@ -204,6 +204,7 @@ describe('ChatEditor shell mode visual state and entry', () => {
 
   it('hands focus back to the composer once after the focused chip unmounts', async () => {
     const view = render({
+      sessionId: 'session-a',
       visibleToolbarActions: ['addMenu', 'approvalMode', 'model'],
       shellModeEnabled: true,
     });
@@ -233,8 +234,67 @@ describe('ChatEditor shell mode visual state and entry', () => {
     ).toBe(true);
     act(() => (document.activeElement as HTMLElement).blur());
     expect(document.activeElement).toBe(document.body);
-    rerender({ disabled: true });
-    expect(document.activeElement).toBe(document.body);
+
+    await openAddMenu();
+    await act(async () =>
+      (
+        portalRoot!.querySelector(
+          '[data-testid="composer-add-menu-shell"]',
+        ) as HTMLElement
+      ).click(),
+    );
+    await settle();
+    const secondExit = view.querySelector(
+      '[data-web-shell-shell-mode-exit]',
+    ) as HTMLButtonElement;
+    act(() => secondExit.focus());
+    await act(async () => {
+      rerender({ sessionId: 'session-c', disabled: true });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
+    const active = document.activeElement as HTMLElement | null;
+    expect(active).not.toBeNull();
+    expect(active).not.toBe(document.body);
+    expect(
+      cm === active ||
+        cm.contains(active) ||
+        active?.closest(
+          '[data-web-shell-model-button], [data-web-shell-mode-button]',
+        ) === null,
+    ).toBe(false);
+  });
+
+  it('stacks the shell chip tooltip lines in one column body', async () => {
+    const view = render({
+      visibleToolbarActions: ['addMenu'],
+      atWorkspaceCwd: '/repo/demo',
+      shellModeEnabled: true,
+    });
+    await openAddMenu();
+    await act(async () =>
+      (
+        portalRoot!.querySelector(
+          '[data-testid="composer-add-menu-shell"]',
+        ) as HTMLElement
+      ).click(),
+    );
+    await settle();
+    const exit = view.querySelector(
+      '[data-web-shell-shell-mode-exit]',
+    ) as HTMLButtonElement;
+    act(() => exit.focus());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    const tooltip = portalRoot!.querySelector<HTMLElement>('[role="tooltip"]');
+    expect(tooltip).not.toBeNull();
+    const bodies = tooltip!.querySelectorAll<HTMLElement>(':scope > div');
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]!.children).toHaveLength(3);
+    expect(bodies[0]!.textContent).toContain('Run a shell command directly');
+    expect(bodies[0]!.textContent).toContain('/repo/demo');
+    expect(bodies[0]!.textContent).toContain('Esc / Backspace to exit');
   });
 
   it('keeps shell mode exit and the shell marker in the expanded mobile editor', async () => {
@@ -252,6 +312,9 @@ describe('ChatEditor shell mode visual state and entry', () => {
       ).click(),
     );
     await settle();
+    expect(
+      view.querySelector('[data-web-shell-shell-mode-chip]'),
+    ).not.toBeNull();
     const expand = Array.from(
       document.querySelectorAll<HTMLButtonElement>('button'),
     ).find(

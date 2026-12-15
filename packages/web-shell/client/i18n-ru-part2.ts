@@ -326,6 +326,10 @@ export const RU_PART2: Record<
   'composerAdd.shell.chipLabel': 'Оболочка',
   'composerAdd.shell.exitHint': 'Esc / Backspace — выйти',
   'composerAdd.shell.cwd': (v) => `Рабочая папка: ${v?.cwd ?? ''}`,
+  'composerShell.attachmentsUnsupported':
+    'Уберите вложения перед выполнением shell-команды.',
+  'composerShell.busy':
+    'Дождитесь завершения текущего ответа перед выполнением shell-команды.',
   'local.send': 'Отправить сообщение в другой сеанс',
   'send.noAttachments':
     '/send принимает только текст; сначала уберите вложения',

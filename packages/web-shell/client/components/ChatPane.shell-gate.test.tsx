@@ -15,6 +15,8 @@ let blocksState: any[] = [];
 let messagesState: any[];
 let sessionHasActivePromptValue: boolean;
 let latestChatEditorProps: any;
+let ownerIsCurrent: boolean;
+let paneOnError: ReturnType<typeof vi.fn>;
 
 const loadSession = vi.fn(async () => {});
 const catalogController = {
@@ -75,7 +77,9 @@ const subscriptionActions = {
   loadProviders: vi.fn(async () => ({ current: null })),
   signOutSubscription: vi.fn(async () => undefined),
 };
-const ownerGuard = { capture: () => ({ isCurrent: () => true }) };
+const ownerGuard = {
+  capture: vi.fn(() => ({ isCurrent: () => ownerIsCurrent })),
+};
 const transcriptScrollToBottom = vi.fn();
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -278,10 +282,15 @@ beforeEach(() => {
   messagesState = [{ id: 'm1', role: 'user', content: 'hi' }];
   sessionHasActivePromptValue = false;
   latestChatEditorProps = undefined;
+  ownerIsCurrent = true;
+  paneOnError = vi.fn();
   loadSession.mockReset();
   loadSession.mockResolvedValue(undefined);
-  daemonActions.sendPrompt.mockClear();
-  daemonActions.sendShellCommand.mockClear();
+  ownerGuard.capture.mockClear();
+  daemonActions.sendPrompt.mockReset();
+  daemonActions.sendPrompt.mockResolvedValue({});
+  daemonActions.sendShellCommand.mockReset();
+  daemonActions.sendShellCommand.mockResolvedValue({});
   catalogController.invalidateWorkspace.mockClear();
   transcriptScrollToBottom.mockClear();
 });
@@ -293,17 +302,25 @@ afterEach(() => {
   container = null;
 });
 
+function renderTree(): void {
+  act(() =>
+    root!.render(
+      <I18nProvider language="en">
+        <ChatPane sessionId="sess-1" workspaceCwd="/w" onError={paneOnError} />
+      </I18nProvider>,
+    ),
+  );
+}
+
 function render(): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() =>
-    root!.render(
-      <I18nProvider language="en">
-        <ChatPane sessionId="sess-1" workspaceCwd="/w" />
-      </I18nProvider>,
-    ),
-  );
+  renderTree();
+}
+
+function rerender(): void {
+  renderTree();
 }
 
 describe('ChatPane shell capability gating', () => {
@@ -353,6 +370,156 @@ describe('ChatPane shell capability gating', () => {
       '!ls',
       expect.anything(),
     );
+  });
+
+  it('routes unprefixed text to the prompt path even when the capability is advertised', async () => {
+    connectFeatures(['session_shell_command']);
+    render();
+    await act(async () => {
+      latestChatEditorProps.onSubmit('ls');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(daemonActions.sendShellCommand).not.toHaveBeenCalled();
+    expect(daemonActions.sendPrompt).toHaveBeenCalledWith(
+      'ls',
+      expect.anything(),
+    );
+  });
+
+  it('reports rejected shell commands only while the owner is current', async () => {
+    connectFeatures(['session_shell_command']);
+    render();
+    const error = new Error('shell failed');
+    daemonActions.sendShellCommand.mockRejectedValueOnce(error);
+    await act(async () => {
+      latestChatEditorProps.onSubmit('!ls');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(paneOnError).toHaveBeenCalledWith(
+      error,
+      'Failed to execute shell command',
+    );
+    paneOnError.mockClear();
+
+    let reject!: (reason?: unknown) => void;
+    daemonActions.sendShellCommand.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, rejectPromise) => {
+          reject = rejectPromise;
+        }),
+    );
+    act(() => latestChatEditorProps.onSubmit('!pwd'));
+    ownerIsCurrent = false;
+    await act(async () => {
+      reject(new Error('stale shell failure'));
+      await Promise.resolve();
+    });
+    expect(paneOnError).not.toHaveBeenCalled();
+  });
+
+  it.each(['!', '! '])(
+    'refuses a bang-only draft %j without dispatching',
+    async (text) => {
+      connectFeatures(['session_shell_command']);
+      render();
+      let accepted: boolean | void;
+      await act(async () => {
+        accepted = latestChatEditorProps.onSubmit(text);
+        await Promise.resolve();
+      });
+      expect(accepted).toBe(false);
+      expect(daemonActions.sendShellCommand).not.toHaveBeenCalled();
+      expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses a shell submit with staged attachments and reports the reason', async () => {
+    connectFeatures(['session_shell_command']);
+    render();
+    let accepted: boolean | void;
+    act(() => {
+      accepted = latestChatEditorProps.onSubmit(
+        '!ls',
+        [{ data: 'iVBORw0KGgo=', media_type: 'image/png' }],
+        undefined,
+        undefined,
+        undefined,
+      );
+    });
+    expect(accepted).toBe(false);
+    expect(daemonActions.sendShellCommand).not.toHaveBeenCalled();
+    expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
+    expect(paneOnError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'Remove attachments before running a shell command.',
+    );
+  });
+
+  it('treats multiline bang text as prose unless the composer marks shell mode', async () => {
+    connectFeatures(['session_shell_command']);
+    render();
+    await act(async () => {
+      latestChatEditorProps.onSubmit('![diagram](a.png)\nexplain this');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(daemonActions.sendShellCommand).not.toHaveBeenCalled();
+    expect(daemonActions.sendPrompt).toHaveBeenCalledWith(
+      '![diagram](a.png)\nexplain this',
+      expect.anything(),
+    );
+
+    daemonActions.sendPrompt.mockClear();
+    await act(async () => {
+      latestChatEditorProps.onSubmit(
+        '!git\nstatus',
+        undefined,
+        undefined,
+        undefined,
+        { shellMode: true },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(daemonActions.sendShellCommand).toHaveBeenCalledWith('git\nstatus');
+    expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('refuses shell dispatch while a turn streams and allows it after settling', async () => {
+    connectFeatures(['session_shell_command']);
+    streamingStateValue = 'streaming';
+    render();
+    let accepted: boolean | void;
+    act(() => {
+      accepted = latestChatEditorProps.onSubmit('!ls');
+    });
+    expect(accepted).toBe(false);
+    expect(daemonActions.sendShellCommand).not.toHaveBeenCalled();
+    expect(paneOnError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'Wait for the current response to finish before running a shell command.',
+    );
+
+    streamingStateValue = 'idle';
+    rerender();
+    await act(async () => {
+      latestChatEditorProps.onSubmit('!ls');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(daemonActions.sendShellCommand).toHaveBeenCalledWith('ls');
+  });
+
+  it('follows capability updates after mount for both the composer prop and dispatch', async () => {
+    connectFeatures([]);
+    render();
+    expect(latestChatEditorProps.shellModeEnabled).toBe(false);
+    connectFeatures(['session_shell_command']);
+    rerender();
+    expect(latestChatEditorProps.shellModeEnabled).toBe(true);
+    await act(async () => {
+      latestChatEditorProps.onSubmit('!ls');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(daemonActions.sendShellCommand).toHaveBeenCalledWith('ls');
+    expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
   });
 });
 

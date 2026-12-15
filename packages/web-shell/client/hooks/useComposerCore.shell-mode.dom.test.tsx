@@ -341,6 +341,70 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().mobileComposer!.value).toBe('');
     expect(textarea.value).toBe('');
+
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'ls'));
+    let escapeEvent!: KeyboardEvent;
+    act(() => {
+      escapeEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      textarea.dispatchEvent(escapeEvent);
+    });
+    expect(escapeEvent.defaultPrevented).toBe(true);
+    expect(core().shellMode).toBe(false);
+    expect(core().mobileComposer!.value).toBe('ls');
+  });
+
+  it('exits shell mode on desktop Escape with text present', async () => {
+    const { harness, core } = await mount();
+    act(() => core().setShellMode(true));
+    act(() => core().setText('echo hi'));
+    pressEditorKey(harness, 'Escape');
+    expect(core().shellMode).toBe(false);
+    expect(core().getText()).toBe('echo hi');
+  });
+
+  it('keeps persistent shell mode when a session id is materialized', async () => {
+    const { harness, core } = await mount({ oneShotShellMode: false });
+    act(() => core().setShellMode(true));
+    await harness.rerender({ sessionId: 'materialized-session' });
+    expect(core().shellMode).toBe(true);
+  });
+
+  it('removes a staged image before exiting shell mode on Backspace', async () => {
+    const { harness, core } = await mount({ onImageIngestionNotice: vi.fn() });
+    act(() => core().setShellMode(true));
+    const file = new File(['png'], 'image.png', { type: 'image/png' });
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: { files: [file], items: [], types: ['Files'], getData: () => '' },
+    });
+    act(() => harness.getCodeMirrorContent().dispatchEvent(event));
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(core().pendingImageBatchCount).toBe(0);
+    });
+    expect(core().pastedImages).toHaveLength(1);
+    pressEditorKey(harness, 'Backspace');
+    expect(core().pastedImages).toEqual([]);
+    expect(core().shellMode).toBe(true);
+  });
+
+  it('swallows a select-all bang replacement on mobile without losing the draft', async () => {
+    const { harness, core } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'git status'));
+    act(() => changeTextarea(textarea, '!'));
+    expect(core().shellMode).toBe(true);
+    expect(core().mobileComposer!.value).toBe('git status');
+    expect(textarea.value).toBe('git status');
   });
 
   it('submits mobile shell commands and exits one-shot mode', async () => {

@@ -30,7 +30,7 @@ export function ShellModeChip({
   const exitLabel = t('composerAdd.shell.exitLabel');
   const exitHint = t('composerAdd.shell.exitHint');
   const tooltip = (
-    <>
+    <div className={styles.tooltipBody}>
       <span className={styles.tooltipLine}>
         {t('composerAdd.shell.description')}
       </span>
@@ -42,7 +42,7 @@ export function ShellModeChip({
         </span>
       ) : null}
       <span className={styles.tooltipLine}>{exitHint}</span>
-    </>
+    </div>
   );
   return (
     <div

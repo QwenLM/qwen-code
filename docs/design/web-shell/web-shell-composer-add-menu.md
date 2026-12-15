@@ -43,13 +43,13 @@ Below the small-screen breakpoint, menus narrow and secondary descriptions hide 
 
 ### Plan mode
 
-When the host lists `plan` as well as `addMenu` and supplies a Plan toggle, the menu ends with a separator and one more row.
+When the host lists `plan` as well as `addMenu` and supplies a Plan toggle, the menu adds a Plan row beneath the shared separator. The non-submenu rows after the insert rows appear in this fixed order: BTW, Run command (capability-gated), Input history, Plan mode, and Workflow mode.
 
 | Item      | Description                       | Behavior                                                                 |
 | --------- | --------------------------------- | ------------------------------------------------------------------------ |
 | Plan mode | Plan first, run after you approve | Checkbox row, not a submenu; checked while Plan is on; toggles Plan once |
 
-- It is one of the non-submenu rows below a separator, with a leading icon and a second line. The description hides below the small-screen breakpoint like the other secondary descriptions.
+- It is one of the non-submenu rows below the shared separator, with a leading icon and a second line; it follows Input history and precedes Workflow mode. The description hides below the small-screen breakpoint like the other secondary descriptions.
 - Choosing it closes the menu, toggles Plan exactly once, and returns focus to the composer input, like the insert rows.
 - While mode controls are busy (a mode change or a plan-approval handoff) the row is disabled and states the reason, "Switching mode", in the place the other rows show "Unavailable".
 - It does not depend on the workspace, so it still shows under the empty-state row when no add action is available.
@@ -64,7 +64,7 @@ When the host lists `addMenu` and the daemon advertises `session_shell_command`,
 
 - The trigger is an icon-only button, first built-in control in the toolbar row, after the host's toolbar-start slot.
 - **`+` visibility is decided by the host toolbar item list alone.** When `addMenu` is in the list, `+` is present; when not, it is absent. It does not disappear because the five inner capabilities are all unavailable in the current workspace — that would make the entry point flicker across workspace switches and defeat discoverability precisely when it is needed most. If the host has opted in but every inner capability is unavailable, `+` opens to an empty-state row explaining that no add actions are available here.
-- All "Add to message" items are one line. Roughly six rows total for five items plus a separator, plus the capability-gated Run command row and the two-line Plan row when their entries are enabled.
+- All "Add to message" items are one line. After the insert rows and a separator, the non-submenu rows appear in fixed order: BTW, Run command (capability-gated), Input history, the two-line Plan row, and Workflow mode, each gated by its own capability.
 - Submenus open as a **separate flyout to the right of the row on hover**, not as in-place expansion. Expanding in place makes the panel tall and hides the whole picture.
 - Long lists inside a submenu scroll rather than growing past the viewport.
 - **The menu must never lie.** An item either works when clicked or is not shown, or is shown disabled with a stated reason. Silent no-ops are the primary failure mode this design guards against.

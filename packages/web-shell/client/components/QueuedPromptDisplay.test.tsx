@@ -660,6 +660,18 @@ describe('QueuedPromptDisplay', () => {
     expect(handlers.onDelete).toHaveBeenCalledWith(42);
   });
 
+  it('keeps insert enabled for bang prose when shell commands are unsupported', () => {
+    const { container } = setup({
+      prompts: [{ id: 1, text: '!ls -la' }],
+      shellCommandEnabled: false,
+    });
+    const insert = container.querySelector<HTMLButtonElement>(
+      `[aria-label="${t('queue.insert')}"]`,
+    );
+    expect(insert?.disabled).toBe(false);
+    expect(insert?.title).toBe(t('queue.insertTip'));
+  });
+
   it('disables the insert action for a command prompt', () => {
     const { container } = setup({
       prompts: [{ id: 1, text: '/help me' }],

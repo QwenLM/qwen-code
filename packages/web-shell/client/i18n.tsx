@@ -1420,6 +1420,10 @@ const EN: Messages = {
   'composerAdd.shell.chipLabel': 'Shell',
   'composerAdd.shell.exitHint': 'Esc / Backspace to exit',
   'composerAdd.shell.cwd': (v) => `Working directory: ${v?.cwd ?? ''}`,
+  'composerShell.attachmentsUnsupported':
+    'Remove attachments before running a shell command.',
+  'composerShell.busy':
+    'Wait for the current response to finish before running a shell command.',
   'local.send': 'Send a message to another session',
   'send.noAttachments': '/send takes text only; remove the attachments first',
   'send.workspaceLocked':

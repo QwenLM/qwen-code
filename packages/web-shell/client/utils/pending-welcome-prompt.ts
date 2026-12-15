@@ -27,6 +27,7 @@ export function shouldShowPendingWelcomePrompt(params: {
   text: string;
   images?: PromptImage[];
   files?: PromptFile[];
+  shellCommandEnabled?: boolean;
 }): boolean {
   if (
     !params.startedWithoutSession ||
@@ -39,7 +40,10 @@ export function shouldShowPendingWelcomePrompt(params: {
     return false;
   }
   const trimmed = params.text.trimStart();
-  if (trimmed.startsWith('/') || trimmed.startsWith('!')) {
+  if (
+    trimmed.startsWith('/') ||
+    (params.shellCommandEnabled !== false && trimmed.startsWith('!'))
+  ) {
     return false;
   }
   return (

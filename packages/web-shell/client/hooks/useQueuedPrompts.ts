@@ -91,6 +91,8 @@ interface UseQueuedPromptsArgs {
    * running turn; without it they stay queued for the next turn.
    */
   canInjectMidTurnMedia: boolean;
+  /** Whether `!`-prefixed prompts are shell commands on this daemon. */
+  shellCommandEnabled?: boolean;
   workspaceFileActions?: Pick<DaemonWorkspaceActions, 'readFileBytes' | 'stat'>;
   streamingState: DaemonStreamingState;
   sessionHasActivePrompt?: boolean;
@@ -522,6 +524,7 @@ export function useQueuedPrompts({
   canQueryMidTurn,
   canQueryPendingPrompts,
   canInjectMidTurnMedia,
+  shellCommandEnabled = true,
   workspaceFileActions,
   streamingState,
   sessionHasActivePrompt = false,
@@ -3166,7 +3169,7 @@ export function useQueuedPrompts({
         (fileList.length === 0 || canSendMidTurnFiles) &&
         annotated !== undefined &&
         (annotatedFileList.length === 0 || canSendMidTurnAnnotatedFiles) &&
-        !isCommandPrompt(trimmed);
+        !isCommandPrompt(trimmed, shellCommandEnabled);
       const midTurnMessageId =
         shouldInsertMidTurn && canQueryMidTurn
           ? `webui_${randomUUID()}`
@@ -3642,6 +3645,7 @@ export function useQueuedPrompts({
     [
       canInjectMidTurnMedia,
       canQueryMidTurn,
+      shellCommandEnabled,
       fallbackToPendingPrompt,
       reconcileMidTurnMessages,
       releaseChainedPrompt,
@@ -4161,7 +4165,7 @@ export function useQueuedPrompts({
         prompt.isRemoving ||
         prompt.isInserting ||
         eventCannotReproducePayload(prompt) ||
-        isCommandPrompt(prompt.text)
+        isCommandPrompt(prompt.text, shellCommandEnabled)
       ) {
         return;
       }
@@ -4430,6 +4434,7 @@ export function useQueuedPrompts({
     [
       canMutateMidTurn,
       canQueryMidTurn,
+      shellCommandEnabled,
       reconcileMidTurnMessages,
       reportError,
       sessionActions,

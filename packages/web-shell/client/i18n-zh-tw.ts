@@ -1315,6 +1315,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerAdd.shell.chipLabel': 'Shell',
   'composerAdd.shell.exitHint': 'Esc / Backspace 退出',
   'composerAdd.shell.cwd': (v) => `工作目錄：${v?.cwd ?? ''}`,
+  'composerShell.attachmentsUnsupported': '執行 Shell 命令前請先移除附件。',
+  'composerShell.busy': '請等待目前回覆完成後再執行 Shell 命令。',
   'at.category.mcpResources': 'MCP 資源',
   'at.category.mcpResources.description': '引用 MCP server 資源',
   'at.menu': '引用選單',

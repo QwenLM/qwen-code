@@ -22,89 +22,100 @@ async function startRuntime(enableShell: boolean) {
   const root = await realpath(
     await mkdtemp(join(tmpdir(), 'qwen-bang-composer-runtime-')),
   );
-  const workspace = join(root, 'workspace');
-  const home = join(root, 'home');
-  await Promise.all([
-    mkdir(join(workspace, '.qwen'), { recursive: true }),
-    mkdir(home, { recursive: true }),
-  ]);
-  const settings = JSON.stringify({
-    security: { folderTrust: { enabled: true } },
-    general: { enableAutoUpdate: false },
-    telemetry: { enabled: false },
-  });
-  const trustedFoldersPath = join(home, 'trustedFolders.json');
-  const systemSettingsPath = join(root, 'system.json');
-  await Promise.all([
-    writeFile(join(workspace, '.qwen', 'settings.json'), settings),
-    writeFile(join(home, 'settings.json'), settings),
-    writeFile(
-      trustedFoldersPath,
-      JSON.stringify({ [workspace]: 'TRUST_FOLDER' }),
-    ),
-    writeFile(systemSettingsPath, '{}'),
-  ]);
-  const daemon: SpawnedDaemon = await spawnDaemon({
-    workspaceCwd: workspace,
-    token,
-    cliBin,
-    bootTimeoutMs: 60_000,
-    extraArgs: enableShell ? ['--enable-session-shell'] : [],
-    envDrop: [/^QWEN_/, /^OPENAI_/, /^ANTHROPIC_/, /^AWS_/],
-    env: {
-      HOME: home,
-      QWEN_HOME: home,
-      QWEN_RUNTIME_DIR: join(root, 'runtime'),
-      QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFoldersPath,
-      QWEN_CODE_SYSTEM_SETTINGS_PATH: systemSettingsPath,
-      QWEN_CODE_SYSTEM_DEFAULTS_PATH: systemSettingsPath,
-      QWEN_CLI_ENTRY: join(
-        repoRoot,
-        'integration-tests/fixtures/mock-acp-child/agent.mjs',
+  let daemon: SpawnedDaemon | undefined;
+  try {
+    const workspace = join(root, 'workspace');
+    const home = join(root, 'home');
+    await Promise.all([
+      mkdir(join(workspace, '.qwen'), { recursive: true }),
+      mkdir(home, { recursive: true }),
+    ]);
+    const settings = JSON.stringify({
+      security: { folderTrust: { enabled: true } },
+      general: { enableAutoUpdate: false },
+      telemetry: { enabled: false },
+    });
+    const trustedFoldersPath = join(home, 'trustedFolders.json');
+    const systemSettingsPath = join(root, 'system.json');
+    await Promise.all([
+      writeFile(join(workspace, '.qwen', 'settings.json'), settings),
+      writeFile(join(home, 'settings.json'), settings),
+      writeFile(
+        trustedFoldersPath,
+        JSON.stringify({ [workspace]: 'TRUST_FOLDER' }),
       ),
-      MOCK_ACP_PROMPT_DELAY_MS: '500',
-    },
-  });
-  await expect
-    .poll(
-      async () => {
-        try {
-          await daemon.client.grantWorkspaceTrust();
-          await daemon.client.ensureWorkspaceRuntime();
-          return true;
-        } catch (error) {
-          if (
-            error instanceof DaemonHttpError &&
-            (error.status === 503 || error.status === 403)
-          ) {
-            return false;
+      writeFile(systemSettingsPath, '{}'),
+    ]);
+    const spawned = await spawnDaemon({
+      workspaceCwd: workspace,
+      token,
+      cliBin,
+      bootTimeoutMs: 60_000,
+      extraArgs: enableShell ? ['--enable-session-shell'] : [],
+      envDrop: [/^QWEN_/, /^OPENAI_/, /^ANTHROPIC_/, /^AWS_/],
+      env: {
+        HOME: home,
+        QWEN_HOME: home,
+        QWEN_RUNTIME_DIR: join(root, 'runtime'),
+        QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFoldersPath,
+        QWEN_CODE_SYSTEM_SETTINGS_PATH: systemSettingsPath,
+        QWEN_CODE_SYSTEM_DEFAULTS_PATH: systemSettingsPath,
+        QWEN_CLI_ENTRY: join(
+          repoRoot,
+          'integration-tests/fixtures/mock-acp-child/agent.mjs',
+        ),
+        MOCK_ACP_PROMPT_DELAY_MS: '500',
+      },
+    });
+    daemon = spawned;
+    await expect
+      .poll(
+        async () => {
+          try {
+            await spawned.client.grantWorkspaceTrust();
+            await spawned.client.ensureWorkspaceRuntime();
+            return true;
+          } catch (error) {
+            if (
+              error instanceof DaemonHttpError &&
+              (error.status === 503 || error.status === 403)
+            ) {
+              return false;
+            }
+            throw error;
           }
-          throw error;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    const session = await spawned.client.createOrAttachSession({
+      workspaceCwd: workspace,
+      sessionScope: 'thread',
+    });
+    const openSession = async (page: Page) => {
+      await page.goto(
+        `${spawned.base}/session/${session.sessionId}#token=${encodeURIComponent(token)}`,
+      );
+      await expect(page.locator(editorSelector).first()).toBeEditable();
+    };
+    return {
+      daemon: spawned,
+      workspace,
+      session,
+      openSession,
+      async close() {
+        try {
+          await spawned.dispose();
+        } finally {
+          await rm(root, { recursive: true, force: true });
         }
       },
-      { timeout: 30_000 },
-    )
-    .toBe(true);
-  const session = await daemon.client.createOrAttachSession({
-    workspaceCwd: workspace,
-    sessionScope: 'thread',
-  });
-  const openSession = async (page: Page) => {
-    await page.goto(
-      `${daemon.base}/session/${session.sessionId}#token=${encodeURIComponent(token)}`,
-    );
-    await expect(page.locator(editorSelector).first()).toBeEditable();
-  };
-  return {
-    daemon,
-    workspace,
-    session,
-    openSession,
-    async close() {
-      await daemon.dispose();
-      await rm(root, { recursive: true, force: true });
-    },
-  };
+    };
+  } catch (error) {
+    await daemon?.dispose().catch(() => undefined);
+    await rm(root, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 async function frameStyle(page: Page) {
@@ -156,6 +167,7 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
     });
     const page = await context.newPage();
     const shellRequests: string[] = [];
+    const shellStatuses: number[] = [];
     const promptRequests: string[] = [];
     page.on('request', (request) => {
       const url = new URL(request.url());
@@ -165,6 +177,13 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
       }
       if (url.pathname.endsWith('/prompt')) {
         promptRequests.push(request.postData() ?? '');
+      }
+    });
+    page.on('response', (response) => {
+      const url = new URL(response.url());
+      if (url.origin !== runtime.daemon.base) return;
+      if (url.pathname.endsWith('/shell')) {
+        shellStatuses.push(response.status());
       }
     });
     try {
@@ -213,6 +232,8 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
         .getByRole('button', { name: 'Send message', exact: true })
         .click();
       await expect.poll(() => shellRequests.length).toBeGreaterThan(0);
+      await expect.poll(() => shellStatuses.length).toBeGreaterThan(0);
+      expect(shellStatuses.at(-1)).toBe(200);
       expect(JSON.parse(shellRequests.at(-1) ?? '{}')).toMatchObject({
         command: expect.stringContaining('printf real-shell-ok'),
       });
@@ -233,6 +254,10 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
       );
       await expect(page.getByTestId('composer-add-menu-btw')).toHaveCount(0);
       await page.keyboard.press('Escape');
+      await expect(page.getByTestId('composer-add-menu-shell')).toHaveCount(0);
+      await expect(
+        page.locator('[data-web-shell-shell-mode-chip]'),
+      ).toBeVisible();
 
       await editor.click();
       await page.keyboard.press('Backspace');

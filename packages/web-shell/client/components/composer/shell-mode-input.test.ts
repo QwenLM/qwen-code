@@ -51,6 +51,13 @@ describe('shell-mode-input', () => {
       resolveMobileShellChange({
         ...base,
         previousValue: '',
+        nextValue: '！git status',
+      }),
+    ).toEqual({ text: 'git status', enter: true });
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        previousValue: '',
         nextValue: '!git status\n',
       }),
     ).toEqual({ text: 'git status', enter: true });
@@ -98,6 +105,14 @@ describe('shell-mode-input', () => {
         shellMode: true,
         previousValue: 'cmd',
         nextValue: 'cmd!',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        shellMode: true,
+        previousValue: 'git status',
+        nextValue: '!',
       }),
     ).toBeNull();
     expect(
@@ -183,6 +198,16 @@ describe('shell-mode-input', () => {
         ...base,
         insert: '!',
         doc: 'cmd',
+        from: 0,
+        to: 3,
+        shellMode: true,
+      }),
+    ).toEqual({ handled: true, enter: false });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        insert: '!',
+        doc: 'cmd',
         from: 3,
         to: 3,
         shellMode: true,
@@ -257,6 +282,12 @@ describe('shell-mode-input', () => {
       enter: true,
     });
     expect(
+      resolveShellPaste({ ...base, shellMode: false, text: '！git status' }),
+    ).toEqual({
+      text: 'git status',
+      enter: true,
+    });
+    expect(
       resolveShellPaste({ ...base, shellMode: false, text: '!git status\n' }),
     ).toEqual({ text: 'git status', enter: true });
     expect(
@@ -290,6 +321,7 @@ describe('shell-mode-input', () => {
         ...base,
         shellMode: false,
         text: '!ls',
+        draft: 'echo hi',
         selectionStart: 0,
         selectionEnd: 3,
       }),

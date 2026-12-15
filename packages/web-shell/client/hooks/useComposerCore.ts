@@ -971,6 +971,7 @@ export interface ComposerSubmitMetadata {
   ) => Promise<unknown>;
   isCurrentDraft?: (options?: { allowSessionAssignment?: boolean }) => boolean;
   inputAnnotations?: DaemonInputAnnotation[];
+  shellMode?: boolean;
 }
 
 export interface UseComposerCoreOptions {
@@ -4475,6 +4476,7 @@ export function useComposerCore(
       commitAccepted,
       {
         ...(inputAnnotations.length > 0 ? { inputAnnotations } : {}),
+        ...(isShellMode ? { shellMode: true } : {}),
         isCurrentDraft,
         retainDraftDuringSessionCreation,
       },
@@ -4616,7 +4618,6 @@ export function useComposerCore(
         key: 'Backspace',
         run: (view) => {
           if (attachmentKeyRepeat) return false;
-          if (shellInput.handleEditorBackspace(view)) return true;
           const selection = view.state.selection.main;
           if (!selection.empty || selection.from !== 0) return false;
           let hasInlineTagAtStart = false;
@@ -4631,7 +4632,12 @@ export function useComposerCore(
               break;
             }
           }
-          if (removableIndex < 0) return removeLastAttachment(view);
+          if (removableIndex < 0) {
+            return (
+              removeLastAttachment(view) ||
+              shellInput.handleEditorBackspace(view)
+            );
+          }
           setComposerTags((current) =>
             current.filter((_, index) => index !== removableIndex),
           );
@@ -5339,7 +5345,11 @@ export function useComposerCore(
     const wasSearchingHistory = searchModeRef.current;
 
     if (!sessionChanged && !workspaceChanged) return;
-    if (shellModeRef.current) setShellMode(false);
+    const sessionMaterialized =
+      previousDraftIdentity.sessionId === undefined && sessionId !== undefined;
+    if (shellModeRef.current && (!sessionMaterialized || workspaceChanged)) {
+      setShellMode(false);
+    }
     const previousReferences = referenceDraft(view);
     const keepUploads = sharedDraftRef.current?.session.isShared;
     if (draftStorageChanged) {

@@ -270,6 +270,43 @@ describe('AddMenu shell mode', () => {
     expect(onToggle).toHaveBeenCalledOnce();
   });
 
+  it('disables the add trigger when disabled shell mode hides the workflow row', async () => {
+    const workflow = {
+      workflowModeStatus: 'ready' as const,
+      workflowMode: { requested: false, available: true, effective: false },
+      onWorkflowModeChange: vi.fn(),
+    };
+    renderWith(
+      baseProps({
+        disabled: true,
+        workflow,
+        shell: { active: true, onToggle: vi.fn() },
+      }),
+    );
+    const desktopTrigger = container!.querySelector(
+      '[data-testid="composer-add-menu-trigger"]',
+    ) as HTMLButtonElement;
+    expect(desktopTrigger.disabled).toBe(true);
+    unmountAndReset();
+
+    renderWith(
+      mobileProps({
+        disabled: true,
+        workflow,
+        mobileActions: {
+          commands: [],
+          onHistory: vi.fn(),
+          onToggleShell: vi.fn(),
+          shellMode: true,
+        },
+      }),
+    );
+    const mobileTrigger = container!.querySelector(
+      '[data-testid="composer-add-menu-trigger"]',
+    ) as HTMLButtonElement;
+    expect(mobileTrigger.disabled).toBe(true);
+  });
+
   it('keeps the exit row and input history reachable in simple mode while shell mode is active', async () => {
     const onToggle = vi.fn();
     renderWith(

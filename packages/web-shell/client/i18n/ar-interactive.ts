@@ -1092,6 +1092,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerAdd.shell.chipLabel': 'طرفية',
   'composerAdd.shell.exitHint': 'Esc / Backspace للخروج',
   'composerAdd.shell.cwd': (v) => `مجلد العمل: ${v?.cwd ?? ''}`,
+  'composerShell.attachmentsUnsupported': 'أزل المرفقات قبل تشغيل أمر shell.',
+  'composerShell.busy': 'انتظر انتهاء الرد الحالي قبل تشغيل أمر shell.',
   'at.category.mcpResources': 'موارد MCP',
   'at.category.mcpResources.description': 'الإشارة إلى موارد خادم MCP',
   'at.menu': 'قائمة الإشارة',

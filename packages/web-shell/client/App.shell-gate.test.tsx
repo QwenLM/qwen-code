@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { WebShellCustomizationProvider } from './customization';
 import {
   flush,
+  mockConnection,
   mockSessionActions,
   mockWorkspace,
   renderApp,
@@ -78,5 +81,50 @@ describe('App daemon shell capability gating', () => {
       expect.anything(),
     );
     unmount();
+  });
+
+  it('keeps queued bang-prefixed prose insertable when the capability is absent', async () => {
+    const features = mockConnection.capabilities.features;
+    mockConnection.capabilities.features = [
+      'session_mid_turn_message_mutation',
+    ];
+    testState.streamingState = 'responding';
+    testState.queuedPrompts = [{ id: 1, text: '!ls' }];
+    const { unmount } = renderApp();
+    try {
+      await flush();
+      const props = testState.latestQueuedPromptDisplayProps as Record<
+        string,
+        unknown
+      > | null;
+      expect(props).not.toBeNull();
+      expect(props?.shellCommandEnabled).toBe(false);
+      const actual = await vi.importActual<
+        typeof import('./components/QueuedPromptDisplay')
+      >('./components/QueuedPromptDisplay');
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const displayRoot = createRoot(host);
+      act(() =>
+        displayRoot.render(
+          <WebShellCustomizationProvider value={{}}>
+            <actual.QueuedPromptDisplay {...(props as never)} />
+          </WebShellCustomizationProvider>,
+        ),
+      );
+      const translate = props?.t as (key: string) => string;
+      const insert = host.querySelector<HTMLButtonElement>(
+        `button[aria-label="${translate('queue.insert')}"]`,
+      );
+      expect(insert).not.toBeNull();
+      expect(insert!.disabled).toBe(false);
+      act(() => displayRoot.unmount());
+      host.remove();
+    } finally {
+      mockConnection.capabilities.features = features;
+      testState.streamingState = 'idle';
+      testState.queuedPrompts = [];
+      unmount();
+    }
   });
 });

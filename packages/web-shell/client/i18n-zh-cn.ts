@@ -1429,6 +1429,8 @@ export const ZH: Messages = {
   'composerAdd.shell.chipLabel': 'Shell',
   'composerAdd.shell.exitHint': 'Esc / Backspace 退出',
   'composerAdd.shell.cwd': (v) => `工作目录：${v?.cwd ?? ''}`,
+  'composerShell.attachmentsUnsupported': '运行 Shell 命令前请先移除附件。',
+  'composerShell.busy': '请等待当前回复完成后再运行 Shell 命令。',
   'local.send': '发送消息到另一个会话',
   'send.noAttachments': '/send 只能发送文字，请先移除附件',
   'send.workspaceLocked': '此视图只能向当前工作区发送消息并打开其中的会话。',

@@ -32,12 +32,14 @@ export function resolveMobileShellChange({
   const normalized = nextValue.replace(/\r?\n$/, '');
   if (shellMode) {
     if (!startsWithShellBang(normalized)) return null;
-    return { text: stripLeadingShellBang(normalized), enter: false };
+    const stripped = stripLeadingShellBang(normalized);
+    if (previousValue !== '' && stripped !== previousValue) return null;
+    return { text: stripped, enter: false };
   }
   if (previousValue !== '') return null;
   if (isShellBang(normalized)) return { text: '', enter: true };
   if (
-    normalized.startsWith('!') &&
+    startsWithShellBang(normalized) &&
     normalized.length > 1 &&
     !/[\r\n]/.test(normalized)
   ) {
@@ -70,7 +72,7 @@ export function resolveEditorShellInsert({
   }
   if (!isShellBang(insert)) return { handled: false, enter: false };
   if (doc === '') return { handled: true, enter: !shellMode };
-  if (shellMode && from === 0 && to === 0) {
+  if (shellMode && from === 0 && (to === 0 || to === doc.length)) {
     return { handled: true, enter: false };
   }
   return { handled: false, enter: false };
@@ -82,23 +84,23 @@ export function resolveShellPaste({
   shellModeEnabled,
   draft,
   selectionStart,
-  selectionEnd,
 }: {
   text: string;
   shellMode: boolean;
   shellModeEnabled: boolean;
   draft: string;
   selectionStart: number;
-  selectionEnd: number;
+  selectionEnd?: number;
 }): { text: string; enter: boolean } | null {
   if (!shellModeEnabled) return null;
   const normalized = text.replace(/\r?\n$/, '');
-  if (!normalized || /[\r\n]/.test(normalized)) return null;
+  if (!normalized) return null;
   if (shellMode) {
     if (!startsWithShellBang(normalized) || selectionStart !== 0) return null;
     return { text: stripLeadingShellBang(normalized), enter: false };
   }
-  if (draft !== '' || selectionEnd !== 0 || !normalized.startsWith('!')) {
+  if (/[\r\n]/.test(normalized)) return null;
+  if (draft !== '' || !startsWithShellBang(normalized)) {
     return null;
   }
   return { text: stripLeadingShellBang(normalized), enter: true };
