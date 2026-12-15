@@ -493,6 +493,7 @@ export function registerSessionWorktreeOwnershipRoutes(
                         service: sessionService,
                         bridge: runtime.bridge,
                         coordinator: archiveCoordinator,
+                        runtimeWorkspaceCwd: runtime.workspaceCwd,
                       }),
                   ).catch(() => false);
                   if (!removed) {
@@ -860,6 +861,7 @@ export function registerSessionWorktreeOwnershipRoutes(
                         service: sessionService,
                         bridge: runtime.bridge,
                         coordinator: archiveCoordinator,
+                        runtimeWorkspaceCwd: runtime.workspaceCwd,
                       }),
                   ).catch(() => false);
                   if (!removed) {
