@@ -3460,6 +3460,7 @@ export const ZH: Messages = {
   'local.recap': '生成会话摘要',
   'recap.label': '回顾',
   'recap.dismiss': '关闭回顾',
+  'recap.regenerate': '重新生成回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',

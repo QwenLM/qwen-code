@@ -594,6 +594,7 @@ export const RU_PART4: Record<
   'local.recap': 'Сформировать обзор сессии',
   'recap.label': 'Обзор',
   'recap.dismiss': 'Закрыть обзор',
+  'recap.regenerate': 'Создать обзор заново',
   'recap.loading': 'Формирование обзора...',
   'recap.empty': 'Пока недостаточно контекста диалога для обзора.',
   'recap.failed': 'Не удалось сформировать обзор',

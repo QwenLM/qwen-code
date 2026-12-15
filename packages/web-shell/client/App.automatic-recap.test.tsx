@@ -551,28 +551,41 @@ describe('App automatic recap', () => {
     expect(container.textContent).not.toContain('First away recap');
   });
 
-  it('dismisses the automatic hint when the user requests a manual recap', async () => {
-    const { recap, container } = await triggerAutoRecap();
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
-      await recap.promise;
-    });
-    expect(getAutoRecap(container)?.textContent).toContain('Automatic recap');
+  it.each(['command', 'button'])(
+    'replaces the automatic hint with a manual recap via %s',
+    async (source) => {
+      const { recap, container } = await triggerAutoRecap();
+      await act(async () => {
+        recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+        await recap.promise;
+      });
+      expect(getAutoRecap(container)?.textContent).toContain('Automatic recap');
 
-    const manual = deferred<{ sessionId: string; recap: string | null }>();
-    mockSessionActions.recapSession.mockReturnValueOnce(manual.promise);
-    testState.prompt = '/recap';
-    await clickSubmit(container);
-    expect(getAutoRecap(container)).toBeNull();
-    await act(async () => {
-      manual.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
-      await manual.promise;
-    });
+      const manual = deferred<{ sessionId: string; recap: string | null }>();
+      mockSessionActions.recapSession.mockReturnValueOnce(manual.promise);
+      if (source === 'command') {
+        testState.prompt = '/recap';
+        await clickSubmit(container);
+      } else {
+        const regenerate = getAutoRecap(
+          container,
+        )?.querySelector<HTMLButtonElement>(
+          'button[aria-label="Regenerate recap"]',
+        );
+        act(() => regenerate?.click());
+      }
+      expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
+      expect(getAutoRecap(container)).toBeNull();
+      await act(async () => {
+        manual.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
+        await manual.promise;
+      });
 
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Manual recap'),
-    ]);
-  });
+      expect(visibleRecapTexts()).toEqual([
+        expect.stringContaining('Manual recap'),
+      ]);
+    },
+  );
 
   it('keeps the newer manual recap when an older automatic one resolves last', async () => {
     const { recap, container } = await triggerAutoRecap();

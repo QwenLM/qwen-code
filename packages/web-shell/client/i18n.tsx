@@ -3634,6 +3634,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
   'recap.dismiss': 'Dismiss recap',
+  'recap.regenerate': 'Regenerate recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
