@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import {
+  getRepetitiveToolCallsErrorInfo,
   parseAndFormatApiError,
   REPETITIVE_TOOL_CALLS_HINT,
 } from './errorParsing.js';
@@ -261,6 +262,85 @@ describe('parseAndFormatApiError', () => {
           status: 400,
         }),
       ).toBe('[API Error: 400 Invalid tool schema]');
+    });
+
+    it('classifies direct, cause-wrapped, and structured provider rejections via getRepetitiveToolCallsErrorInfo', () => {
+      const direct = Object.assign(new Error(`400 ${rejection}`), {
+        status: 400,
+      });
+      expect(getRepetitiveToolCallsErrorInfo(direct)).toEqual({
+        isRepetitiveToolCalls: true,
+        message: `400 ${rejection}`,
+        status: 400,
+      });
+
+      const wrapped = new Error('request failed', { cause: direct });
+      expect(getRepetitiveToolCallsErrorInfo(wrapped)).toEqual({
+        isRepetitiveToolCalls: true,
+        message: `400 ${rejection}`,
+        status: 400,
+      });
+
+      expect(
+        getRepetitiveToolCallsErrorInfo({
+          status: 400,
+          error: { message: rejection },
+        }),
+      ).toEqual({
+        isRepetitiveToolCalls: true,
+        message: rejection,
+        status: 400,
+      });
+
+      expect(
+        getRepetitiveToolCallsErrorInfo(
+          Object.assign(new Error('400 Invalid tool schema'), { status: 400 }),
+        ),
+      ).toEqual({
+        isRepetitiveToolCalls: false,
+        message: '',
+        status: 400,
+      });
+
+      expect(getRepetitiveToolCallsErrorInfo(rejection)).toEqual({
+        isRepetitiveToolCalls: false,
+        message: '',
+      });
+    });
+
+    it('finds the rejection in a nested field when the top-level message is generic', () => {
+      const generic = 'Request failed with status code 400';
+      const expected = {
+        isRepetitiveToolCalls: true,
+        message: rejection,
+        status: 400,
+      };
+
+      expect(
+        getRepetitiveToolCallsErrorInfo(
+          Object.assign(new Error(generic), {
+            status: 400,
+            response: { data: { error: { message: rejection } } },
+          }),
+        ),
+      ).toEqual(expected);
+
+      expect(
+        getRepetitiveToolCallsErrorInfo(
+          Object.assign(new Error(generic), {
+            status: 400,
+            response: { data: rejection },
+          }),
+        ),
+      ).toEqual(expected);
+
+      expect(
+        getRepetitiveToolCallsErrorInfo({
+          status: 400,
+          message: generic,
+          error: { message: rejection },
+        }),
+      ).toEqual(expected);
     });
   });
 
