@@ -77,7 +77,8 @@ export function ShadowDomBoundary({
       nextMount.remove();
       setMount(null);
     };
-  }, [enabled]);
+    // Host style changes recreate the mount; PanelContent installs the styles.
+  }, [enabled, styles]);
 
   useLayoutEffect(() => {
     if (!mount) return;
