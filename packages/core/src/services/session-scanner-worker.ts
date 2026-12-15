@@ -13,6 +13,13 @@ const debugLogger = createDebugLogger('SESSION_SCANNER_WORKER');
 export type SessionScannerWorkerOp =
   | 'scan-catalog'
   | 'scan-project-ids'
+  | 'dir-fingerprint'
+  | 'prune-transcript'
+  | 'select-restore'
+  | 'select-transcript-page'
+  | 'summarize-usage'
+  | 'search-sessions'
+  | 'search-sessions-text'
   | 'verify-prefix'
   | 'scan-prompt-time'
   | 'scan-pr-commands'
@@ -377,9 +384,9 @@ class PersistentScannerWorker {
     };
   }
 
-  async run(
+  async startStream(
     request: SessionScannerWorkerRequest,
-  ): Promise<SessionScannerWorkerResult> {
+  ): Promise<SessionScannerWorkerStartResult> {
     if (request.signal?.aborted) {
       return { kind: 'aborted' };
     }
@@ -411,6 +418,9 @@ class PersistentScannerWorker {
       };
     }
 
+    // Re-check gates and reserve the in-flight slot + write the request frame in
+    // one synchronous turn so concurrent streaming callers never suffer a
+    // TOCTOU race between preflight and submission.
     if (request.signal?.aborted) {
       return { kind: 'aborted' };
     }
@@ -443,36 +453,49 @@ class PersistentScannerWorker {
     const timeoutMs = request.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     const maxOutputBytes = request.maxOutputBytes ?? Number.MAX_SAFE_INTEGER;
 
-    return new Promise<SessionScannerWorkerResult>((resolve) => {
-      const entry: PendingRequest = {
-        id,
-        op: request.op,
-        stream,
-        maxOutputBytes,
-        timeoutMs,
-        ...(request.onChunk ? { onChunk: request.onChunk } : {}),
-        ...(request.signal ? { signal: request.signal } : {}),
-        chunks: [],
-        collectedBytes: 0,
-        resolve,
-      };
-
-      const onAbort = () => {
-        this.cancelInFlight(id, { kind: 'aborted' }, true);
-      };
-      if (request.signal) {
-        (entry as { onAbort?: () => void }).onAbort = onAbort;
-        request.signal.addEventListener('abort', onAbort, { once: true });
-      }
-
-      this.inFlight.set(id, entry);
-      setChildRefState(child, true);
-      this.armRequestTimer(entry);
-
-      if (!this.writeToChild(child, frame)) {
-        this.failWorker(child, 'worker_exited', true);
-      }
+    let resolveResult!: (value: SessionScannerWorkerResult) => void;
+    const result = new Promise<SessionScannerWorkerResult>((resolve) => {
+      resolveResult = resolve;
     });
+
+    const entry: PendingRequest = {
+      id,
+      op: request.op,
+      stream,
+      maxOutputBytes,
+      timeoutMs,
+      ...(request.onChunk ? { onChunk: request.onChunk } : {}),
+      ...(request.signal ? { signal: request.signal } : {}),
+      chunks: [],
+      collectedBytes: 0,
+      resolve: resolveResult,
+    };
+
+    const onAbort = () => {
+      this.cancelInFlight(id, { kind: 'aborted' }, true);
+    };
+    if (request.signal) {
+      (entry as { onAbort?: () => void }).onAbort = onAbort;
+      request.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    this.inFlight.set(id, entry);
+    setChildRefState(child, true);
+    this.armRequestTimer(entry);
+
+    if (!this.writeToChild(child, frame)) {
+      this.failWorker(child, 'worker_exited', true);
+      return { kind: 'fallback', reason: 'worker_exited' };
+    }
+
+    return { kind: 'started', result };
+  }
+
+  async run(
+    request: SessionScannerWorkerRequest,
+  ): Promise<SessionScannerWorkerResult> {
+    const started = await this.startStream(request);
+    return started.kind === 'started' ? started.result : started;
   }
 
   private allocateId(): number {
@@ -1211,6 +1234,26 @@ function getOrCreateWorker(binaryPath: string): PersistentScannerWorker {
   const worker = new PersistentScannerWorker(binaryPath);
   workersByBinary.set(binaryPath, worker);
   return worker;
+}
+
+export type SessionScannerWorkerStartResult =
+  | {
+      readonly kind: 'started';
+      readonly result: Promise<SessionScannerWorkerResult>;
+    }
+  | {
+      readonly kind: 'fallback';
+      readonly reason: SessionScannerWorkerFallbackReason;
+    }
+  | { readonly kind: 'aborted' };
+
+export async function startSessionScannerWorkerStream(
+  request: SessionScannerWorkerRequest,
+): Promise<SessionScannerWorkerStartResult> {
+  if (!isSessionScannerWorkerEnabled()) {
+    return { kind: 'fallback', reason: 'disabled' };
+  }
+  return getOrCreateWorker(request.binaryPath).startStream(request);
 }
 
 export async function runSessionScannerWorker(

@@ -43,14 +43,15 @@ class JournalLockContractTest {
     private int notifications;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:journal-lock-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:journal-lock-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() {
         trace = new StoreLockTrace(dataSource());
-        ManagedSchema.initialize(trace);
         var jdbc = new ManagedSchemaJdbcTemplate(trace);
         raw = VerificationFixtures.managedSessionStore(jdbc, new JdbcManagedExtensionRecordStore(jdbc),
                 null, null, null, null, null, bytes -> {
