@@ -1691,6 +1691,8 @@ export const ZH: Messages = {
   'markdownTable.closeRowDetailsAria': (v) => `收起第 ${v?.index ?? ''} 行详情`,
   'markdownTable.detailsHeader': '单行详情',
   'markdownTable.cellDialogTitle': '当前字段值',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `当前字段值 · ${v.column}` : '当前字段值',
   'markdownTable.copyCell': '复制',
   'markdownTable.close': '关闭',
   'markdownTable.actions': '操作',
