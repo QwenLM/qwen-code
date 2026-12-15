@@ -3279,21 +3279,11 @@ describe('Session', () => {
     });
 
     it('does not duplicate a stored startup prelude when installing deleted history', async () => {
-      const prelude: Content = {
-        role: 'user',
-        parts: [
-          {
-            text: '<system-reminder>\nstored startup context\n</system-reminder>',
-          },
-        ],
-      };
+      const text =
+        '<system-reminder>\nstored startup context\n</system-reminder>';
+      const prelude: Content = { role: 'user', parts: [{ text }] };
       const kept: Content = { role: 'user', parts: [{ text: 'keep me' }] };
-      const reply: Content = { role: 'model', parts: [{ text: 'reply' }] };
-      vi.mocked(mockChat.getHistoryShallow).mockReturnValue([
-        prelude,
-        kept,
-        reply,
-      ]);
+      vi.mocked(mockChat.getHistoryShallow).mockReturnValue([prelude, kept]);
       mockChatRecordingService.deleteMessageGroups.mockResolvedValue({
         deletedGroupIds: ['group'],
         deletedPromptIds: ['prompt'],
@@ -3303,45 +3293,18 @@ describe('Session', () => {
         {
           type: 'system',
           subtype: 'startup_context',
-          uuid: 'startup',
-          parentUuid: null,
-          sessionId: 'session',
-          timestamp: new Date(0).toISOString(),
-          cwd: '/tmp',
-          version: 'test',
+          uuid: 'p',
           message: prelude,
         },
-        {
-          type: 'user',
-          uuid: 'u1',
-          parentUuid: 'startup',
-          sessionId: 'session',
-          timestamp: new Date(0).toISOString(),
-          cwd: '/tmp',
-          version: 'test',
-          message: kept,
-        },
-        {
-          type: 'model',
-          uuid: 'a1',
-          parentUuid: 'u1',
-          sessionId: 'session',
-          timestamp: new Date(0).toISOString(),
-          cwd: '/tmp',
-          version: 'test',
-          message: reply,
-        },
+        { type: 'user', uuid: 'u1', parentUuid: 'p', message: kept },
       ]);
       await session.deleteMessageGroups({
         snapshot: 'v1',
         groupIds: ['group'],
       });
-      const installed = vi
-        .mocked(mockLlmClient.setHistory)
-        .mock.calls.at(-1)![0];
-      const shape = (history: readonly Content[]) =>
-        history.map(({ role, parts }) => ({ role, parts }));
-      expect(shape(installed)).toEqual(shape([prelude, kept, reply]));
+      expect(
+        vi.mocked(mockLlmClient.setHistory).mock.lastCall![0],
+      ).toMatchObject([prelude, kept]);
     });
 
     it('can remove the only turn and keeps a fully compressed deletion context unchanged', async () => {

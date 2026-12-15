@@ -11530,37 +11530,30 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   });
 
   it('skips the post-activation prelude refresh for a restored standalone session', async () => {
-    const sessionId = '11111111-1111-4111-8111-111111111111';
-    const { innerConfig } = await setupSourceMocks(sessionId);
+    const { innerConfig } = await setupSourceMocks(
+      '11111111-1111-4111-8111-111111111111',
+    );
     innerConfig.getSessionSourceType = vi.fn().mockReturnValue('standalone');
-    (
-      innerConfig as unknown as {
-        getSessionRestoreRuntime: () => unknown;
-      }
-    ).getSessionRestoreRuntime = vi.fn().mockReturnValue({});
+    Object.assign(innerConfig, { getSessionRestoreRuntime: () => ({}) });
     const { agent, agentPromise } = await bootInitializedAcpAgent(
       makeSessionSettings(),
       'trusted-capability',
     );
-    try {
-      await agent.newSession({
-        cwd: '/tmp',
-        mcpServers: [],
-        _meta: {
-          [SESSION_SOURCE_META_KEY]: {
-            sourceType: 'standalone',
-            [DAEMON_OWNED_STANDALONE_CREATION_KEY]: true,
-          },
+    await agent.newSession({
+      cwd: '/tmp',
+      mcpServers: [],
+      _meta: {
+        [SESSION_SOURCE_META_KEY]: {
+          sourceType: 'standalone',
+          [DAEMON_OWNED_STANDALONE_CREATION_KEY]: true,
         },
-      });
-      await lastSessionMock!.installManagedConversationActivation.mock.calls[0]![0]();
-      expect(
-        innerConfig.getLlmClient().refreshStartupContextReminder,
-      ).not.toHaveBeenCalled();
-    } finally {
-      mockConnectionState.resolve();
-      await agentPromise;
-    }
+      },
+    });
+    await lastSessionMock!.installManagedConversationActivation.mock.calls[0]![0]();
+    const llm = innerConfig.getLlmClient();
+    expect(llm.refreshStartupContextReminder).not.toHaveBeenCalled();
+    mockConnectionState.resolve();
+    await agentPromise;
   });
 
   it('keeps source identity on the bound workspace after a live cwd change', async () => {
@@ -34177,7 +34170,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
           lastUpdated: '2026-07-16T00:00:00.000Z',
           runtime: {
             apiHistory: [],
-            hasStartupContext: false,
             uiTelemetryEvents: [],
             recording: {
               lastCompletedUuid:
@@ -37032,7 +37024,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       lastUpdated: '2026-07-16T00:00:02.000Z',
       runtime: {
         apiHistory: [],
-        hasStartupContext: false,
         uiTelemetryEvents: [],
         recording: {
           lastCompletedUuid: 'a1',
@@ -37131,7 +37122,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       lastUpdated: '2026-07-16T00:00:02.000Z',
       runtime: {
         apiHistory: [],
-        hasStartupContext: false,
         uiTelemetryEvents: [],
         recording: {
           lastCompletedUuid: 'a2',
@@ -37276,7 +37266,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       lastUpdated: '2026-07-16T00:00:02.000Z',
       runtime: {
         apiHistory: [],
-        hasStartupContext: false,
         uiTelemetryEvents: [],
         recording: { lastCompletedUuid: 'u1', turnParentUuids: [] },
         goalRecords: [],
@@ -38229,7 +38218,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       lastUpdated: '2026-07-16T00:00:02.000Z',
       runtime: {
         apiHistory: [],
-        hasStartupContext: false,
         uiTelemetryEvents: [],
         recording: {
           lastCompletedUuid: 'cold-62',
