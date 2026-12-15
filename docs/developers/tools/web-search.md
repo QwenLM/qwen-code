@@ -654,7 +654,7 @@ The server also exposes `get_balance` and `buy_credits` for the account's credit
 ```bash
 qwen mcp add sofya \
   -t http \
-  "https://sofya.co/mcp" \
+  "https://mcp.sofya.co/mcp" \
   -H "Authorization: Bearer ${SOFYA_API_KEY}"
 ```
 
@@ -664,7 +664,7 @@ qwen mcp add sofya \
 {
   "mcpServers": {
     "sofya": {
-      "httpUrl": "https://sofya.co/mcp",
+      "httpUrl": "https://mcp.sofya.co/mcp",
       "headers": {
         "Authorization": "Bearer ${SOFYA_API_KEY}"
       }
