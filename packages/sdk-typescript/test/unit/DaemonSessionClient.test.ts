@@ -16,6 +16,7 @@ import {
   type DaemonSessionSubscribeOptions,
 } from '../../src/daemon/DaemonSessionClient.js';
 import type {
+  DaemonGeneratedUiStatus,
   GoalControlRequest,
   GoalSnapshotV2,
 } from '../../src/daemon/types.js';
@@ -1562,7 +1563,16 @@ describe('DaemonSessionClient', () => {
       calls.filter((call) => call.url.endsWith('/attachments/flaky-media')),
     ).toHaveLength(1);
 
-    const page = await session.getTranscriptPage();
+    const raw = await client.getSessionTranscriptPage(session.sessionId, {
+      clientId: session.clientId,
+    });
+    await expect(
+      session.hydrateTranscriptPage({ ...raw, sessionId: 'other' }),
+    ).rejects.toThrow('another session');
+    expect(
+      calls.filter((call) => call.url.endsWith('/attachments/flaky-media')),
+    ).toHaveLength(1);
+    const page = await session.hydrateTranscriptPage(raw);
     expect(page.events[0]?.data).toEqual({
       sessionUpdate: 'user_message_chunk',
       content: {
@@ -2248,7 +2258,9 @@ describe('DaemonSessionClient', () => {
     const { fetch, calls } = recordingFetch((req) => {
       if (
         req.method === 'GET' &&
-        req.url === 'http://daemon/session/s-1/artifacts'
+        (req.url === 'http://daemon/session/s-1/artifacts' ||
+          req.url ===
+            'http://daemon/session/s-1/artifacts?turnId=turn-1&turnIds=turn-2')
       ) {
         return jsonResponse(200, listEnvelope);
       }
@@ -2281,9 +2293,13 @@ describe('DaemonSessionClient', () => {
 
     await expect(session.artifacts()).resolves.toEqual(listEnvelope);
     await expect(
+      session.artifacts({ turnId: 'turn-1', turnIds: ['turn-2'] }),
+    ).resolves.toEqual(listEnvelope);
+    await expect(
       session.addArtifact({
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-1',
       }),
     ).resolves.toEqual(mutationResult);
     await expect(session.removeArtifact('artifact-1')).resolves.toEqual(
@@ -2294,11 +2310,16 @@ describe('DaemonSessionClient', () => {
       'client-1',
       'client-1',
       'client-1',
+      'client-1',
     ]);
-    expect(calls[1]?.body).toBe(
+    expect(calls[1]?.url).toBe(
+      'http://daemon/session/s-1/artifacts?turnId=turn-1&turnIds=turn-2',
+    );
+    expect(calls[2]?.body).toBe(
       JSON.stringify({
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-1',
       }),
     );
   });
@@ -4176,6 +4197,29 @@ describe('DaemonSessionClient clientId self-heal', () => {
     },
   );
 
+  it('preserves the Generated UI grant only across equivalent context reads', async () => {
+    const grant = { version: 1, enabled: true } as const;
+    let generatedUi: DaemonGeneratedUiStatus = grant;
+    const { fetch } = recordingFetch(() =>
+      jsonResponse(200, {
+        v: 1,
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        state: { _meta: { generatedUi } },
+      }),
+    );
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    session.session.generatedUi = grant;
+
+    await session.context();
+    expect(session.session.generatedUi).toBe(grant);
+    generatedUi = { ...grant, reason: 'updated' };
+    await session.context();
+    expect(session.session.generatedUi).toEqual(generatedUi);
+  });
+
   it('clears Generated UI if the owner context cannot be confirmed', async () => {
     const { fetch } = recordingFetch(() =>
       jsonResponse(500, { error: 'unavailable' }),
@@ -4240,12 +4284,15 @@ describe('DaemonSessionClient clientId self-heal', () => {
     const first = vi.fn();
     const unsubscribe = session.subscribeGeneratedUiRevocation(first);
     expect(first).not.toHaveBeenCalled();
+    await session.context();
+    const grant = session.session.generatedUi;
     enabled = false;
     await session.context();
     expect(first).toHaveBeenCalledTimes(1);
     expect(first).toHaveBeenLastCalledWith(1);
     enabled = true;
     await session.context();
+    expect(session.session.generatedUi).not.toBe(grant);
     const late = vi.fn();
     session.subscribeGeneratedUiRevocation(late);
     expect(late).toHaveBeenCalledTimes(1);
@@ -5508,5 +5555,49 @@ describe('DaemonSessionClient clientId self-heal', () => {
     const secondWait = session.waitForEventStream(aborted.signal);
     aborted.abort(new DOMException('Cancelled', 'AbortError'));
     await expect(secondWait).rejects.toThrow('Cancelled');
+  });
+
+  it('forwards keepalive on detach({ keepalive: true }) while keeping default detach() unchanged', async () => {
+    const fetchInits: Array<{ url: string; init: RequestInit | undefined }> =
+      [];
+    const fetchMock: typeof globalThis.fetch = async (input, init) => {
+      fetchInits.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        init,
+      });
+      return new Response(null, { status: 204 });
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchMock,
+    });
+    const detachSpy = vi.spyOn(client, 'detachSession');
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'sa-detach-1',
+        workspaceCwd: '',
+        attached: true,
+        clientId: 'client-sa-1',
+      },
+    });
+
+    await session.detach();
+    expect(detachSpy).toHaveBeenLastCalledWith(
+      'sa-detach-1',
+      'client-sa-1',
+      undefined,
+    );
+    expect(fetchInits[0]?.url).toBe('http://daemon/session/sa-detach-1/detach');
+    expect(fetchInits[0]?.init?.keepalive).toBeUndefined();
+    expect(fetchInits[0]?.init?.signal).toBeDefined();
+
+    await session.detach({ keepalive: true });
+    expect(detachSpy).toHaveBeenLastCalledWith('sa-detach-1', 'client-sa-1', {
+      keepalive: true,
+    });
+    expect(fetchInits[1]?.url).toBe('http://daemon/session/sa-detach-1/detach');
+    expect(fetchInits[1]?.init?.keepalive).toBe(true);
+    expect(fetchInits[1]?.init?.signal).toBeUndefined();
   });
 });

@@ -8,6 +8,8 @@ import { LIVE_MESSAGES_EN } from './live/messages';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages';
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript';
+import { getTranslator } from './i18n';
+import { ZH } from './i18n-zh-cn';
 
 const DIST_DIR = resolve(__dirname, '../dist');
 const DIST_PATH = resolve(DIST_DIR, 'index.js');
@@ -720,6 +722,13 @@ describe('build artifact — transcript entry (#11031)', () => {
   // without the interactive shell. Nothing here is enforced by tree shaking:
   // the package root injects its stylesheet as a top-level side effect, which
   // no bundler can drop, so the boundary has to be a real entry point.
+  it('excludes strict daemon hooks from the transcript', () => {
+    const bundle = readTranscriptBundle();
+    expect(bundle).not.toContain('useDaemonActions must be used within');
+    expect(bundle).not.toContain('useDaemonConnection must be used within');
+    expect(bundle).not.toContain('useDaemonWorkspace must be used within');
+  });
+
   it('does not pull the editor stack into the transcript entry', () => {
     // Import specifiers of externals survive minification verbatim, so their
     // absence is a reliable signal that the module never entered the graph.
@@ -816,6 +825,33 @@ describe('build artifact — transcript entry (#11031)', () => {
     }
   });
 
+  it('keeps mobile local-files blocker copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    const interactive = readPackageJavascript();
+    const en = getTranslator('en');
+    for (const key of [
+      'localFiles.blocker.mobileUnsupported',
+      'localFiles.blocker.mobileInsecureContext',
+    ] as const) {
+      expect(transcript).not.toContain(`"${key}"`);
+      expect(transcript).not.toContain(`'${key}'`);
+      expect(interactive).toContain(key);
+      const values = [en(key), ZH[key]].filter(
+        (value): value is string => typeof value === 'string',
+      );
+      expect(values).toHaveLength(2);
+      for (const value of values) {
+        expect(value).not.toBe(key);
+        expect(transcript).not.toContain(value);
+        expect(interactive).toContain(value);
+      }
+    }
+    // The desktop insecure-context entry shares the catalog, so its presence
+    // shows the absence above is the transcript prune rather than a missing
+    // local-files dictionary.
+    expect(transcript).toContain('localFiles.blocker.insecureContext');
+  });
+
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();
@@ -894,6 +930,18 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('Open System Settings → Notifications.');
     expect(interactive).toContain('浏览器（Chrome');
     expect(interactive).toContain('افتح إعدادات النظام ← الإشعارات.');
+  });
+
+  it('keeps read-aloud strings and controls in the interactive entry only', () => {
+    const js = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    expect(js).not.toContain('readAloud.');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('readAloud.play');
+    expect(interactive).toContain('readAloud.settings.localOnly');
+    expect(interactive).toContain('Прочитать вслух');
   });
 
   it('keeps interactive-only Arabic copy out of the transcript entry', () => {
@@ -1046,6 +1094,43 @@ describe('build artifact — transcript entry (#11031)', () => {
       expect(rules[preflightIndex]?.selectors).toContain(':scope ::backdrop');
       expect(katexIndex).toBeGreaterThan(preflightIndex);
     }
+  });
+
+  it('keeps the table-controls transcript stub mapped and its English lookups resolvable', () => {
+    // EnhancedMarkdownTable stays in the transcript bundle, so emptying the
+    // English catalog too would render `markdownTable.controls.*` literally.
+    const config = readFileSync(
+      resolve(__dirname, '../vite.lib.config.ts'),
+      'utf8',
+    );
+    expect(config).toContain(
+      "'./client/components/messages/markdown-table-controls-messages.ts'",
+    );
+    expect(config).toContain(
+      "'./client/components/messages/markdown-table-controls-messages.transcript-stub.ts'",
+    );
+
+    const transcript = readTranscriptBundle();
+    for (const value of [
+      'Search table',
+      'No rows match the search.',
+      'Clear all filters',
+    ]) {
+      expect(transcript).toContain(value);
+    }
+    // The other locales stay out of every exported document.
+    expect(transcript).not.toContain('搜索表格…');
+    expect(transcript).not.toContain('沒有符合搜尋條件的行。');
+    expect(transcript).not.toContain('ابحث في الجدول…');
+    // Each stub pair needs its own two-item array: a merged entry destructures
+    // only the first pair and silently leaves the other module unstubbed.
+    expect(transcript).not.toContain(
+      'Fold sub-sessions under their parent session within each workspace',
+    );
+
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('搜索表格…');
+    expect(interactive).toContain('Нет строк, соответствующих поиску.');
   });
 
   it('keeps all eight CI zero-daemon bundle-gate markers alive in the built daemon package', () => {

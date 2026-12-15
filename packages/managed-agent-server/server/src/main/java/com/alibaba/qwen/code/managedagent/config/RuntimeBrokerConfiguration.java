@@ -3,6 +3,8 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
@@ -39,6 +41,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 
+import java.net.http.HttpClient;
 import java.util.concurrent.CompletableFuture;
 
 @Configuration
@@ -66,14 +69,17 @@ public class RuntimeBrokerConfiguration {
             @Qualifier("managedAgentDataSource") DataSource dataSource, SecretProtector secretProtector,
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             ObjectProvider<ToolPublicationObjectStore> objects,
-            ObjectProvider<ManagedAgentSettings> settings) {
+            ObjectProvider<ManagedAgentSettings> settings,
+            ObjectProvider<ManagedTracer> tracer) {
         // Same bundle construction as JdbcManagedSessionStore: without session-resource
         // settings the bundle stays null and CSI admission keeps its fail-closed behavior.
         var sessionResourceSettings = settings.getIfAvailable();
-        return new JdbcRuntimeBindingRepository(dataSource, secretProtector,
+        var bindings = new JdbcRuntimeBindingRepository(dataSource, secretProtector,
                 sessionResourceSettings == null ? null
                         : new JdbcJournalPacks(
                                 jdbc, objects.getIfAvailable(), sessionResourceSettings));
+        bindings.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        return bindings;
     }
 
     @Bean
@@ -109,7 +115,9 @@ public class RuntimeBrokerConfiguration {
             SshWorkspaceService ssh,
             ManagedExtensionPackageService extensions,
             ManagedExtensionCommandVerifier extensionCommands,
-            ObjectProvider<ManagedTracer> tracer) {
+            ObjectProvider<ManagedTracer> tracer,
+            ObjectProvider<ActionParkingMetrics> actionParkingMetrics,
+            ObjectProvider<ManagedMetrics> metrics) {
         var broker = new EmbeddedRuntimeBroker(store, properties,
                 bindingRepository, sessionRepository, executionRepository,
                 workspaceExecutionStore, publications.getIfAvailable(),
@@ -117,6 +125,9 @@ public class RuntimeBrokerConfiguration {
         broker.configureExtensions(extensions);
         broker.service().configureExtensionCommandVerifier(extensionCommands);
         broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        broker.configureActionParkingMetrics(
+                actionParkingMetrics.getIfAvailable(() -> ActionParkingMetrics.NOOP));
+        broker.configureMetrics(metrics.getIfAvailable(() -> ManagedMetrics.NOOP));
         return broker;
     }
 
@@ -152,8 +163,10 @@ public class RuntimeBrokerConfiguration {
             ManagedAgentService sessions,
             RuntimeBrokerService broker,
             WorkspaceTerminalRelayService terminal,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
-        return new WorkspaceUserShellService(sessions, broker, terminal, json);
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            ObjectProvider<HttpClient> httpClient) {
+        return new WorkspaceUserShellService(sessions, broker, terminal, json,
+                httpClient.getIfAvailable());
     }
 
     @Bean

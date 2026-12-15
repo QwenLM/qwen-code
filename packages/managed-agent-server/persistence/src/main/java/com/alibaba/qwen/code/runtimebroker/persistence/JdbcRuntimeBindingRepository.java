@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcJournalPacks;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
@@ -66,6 +67,11 @@ public final class JdbcRuntimeBindingRepository
     private final Supplier<String> idSupplier;
     private final RuntimeBindingSessionRelease sessionRelease;
     private final JdbcJournalPacks journalPacks;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     public JdbcRuntimeBindingRepository(DataSource dataSource,
             SecretProtector secretProtector) {
@@ -250,22 +256,18 @@ public final class JdbcRuntimeBindingRepository
             if (!binding.getRequest().getScope().equals(scope)) {
                 throw new IllegalArgumentException("Session scope differs from binding");
             }
+            if (!existingOnly) {
+                return JdbcRuntimeSessionRepository.insertOrFindShared(connection, candidate);
+            }
             RuntimeSessionRecord existing = JdbcRuntimeSessionRepository.selectSession(
                     connection, scope, candidate.getRuntimeSessionId(), true);
-            if (existing != null) {
-                if (!existing.sameIdentity(candidate)) {
-                    throw new IllegalArgumentException("Session identity differs");
-                }
-                if (existingOnly && existing.getState() != RuntimeSessionRecord.State.READY) {
-                    throw new RuntimeBrokerException(409, "runtime_session_not_ready", "Runtime Session is not ready", false);
-                }
-                return existing;
+            if (existing != null && !existing.sameIdentity(candidate)) {
+                throw new IllegalArgumentException("Session identity differs");
             }
-            if (existingOnly) {
+            if (existing == null || existing.getState() != RuntimeSessionRecord.State.READY) {
                 throw new RuntimeBrokerException(409, "runtime_session_not_ready", "Runtime Session is not ready", false);
             }
-            JdbcRuntimeSessionRepository.insertSession(connection, candidate);
-            return candidate;
+            return existing;
         });
     }
 
@@ -288,16 +290,7 @@ public final class JdbcRuntimeBindingRepository
             RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, candidate.getSession().getHarnessSessionId(),
                     scope.getLifecycleAuthority(),
                     fence(HarnessOwnership.sharesRuntimeSessions(binding.getRequest()), HarnessFence.RETIREMENT));
-            RuntimeSessionRecord existing = JdbcRuntimeSessionRepository.selectSession(
-                    connection, scope, candidate.getRuntimeSessionId(), true);
-            if (existing != null) {
-                if (!existing.sameIdentity(candidate)) {
-                    throw new IllegalArgumentException("Session identity differs");
-                }
-                return existing;
-            }
-            JdbcRuntimeSessionRepository.insertSession(connection, candidate);
-            return candidate;
+            return JdbcRuntimeSessionRepository.insertOrFindShared(connection, candidate);
         });
     }
 
@@ -348,7 +341,7 @@ public final class JdbcRuntimeBindingRepository
                         if (receipt != null) {
                             return receipt;
                         }
-                        ToolExecutionRows.insertExecution(connection, candidate);
+                        ToolExecutionRows.insertExecution(connection, candidate, tracer.currentContext().orElse(null));
                         return candidate;
                     });
         } catch (IllegalStateException failure) {

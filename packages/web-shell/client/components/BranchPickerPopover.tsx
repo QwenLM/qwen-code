@@ -33,6 +33,14 @@ import {
   FileDiffIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
+import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
+import {
+  isCoarsePointerDevice,
+  MODEL_SHEET_QUERY,
+} from '../hooks/useIsTouchComposer';
+import { Button } from './ui/button';
+import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { validateBranchName } from './GitModePopover';
 import { deriveStatus, hasComputedTreeSummary } from './GitBranchIndicator';
@@ -40,6 +48,12 @@ import { getShadowAwareActiveElement } from '../utils/dom';
 import { CONFUSABLE_PROTOTYPES } from '../utils/unicodeConfusables';
 import { remoteNameSkeleton } from '../utils/remote-name-skeleton';
 import styles from './BranchPickerPopover.module.css';
+
+// Stay above WorkspaceDetailsTooltip's popover (z = --web-shell-popover-z-index)
+// while open, then drop behind modal dialogs during the closing animation so
+// Commit / Worktrees / Diff dialogs handed off from the sheet are interactive.
+const BRANCH_PICKER_SHEET_Z_CLASS =
+  'z-[calc(var(--web-shell-popover-z-index,1000)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)]';
 
 // The daemon's stash/force pull flows chain git commands, each with its own
 // 30s budget. The stash flow's worst case is 16 of them (guards, fetch,
@@ -548,6 +562,24 @@ export function BranchPickerPopover({
   const [removingName, setRemovingName] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const sheetBodyRef = useRef<HTMLDivElement>(null);
+  const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
+  const touchDevice = isCoarsePointerDevice();
+
+  // The sheet cancels Radix's mount autofocus and a coarse pointer skips the
+  // search-input focus, so without this the modal would open with focus still
+  // on the composer behind it. Focus a non-editable container only when focus
+  // has not already landed inside the sheet (e.g. a narrow fine-pointer window
+  // where search autoFocus ran on mount).
+  useEffect(() => {
+    if (!mobileSheet || !open) return;
+    queueMicrotask(() => {
+      const body = sheetBodyRef.current;
+      if (!body) return;
+      const active = getShadowAwareActiveElement(body);
+      if (!active || !body.contains(active)) body.focus();
+    });
+  }, [mobileSheet, open]);
   // Focus target when leaving the remotes view, so the view switch does not
   // drop keyboard focus to document.body.
   const manageRemotesRef = useRef<HTMLButtonElement>(null);
@@ -741,7 +773,9 @@ export function BranchPickerPopover({
     setConfirmDiscard(false);
     setPullBlockedDetail(null);
     setBlockedCheckoutRef(null);
-    setTimeout(() => searchRef.current?.focus(), 50);
+    if (!isCoarsePointerDevice()) {
+      setTimeout(() => searchRef.current?.focus(), 50);
+    }
   }, [open, scopeKey, fetchBranches, fetchStatus]);
 
   // The listing is fetched once on open. If a status the daemon computed
@@ -760,41 +794,7 @@ export function BranchPickerPopover({
     void fetchBranches();
   }, [open, data, effectiveStatus, listingFetchedAt, fetchBranches]);
 
-  // Radix's dismiss layer listens for Escape on the owner document in the
-  // capture phase and checks only `event.key === 'Escape'` (no IME guard),
-  // so a composition-cancelling Escape in the search/add inputs would both
-  // tear down the view (or the popover) and — via the layer's
-  // preventDefault — swallow the native composition cancel. Mask the key
-  // from the capture-phase listener and restore it before the event
-  // reaches the focused input, mirroring DialogShell.preserveImeEscape.
-  useEffect(() => {
-    if (!open) return;
-    const preserveImeEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        (!event.isComposing && event.keyCode !== 229)
-      ) {
-        return;
-      }
-      Object.defineProperty(event, 'key', {
-        configurable: true,
-        value: 'Process',
-      });
-      document.addEventListener(
-        'keydown',
-        (currentEvent) => {
-          if (currentEvent === event) Reflect.deleteProperty(event, 'key');
-        },
-        { capture: true, once: true },
-      );
-    };
-    window.addEventListener('keydown', preserveImeEscape, { capture: true });
-    return () => {
-      window.removeEventListener('keydown', preserveImeEscape, {
-        capture: true,
-      });
-    };
-  }, [open]);
+  usePreserveImeEscape(open);
 
   const showStatus = useCallback(
     (msg: string, type: 'info' | 'error' | 'success' | 'warning' = 'info') => {
@@ -1710,6 +1710,628 @@ export function BranchPickerPopover({
   const stashBusyKey = checkoutBlocked ? 'checkoutStash' : 'pullStash';
   const discardBusyKey = checkoutBlocked ? 'checkoutDiscard' : 'pullDiscard';
 
+  const handleEscapeKeyDown = (e: KeyboardEvent) => {
+    if (view === 'remotes') {
+      e.preventDefault();
+      if (confirmRemove !== null) setConfirmRemove(null);
+      else closeRemotes();
+    }
+  };
+
+  const pickerBody = (
+    <>
+      <div className={styles.searchWrap} data-vaul-no-drag>
+        <SearchIcon size={14} className={styles.searchIcon} />
+        <input
+          ref={searchRef}
+          className={styles.searchInput}
+          placeholder={
+            view === 'remotes'
+              ? t('branchPicker.remotes.searchPlaceholder')
+              : t('branchPicker.search')
+          }
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          autoComplete="off"
+          enterKeyHint="search"
+          data-testid={view === 'remotes' ? 'remotes-search' : undefined}
+        />
+      </div>
+
+      <div className={styles.list} data-vaul-no-drag>
+        {view === 'remotes' ? (
+          <RemotesView
+            remotes={filteredRemotes}
+            totalCount={remotes?.length ?? 0}
+            skeletonGroups={remoteSkeletonGroups}
+            loading={remotesLoading}
+            error={remotesError}
+            busyAction={busyAction}
+            removingName={removingName}
+            confirmRemove={confirmRemove}
+            onConfirmRemove={setConfirmRemove}
+            onRemove={(name) => void handleRemoteRemove(name)}
+            name={remoteName}
+            url={remoteUrl}
+            onNameChange={setRemoteName}
+            onUrlChange={setRemoteUrl}
+            onAdd={() => void handleRemoteAdd()}
+            onBack={closeRemotes}
+          />
+        ) : (
+          <>
+            {loading && (
+              <div className={styles.loading}>{t('branchPicker.loading')}</div>
+            )}
+            {error && <div className={styles.empty}>{error}</div>}
+
+            {!loading && !error && data && (
+              <>
+                {actionsVisible && (
+                  <>
+                    <button
+                      type="button"
+                      className={`${styles.actionItem} ${hints.pull?.tone === 'muted' ? styles.actionItemMuted : ''}`}
+                      disabled={!!busyAction || hints.pullDisabled}
+                      onClick={() => void handlePull()}
+                      data-testid="branch-picker-pull"
+                    >
+                      {busyAction === 'pull' ? (
+                        <Loader2Icon
+                          size={14}
+                          className={`${styles.actionIcon} ${styles.spin}`}
+                        />
+                      ) : (
+                        <ArrowDownToLineIcon
+                          size={14}
+                          className={styles.actionIcon}
+                        />
+                      )}
+                      <span className={styles.actionLabel}>
+                        {t('branchPicker.action.pull')}
+                      </span>
+                      <ActionHintLabel hint={hints.pull} />
+                    </button>
+                    {onOpenCommit && (
+                      <button
+                        type="button"
+                        className={`${styles.actionItem} ${hints.commit?.tone === 'muted' ? styles.actionItemMuted : ''}`}
+                        disabled={!!busyAction}
+                        onClick={() => {
+                          onOpenCommit();
+                          onOpenChange(false);
+                        }}
+                        data-testid="branch-picker-commit"
+                      >
+                        <GitCommitIcon
+                          size={14}
+                          className={styles.actionIcon}
+                        />
+                        <span className={styles.actionLabel}>
+                          {t('branchPicker.action.commit')}
+                        </span>
+                        <ActionHintLabel hint={hints.commit} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`${styles.actionItem} ${hints.push?.tone === 'muted' ? styles.actionItemMuted : ''}`}
+                      disabled={!!busyAction || hints.pushDisabled}
+                      onClick={() => void handlePush()}
+                      data-testid="branch-picker-push"
+                    >
+                      {busyAction === 'push' ? (
+                        <Loader2Icon
+                          size={14}
+                          className={`${styles.actionIcon} ${styles.spin}`}
+                        />
+                      ) : (
+                        <ArrowUpFromLineIcon
+                          size={14}
+                          className={styles.actionIcon}
+                        />
+                      )}
+                      <span className={styles.actionLabel}>
+                        {t('branchPicker.action.push')}
+                      </span>
+                      <ActionHintLabel hint={hints.push} />
+                    </button>
+                    {onOpenDiff && (
+                      <button
+                        type="button"
+                        className={styles.actionItem}
+                        onClick={() => {
+                          onOpenDiff();
+                          onOpenChange(false);
+                        }}
+                      >
+                        <FileDiffIcon size={14} className={styles.actionIcon} />
+                        <span className={styles.actionLabel}>
+                          {t('branchPicker.action.viewChanges')}
+                        </span>
+                      </button>
+                    )}
+                    {onOpenLog && (
+                      <button
+                        type="button"
+                        className={styles.actionItem}
+                        onClick={() => {
+                          onOpenLog();
+                          onOpenChange(false);
+                        }}
+                        data-testid="branch-picker-history"
+                      >
+                        <HistoryIcon size={14} className={styles.actionIcon} />
+                        <span className={styles.actionLabel}>
+                          {t('branchPicker.action.history')}
+                        </span>
+                      </button>
+                    )}
+
+                    <div className={styles.separator} />
+
+                    <button
+                      type="button"
+                      className={styles.actionItem}
+                      onClick={() => {
+                        setNewBranchMode(!newBranchMode);
+                        setCheckoutRefMode(false);
+                      }}
+                    >
+                      <PlusIcon size={14} className={styles.actionIcon} />
+                      <span className={styles.actionLabel}>
+                        {t('branchPicker.action.newBranch')}
+                      </span>
+                    </button>
+                    {newBranchMode && (
+                      <div className={styles.inlineInput}>
+                        <input
+                          className={`${styles.inlineInputField} ${
+                            newBranchName && !validateBranchName(newBranchName)
+                              ? styles.inlineInputFieldInvalid
+                              : ''
+                          }`}
+                          placeholder={t('branchPicker.newBranchPlaceholder')}
+                          value={newBranchName}
+                          onChange={(e) => setNewBranchName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleNewBranch();
+                            if (e.key === 'Escape') setNewBranchMode(false);
+                          }}
+                          autoFocus={!touchDevice}
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          autoComplete="off"
+                          enterKeyHint="done"
+                        />
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      className={styles.actionItem}
+                      onClick={() => {
+                        setCheckoutRefMode(!checkoutRefMode);
+                        setNewBranchMode(false);
+                      }}
+                    >
+                      <TagIcon size={14} className={styles.actionIcon} />
+                      <span className={styles.actionLabel}>
+                        {t('branchPicker.action.checkoutRef')}
+                      </span>
+                    </button>
+                    {checkoutRefMode && (
+                      <div className={styles.inlineInput}>
+                        <input
+                          className={styles.inlineInputField}
+                          placeholder={t('branchPicker.checkoutRefPlaceholder')}
+                          value={checkoutRefValue}
+                          onChange={(e) => setCheckoutRefValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleCheckoutRef();
+                            if (e.key === 'Escape') setCheckoutRefMode(false);
+                          }}
+                          autoFocus={!touchDevice}
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          autoComplete="off"
+                          enterKeyHint="done"
+                        />
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      ref={manageRemotesRef}
+                      className={styles.actionItem}
+                      disabled={!!busyAction}
+                      onClick={openRemotes}
+                      data-testid="branch-picker-manage-remotes"
+                    >
+                      <GlobeIcon size={14} className={styles.actionIcon} />
+                      <span className={styles.actionLabel}>
+                        {t('branchPicker.action.manageRemotes')}
+                      </span>
+                    </button>
+                    {onCreateWorktreeBranch &&
+                      gitSessionId !== undefined &&
+                      data?.detached && (
+                        <>
+                          <button
+                            type="button"
+                            className={styles.actionItem}
+                            disabled={!!busyAction}
+                            onClick={() =>
+                              setCreateBranchMode(!createBranchMode)
+                            }
+                            data-testid="branch-picker-create-branch"
+                          >
+                            <GitBranchIcon
+                              size={14}
+                              className={styles.actionIcon}
+                            />
+                            <span className={styles.actionLabel}>
+                              {t('branchPicker.action.createBranchHere')}
+                            </span>
+                          </button>
+                          {createBranchMode && (
+                            <div className={styles.inlineInput}>
+                              <input
+                                className={`${styles.inlineInputField} ${
+                                  createBranchValue.trim() &&
+                                  !validateBranchName(createBranchValue.trim())
+                                    ? styles.inlineInputFieldInvalid
+                                    : ''
+                                }`}
+                                placeholder={t(
+                                  'branchPicker.createBranchPlaceholder',
+                                )}
+                                value={createBranchValue}
+                                onChange={(e) =>
+                                  setCreateBranchValue(e.target.value)
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter')
+                                    void handleCreateWorktreeBranch();
+                                  if (e.key === 'Escape')
+                                    setCreateBranchMode(false);
+                                }}
+                                autoFocus={!touchDevice}
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                spellCheck={false}
+                                autoComplete="off"
+                                enterKeyHint="done"
+                                data-testid="branch-picker-create-branch-input"
+                              />
+                            </div>
+                          )}
+                        </>
+                      )}
+                    {onHandoff && (
+                      <>
+                        <button
+                          type="button"
+                          className={styles.actionItem}
+                          disabled={!!busyAction}
+                          onClick={() => void handleHandoff()}
+                          data-testid="branch-picker-handoff"
+                        >
+                          <ArrowLeftIcon
+                            size={14}
+                            className={styles.actionIcon}
+                          />
+                          <span className={styles.actionLabel}>
+                            {gitCwd
+                              ? t('branchPicker.action.handoffToLocal')
+                              : t('branchPicker.action.moveToWorktree')}
+                          </span>
+                        </button>
+                        {!gitCwd && (
+                          <ActionHintLabel
+                            block
+                            hint={{
+                              text: t('branchPicker.moveToWorktreeHint'),
+                              tone: 'info',
+                            }}
+                          />
+                        )}
+                      </>
+                    )}
+                    {onOpenWorktrees && (
+                      <button
+                        type="button"
+                        className={styles.actionItem}
+                        disabled={!!busyAction}
+                        onClick={() => {
+                          onOpenWorktrees();
+                          onOpenChange(false);
+                        }}
+                        data-testid="branch-picker-worktrees"
+                      >
+                        <FolderGit2Icon
+                          size={14}
+                          className={styles.actionIcon}
+                        />
+                        <span className={styles.actionLabel}>
+                          {t('branchPicker.action.worktrees')}
+                        </span>
+                      </button>
+                    )}
+
+                    <div className={styles.separator} />
+                  </>
+                )}
+
+                {filteredRecent.length > 0 && (
+                  <BranchSection
+                    label={t('branchPicker.section.recent')}
+                    sectionKey="recent"
+                    collapsed={collapsed.recent}
+                    onToggle={toggleSection}
+                  >
+                    {filteredRecent.map((name) => (
+                      <BranchItem
+                        key={name}
+                        name={name}
+                        isHead={name === data.head && !data.detached}
+                        onClick={() => void handleCheckout(name)}
+                      />
+                    ))}
+                  </BranchSection>
+                )}
+
+                <BranchSection
+                  label={t('branchPicker.section.local')}
+                  sectionKey="local"
+                  collapsed={collapsed.local}
+                  onToggle={toggleSection}
+                >
+                  {filteredLocal.length === 0 ? (
+                    <div className={styles.empty}>
+                      {t('branchPicker.noBranches')}
+                    </div>
+                  ) : (
+                    filteredLocal.map((b) => (
+                      <BranchItem
+                        key={b.name}
+                        name={b.name}
+                        isHead={b.isHead}
+                        ahead={b.ahead}
+                        behind={b.behind}
+                        upstream={b.upstream}
+                        onClick={() => void handleCheckout(b.name)}
+                      />
+                    ))
+                  )}
+                </BranchSection>
+
+                <BranchSection
+                  label={t('branchPicker.section.remote')}
+                  sectionKey="remote"
+                  collapsed={collapsed.remote}
+                  onToggle={toggleSection}
+                >
+                  {filteredRemote.length === 0 ? (
+                    <div className={styles.empty}>
+                      {t('branchPicker.noBranches')}
+                    </div>
+                  ) : (
+                    Array.from(remoteGroups.entries()).map(
+                      ([remote, branches]) => (
+                        <div key={remote}>
+                          <div className={styles.remoteGroupLabel}>
+                            {remote}
+                          </div>
+                          {branches.map((b) => {
+                            const slash = b.name.indexOf('/');
+                            const localName =
+                              slash > 0 ? b.name.slice(slash + 1) : b.name;
+                            return (
+                              <BranchItem
+                                key={b.name}
+                                name={localName}
+                                isHead={false}
+                                onClick={() => void handleCheckout(b.name)}
+                              />
+                            );
+                          })}
+                        </div>
+                      ),
+                    )
+                  )}
+                </BranchSection>
+
+                <BranchSection
+                  label={t('branchPicker.section.tags')}
+                  sectionKey="tags"
+                  collapsed={collapsed.tags}
+                  onToggle={toggleSection}
+                >
+                  {filteredTags.length === 0 ? (
+                    <div className={styles.empty}>
+                      {t('branchPicker.noTags')}
+                    </div>
+                  ) : (
+                    filteredTags.map((tg) => (
+                      <button
+                        key={tg.name}
+                        type="button"
+                        className={styles.item}
+                        onClick={() =>
+                          void handleCheckout(`refs/tags/${tg.name}`)
+                        }
+                      >
+                        <TagIcon size={13} className={styles.itemIcon} />
+                        <span className={styles.itemName}>{tg.name}</span>
+                      </button>
+                    ))
+                  )}
+                </BranchSection>
+              </>
+            )}
+          </>
+        )}
+      </div>
+
+      {pullBlocked ? (
+        <div className={styles.pullBlocked}>
+          <div className={styles.pullBlockedMessage}>
+            {pullBlockedDetail ??
+              t(
+                checkoutBlocked
+                  ? 'branchPicker.checkoutBlocked'
+                  : 'branchPicker.pullBlocked',
+              )}
+          </div>
+          {confirmDiscard ? (
+            <>
+              <div className={styles.pullBlockedHint}>
+                {t('branchPicker.pullDiscardConfirm')}
+              </div>
+              <div className={styles.pullBlockedActions}>
+                <button
+                  type="button"
+                  className={`${styles.pullBlockedButton} ${styles.pullBlockedButtonDanger}`}
+                  disabled={!!busyAction}
+                  onClick={() => void runDiscardResolution()}
+                >
+                  {busyAction === discardBusyKey && (
+                    <Loader2Icon size={13} className={styles.spin} />
+                  )}
+                  {t(
+                    checkoutBlocked
+                      ? 'branchPicker.checkoutDiscardGo'
+                      : 'branchPicker.pullDiscardGo',
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className={styles.pullBlockedButton}
+                  disabled={!!busyAction}
+                  onClick={() => setConfirmDiscard(false)}
+                >
+                  {t('branchPicker.cancel')}
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className={styles.pullBlockedActions}>
+              <button
+                type="button"
+                className={styles.pullBlockedButton}
+                disabled={!!busyAction}
+                onClick={() => void runStashResolution()}
+              >
+                {busyAction === stashBusyKey ? (
+                  <Loader2Icon size={13} className={styles.spin} />
+                ) : (
+                  <ArrowDownToLineIcon size={13} />
+                )}
+                {t(
+                  checkoutBlocked
+                    ? 'branchPicker.checkoutStash'
+                    : 'branchPicker.pullStash',
+                )}
+              </button>
+              {pullBlockedDetail === null && (
+                <button
+                  type="button"
+                  className={`${styles.pullBlockedButton} ${styles.pullBlockedButtonDanger}`}
+                  disabled={!!busyAction}
+                  onClick={() => setConfirmDiscard(true)}
+                >
+                  {t(
+                    checkoutBlocked
+                      ? 'branchPicker.checkoutDiscard'
+                      : 'branchPicker.pullDiscard',
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.pullBlockedButton}
+                disabled={!!busyAction}
+                onClick={() => clearPullPanel()}
+              >
+                {t('branchPicker.cancel')}
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        statusMsg && (
+          <div
+            className={`${styles.statusBar} ${
+              statusType === 'error'
+                ? styles.statusBarError
+                : statusType === 'success'
+                  ? styles.statusBarSuccess
+                  : statusType === 'warning'
+                    ? styles.statusBarWarning
+                    : ''
+            }`}
+          >
+            {statusMsg}
+          </div>
+        )
+      )}
+    </>
+  );
+
+  if (mobileSheet) {
+    return (
+      <Drawer
+        open={open}
+        onOpenChange={onOpenChange}
+        shouldScaleBackground={false}
+      >
+        <DrawerTrigger asChild>{children}</DrawerTrigger>
+        <DrawerContent
+          ref={contentRef}
+          aria-describedby={undefined}
+          data-web-shell-branch-picker-sheet
+          overlayProps={{ className: BRANCH_PICKER_SHEET_Z_CLASS }}
+          // Override vaul's runtime-injected unlayered `[data-vaul-drawer]{touch-action:none}`
+          // so native vertical touch scrolling works inside the sheet on iOS/Android.
+          style={{ touchAction: 'pan-y' }}
+          className={`${BRANCH_PICKER_SHEET_Z_CLASS} ${styles.sheet} max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]`}
+          onClick={(e) => e.stopPropagation()}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onEscapeKeyDown={handleEscapeKeyDown}
+        >
+          <DrawerTitle className="sr-only">
+            {view === 'remotes'
+              ? t('branchPicker.remotes.title')
+              : t('branchPicker.search')}
+          </DrawerTitle>
+          <div
+            ref={sheetBodyRef}
+            tabIndex={-1}
+            className={styles.sheetBody}
+            data-vaul-no-drag
+          >
+            {pickerBody}
+          </div>
+          <div className={styles.sheetFooter}>
+            <Button
+              className="w-full"
+              data-web-shell-branch-picker-sheet-done
+              onClick={() => onOpenChange(false)}
+            >
+              {t('common.done')}
+            </Button>
+          </div>
+        </DrawerContent>
+      </Drawer>
+    );
+  }
+
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
@@ -1737,570 +2359,9 @@ export function BranchPickerPopover({
         // armed remove confirm gets its own tier first: the universal
         // cancel disarms the destructive confirm instead of throwing the
         // user out of the view.
-        onEscapeKeyDown={(e) => {
-          if (view === 'remotes') {
-            e.preventDefault();
-            if (confirmRemove !== null) setConfirmRemove(null);
-            else closeRemotes();
-          }
-        }}
+        onEscapeKeyDown={handleEscapeKeyDown}
       >
-        <div className={styles.searchWrap}>
-          <SearchIcon size={14} className={styles.searchIcon} />
-          <input
-            ref={searchRef}
-            className={styles.searchInput}
-            placeholder={
-              view === 'remotes'
-                ? t('branchPicker.remotes.searchPlaceholder')
-                : t('branchPicker.search')
-            }
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            data-testid={view === 'remotes' ? 'remotes-search' : undefined}
-          />
-        </div>
-
-        <div className={styles.list}>
-          {view === 'remotes' ? (
-            <RemotesView
-              remotes={filteredRemotes}
-              totalCount={remotes?.length ?? 0}
-              skeletonGroups={remoteSkeletonGroups}
-              loading={remotesLoading}
-              error={remotesError}
-              busyAction={busyAction}
-              removingName={removingName}
-              confirmRemove={confirmRemove}
-              onConfirmRemove={setConfirmRemove}
-              onRemove={(name) => void handleRemoteRemove(name)}
-              name={remoteName}
-              url={remoteUrl}
-              onNameChange={setRemoteName}
-              onUrlChange={setRemoteUrl}
-              onAdd={() => void handleRemoteAdd()}
-              onBack={closeRemotes}
-            />
-          ) : (
-            <>
-              {loading && (
-                <div className={styles.loading}>
-                  {t('branchPicker.loading')}
-                </div>
-              )}
-              {error && <div className={styles.empty}>{error}</div>}
-
-              {!loading && !error && data && (
-                <>
-                  {actionsVisible && (
-                    <>
-                      <button
-                        type="button"
-                        className={`${styles.actionItem} ${hints.pull?.tone === 'muted' ? styles.actionItemMuted : ''}`}
-                        disabled={!!busyAction || hints.pullDisabled}
-                        onClick={() => void handlePull()}
-                        data-testid="branch-picker-pull"
-                      >
-                        {busyAction === 'pull' ? (
-                          <Loader2Icon
-                            size={14}
-                            className={`${styles.actionIcon} ${styles.spin}`}
-                          />
-                        ) : (
-                          <ArrowDownToLineIcon
-                            size={14}
-                            className={styles.actionIcon}
-                          />
-                        )}
-                        <span className={styles.actionLabel}>
-                          {t('branchPicker.action.pull')}
-                        </span>
-                        <ActionHintLabel hint={hints.pull} />
-                      </button>
-                      {onOpenCommit && (
-                        <button
-                          type="button"
-                          className={`${styles.actionItem} ${hints.commit?.tone === 'muted' ? styles.actionItemMuted : ''}`}
-                          disabled={!!busyAction}
-                          onClick={() => {
-                            onOpenCommit();
-                            onOpenChange(false);
-                          }}
-                          data-testid="branch-picker-commit"
-                        >
-                          <GitCommitIcon
-                            size={14}
-                            className={styles.actionIcon}
-                          />
-                          <span className={styles.actionLabel}>
-                            {t('branchPicker.action.commit')}
-                          </span>
-                          <ActionHintLabel hint={hints.commit} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className={`${styles.actionItem} ${hints.push?.tone === 'muted' ? styles.actionItemMuted : ''}`}
-                        disabled={!!busyAction || hints.pushDisabled}
-                        onClick={() => void handlePush()}
-                        data-testid="branch-picker-push"
-                      >
-                        {busyAction === 'push' ? (
-                          <Loader2Icon
-                            size={14}
-                            className={`${styles.actionIcon} ${styles.spin}`}
-                          />
-                        ) : (
-                          <ArrowUpFromLineIcon
-                            size={14}
-                            className={styles.actionIcon}
-                          />
-                        )}
-                        <span className={styles.actionLabel}>
-                          {t('branchPicker.action.push')}
-                        </span>
-                        <ActionHintLabel hint={hints.push} />
-                      </button>
-                      {onOpenDiff && (
-                        <button
-                          type="button"
-                          className={styles.actionItem}
-                          onClick={() => {
-                            onOpenDiff();
-                            onOpenChange(false);
-                          }}
-                        >
-                          <FileDiffIcon
-                            size={14}
-                            className={styles.actionIcon}
-                          />
-                          <span className={styles.actionLabel}>
-                            {t('branchPicker.action.viewChanges')}
-                          </span>
-                        </button>
-                      )}
-                      {onOpenLog && (
-                        <button
-                          type="button"
-                          className={styles.actionItem}
-                          onClick={() => {
-                            onOpenLog();
-                            onOpenChange(false);
-                          }}
-                          data-testid="branch-picker-history"
-                        >
-                          <HistoryIcon
-                            size={14}
-                            className={styles.actionIcon}
-                          />
-                          <span className={styles.actionLabel}>
-                            {t('branchPicker.action.history')}
-                          </span>
-                        </button>
-                      )}
-
-                      <div className={styles.separator} />
-
-                      <button
-                        type="button"
-                        className={styles.actionItem}
-                        onClick={() => {
-                          setNewBranchMode(!newBranchMode);
-                          setCheckoutRefMode(false);
-                        }}
-                      >
-                        <PlusIcon size={14} className={styles.actionIcon} />
-                        <span className={styles.actionLabel}>
-                          {t('branchPicker.action.newBranch')}
-                        </span>
-                      </button>
-                      {newBranchMode && (
-                        <div className={styles.inlineInput}>
-                          <input
-                            className={`${styles.inlineInputField} ${
-                              newBranchName &&
-                              !validateBranchName(newBranchName)
-                                ? styles.inlineInputFieldInvalid
-                                : ''
-                            }`}
-                            placeholder={t('branchPicker.newBranchPlaceholder')}
-                            value={newBranchName}
-                            onChange={(e) => setNewBranchName(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') void handleNewBranch();
-                              if (e.key === 'Escape') setNewBranchMode(false);
-                            }}
-                            autoFocus
-                          />
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        className={styles.actionItem}
-                        onClick={() => {
-                          setCheckoutRefMode(!checkoutRefMode);
-                          setNewBranchMode(false);
-                        }}
-                      >
-                        <TagIcon size={14} className={styles.actionIcon} />
-                        <span className={styles.actionLabel}>
-                          {t('branchPicker.action.checkoutRef')}
-                        </span>
-                      </button>
-                      {checkoutRefMode && (
-                        <div className={styles.inlineInput}>
-                          <input
-                            className={styles.inlineInputField}
-                            placeholder={t(
-                              'branchPicker.checkoutRefPlaceholder',
-                            )}
-                            value={checkoutRefValue}
-                            onChange={(e) =>
-                              setCheckoutRefValue(e.target.value)
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') void handleCheckoutRef();
-                              if (e.key === 'Escape') setCheckoutRefMode(false);
-                            }}
-                            autoFocus
-                          />
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        ref={manageRemotesRef}
-                        className={styles.actionItem}
-                        disabled={!!busyAction}
-                        onClick={openRemotes}
-                        data-testid="branch-picker-manage-remotes"
-                      >
-                        <GlobeIcon size={14} className={styles.actionIcon} />
-                        <span className={styles.actionLabel}>
-                          {t('branchPicker.action.manageRemotes')}
-                        </span>
-                      </button>
-                      {onCreateWorktreeBranch &&
-                        gitSessionId !== undefined &&
-                        data?.detached && (
-                          <>
-                            <button
-                              type="button"
-                              className={styles.actionItem}
-                              disabled={!!busyAction}
-                              onClick={() =>
-                                setCreateBranchMode(!createBranchMode)
-                              }
-                              data-testid="branch-picker-create-branch"
-                            >
-                              <GitBranchIcon
-                                size={14}
-                                className={styles.actionIcon}
-                              />
-                              <span className={styles.actionLabel}>
-                                {t('branchPicker.action.createBranchHere')}
-                              </span>
-                            </button>
-                            {createBranchMode && (
-                              <div className={styles.inlineInput}>
-                                <input
-                                  className={`${styles.inlineInputField} ${
-                                    createBranchValue.trim() &&
-                                    !validateBranchName(
-                                      createBranchValue.trim(),
-                                    )
-                                      ? styles.inlineInputFieldInvalid
-                                      : ''
-                                  }`}
-                                  placeholder={t(
-                                    'branchPicker.createBranchPlaceholder',
-                                  )}
-                                  value={createBranchValue}
-                                  onChange={(e) =>
-                                    setCreateBranchValue(e.target.value)
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter')
-                                      void handleCreateWorktreeBranch();
-                                    if (e.key === 'Escape')
-                                      setCreateBranchMode(false);
-                                  }}
-                                  autoFocus
-                                  data-testid="branch-picker-create-branch-input"
-                                />
-                              </div>
-                            )}
-                          </>
-                        )}
-                      {onHandoff && (
-                        <>
-                          <button
-                            type="button"
-                            className={styles.actionItem}
-                            disabled={!!busyAction}
-                            onClick={() => void handleHandoff()}
-                            data-testid="branch-picker-handoff"
-                          >
-                            <ArrowLeftIcon
-                              size={14}
-                              className={styles.actionIcon}
-                            />
-                            <span className={styles.actionLabel}>
-                              {gitCwd
-                                ? t('branchPicker.action.handoffToLocal')
-                                : t('branchPicker.action.moveToWorktree')}
-                            </span>
-                          </button>
-                          {!gitCwd && (
-                            <ActionHintLabel
-                              block
-                              hint={{
-                                text: t('branchPicker.moveToWorktreeHint'),
-                                tone: 'info',
-                              }}
-                            />
-                          )}
-                        </>
-                      )}
-                      {onOpenWorktrees && (
-                        <button
-                          type="button"
-                          className={styles.actionItem}
-                          disabled={!!busyAction}
-                          onClick={() => {
-                            onOpenWorktrees();
-                            onOpenChange(false);
-                          }}
-                          data-testid="branch-picker-worktrees"
-                        >
-                          <FolderGit2Icon
-                            size={14}
-                            className={styles.actionIcon}
-                          />
-                          <span className={styles.actionLabel}>
-                            {t('branchPicker.action.worktrees')}
-                          </span>
-                        </button>
-                      )}
-
-                      <div className={styles.separator} />
-                    </>
-                  )}
-
-                  {filteredRecent.length > 0 && (
-                    <BranchSection
-                      label={t('branchPicker.section.recent')}
-                      sectionKey="recent"
-                      collapsed={collapsed.recent}
-                      onToggle={toggleSection}
-                    >
-                      {filteredRecent.map((name) => (
-                        <BranchItem
-                          key={name}
-                          name={name}
-                          isHead={name === data.head && !data.detached}
-                          onClick={() => void handleCheckout(name)}
-                        />
-                      ))}
-                    </BranchSection>
-                  )}
-
-                  <BranchSection
-                    label={t('branchPicker.section.local')}
-                    sectionKey="local"
-                    collapsed={collapsed.local}
-                    onToggle={toggleSection}
-                  >
-                    {filteredLocal.length === 0 ? (
-                      <div className={styles.empty}>
-                        {t('branchPicker.noBranches')}
-                      </div>
-                    ) : (
-                      filteredLocal.map((b) => (
-                        <BranchItem
-                          key={b.name}
-                          name={b.name}
-                          isHead={b.isHead}
-                          ahead={b.ahead}
-                          behind={b.behind}
-                          upstream={b.upstream}
-                          onClick={() => void handleCheckout(b.name)}
-                        />
-                      ))
-                    )}
-                  </BranchSection>
-
-                  <BranchSection
-                    label={t('branchPicker.section.remote')}
-                    sectionKey="remote"
-                    collapsed={collapsed.remote}
-                    onToggle={toggleSection}
-                  >
-                    {filteredRemote.length === 0 ? (
-                      <div className={styles.empty}>
-                        {t('branchPicker.noBranches')}
-                      </div>
-                    ) : (
-                      Array.from(remoteGroups.entries()).map(
-                        ([remote, branches]) => (
-                          <div key={remote}>
-                            <div className={styles.remoteGroupLabel}>
-                              {remote}
-                            </div>
-                            {branches.map((b) => {
-                              const slash = b.name.indexOf('/');
-                              const localName =
-                                slash > 0 ? b.name.slice(slash + 1) : b.name;
-                              return (
-                                <BranchItem
-                                  key={b.name}
-                                  name={localName}
-                                  isHead={false}
-                                  onClick={() => void handleCheckout(b.name)}
-                                />
-                              );
-                            })}
-                          </div>
-                        ),
-                      )
-                    )}
-                  </BranchSection>
-
-                  <BranchSection
-                    label={t('branchPicker.section.tags')}
-                    sectionKey="tags"
-                    collapsed={collapsed.tags}
-                    onToggle={toggleSection}
-                  >
-                    {filteredTags.length === 0 ? (
-                      <div className={styles.empty}>
-                        {t('branchPicker.noTags')}
-                      </div>
-                    ) : (
-                      filteredTags.map((tg) => (
-                        <button
-                          key={tg.name}
-                          type="button"
-                          className={styles.item}
-                          onClick={() =>
-                            void handleCheckout(`refs/tags/${tg.name}`)
-                          }
-                        >
-                          <TagIcon size={13} className={styles.itemIcon} />
-                          <span className={styles.itemName}>{tg.name}</span>
-                        </button>
-                      ))
-                    )}
-                  </BranchSection>
-                </>
-              )}
-            </>
-          )}
-        </div>
-
-        {pullBlocked ? (
-          <div className={styles.pullBlocked}>
-            <div className={styles.pullBlockedMessage}>
-              {pullBlockedDetail ??
-                t(
-                  checkoutBlocked
-                    ? 'branchPicker.checkoutBlocked'
-                    : 'branchPicker.pullBlocked',
-                )}
-            </div>
-            {confirmDiscard ? (
-              <>
-                <div className={styles.pullBlockedHint}>
-                  {t('branchPicker.pullDiscardConfirm')}
-                </div>
-                <div className={styles.pullBlockedActions}>
-                  <button
-                    type="button"
-                    className={`${styles.pullBlockedButton} ${styles.pullBlockedButtonDanger}`}
-                    disabled={!!busyAction}
-                    onClick={() => void runDiscardResolution()}
-                  >
-                    {busyAction === discardBusyKey && (
-                      <Loader2Icon size={13} className={styles.spin} />
-                    )}
-                    {t(
-                      checkoutBlocked
-                        ? 'branchPicker.checkoutDiscardGo'
-                        : 'branchPicker.pullDiscardGo',
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.pullBlockedButton}
-                    disabled={!!busyAction}
-                    onClick={() => setConfirmDiscard(false)}
-                  >
-                    {t('branchPicker.cancel')}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div className={styles.pullBlockedActions}>
-                <button
-                  type="button"
-                  className={styles.pullBlockedButton}
-                  disabled={!!busyAction}
-                  onClick={() => void runStashResolution()}
-                >
-                  {busyAction === stashBusyKey ? (
-                    <Loader2Icon size={13} className={styles.spin} />
-                  ) : (
-                    <ArrowDownToLineIcon size={13} />
-                  )}
-                  {t(
-                    checkoutBlocked
-                      ? 'branchPicker.checkoutStash'
-                      : 'branchPicker.pullStash',
-                  )}
-                </button>
-                {pullBlockedDetail === null && (
-                  <button
-                    type="button"
-                    className={`${styles.pullBlockedButton} ${styles.pullBlockedButtonDanger}`}
-                    disabled={!!busyAction}
-                    onClick={() => setConfirmDiscard(true)}
-                  >
-                    {t(
-                      checkoutBlocked
-                        ? 'branchPicker.checkoutDiscard'
-                        : 'branchPicker.pullDiscard',
-                    )}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={styles.pullBlockedButton}
-                  disabled={!!busyAction}
-                  onClick={() => clearPullPanel()}
-                >
-                  {t('branchPicker.cancel')}
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          statusMsg && (
-            <div
-              className={`${styles.statusBar} ${
-                statusType === 'error'
-                  ? styles.statusBarError
-                  : statusType === 'success'
-                    ? styles.statusBarSuccess
-                    : statusType === 'warning'
-                      ? styles.statusBarWarning
-                      : ''
-              }`}
-            >
-              {statusMsg}
-            </div>
-          )
-        )}
+        {pickerBody}
       </PopoverContent>
     </Popover>
   );
@@ -2453,6 +2514,8 @@ function RemotesView({
 }) {
   const { t } = useI18n();
   const backRef = useRef<HTMLButtonElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
   // The view replaces the branch list, so focus must land inside it rather
   // than on the unmounted rows' former position (document.body).
   useEffect(() => {
@@ -2726,6 +2789,7 @@ function RemotesView({
           )}
           <div className={styles.addRemoteForm} data-testid="remote-add-form">
             <input
+              ref={nameInputRef}
               className={styles.inlineInputField}
               placeholder={t('branchPicker.remotes.namePlaceholder')}
               value={name}
@@ -2737,13 +2801,24 @@ function RemotesView({
                 // still false — the house guard shape).
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)
                   return;
-                if (e.key === 'Enter' && name.trim() && url.trim()) onAdd();
+                if (e.key !== 'Enter') return;
+                if (name.trim() && url.trim()) {
+                  onAdd();
+                  return;
+                }
+                // The key is labelled Next, so it must advance to the URL
+                // field rather than do nothing while that field is blank.
+                if (name.trim()) urlInputRef.current?.focus();
               }}
               spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
               autoComplete="off"
+              enterKeyHint="next"
               data-testid="remote-add-name"
             />
             <input
+              ref={urlInputRef}
               className={styles.inlineInputField}
               placeholder={t('branchPicker.remotes.urlPlaceholder')}
               value={url}
@@ -2752,10 +2827,18 @@ function RemotesView({
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)
                   return;
-                if (e.key === 'Enter' && name.trim() && url.trim()) onAdd();
+                if (e.key !== 'Enter') return;
+                if (name.trim() && url.trim()) {
+                  onAdd();
+                } else if (url.trim() && !name.trim()) {
+                  nameInputRef.current?.focus();
+                }
               }}
               spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
               autoComplete="off"
+              enterKeyHint="done"
               data-testid="remote-add-url"
             />
             <button

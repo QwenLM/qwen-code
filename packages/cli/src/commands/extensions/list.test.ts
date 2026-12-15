@@ -10,6 +10,11 @@ import { t } from '../../i18n/index.js';
 import yargs from 'yargs';
 
 const mockGetAllLoadedExtensions = vi.hoisted(() => vi.fn());
+const mockGetWorkspaceExtensionDiagnostics = vi.hoisted(() =>
+  vi.fn<() => Array<{ kind: string; name?: string; message: string }>>(
+    () => [],
+  ),
+);
 const mockToOutputString = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
@@ -17,6 +22,7 @@ const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
     getAllLoadedExtensions: mockGetAllLoadedExtensions,
+    getWorkspaceExtensionDiagnostics: mockGetWorkspaceExtensionDiagnostics,
     toOutputString: mockToOutputString,
   }),
   extensionToOutputString: mockToOutputString,
@@ -131,5 +137,23 @@ describe('handleList', () => {
     expect(processExitSpy).toHaveBeenCalledWith(1);
 
     processExitSpy.mockRestore();
+  });
+
+  it('prints workspace manifest diagnostics even when no extensions are loaded', async () => {
+    mockGetAllLoadedExtensions.mockReturnValueOnce([]);
+    mockGetWorkspaceExtensionDiagnostics.mockReturnValueOnce([
+      {
+        kind: 'missing',
+        name: 'repo-ext',
+        message:
+          'Extension "repo-ext" is declared in .qwen/extensions.json but not installed locally. Run "qwen extensions sync" to install.',
+      },
+    ]);
+
+    await handleList();
+
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      expect.stringContaining('repo-ext'),
+    );
   });
 });

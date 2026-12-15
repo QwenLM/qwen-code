@@ -86,9 +86,10 @@ import {
   pushInputHistoryEntry,
   useInputHistory,
 } from '../hooks/useInputHistory';
-import { subscribeSidechannelRemotePrompt } from '../utils/remote-prompt-sidechannel';
+import { useRemoteInputHistory } from './useRemoteInputHistory';
 import type { DaemonInputHistoryKind } from '../daemon/workspace/types';
 import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type { RankedInputHistoryMatch } from '../utils/inputHistoryTypes';
 import {
   isBuiltinProviderEnabled,
   useAtMentionMenu,
@@ -114,7 +115,7 @@ import {
   offsetAtGraphemeColumn,
   lineIndexAt,
   revealCaret,
-  touchLayoutFingerprint,
+  readTouchLayout,
 } from '../utils/touchCaret';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import {
@@ -762,6 +763,13 @@ export interface EditorHandle extends WebShellComposerApi {
   retainDraftDuringSessionCreation<T>(
     operation: (onSessionAllocated: (sessionId: string) => void) => Promise<T>,
   ): Promise<T>;
+  /**
+   * Arms carrying an unsent session-less draft across the next workspace scope
+   * change when the target workspace has no stored draft of its own. Resolves
+   * once the target's persisted attachments have been read, so callers must
+   * await it before switching scope.
+   */
+  carryDraftToWorkspace?(nextScopeKey: string | undefined): Promise<void>;
   clearText(): void;
   focus(): void;
   getText(): string;
@@ -1303,6 +1311,8 @@ export interface SearchState {
   searchMode: boolean;
   searchQuery: string;
   searchMatches: string[];
+  searchItems?: RankedInputHistoryMatch[];
+  canManageHistory?: boolean;
   searchActiveIndex: number;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   searchUiRef: React.RefObject<HTMLDivElement | null>;
@@ -1310,6 +1320,8 @@ export interface SearchState {
   closeSearch: (restoreDraft: boolean, keepFocus?: boolean) => void;
   submitSearchMatch: (match: string) => void;
   restoreSearchMatch?: (match: string) => void;
+  toggleHistoryPin?: (entry: string, pinned: boolean) => void;
+  deleteHistoryEntry?: (entry: string) => void;
   handleSearchKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
   handleSearchInput: (e: React.ChangeEvent<HTMLInputElement>) => void;
   handleSearchCompositionEnd: (
@@ -1421,6 +1433,7 @@ export interface MobileComposerBackend {
     event?: React.FocusEvent<HTMLTextAreaElement>,
     options?: { keepSlashMenu?: boolean },
   ) => void;
+  onFocus?: () => void;
   placeholder: string;
 }
 
@@ -1657,6 +1670,7 @@ export function useComposerCore(
   const draftSessionAssignmentRef = useRef<ComposerDraftAssignment | undefined>(
     undefined,
   );
+  const pendingDraftTransferTargetRef = useRef<string | undefined>(undefined);
   const unscopedDraftEditedRef = useRef(false);
   const saveCurrentDraftRef = useRef<() => void>(() => undefined);
   const scheduleDraftSaveRef = useRef<() => void>(() => undefined);
@@ -2128,7 +2142,11 @@ export function useComposerCore(
   }, [setShellMode, toggleShellMode]);
   const [searchMode, setSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchMatches, setSearchMatches] = useState<string[]>([]);
+  const [searchItems, setSearchItems] = useState<RankedInputHistoryMatch[]>([]);
+  const searchMatches = useMemo(
+    () => searchItems.map((entry) => entry.item.text),
+    [searchItems],
+  );
   const [searchActiveIndex, setSearchActiveIndex] = useState(0);
   const searchModeRef = useRef(searchMode);
   searchModeRef.current = searchMode;
@@ -3715,277 +3733,107 @@ export function useComposerCore(
     shellRemoteHistoryEnabled,
   );
 
-  const {
-    push,
-    applyRemoteEntries,
-    getMutationVersion,
-    navigateUp,
-    navigateDown,
-    endNavigation,
-    isNavigating,
-    reset,
-    getReverseMatches,
-    getLastEntry,
-    resetSearch,
-  } = promptHistory;
-  const historyActionsRef = useRef({
-    push,
-    applyRemoteEntries,
-    getMutationVersion,
-    navigateUp,
-    navigateDown,
-    isNavigating,
-    reset,
-    getReverseMatches,
-    getLastEntry,
-    resetSearch,
-  });
-  historyActionsRef.current = {
-    push,
-    applyRemoteEntries,
-    getMutationVersion,
-    navigateUp,
-    navigateDown,
-    isNavigating,
-    reset,
-    getReverseMatches,
-    getLastEntry,
-    resetSearch,
-  };
+  const { endNavigation } = promptHistory;
+  const historyActionsRef = useRef(promptHistory);
+  historyActionsRef.current = promptHistory;
   const shellHistoryActionsRef = useRef(shellHistory);
   shellHistoryActionsRef.current = shellHistory;
   const getSearchMatches = useCallback(
-    (query: string) => {
+    (query: string): RankedInputHistoryMatch[] => {
       const isShellMode = shellModeRef.current;
       const history = isShellMode
         ? shellHistoryActionsRef.current
         : historyActionsRef.current;
-      const matches = history.getReverseMatches(query);
-      // The touch backend has no slash completion menu, so the history panel
-      // is the only touch path that can recall a submitted slash command;
-      // the desktop panel keeps hiding them (its slash menu re-offers them).
-      return isShellMode || isTouchComposer
-        ? matches
-        : matches.filter((item) => !item.trimStart().startsWith('/'));
+      // Hide only unpinned bare slash commands on desktop (its slash menu
+      // re-offers them); parameterized commands like `/review --effort high`
+      // and pinned commands remain searchable.
+      return history.getRankedMatches(query, {
+        hideBareSlash: !isShellMode && !isTouchComposer,
+      });
     },
     [isTouchComposer],
   );
   const getSearchMatchesRef = useRef(getSearchMatches);
   getSearchMatchesRef.current = getSearchMatches;
+  const supportsRemoteHistoryMetadata = Boolean(
+    inputHistoryTarget &&
+      workspace?.capabilities?.features?.includes(
+        'workspace_input_history_metadata',
+      ),
+  );
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   const inputHistoryTargetRef = useRef(inputHistoryTarget);
   inputHistoryTargetRef.current = inputHistoryTarget;
-  const inputHistoryTargetKey = inputHistoryTarget?.targetKey;
-  const remoteHistoryEtagRef = useRef<{
-    targetKey?: string;
-    workspaceCwd?: string;
-    prompt?: string;
-    shell?: string;
-  }>({});
-  const remoteHistoryTargetVersionRef = useRef({
-    targetKey: inputHistoryTargetKey,
-    workspaceCwd: inputHistoryTarget?.workspaceCwd,
-    version: 0,
-  });
-  if (
-    remoteHistoryTargetVersionRef.current.targetKey !== inputHistoryTargetKey ||
-    remoteHistoryTargetVersionRef.current.workspaceCwd !==
-      inputHistoryTarget?.workspaceCwd
-  ) {
-    remoteHistoryTargetVersionRef.current = {
-      targetKey: inputHistoryTargetKey,
-      workspaceCwd: inputHistoryTarget?.workspaceCwd,
-      version: remoteHistoryTargetVersionRef.current.version + 1,
-    };
-  }
-  const remoteHistoryInFlightRef = useRef<{
-    prompt?: { targetKey: string; targetVersion: number };
-    shell?: { targetKey: string; targetVersion: number };
-  }>({});
-  const remoteHistoryPendingRef = useRef<{
-    prompt?: boolean;
-    shell?: boolean;
-  }>({});
-  const remoteHistoryFocusAtRef = useRef(0);
 
-  const syncRemoteHistory = useCallback(
-    async (kind: DaemonInputHistoryKind) => {
-      const target = inputHistoryTargetRef.current;
-      const loadInputHistory = workspaceRef.current?.actions?.loadInputHistory;
-      if (!target || typeof loadInputHistory !== 'function') return;
-      const implicitPrimaryScope =
-        defaultPrimaryScopeRef.current && target.workspaceId === undefined;
-      if (
-        !implicitPrimaryScope &&
-        ((kind === 'prompt' &&
-          getPromptHistoryStorageKey(target.workspaceCwd) !==
-            getPromptHistoryStorageKey(storageScopeRef.current)) ||
-          (kind === 'shell' &&
-            getShellHistoryStorageKey(target.workspaceCwd) !==
-              getShellHistoryStorageKey(storageScopeRef.current)))
-      ) {
+  const refreshSearchMatchesIfOpen = useCallback(
+    (kind: DaemonInputHistoryKind) => {
+      if (!searchModeRef.current || (kind === 'shell') !== shellModeRef.current)
         return;
-      }
-      if (
-        remoteHistoryEtagRef.current.targetKey !== target.targetKey ||
-        remoteHistoryEtagRef.current.workspaceCwd !== target.workspaceCwd
-      ) {
-        remoteHistoryEtagRef.current = {
-          targetKey: target.targetKey,
-          workspaceCwd: target.workspaceCwd,
-        };
-        remoteHistoryInFlightRef.current = {};
-        remoteHistoryPendingRef.current = {};
-      }
-      const targetVersion = remoteHistoryTargetVersionRef.current.version;
-      const active = remoteHistoryInFlightRef.current[kind];
-      if (
-        active?.targetKey === target.targetKey &&
-        active.targetVersion === targetVersion
-      ) {
-        remoteHistoryPendingRef.current[kind] = true;
-        return;
-      }
-      const history =
-        kind === 'shell'
-          ? shellHistoryActionsRef.current
-          : historyActionsRef.current;
-      const mutationVersion = history.getMutationVersion();
-      const ifNoneMatch = remoteHistoryEtagRef.current[kind];
-      // A key can repeat after an A → B → A switch, so route completion by
-      // the immutable request identity, not just by its workspace key.
-      const request = {
-        targetKey: target.targetKey,
-        targetVersion,
-      };
-      const isCurrentRequest = () =>
-        remoteHistoryInFlightRef.current[kind] === request &&
-        remoteHistoryTargetVersionRef.current.version === targetVersion &&
-        inputHistoryTargetRef.current?.targetKey === target.targetKey &&
-        inputHistoryTargetRef.current?.workspaceCwd === target.workspaceCwd;
-      remoteHistoryInFlightRef.current[kind] = request;
-      remoteHistoryPendingRef.current[kind] = false;
-      try {
-        const result = await loadInputHistory({
-          kind,
-          workspaceId: target.workspaceId,
-          ...(ifNoneMatch ? { ifNoneMatch } : {}),
-        });
-        if (!isCurrentRequest()) return;
-        if (result.notModified) return;
-        if (history.getMutationVersion() !== mutationVersion) {
-          // A local push occurred while this GET was in flight; skip applying
-          // and leave the cached ETag unset so the next refresh sees the update.
-          return;
-        }
-        if (result.revision) {
-          remoteHistoryEtagRef.current[kind] = `"v1:${result.revision}"`;
-        }
-        const changed = history.applyRemoteEntries(
-          result.entries,
-          mutationVersion,
-          result.revision,
-        );
-        if (
-          changed &&
-          searchModeRef.current &&
-          (kind === 'shell') === shellModeRef.current
-        ) {
-          const nextMatches = getSearchMatchesRef.current(
-            searchQueryRef.current,
-          );
-          setSearchMatches(nextMatches);
-          setSearchActiveIndex((index) =>
-            nextMatches.length === 0
-              ? 0
-              : Math.min(index, nextMatches.length - 1),
-          );
-        }
-      } catch {
-        // Best-effort sync; keep localStorage history working offline.
-      } finally {
-        if (remoteHistoryInFlightRef.current[kind] === request) {
-          remoteHistoryInFlightRef.current[kind] = undefined;
-          if (
-            remoteHistoryPendingRef.current[kind] &&
-            remoteHistoryTargetVersionRef.current.version === targetVersion &&
-            inputHistoryTargetRef.current?.targetKey === target.targetKey &&
-            inputHistoryTargetRef.current?.workspaceCwd === target.workspaceCwd
-          ) {
-            remoteHistoryPendingRef.current[kind] = false;
-            void syncRemoteHistoryRef.current(kind);
-          }
-        }
-      }
+      const nextMatches = getSearchMatchesRef.current(searchQueryRef.current);
+      setSearchItems(nextMatches);
+      setSearchActiveIndex((index) =>
+        nextMatches.length === 0 ? 0 : Math.min(index, nextMatches.length - 1),
+      );
     },
     [],
   );
-  const syncRemoteHistoryRef = useRef(syncRemoteHistory);
-  syncRemoteHistoryRef.current = syncRemoteHistory;
 
-  useEffect(() => {
-    if (!inputHistoryTargetKey) return;
-    void syncRemoteHistory('prompt');
-  }, [
-    inputHistoryTargetKey,
-    inputHistoryTarget?.workspaceCwd,
-    syncRemoteHistory,
-  ]);
-
-  useEffect(() => {
-    if (!inputHistoryTargetKey || !shellMode) return;
-    void syncRemoteHistory('shell');
-  }, [
-    inputHistoryTargetKey,
-    inputHistoryTarget?.workspaceCwd,
-    shellMode,
-    syncRemoteHistory,
-  ]);
-
-  useEffect(() => {
-    if (!inputHistoryTargetKey || typeof window === 'undefined') return;
-    const onForeground = () => {
-      if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'hidden'
-      ) {
-        return;
-      }
-      const now = Date.now();
-      if (now - remoteHistoryFocusAtRef.current < 1500) return;
-      remoteHistoryFocusAtRef.current = now;
-      void syncRemoteHistory(shellModeRef.current ? 'shell' : 'prompt');
-    };
-    window.addEventListener('focus', onForeground);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onForeground);
-    }
-    return () => {
-      window.removeEventListener('focus', onForeground);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onForeground);
-      }
-    };
-  }, [
-    inputHistoryTargetKey,
-    inputHistoryTarget?.workspaceCwd,
-    syncRemoteHistory,
-  ]);
-
-  useEffect(() => {
-    if (!inputHistoryTargetKey || !sessionId) return;
-    return subscribeSidechannelRemotePrompt((event) => {
-      if (event.sessionId !== sessionId) return;
-      void syncRemoteHistory(event.kind);
+  const { syncRemoteHistoryRef, toggleHistoryPin, deleteHistoryEntry } =
+    useRemoteInputHistory({
+      target: inputHistoryTarget,
+      supportsMetadata: supportsRemoteHistoryMetadata,
+      actions: workspace?.actions,
+      defaultPrimaryScopeRef,
+      storageScopeRef,
+      shellMode,
+      shellModeRef,
+      sessionId,
+      promptHistoryRef: historyActionsRef,
+      shellHistoryRef: shellHistoryActionsRef,
+      onHistoryChanged: refreshSearchMatchesIfOpen,
     });
-  }, [
-    inputHistoryTargetKey,
-    inputHistoryTarget?.workspaceCwd,
-    sessionId,
-    syncRemoteHistory,
-  ]);
+
+  const keyboardLayoutRef = useRef<ReadonlyMap<string, string> | null>(null);
+  useEffect(() => {
+    let generation = 0;
+    const keyboard =
+      typeof navigator === 'undefined'
+        ? undefined
+        : (
+            navigator as Navigator & {
+              keyboard?: {
+                getLayoutMap?: () => Promise<ReadonlyMap<string, string>>;
+                addEventListener?: (
+                  type: 'layoutchange',
+                  listener: () => void,
+                ) => void;
+                removeEventListener?: (
+                  type: 'layoutchange',
+                  listener: () => void,
+                ) => void;
+              };
+            }
+          ).keyboard;
+    if (!keyboard?.getLayoutMap) return;
+    const refresh = () => {
+      const request = ++generation;
+      keyboardLayoutRef.current = null;
+      void keyboard.getLayoutMap?.().then(
+        (map) => {
+          if (generation === request) keyboardLayoutRef.current = map;
+        },
+        () => {},
+      );
+    };
+    keyboard.addEventListener?.('layoutchange', refresh);
+    refresh();
+    return () => {
+      generation++;
+      keyboard.removeEventListener?.('layoutchange', refresh);
+    };
+  }, []);
 
   const openHistorySearch = useCallback(() => {
     if (disabledRef.current) return;
@@ -3996,18 +3844,22 @@ export function useComposerCore(
     closeAtMenu();
     const query = view ? view.state.doc.toString() : mobileTextRef.current;
     searchDraftRef.current = query;
+    searchModeRef.current = true;
+    searchQueryRef.current = '';
     setSearchMode(true);
     setSearchQuery('');
-    const history = shellModeRef.current
-      ? shellHistoryActionsRef.current
-      : historyActionsRef.current;
-    setSearchMatches(getSearchMatches(''));
+    setSearchItems(getSearchMatches(''));
     setSearchActiveIndex(0);
-    history.resetSearch();
     void syncRemoteHistoryRef.current(
       shellModeRef.current ? 'shell' : 'prompt',
     );
-  }, [closeAtMenu, closeSlashMenu, getSearchMatches, isTouchComposer]);
+  }, [
+    closeAtMenu,
+    closeSlashMenu,
+    getSearchMatches,
+    isTouchComposer,
+    syncRemoteHistoryRef,
+  ]);
   const openHistorySearchRef = useRef(openHistorySearch);
   openHistorySearchRef.current = openHistorySearch;
 
@@ -4136,6 +3988,15 @@ export function useComposerCore(
     ],
   );
 
+  // Counts focus arrivals on the rendered editor. A submit compares it with
+  // its commit-time value so a composer the user re-focused after sending
+  // keeps its keyboard. Disabling the input during session creation drops
+  // focus natively without a focus event, so it does not disturb the count.
+  const editorFocusCountRef = useRef(0);
+  const handleMobileFocus = useCallback(() => {
+    editorFocusCountRef.current += 1;
+  }, []);
+
   const handleMobileBlur = useCallback(
     (
       _event?: React.FocusEvent<HTMLTextAreaElement>,
@@ -4213,6 +4074,34 @@ export function useComposerCore(
     observer.observe(el);
     mobileTextareaResizeObserverRef.current = { el, observer };
   }, [isTouchComposer, mobileText]);
+
+  const pendingTouchBlurRef = useRef(false);
+  const [touchBlurSeq, setTouchBlurSeq] = useState(0);
+
+  // Defer touch blur until after React commits the cleared value to the DOM so
+  // WebKit/iOS IMEs cannot resurrect the just-submitted text on blur.
+  const scheduleTouchKeyboardDismiss = useCallback(() => {
+    if (!isCoarsePointerDevice()) return;
+    pendingTouchBlurRef.current = true;
+    setTouchBlurSeq((seq) => seq + 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!pendingTouchBlurRef.current) return;
+    pendingTouchBlurRef.current = false;
+    const view = viewRef.current;
+    const editors = view
+      ? [view.contentDOM]
+      : [expandedTextareaRef.current, mobileTextareaRef.current];
+    for (const editor of editors) {
+      if (!editor) continue;
+      const active = getShadowAwareActiveElement(editor);
+      if (active instanceof HTMLElement && editor.contains(active)) {
+        active.blur();
+        return;
+      }
+    }
+  }, [touchBlurSeq]);
 
   const getFollowupCompletionForSubmit = (text: string) => {
     const followup = followupStateRef.current;
@@ -4358,6 +4247,7 @@ export function useComposerCore(
       inputHistoryWorkspaceCwd: inputHistoryTargetRef.current?.workspaceCwd,
     };
     const draftTextAtSubmit = editorText;
+    const editorFocusCountAtSubmit = editorFocusCountRef.current;
     const submittedMigratedHistory =
       historyBrowseActiveRef.current &&
       sharedDraftRef.current?.showingMigratedHistory;
@@ -4481,6 +4371,21 @@ export function useComposerCore(
           clearComposerDraftIfMatches(key, draftTextAtSubmit);
           forgetDraftAttachments(key);
         }
+        const composerText =
+          viewRef.current?.state.doc.toString() ?? mobileTextRef.current;
+        if (
+          composerMountedRef.current &&
+          submissionIdentity.sessionId === undefined &&
+          editorFocusCountRef.current === editorFocusCountAtSubmit &&
+          (composerText === '' || composerText === draftTextAtSubmit)
+        ) {
+          // An accepted first prompt leaves the welcome composer focused on
+          // the session it created, so it dismisses like an in-session send.
+          // A composer the user re-focused since submitting — including one
+          // they switched to another session to type in — or that already
+          // holds a newer draft keeps its keyboard.
+          scheduleTouchKeyboardDismiss();
+        }
         recordSlashHistory();
         return;
       }
@@ -4502,6 +4407,7 @@ export function useComposerCore(
         // draft so later editor saves and session switches also preserve it.
         setSlashMenu(null);
         applySharedDraftRef.current(shared.session, 'content', true);
+        scheduleTouchKeyboardDismiss();
         return;
       }
       historyBrowseActiveRef.current = false;
@@ -4536,6 +4442,11 @@ export function useComposerCore(
         mobileSelectionRef.current = [0, 0];
         pendingMobileCaretRef.current = null;
         closeAtMenu();
+      }
+      // A composer the user re-focused while admission was pending is being
+      // typed into again; dismissing it would close the keyboard under them.
+      if (editorFocusCountRef.current === editorFocusCountAtSubmit) {
+        scheduleTouchKeyboardDismiss();
       }
     };
     const accepted = onSubmitRef.current(
@@ -5339,7 +5250,11 @@ export function useComposerCore(
     if (restoredReferences.length)
       view.dispatch({ effects: restoredReferences });
     const handleDraftBlur = () => saveCurrentDraftRef.current();
+    const handleDraftFocus = () => {
+      editorFocusCountRef.current += 1;
+    };
     view.dom.addEventListener('blur', handleDraftBlur, true);
+    view.dom.addEventListener('focus', handleDraftFocus, true);
     // Programmatic (non-gesture) focus is suppressed on touch devices even
     // when CodeMirror is forced via ?composer=codemirror: on iOS it claims
     // document.activeElement without opening the keyboard, and later taps may
@@ -5363,6 +5278,7 @@ export function useComposerCore(
 
     return () => {
       view.dom.removeEventListener('blur', handleDraftBlur, true);
+      view.dom.removeEventListener('focus', handleDraftFocus, true);
       saveCurrentDraftRef.current();
       view.dispatch({ effects: clearInlineTagsEffect.of() });
       view.destroy();
@@ -5425,7 +5341,7 @@ export function useComposerCore(
       searchDraftRef.current = '';
       setSearchMode(false);
       setSearchQuery('');
-      setSearchMatches([]);
+      setSearchItems([]);
       setSearchActiveIndex(0);
     };
 
@@ -5500,18 +5416,65 @@ export function useComposerCore(
       return;
     }
 
-    if (draftStorageChanged) resetImageIngestion(true, keepUploads);
-    endBrowseAndSearch();
-
+    const pendingTransferTarget = draftStorageChanged
+      ? pendingDraftTransferTargetRef.current
+      : undefined;
+    if (draftStorageChanged) {
+      pendingDraftTransferTargetRef.current = undefined;
+    }
     const currentText = view
       ? view.state.doc.toString()
       : mobileTextRef.current;
+    const storedReferenceDraft =
+      draftStorageChanged && (view || isTouchComposer)
+        ? loadComposerDraftData(
+            composerDraftStorageKey,
+            isTouchComposer && persistFileReferencesRef.current,
+          )
+        : null;
+    const storedDraft = storedReferenceDraft?.text ?? null;
+    const targetSharedAttachments =
+      draftStorageChanged && composerDraftStorageKey !== undefined
+        ? findComposerDraftSession(composerDraftStorageKey)?.attachments
+        : undefined;
+    const targetHasStoredDraft = Boolean(
+      (storedReferenceDraft &&
+        (storedReferenceDraft.text.length > 0 ||
+          storedReferenceDraft.inlineTags.length > 0 ||
+          storedReferenceDraft.tags.length > 0)) ||
+        (targetSharedAttachments &&
+          (targetSharedAttachments.images.length > 0 ||
+            targetSharedAttachments.files.length > 0)),
+    );
+    const currentHasDraft =
+      currentText.length > 0 ||
+      previousAttachments.images.length > 0 ||
+      previousAttachments.files.length > 0;
+    const transferDraftToTarget =
+      draftStorageChanged &&
+      pendingTransferTarget !== undefined &&
+      pendingTransferTarget === composerDraftStorageKey &&
+      !wasBrowsingHistory &&
+      !wasSearchingHistory &&
+      previousDraftIdentity.sessionId === undefined &&
+      sessionId === undefined &&
+      currentHasDraft &&
+      !targetHasStoredDraft;
+
+    if (draftStorageChanged) resetImageIngestion(true, keepUploads);
+    endBrowseAndSearch();
+
     if (draftStorageChanged && !wasBrowsingHistory && !wasSearchingHistory) {
-      saveComposerDraft(
-        previousDraftIdentity.storageKey,
-        currentText,
-        previousReferences,
-      );
+      if (transferDraftToTarget) {
+        saveComposerDraft(previousDraftIdentity.storageKey, '');
+        forgetDraftAttachments(previousDraftIdentity.storageKey);
+      } else {
+        saveComposerDraft(
+          previousDraftIdentity.storageKey,
+          currentText,
+          previousReferences,
+        );
+      }
     }
     if (draftStorageChanged) {
       draftIdentityRef.current = {
@@ -5525,11 +5488,6 @@ export function useComposerCore(
 
     if (!draftStorageChanged || (!view && !isTouchComposer)) return;
 
-    const storedReferenceDraft = loadComposerDraftData(
-      composerDraftStorageKey,
-      isTouchComposer && persistFileReferencesRef.current,
-    );
-    const storedDraft = storedReferenceDraft?.text ?? null;
     const resolvingUnscopedDraft =
       !wasBrowsingHistory &&
       !wasSearchingHistory &&
@@ -5542,37 +5500,41 @@ export function useComposerCore(
       resolvingUnscopedDraft &&
       (unscopedDraftEditedRef.current || storedDraft === null);
     unscopedDraftEditedRef.current = false;
-    const nextText = adoptUnscopedInMemoryDraft
-      ? currentText
-      : (storedDraft ?? '');
-    if (adoptUnscopedInMemoryDraft) {
+    const carryCurrentDraft =
+      adoptUnscopedInMemoryDraft || transferDraftToTarget;
+    const nextText = carryCurrentDraft ? currentText : (storedDraft ?? '');
+    if (carryCurrentDraft) {
       saveComposerDraft(
         composerDraftStorageKey,
         currentText,
-        referenceDraft(view),
+        adoptUnscopedInMemoryDraft ? referenceDraft(view) : undefined,
       );
     }
 
-    if (view && !adoptUnscopedInMemoryDraft && composerDraftStorageKey) {
+    if (view && !carryCurrentDraft && composerDraftStorageKey) {
       restoreDraftAttachments(
         composerDraftStorageKey,
         storedReferenceDraft ?? { text: '', inlineTags: [], tags: [] },
       );
     } else {
       const nextTags =
-        persistFileReferencesRef.current && !adoptUnscopedInMemoryDraft
+        persistFileReferencesRef.current && !carryCurrentDraft
           ? (storedReferenceDraft?.tags ?? [])
           : [];
       setComposerTags(nextTags);
       if (view && !adoptUnscopedInMemoryDraft) {
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: nextText },
+          changes: transferDraftToTarget
+            ? undefined
+            : { from: 0, to: view.state.doc.length, insert: nextText },
           effects: clearInlineTagsEffect.of(),
-          selection: { anchor: nextText.length },
+          selection: transferDraftToTarget
+            ? undefined
+            : { anchor: nextText.length },
         });
       } else if (!view) {
         setMobileText(nextText);
-        if (!adoptUnscopedInMemoryDraft) {
+        if (!carryCurrentDraft) {
           mobileSelectionRef.current = [nextText.length, nextText.length];
           pendingMobileCaretRef.current = null;
           setSlashMenu(null);
@@ -5580,7 +5542,7 @@ export function useComposerCore(
       }
       restoreDraftAttachments(composerDraftStorageKey);
     }
-    if (resolvingUnscopedDraft) {
+    if (resolvingUnscopedDraft || transferDraftToTarget) {
       // Read first so in-memory additions merge with an attachment-only archive.
       if (
         previousAttachments.images.length > 0 ||
@@ -5911,6 +5873,7 @@ export function useComposerCore(
   // ---- Imperative methods ----
 
   const focus = useCallback(() => {
+    pendingTouchBlurRef.current = false;
     if (isTouchComposer) {
       (expandedTextareaRef.current ?? mobileTextareaRef.current)?.focus();
       return;
@@ -6155,11 +6118,17 @@ export function useComposerCore(
       // At a wrap boundary the anchor is the line the last vertical move
       // landed on, not the line of the character after the caret.
       const caret = el.selectionDirection === 'backward' ? start : end;
+      const preFocusLayout = readTouchLayout(el);
       const anchor =
-        verticalLayoutKeyRef.current === touchLayoutFingerprint(el)
+        verticalLayoutKeyRef.current === preFocusLayout.fingerprint
           ? (verticalLineStartRef.current ?? caret)
           : caret;
-      const lineStarts = visualLineStartsAround(el, text, anchor);
+      const lineStarts = visualLineStartsAround(
+        el,
+        text,
+        anchor,
+        preFocusLayout,
+      );
       const currentIndex = lineIndexAt(lineStarts, anchor);
       const hasPrevRow = currentIndex > 0;
       const hasNextRow =
@@ -6261,12 +6230,14 @@ export function useComposerCore(
       // A soft-wrap clamp can equal the next line's start; lineIndexAt(target)
       // would then remember that next line instead of the actual destination.
       verticalLineStartRef.current = lineStarts[targetIndex];
-      verticalLayoutKeyRef.current = touchLayoutFingerprint(el);
+      verticalLayoutKeyRef.current = preFocusLayout.fingerprint;
       programmaticSelectionRef.current = [target, target];
+      const wasFocused = getShadowAwareActiveElement(el) === el;
       el.focus();
       el.setSelectionRange(target, target);
-      // Reveal after focus: focus-linked styles can change the layout.
-      revealCaret(el, text, target);
+      // Reveal after focus: focus-linked styles can change the layout when
+      // focusing an unfocused textarea.
+      revealCaret(el, text, target, wasFocused ? preFocusLayout : undefined);
     },
     [
       clearRestoredComposerTags,
@@ -6280,6 +6251,7 @@ export function useComposerCore(
       rememberHistoryDraftTags,
       restoreHistoryDraftTags,
       setMobileText,
+      syncRemoteHistoryRef,
     ],
   );
 
@@ -6308,7 +6280,10 @@ export function useComposerCore(
     if (!composerMountedRef.current || shellModeRef.current) return;
     const text = getText().trim();
     if (!text) return;
-    historyActionsRef.current.push(text, { keepLocalOnRemoteMiss: true });
+    historyActionsRef.current.push(text, {
+      keepLocalOnRemoteMiss: true,
+      recordUsage: false,
+    });
 
     if (
       !remoteHistoryEnabledRef.current ||
@@ -6324,6 +6299,7 @@ export function useComposerCore(
       kind: 'prompt',
       entry: text,
       workspaceId: target.workspaceId,
+      recordUsage: false,
     }).catch(() => {});
   }, [getText]);
 
@@ -6796,14 +6772,12 @@ export function useComposerCore(
       if (restoreDraft) {
         replaceEditorText(searchDraftRef.current);
       }
+      searchModeRef.current = false;
+      searchQueryRef.current = '';
       setSearchMode(false);
       setSearchQuery('');
-      setSearchMatches([]);
+      setSearchItems([]);
       setSearchActiveIndex(0);
-      const history = shellModeRef.current
-        ? shellHistoryActionsRef.current
-        : historyActionsRef.current;
-      history.resetSearch();
       if (keepFocus) focus();
     },
     [focus, replaceEditorText],
@@ -6881,6 +6855,7 @@ export function useComposerCore(
         setPastedFiles([]);
         forgetDraftAttachments(draftStorageKey);
         replaceEditorText('');
+        scheduleTouchKeyboardDismiss();
       };
       const accepted = onSubmitRef.current(
         `!${text}`,
@@ -6909,6 +6884,7 @@ export function useComposerCore(
       isTouchComposer,
       replaceEditorText,
       restoreSelectedHistoryMatch,
+      scheduleTouchKeyboardDismiss,
       setShellMode,
       submitGuardsBlock,
     ],
@@ -6936,21 +6912,60 @@ export function useComposerCore(
       } else {
         closeSearch(false);
       }
-    } else if (e.key === 'r' && e.ctrlKey) {
+    } else if (e.key === 'ArrowDown' || (e.key === 'r' && e.ctrlKey)) {
       e.preventDefault();
       if (searchMatches.length > 0) {
         setSearchActiveIndex((index) => (index + 1) % searchMatches.length);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (searchMatches.length > 0) {
+        setSearchActiveIndex(
+          (index) => (index - 1 + searchMatches.length) % searchMatches.length,
+        );
+      }
+    } else if (
+      e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.shiftKey &&
+      !shellModeRef.current &&
+      // Resolve one character from the active OS layout, not from code OR key:
+      // the physical QWERTY-P position emits 'l' under Dvorak. When the API is
+      // unavailable or the current physical key has no mapping, only a plain P
+      // or the US Option+P spelling ('π', KeyP) is admitted; other characters
+      // at that physical position are not shortcuts.
+      (keyboardLayoutRef.current?.has(e.code)
+        ? keyboardLayoutRef.current.get(e.code) === 'p'
+        : e.key.toLowerCase() === 'p' || (e.code === 'KeyP' && e.key === 'π'))
+    ) {
+      const active = searchItems[searchActiveIndex];
+      if (active) {
+        e.preventDefault();
+        toggleHistoryPin(active.item.text, !active.item.pinned);
+      }
+    } else if (
+      e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !shellModeRef.current &&
+      // Apple keyboards report their "delete" key as Backspace, so honour it
+      // too — but only with an empty query. While the user is typing,
+      // Alt+Backspace stays the delete-word-backward editing gesture.
+      (e.key === 'Delete' ||
+        (e.key === 'Backspace' && searchQueryRef.current === ''))
+    ) {
+      const active = searchItems[searchActiveIndex];
+      if (active) {
+        e.preventDefault();
+        deleteHistoryEntry(active.item.text);
       }
     }
   };
 
   const runHistorySearch = (q: string) => {
-    const history = shellModeRef.current
-      ? shellHistoryActionsRef.current
-      : historyActionsRef.current;
-    setSearchMatches(getSearchMatches(q));
+    setSearchItems(getSearchMatches(q));
     setSearchActiveIndex(0);
-    history.resetSearch();
   };
 
   const handleSearchInput = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -7126,6 +7141,26 @@ export function useComposerCore(
     },
     [],
   );
+  const carryDraftToWorkspace = useCallback(
+    async (nextScopeKey: string | undefined) => {
+      if (composerIdentityRef.current.sessionId !== undefined) return;
+      const nextKey = getComposerDraftStorageKey(undefined, nextScopeKey);
+      if (!nextKey || nextKey === composerIdentityRef.current.draftStorageKey)
+        return;
+      // Persisted attachments only reach the in-memory draft session when that
+      // workspace's composer mounts, which is after the transfer decision. Read
+      // them here so an attachment-only target is never treated as empty.
+      if (draftAttachmentStore) {
+        const stored = await draftAttachmentStore.load(nextKey);
+        if (stored && (stored.images.length > 0 || stored.files.length > 0))
+          return;
+        if (composerIdentityRef.current.sessionId !== undefined) return;
+        if (nextKey === composerIdentityRef.current.draftStorageKey) return;
+      }
+      pendingDraftTransferTargetRef.current = nextKey;
+    },
+    [draftAttachmentStore],
+  );
   const handle = useMemo<EditorHandle>(() => {
     return {
       clearText,
@@ -7145,11 +7180,13 @@ export function useComposerCore(
       restoreFiles,
       restoreInputAnnotations,
       retainDraftDuringSessionCreation,
+      carryDraftToWorkspace,
       submit,
       selectFollowupChip,
     };
   }, [
     addTags,
+    carryDraftToWorkspace,
     clear,
     clearText,
     focus,
@@ -7182,6 +7219,7 @@ export function useComposerCore(
           onSelect: handleMobileSelect,
           onKeyDown: handleMobileKeyDown,
           onBlur: handleMobileBlur,
+          onFocus: handleMobileFocus,
           placeholder: composerPlaceholder,
         }
       : null,
@@ -7258,6 +7296,8 @@ export function useComposerCore(
       searchMode,
       searchQuery,
       searchMatches,
+      searchItems,
+      canManageHistory: !shellMode,
       searchActiveIndex,
       searchInputRef,
       searchUiRef,
@@ -7265,6 +7305,8 @@ export function useComposerCore(
       closeSearch,
       submitSearchMatch,
       restoreSearchMatch: restoreSelectedHistoryMatch,
+      toggleHistoryPin,
+      deleteHistoryEntry,
       handleSearchKeyDown,
       handleSearchInput,
       handleSearchCompositionEnd,

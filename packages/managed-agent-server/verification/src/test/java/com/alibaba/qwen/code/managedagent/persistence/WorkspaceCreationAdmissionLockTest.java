@@ -34,13 +34,13 @@ class WorkspaceCreationAdmissionLockTest {
         var data = new JdbcDataSource();
         data.setURL("jdbc:h2:mem:workspace-admission-lock-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(data);
         return data;
     }
 
     @BeforeEach
     void setup() {
         source = dataSource();
-        ManagedSchema.initialize(source);
         trace = new StoreLockTrace(source);
         jdbc = new ManagedSchemaJdbcTemplate(trace);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(trace));

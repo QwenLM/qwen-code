@@ -78,9 +78,9 @@ function lastUserText(body: Record<string, unknown>): string | undefined {
 // returns a run handle, the prompt turn ends while the run is still working,
 // stopping a later turn leaves the run alone, and the settled run comes back
 // as exactly one notification turn.
-describe.skipIf(process.platform === 'win32').each([false, true])(
-  'daemon model-requested background workflow (shared=%s)',
-  (shared) => {
+describe.skipIf(process.platform === 'win32')(
+  'daemon model-requested background workflow',
+  () => {
     let root: string;
     let server: FakeOpenAIServer;
     let daemon: SpawnedDaemon;
@@ -107,7 +107,6 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
         path.join(home, 'settings.json'),
         JSON.stringify({
           tools: { workflowsEnabled: true },
-          experimental: { unifiedAgentLoop: shared },
           security: {
             auth: { selectedType: 'openai' },
             folderTrust: { enabled: true },
@@ -191,7 +190,6 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
             'trustedFolders.json',
           ),
           QWEN_CODE_DISABLE_WORKFLOWS: '0',
-          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
           QWEN_CODE_DISABLE_CRON: '1',
           OPENAI_API_KEY: 'fake-key',
           OPENAI_BASE_URL: server.baseUrl,
@@ -296,15 +294,13 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
       // Give a duplicate delivery the chance to show up before counting.
       await new Promise((resolve) => setTimeout(resolve, 2_000));
       expect(server.requests.filter(isNotificationRequest)).toHaveLength(1);
-      // The arm label must be real: the session's turns run the loop the arm
-      // names. The workflow's agent runs the shared loop in both arms, so the
-      // session's own loop entries tell the arms apart.
+      // The session's own turns run the shared loop.
       const paths = loopEntryPaths(
         readDebugLogs(path.join(root, 'runtime')),
         'acp',
       );
       expect(paths.length).toBeGreaterThan(0);
-      expect(paths.every((loop) => loop === 'legacy')).toBe(!shared);
+      expect(paths).not.toContain('legacy');
     }, 180_000);
   },
 );

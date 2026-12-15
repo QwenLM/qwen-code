@@ -7,10 +7,67 @@
 import type fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
+import {
+  fingerprintCatalogDirWithRust,
+  getRustDirFingerprintMinFiles,
+  type RustDirFingerprintResult,
+} from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { runWithConcurrency } from '../concurrency.js';
 
 const MAX_FINGERPRINT_RELEVANT_FILES = 50_000;
 const FINGERPRINT_STAT_CONCURRENCY = 16;
+
+export function isSessionCatalogRelevantFilename(
+  filename: string | null,
+): boolean {
+  if (filename === null || filename === '') return true;
+  if (filename.endsWith('.ledger.jsonl')) return false;
+  return filename.endsWith('.jsonl') || filename.endsWith('.title.json');
+}
+
+function toCatalogDirStateFromRust(
+  rust: RustDirFingerprintResult,
+  statStartedAt: number,
+  coarseClockTickMs: number,
+): CatalogDirState {
+  if (rust.kind === 'missing') {
+    return { kind: 'missing' };
+  }
+  if (rust.kind === 'oversized') {
+    return {
+      kind: 'oversized',
+      identity: { dirDev: rust.dirDev, dirIno: rust.dirIno },
+    };
+  }
+  if (rust.kind === 'stat_failed') {
+    return {
+      kind: 'stat_failed',
+      identity: { dirDev: rust.dirDev, dirIno: rust.dirIno },
+    };
+  }
+  const relevantFiles = new Map<string, CatalogDirFileStamp>();
+  for (const entry of rust.entries) {
+    relevantFiles.set(entry.name, {
+      ino: entry.ino,
+      size: entry.size,
+      mtimeMs: entry.mtimeMs,
+      ctimeMs: entry.ctimeMs,
+    });
+  }
+  return {
+    kind: 'fingerprinted',
+    fingerprint: {
+      dirDev: rust.dirDev,
+      dirIno: rust.dirIno,
+      dirMtimeMs: rust.dirMtimeMs,
+      dirCtimeMs: rust.dirCtimeMs,
+      clockTickSettled:
+        statStartedAt - rust.dirMtimeMs >= coarseClockTickMs &&
+        statStartedAt - rust.dirCtimeMs >= coarseClockTickMs,
+      relevantFiles,
+    },
+  };
+}
 
 export interface LightweightDirStat {
   dirDev: number;
@@ -33,6 +90,18 @@ export interface CatalogDirFileStamp {
   size: number;
   mtimeMs: number;
   ctimeMs: number;
+}
+
+export function catalogDirFileStampsEqual(
+  a: CatalogDirFileStamp,
+  b: CatalogDirFileStamp,
+): boolean {
+  return (
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs
+  );
 }
 
 export interface CatalogDirFingerprint extends CatalogDirIdentity {
@@ -66,13 +135,7 @@ export function diffCatalogFingerprints(
   const changed = new Set<string>();
   for (const [name, stampA] of a.relevantFiles) {
     const stampB = b.relevantFiles.get(name);
-    if (
-      !stampB ||
-      stampA.ino !== stampB.ino ||
-      stampA.size !== stampB.size ||
-      stampA.mtimeMs !== stampB.mtimeMs ||
-      stampA.ctimeMs !== stampB.ctimeMs
-    ) {
+    if (!stampB || !catalogDirFileStampsEqual(stampA, stampB)) {
       changed.add(name);
       if (changed.size > maxDiffs) return undefined;
     }
@@ -163,6 +226,24 @@ export async function captureCatalogDirStateAsync(
     }
   }
 
+  if (
+    shouldInvalidateFilename === isSessionCatalogRelevantFilename &&
+    relevantNames.length >= getRustDirFingerprintMinFiles()
+  ) {
+    const rustState = await fingerprintCatalogDirWithRust(dir, {
+      maxFiles: MAX_FINGERPRINT_RELEVANT_FILES,
+      signal,
+    });
+    signal?.throwIfAborted();
+    if (rustState !== undefined) {
+      return toCatalogDirStateFromRust(
+        rustState,
+        statStartedAt,
+        coarseClockTickMs,
+      );
+    }
+  }
+
   const relevantFiles = new Map<string, CatalogDirFileStamp>();
   let failed = false;
   await runWithConcurrency(
@@ -209,13 +290,7 @@ export function fingerprintsMatch(
   if (a.relevantFiles.size !== b.relevantFiles.size) return false;
   for (const [name, stampA] of a.relevantFiles) {
     const stampB = b.relevantFiles.get(name);
-    if (
-      !stampB ||
-      stampA.ino !== stampB.ino ||
-      stampA.size !== stampB.size ||
-      stampA.mtimeMs !== stampB.mtimeMs ||
-      stampA.ctimeMs !== stampB.ctimeMs
-    ) {
+    if (!stampB || !catalogDirFileStampsEqual(stampA, stampB)) {
       return false;
     }
   }
@@ -273,6 +348,65 @@ export async function verifyCatalogDirFreshAsync(
   const dirClockChanged =
     dirStat.mtimeMs !== fp.dirMtimeMs || dirStat.ctimeMs !== fp.dirCtimeMs;
 
+  const needsFullStat =
+    forceFullStat || dirClockChanged || !fp.clockTickSettled;
+  if (
+    needsFullStat &&
+    shouldInvalidateFilename === isSessionCatalogRelevantFilename &&
+    fp.relevantFiles.size >= getRustDirFingerprintMinFiles()
+  ) {
+    const rustRaw = await fingerprintCatalogDirWithRust(dir, {
+      maxFiles: MAX_FINGERPRINT_RELEVANT_FILES,
+      signal,
+    });
+    signal?.throwIfAborted();
+    if (rustRaw !== undefined) {
+      if (rustRaw.kind === 'missing') {
+        return 'dir_replaced';
+      }
+      if (rustRaw.kind === 'oversized') {
+        return rustRaw.dirDev === fp.dirDev && rustRaw.dirIno === fp.dirIno
+          ? 'content_changed'
+          : 'dir_replaced';
+      }
+      if (rustRaw.kind === 'stat_failed') {
+        return (await isDirectorySameInodeAsync(
+          dir,
+          fp.dirDev,
+          fp.dirIno,
+          signal,
+        ))
+          ? 'content_changed'
+          : 'dir_replaced';
+      }
+      if (rustRaw.dirDev !== fp.dirDev || rustRaw.dirIno !== fp.dirIno) {
+        return 'dir_replaced';
+      }
+      const rustState = toCatalogDirStateFromRust(
+        rustRaw,
+        checkStartedAt,
+        coarseClockTickMs,
+      );
+      if (
+        rustState.kind === 'fingerprinted' &&
+        fingerprintsMatch(fp, rustState.fingerprint)
+      ) {
+        fp.dirMtimeMs = rustState.fingerprint.dirMtimeMs;
+        fp.dirCtimeMs = rustState.fingerprint.dirCtimeMs;
+        fp.clockTickSettled = rustState.fingerprint.clockTickSettled;
+        return 'fresh';
+      }
+      return (await isDirectorySameInodeAsync(
+        dir,
+        fp.dirDev,
+        fp.dirIno,
+        signal,
+      ))
+        ? 'content_changed'
+        : 'dir_replaced';
+    }
+  }
+
   let names: string[];
   try {
     names = await fsPromises.readdir(dir);
@@ -304,12 +438,7 @@ export async function verifyCatalogDirFreshAsync(
     async ([name, prev]) => {
       try {
         const st = await fsPromises.lstat(path.join(dir, name));
-        if (
-          st.ino !== prev.ino ||
-          st.size !== prev.size ||
-          st.mtimeMs !== prev.mtimeMs ||
-          st.ctimeMs !== prev.ctimeMs
-        ) {
+        if (!catalogDirFileStampsEqual(st, prev)) {
           changed = true;
         }
       } catch {

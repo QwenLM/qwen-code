@@ -539,8 +539,6 @@ function verifyBundleArtifacts(rootDir, distDir) {
     path.join(distDir, 'web-shell', 'assets'),
     path.join(distDir, 'web-shell', 'manifest.webmanifest'),
     path.join(distDir, 'web-shell', 'sw.js'),
-    path.join(distDir, 'export-transcript-document.js'),
-    path.join(distDir, 'export-transcript-document.css'),
   ];
 
   if (!fs.existsSync(distDir)) {
@@ -819,8 +817,6 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
       'examples',
       'bundled',
       'web-shell',
-      'export-transcript-document.js',
-      'export-transcript-document.css',
       ...(npmDistribution
         ? [
             'opentui-assets/@opentui/core',

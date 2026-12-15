@@ -5,12 +5,12 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import {
-  ApprovalMode,
-  Config,
-  type ConfigParameters,
-  type SessionRestoreProjection,
+import type {
+  ConfigParameters,
+  SessionRestoreProjection,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   applyRestoredSessionApprovalMode,
   recordDaemonSessionApprovalModeFromConfig,

@@ -476,4 +476,58 @@ describe('branch points', () => {
     expect(resolvedSparse).toEqual(new Map([['a2', 'cp-1']]));
     expect(resolvedSparse).toEqual(fullByAssistant);
   });
+
+  it('takes the checkpoint-free O(1) exit without touching byUuid, and consults it once a valid checkpoint exists', () => {
+    // Asserting only the empty-Map outcome cannot pin the early exit: the
+    // fall-through rebuilds the same chain and also returns an empty Map.
+    class CountingIdentityMap extends Map<string, BranchPointBaseIdentity> {
+      gets = 0;
+      override get(key: string): BranchPointBaseIdentity | undefined {
+        this.gets += 1;
+        return super.get(key);
+      }
+    }
+    const countingByUuid = new CountingIdentityMap([
+      ['u1', { parentUuid: null, type: 'user' }],
+      ['a1', { parentUuid: 'u1', type: 'assistant' }],
+    ]);
+    const checkpointFree = new Map<string, BranchPointRecord>([
+      [
+        'a1',
+        {
+          uuid: 'a1',
+          parentUuid: 'u1',
+          type: 'assistant',
+          message: { parts: [{ text: 'visible' }] },
+        },
+      ],
+    ]);
+
+    expect(
+      resolveBranchPointsForReplayChain(
+        ['u1', 'a1'],
+        countingByUuid,
+        checkpointFree,
+      ),
+    ).toEqual(new Map());
+    expect(countingByUuid.gets).toBe(0);
+
+    checkpointFree.set('cp-1', {
+      uuid: 'cp-1',
+      parentUuid: 'a1',
+      type: 'system',
+      subtype: 'branch_checkpoint',
+      systemPayload: {
+        v: 1,
+        startExclusiveRecordUuid: null,
+        assistantRecordUuid: 'a1',
+      },
+    });
+    resolveBranchPointsForReplayChain(
+      ['u1', 'a1', 'cp-1'],
+      countingByUuid,
+      checkpointFree,
+    );
+    expect(countingByUuid.gets).toBeGreaterThan(0);
+  });
 });

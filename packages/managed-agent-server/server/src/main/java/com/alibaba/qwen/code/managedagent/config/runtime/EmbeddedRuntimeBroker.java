@@ -3,6 +3,8 @@ package com.alibaba.qwen.code.managedagent.config.runtime;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
@@ -40,6 +42,7 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceAcquisitionVerifier;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
+import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeAccess;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -78,10 +81,12 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     private final RuntimeBindingRepository extensionBindings;
     private final HttpRuntimeTransport extensionTransport;
     private final List<HttpRuntimeTransport> httpTransports;
+    private final SshConnections sshConnections;
     private final ManagedAgentProperties.RuntimeBroker brokerSettings;
     private final ExternalStorageRegistrationStore externalRegistrations;
     private final ExternalShellPublicationProducer externalShellProducer;
     private final JdbcTemplate jdbc;
+    private final JdbcRuntimeStageStore stageStore;
 
     public EmbeddedRuntimeBroker(SessionQueryStore store,
             ManagedAgentProperties properties,
@@ -171,6 +176,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             throw new IllegalStateException("SSH Runtime requires configured Workspace services");
         }
         HttpRuntimeTransport http = remote ? new HttpRuntimeTransport(ssh.connections()::resolveEndpoint) : new HttpRuntimeTransport();
+        this.sshConnections = remote ? ssh.connections() : null;
         List<HttpRuntimeTransport> transports = new ArrayList<>();
         transports.add(http);
         this.extensionBindings = bindingRepository;
@@ -323,8 +329,10 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                     executionRepository, UUID.randomUUID().toString(), LEASE,
                     LEASE, verifier, v3ResultWindow);
             if (jdbc != null) {
-                this.service.configureStageStore(
-                        new JdbcRuntimeStageStore(jdbc));
+                this.stageStore = new JdbcRuntimeStageStore(jdbc);
+                this.service.configureStageStore(this.stageStore);
+            } else {
+                this.stageStore = null;
             }
         } catch (RuntimeException | Error failure) {
             provisioner.close();
@@ -358,7 +366,23 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         for (HttpRuntimeTransport transport : httpTransports) {
             transport.withTracer(resolved);
         }
+        if (externalShellProducer != null) {
+            externalShellProducer.configureTracer(resolved);
+        }
+        if (sshConnections != null) {
+            sshConnections.configureTracer(resolved);
+        }
         service.configureTracer(resolved);
+    }
+
+    public void configureActionParkingMetrics(ActionParkingMetrics metrics) {
+        if (stageStore != null) {
+            stageStore.configureActionParkingMetrics(metrics);
+        }
+    }
+
+    public void configureMetrics(ManagedMetrics metrics) {
+        service.configureMetrics(metrics == null ? ManagedMetrics.NOOP : metrics);
     }
 
     @Override

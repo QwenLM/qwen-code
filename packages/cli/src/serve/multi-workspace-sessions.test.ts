@@ -15,16 +15,18 @@ import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import express from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionService,
-  SessionTranscriptChangedError,
-  Storage,
-  createDebugLogger,
   readSessionPrs,
+  writeSessionPrs,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  createDebugLogger,
   resetDebugLoggingState,
   setDebugLogSession,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
@@ -59,14 +61,14 @@ import {
 } from './workspace-registry.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 import type { ConversationWorkspace } from './conversations/conversation-workspace.js';
-import { LIVE_SESSION_SOURCE_PREFIX } from '../runtime/live-session-source.js';
+import { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { createSessionOrganizationService } from './session-organization-helpers.js';
 import {
   serializeWorkspaceTranscriptResponseForTesting,
   workspaceTranscriptCursorExceedsLimitForTesting,
 } from './routes/session.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 const telemetryMocks = vi.hoisted(() => ({
   span: vi.fn(),
@@ -1368,7 +1370,7 @@ describe('multi-workspace session dispatch', () => {
         workflowsEnabled: false,
       },
     ]);
-    expect(res.body.limits.maxSessionsPerWorkspace).toBe(32);
+    expect(res.body.limits.maxSessionsPerWorkspace).toBe(128);
     expect(res.body.limits.maxTotalSessions).toBeNull();
   });
 
@@ -1812,13 +1814,18 @@ describe('multi-workspace session dispatch', () => {
         unknown: 404,
         untrusted: 403,
         ambiguous: 500,
-        replacing: 404,
+        replacing: 503,
       }[state];
       expect(responses.map((response) => response.status)).toEqual([
         status,
         status,
         status,
       ]);
+      if (state === 'replacing') {
+        for (const response of responses) {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
+      }
       for (const bridge of [harness.primaryBridge, harness.secondaryBridge]) {
         expect(bridge.getSessionSources).not.toHaveBeenCalled();
         expect(bridge.upsertSessionSource).not.toHaveBeenCalled();
@@ -3518,7 +3525,7 @@ describe('multi-workspace session dispatch', () => {
         unknown: [404, 'session_not_found'],
         untrusted: [403, 'untrusted_workspace'],
         ambiguous: [500, 'ambiguous_session_owner'],
-        draining: [404, 'session_not_found'],
+        draining: [503, 'workspace_runtime_unavailable'],
         closed: [503, 'workspace_runtime_unavailable'],
       }[state];
       expect([response.status, response.body.code]).toEqual(expected);
@@ -3812,10 +3819,13 @@ describe('multi-workspace session dispatch', () => {
           .send({ path: path.join(SECONDARY_CWD, 'session-a') });
 
         expect(response.status).toBe(
-          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 404 }[
+          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 503 }[
             state
           ],
         );
+        if (state === 'replacing') {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
         expect(primaryBridge.primaryOnlyMutationCalls).toEqual([]);
         expect(secondaryBridge.primaryOnlyMutationCalls).toEqual([]);
       },
@@ -4493,12 +4503,41 @@ describe('multi-workspace session dispatch', () => {
         title: 'Secondary artifact',
         url: 'https://example.com/secondary',
         retention: 'ephemeral',
+        turnId: 'turn-route-1',
       });
     expect(addArtifact.status).toBe(200);
     expect(addArtifact.body).toMatchObject({
       v: 1,
       sessionId: '22222222-2222-4222-a222-222222222222',
     });
+
+    const listSpy = vi.fn(async () => ({
+      v: 1 as const,
+      sessionId: '22222222-2222-4222-a222-222222222222',
+      artifacts: [],
+      generatedAt: new Date().toISOString(),
+      limits: { maxArtifacts: 200 },
+    }));
+    secondaryBridge.getSessionArtifacts = listSpy;
+    const filteredList = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=turn-route-1&turnIds=turn%2C2&turnIds=turn-route-3',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(filteredList.status).toBe(200);
+    expect(listSpy).toHaveBeenCalledWith(
+      '22222222-2222-4222-a222-222222222222',
+      { clientId: 'secondary-client' },
+      { turnId: 'turn-route-1', turnIds: ['turn,2', 'turn-route-3'] },
+    );
+
+    const invalidFilter = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=bad%00turn',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(invalidFilter.status).toBe(400);
+    expect(invalidFilter.body.error.code).toBe('VALIDATION_FAILED');
 
     const removeArtifact = await auth(
       request(app).delete(
@@ -4535,6 +4574,7 @@ describe('multi-workspace session dispatch', () => {
           title: 'Secondary artifact',
           url: 'https://example.com/secondary',
           retention: 'ephemeral',
+          turnId: 'turn-route-1',
         }),
         context: { clientId: 'secondary-client' },
       }),
@@ -5475,7 +5515,7 @@ describe('multi-workspace session dispatch', () => {
               { once: true },
             );
           });
-          return [];
+          return { hits: [], timedOut: false };
         });
       try {
         const { app } = makeHarness();
@@ -7164,13 +7204,17 @@ describe('multi-workspace session dispatch', () => {
         .expect(400);
       expect(filtered.body.code).toBe('invalid_session_live_only_filter');
 
-      const questionSorted = await request(trusted.app)
-        .get(
-          '/workspaces/secondary-id/sessions?liveOnly=1&sortBy=lastUserPromptAt',
-        )
+      await request(trusted.app)
+        .get('/workspaces/secondary-id/sessions?liveOnly=1&sortBy=createdAt')
         .set('Host', host())
-        .expect(400);
-      expect(questionSorted.body.code).toBe('invalid_session_live_only_filter');
+        .expect(200);
+      for (const sortBy of ['lastUserPromptAt', 'recencyAt']) {
+        const sorted = await request(trusted.app)
+          .get(`/workspaces/secondary-id/sessions?liveOnly=1&sortBy=${sortBy}`)
+          .set('Host', host())
+          .expect(400);
+        expect(sorted.body.code).toBe('invalid_session_live_only_filter');
+      }
 
       const invalid = await request(trusted.app)
         .get('/workspaces/secondary-id/sessions?liveOnly=0')
@@ -8796,7 +8840,7 @@ describe('batch workspace session live-state route', () => {
     const { app, primaryBridge } = makeHarness();
     for (const body of [
       { workspaces: [] },
-      { workspaces: Array.from({ length: 21 }, () => 'primary-id') },
+      { workspaces: Array.from({ length: 101 }, () => 'primary-id') },
       { workspaces: ['primary-id'], extra: true },
       { workspaces: [42] },
       { workspaces: ['x'.repeat(4097)] },
@@ -8815,11 +8859,11 @@ describe('batch workspace session live-state route', () => {
     const { app } = makeHarness();
     const res = await batch(
       app,
-      Array.from({ length: 20 }, () => 'primary-id'),
+      Array.from({ length: 100 }, () => 'primary-id'),
     ).expect(200);
-    expect(res.body.workspaces).toHaveLength(20);
+    expect(res.body.workspaces).toHaveLength(100);
     // The route answers a valid batch with 200 and per-member error objects,
-    // so the count alone cannot tell twenty snapshots from twenty failures.
+    // so the count alone cannot tell one hundred snapshots from failures.
     for (const member of res.body.workspaces) {
       expect(member).toMatchObject({
         workspaceId: 'primary-id',
@@ -10176,3 +10220,52 @@ describe('session move between workspaces', () => {
     });
   });
 });
+
+it.each([false, true])(
+  'respects secondary trust when search initializes time sidecars: %s',
+  async (secondaryTrusted) => {
+    await withRuntimeDir(async () => {
+      const id = '550e8400-e29b-41d4-a716-446655440999';
+      await writeStoredSession({
+        sessionId: id,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'qdrant content search',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
+      });
+      const dir = path.join(
+        new Storage(SECONDARY_CWD).getProjectDir(),
+        'chats',
+      );
+      const before = await fsp.readdir(dir);
+      const { app } = makeHarness({ secondaryTrusted });
+      const response = await request(app)
+        .get('/workspace/secondary-id/sessions/search?q=qdrant')
+        .set('Host', host());
+      const after = await fsp.readdir(dir);
+      expect(response.status).toBe(200);
+      expect(response.body.results).toHaveLength(1);
+      expect(response.body.results[0].session.recencyAt).toBe(
+        '2026-07-08T00:00:00.000Z',
+      );
+      if (secondaryTrusted) {
+        expect(after.filter((name) => !before.includes(name)).sort()).toEqual([
+          `${id}.prompt-time.json`,
+          `${id}.recency.json`,
+        ]);
+        for (const suffix of ['prompt-time', 'recency']) {
+          const sidecar = JSON.parse(
+            await fsp.readFile(path.join(dir, `${id}.${suffix}.json`), 'utf8'),
+          );
+          expect(sidecar).toMatchObject({
+            version: 1,
+            [suffix === 'recency' ? 'recencyAt' : 'lastUserPromptAt']:
+              '2026-07-08T00:00:00.000Z',
+          });
+        }
+      } else {
+        expect(after).toEqual(before);
+      }
+    });
+  },
+);

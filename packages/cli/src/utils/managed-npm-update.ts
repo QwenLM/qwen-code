@@ -151,6 +151,13 @@ function resolveNpmGlobalConfigPath(): string {
   return output;
 }
 
+// Both mirror-lag paths (a failed explicit retry, and npm silently skipping an
+// unsynced optional dependency) must name the same remedy. The remedy must not
+// recommend persisting a host-wide option: this file refuses to pass that same
+// option to its own install because pacote applies it to every package.
+const NATIVE_MIRROR_GUIDANCE =
+  'your npm registry mirror may not have synced it yet; wait for the mirror to sync, or point the scope at a registry that has it (`@qwen-code:registry=https://registry.npmjs.org`). If its packuments still name public tarball hosts, `replace-registry-host=never` is host-wide — it reroutes every package you install, not just @qwen-code — so prefer a single-install `npm_config_replace_registry_host=never` over persisting it in ~/.npmrc';
+
 function readBaseInstallation(bootstrapPath: string): {
   version: string;
   ctimeMs: number;
@@ -234,7 +241,7 @@ async function validateInstallation(
     const nativeSpec = declaredNativePlatformPackage(manifest);
     if (nativeSpec && resolveNativePlatformPackageRoot(root) === null) {
       throw new Error(
-        `Installed package is missing platform native package ${nativeSpec.packageName}@${nativeSpec.version}`,
+        `Installed package is missing platform native package ${nativeSpec.packageName}@${nativeSpec.version} (${NATIVE_MIRROR_GUIDANCE})`,
       );
     }
   }
@@ -438,6 +445,9 @@ export function prepareManagedNpmUpdate(
       '--package-lock=false',
       '--no-audit',
       '--no-fund',
+      // No `--replace-registry-host` override: pacote applies that option
+      // host-wide, so forcing it would reroute every non-@qwen-code tarball
+      // off a pass-through mirror.
       `${PACKAGE_NAME}@${version}`,
     ],
   };
@@ -503,7 +513,7 @@ export async function stageManagedNpmUpdate(
         await runNpmInstall(retryArgs, update.stagingDir, env, spawnFn);
       } catch (error) {
         throw new Error(
-          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (your npm registry mirror may not have synced it yet): ${error instanceof Error ? error.message : String(error)}`,
+          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (${NATIVE_MIRROR_GUIDANCE}): ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }

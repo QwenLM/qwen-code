@@ -7,7 +7,7 @@
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { FatalConfigError } from '@qwen-code/qwen-code-core';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { WorkspaceTrustGrantIneffectiveError } from '../workspace-service/types.js';
 import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
 import {

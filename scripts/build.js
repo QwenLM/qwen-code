@@ -97,10 +97,13 @@ execSync(`corepack pnpm -r ${filter} run build`, {
   cwd: root,
 });
 
-execSync('node --import tsx/esm scripts/generate-settings-schema.ts', {
-  stdio: 'inherit',
-  cwd: root,
-});
+// The test-tree workflow generates and checks the schema after bundling.
+if (process.env.QWEN_CI_TEST_TREE !== '1') {
+  execSync('node --import tsx/esm scripts/generate-settings-schema.ts', {
+    stdio: 'inherit',
+    cwd: root,
+  });
+}
 
 // also build container image if sandboxing is enabled
 // skip (-s) npm install + build since we did that above

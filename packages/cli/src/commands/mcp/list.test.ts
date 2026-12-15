@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { vi, describe, it, expect, beforeEach, type Mock } from 'vitest';
+import {
+  vi,
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  type Mock,
+} from 'vitest';
 import { listMcpServers } from './list.js';
 import { loadSettings } from '../../config/settings.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
@@ -14,10 +22,28 @@ import {
   createMcpClient,
   createTransport,
   ExtensionManager,
+  getMCPServerLastError,
+  getStderrTail,
+  recordMCPServerLastError,
+  removeMCPServerStatus,
 } from '@qwen-code/qwen-code-core';
+import { recordMCPServerLastError as realRecordLastError } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+
+/** Every server name these cases seed into the real status registry. */
+const SEEDED_SERVER_NAMES = [
+  'broken-server',
+  'bad-cwd',
+  'healthy-server',
+  'silent-timeout',
+  'stderr-timeout',
+  'py-server',
+  'long-base-server',
+];
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
+const mockRecordMCPServerLastError = vi.hoisted(() => vi.fn());
+const mockGetStderrTail = vi.hoisted(() => vi.fn());
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
@@ -39,36 +65,64 @@ vi.mock('../../config/mcpApprovals.js', () => ({
 vi.mock('../../config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn(),
 }));
-vi.mock('@qwen-code/qwen-code-core', () => ({
-  createTransport: vi.fn(),
-  createMcpClient: vi.fn(),
-  MCPServerStatus: {
-    CONNECTED: 'CONNECTED',
-    CONNECTING: 'CONNECTING',
-    DISCONNECTED: 'DISCONNECTED',
-  },
-  ExtensionManager: vi.fn(),
-  runWithTimeout: <T>(task: Promise<T>, timeoutMs: number, _label: string) =>
-    new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`Timed out after ${timeoutMs}ms`)),
-        timeoutMs,
-      );
-      task.then(
-        (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      );
-    }),
-  getErrorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  isGatedMcpScope: (scope: string | undefined) =>
-    scope === 'project' || scope === 'workspace',
-}));
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const stderrMod = await vi.importActual<
+    typeof import('@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js')
+  >('@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js');
+  const statusMod = await vi.importActual<
+    typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
+  >('@qwen-code/qwen-code-core/tools/mcp-status.js');
+  // Real registry behind a recording spy: stubbing the read would let the write
+  // key and the read key disagree while every assertion stayed green.
+  mockRecordMCPServerLastError.mockImplementation(
+    statusMod.recordMCPServerLastError,
+  );
+  return {
+    createTransport: vi.fn(),
+    createMcpClient: vi.fn(),
+    MCPServerStatus: {
+      CONNECTED: 'CONNECTED',
+      CONNECTING: 'CONNECTING',
+      DISCONNECTED: 'DISCONNECTED',
+    },
+    ExtensionManager: vi.fn(),
+    // Mirrors core's real template so `redundantTimeout`'s prefix match is
+    // exercised against the message production actually records.
+    runWithTimeout: <T>(task: Promise<T>, timeoutMs: number, label: string) =>
+      new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Timed out after ${timeoutMs}ms: ${label}. The MCP server may be hung.`,
+              ),
+            ),
+          timeoutMs,
+        );
+        task.then(
+          (value) => {
+            clearTimeout(timer);
+            resolve(value);
+          },
+          (error) => {
+            clearTimeout(timer);
+            reject(error);
+          },
+        );
+      }),
+    getErrorMessage: (e: unknown) =>
+      e instanceof Error ? e.message : String(e),
+    isGatedMcpScope: (scope: string | undefined) =>
+      scope === 'project' || scope === 'workspace',
+    getMCPServerLastError: statusMod.getMCPServerLastError,
+    removeMCPServerStatus: statusMod.removeMCPServerStatus,
+    recordMCPServerLastError: mockRecordMCPServerLastError,
+    getStderrTail: mockGetStderrTail,
+    appendStderrContext: stderrMod.appendStderrContext,
+    sanitizeStderrText: stderrMod.sanitizeStderrText,
+    truncateMiddleSafeUtf16: stderrMod.truncateMiddleSafeUtf16,
+  };
+});
 
 const mockedLoadSettings = loadSettings as Mock;
 const mockedAssembleMcpServers = assembleMcpServers as Mock;
@@ -77,6 +131,8 @@ const mockedIsWorkspaceTrusted = isWorkspaceTrusted as Mock;
 const mockedCreateTransport = createTransport as Mock;
 const mockedCreateMcpClient = createMcpClient as Mock;
 const MockedExtensionManager = ExtensionManager as Mock;
+const mockedRecordMCPServerLastError = recordMCPServerLastError as Mock;
+const mockedGetStderrTail = getStderrTail as Mock;
 
 interface MockClient {
   connect: Mock;
@@ -123,6 +179,19 @@ describe('mcp list command', () => {
     mockedLoadMcpApprovals.mockReturnValue({
       getState: vi.fn(() => 'approved'),
     });
+    // resetAllMocks() drops the implementation installed by the module mock, so
+    // re-attach the real registry write before every case.
+    mockedRecordMCPServerLastError.mockImplementation(realRecordLastError);
+    mockedGetStderrTail.mockReturnValue('');
+    for (const name of SEEDED_SERVER_NAMES) {
+      removeMCPServerStatus(name);
+    }
+  });
+
+  afterEach(() => {
+    for (const name of SEEDED_SERVER_NAMES) {
+      removeMCPServerStatus(name);
+    }
   });
 
   it('should display message when no servers configured', async () => {
@@ -199,6 +268,34 @@ describe('mcp list command', () => {
       .join('\n');
     expect(printed).toContain('${TOKEN}');
     expect(printed).not.toContain('hunter2');
+  });
+
+  it('lists active extension servers without probing when workspace is untrusted', async () => {
+    mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+    mockedIsWorkspaceTrusted.mockReturnValue({
+      isTrusted: false,
+      source: 'file',
+    });
+    mockExtensionManager.getLoadedExtensions.mockReturnValue([
+      {
+        isActive: true,
+        config: {
+          name: 'ext-untrusted',
+          mcpServers: {
+            'ext-server': { command: '/ext/server', args: ['--serve'] },
+          },
+        },
+      },
+    ]);
+
+    await listMcpServers();
+
+    expect(mockedCreateTransport).not.toHaveBeenCalled();
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'ext-server: /ext/server --serve (stdio) - Untrusted workspace',
+      ),
+    );
   });
 
   it('should display different server types with connected status', async () => {
@@ -397,5 +494,253 @@ describe('mcp list command', () => {
         'workspace-server: https://example.com/mcp (http) - Rejected',
       ),
     );
+  });
+
+  it('prints a sanitized error summary when a disconnected server has a recorded lastError', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: {
+        mcpServers: {
+          'broken-server': { command: 'node', args: ['broken.js'] },
+        },
+      },
+    });
+    mockClient.connect.mockRejectedValue(
+      new Error('MCP error -32000: Connection closed'),
+    );
+    // Deliberately unsanitized: the display layer's own sweep is what must strip
+    // CSI/OSC/BEL before this reaches a terminal.
+    const rawTail =
+      '\u001b[31mError: Missing API_KEY\u001b[0m\n' +
+      '\u001b]0;evil-title\u0007at main:3\u0007';
+    mockedGetStderrTail.mockReturnValue(rawTail);
+    const expectedRecord = `MCP error -32000: Connection closed\nstderr:\n${rawTail}`;
+
+    await listMcpServers();
+
+    expect(mockedRecordMCPServerLastError).toHaveBeenCalledWith(
+      'broken-server',
+      expectedRecord,
+    );
+    // Real read under the same key the write used.
+    expect(getMCPServerLastError('broken-server')).toBe(expectedRecord);
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      '  Error: MCP error -32000: Connection closed — stderr: Error: Missing API_KEY | at main:3',
+    );
+
+    const printed = mockWriteStdoutLine.mock.calls
+      .map(([line]) => String(line))
+      .join('\n');
+    expect(printed).not.toContain('evil-title');
+    expect(printed).not.toContain('\u0007');
+  });
+
+  it('records createTransport failures and displays them when disconnected', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: {
+        mcpServers: {
+          'bad-cwd': { command: 'node', cwd: '/missing/dir' },
+        },
+      },
+    });
+    mockedCreateTransport.mockRejectedValue(
+      new Error("MCP server 'bad-cwd': configured cwd does not exist"),
+    );
+    await listMcpServers();
+
+    expect(mockedRecordMCPServerLastError).toHaveBeenCalledWith(
+      'bad-cwd',
+      "MCP server 'bad-cwd': configured cwd does not exist",
+    );
+    expect(getMCPServerLastError('bad-cwd')).toBe(
+      "MCP server 'bad-cwd': configured cwd does not exist",
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      "  Error: MCP server 'bad-cwd': configured cwd does not exist",
+    );
+  });
+
+  it('does not print an error line for connected servers even if a stale error exists', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: {
+        mcpServers: {
+          'healthy-server': { command: 'node', args: ['ok.js'] },
+        },
+      },
+    });
+    mockClient.connect.mockResolvedValue(undefined);
+    realRecordLastError('healthy-server', 'stale error');
+
+    await listMcpServers();
+
+    const printed = mockWriteStdoutLine.mock.calls
+      .map(([line]) => String(line))
+      .join('\n');
+    expect(printed).toContain('healthy-server: node ok.js (stdio) - Connected');
+    expect(printed).not.toContain('Error:');
+    expect(printed).not.toContain('stale error');
+  });
+
+  it('prints stderr context on timeout while skipping redundant timeout-only error lines', async () => {
+    vi.useFakeTimers();
+    try {
+      mockedLoadSettings.mockReturnValue({
+        merged: {
+          mcpServers: {
+            'silent-timeout': { command: 'node', args: ['hang.js'] },
+            'stderr-timeout': { command: 'node', args: ['wait.js'] },
+          },
+        },
+      });
+      mockClient.connect.mockImplementation(() => new Promise(() => {}));
+      // Distinct transports per server so the real registry is keyed per name.
+      mockedCreateTransport.mockImplementation(async (name: string) => ({
+        close: vi.fn(),
+        serverName: name,
+      }));
+      mockedGetStderrTail.mockImplementation(
+        (transport: { serverName?: string } | undefined) =>
+          transport?.serverName === 'stderr-timeout'
+            ? 'Waiting for database lock'
+            : '',
+      );
+
+      const p = listMcpServers();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await p;
+
+      const lines = mockWriteStdoutLine.mock.calls.map(([line]) =>
+        String(line),
+      );
+      expect(
+        lines.some((line) => line.includes('Waiting for database lock')),
+      ).toBe(true);
+      expect(lines.some((line) => line.includes('for silent-timeout'))).toBe(
+        false,
+      );
+      // Pin the fixture to core's real timeout message: `redundantTimeout`
+      // prefix-matches it, so a shortened mock would pass while production
+      // records a different shape.
+      expect(getMCPServerLastError('silent-timeout')).toBe(
+        'Timed out after 10000ms: MCP connection for silent-timeout. The MCP server may be hung.',
+      );
+      expect(getMCPServerLastError('stderr-timeout')).toBe(
+        'Timed out after 10000ms: MCP connection for stderr-timeout. The MCP server may be hung.\nstderr: Waiting for database lock',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('truncates oversized multiline errors while preserving both head cause and trailing root-cause line', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: {
+        mcpServers: {
+          'py-server': { command: 'python3', args: ['srv.py'] },
+        },
+      },
+    });
+    mockClient.connect.mockRejectedValue(
+      new Error('MCP error -32000: Connection closed'),
+    );
+    mockedGetStderrTail.mockReturnValue(
+      [
+        ...Array.from(
+          { length: 8 },
+          (_, i) =>
+            `  File "/app/module_${i}.py", line ${i + 10}, in load_plugin`,
+        ),
+        'ModuleNotFoundError: No module named "mcp_plugin"',
+      ].join('\n'),
+    );
+
+    await listMcpServers();
+
+    const errorLine = mockWriteStdoutLine.mock.calls
+      .map(([line]) => String(line))
+      .find((line) => line.startsWith('  Error: '));
+    expect(errorLine).toBeDefined();
+    expect(errorLine!.length).toBeLessThanOrEqual('  Error: '.length + 300);
+    expect(errorLine).toContain('MCP error -32000: Connection closed');
+    expect(errorLine).toContain('…');
+    expect(errorLine).toContain(
+      'ModuleNotFoundError: No module named "mcp_plugin"',
+    );
+  });
+
+  it('keeps the stderr provenance separator when the base error alone exceeds the summary budget', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: {
+        mcpServers: {
+          'long-base-server': { command: 'python3', args: ['srv.py'] },
+        },
+      },
+    });
+    mockClient.connect.mockRejectedValue(
+      new Error(`Connection failed for py-server: ${'e'.repeat(200)}`),
+    );
+    mockedGetStderrTail.mockReturnValue(
+      'ImportError: cannot import name "mcp_plugin" from partially initialized module',
+    );
+
+    await listMcpServers();
+
+    const errorLine = mockWriteStdoutLine.mock.calls
+      .map(([line]) => String(line))
+      .find((line) => line.startsWith('  Error: '));
+    expect(errorLine).toBeDefined();
+    expect(errorLine!.length).toBeLessThanOrEqual('  Error: '.length + 300);
+    expect(errorLine).toContain(
+      ' — stderr: ImportError: cannot import name "mcp_plugin" from partially initialized module',
+    );
+  });
+
+  it('reads the tail after teardown so a cause printed on SIGTERM is kept', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: {
+        mcpServers: { 'broken-server': { command: 'node', args: ['x.js'] } },
+      },
+    });
+    mockClient.connect.mockRejectedValue(new Error('Connection closed'));
+    const callOrder: string[] = [];
+    mockTransport.close.mockImplementation(async () => {
+      callOrder.push('close');
+    });
+    mockedGetStderrTail.mockImplementation(() => {
+      callOrder.push('getStderrTail');
+      return 'Fatal: printed while shutting down';
+    });
+
+    await listMcpServers();
+
+    expect(callOrder).toEqual(['close', 'getStderrTail']);
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      '  Error: Connection closed — stderr: Fatal: printed while shutting down',
+    );
+  });
+
+  it('still lists later servers when transport teardown rejects', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: {
+        mcpServers: {
+          'broken-server': { command: 'node', args: ['x.js'] },
+          'healthy-server': { command: 'node', args: ['ok.js'] },
+        },
+      },
+    });
+    mockClient.connect
+      .mockRejectedValueOnce(new Error('Connection closed'))
+      .mockResolvedValueOnce(undefined);
+    mockTransport.close.mockRejectedValue(new Error('close failed'));
+
+    await expect(listMcpServers()).resolves.toBeUndefined();
+
+    const printed = mockWriteStdoutLine.mock.calls
+      .map(([line]) => String(line))
+      .join('\n');
+    expect(printed).toContain('broken-server');
+    // Exact line: a bare 'Connected' substring is also satisfied by
+    // 'Disconnected', which would let a broken later server pass.
+    expect(printed).toContain('healthy-server: node ok.js (stdio) - Connected');
   });
 });
