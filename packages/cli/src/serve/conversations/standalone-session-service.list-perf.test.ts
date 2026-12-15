@@ -1105,7 +1105,18 @@ describe('standalone list performance', () => {
     try {
       await fs.mkdir(fixture.archivedDirectory);
       const harness = createHarness();
-      freshVersions.mockResolvedValue(undefined);
+      freshVersions.mockImplementation(async (scope) => {
+        const state = (scope as { archiveState: 'active' | 'archived' })
+          .archiveState;
+        return state === 'active'
+          ? {
+              contentVersion: 1,
+              sidecarVersion: 1,
+              hasHealthyWatcher: false,
+              recordedAt: Date.now(),
+            }
+          : undefined;
+      });
       const archivedListings: string[] = [];
       const list = listPage.getMockImplementation()!;
       listPage.mockImplementation(async (...args: unknown[]) => {
@@ -1121,6 +1132,7 @@ describe('standalone list performance', () => {
 
       const second = await harness.service.listConditional({}, first.etag);
       expect(second.result).toBeDefined();
+      expect(second.etag).toBe(first.etag);
       expect(archivedListings).toHaveLength(0);
       expect(listPage).toHaveBeenCalledTimes(2);
 

@@ -48,7 +48,7 @@ Web Shell 每 10 秒轮询一次 `GET /standalone/sessions` 以刷新 standalone
 
 ### 服务端无 watcher 时的反向归档态布防保护
 
-当 `If-None-Match` 匹配但条件列表记录缺失或已过期（`UNWATCHED_LIST_MAX_AGE_MS = 2_000`）时，`listConditional()` 会重算列表。布防新记录需要采集反向归档态的持久化版本。在无 watcher 的运行时（包括禁用 `fs.watch` 的 macOS），反向归档态通常没有新鲜版本缓存，无条件回退会导致每个 10 秒轮询都额外对另一个归档态执行一次完整列举。`captureReversePersistedListVersions()` 现在会在回退到完整反向列举前检查当前状态的新鲜 watcher 信号（`readFreshPersistedListVersions(...).hasHealthyWatcher`）；当不存在健康 watcher 且没有新鲜反向版本或缺失归档目录时，跳过该回退与布防。路由仍会比较重算得到的 ETag 与 `If-None-Match` 并返回 `304`，因此每个轮询只需一次活跃列列举而非两次，同时健康 watcher 路径仍只预热反向范围一次。
+当 `If-None-Match` 匹配但条件列表记录缺失或已过期（`UNWATCHED_LIST_MAX_AGE_MS = 2_000`）时，`listConditional()` 会重算列表。布防新记录需要采集反向归档态的持久化版本。在无 watcher 的运行时（包括禁用 `fs.watch` 的 macOS），反向归档态通常没有新鲜版本缓存，无条件回退会导致每个 10 秒轮询都额外对另一个归档态执行一次完整列举。`captureReversePersistedListVersions()` 现在会在回退到完整反向列举前检查当前状态的新鲜 watcher 信号（`readFreshPersistedListVersions(...).hasHealthyWatcher`）；当不存在健康 watcher 且没有新鲜反向版本或缺失归档目录时，跳过该回退与布防。路由仍会比较重算得到的 ETag 与 `If-None-Match` 并返回 `304`，因此每个轮询只需一次活跃列列举而非两次，同时健康 watcher 路径仍只预热反向范围一次。本设计修订了 [Standalone 会话列表并发与条件重验证](./standalone-sessions-list-perf.zh-CN.md) 中的预热契约。
 
 ### 查询参数、客户端实例与传输模式隔离
 
