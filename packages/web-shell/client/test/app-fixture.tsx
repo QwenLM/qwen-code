@@ -1084,6 +1084,9 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      latestAgentsManagerProps: null as {
+        workspaceCwd?: string;
+      } | null,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
       latestArtifactCustomization: undefined as
         | WebShellArtifactCustomization
@@ -2638,6 +2641,16 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           },
           'new session',
         ),
+        props.onOpenAgents &&
+          React.createElement(
+            'button',
+            {
+              'data-testid': 'open-agents',
+              type: 'button',
+              onClick: () => props.onOpenAgents?.('agents'),
+            },
+            'agents',
+          ),
         React.createElement(
           'button',
           {
@@ -3785,10 +3798,12 @@ vi.doMock('../components/agents/AgentsManagerPage', async () => {
   const React = await import('react');
   return {
     AgentsManagerPage: (props: {
+      workspaceCwd?: string;
       onClose?: () => void;
       onMentionAgent?: (name: string) => void;
-    }) =>
-      React.createElement(
+    }) => {
+      testState.latestAgentsManagerProps = props;
+      return React.createElement(
         'div',
         { 'data-testid': 'agents-manager-page' },
         React.createElement(
@@ -3800,7 +3815,8 @@ vi.doMock('../components/agents/AgentsManagerPage', async () => {
           },
           'Mention agent',
         ),
-      ),
+      );
+    },
   };
 });
 mockComponent('../components/messages/MemoryMessage', 'MemoryMessage');
@@ -4629,6 +4645,7 @@ beforeEach(() => {
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
+  testState.latestAgentsManagerProps = null;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
