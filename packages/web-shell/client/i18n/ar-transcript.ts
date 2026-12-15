@@ -881,8 +881,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'turn.stoppedNeutral': 'تم إيقاف الطلب',
   'turn.stoppedNeutralAfter': (v) =>
     `تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
-  'turn.stoppedPermissionTimeout':
-    'انتهت مهلة انتظار الموافقة؛ تم إيقاف الطلب',
+  'turn.stoppedPermissionTimeout': 'انتهت مهلة انتظار الموافقة؛ تم إيقاف الطلب',
   'turn.stoppedPermissionTimeoutAfter': (v) =>
     `انتهت مهلة انتظار الموافقة؛ تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
   'turn.stoppedQuestionTimeout': 'انتهت مهلة انتظار إجابتك؛ تم إيقاف الطلب',

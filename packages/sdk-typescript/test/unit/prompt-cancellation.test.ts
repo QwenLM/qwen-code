@@ -34,7 +34,10 @@ describe('prompt cancellation reason propagation', () => {
       },
     });
     let state = createDaemonTranscriptState();
-    state = reduceDaemonTranscriptEvents(state, [...liveCancel, ...liveComplete]);
+    state = reduceDaemonTranscriptEvents(state, [
+      ...liveCancel,
+      ...liveComplete,
+    ]);
     expect(selectTranscriptBlocks(state)).toHaveLength(1);
     expect(selectTranscriptBlocks(state)[0]).toMatchObject({
       kind: 'prompt_cancelled',
@@ -63,7 +66,10 @@ describe('prompt cancellation reason propagation', () => {
         promptCancelled: { cancelledAt: 8000, elapsedMs: 90000 },
       },
     });
-    state = reduceDaemonTranscriptEvents(state, [...lateReason, ...lateComplete]);
+    state = reduceDaemonTranscriptEvents(state, [
+      ...lateReason,
+      ...lateComplete,
+    ]);
     expect(selectTranscriptBlocks(state)).toHaveLength(2);
     expect(selectTranscriptBlocks(state)[1]).toMatchObject({
       kind: 'prompt_cancelled',
