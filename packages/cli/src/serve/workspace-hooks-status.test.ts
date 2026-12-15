@@ -362,6 +362,66 @@ describe('enrichWorkspaceHooksStatus', () => {
     expect(result.hooks[3].enabled).toBe(true);
   });
 
+  it('resolves a system name entry from the system scope env expansion', () => {
+    const systemPath = path.join(workspace, 'system-settings.json');
+    fs.writeFileSync(
+      systemPath,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [
+                {
+                  type: 'command',
+                  command: 'echo sys',
+                  name: '${HOOK_NAME}',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(home, 'settings.json'),
+      JSON.stringify({ hooks: { disabled: ['notify'] } }),
+    );
+    const prevPath = process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'];
+    const prevName = process.env['HOOK_NAME'];
+    process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = systemPath;
+    process.env['HOOK_NAME'] = 'notify';
+    try {
+      const status = baseStatus();
+      status.hooks = [
+        {
+          ...status.hooks[0],
+          source: 'system',
+          config: {
+            type: 'command',
+            command: 'echo sys',
+            name: '${HOOK_NAME}',
+          },
+          hookKey: computeHookKey('PreToolUse', 'Bash', {
+            type: 'command',
+            command: 'echo sys',
+          }),
+        },
+      ];
+      const result = enrichWorkspaceHooksStatus(status, load());
+      expect(result.hooks[0].disabledScopes).toEqual(['user']);
+      expect(result.hooks[0].enabled).toBe(false);
+    } finally {
+      if (prevPath === undefined) {
+        delete process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'];
+      } else {
+        process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = prevPath;
+      }
+      if (prevName === undefined) delete process.env['HOOK_NAME'];
+      else process.env['HOOK_NAME'] = prevName;
+    }
+  });
+
   it('still strips leaked secrets from child-supplied health.message on exec rows', () => {
     const status = baseStatus();
     status.hooks[0] = {

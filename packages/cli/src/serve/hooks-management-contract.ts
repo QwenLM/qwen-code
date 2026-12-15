@@ -150,12 +150,37 @@ function commandWords(command: string): string[] {
   return words;
 }
 
+function platformScriptArg(
+  interpreter: string,
+  args: readonly string[],
+): string | undefined {
+  const base = interpreter.toLowerCase().replace(/\.exe$/, '');
+  if (base === 'pwsh' || base === 'powershell') {
+    for (let i = 0; i < args.length; i++) {
+      const flag = args[i].toLowerCase();
+      if (flag === '-file' || flag === '/file') return args[i + 1];
+      if (
+        flag === '-c' ||
+        flag === '-command' ||
+        flag === '/c' ||
+        flag === '/command'
+      ) {
+        return undefined;
+      }
+    }
+    return interpreterScript(args, false);
+  }
+  return interpreterScript(args, SHELL_INTERPRETER_RE.test(interpreter));
+}
+
 function invocationPlatformMismatch(tokens: readonly string[]): boolean {
   const [head, ...rest] = tokens;
   if (!head) return false;
   if (platformPathToken(head, true)) return true;
-  if (!INTERPRETER_RE.test(interpreterName(head))) return false;
-  return rest.some((token) => platformPathToken(token, false));
+  const interpreter = interpreterName(head);
+  if (!INTERPRETER_RE.test(interpreter)) return false;
+  const script = platformScriptArg(interpreter, rest);
+  return script !== undefined && platformPathToken(script, false);
 }
 
 function platformPathMismatch(

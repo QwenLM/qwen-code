@@ -211,10 +211,14 @@ function prunableHookNames(
   const names = new Set<string>();
   const candidates = index.byKey.get(key)?.names;
   if (!candidates) return names;
+  const instances = index.keyCounts.get(key) ?? 0;
   for (const name of candidates) {
     const owners = index.nameOwners.get(name) ?? new Set<string>();
     const shared = [...owners].some((owner) => owner !== key);
     if (shared || (index.keys.has(name) && name !== key)) continue;
+    // Key addressing cannot tell same-key hooks apart: only a name every
+    // same-key instance carries follows the key's own all-instances reach.
+    if ((index.nameCounts.get(name) ?? 0) < instances) continue;
     if (runtimeClaims?.names.has(name)) continue;
     names.add(name);
   }
@@ -297,6 +301,15 @@ export function buildHooksStateWrites(
           removableIdentities(index, key, runtimeClaims),
         ]),
       );
+      // Another scope blocks when it holds any identity addressing this key,
+      // even one this write cannot prune (e.g. a same-key sibling's name).
+      const blocking = new Map(
+        enable.map((key) => {
+          const ids = new Set(removable.get(key)!);
+          for (const name of index.byKey.get(key)?.names ?? []) ids.add(name);
+          return [key, ids];
+        }),
+      );
       // Clearing one scope is real progress when that scope holds the entry:
       // a project hook disabled in both user and workspace lists is cleared by
       // the dialog's per-scope writes one owner at a time. Only an enable with
@@ -321,8 +334,12 @@ export function buildHooksStateWrites(
           if (scope === SettingScope.Workspace && tier && !tier.project) {
             continue;
           }
+          const conflicts = blocking.get(key)!;
           if (
-            held.some((entry) => ids.has(entry.raw) || ids.has(entry.resolved))
+            held.some(
+              (entry) =>
+                conflicts.has(entry.raw) || conflicts.has(entry.resolved),
+            )
           ) {
             throw new WorkspaceHookConflictError(
               'hook_disabled_in_other_scope',
@@ -507,7 +524,9 @@ export function buildHookDeleteWrites(
   );
   for (const alias of aliasKeys ?? []) {
     if (alias === hookKey) continue;
-    if ((index.keyCounts.get(alias) ?? 0) > 1) continue;
+    // The deleted hook resolves to hookKey in this environment, so any count
+    // on an alias key belongs to another hook and must keep its entry.
+    if ((index.keyCounts.get(alias) ?? 0) > 0) continue;
     if (runtimeClaims?.keys.has(alias)) continue;
     orphaned.add(alias);
   }

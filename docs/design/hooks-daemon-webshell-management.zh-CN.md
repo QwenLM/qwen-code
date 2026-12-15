@@ -97,14 +97,15 @@ core 的 `HookRegistry`：workspace 列表只作用于 `project` hook，user/sys
 键，该键会被持久化并返回 200，但 hook 仍在运行，读面也仍报告它为已启用、
 没有 `disabledScopes`——写入返回的是「已存储并已重载」，不是「某个 hook 已
 停止」。界面按每行所属作用域寻址（`project` → workspace，其余 → user），
-因此不会产生这种空转条目。`enable` 只有在请求的作用域自身无可清除条目时，
-才拒绝仍被其他作用域持有的键；若请求的作用域自己也持有该键（或它的名字），
-则清除本作用域这份，界面即可依次清掉所有可写持有者，而不会因两个作用域
-互相拒绝而死锁。
+因此不会产生这种空转条目。`enable` 只有在请求的作用域自身没有可安全清除的
+条目时，才拒绝仍被其他作用域持有的键；若请求的作用域持有该键，或持有未被
+共享且未被 runtime 占用的非空 name，则清除本作用域这份，界面即可依次清掉
+所有可写持有者，而不会因两个作用域互相拒绝而死锁。
 
 `enable` 还会清除以 hook 非空 `name` 写下的禁用项——那是 core 匹配的另一种
 身份。被请求的 key 本身总是被清除——key 寻址区分不了共享同一 key 的两个
-hook。名字取自 daemon 可见的设置作用域，若该名字被别的 hook 以名字或键占用，
+hook。当有多个 hook 铸造同一 key 时，仅按 key 的启用只清 key 条目、保留所有
+name 条目，因为它无法判断调用方指的是哪个同 key hook。名字取自 daemon 可见的设置作用域，若该名字被别的 hook 以名字或键占用，
 则保持不动，因此写入不会重新启用调用方没有点名的 hook（与 CLI 开关同一规则）。
 活 runtime 上报的、本次设置写入看不到的 hook 身份同样视为被占用：目标 runtime
 的扩展 hook（以及未受信任目标未被设置快照加载、但活 runtime 仍上报的 project
@@ -117,7 +118,8 @@ name 条目不会被 `enable` 清除。
 删除 hook 时会在同一批写入里清掉它留下的孤儿条目（只改该作用域的列表）：
 没有其他 hook 继续铸造的 key，以及没有其他 hook 携带、也没有被当作键占用的
 它自己的 name（沿用同一套共享归属与活 runtime 守卫）。user 作用域的删除也会
-清掉先前禁用时为其他活 runtime 环境记录过的别名 key。因此重新添加完全相同
+清掉先前禁用时为其他活 runtime 环境记录过的别名 key，前提是没有其他设置
+hook 仍在铸造该 key。因此重新添加完全相同
 的 hook 不会一出生就是禁用状态。其他作用域列表里的条目不会被触碰——
 workspace 作用域的写入不能改 user 文件。
 
@@ -187,7 +189,8 @@ ACP 子进程列表或 idle 占位）做增强：
 - `allHooksDisabled` / `allHooksDisabledScope` 报告生效的顶层开关及其来源
   作用域（system > 已信任 workspace > user > system defaults）。`disabled`
   仍表示运行时观测值，不预测重启后的状态；
-- `disabledScopes` 指出每个禁用项（按键或按非空 `name` 寻址）的持有者。
+- `disabledScopes` 指出每个禁用项（按键或按非空 `name` 寻址，含 system 与
+  system-defaults 作用域解析出的 env 展开名称）的持有者。
   启用时分别写实际持有该键的可写
   作用域，不碰无关文件。系统持有的键只读。session hook 不参与此覆盖。同源
   键冲突标记为 `ambiguous`，界面禁用其开关；DELETE 匹配多条时以 409 拒绝；
@@ -610,9 +613,10 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 
 - **保持 session 归属不变。** selected-runtime multiplex 订阅仍然要求在该
   runtime 内查找对应 session；不能借用活动会话 ID 订阅另一个 workspace 的
-  事件流。只有弹窗展示的 workspace 与当前 session 一致时，才使用 provider
-  现成的事件信号。其它 workspace 经由各自的 management read route 顺序
-  执行每五秒一次的只读查询，上一轮结束后再排下一轮，绝不将 primary
+  事件流。只有连接处于 connected 且拥有活动 session id，并且弹窗展示的
+  workspace 与当前 session 一致时，才使用 provider 现成的事件信号。会话尚未
+  创建的 workspace、其它 workspace、standalone/Live 连接经由各自的 management
+  read route 顺序执行每五秒一次的只读查询，上一轮结束后再排下一轮，绝不将 primary
   session 的订阅当作降级。standalone/Live 连接没有 product workspace cwd，
   不能拿 daemon primary cwd 将弹窗误判为事件驱动刷新场景；它们使用同样的
   串行只读轮询。这明确是轮询兼容行为，不宣称 workspace 级实时 SSE。

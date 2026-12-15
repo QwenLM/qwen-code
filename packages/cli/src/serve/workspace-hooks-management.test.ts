@@ -237,6 +237,37 @@ describe('buildHooksStateWrites', () => {
     ).toEqual([]);
   });
 
+  it('keeps a same-key sibling name entry on enable', () => {
+    const userHook = {
+      type: 'command',
+      command: 'echo shared',
+      name: 'user-name',
+    };
+    const projectHook = {
+      type: 'command',
+      command: 'echo shared',
+      name: 'project-name',
+    };
+    const sharedKey = computeHookKey('PreToolUse', undefined, userHook);
+    writeUserSettings({
+      hooks: {
+        disabled: ['user-name', 'project-name'],
+        PreToolUse: [{ hooks: [userHook] }],
+      },
+    });
+    writeWorkspaceSettings({
+      hooks: { PreToolUse: [{ hooks: [projectHook] }] },
+    });
+    // Key-only addressing cannot choose between the same-key hooks, so it
+    // clears neither name entry.
+    expect(
+      buildHooksStateWrites(load(), {
+        scope: SettingScope.User,
+        enable: [sharedKey],
+      }),
+    ).toEqual([]);
+  });
+
   it('keeps a name entry a runtime hook outside settings claims', () => {
     const hook = { type: 'command', command: './lint.sh', name: 'lint-guard' };
     const key = computeHookKey('PreToolUse', 'Bash', hook);
@@ -854,5 +885,36 @@ describe('buildHookDeleteWrites', () => {
     );
     const hooks = readWorkspaceSettings()['hooks'] as Record<string, unknown>;
     expect(hooks['disabled']).toEqual(['tgt', targetKey]);
+  });
+
+  it('keeps an alias key another settings hook still mints', () => {
+    const userHook = { type: 'prompt', prompt: 'user prompt' };
+    const key = computeHookKey('UserPromptSubmit', undefined, userHook);
+    const otherHook = { type: 'prompt', prompt: 'other prompt' };
+    const aliasKey = computeHookKey('UserPromptSubmit', undefined, otherHook);
+    writeUserSettings({
+      hooks: {
+        disabled: [aliasKey],
+        UserPromptSubmit: [{ hooks: [userHook] }],
+      },
+    });
+    writeWorkspaceSettings({
+      hooks: { UserPromptSubmit: [{ hooks: [otherHook] }] },
+    });
+    const fresh = load();
+    const writes = buildHookDeleteWrites(
+      fresh,
+      SettingScope.User,
+      key,
+      undefined,
+      undefined,
+      [aliasKey],
+    );
+    expect(writes.some((write) => write.key === 'hooks.disabled')).toBe(false);
+    fresh.setValues(writes);
+    const userOnDisk = JSON.parse(
+      fs.readFileSync(path.join(home, 'settings.json'), 'utf8'),
+    );
+    expect(userOnDisk['hooks']['disabled']).toEqual([aliasKey]);
   });
 });

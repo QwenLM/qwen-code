@@ -621,6 +621,28 @@ describe('checkHookHealth (read-only static)', () => {
         checkHookHealth({ type: 'command', command: 'cmd /c echo hi' }, dir),
       ).toEqual({ status: 'ok' });
     }
+    fs.writeFileSync(path.join(dir, 'check.js'), '');
+    const foreignArg =
+      process.platform === 'win32' ? '/api/v1' : 'C:\\tmp\\out.json';
+    expect(
+      checkHookHealth(
+        {
+          type: 'command',
+          command: `node check.js --report ${foreignArg}`,
+        },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      checkHookHealth(
+        {
+          type: 'command',
+          command: 'node',
+          args: ['check.js', '--report', foreignArg],
+        },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
   });
 
   it('stops probing at unknown or value-taking interpreter flags', () => {

@@ -17,6 +17,7 @@ import {
   type ServeErrorKind,
   type ServeHookConfig,
   type ServeHookEntry,
+  type ServeHookSource,
   type ServeWorkspaceHooksStatus,
 } from '@qwen-code/acp-bridge/status';
 import {
@@ -59,6 +60,24 @@ function hookName(config: unknown): string | undefined {
   if (!config || typeof config !== 'object') return undefined;
   const name = (config as { name?: unknown }).name;
   return typeof name === 'string' && name !== '' ? name : undefined;
+}
+
+function resolvedHookNamesByKey(
+  layers: ReadonlyArray<Record<string, unknown> | undefined>,
+): Map<string, Set<string>> {
+  const names = new Map<string, Set<string>>();
+  for (const layer of layers) {
+    if (!layer) continue;
+    for (const [key, position] of indexHookPositions(layer)) {
+      if (!position) continue;
+      const name = hookName(position.config);
+      if (!name) continue;
+      const set = names.get(key) ?? new Set<string>();
+      set.add(name);
+      names.set(key, set);
+    }
+  }
+  return names;
 }
 
 function readAllDisabled(settings: LoadedSettings) {
@@ -276,6 +295,18 @@ export function enrichWorkspaceHooksStatus(
       settings.isTrusted ? (settings.workspace.settings.hooks ?? {}) : {},
     ),
   };
+  const namesBySource: Partial<
+    Record<ServeHookSource, Map<string, Set<string>>>
+  > = {
+    user: resolvedHookNamesByKey([settings.user.settings.hooks]),
+    project: resolvedHookNamesByKey(
+      settings.isTrusted ? [settings.workspace.settings.hooks] : [],
+    ),
+    system: resolvedHookNamesByKey([
+      settings.system.settings.hooks,
+      settings.systemDefaults.settings.hooks,
+    ]),
+  };
   const first = new Map<string, ServeHookEntry>();
   let brokenCount = 0;
   const hooks = status.hooks.map((entry) => {
@@ -337,8 +368,10 @@ export function enrichWorkspaceHooksStatus(
     const names = new Set<string>();
     const configName = hookName(entry.config);
     if (configName) names.add(configName);
-    const resolvedName = hookName(position?.config);
-    if (resolvedName) names.add(resolvedName);
+    for (const resolvedName of namesBySource[entry.source]?.get(hookKey) ??
+      []) {
+      names.add(resolvedName);
+    }
     const scopes = disabledScopes
       .filter(
         ({ scope }) => entry.source === 'project' || scope !== 'workspace',

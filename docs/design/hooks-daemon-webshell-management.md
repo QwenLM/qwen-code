@@ -115,14 +115,18 @@ the read surface keeps reporting it enabled with no `disabledScopes` — the wri
 reports what was stored and reloaded, not that a particular hook stopped. The
 dialog addresses each row by its owning scope (`project` → workspace, everything
 else → user), so it never produces that inert entry. `enable` refuses a key
-another scope still holds only when the requested scope itself has nothing to
-clear; when the requested scope also holds the key (or its name), it clears
-that copy so the dialog can clear every writable owner in turn instead of
-deadlocking on two scopes that each refuse while the other still holds it.
+another scope still holds only when the requested scope itself has no safely
+removable entry for it; when the requested scope holds the key, or a non-shared
+non-empty name no runtime claims, it clears that copy so the dialog can clear
+every writable owner in turn instead of deadlocking on two scopes that each
+refuse while the other still holds it.
 
 `enable` also clears a disable written as the hook's non-empty `name`, the
 other identity core matches. The requested key itself is always cleared — key
-addressing cannot tell two hooks that share one key apart. A name is resolved
+addressing cannot tell two hooks that share one key apart. When more than one
+hook mints the key, a key-only enable clears only the key entry and leaves
+every name entry alone, because it cannot identify which same-key hook the
+caller meant. A name is resolved
 from the settings scopes the daemon can see, and a name any other hook claims
 (as a name or as a key) is left alone, so the write never re-enables a hook
 the caller did not name — the same rule the CLI toggle applies. Names and keys
@@ -141,7 +145,7 @@ that scope's list only: its key when no other hook keeps minting it, and its
 own name when no other hook carries it or claims it as a key (the same
 shared-ownership and live-runtime guards apply). A user-scope delete also
 clears the alias keys a prior disable recorded for the other live runtimes'
-environments. Re-adding an identical hook
+environments, only when no other settings hook still mints them. Re-adding an identical hook
 therefore does not leave it born disabled. Entries another scope still holds
 are untouched — a workspace-scope write cannot edit the user file.
 
@@ -222,7 +226,8 @@ facade already returns (live ACP child listing, or the idle placeholder):
   toggle and its source (system > trusted workspace > user > system defaults).
   `disabled` remains the runtime observation, not a prediction of a restart;
 - `disabledScopes` identifies the owners of each disabled entry, whether it
-  addresses the hook by key or by non-empty `name`. Enable targets
+  addresses the hook by key or by non-empty `name` (including env-expanded
+  names resolved from the system and system-defaults scopes). Enable targets
   the writable owners separately, never an unrelated file. System-owned keys
   are read-only. Session hooks are outside this overlay. Same-source key
   collisions are marked `ambiguous`, the dialog disables their toggle, and
@@ -766,7 +771,9 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   subscription still resolves a session within that runtime; the active
   session must not be borrowed to subscribe to a different workspace's event
   stream. The dialog uses the provider's existing event signals only when the
-  displayed workspace matches that session. Other workspaces use serialized
+  connection is connected with an active session id and the displayed
+  workspace matches that session. A workspace whose session has not been
+  created yet, other workspaces, Standalone and Live connections use serialized
   read-only management queries every five seconds through the selected
   workspace route. Each poll is scheduled only after the previous read
   settles. Converting to a primary-session subscription is never a fallback.
