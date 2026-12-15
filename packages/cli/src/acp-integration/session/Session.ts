@@ -15153,6 +15153,8 @@ export class Session implements SessionContext {
                 recordNotificationTurn(sent);
               },
             });
+            // A refused round keeps nothing whole, so onMessageKept never fires.
+            recordNotificationTurn(false);
             await finishBackgroundNotificationTurn(
               ac.signal.aborted ? 'cancelled' : result.stopReason,
               ac.signal.aborted ||
@@ -15201,7 +15203,7 @@ export class Session implements SessionContext {
               this.todoStopGuard.suspend();
               const preserveFull = sendResult.stopReason === 'cancelled';
               this.#preserveUnsentMessageHistory(nextMessage, preserveFull);
-              if (wasFirstRound && preserveFull) recordNotificationTurn(false);
+              if (wasFirstRound) recordNotificationTurn(false);
               await finishBackgroundNotificationTurn(
                 sendResult.stopReason,
                 true,

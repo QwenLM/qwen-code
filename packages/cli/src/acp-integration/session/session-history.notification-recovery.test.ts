@@ -14,10 +14,23 @@ import {
   mockChat,
   mockConfig,
   mockChatRecordingService,
+  mockClient,
   mockLlmClient,
+  mockBackgroundShellRegistry,
   session,
   pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
+
+function backgroundTurnEnded(): boolean {
+  return vi
+    .mocked(mockClient.extNotification)
+    .mock.calls.some(
+      ([method, params]) =>
+        method === '_qwencode/end_turn' &&
+        (params as { source?: string } | undefined)?.source ===
+          'background_notification',
+    );
+}
 
 describe('Session daemon notification recovery (#12042)', () => {
   setupSessionTests();
@@ -342,9 +355,14 @@ describe('Session daemon notification recovery (#12042)', () => {
     },
   );
 
-  it.each([false, true] as const)(
-    'does not stamp deliveredTurn when a daemon notification turn is refused before send commits (shared=%s)',
-    async (shared) => {
+  it.each([
+    ['enqueueBackgroundNotification', false],
+    ['enqueueBackgroundNotification', true],
+    ['callback', false],
+    ['callback', true],
+  ] as const)(
+    'persists an unmarked record when a daemon notification turn is refused before send commits (%s, shared=%s)',
+    async (ingress, shared) => {
       if (!shared) pinLegacyLoop();
       const envelope =
         '<task-notification><task-id>task-refused-1</task-id>' +
@@ -385,6 +403,28 @@ describe('Session daemon notification recovery (#12042)', () => {
           }),
         );
       });
+      vi.mocked(mockChatRecordingService.recordNotification).mockImplementation(
+        (message, displayText, backgroundTask, _goal, deliveredTurn) => {
+          const parts = Array.isArray(message)
+            ? (message as Part[])
+            : [{ text: String(message) }];
+          persisted.push(
+            chatRecord({
+              uuid: 'n-2',
+              parentUuid: 'a-1',
+              type: 'user',
+              subtype: 'notification',
+              provenance: 'system',
+              ...(deliveredTurn ? { deliveredTurn: true } : {}),
+              message: { role: 'user', parts },
+              systemPayload: {
+                displayText: displayText ?? '',
+                ...(backgroundTask ? { backgroundTask } : {}),
+              },
+            }),
+          );
+        },
+      );
       vi.mocked(
         mockChatRecordingService.recordBackgroundNotificationDelivery,
       ).mockImplementation((taskId, deliveredTurn) => {
@@ -423,20 +463,54 @@ describe('Session daemon notification recovery (#12042)', () => {
         );
       }
 
-      await expect(
-        session.enqueueBackgroundNotification({
-          displayText: 'Worker completed.',
-          modelText: envelope,
-          taskId: 'task-refused-1',
+      if (ingress === 'enqueueBackgroundNotification') {
+        await expect(
+          session.enqueueBackgroundNotification({
+            displayText: 'Worker completed.',
+            modelText: envelope,
+            taskId: 'task-refused-1',
+            status: 'completed',
+            kind: 'agent',
+          }),
+        ).resolves.toEqual({ accepted: true });
+      } else {
+        const callback = vi.mocked(
+          mockConfig.getBackgroundTaskRegistry().setNotificationCallback,
+        ).mock.calls[0]?.[0];
+        expect(callback).toBeTypeOf('function');
+        callback?.('Worker completed.', envelope, {
+          agentId: 'task-refused-1',
           status: 'completed',
-          kind: 'agent',
-        }),
-      ).resolves.toEqual({ accepted: true });
+        });
+      }
+      // The end-turn notice is published after the record write on every bail
+      // path, so it is the arm-independent signal that the refusal completed.
+      await vi.waitFor(() => expect(backgroundTurnEnded()).toBe(true));
       await session.waitForActiveTurnsToSettle();
 
       expect(
         mockChatRecordingService.recordBackgroundNotificationDelivery,
       ).not.toHaveBeenCalledWith('task-refused-1', true);
+      // The refusal must still write the cold record a reload reads: the client
+      // was already shown this completion.
+      if (ingress === 'enqueueBackgroundNotification') {
+        expect(
+          mockChatRecordingService.recordBackgroundNotificationDelivery,
+        ).toHaveBeenCalledWith('task-refused-1');
+      } else {
+        // Three arguments only — the delivered overload passes deliveredTurn as
+        // the fifth, so this also pins the restored record as unmarked.
+        expect(
+          mockChatRecordingService.recordNotification,
+        ).toHaveBeenCalledWith(
+          [{ text: envelope }],
+          'Worker completed.',
+          expect.objectContaining({ taskId: 'task-refused-1' }),
+        );
+      }
+      expect(
+        persisted.filter((record) => record.subtype === 'notification'),
+      ).toHaveLength(1);
       const plan = core.buildSessionRecoveryPlan({
         sessionId: 'test-session-id',
         conversation: {
@@ -449,6 +523,89 @@ describe('Session daemon notification recovery (#12042)', () => {
       });
       expect(plan.kind).toBe('clean');
       expect(plan.canContinue).toBe(false);
+    },
+  );
+
+  it.each([false, true] as const)(
+    'persists the dropped-notification summary when the turn carrying it is refused before send commits (shared=%s)',
+    async (shared) => {
+      if (!shared) pinLegacyLoop();
+      const internals = session as unknown as {
+        pendingPrompt: AbortController | null;
+        notificationQueue: Array<{ taskId: string }>;
+        droppedNotifications: { count: number };
+      };
+      // Park the queue so the overflow tally builds without a turn draining it.
+      internals.pendingPrompt = new AbortController();
+      const shellCallback = mockBackgroundShellRegistry.setNotificationCallback
+        .mock.calls[0]?.[0] as
+        | ((
+            displayText: string,
+            modelText: string,
+            meta: { shellId: string; status: string },
+          ) => void)
+        | undefined;
+      expect(shellCallback).toBeTypeOf('function');
+      for (
+        let index = 0;
+        index <= core.MAX_BACKGROUND_NOTIFICATION_QUEUE;
+        index++
+      ) {
+        shellCallback?.('shell done', `<shell-${index} />`, {
+          shellId: `shell-${index}`,
+          status: 'completed',
+        });
+      }
+      expect(internals.droppedNotifications.count).toBe(1);
+      internals.notificationQueue = [];
+      internals.pendingPrompt = null;
+      vi.mocked(mockChatRecordingService.recordNotification).mockClear();
+
+      vi.mocked(mockConfig.getSessionTokenLimit).mockReturnValue(10);
+      vi.mocked(mockChat.getLastPromptTokenCount).mockReturnValue(100);
+      if (shared) {
+        Object.assign(mockChat, {
+          getUserContentPushCount: vi.fn(() => 0),
+        });
+        vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
+          async function* () {
+            yield {
+              type: core.LlmEventType.SessionTokenLimitExceeded,
+              value: {
+                currentTokens: 100,
+                limit: 10,
+                message: 'limit exceeded',
+              },
+            };
+          },
+        );
+      }
+
+      await expect(
+        session.enqueueBackgroundNotification({
+          displayText: 'Worker completed.',
+          modelText:
+            '<task-notification><task-id>task-refused-2</task-id>' +
+            '<status>completed</status><summary>done</summary></task-notification>',
+          taskId: 'task-refused-2',
+          status: 'completed',
+          kind: 'agent',
+        }),
+      ).resolves.toEqual({ accepted: true });
+      await vi.waitFor(() => expect(backgroundTurnEnded()).toBe(true));
+      await session.waitForActiveTurnsToSettle();
+
+      // `droppedNotifications.take()` destroyed the tally and the summary was
+      // already displayed, so this record is the only copy that can survive.
+      const summaryCalls = vi
+        .mocked(mockChatRecordingService.recordNotification)
+        .mock.calls.filter((call) =>
+          String(call[1] ?? '').includes('Dropped 1 background notification'),
+        );
+      expect(summaryCalls).toHaveLength(1);
+      // Two arguments only — the delivered overload passes deliveredTurn as the
+      // fifth, so this also pins the summary record as unmarked.
+      expect(summaryCalls[0]).toHaveLength(2);
     },
   );
 });
