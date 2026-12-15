@@ -40,6 +40,7 @@ import {
   type AutofixPrContextValue,
 } from './autofixPr/AutofixPrContext';
 import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
+import { modelShortcutKey } from './model-shortcuts';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -4474,6 +4475,55 @@ describe('ChatPane', () => {
       ),
     );
     expect(setModel).toHaveBeenCalledWith('gpt-x');
+  });
+
+  it("records only this pane's acknowledged model choices in its own scope", async () => {
+    const key = modelShortcutKey({
+      daemonBaseUrl: 'https://pane.example/daemon/proxy',
+      workspaceCwd: '/pane-workspace',
+    })!;
+    localStorage.removeItem(key);
+    setModel.mockResolvedValueOnce({} as never);
+    render({ workspaceCwd: '/pane-workspace' });
+    expect(latestChatEditorProps.modelShortcutsKey).toBe(key);
+    await act(async () => {
+      testid('pane-pick-model')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(1);
+
+    localStorage.removeItem(key);
+    setModel.mockRejectedValueOnce(new Error('switch failed'));
+    await act(async () => {
+      testid('pane-pick-model')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(localStorage.getItem(key)).toBeNull();
+
+    let resolveSwitch!: () => void;
+    setModel.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveSwitch = resolve;
+      }) as never,
+    );
+    await act(async () => {
+      testid('pane-pick-model')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+    ownerVersion += 1;
+    await act(async () => {
+      resolveSwitch();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   it("reflects the pane session's current mode and model", () => {

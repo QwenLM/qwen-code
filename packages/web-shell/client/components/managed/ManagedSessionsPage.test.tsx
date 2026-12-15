@@ -3275,13 +3275,20 @@ describe('ManagedSessionsPage', () => {
     vi.mocked(provider.modelChange!.submit).mockRejectedValueOnce(
       new TypeError('rejected'),
     );
+    const key = modelShortcutKey({
+      providerKey: provider.storageKey,
+      workspaceId: 'ws',
+    })!;
     await render('s1');
+    expect(mocks.editorProps?.modelShortcutsKey).toBe(key);
+    expect(localStorage.getItem(key)).toBeNull();
     expect(mocks.editorProps?.currentModel).toBe('B');
     expect(mocks.editorProps?.contextUsageKnown).toBe(false);
     await act(async () => {
       mocks.editorProps?.onSelectModel?.('A');
       await flush();
     });
+    expect(localStorage.getItem(key)).toBeNull();
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
       'Could not change the model. Check the current selection and try again.',
     );
@@ -3313,11 +3320,24 @@ describe('ManagedSessionsPage', () => {
     await render('s1', 'en', provider, undefined, false);
     expect(provider.modelChange!.queryOptions).not.toHaveBeenCalled();
     expect(mocks.editorProps?.visibleToolbarActions).toEqual([]);
+    expect(mocks.editorProps?.modelShortcutsKey).toBeUndefined();
     expect(mocks.editorProps?.modelControlsDisabled).toBe(true);
     await act(async () => {
       mocks.editorProps?.onSelectModel?.('B');
     });
     expect(provider.modelChange!.submit).not.toHaveBeenCalled();
+  });
+
+  it('hides shortcut scope when model options are unsupported', async () => {
+    const session = switchableSession();
+    modelApi(() => session);
+    vi.mocked(provider.modelChange!.queryOptions).mockResolvedValueOnce({
+      supported: false,
+      modelSelection: session.modelSelection ?? { revision: 0 },
+      models: [],
+    });
+    await render('s1');
+    expect(mocks.editorProps?.modelShortcutsKey).toBeUndefined();
   });
 
   it('keeps observed zero distinct from unknown and never carries an observation into another Session', async () => {

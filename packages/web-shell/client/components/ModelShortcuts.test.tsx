@@ -29,14 +29,19 @@ function Picker({
   scope,
   available = models,
   disabled = false,
+  routes,
 }: {
   scope?: string;
   available?: typeof models;
   disabled?: boolean;
+  routes?: ReadonlyMap<string, string>;
 }) {
-  const { items, shortcuts } = useModelShortcuts(scope, available, [
-    { id: 'offline' },
-  ]);
+  const { items, shortcuts } = useModelShortcuts(
+    scope,
+    available,
+    [{ id: 'offline' }],
+    routes,
+  );
   return (
     <>
       <ModelShortcuts
@@ -64,11 +69,21 @@ function Picker({
     </>
   );
 }
-function render(scope?: string, available = models, disabled = false) {
+function render(
+  scope?: string,
+  available = models,
+  disabled = false,
+  routes?: ReadonlyMap<string, string>,
+) {
   act(() =>
     root.render(
       <I18nProvider language="zh-CN">
-        <Picker scope={scope} available={available} disabled={disabled} />
+        <Picker
+          scope={scope}
+          available={available}
+          disabled={disabled}
+          routes={routes}
+        />
       </I18nProvider>,
     ),
   );
@@ -164,6 +179,138 @@ describe('model shortcuts', () => {
     render(modelShortcutKey({ providerKey: 'one' }));
     expect(stars()).toHaveLength(0);
     expect(ids()).toHaveLength(7);
+  });
+  it('normalizes relative daemon endpoints against the document URL and ignores trailing slashes', () => {
+    const original =
+      window.location.pathname + window.location.search + window.location.hash;
+    try {
+      window.history.pushState({}, '', '/tenant-a/index.html');
+      const a = modelShortcutKey({
+        daemonBaseUrl: 'daemon',
+        workspaceCwd: '/project',
+      });
+      expect(a).toBe(
+        modelShortcutKey({
+          daemonBaseUrl: new URL('daemon', window.location.href).href,
+          workspaceCwd: '/project',
+        }),
+      );
+      window.history.pushState({}, '', '/tenant-b/index.html');
+      const b = modelShortcutKey({
+        daemonBaseUrl: 'daemon',
+        workspaceCwd: '/project',
+      });
+      expect(a).not.toBe(b);
+      expect(
+        modelShortcutKey({ daemonBaseUrl: '/service/', workspaceCwd: '/p' }),
+      ).toBe(
+        modelShortcutKey({ daemonBaseUrl: '/service', workspaceCwd: '/p' }),
+      );
+      expect(
+        modelShortcutKey({ daemonBaseUrl: '  ', workspaceCwd: '/p' }),
+      ).toBeUndefined();
+    } finally {
+      window.history.pushState({}, '', original || '/');
+    }
+  });
+  it('pins by route digest and drops a pin when the service metadata changes', () => {
+    const routed = [
+      { id: 'route-one', label: 'Same' },
+      { id: 'route-two', label: 'Same' },
+    ];
+    const routeMap = (twoUrl: string) =>
+      modelRouteKeys([
+        {
+          id: 'route-one',
+          authType: 'openai',
+          baseUrl: 'https://one.example/v1',
+          envKey: 'ONE',
+        },
+        {
+          id: 'route-two',
+          authType: 'openai',
+          baseUrl: twoUrl,
+          envKey: 'TWO',
+        },
+      ]);
+    const routes = routeMap('https://two.example/v1');
+    render(key, routed, false, routes);
+    act(() => stars()[1].click());
+    expect(JSON.parse(localStorage.getItem(key)!).favorites).toEqual([
+      routes.get('route-two'),
+    ]);
+    act(() => shortcuts()[0].click());
+    expect(select).toHaveBeenCalledExactlyOnceWith('route-two');
+    render(key, [...routed].reverse(), false, routes);
+    expect(ids()[0]).toBe('route-two');
+    render(key, routed, false, routeMap('https://other.example/v1'));
+    expect(shortcuts()).toHaveLength(0);
+    expect(stars()[1].getAttribute('aria-pressed')).toBe('false');
+  });
+  it('records acknowledged switches using the route digest', () => {
+    const routed = [
+      { id: 'route-one', label: 'Same' },
+      { id: 'route-two', label: 'Same' },
+    ];
+    const routes = modelRouteKeys([
+      {
+        id: 'route-one',
+        authType: 'openai',
+        baseUrl: 'https://one.example/v1',
+        envKey: 'ONE',
+      },
+      {
+        id: 'route-two',
+        authType: 'openai',
+        baseUrl: 'https://two.example/v1',
+        envKey: 'TWO',
+      },
+    ]);
+    recordModelSwitch(key, 'route-two', routes);
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toEqual([
+      routes.get('route-two'),
+    ]);
+    render(key, routed, false, routes);
+    expect(shortcuts()).toHaveLength(1);
+    act(() => shortcuts()[0].click());
+    expect(select).toHaveBeenCalledExactlyOnceWith('route-two');
+  });
+  it('refreshes other panes on same-window changes and cross-window storage events', () => {
+    const otherContainer = document.createElement('div');
+    document.body.append(otherContainer);
+    const otherRoot = createRoot(otherContainer);
+    try {
+      const paint = (target: Root) =>
+        act(() =>
+          target.render(
+            <I18nProvider language="zh-CN">
+              <Picker scope={key} available={models} />
+            </I18nProvider>,
+          ),
+        );
+      paint(root);
+      paint(otherRoot);
+      expect(
+        otherContainer.querySelectorAll('[data-model-shortcuts] button'),
+      ).toHaveLength(0);
+      act(() => stars()[1].click());
+      expect(
+        otherContainer.querySelectorAll('[data-model-shortcuts] button'),
+      ).toHaveLength(1);
+      const value = JSON.stringify({ favorites: [], recent: [] });
+      localStorage.setItem(key, value);
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', { key, newValue: value }),
+        );
+      });
+      expect(
+        otherContainer.querySelectorAll('[data-model-shortcuts] button'),
+      ).toHaveLength(0);
+    } finally {
+      act(() => otherRoot.unmount());
+      otherContainer.remove();
+    }
   });
   it('does not carry a legacy selector across endpoints, auth types or credential slots', () => {
     const model = {

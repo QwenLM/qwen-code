@@ -5137,6 +5137,14 @@ export function App({
     }),
     [connection.sessionId, composerWorkspaceCwd, workspace.baseUrl],
   );
+  const modelRoutes = useMemo(
+    () => modelRouteKeys(connection.models),
+    [connection.models],
+  );
+  const modelShortcutsKey = useMemo(
+    () => modelShortcutKey(modelPickerScope),
+    [modelPickerScope],
+  );
   // The chat header always answers "which workspace is this session in?": the
   // workspace's name when there is one, and nothing when the session lives
   // outside every workspace (standalone, Live), which the header shows as the
@@ -23170,6 +23178,7 @@ export function App({
                 .setModel(modelArg)
                 .then(() => {
                   if (!owner.isCurrent()) return;
+                  recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
                   setPendingModel(modelArg);
                 })
                 .catch((error: unknown) => {
@@ -24066,6 +24075,8 @@ export function App({
       reconcileCatalogRename,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
+      modelShortcutsKey,
+      modelRoutes,
       setPendingModel,
       selectWelcomeModel,
       openVoiceModelPicker,
@@ -25054,14 +25065,6 @@ export function App({
   const customComposerPlaceholder =
     composerPlaceholders?.[composerPlaceholderState];
 
-  const modelRoutes = useMemo(
-    () => modelRouteKeys(connection.models),
-    [connection.models],
-  );
-  const modelShortcutsKey = useMemo(
-    () => modelShortcutKey(modelPickerScope),
-    [modelPickerScope],
-  );
   const handleModelSelect = useCallback(
     (modelId: string) => {
       if (sessionWriteBlocked) return;

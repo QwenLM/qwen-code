@@ -9,9 +9,9 @@ The Web Shell composer requires a catalog search on every switch. Reuse ChatEdit
 ## Design
 
 - Group each available ID once: favorites in pin order, then recent successful switches (last four distinct IDs), then the catalog in server order. Keep unavailable entries at the end without stars. Ignore missing entries. Never merge labels.
-- Show up to four favorites then recents above the desktop toolbar. Use sibling star buttons and native Tab, Enter and Space instead of global shortcuts. Reuse the existing selection and focus paths, including the mobile sheet’s explicit dismissal.
+- Show up to four shortcut slots total above the desktop toolbar: favorites first, recents fill the remaining slots. Use sibling star buttons and native Tab, Enter and Space instead of global shortcuts. Reuse the existing selection and focus paths, including the mobile sheet’s explicit dismissal.
 - Record acknowledged selections from App, ChatPane and capable ManagedSessionsPage only. Do not count initial state, welcome preselection, denied or failed requests. Use the original workspace and daemon endpoint or Managed provider identity. Without a known scope omit shortcuts.
-- Store only SHA-256 digests of scope and exact model IDs (including daemon auth type, endpoint without query or fragment and environment variable name when supplied) in browser local storage, never labels, URLs or credentials. Refresh other panes on changes. Blocked storage must not block selection. A backend reusing the same opaque ID in the same scope cannot be distinguished without new metadata.
+- Store only SHA-256 digests of scope and exact model IDs (including daemon auth type, endpoint without query or fragment and environment variable name when supplied) in browser local storage, never labels, URLs or credentials. Refresh other panes on changes. Blocked storage must not block selection. A backend reusing the same opaque ID in the same scope cannot be distinguished without new metadata. If a pinned route changes under the same ID, its digest stops matching and the entry drops from shortcuts instead of selecting a different service.
 
 ## Acceptance
 

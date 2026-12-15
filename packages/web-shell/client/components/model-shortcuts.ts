@@ -7,6 +7,17 @@ import { getModelDisplayName } from '../utils/modelDisplay';
 const changed = 'web-shell:model-shortcuts';
 const digest = (value: string) => bytesToHex(sha256(value));
 
+function normalizeDaemonBaseUrl(baseUrl: string): [string, string] | undefined {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) return undefined;
+  try {
+    const url = new URL(trimmed, window.location.href);
+    return [url.origin, url.pathname.replace(/\/+$/, '')];
+  } catch {
+    return undefined;
+  }
+}
+
 export function modelShortcutKey(scope: {
   daemonBaseUrl?: string;
   workspaceCwd?: string;
@@ -17,12 +28,9 @@ export function modelShortcutKey(scope: {
     return `qwen:model-shortcuts:managed:${digest(JSON.stringify([scope.providerKey, scope.workspaceId]))}`;
   }
   if (scope.workspaceCwd && scope.daemonBaseUrl !== undefined) {
-    try {
-      const url = new URL(scope.daemonBaseUrl, window.location.origin);
-      return `qwen:model-shortcuts:daemon:${digest(JSON.stringify([url.origin, url.pathname, scope.workspaceCwd]))}`;
-    } catch {
-      return undefined;
-    }
+    const endpoint = normalizeDaemonBaseUrl(scope.daemonBaseUrl);
+    if (!endpoint) return undefined;
+    return `qwen:model-shortcuts:daemon:${digest(JSON.stringify([...endpoint, scope.workspaceCwd]))}`;
   }
   return undefined;
 }
@@ -130,6 +138,7 @@ export function useModelShortcuts(
     const { favorites, recent } = parse(raw);
     const catalog = appendUnavailableComposerModels(available, unavailable).map(
       (m) => ({
+        ...m,
         id: m.id,
         label: getModelDisplayName(m.label || m.id),
         searchText: `${m.label ?? ''}\n${m.id}`,
