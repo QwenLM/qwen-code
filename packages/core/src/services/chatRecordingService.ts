@@ -73,6 +73,7 @@ import {
   toolResultPartDiagnosticValues,
 } from '../tools/tool-result-boundary-diagnostics.js';
 import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
+import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
@@ -4552,7 +4553,11 @@ export class ChatRecordingService {
     };
 
     if (recordingToolCallResult) {
-      record.toolCallResult = recordingToolCallResult;
+      // Managed logs publish the raw record body; their Java tool-details
+      // reader requires the verbatim shell_result shape, so skip the envelope.
+      record.toolCallResult = this.managedSink
+        ? recordingToolCallResult
+        : slimToolResultDisplay(recordingToolCallResult);
     }
 
     return record;
