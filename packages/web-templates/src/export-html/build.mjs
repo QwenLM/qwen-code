@@ -394,7 +394,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // table-value-format module) measures 2,153,787 injected JS bytes on Node
 // 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
 // with the same 713 / 1,713 margins so the hard ceiling clears.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_787;
+// Merging main 5091f3fd2d7c (#20781 model/reasoning composer, #20576 overview
+// side session, #20399 table readability, #20588 output speed, #20512
+// non-default model, #20694 compression headroom, #20622 PR menu filtering and
+// the remaining commits up to #20823) on top of both rows above measures
+// 2,154,179 injected JS bytes on Node 22.23.4 x64 (component CSS 1,986,086,
+// separate; transcript lib rebuilt on this merged tree): +392 JS over the
+// 2,153,787 row above, with this PR's discussion feature included; main alone
+// was not re-measured. Re-track to the merged measurement with the same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_154_179;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
