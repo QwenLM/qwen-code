@@ -784,6 +784,13 @@
   padding: 16px 20px;
 }
 
+.panelBody:has([data-web-shell-event-inbox='true']) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
 .customPanelBody {
   container-name: panel-body;
   container-type: inline-size;
