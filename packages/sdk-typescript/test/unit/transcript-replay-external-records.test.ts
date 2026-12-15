@@ -4,13 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+// Lives here rather than beside acp-bridge's transcript-replay.ts because it
+// pins the emitted `_meta.qwenAgentMessage` against sdk-protocol's parser, and
+// sdk-protocol already depends on acp-bridge — so acp-bridge cannot import it
+// back without creating a package cycle.
 import { describe, expect, it } from 'vitest';
 import { parseQwenAgentMessageMeta } from '@qwen-code/sdk-protocol/session-agents';
 import type { TranscriptRecordInput } from '@qwen-code/qwen-code-core';
 import {
   createAgentRecordTranscriptUpdate,
   createTranscriptReplayMachine,
-} from './transcript-replay.js';
+} from '@qwen-code/acp-bridge/transcriptReplay';
 
 function makeRecord(
   uuid: string,
