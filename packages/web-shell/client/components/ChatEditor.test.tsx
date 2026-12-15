@@ -426,7 +426,14 @@ const TestVoiceButton = forwardRef<
   voiceButtonState.sessionKey = sessionKey;
   voiceButtonState.portalContainer = portalContainer;
   voiceButtonState.portalVariant = portalVariant;
-  useImperativeHandle(ref, () => ({ flush: voiceButtonState.flush }), []);
+  useImperativeHandle(
+    ref,
+    () => ({
+      flush: voiceButtonState.flush,
+      startHold: () => undefined,
+    }),
+    [],
+  );
   return <span data-testid="voice-button" />;
 });
 
