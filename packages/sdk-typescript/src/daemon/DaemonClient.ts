@@ -219,6 +219,7 @@ import type {
   DaemonGitRemotesResult,
   DaemonGitRemoteMutationResult,
   DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestsQuery,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
   DaemonGitHubPullRequestResolution,
@@ -9702,10 +9703,19 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceGitHubPullRequests(): Promise<DaemonGitHubPullRequestList> {
+  workspaceGitHubPullRequests(
+    query?: DaemonGitHubPullRequestsQuery,
+  ): Promise<DaemonGitHubPullRequestList> {
+    const params = new URLSearchParams();
+    if (query?.state) params.set('state', query.state);
+    if (query?.author) params.set('author', query.author);
+    if (query?.search) params.set('search', query.search);
+    if (query?.limit !== undefined) params.set('limit', String(query.limit));
+    if (query?.refresh) params.set('refresh', '1');
+    const qs = params.toString();
     return this.client.workspaceJsonRequest<DaemonGitHubPullRequestList>(
       this.workspaceSelector,
-      '/github/prs',
+      qs ? `/github/prs?${qs}` : '/github/prs',
       'GET /workspaces/:workspace/github/prs',
       { mode: 'rest' },
     );
