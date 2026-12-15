@@ -319,17 +319,6 @@ export class MessageEmitter extends BaseEmitter {
     );
   }
 
-  // Discrete, so channel and SDK clients keep hook diagnostics out of replies.
-  emitHookNotice(text: string): Promise<void> {
-    return this.sendNonCoalescedUpdate(
-      createTranscriptMessageUpdate({
-        role: 'assistant',
-        text,
-        extra: { source: 'hook_system_message', qwenDiscreteMessage: true },
-      }),
-    );
-  }
-
   async emitVisionBridgeNotice(
     text: string,
     result: VisionBridgeResult,

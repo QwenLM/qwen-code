@@ -1675,8 +1675,12 @@ describe('Session', () => {
 
       expect(updates()).toContainEqual({
         sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'hook says hi' },
-        _meta: { source: 'hook_system_message', qwenDiscreteMessage: true },
+        content: { type: 'text', text: '' },
+        _meta: {
+          source: 'stop_hook_notice',
+          qwenDiscreteMessage: true,
+          stopReason: 'hook says hi',
+        },
       });
       const loops = updates().filter(
         (update) =>
@@ -1695,6 +1699,28 @@ describe('Session', () => {
           },
         }),
       ]);
+    });
+
+    it('keeps a trailing Stop hook warning out of the final assistant message', async () => {
+      const warning = 'Warning: /gone/hook.sh not found';
+      useSharedRounds([
+        text('Answer.'),
+        finished(),
+        { type: core.LlmEventType.HookSystemMessage, value: warning },
+      ]);
+
+      await prompt();
+
+      expect(agentText()).toEqual(['Answer.']);
+      expect(updates()).toContainEqual({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: {
+          source: 'stop_hook_notice',
+          qwenDiscreteMessage: true,
+          stopReason: warning,
+        },
+      });
     });
 
     it('emits a shared Stop hook reason outside the assistant reply', async () => {

@@ -9363,11 +9363,7 @@ export class Session implements SessionContext {
                 break;
               case LlmEventType.HookSystemMessage:
                 await emitResponseUsage();
-                if (event.isStopReason) {
-                  await this.messageEmitter.emitStopHookNotice(event.value);
-                } else {
-                  await this.messageEmitter.emitHookNotice(event.value);
-                }
+                await this.messageEmitter.emitStopHookNotice(event.value);
                 break;
               case LlmEventType.StopHookLoop:
                 await emitResponseUsage();
@@ -10072,7 +10068,9 @@ export class Session implements SessionContext {
         const stopOutput = hookOutput as StopHookOutput | undefined;
 
         if (stopOutput?.systemMessage) {
-          await this.messageEmitter.emitHookNotice(stopOutput.systemMessage);
+          await this.messageEmitter.emitStopHookNotice(
+            stopOutput.systemMessage,
+          );
         }
 
         const stopContinuation = stopOutput?.getContinuationReason();
@@ -10119,7 +10117,7 @@ export class Session implements SessionContext {
         await this.#pauseGoalForStopHookCap();
         this.todoStopGuard.suspend();
         blockGoalProposalSettlement();
-        await this.messageEmitter.emitHookNotice(warning);
+        await this.messageEmitter.emitStopHookNotice(warning);
         debugLogger.warn(warning);
         return { stopReason: 'end_turn' };
       }
