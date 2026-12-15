@@ -1,4 +1,5 @@
 import { DaemonStatusFooterButton } from './DaemonHealthIndicator';
+import { pushPrTriageNavEntry } from '../triage/TriageWorkspaceMount';
 import {
   SessionSortMenu,
   readSessionGroupBy,
@@ -516,6 +517,7 @@ export type WebShellSidebarPrimaryNavItem =
   | 'live'
   | 'scheduledTasks'
   | 'prWatches'
+  | 'prTriage'
   | 'workflows'
   | 'goals'
   | 'artifacts'
@@ -632,6 +634,7 @@ export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[]
     'live',
     'scheduledTasks',
     'prWatches',
+    'prTriage',
     'workflows',
     'goals',
     'artifacts',
@@ -710,6 +713,7 @@ interface WebShellSidebarProps {
   /** Opens the PR watches page; absent when the daemon does not list
    * `/autofix-pr` watches (`autofix_pr_watches`). */
   onOpenPrWatches?: () => void;
+  onOpenPrTriage?: () => void;
   onOpenWorkflows: () => void;
   onOpenGoals: () => void;
   /** Opens the workspace artifact library page; absent when the daemon does
@@ -1263,6 +1267,7 @@ export function WebShellSidebar({
   onOpenDaemonStatus,
   onOpenScheduledTasks,
   onOpenPrWatches,
+  onOpenPrTriage,
   onOpenWorkflows,
   onOpenGoals,
   onOpenArtifacts,
@@ -1452,6 +1457,7 @@ export function WebShellSidebar({
         (showLive && primaryNavItems.has('live') && Boolean(onOpenLive)) ||
         primaryNavItems.has('scheduledTasks') ||
         (primaryNavItems.has('prWatches') && Boolean(onOpenPrWatches)) ||
+        (primaryNavItems.has('prTriage') && Boolean(onOpenPrTriage)) ||
         primaryNavItems.has('workflows') ||
         primaryNavItems.has('goals') ||
         (primaryNavItems.has('artifacts') && Boolean(onOpenArtifacts)))) ||
@@ -9000,6 +9006,15 @@ export function WebShellSidebar({
         ) : undefined,
       onClick: () => openNavigation(onOpenPrWatches),
     });
+  }
+  if (projectFeaturesEnabled && primaryNavItems.has('prTriage')) {
+    pushPrTriageNavEntry(
+      primaryNavEntries,
+      activePage,
+      t,
+      openNavigation,
+      onOpenPrTriage,
+    );
   }
   if (
     projectFeaturesEnabled &&

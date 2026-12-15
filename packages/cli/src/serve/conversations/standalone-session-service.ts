@@ -202,6 +202,7 @@ export interface CreateStandaloneSessionRequest {
   sessionId: string;
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
+  automaticMemory?: 'default' | 'off';
 }
 
 export interface CreateStandaloneChildSessionRequest
@@ -3837,6 +3838,9 @@ export class StandaloneSessionService {
           : {}),
         ...(request.approvalMode !== undefined
           ? { approvalMode: request.approvalMode }
+          : {}),
+        ...(request.automaticMemory !== undefined
+          ? { automaticMemory: request.automaticMemory }
           : {}),
       });
     } catch (error) {

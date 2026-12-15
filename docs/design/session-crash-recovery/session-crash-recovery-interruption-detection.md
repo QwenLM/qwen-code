@@ -219,63 +219,55 @@ Covered immediately:
   `trailingSystemNotifications`: the count of trailing entries whose source
   record was stamped `provenance: 'system'` + `subtype: 'notification'` AND
   that is a cold copy persisted before any turn ran (`deliveredTurn !== true`),
-  reported even when it is `0`. `deliveredTurn` has exactly one producer —
-  `LlmClient.sendMessageStream` (`packages/core/src/core/client.ts`) stamping
-  the user entry of a notification turn its send path admitted — so the
-  stamp is written on the TUI and headless send paths only, and the
-  count-based exclusion reaches only callers that forward the count: today
-  the record-derived `buildSessionRecoveryPlan` callers (the TUI's resume
-  and session-switch paths). `session-recovery.ts`
-  forwards that count and
+  reported even when it is `0`. `deliveredTurn` is produced by both
+  `LlmClient.sendMessageStream` (`packages/core/src/core/client.ts`) and the
+  ACP/serve daemon (`packages/cli/src/acp-integration/session/Session.ts`,
+  stamping `recordNotification(..., deliveredTurn: true)` for unpersisted
+  callback turns and `recordBackgroundNotificationDelivery(taskId, true)` for
+  pre-persisted `recordNotificationStrict` turns once the send commits).
+  `SessionApiHistoryAccumulator` clears the cold flag and attaches the
+  non-serialized `markApiHistoryDeliveredNotificationTurn` symbol on the
+  projected `Content` for both record shapes, and `LlmChat.sendMessageStream`
+  attaches the same symbol on live notification turns so `effectiveHistoryEnd`
+  keeps a failed delivered notification turn classifiable as
+  `interrupted_prompt` on record-derived callers AND `Content[]`-only callers
+  (daemon live/restored recovery and headless `continueInterrupted`), while
+  unadmitted and restore-only `background_notification_delivery` records stay
+  cold and trim to `clean`, as does a pre-send-cancelled turn on the
+  record-derived path. Both `Content[]`-only claims hold for the turn's own
+  first send; see "Not covered yet" for the two cases where they do not.
+  `session-recovery.ts` forwards `trailingSystemNotifications` and
   `effectiveHistoryEnd` narrows the trim to it, so an entry is only trimmed
-  when its shape matches AND it falls inside the authoritative run. Callers
-  holding only raw `Content[]` pass no count and keep the shape-only fallback
-  exactly as before. Refs #12042 (shape B).
+  when its shape matches, it is not marked as a delivered notification turn,
+  AND it falls inside the authoritative run. Refs #12042.
 
 Not covered yet:
 
 - A model text stream that disconnects midway but leaves a tail that looks like
   ordinary model text.
 - Fine-grained distinction between graceful abort and unknown crash.
-- A live notification turn **the ACP/serve daemon** admitted, ran, then failed
-  mid-stream. Such an entry is a single envelope, shape-identical to a cold
-  notification record, so the trim still removes it and the turn reports
-  `clean` with no way to re-drive it. The daemon never enters
-  `LlmClient.sendMessageStream`: it sends through
-  `Session.#sendMessageStreamWithAutoCompression` →
-  `LlmChat.sendMessageStream`, which records nothing, and its entry is written
-  either BEFORE admission by `recordNotificationStrict` (no stamp parameter)
-  or post-admission at send time by `recordNotification` (the unpersisted
-  registry-callback branch) — the latter overload takes the stamp, but both
-  sites write before the send commits, so an abort or a null `responseStream`
-  afterwards would stamp a turn that never ran. Closing it needs a marker
-  written after the send commits or a daemon-side re-drive (plus a
-  retry-budget decision); stamping the cold record is not an option, because
-  it is written before `assertCanStartTurn()` — so turns later refused or
-  deferred would carry the stamp — and an appended JSONL record cannot be
-  mutated at send time. This is the DEFAULT daemon exposure rather than a
-  narrow edge case: the reminder sources that would keep an entry untrimmed
-  (plan mode, an output style, an active todo chain) never reach a
-  daemon-persisted notification entry — both daemon write sites persist the
-  envelope alone, and the reminders built afterwards flow only into the
-  outgoing message parts — so the daemon residual is EVERY failed
-  notification turn, not only the reminder-less subset. On the `LlmClient`
-  path reminders do not reach the record either (they are built for
-  `UserQuery`/`Cron` sends, and the todo reminder is taken after the record
-  write); what keeps a stamped entry untrimmed there is the `deliveredTurn`
-  stamp, not a reminder. Tracked in #12042 (shape A, daemon residual).
-- The headless `continueInterrupted`/`continue_last_turn` half of the same
-  shape. Headless writes the stamp on send, but its recovery callers
-  (`nonInteractiveCli.ts`, `nonInteractive/session.ts`) build the plan from
-  live `Content[]` via `buildSessionRecoveryPlanFromApiHistory` and forward
-  no `trailingSystemNotifications` count, so the trim stays shape-only and a
-  stamped, failed turn still reports `clean` ("No interrupted turn
-  to continue."). The closure this PR lands reaches only the record-derived
-  `buildSessionRecoveryPlan` callers (the TUI's resume and session-switch
-  paths): the stamp excludes that entry from the projection's count
-  there and the plan classifies it `interrupted_prompt` with a
-  `retry_user_parts` continuation — which no consumer acts on yet (both
-  callers read only `kind`/`visibleNotice`).
+- A **continuation** of a delivered notification turn that fails again. The
+  mark is granted where the turn's own first send is admitted, and a
+  continuation's first round is `SendMessageType.Retry` (the `firstRoundType`
+  choice in `Session.prompt`), so neither the daemon's `isFirstRound` option nor
+  `LlmClient`'s `Notification || Teammate` condition re-establishes it.
+  `stripOrphanedUserEntriesFromHistory` pops the marked entry and the send path
+  rebuilds an unmarked envelope, so live recovery reports `clean` while a reload
+  of the same transcript still reports `interrupted_prompt` from the persisted
+  mark. Closing it means carrying "this interrupted turn was a delivered
+  notification" from the recovery plan into the continue send, which lands in
+  the foreground continue branch rather than in the notification path.
+- A **pre-send-cancelled** notification turn read live by a `Content[]`-only
+  caller. The cancel path keeps the whole unsent message, so the live tail can be
+  `[<system-reminder>, <task-notification>]`, while
+  `isSystemNotificationContent` requires _every_ part to be an envelope: the
+  reminder part fails the shape gate, nothing trims, and the live verdict is
+  `interrupted_prompt` — a continuation offer for a turn the user deliberately
+  cancelled — where the envelope-only cold record reloads as `clean`. Letting the
+  shape predicate accept a leading `<system-reminder>` would close the
+  divergence, but it changes trim behavior and the predicate's own rule is that
+  it can never widen the trim: a genuine user prompt that merely pasted an
+  envelope must still be kept.
 - A notification turn the `LlmClient` send path **admitted but never offered to
   the model**. The stamp is written where the turn's user entry is recorded,
   which sits above every pre-send refusal gate in `LlmClient.sendMessageStream`
