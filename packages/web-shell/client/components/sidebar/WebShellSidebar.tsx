@@ -205,6 +205,7 @@ import {
   useHostSessionPrRefreshFactory,
   type SessionPrWorkspaceScope,
 } from './session-pr-refresh';
+import { useSessionPrActionsFactory } from './session-pr-actions';
 import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
@@ -4970,6 +4971,13 @@ export function WebShellSidebar({
     client: workspace.client,
     refreshWorkspace: sessionCatalogController.refreshWorkspace,
   });
+  const getSessionPrActions = useSessionPrActionsFactory({
+    resolveScope: resolveSessionWorkspaceScope,
+    features:
+      connection.capabilities?.features ?? workspace.capabilities?.features,
+    client: workspace.client,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+  });
   const handleDeleteSession = useCallback(
     (session: DaemonSessionSummary) => {
       if (!canDeleteSession(session)) return;
@@ -7138,6 +7146,9 @@ export function WebShellSidebar({
               onRefreshPr={getSessionPrRefreshAction(session, {
                 standalone: Boolean(standalone),
               })}
+              prActions={getSessionPrActions(session, {
+                standalone: Boolean(standalone),
+              })}
               readOnly={detailsReadOnly}
               // The starting spinner outranks the run dots, not the
               // actionable approval/question cues.
@@ -7871,6 +7882,7 @@ export function WebShellSidebar({
       busySessionIds,
       canDeleteSession,
       getSessionPrRefreshAction,
+      getSessionPrActions,
       isSessionSelectable,
       canRenameSession,
       onError,
@@ -9284,6 +9296,9 @@ export function WebShellSidebar({
       onRefreshPr: getSessionPrRefreshAction(session, {
         standalone: Boolean(standalone),
       }),
+      prActions: getSessionPrActions(session, {
+        standalone: Boolean(standalone),
+      }),
       readOnly: sheetReadOnly,
       parentSession: getParentSessionDetails(session, sheetCwd, sheetReadOnly),
       childSessionCount: target.childSessionCount,
@@ -9583,6 +9598,7 @@ export function WebShellSidebar({
           time={actionSheetModel?.time ?? ''}
           completedUnread={actionSheetModel?.completedUnread ?? false}
           onRefreshPr={actionSheetModel?.onRefreshPr}
+          prActions={actionSheetModel?.prActions}
           statusLabel={actionSheetModel?.statusLabel}
           workspaceLabel={actionSheetModel?.workspaceLabel}
           parentSession={actionSheetModel?.parentSession}
@@ -9614,6 +9630,7 @@ export function WebShellSidebar({
                 stack={detailsDialogModel.stack}
                 readOnly={detailsDialogModel.readOnly}
                 onRefreshPr={detailsDialogModel.onRefreshPr}
+                prActions={detailsDialogModel.prActions}
                 variant="sheet"
                 resetSignal
                 onActionTriggered={() => setDetailsDialogTarget(null)}
