@@ -572,10 +572,11 @@ export function AuthMessage({
         }
         if (!isCurrent()) return;
         if (!syncFailed && purpose === 'chat') onChatProviderConfigured?.();
+        const message = purpose === 'chat' ? t('auth.saved') : result.message;
         onMessage(
           syncFailed
-            ? `${result.message}\n\n${t('settings.models.runtimeSyncFailed')}`
-            : result.message,
+            ? `${message}\n\n${t('settings.models.runtimeSyncFailed')}`
+            : message,
         );
         onClose();
       })

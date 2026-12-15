@@ -999,7 +999,13 @@ export const AppContainer = (props: AppContainerProps) => {
 
   const [isConfigInitialized, setConfigInitialized] = useState(false);
 
-  const [userMessages, setUserMessages] = useState<string[]>([]);
+  const [pastUserMessages, setPastUserMessages] = useState<readonly string[]>(
+    [],
+  );
+  const [pastUserMessagesVersion, setPastUserMessagesVersion] = useState(0);
+  const refreshPastUserMessages = useCallback(() => {
+    setPastUserMessagesVersion((prev) => prev + 1);
+  }, []);
 
   // Ctrl+O / Alt+T inline expansion toggle for thinking blocks (expands all at once).
   const [thoughtExpanded, setThoughtExpanded] = useState(false);
@@ -1674,23 +1680,40 @@ export const AppContainer = (props: AppContainerProps) => {
   }, [buffer, promptStashTargetDir]);
 
   useEffect(() => {
-    const fetchUserMessages = async () => {
+    let cancelled = false;
+    const fetchPastUserMessages = async () => {
       const pastMessagesRaw = (await logger?.getPreviousUserMessages()) || [];
-      const currentSessionUserMessages = realUserPromptTexts(
-        historyManager.history,
-      ).reverse();
-      // Current-session messages are already newest-first; combining with past
-      // messages gives a newest-first list. dedupeNewestFirst keeps the first
-      // (newest) occurrence so resubmitting an old prompt promotes it to
-      // "most recent" rather than leaving a stale copy at an older position.
-      const combinedMessages = [
-        ...currentSessionUserMessages,
-        ...pastMessagesRaw,
-      ];
-      setUserMessages(dedupeNewestFirst(combinedMessages).reverse());
+      if (!cancelled) {
+        setPastUserMessages(pastMessagesRaw);
+      }
     };
-    fetchUserMessages();
-  }, [historyManager.history, logger]);
+    void fetchPastUserMessages();
+    return () => {
+      cancelled = true;
+    };
+  }, [logger, pastUserMessagesVersion]);
+
+  const fallbackSessionUserMessages = useMemo(
+    () =>
+      historyManager.sessionUserMessages === undefined
+        ? realUserPromptTexts(historyManager.history)
+        : undefined,
+    [historyManager.sessionUserMessages, historyManager.history],
+  );
+  const sessionUserMessages =
+    historyManager.sessionUserMessages ?? fallbackSessionUserMessages!;
+
+  const userMessages = useMemo(() => {
+    // Current-session messages are oldest-first; reversing yields newest-first.
+    // Combining with past messages and running dedupeNewestFirst keeps the
+    // first (newest) occurrence so resubmitting an old prompt promotes it to
+    // "most recent" rather than leaving a stale copy at an older position.
+    const combinedMessages = [
+      ...[...sessionUserMessages].reverse(),
+      ...pastUserMessages,
+    ];
+    return dedupeNewestFirst(combinedMessages).reverse();
+  }, [sessionUserMessages, pastUserMessages]);
 
   const remountStaticHistory = useCallback(() => {
     setHistoryRemountKey((prev) => prev + 1);
@@ -2092,6 +2115,7 @@ export const AppContainer = (props: AppContainerProps) => {
     config,
     addItem: historyManager.addItem,
     logger,
+    onSessionsDeleted: refreshPastUserMessages,
   });
 
   const [isHelpDialogOpen, setHelpDialogOpen] = useState(false);
@@ -4008,6 +4032,7 @@ export const AppContainer = (props: AppContainerProps) => {
         void logger?.removeLastUserMessage().catch((err: unknown) => {
           debugLogger.debug('Failed to undo cancelled prompt from log:', err);
         });
+        refreshPastUserMessages();
       }
     },
     [
@@ -4020,6 +4045,7 @@ export const AppContainer = (props: AppContainerProps) => {
       logger,
       llmClient,
       refreshStatic,
+      refreshPastUserMessages,
       pendingSlashCommandHistoryItems,
       pendingLlmHistoryItems,
     ],
