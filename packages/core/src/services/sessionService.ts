@@ -229,6 +229,12 @@ import {
   sessionBranchSidecarPath,
 } from './session-branch-sidecar.js';
 import {
+  copySessionCwdSidecar,
+  moveSessionCwdSidecar,
+  removeSessionCwdSidecar,
+  sessionCwdSidecarPath,
+} from './session-cwd-sidecar.js';
+import {
   moveSessionArtifactSummarySidecar,
   readSessionArtifactSummarySidecar,
   removeSessionArtifactSummarySidecar,
@@ -2259,6 +2265,9 @@ export class SessionService {
         sessionId,
       ),
     );
+    removeSessionCwdSidecar(
+      sessionCwdSidecarPath(this.getChatsDirForState(droppedState), sessionId),
+    );
   }
 
   // The kept transcript's Goal is authoritative. Unlike a title label, an
@@ -2443,6 +2452,13 @@ export class SessionService {
       moveSessionAttributionSidecar(
         sessionAttributionSidecarPath(srcChatsDir, sessionId),
         sessionAttributionSidecarPath(dstChatsDir, sessionId),
+      ),
+    );
+    moveOptionalSidecar('cwd sidecar', () =>
+      moveSessionCwdSidecar(
+        sessionCwdSidecarPath(srcChatsDir, sessionId),
+        sessionCwdSidecarPath(dstChatsDir, sessionId),
+        action === 'move' ? to.getProjectRoot() : undefined,
       ),
     );
   }
@@ -5251,6 +5267,9 @@ export class SessionService {
         sessionAttributionSidecarPath(d, sessionId),
       ),
     );
+    removeSidecar((d) =>
+      removeSessionCwdSidecar(sessionCwdSidecarPath(d, sessionId)),
+    );
     assertCleanupOwned?.();
     this.removePromptLedgers(sessionId);
     assertCleanupOwned?.();
@@ -6550,6 +6569,11 @@ export class SessionService {
             `branch committed session=${newSessionId} but its title sidecar could not be copied from ${sourceSessionId}`,
           );
         }
+      }
+      if (!copySessionCwdSidecar(chatsDir, sourceSessionId, newSessionId)) {
+        this.warn(
+          `branch committed session=${newSessionId} but its cwd sidecar could not be copied from ${sourceSessionId}`,
+        );
       }
       await copyForkAttributionSidecar({
         chatsDir,

@@ -171,7 +171,9 @@ export function listWorkspacePreferenceModels(
         Number.isSafeInteger(generation.contextWindowSize) &&
         generation.contextWindowSize > 0
           ? generation.contextWindowSize
-          : tokenLimit(generation.model, 'input');
+          : tokenLimit(generation.model, 'input', {
+              baseUrl: generation.baseUrl,
+            });
       const provider = URL.canParse(generation.baseUrl ?? '')
         ? new URL(generation.baseUrl!).host
         : undefined;
@@ -461,7 +463,9 @@ function buildWorkspaceProvidersStatus(
         contextLimit:
           model.contextWindowSize !== undefined && model.contextWindowSize > 0
             ? model.contextWindowSize
-            : tokenLimit(effectiveModelId),
+            : tokenLimit(effectiveModelId, 'input', {
+                baseUrl: model.baseUrl,
+              }),
         ...(model.modalities !== undefined
           ? { modalities: model.modalities }
           : {}),
