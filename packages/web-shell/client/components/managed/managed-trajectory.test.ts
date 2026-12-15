@@ -622,7 +622,7 @@ describe('tool timing join', () => {
     return client.getSessionTranscriptPage(SESSION_ID, { limit: 100 });
   }
 
-  it('attaches a measured duration to the tool row, never a start', async () => {
+  it('attaches a measured duration and recorded start timestamp to the tool row', async () => {
     const listActivity = vi.fn(async () =>
       toolsPage([measured('call-1', '1234')]),
     );
@@ -631,6 +631,7 @@ describe('tool timing join', () => {
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.timing).toEqual({
       durationMs: 1234,
+      startedAt: 900,
     });
     expect(tool?.kind === 'tool' && tool.toolStatus).toBe('success');
     expect(listActivity).toHaveBeenCalledWith(SESSION_ID, {
@@ -643,7 +644,7 @@ describe('tool timing join', () => {
         frame.type === 'session_update' &&
         JSON.stringify(frame.data).includes('"timing"'),
     );
-    expect(JSON.stringify(timingFrame?.data)).not.toContain('startedAt');
+    expect(JSON.stringify(timingFrame?.data)).toContain('"startedAt":900');
   });
 
   it('joins a title-only tool item without promoting its title to a tool name', async () => {
@@ -665,11 +666,13 @@ describe('tool timing join', () => {
       createdAt: 1_006,
       updatedAt: 1_783,
     };
+    const projected = projectJavaAgentItem(titleOnly);
+    const projectedData = (projected[0]?.data ?? {}) as Record<string, unknown>;
+    expect(projectedData['title']).toBe('Read spec.md');
+    expect(projectedData['toolName']).toBeUndefined();
     const client = createManagedTrajectoryTranscriptClient(
       fakeProvider({
-        getTranscript: vi.fn(async () =>
-          transcript(projectJavaAgentItem(titleOnly)),
-        ),
+        getTranscript: vi.fn(async () => transcript(projected)),
         listActivity: vi.fn(async () => toolsPage([measured('call-1', '777')])),
       }),
       REQUEST,
@@ -679,12 +682,16 @@ describe('tool timing join', () => {
     });
     const update = (page.events[0]!.data as { update: Record<string, unknown> })
       .update;
+    expect(update['toolName']).toBe('read_file');
     expect(update['title']).toBe('Read spec.md');
-    expect('toolName' in update).toBe(false);
     const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolName).toBe('read_file');
     expect(tool?.kind === 'tool' && tool.block.title).toBe('Read spec.md');
-    expect(tool?.kind === 'tool' && tool.timing).toEqual({ durationMs: 777 });
+    expect(tool?.kind === 'tool' && tool.timing).toEqual({
+      durationMs: 777,
+      startedAt: 900,
+    });
   });
 
   it.each([
