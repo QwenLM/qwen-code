@@ -442,6 +442,12 @@ describe('build artifact — package boundary', () => {
     const utilityIndex = rules.findIndex((rule) =>
       rule.selector.includes('.px-2\\.5'),
     );
+    const fontSansIndex = rules.findIndex((rule) =>
+      rule.selector.includes('.font-sans'),
+    );
+    const approvalMenuIndex = rules.findIndex((rule) =>
+      rule.selector.includes('approvalMenu'),
+    );
     const cssModuleIndex = rules.findIndex((rule) =>
       rule.nodes.some(
         (node) => node.type === 'decl' && node.prop === '--chat-content-width',
@@ -452,6 +458,9 @@ describe('build artifact — package boundary', () => {
     expect(formControlIndex).toBeGreaterThanOrEqual(0);
     expect(utilityIndex).toBeGreaterThan(headingIndex);
     expect(utilityIndex).toBeGreaterThan(formControlIndex);
+    expect(fontSansIndex).toBeGreaterThan(headingIndex);
+    expect(approvalMenuIndex).toBeGreaterThan(utilityIndex);
+    expect(approvalMenuIndex).toBeGreaterThan(fontSansIndex);
     expect(cssModuleIndex).toBeGreaterThan(utilityIndex);
 
     const headingRule = rules[headingIndex]!;
