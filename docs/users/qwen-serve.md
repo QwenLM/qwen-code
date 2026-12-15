@@ -4,6 +4,8 @@ Run Qwen Code as an HTTP daemon so multiple clients (IDE plugins, web UIs, CI sc
 
 > **Status:** Experimental. The daemon supports local and remote Web Shell/API deployments. Before exposing it beyond loopback, review [Authentication](#authentication) and the [deployment threat model](#default-deployment-threat-model).
 
+To connect over Wi-Fi and install the Web Shell on your home screen, see [Use Qwen Code on a phone or tablet](./qwen-serve-mobile.md).
+
 ## What it gives you
 
 - **Built-in Web Shell UI** — `qwen serve` serves the browser-based Web Shell at its root (`http://127.0.0.1:4170/`) out of the box; run `qwen serve --open` to launch it in your browser automatically. It is served on the same origin as the API, so no second port or reverse proxy is needed. Pass `--no-web` for an API-only daemon.
