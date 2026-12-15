@@ -198,9 +198,11 @@ non-English (zh-CN) locale.
   oversized existing suites.
 - Web Shell UI conventions: shared `ui` primitives, semantic tokens, React 18/19
   ref compatibility, >= 44px touch targets, 390px readability.
-- New screenshot spec registered in the visuals base-capture allowlist, with a
-  workflow meta-test pinning that membership and the existence of every listed
-  spec (a dropped line would silently remove the views from the base arm).
+- New screenshot spec registered in the visuals base-capture allowlist **and in
+  `web-shell-visuals-cache-key.sh`**: the before-cache key must describe the same
+  spec set the base arm renders, or a stale baseline is reused as the "before"
+  panel. A workflow meta-test pins that equality, another pins the allowlist
+  membership and the existence of every listed spec.
 - Capture names end in `-light`/`-dark`: the compositor's `parseShot` only accepts
   that shape, and an unparsable name is silently _unpublished_ (compose exits 0
   and the workflow then deletes the raw after-shots). A compose meta-test scans

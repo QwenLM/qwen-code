@@ -161,8 +161,10 @@ pack 与空的 `.transcript-stub.ts`，spread 进每个 locale 目录并在
 - diff-scoped 测试体积门禁：新测试放新 `.test.ts(x)` 文件，不塞进超大的既有套件。
 - Web Shell UI 规范：共享 `ui` 原语、语义 token、React 18/19 ref 兼容、>= 44px
   触摸目标、390px 可读性。
-- 新截图 spec 登记进视觉基线采集白名单，并由 workflow meta-test 钉住该成员资格
-  与每个被列出 spec 的存在性（删掉一行会静默把这些视图从基线臂移除）。
+- 新截图 spec 既登记进视觉基线采集白名单，**也登记进
+  `web-shell-visuals-cache-key.sh`**：before 缓存键必须描述基线臂真正渲染的同一
+  spec 集合，否则会把过期基线当作「改前」面板复用。一条 workflow meta-test 钉住
+  两者相等，另一条钉住白名单成员资格与每个被列出 spec 的存在性。
 - 截图命名以 `-light`/`-dark` 结尾：合成器 `parseShot` 只接受该形状，命名解析不了
   是静默**不发布**（compose 仍以 0 退出，工作流随后删除原始改后截图）。compose
   meta-test 会扫描视觉 spec 里每个 `captureScreenshot` 字面量并对照 `parseShot`。
