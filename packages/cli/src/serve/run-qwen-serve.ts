@@ -6919,7 +6919,7 @@ async function runQwenServeImpl(
     // Collects stop() callbacks from every per-workspace sub-session launcher
     // (primary + secondaries). Called during shutdown so no new sub-sessions
     // are admitted while bridges are being torn down.
-    const subSessionStoppers: Array<() => void> = [];
+    const subSessionStoppers: Array<() => void | Promise<void>> = [];
     const runtimeCleanupPromises = new WeakMap<
       WorkspaceRuntime,
       Promise<void>
@@ -7948,7 +7948,7 @@ async function runQwenServeImpl(
           ),
         });
       } catch (err) {
-        wsSubSessionLauncher.stop();
+        await wsSubSessionLauncher.stop();
         throw err;
       }
       runtime.bindBridgePromptLedger(wsBridge, wsPromptLedger);
@@ -8118,7 +8118,7 @@ async function runQwenServeImpl(
           },
         });
       } catch (err) {
-        wsSubSessionLauncher.stop();
+        await wsSubSessionLauncher.stop();
         await wsBridge.shutdown().catch(() => {
           try {
             wsBridge.killAllSync();
@@ -8167,7 +8167,7 @@ async function runQwenServeImpl(
         const latest = await trustPolicy.readDaemonTrustPolicySnapshot();
         if (latest.revision !== snapshot.revision) {
           generationGuard.close();
-          wsSubSessionLauncher.stop();
+          await wsSubSessionLauncher.stop();
           await wsBridge
             .shutdown({ reason: 'trust_reconfigured' })
             .catch(() => {
@@ -8488,7 +8488,7 @@ async function runQwenServeImpl(
           const stopSubSessions =
             subSessionWorkspaces.getLauncher(runtimeToDrain)?.stop;
           try {
-            stopSubSessions?.(
+            await stopSubSessions?.(
               reason === 'daemon_shutdown' ? undefined : 'workspace_stopped',
             );
           } catch {
@@ -9273,7 +9273,7 @@ async function runQwenServeImpl(
     // with stopScheduledTaskKeepalive). Defensive: a launch during drain would
     // otherwise just fail its spawnOrAttach against the shutting-down bridge.
     (
-      app.locals as { subSessionStoppers?: Array<() => void> }
+      app.locals as { subSessionStoppers?: Array<() => void | Promise<void>> }
     ).subSessionStoppers = subSessionStoppers;
     // `POST /session/:id/sub-sessions` runs a person's send on the launcher of
     // the caller's workspace.

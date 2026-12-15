@@ -4457,12 +4457,14 @@ export function createSubSessionLauncher(
     let recoveredPending: RecoveredPendingNotification[] = [];
     let deliveryStarted = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelayMs = 250;
     const scheduleRecoveredDelivery = (): void => {
       if (deliveryStarted || stopAc.signal.aborted) return;
       const bridge = getBridge();
       if (!bridge || (isTrusted && !isTrusted(bridge))) {
-        retryTimer = setTimeout(scheduleRecoveredDelivery, 250);
+        retryTimer = setTimeout(scheduleRecoveredDelivery, retryDelayMs);
         retryTimer.unref();
+        retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
         return;
       }
       deliveryStarted = true;
