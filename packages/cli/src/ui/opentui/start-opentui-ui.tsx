@@ -21,6 +21,7 @@
 
 import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { modsWanted } from '../../services/display-translation-mod.js';
 import {
   createElement,
   useCallback,
@@ -320,15 +321,34 @@ function OpenTuiEntryApp({
 
   // --- startup warnings + resume replay --------------------------------------
   useEffect(() => {
+    let active = true;
+    const emitted = new Set(startupWarnings);
     if (startupHistory.length) {
       resetTranscript(projectHistoryToStreamEvents(startupHistory, { config }));
     }
     for (const warning of startupWarnings) {
       applyEvent({ type: 'warning', text: warning });
     }
-    return getInteractiveModSession(config)?.subscribe((text) => {
+    void ensureConfigInitialized(config).then(
+      () => {
+        if (!active) return;
+        const warnings =
+          typeof config.getWarnings === 'function' ? config.getWarnings() : [];
+        for (const warning of warnings) {
+          if (emitted.has(warning)) continue;
+          emitted.add(warning);
+          applyEvent({ type: 'warning', text: warning });
+        }
+      },
+      () => undefined,
+    );
+    const unsubscribe = getInteractiveModSession(config)?.subscribe((text) => {
       applyEvent({ type: 'info', text });
     });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -417,7 +437,7 @@ function OpenTuiEntryApp({
   });
 
   // --- seams handed to the shell ---------------------------------------------
-  const modsEnabled = settings.merged.experimental?.mods === true;
+  const modsEnabled = modsWanted(settings);
   const modRows = useMemo(
     () =>
       modsEnabled ? { config, sessionId: transcriptSessionId } : undefined,
@@ -831,10 +851,12 @@ export async function startOpenTuiUI(
 
     // Announce this session only after the teardown cleanup above is armed
     // (ink startInteractiveUI ordering).
+    const storageProjectRoot = config.storage?.getProjectRoot?.();
     config.trackSessionRegistration(
       registerSession({
         sessionId: config.getSessionId(),
         cwd: config.getTargetDir(),
+        ...(storageProjectRoot ? { projectRoot: storageProjectRoot } : {}),
         qwenVersion: version,
         kind: 'tui',
       }),

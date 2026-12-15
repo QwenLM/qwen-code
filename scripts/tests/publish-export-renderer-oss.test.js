@@ -1,0 +1,424 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
+import {
+  IMMUTABLE_CACHE_CONTROL,
+  parseArgs,
+  probeRemoteAsset,
+  publishOrVerifyExportRenderer,
+  readAndVerifyManifest,
+  sha384Integrity,
+} from '../publish-export-renderer-oss.js';
+
+const tempDirs = [];
+
+function createTempFixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'export-renderer-oss-'));
+  tempDirs.push(dir);
+  const jsBytes = Buffer.from('console.log("renderer");\n');
+  const cssBytes = Buffer.from('.transcript { color: red; }\n');
+  const jsIntegrity = sha384Integrity(jsBytes);
+  const cssIntegrity = sha384Integrity(cssBytes);
+  const jsHex = createHash('sha384').update(jsBytes).digest('hex').slice(0, 32);
+  const cssHex = createHash('sha384')
+    .update(cssBytes)
+    .digest('hex')
+    .slice(0, 32);
+  const baseUrl =
+    'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer';
+  const manifest = {
+    assets: [
+      {
+        file: 'export-transcript-document.js',
+        contentType: 'application/javascript; charset=utf-8',
+        objectKey: `export-renderer/sha384-${jsHex}/export-transcript-document.js`,
+        url: `${baseUrl}/sha384-${jsHex}/export-transcript-document.js`,
+        integrity: jsIntegrity,
+        bytes: jsBytes.byteLength,
+      },
+      {
+        file: 'export-transcript-document.css',
+        contentType: 'text/css; charset=utf-8',
+        objectKey: `export-renderer/sha384-${cssHex}/export-transcript-document.css`,
+        url: `${baseUrl}/sha384-${cssHex}/export-transcript-document.css`,
+        integrity: cssIntegrity,
+        bytes: cssBytes.byteLength,
+      },
+    ],
+  };
+  writeFileSync(join(dir, 'export-transcript-document.js'), jsBytes);
+  writeFileSync(join(dir, 'export-transcript-document.css'), cssBytes);
+  const manifestPath = join(dir, 'export-transcript-renderer-manifest.json');
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return { dir, manifestPath, manifest, jsBytes, cssBytes };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { recursive: true, force: true });
+  }
+});
+
+describe('publish-export-renderer-oss', () => {
+  it('validates local manifest bytes and sha384 digests before upload', () => {
+    const { dir, manifestPath } = createTempFixture();
+    const assets = readAndVerifyManifest(manifestPath);
+    expect(assets).toHaveLength(2);
+
+    writeFileSync(join(dir, 'export-transcript-document.js'), 'tampered');
+    expect(() => readAndVerifyManifest(manifestPath)).toThrow(
+      /sha384 mismatch/,
+    );
+  });
+
+  it('rejects a manifest that disagrees with the published asset destination', () => {
+    const { manifestPath, manifest } = createTempFixture();
+    manifest.assets[0].objectKey = manifest.assets[1].objectKey;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    expect(() => readAndVerifyManifest(manifestPath)).toThrow(
+      /does not match its OSS URL, key or content type/,
+    );
+  });
+
+  it('requires Access-Control-Allow-Origin: * for Origin: null probes', async () => {
+    const bytes = Buffer.from('ok');
+    const integrity = sha384Integrity(bytes);
+    const missingCors = await probeRemoteAsset(
+      'https://oss.example/test.js',
+      integrity,
+      {
+        fetchImpl: async () => new Response(bytes, { status: 200 }),
+      },
+    );
+    expect(missingCors.ok).toBe(false);
+    expect(missingCors.reason).toContain('Access-Control-Allow-Origin');
+
+    const withCors = await probeRemoteAsset(
+      'https://oss.example/test.js',
+      integrity,
+      {
+        fetchImpl: async (_url, init) => {
+          expect(init.headers.Origin).toBe('null');
+          return new Response(bytes, {
+            status: 200,
+            headers: { 'access-control-allow-origin': '*' },
+          });
+        },
+      },
+    );
+    expect(withCors).toEqual({ ok: true });
+  });
+
+  it('treats an interrupted response body read as a retryable probe failure', async () => {
+    const integrity = sha384Integrity(Buffer.from('ok'));
+    const result = await probeRemoteAsset(
+      'https://oss.example/test.js',
+      integrity,
+      {
+        fetchImpl: async () => ({
+          status: 200,
+          headers: { get: () => '*' },
+          arrayBuffer: async () => {
+            throw new Error('connection reset mid-download');
+          },
+        }),
+      },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain('body read failed');
+  });
+
+  it('reports a remote sha384 digest mismatch as a probe failure', async () => {
+    const integrity = sha384Integrity(Buffer.from('expected'));
+    const result = await probeRemoteAsset(
+      'https://oss.example/test.js',
+      integrity,
+      {
+        fetchImpl: async () =>
+          new Response(Buffer.from('tampered'), {
+            status: 200,
+            headers: { 'access-control-allow-origin': '*' },
+          }),
+      },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain('sha384 mismatch');
+  });
+
+  it('shares one verification deadline across all assets', async () => {
+    const { manifestPath, manifest } = createTempFixture();
+    const args = parseArgs([
+      '--manifest',
+      manifestPath,
+      '--verify-only',
+      '--max-time',
+      '5',
+      '--retry-delay',
+      '1',
+    ]);
+    const fetchImpl = vi.fn(
+      async () => new Response('Not Found', { status: 404 }),
+    );
+    let nowMs = 0;
+    const sleepAsync = vi.fn(async (ms) => {
+      nowMs += ms;
+    });
+    await expect(
+      publishOrVerifyExportRenderer(args, {
+        fetchImpl,
+        sleepAsync,
+        now: () => nowMs,
+      }),
+    ).rejects.toThrow(/Failed to verify published export renderer/);
+    const probedUrls = fetchImpl.mock.calls.map(([url]) => url);
+    expect(probedUrls).toContain(manifest.assets[0].url);
+    expect(probedUrls).not.toContain(manifest.assets[1].url);
+  });
+
+  it('skips upload when asset is already live and uploads missing ones with immutable metadata', async () => {
+    const { dir, manifestPath, manifest, jsBytes, cssBytes } =
+      createTempFixture();
+    const ossLogPath = join(dir, 'ossutil.log');
+    const fakeOssutil = join(dir, 'fake-ossutil.mjs');
+    writeFileSync(
+      fakeOssutil,
+      `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(ossLogPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+`,
+    );
+    chmodSync(fakeOssutil, 0o755);
+
+    const uploaded = new Set([manifest.assets[1].url]);
+    const fetchImpl = vi.fn(async (url) => {
+      if (!uploaded.has(url)) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const body = url.endsWith('.js') ? jsBytes : cssBytes;
+      return new Response(body, {
+        status: 200,
+        headers: { 'access-control-allow-origin': '*' },
+      });
+    });
+
+    const args = parseArgs([
+      '--manifest',
+      manifestPath,
+      '--bucket',
+      'qwen-code-assets',
+      '--config',
+      join(dir, '.ossutilconfig'),
+      '--max-time',
+      '5',
+      '--retry-delay',
+      '0',
+    ]);
+
+    // Simulate ossutil making the uploaded JS immediately live on next probe.
+    const origFetch = fetchImpl;
+    let callsForJs = 0;
+    const statefulFetch = async (url, init) => {
+      if (url === manifest.assets[0].url) {
+        callsForJs += 1;
+        if (callsForJs >= 2) {
+          uploaded.add(url);
+        }
+      }
+      return origFetch(url, init);
+    };
+
+    await publishOrVerifyExportRenderer(args, {
+      fetchImpl: statefulFetch,
+      ossutilCommand: process.execPath,
+      ossutilCommandArgs: [fakeOssutil],
+      sleep: () => {},
+      sleepAsync: async () => {},
+    });
+
+    const calls = readFileSync(ossLogPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    // CSS was already live, so only JS was uploaded.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain('--acl');
+    expect(calls[0]).toContain('public-read');
+    expect(calls[0]).toContain('--meta');
+    expect(calls[0]).toContain(
+      `Cache-Control:${IMMUTABLE_CACHE_CONTROL}#Content-Type:application/javascript; charset=utf-8`,
+    );
+  });
+
+  it('does not let upload retries consume the post-upload verification budget', async () => {
+    const { dir, manifestPath, manifest, jsBytes, cssBytes } =
+      createTempFixture();
+    const attemptPath = join(dir, 'upload-attempts.txt');
+    const fakeOssutil = join(dir, 'fake-ossutil.mjs');
+    writeFileSync(
+      fakeOssutil,
+      `#!/usr/bin/env node
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+const p = ${JSON.stringify(attemptPath)};
+const n = existsSync(p) ? parseInt(readFileSync(p, 'utf8'), 10) : 0;
+writeFileSync(p, String(n + 1));
+process.exit(n < 2 ? 1 : 0);
+`,
+    );
+    chmodSync(fakeOssutil, 0o755);
+
+    // First probe returns 404 (asset not live), later probes return the bytes.
+    const probeCounts = new Map();
+    const fetchImpl = vi.fn(async (url) => {
+      const count = probeCounts.get(url) ?? 0;
+      probeCounts.set(url, count + 1);
+      if (count === 0) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const body = url.endsWith('.js') ? jsBytes : cssBytes;
+      return new Response(body, {
+        status: 200,
+        headers: { 'access-control-allow-origin': '*' },
+      });
+    });
+
+    const args = parseArgs([
+      '--manifest',
+      manifestPath,
+      '--bucket',
+      'qwen-code-assets',
+      '--config',
+      join(dir, '.ossutilconfig'),
+      '--max-time',
+      '5',
+      '--retry-delay',
+      '0',
+    ]);
+
+    // The first two ossutil attempts fail, backing off 2s + 4s = 6s total,
+    // which exceeds --max-time 5. The verification budget must start only
+    // after publication, so this still resolves instead of failing.
+    let nowMs = 0;
+    await expect(
+      publishOrVerifyExportRenderer(args, {
+        fetchImpl,
+        ossutilCommand: process.execPath,
+        ossutilCommandArgs: [fakeOssutil],
+        sleep: (ms) => {
+          nowMs += ms;
+        },
+        sleepAsync: async () => {},
+        now: () => nowMs,
+      }),
+    ).resolves.toBeUndefined();
+
+    const probedUrls = fetchImpl.mock.calls.map(([url]) => url);
+    expect(probedUrls).toContain(manifest.assets[0].url);
+    expect(probedUrls).toContain(manifest.assets[1].url);
+  });
+
+  it('retries immediately when retry-delay is 0 instead of failing on the first probe', async () => {
+    const { manifestPath, manifest, jsBytes, cssBytes } = createTempFixture();
+    const args = parseArgs([
+      '--manifest',
+      manifestPath,
+      '--verify-only',
+      '--max-time',
+      '5',
+      '--retry-delay',
+      '0',
+    ]);
+    // Each asset's first probe fails (404) and the immediate retry succeeds.
+    const probeCounts = new Map();
+    const fetchImpl = vi.fn(async (url) => {
+      const count = probeCounts.get(url) ?? 0;
+      probeCounts.set(url, count + 1);
+      if (count === 0) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const body = url.endsWith('.js') ? jsBytes : cssBytes;
+      return new Response(body, {
+        status: 200,
+        headers: { 'access-control-allow-origin': '*' },
+      });
+    });
+    let nowMs = 0;
+    const sleepAsync = vi.fn(async (ms) => {
+      nowMs += ms;
+    });
+    await expect(
+      publishOrVerifyExportRenderer(args, {
+        fetchImpl,
+        sleepAsync,
+        now: () => nowMs,
+      }),
+    ).resolves.toBeUndefined();
+
+    // A zero wait is an immediate retry, not budget exhaustion: the first 404
+    // was retried (four probes total) with two zero-length sleeps.
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      manifest.assets[0].url,
+      manifest.assets[0].url,
+      manifest.assets[1].url,
+      manifest.assets[1].url,
+    ]);
+    expect(sleepAsync.mock.calls).toEqual([[0], [0]]);
+  });
+
+  it('publishes the renderer before npm and GitHub, and keeps old companion refs on their legacy check', () => {
+    const releaseYml = parse(
+      readFileSync('.github/workflows/release.yml', 'utf8'),
+    );
+    const publishSteps = releaseYml.jobs.publish.steps;
+    const authIdx = publishSteps.findIndex(
+      (step) =>
+        step.name === 'Authenticate to Aliyun via OIDC for export renderer',
+    );
+    const uploadIdx = publishSteps.findIndex(
+      (step) => step.name === 'Publish export renderer to Aliyun OSS',
+    );
+    const ghReleaseIdx = publishSteps.findIndex(
+      (step) => step.name === 'Create GitHub Release and Tag',
+    );
+    const npmPublishIdx = publishSteps.findIndex(
+      (step) => step.name === 'Publish npm packages',
+    );
+    expect(authIdx).toBeGreaterThan(-1);
+    expect(uploadIdx).toBe(authIdx + 1);
+    expect(npmPublishIdx).toBeGreaterThan(uploadIdx);
+    expect(ghReleaseIdx).toBeGreaterThan(npmPublishIdx);
+    expect(publishSteps[authIdx].if).toContain(
+      "hashFiles('scripts/publish-export-renderer-oss.js') != ''",
+    );
+    expect(publishSteps[uploadIdx].if).toBe(publishSteps[authIdx].if);
+    expect(publishSteps[uploadIdx].run).toBe(
+      '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer',
+    );
+
+    const vscodeYml = parse(
+      readFileSync('.github/workflows/release-vscode-companion.yml', 'utf8'),
+    );
+    const verifyStep = vscodeYml.jobs.prepare.steps.find(
+      (step) => step.name === 'Verify published export renderer',
+    );
+    expect(verifyStep).toBeDefined();
+    expect(verifyStep.run).toMatch(
+      /if \[\[ -f scripts\/publish-export-renderer-oss\.js \]\]; then\s+exec node scripts\/publish-export-renderer-oss\.js --verify-only\s+fi/,
+    );
+    expect(verifyStep.run).toContain('https://unpkg.com/');
+  });
+});

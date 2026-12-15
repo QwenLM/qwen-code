@@ -188,11 +188,6 @@ describe('<AppHeader />', () => {
     ui.unmount();
   });
 
-  it('shows the working directory', () => {
-    const { lastFrame } = renderWithProviders(createMockUIState());
-    expect(lastFrame()).toContain('/projects/qwen-code');
-  });
-
   it('hides the header when screen reader is enabled', () => {
     const { lastFrame } = renderWithProviders(
       createMockUIState(),

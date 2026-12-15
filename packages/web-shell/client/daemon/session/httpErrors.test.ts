@@ -8,10 +8,12 @@ import { describe, expect, it } from 'vitest';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import {
   extractHttpStatus,
+  getWorktreeGitLockedError,
   isRecord,
   isRecoverableAcpCapacityError,
   isAcpChildCapacityError,
   isSessionLimitExceededError,
+  isSystemOverloadedError,
 } from './httpErrors';
 
 describe('child capacity classification', () => {
@@ -119,4 +121,74 @@ it('only resumes a standalone creation after confirmed rollback', () => {
       ),
     ),
   ).toBe(true);
+});
+
+describe('system overload classification', () => {
+  it.each([
+    { code: 'system_overloaded' },
+    { data: { errorKind: 'system_overloaded' } },
+    { data: { code: 'system_overloaded' } },
+  ])('recognizes an overload refusal in %j', (body) => {
+    expect(
+      isSystemOverloadedError(new DaemonHttpError(503, body, 'load')),
+    ).toBe(true);
+  });
+  it.each([{ code: 'daemon_draining' }, undefined, null, []])(
+    'does not classify unrelated 503s (%j)',
+    (body) => {
+      expect(isSystemOverloadedError(new DaemonHttpError(503, body, 'x'))).toBe(
+        false,
+      );
+    },
+  );
+});
+
+describe('getWorktreeGitLockedError', () => {
+  it('parses 409 worktree_git_locked responses for stale and live locks', () => {
+    expect(
+      getWorktreeGitLockedError(
+        new DaemonHttpError(
+          409,
+          {
+            code: 'worktree_git_locked',
+            stale: true,
+            lockPath: '.git/index.lock',
+            ageMs: 900_000,
+          },
+          'locked',
+        ),
+      ),
+    ).toEqual({
+      stale: true,
+      lockPath: '.git/index.lock',
+      ageMs: 900_000,
+    });
+
+    expect(
+      getWorktreeGitLockedError(
+        new DaemonHttpError(
+          409,
+          { code: 'worktree_git_locked', stale: false },
+          'locked',
+        ),
+      ),
+    ).toEqual({
+      stale: false,
+      lockPath: '.git/index.lock',
+    });
+  });
+
+  it('ignores non-409 status or other error codes', () => {
+    expect(
+      getWorktreeGitLockedError(
+        new DaemonHttpError(500, { code: 'worktree_git_locked' }, '500'),
+      ),
+    ).toBeUndefined();
+    expect(
+      getWorktreeGitLockedError(
+        new DaemonHttpError(409, { code: 'worktree_merge_in_progress' }, '409'),
+      ),
+    ).toBeUndefined();
+    expect(getWorktreeGitLockedError(new Error('other'))).toBeUndefined();
+  });
 });

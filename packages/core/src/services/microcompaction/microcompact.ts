@@ -5,16 +5,58 @@
  */
 
 import type { Content, Part } from '@google/genai';
+import { createHash } from 'node:crypto';
 
 import type { ClearContextOnIdleSettings } from '../../config/config.js';
 import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from '../../config/clearContextDefaults.js';
 import { sanitizeMimeForPlaceholder } from '../compactionInputSlimming.js';
+import { isSystemReminderContent } from '../../core/environmentContext.js';
 import { ToolNames, canonicalToolName } from '../../tools/tool-names.js';
 import { isPersistedOutputStub } from '../../tools/truncation.js';
 import { getToolOutputRecovery } from '../../tools/tool-output-recovery.js';
+import { getApiHistoryPromptId } from '../../utils/api-history-metadata.js';
 
 export const MICROCOMPACT_CLEARED_MESSAGE = '[Old tool result content cleared]';
 export const MICROCOMPACT_CLEARED_IMAGE_PREFIX = '[Old inline media cleared:';
+export const MICROCOMPACT_PRUNED_PREFIX = '[Pruned]';
+export const MAX_PRUNED_SUMMARY_CHARS = 300;
+
+const PRUNED_TOOL_RESULT_RE = new RegExp(
+  `^${MICROCOMPACT_PRUNED_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} [^\\r\\n]+$`,
+);
+
+function sliceUtf16Safe(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text;
+  let end = maxUnits;
+  if (end > 0) {
+    const lastUnit = text.charCodeAt(end - 1);
+    if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return text.slice(0, end);
+}
+
+export function formatPrunedToolResultSummary(summary: string): string {
+  const singleLine = summary
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (singleLine.length === 0) return '';
+  const bounded =
+    singleLine.length > MAX_PRUNED_SUMMARY_CHARS
+      ? `${sliceUtf16Safe(singleLine, MAX_PRUNED_SUMMARY_CHARS - 1).trimEnd()}…`
+      : singleLine;
+  return `${MICROCOMPACT_PRUNED_PREFIX} ${bounded}`;
+}
+
+export function isPrunedToolResultPlaceholder(text: string): boolean {
+  return (
+    text.length <=
+      MICROCOMPACT_PRUNED_PREFIX.length + 1 + MAX_PRUNED_SUMMARY_CHARS &&
+    PRUNED_TOOL_RESULT_RE.test(text)
+  );
+}
 
 // Matches the FULL placeholder shape this module emits
 // (`${MICROCOMPACT_CLEARED_IMAGE_PREFIX} ${mime}]`; the mime is sanitized
@@ -322,6 +364,20 @@ export function evaluateTimeBasedTrigger(
 
 type PartKind = 'tool' | 'media' | 'nested-media';
 
+export interface MicrocompactionEdit {
+  source: string;
+  promptId?: string;
+  occurrence: number;
+  kind: PartKind;
+  /** Custom replacement output for model-pruned tool results. */
+  replacementText?: string;
+}
+
+type MicrocompactionEditSource = Pick<
+  MicrocompactionEdit,
+  'source' | 'promptId'
+>;
+
 /** Pointer to a single compactable part. */
 interface PartRef {
   contentIndex: number;
@@ -468,8 +524,10 @@ function estimateNestedMediaTokens(part: Part): number {
 
 /** Defensive guard against re-clearing if a future change reshapes a cleared part into a collectable form. */
 function isAlreadyCleared(part: Part): boolean {
+  const output = part.functionResponse?.response?.['output'];
   return (
-    part.functionResponse?.response?.['output'] === MICROCOMPACT_CLEARED_MESSAGE
+    output === MICROCOMPACT_CLEARED_MESSAGE ||
+    (typeof output === 'string' && isPrunedToolResultPlaceholder(output))
   );
 }
 
@@ -482,6 +540,166 @@ function stripNestedMedia(
     parts?: unknown;
   };
   return rest;
+}
+
+function clearPart(part: Part, kind: PartKind, replacementText?: string): Part {
+  if (kind === 'media' && (part.inlineData || part.fileData)) {
+    const mime =
+      part.inlineData?.mimeType ??
+      part.fileData?.mimeType ??
+      'application/octet-stream';
+    return {
+      text: `${MICROCOMPACT_CLEARED_IMAGE_PREFIX} ${sanitizeMimeForPlaceholder(mime)}]`,
+    };
+  }
+  if (part.functionResponse) {
+    if (kind === 'tool') {
+      return {
+        functionResponse: {
+          ...stripNestedMedia(part.functionResponse),
+          response: { output: replacementText ?? MICROCOMPACT_CLEARED_MESSAGE },
+        },
+      };
+    }
+    if (kind === 'nested-media') {
+      return { functionResponse: stripNestedMedia(part.functionResponse) };
+    }
+  }
+  return part;
+}
+
+function editSource(
+  content: Content,
+  part: Part,
+  includeAnonymousParts: boolean,
+): MicrocompactionEditSource | undefined {
+  if (part.functionResponse?.id) {
+    return { source: `call:${part.functionResponse.id}` };
+  }
+  if (includeAnonymousParts) {
+    const payload = part.functionResponse ?? part.inlineData ?? part.fileData;
+    if (payload) {
+      return {
+        source: `part:${createHash('sha256')
+          .update(JSON.stringify(payload))
+          .digest('hex')}`,
+        promptId: part.functionResponse
+          ? undefined
+          : getApiHistoryPromptId(content),
+      };
+    }
+  }
+  return undefined;
+}
+
+function editSourceKey(identity: MicrocompactionEditSource): string {
+  const { source, promptId } = identity;
+  return typeof promptId === 'string' ? `${source}:${promptId}` : source;
+}
+
+export function collectMicrocompactionEdits(
+  before: readonly Content[],
+  after: readonly Content[],
+): MicrocompactionEdit[] {
+  const includeAnonymousParts = before.some(
+    (content, index) =>
+      content !== after[index] &&
+      content.parts?.some(
+        (part, offset) =>
+          part !== after[index]?.parts?.[offset] && !part.functionResponse?.id,
+      ),
+  );
+  const occurrences = new Map<string, number>();
+  const edits: MicrocompactionEdit[] = [];
+  for (const [index, content] of before.entries()) {
+    if (content.role !== 'user' || !content.parts) continue;
+    for (const [offset, part] of content.parts.entries()) {
+      const source = editSource(content, part, includeAnonymousParts);
+      if (source === undefined) continue;
+      const key = editSourceKey(source);
+      const occurrence = occurrences.get(key) ?? 0;
+      occurrences.set(key, occurrence + 1);
+      const replacement = after[index]?.parts?.[offset];
+      if (replacement === undefined || replacement === part) continue;
+      let kind: PartKind = 'media';
+      let replacementText: string | undefined;
+      if (part.functionResponse) {
+        kind = isAlreadyCleared(replacement) ? 'tool' : 'nested-media';
+        if (kind === 'tool') {
+          const nextOutput = replacement.functionResponse?.response?.['output'];
+          if (
+            typeof nextOutput === 'string' &&
+            nextOutput !== MICROCOMPACT_CLEARED_MESSAGE
+          ) {
+            replacementText = nextOutput;
+          }
+        }
+      }
+      edits.push({
+        ...source,
+        occurrence,
+        kind,
+        ...(replacementText !== undefined ? { replacementText } : {}),
+      });
+    }
+  }
+  return edits;
+}
+
+export function replayMicrocompactionEdits(
+  history: Content[],
+  edits: readonly MicrocompactionEdit[],
+): void {
+  const bySource = new Map<
+    string,
+    Map<number, { kind: PartKind; replacementText?: string }>
+  >();
+  for (const edit of edits) {
+    if (!edit || typeof edit.source !== 'string') continue;
+    const key = editSourceKey(edit);
+    let occurrences = bySource.get(key);
+    if (!occurrences) {
+      occurrences = new Map();
+      bySource.set(key, occurrences);
+    }
+    const replacementText =
+      typeof edit.replacementText === 'string' &&
+      isPrunedToolResultPlaceholder(edit.replacementText)
+        ? edit.replacementText
+        : undefined;
+    occurrences.set(edit.occurrence, {
+      kind: edit.kind,
+      ...(replacementText !== undefined ? { replacementText } : {}),
+    });
+  }
+  const includeAnonymousParts = [...bySource.keys()].some((key) =>
+    key.startsWith('part:'),
+  );
+  const occurrences = new Map<string, number>();
+  for (const [index, content] of history.entries()) {
+    if (content.role !== 'user' || !content.parts) continue;
+    let replacementParts: Part[] | undefined;
+    for (const [offset, part] of content.parts.entries()) {
+      const source = editSource(content, part, includeAnonymousParts);
+      if (source === undefined) continue;
+      const key = editSourceKey(source);
+      const targets = bySource.get(key);
+      if (!targets) continue;
+      const occurrence = occurrences.get(key) ?? 0;
+      occurrences.set(key, occurrence + 1);
+      const target = targets.get(occurrence);
+      if (target === undefined) continue;
+      replacementParts ??= [...content.parts];
+      replacementParts[offset] = clearPart(
+        part,
+        target.kind,
+        target.replacementText,
+      );
+    }
+    if (replacementParts) {
+      history[index] = { ...content, parts: replacementParts };
+    }
+  }
 }
 
 function getPart(history: Content[], ref: PartRef): Part | undefined {
@@ -799,17 +1017,41 @@ function planSizeBasedClearing(
 
 // --- Main entry point ---
 
-export type MicrocompactTriggerReason = 'force' | 'idle' | 'size';
+export type MicrocompactTriggerReason = 'force' | 'idle' | 'size' | 'model';
+
+export type ModelPruneRejectionReason =
+  | 'empty_summary'
+  | 'not_found'
+  | 'outside_current_turn'
+  | 'not_compactable'
+  | 'error_response'
+  | 'already_pruned'
+  | 'protected'
+  | 'not_smaller';
+
+export interface ModelPruneRejection {
+  reason: ModelPruneRejectionReason;
+  message: string;
+}
+
+export interface ModelPruneTarget {
+  callId: string;
+  summary: string;
+}
 
 export interface MicrocompactOptions {
   force?: boolean;
   sizeOnly?: boolean;
   pendingContent?: Content | Content[];
   preserveReadFileResult?: PreserveReadFileResult;
+  /** Model-initiated single-call prune targeting one `functionResponse.id`. */
+  modelPrune?: ModelPruneTarget;
 }
 
 export interface MicrocompactMeta {
   triggerReason: MicrocompactTriggerReason;
+  prunedCallId?: string;
+  replacementText?: string;
   gapMinutes: number;
   thresholdMinutes: number;
   toolResultCharsBefore?: number;
@@ -842,6 +1084,186 @@ export interface MicrocompactMeta {
   unresolvedEvictedMemoryBodies: number;
 }
 
+function findCurrentTurnStartIndex(history: Content[]): number {
+  for (let ci = history.length - 1; ci >= 0; ci--) {
+    const content = history[ci]!;
+    if (
+      content.role !== 'user' ||
+      !content.parts ||
+      content.parts.length === 0
+    ) {
+      continue;
+    }
+    if (isSystemReminderContent(content)) {
+      continue;
+    }
+    // A content mixing user text with tool responses still starts a turn, so
+    // the boundary is the presence of a non-response part, not the absence of
+    // responses.
+    if (content.parts.every((part) => part.functionResponse !== undefined)) {
+      continue;
+    }
+    return ci;
+  }
+  // No recognizable boundary: fail closed rather than open the whole history.
+  return history.length;
+}
+
+function planModelPrune(
+  history: Content[],
+  callIdentityById: ToolCallIdentityById,
+  target: ModelPruneTarget,
+  preserveReadFileResult?: PreserveReadFileResult,
+):
+  | { ref: PartRef; replacementText: string; callId: string }
+  | { rejection: ModelPruneRejection } {
+  const replacementText = formatPrunedToolResultSummary(target.summary);
+  if (!replacementText) {
+    return {
+      rejection: {
+        reason: 'empty_summary',
+        message: 'Pruning requires a non-empty one-line summary.',
+      },
+    };
+  }
+  const callId = target.callId.trim();
+  if (!callId) {
+    return {
+      rejection: {
+        reason: 'not_found',
+        message: 'call_id must be a non-empty string.',
+      },
+    };
+  }
+
+  let match: PartRef | undefined;
+  for (let ci = history.length - 1; ci >= 0 && !match; ci--) {
+    const content = history[ci]!;
+    if (content.role !== 'user' || !content.parts) continue;
+    for (let pi = content.parts.length - 1; pi >= 0; pi--) {
+      if (content.parts[pi]?.functionResponse?.id === callId) {
+        match = { contentIndex: ci, partIndex: pi, kind: 'tool' };
+        break;
+      }
+    }
+  }
+  if (!match) {
+    return {
+      rejection: {
+        reason: 'not_found',
+        message: `No tool result found for call_id "${callId}".`,
+      },
+    };
+  }
+
+  const currentTurnStart = findCurrentTurnStartIndex(history);
+  if (match.contentIndex < currentTurnStart) {
+    return {
+      rejection: {
+        reason: 'outside_current_turn',
+        message: `Tool result "${callId}" is from an earlier turn; only current-turn tool results can be pruned so the cached prompt prefix stays intact.`,
+      },
+    };
+  }
+
+  const part = getPart(history, match)!;
+  const toolName = getResponseToolIdentity(part, callIdentityById)?.name;
+  if (!toolName || !COMPACTABLE_TOOLS.has(toolName)) {
+    return {
+      rejection: {
+        reason: 'not_compactable',
+        message: `Tool result "${callId}" (${part.functionResponse?.name ?? 'unknown'}) cannot be pruned.`,
+      },
+    };
+  }
+
+  if (isErrorResponse(part)) {
+    return {
+      rejection: {
+        reason: 'error_response',
+        message: `Error tool result "${callId}" cannot be pruned.`,
+      },
+    };
+  }
+
+  if (isAlreadyCleared(part)) {
+    return {
+      rejection: {
+        reason: 'already_pruned',
+        message: `Tool result "${callId}" was already pruned or cleared.`,
+      },
+    };
+  }
+
+  if (
+    preserveReadFileResult &&
+    toolName === ToolNames.READ_FILE &&
+    buildPreservedReadRefs(
+      history,
+      [match],
+      callIdentityById,
+      preserveReadFileResult,
+    ).has(refKey(match))
+  ) {
+    return {
+      rejection: {
+        reason: 'protected',
+        message: `Tool result "${callId}" is protected and cannot be pruned.`,
+      },
+    };
+  }
+
+  const output = part.functionResponse?.response?.['output'];
+  const outputChars = typeof output === 'string' ? output.length : 0;
+  if (!hasNestedMedia(part) && replacementText.length >= outputChars) {
+    return {
+      rejection: {
+        reason: 'not_smaller',
+        message: `Summary (${replacementText.length} chars) is not shorter than the existing tool result (${outputChars} chars); skipping prune.`,
+      },
+    };
+  }
+
+  return { ref: match, replacementText, callId };
+}
+
+export function formatMicrocompactionLog(meta: MicrocompactMeta): string {
+  if (meta.triggerReason === 'model') {
+    const target = meta.prunedCallId ? ` call_id=${meta.prunedCallId}` : '';
+    return (
+      `[MODEL-PRUNE MC] pruned${target}, ` +
+      `cleared ${meta.toolsCleared} tool result(s) (~${meta.tokensSaved} tokens)`
+    );
+  }
+  if (meta.triggerReason === 'size') {
+    const pendingNote =
+      meta.pendingToolResultChars && meta.pendingToolResultChars > 0
+        ? ` (+${meta.pendingToolResultChars} pending)`
+        : '';
+    const virtualAfter =
+      (meta.toolResultCharsAfter ?? 0) + (meta.pendingToolResultChars ?? 0);
+    const targetNote =
+      meta.toolResultsLowWatermark !== undefined
+        ? `, target ${meta.toolResultsLowWatermark}` +
+          (virtualAfter > meta.toolResultsLowWatermark
+            ? ' (soft-exceeded)'
+            : '')
+        : '';
+    return (
+      `[TOOL-RESULT MC] tool result chars ${meta.toolResultCharsBefore} > ` +
+      `${meta.toolResultsTotalCharsThreshold}, cleared ${meta.toolsCleared} ` +
+      `tool result(s) (~${meta.tokensSaved} tokens), history now ` +
+      `${meta.toolResultCharsAfter}${pendingNote}${targetNote}, kept ` +
+      `${meta.toolsKept} tool result(s)`
+    );
+  }
+  return (
+    `[TIME-BASED MC] gap ${meta.gapMinutes}min > ${meta.thresholdMinutes}min, ` +
+    `cleared ${meta.toolsCleared} tool result(s) + ${meta.mediaCleared} media (~${meta.tokensSaved} tokens), ` +
+    `kept ${meta.toolsKept} tool / ${meta.mediaKept} media`
+  );
+}
+
 /**
  * Microcompact history: clear old compactable tool results and media when the
  * idle/force trigger fires, or clear old compactable tool results only when
@@ -859,13 +1281,19 @@ export function microcompactHistory(
   lastApiCompletionTimestamp: number | null,
   settings: ClearContextOnIdleSettings,
   opts?: MicrocompactOptions,
-): { history: Content[]; meta?: MicrocompactMeta } {
+): {
+  history: Content[];
+  meta?: MicrocompactMeta;
+  pruneRejection?: ModelPruneRejection;
+} {
   const keepRecent = resolveKeepRecent(
     process.env['QWEN_MC_KEEP_RECENT'],
     settings.toolResultsNumToKeep,
   );
 
   let triggerReason: MicrocompactTriggerReason | undefined;
+  let prunedCallId: string | undefined;
+  let modelReplacementText: string | undefined;
   let gapMs = 0;
   let tool: PartRef[] = [];
   let media: PartRef[] = [];
@@ -881,7 +1309,29 @@ export function microcompactHistory(
   let keptPathRefs: PartRef[] = [];
   let callIdentityById = buildToolCallIdentityById(history);
 
-  if (opts?.force) {
+  if (opts?.modelPrune) {
+    const plan = planModelPrune(
+      history,
+      callIdentityById,
+      opts.modelPrune,
+      opts.preserveReadFileResult,
+    );
+    if ('rejection' in plan) {
+      return { history, pruneRejection: plan.rejection };
+    }
+    triggerReason = 'model';
+    prunedCallId = plan.callId;
+    modelReplacementText = plan.replacementText;
+    ({ tool } = collectCompactablePartRefs(
+      history,
+      callIdentityById,
+      opts.preserveReadFileResult,
+    ));
+    clearRefs = [plan.ref];
+    const clearKey = refKey(plan.ref);
+    keepRefs = new Set(tool.map(refKey).filter((k) => k !== clearKey));
+    keptPathRefs = tool;
+  } else if (opts?.force) {
     triggerReason = 'force';
   } else if (!opts?.sizeOnly) {
     const timeTrigger = evaluateTimeBasedTrigger(
@@ -894,7 +1344,9 @@ export function microcompactHistory(
     }
   }
 
-  if (triggerReason === 'force' || triggerReason === 'idle') {
+  if (triggerReason === 'model') {
+    // Already planned above.
+  } else if (triggerReason === 'force' || triggerReason === 'idle') {
     ({ tool, media, nestedMedia } = collectCompactablePartRefs(
       history,
       callIdentityById,
@@ -1026,7 +1478,12 @@ export function microcompactHistory(
           // Same predicate the plan counted with. The plan only sees refs it
           // can account for; re-checking here keeps a stub that reached the
           // clear list some other way from losing its saved-output reference.
-          if (getClearableToolOutput(part, callIdentityById).persisted) {
+          // Model-initiated prunes explicitly opted in to replace this result
+          // with a summary, so persisted-output stubs remain prunable there.
+          if (
+            triggerReason !== 'model' &&
+            getClearableToolOutput(part, callIdentityById).persisted
+          ) {
             // The saved-path text must survive, but the nested media is not
             // part of that reference — and a stub only lands in the clear list
             // through the `hasNestedMedia` bypass, so refusing the whole ref
@@ -1036,11 +1493,14 @@ export function microcompactHistory(
             tokensSaved += estimateNestedMediaTokens(part);
             mediaCleared++;
             touched = true;
-            return {
-              functionResponse: stripNestedMedia(part.functionResponse),
-            };
+            return clearPart(part, 'nested-media');
           }
-          tokensSaved += estimatePartTokens(part);
+          const replacement =
+            triggerReason === 'model' ? modelReplacementText : undefined;
+          const beforeTokens = estimatePartTokens(part);
+          tokensSaved += replacement
+            ? beforeTokens - Math.ceil(replacement.length / 4)
+            : beforeTokens;
           toolsCleared++;
           touched = true;
           // Record the blanked file's path so the caller disarms its
@@ -1076,12 +1536,7 @@ export function microcompactHistory(
               }
             }
           }
-          return {
-            functionResponse: {
-              ...stripNestedMedia(part.functionResponse),
-              response: { output: MICROCOMPACT_CLEARED_MESSAGE },
-            },
-          };
+          return clearPart(part, 'tool', replacement);
         }
 
         if (
@@ -1094,22 +1549,14 @@ export function microcompactHistory(
           tokensSaved += estimatePartTokens(part);
           mediaCleared++;
           touched = true;
-          return {
-            functionResponse: stripNestedMedia(part.functionResponse),
-          };
+          return clearPart(part, 'nested-media');
         }
 
         if (kind === 'media' && (part.inlineData || part.fileData)) {
-          const mime =
-            part.inlineData?.mimeType ??
-            part.fileData?.mimeType ??
-            'application/octet-stream';
           tokensSaved += estimatePartTokens(part);
           mediaCleared++;
           touched = true;
-          return {
-            text: `${MICROCOMPACT_CLEARED_IMAGE_PREFIX} ${sanitizeMimeForPlaceholder(mime)}]`,
-          };
+          return clearPart(part, 'media');
         }
 
         return part;
@@ -1120,7 +1567,13 @@ export function microcompactHistory(
     });
   }
 
-  if (tokensSaved === 0 && triggerReason !== 'size') {
+  // A model prune replaces one result on request, so it stays applied even
+  // when the replacement estimates to the same token count.
+  if (
+    tokensSaved === 0 &&
+    triggerReason !== 'size' &&
+    triggerReason !== 'model'
+  ) {
     return { history };
   }
 
@@ -1140,6 +1593,10 @@ export function microcompactHistory(
     history: result,
     meta: {
       triggerReason,
+      ...(prunedCallId !== undefined ? { prunedCallId } : {}),
+      ...(modelReplacementText !== undefined
+        ? { replacementText: modelReplacementText }
+        : {}),
       gapMinutes: Math.round(gapMs / 60_000),
       thresholdMinutes,
       toolResultCharsBefore,

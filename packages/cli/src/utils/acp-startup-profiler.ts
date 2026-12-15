@@ -37,8 +37,6 @@ export type AcpStartupMark =
   | 'hooksEnd'
   | 'skillsStart'
   | 'skillsEnd'
-  | 'extensionsFinalStart'
-  | 'extensionsFinalEnd'
   | 'hierarchicalMemoryStart'
   | 'hierarchicalMemoryEnd'
   | 'toolRegistryStart'
@@ -55,8 +53,6 @@ const CONFIG_EVENT_MARKS = {
   config_initialize_hooks_end: 'hooksEnd',
   config_initialize_skills_start: 'skillsStart',
   config_initialize_skills_end: 'skillsEnd',
-  config_initialize_extensions_final_start: 'extensionsFinalStart',
-  config_initialize_extensions_final_end: 'extensionsFinalEnd',
   config_initialize_hierarchical_memory_start: 'hierarchicalMemoryStart',
   config_initialize_hierarchical_memory_end: 'hierarchicalMemoryEnd',
   config_initialize_tool_registry_start: 'toolRegistryStart',
@@ -71,6 +67,7 @@ let enabled = false;
 let frozen = false;
 let bootstrapConfigActive = false;
 let marks: Partial<Record<AcpStartupMark, number>> = {};
+let standbyClaimOffsetMs: number | undefined;
 
 function roundMs(value: number): number {
   return Math.round(value * 100) / 100;
@@ -100,7 +97,24 @@ export function initializeAcpStartupProfiler(): void {
   enabled = true;
   frozen = false;
   bootstrapConfigActive = false;
+  standbyClaimOffsetMs = undefined;
   marks = { profilerReady: performance.now() };
+}
+
+/**
+ * Re-anchors the startup profiler at the moment a parked standby worker is
+ * claimed so idle dwell time is excluded from `processToResponseMs`.
+ */
+export function resetAcpStartupProfilerForStandbyClaim(): void {
+  if (!enabled || frozen) return;
+  const now = performance.now();
+  standbyClaimOffsetMs = now;
+  bootstrapConfigActive = false;
+  marks = {
+    profilerReady: now,
+    geminiImportStart: now,
+    geminiImportEnd: now,
+  };
 }
 
 export function isAcpStartupProfilerEnabled(): boolean {
@@ -139,7 +153,11 @@ export function buildAndFreezeAcpStartupProfile():
     processToProfilerReadyMs:
       marks.profilerReady === undefined
         ? undefined
-        : roundMs(marks.profilerReady),
+        : roundMs(
+            standbyClaimOffsetMs !== undefined
+              ? Math.max(0, marks.profilerReady - standbyClaimOffsetMs)
+              : marks.profilerReady,
+          ),
     geminiImportMs: duration('geminiImportStart', 'geminiImportEnd'),
     argsParseMs: duration('argsParseStart', 'argsParseEnd'),
     settingsLoadMs: duration('settingsLoadStart', 'settingsLoadEnd'),
@@ -170,7 +188,8 @@ export function buildAndFreezeAcpStartupProfile():
     ),
     hooksMs: duration('hooksStart', 'hooksEnd'),
     skillsMs: duration('skillsStart', 'skillsEnd'),
-    extensionsFinalMs: duration('extensionsFinalStart', 'extensionsFinalEnd'),
+    // The V1 bridge requires this field for a complete profile.
+    extensionsFinalMs: 0,
     hierarchicalMemoryMs: duration(
       'hierarchicalMemoryStart',
       'hierarchicalMemoryEnd',
@@ -183,7 +202,11 @@ export function buildAndFreezeAcpStartupProfile():
   const processToResponseMs =
     marks.responseBuilt === undefined
       ? undefined
-      : roundMs(marks.responseBuilt);
+      : roundMs(
+          standbyClaimOffsetMs !== undefined
+            ? Math.max(0, marks.responseBuilt - standbyClaimOffsetMs)
+            : marks.responseBuilt,
+        );
   const topLevelSum = sumDurations([
     phases.processToProfilerReadyMs,
     phases.geminiImportMs,
@@ -206,7 +229,6 @@ export function buildAndFreezeAcpStartupProfile():
     config.extensionsInitialMs,
     config.hooksMs,
     config.skillsMs,
-    config.extensionsFinalMs,
     config.hierarchicalMemoryMs,
     config.toolRegistryMs,
     config.toolWarmupMs,
@@ -249,5 +271,6 @@ export function resetAcpStartupProfilerForTesting(): void {
   enabled = false;
   frozen = false;
   bootstrapConfigActive = false;
+  standbyClaimOffsetMs = undefined;
   marks = {};
 }

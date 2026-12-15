@@ -220,6 +220,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   ask_user_question: 'ask_user_question',
   AskUserQuestion: 'ask_user_question',
   AskUserQuestionTool: 'ask_user_question',
+  ask_user_question_async: 'ask_user_question_async',
+  AskUserQuestionAsync: 'ask_user_question_async',
+  AskUserQuestionAsyncTool: 'ask_user_question_async',
+  wait_for_user_input: 'wait_for_user_input',
+  WaitForUserInput: 'wait_for_user_input',
+  WaitForUserInputTool: 'wait_for_user_input',
 
   // Cron tools
   cron_create: 'cron_create',
@@ -242,6 +248,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   create_sub_session: 'create_sub_session',
   CreateSubSession: 'create_sub_session',
   CreateSubSessionTool: 'create_sub_session',
+  list_sub_sessions: 'list_sub_sessions',
+  ListSubSessions: 'list_sub_sessions',
+  ListSubSessionsTool: 'list_sub_sessions',
+  wait_sub_sessions: 'wait_sub_sessions',
+  WaitSubSessions: 'wait_sub_sessions',
+  WaitSubSessionsTool: 'wait_sub_sessions',
 
   // List Agents tool
   list_agents: 'list_agents',
@@ -343,6 +355,10 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Display image tool
   display_image: 'display_image',
   DisplayImage: 'display_image',
+
+  // Model-initiated tool-result pruning
+  prune_tool_result: 'prune_tool_result',
+  PruneToolResult: 'prune_tool_result',
 
   // Legacy edit tool name
   replace: 'edit',
@@ -722,7 +738,7 @@ const FILE_TARGETED_TOOLS = new Set([
  * (e.g. `Read`), which matches **all** invocations of that tool category.
  *
  * @param ctx - The permission check context (built in coreToolScheduler L4).
- * @returns Array of rule strings (usually a single element).
+ * @returns Rule strings, or an empty list for a one-time root approval.
  */
 export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
   const canonicalName = resolveToolName(ctx.toolName);
@@ -742,9 +758,12 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
       if (ctx.filePath) {
         // For file-targeted tools, scope to the containing directory;
         // for directory-targeted tools the path is already a directory.
+        const paths = isWindowsAbsolutePath(ctx.filePath) ? path.win32 : path;
         const dirPath = FILE_TARGETED_TOOLS.has(canonicalName)
-          ? path.dirname(ctx.filePath)
+          ? paths.dirname(ctx.filePath)
           : ctx.filePath;
+        const normalized = paths.normalize(dirPath);
+        if (normalized === paths.parse(normalized).root) return [];
         // Use the `//` prefix for absolute filesystem paths in rule grammar.
         // Append `/**` so the gitignore-style glob matches all files in the
         // directory recursively (picomatch uses `**` for recursive descent).
@@ -1258,56 +1277,58 @@ export function matchesCommandPattern(
     );
   }
 
-  // Build regex from glob pattern with word-boundary semantics.
-  //
-  // We walk through the pattern character by character, building a regex.
-  // When we encounter `*`:
-  //   - If preceded by a space: the space acts as a word boundary before `.*`
-  //   - If preceded by non-space (or at start): `.*` with no boundary constraint
-
-  let regex = '^';
+  // Each `*` matches anything; a `*` after a space matches nothing or a space
+  // followed by anything, so `ls *` matches `ls` and `ls -la` but not `lsof`.
+  // The command is walked once per pattern piece, keeping the set of
+  // positions the pattern so far can end at, so the time stays linear in the
+  // command length whatever the number of wildcards (#19641).
+  const n = normalizedCommand.length;
+  let reachable: Uint8Array = new Uint8Array(n + 1);
+  reachable[0] = 1;
   let pos = 0;
-
-  while (pos < pattern.length) {
+  for (;;) {
     const starIdx = pattern.indexOf('*', pos);
-    if (starIdx === -1) {
-      // No more wildcards; rest is literal, then allow trailing args
-      regex += escapeRegex(pattern.substring(pos));
-      break;
+    const literal = pattern.substring(
+      pos,
+      starIdx === -1 ? undefined : starIdx,
+    );
+    const wordBoundary = starIdx > 0 && pattern[starIdx - 1] === ' ';
+    reachable = advancePastLiteral(
+      reachable,
+      normalizedCommand,
+      wordBoundary ? literal.slice(0, -1) : literal,
+    );
+    if (starIdx === -1) return reachable[n] === 1;
+    let from = reachable.indexOf(1);
+    if (from === -1) return false;
+    if (wordBoundary) {
+      while (
+        from < n &&
+        !(reachable[from] === 1 && normalizedCommand[from] === ' ')
+      ) {
+        from++;
+      }
+      from++;
     }
-
-    // Add literal part before the `*`
-    const literalBefore = pattern.substring(pos, starIdx);
-
-    if (starIdx > 0 && pattern[starIdx - 1] === ' ') {
-      // Word-boundary wildcard: "ls *"
-      // The literal includes the trailing space. The `*` matches
-      // anything after that space (including empty = just "ls").
-      // But the key insight: "ls " was already committed, so
-      // `ls` alone without a trailing space should also match.
-      //
-      // Rewrite: literal without trailing space + (space + anything | end)
-      const literalWithoutTrailingSpace = literalBefore.slice(0, -1);
-      regex += escapeRegex(literalWithoutTrailingSpace);
-      regex += '( .*)?';
-    } else {
-      // No word boundary: "ls*" → `ls` followed by anything
-      regex += escapeRegex(literalBefore);
-      regex += '.*';
-    }
-
+    reachable.fill(1, from);
     pos = starIdx + 1;
   }
+}
 
-  // If the pattern does NOT end with `*`, the regex already matches exactly.
-  // If it does end with `*`, the trailing `.*` handles it.
-  regex += '$';
-
-  try {
-    return new RegExp(regex, 's').test(normalizedCommand);
-  } catch {
-    return normalizedCommand === pattern;
+/** Positions reachable after `literal`, given those reachable before it. */
+function advancePastLiteral(
+  reachable: Uint8Array,
+  command: string,
+  literal: string,
+): Uint8Array {
+  if (literal === '') return reachable;
+  const next = new Uint8Array(reachable.length);
+  for (let p = 0; p + literal.length <= command.length; p++) {
+    if (reachable[p] === 1 && command.startsWith(literal, p)) {
+      next[p + literal.length] = 1;
+    }
   }
+  return next;
 }
 
 /**
@@ -1404,13 +1425,6 @@ function evaluateParamMatchers(
     }
   }
   return true;
-}
-
-/**
- * Escape special regex characters.
- */
-function escapeRegex(s: string): string {
-  return s.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
 }
 
 const ENV_ASSIGNMENT_REGEX = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -1565,6 +1579,14 @@ export function matchesPathPattern(
   matchMode: 'lexical' | 'canonical' = 'lexical',
 ): boolean {
   const resolvedPattern = resolvePathPattern(specifier, projectRoot, cwd);
+  // Old auto-generated root grants have a doubled separator before **.
+  // Ignore only these allow patterns. Deny and ask use canonical matching.
+  if (
+    matchMode === 'lexical' &&
+    (resolvedPattern === '//**' || /^[a-z]:\/\/\*\*$/i.test(resolvedPattern))
+  ) {
+    return false;
+  }
   const patterns =
     matchMode === 'canonical'
       ? getCanonicalPatternCandidates(resolvedPattern)
