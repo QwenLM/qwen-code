@@ -5550,6 +5550,35 @@ describe('OpenTuiApp transcript scroll region', () => {
     expect(chrome?.textContent).toContain('dialog:theme');
   });
 
+  it('isolates an active tool confirmation in non-shrinking chrome below scrolled transcript turns', async () => {
+    const confirmationDetails = {
+      type: 'info' as const,
+      title: 'Save?',
+      prompt: 'p',
+      onConfirm: vi.fn(),
+    };
+    renderApp({
+      renderMain: () => <div>{'PRIOR-TURN-1\nPENDING-TOOL-CARD'}</div>,
+      waitingToolCalls: [
+        { callId: 'c1', name: 'mcp__m__r', confirmationDetails },
+      ],
+    });
+    await settle();
+    const { region, chrome } = readLayout();
+    expect(region?.textContent).toContain('PRIOR-TURN-1');
+    expect(region?.textContent).toContain('PENDING-TOOL-CARD');
+    expect(region?.textContent).not.toContain('tool-confirm');
+    expect(layoutOf(region)).toMatchObject({
+      flexGrow: 1,
+      flexShrink: 1,
+      minHeight: 0,
+      stickyStart: 'bottom',
+    });
+    expect(chrome?.textContent).toContain('tool-confirm');
+    expect(chrome?.textContent).toContain('loading-indicator');
+    expect(layoutOf(chrome)).toMatchObject({ flexShrink: 0 });
+  });
+
   it("gives the dialog region ink's fixed, clipped row budget", async () => {
     // ink renders every popup inside a region of exactly
     // `rows - STATIC_EXTRA_HEIGHT(3) - MAIN_CONTENT_HEIGHT_RESERVATION(2)`
