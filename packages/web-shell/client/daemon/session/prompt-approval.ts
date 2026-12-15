@@ -4,7 +4,7 @@ import type {
   AddDaemonSessionNotice,
   DaemonConnectionState,
   SendPromptOptions,
-} from './types';
+} from './types.js';
 
 interface PromptApprovalDependencies {
   captureConfigOwner(

@@ -5,7 +5,7 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
-import { createPromptApprovalHandler } from './prompt-approval';
+import { createPromptApprovalHandler } from './prompt-approval.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,

@@ -800,33 +800,22 @@ describe('artifact panel fullscreen', () => {
     expect(testState.latestAskUserQuestionKeyboardActive).toBe(true);
   });
 
-  it('blocks same-tick plan handoff until a mode request completes, then permits approval', async () => {
+  it('uses the confirmed mode for same-tick plan approval despite a staged change', async () => {
     mockConnection.currentMode = 'plan';
     mockConnection.planExecutionMode = 'default';
     testState.blocks = [makePlanPermissionBlock()];
-    const pendingMode = deferred<{ mode: string; planExecutionMode: string }>();
-    mockSessionActions.setApprovalMode.mockReturnValueOnce(pendingMode.promise);
     renderApp();
     await flush();
     await act(async () => {
       testState.latestChatEditorProps?.onSelectMode?.('yolo');
-      await expect(
-        testState.latestToolApprovalOnConfirm?.('req-1', 'restore_previous'),
-      ).rejects.toThrow('Approval was not accepted');
-    });
-    expect(mockSessionActions.submitPermission).not.toHaveBeenCalled();
-    expect(testState.latestToolApprovalDisabled).toBe(true);
-    expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(true);
-    await act(async () => {
-      pendingMode.resolve({ mode: 'plan', planExecutionMode: 'yolo' });
-    });
-    expect(testState.latestToolApprovalDisabled).toBe(false);
-    await act(async () => {
       await testState.latestToolApprovalOnConfirm?.(
         'req-1',
         'restore_previous',
       );
     });
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
     expect(mockSessionActions.respondToPermission).toHaveBeenCalledWith(
       'req-1',
       {
@@ -879,19 +868,16 @@ describe('artifact panel fullscreen', () => {
     await act(async () =>
       testState.latestChatEditorProps?.onSelectMode?.('default'),
     );
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('default', {
-      planMode: false,
-    });
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('default');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
   });
 
-  it('releases plan handoff after mode or permission failure so both controls can retry', async () => {
+  it('keeps the staged mode and releases controls after a failed plan approval', async () => {
     mockConnection.currentMode = 'plan';
     testState.blocks = [makePlanPermissionBlock()];
     renderApp();
     await flush();
-    mockSessionActions.setApprovalMode.mockRejectedValueOnce(
-      new Error('mode failed'),
-    );
     await act(async () =>
       testState.latestChatEditorProps?.onSelectMode?.('yolo'),
     );
@@ -906,13 +892,12 @@ describe('artifact panel fullscreen', () => {
     });
     expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(false);
     await act(async () => testState.latestChatEditorProps?.onTogglePlan?.());
-    expect(mockSessionActions.setApprovalMode).toHaveBeenLastCalledWith(
-      'default',
-      { planMode: false },
-    );
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.planMode).toBe(false);
   });
 
-  it('releases a plan handoff owner without letting its late failure unlock a replacement mode request', async () => {
+  it('does not let a late failure unlock a replacement session’s plan handoff', async () => {
     mockConnection.currentMode = 'plan';
     testState.blocks = [makePlanPermissionBlock()];
     const permission = deferred<void>();
@@ -927,22 +912,28 @@ describe('artifact panel fullscreen', () => {
       );
     });
     testState.ownerVersion += 1;
-    testState.blocks = [];
+    testState.blocks = [makePlanPermissionBlock()];
     mockConnection.sessionId = 'replacement';
-    mockConnection.currentMode = 'default';
     rerender();
     await flush();
     expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(false);
-    const mode = deferred<{ mode: string }>();
-    mockSessionActions.setApprovalMode.mockReturnValueOnce(mode.promise);
-    act(() => testState.latestChatEditorProps?.onSelectMode?.('yolo'));
+    const replacement = deferred<void>();
+    mockSessionActions.submitPermission.mockReturnValueOnce(
+      replacement.promise,
+    );
+    let rejection: void | Promise<void>;
+    act(() => {
+      rejection = testState.latestToolApprovalOnConfirm?.('req-1', 'cancel');
+    });
+    expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(true);
     await act(async () => {
       permission.reject(new Error('old owner failed'));
       await expect(submission).rejects.toThrow('Approval was not accepted');
     });
     expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(true);
     await act(async () => {
-      mode.resolve({ mode: 'yolo' });
+      replacement.resolve();
+      await rejection;
     });
     expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(false);
   });
@@ -979,9 +970,10 @@ describe('artifact panel fullscreen', () => {
     await act(async () =>
       testState.latestChatEditorProps?.onSelectMode?.('yolo'),
     );
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('yolo', {
-      planMode: true,
-    });
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.planMode).toBe(true);
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
   });
 
   it('rethrows a rejected permission submission so the overlay re-arms', async () => {
