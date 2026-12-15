@@ -690,6 +690,7 @@ describe('scheduled-tasks routes', () => {
   });
 
   it('dispatches each manual per-run fire into a fresh child session', async () => {
+    const send = vi.spyOn(h.bridge, 'sendPrompt');
     const created = await create({
       name: 'Review PRs',
       cron: '0 * * * *',
@@ -722,6 +723,9 @@ describe('scheduled-tasks routes', () => {
     });
     expect(h.bridge.prompts).toHaveLength(1);
     expect(h.bridge.prompts[0]).toMatchObject({ sessionId: childSessionId });
+    expect(send.mock.calls[0][1]).toMatchObject({
+      _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+    });
     expect(h.bridge.prompts[0]?.text).toContain('Scheduled task: Review PRs');
     expect(h.bridge.prompts[0]?.text).toContain(`Task ID: ${created.body.id}`);
     expect(h.bridge.prompts[0]?.text).toContain('Schedule: 0 * * * *');
