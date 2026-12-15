@@ -14,6 +14,7 @@ import {
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -429,6 +430,7 @@ const SETTINGS_SCHEMA = {
       },
       sessionPrWatch: SERVE_SESSION_PR_WATCH_SETTINGS,
       cleanup: SERVE_CLEANUP_SETTINGS,
+      oauth: SERVE_OAUTH_SETTING_SCHEMA,
     },
   },
 

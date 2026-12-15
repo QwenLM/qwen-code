@@ -57,6 +57,7 @@ interface RegisterDaemonStatusRoutesDeps {
   getSupportedDeviceFlowProviders: () => DeviceFlowProviderId[];
   deviceFlowRegistry: DeviceFlowRegistry;
   sessionShellCommandEnabled: boolean;
+  oauthEnabled?: boolean;
   getChannelWorkerSnapshot?: () => ChannelWorkerSnapshot;
   getChannelWorkerSnapshots?: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures?: () => readonly ChannelRestoreFailure[];
@@ -106,6 +107,7 @@ export function registerDaemonStatusRoutes(
           supportedDeviceFlowProviders: deps.getSupportedDeviceFlowProviders(),
           deviceFlowRegistry: deps.deviceFlowRegistry,
           sessionShellCommandEnabled: deps.sessionShellCommandEnabled,
+          oauthEnabled: deps.oauthEnabled,
           getChannelWorkerSnapshot: deps.getChannelWorkerSnapshot,
           getChannelWorkerSnapshots: deps.getChannelWorkerSnapshots,
           getChannelRestoreFailures: deps.getChannelRestoreFailures,
@@ -114,6 +116,7 @@ export function registerDaemonStatusRoutes(
           getMetricsSeries: deps.getMetricsSeries,
           getSlowRoutes: deps.getSlowRoutes,
           includeMetrics: parsedQuery.includeMetrics,
+          metricsSince: parsedQuery.metricsSince,
           getTotalSessionAdmissionSnapshot:
             deps.getTotalSessionAdmissionSnapshot,
           getLoadAdmissionSnapshot: deps.getLoadAdmissionSnapshot,

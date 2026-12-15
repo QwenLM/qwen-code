@@ -302,6 +302,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   // tool results, managed update versions and agent worktrees across
   // workspaces; the resolver already ignores workspace scope for it.
   { section: 'serve', key: 'cleanup' },
+  { section: 'serve', key: 'oauth' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;

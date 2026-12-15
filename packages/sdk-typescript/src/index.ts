@@ -347,6 +347,7 @@ export {
   type DaemonLogIssue,
   type DaemonLogMode,
   type DaemonStatusReport,
+  type DaemonStatusHealthReport,
   type DaemonUpdateStatus,
   type DaemonStatusReportDetail,
   type DaemonStatusRequestOptions,

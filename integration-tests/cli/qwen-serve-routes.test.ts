@@ -403,6 +403,7 @@ describe('qwen serve — capabilities envelope', () => {
     ).toEqual([
       'health',
       'daemon_status',
+      'daemon_status_lightweight',
       'daemon_update',
       'capabilities',
       'session_create',
