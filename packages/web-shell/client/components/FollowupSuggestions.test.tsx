@@ -253,10 +253,12 @@ describe('useFollowupTranscriptTail', () => {
   }
 
   function mount(props: Parameters<typeof Harness>[0]) {
-    editor.insertText.mockClear();
-    editor.selectFollowupChip.mockClear();
-    editor.focus.mockClear();
-    commit.mockClear();
+    editor.getText.mockReset().mockReturnValue('');
+    editor.isShellMode.mockReset().mockReturnValue(false);
+    editor.insertText.mockReset();
+    editor.selectFollowupChip.mockReset().mockReturnValue(true);
+    editor.focus.mockReset();
+    commit.mockReset();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
