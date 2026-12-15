@@ -27,10 +27,9 @@ describe('syncSessionCwdMarker', () => {
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
-    rmSync(path.resolve(dir, '../escape.cwd.json'), { force: true });
   });
 
-  it('writes the marker for a valid session id and returns its cache key', () => {
+  it('writes the marker for a valid session id and returns a cwd-sensitive cache key', () => {
     const key = syncSessionCwdMarker({
       storage: storage(),
       sessionId,
@@ -39,14 +38,26 @@ describe('syncSessionCwdMarker', () => {
       managed: false,
     });
     const filePath = sessionCwdSidecarPath(path.join(dir, 'chats'), sessionId);
-    expect(key).toBe(`${filePath}\0${cwd}`);
+    expect(typeof key).toBe('string');
     expect(readSessionCwdSidecar(filePath)).toEqual({ version: 1, cwd });
+    expect(
+      syncSessionCwdMarker({
+        storage: storage(),
+        sessionId,
+        cwd: '/workspace/other',
+        cachedKey: undefined,
+        managed: false,
+      }),
+    ).not.toBe(key);
   });
 
   it.each(['../escape', 'nested/session', 'has space', ''])(
     'writes nothing for an invalid session id %j',
     (badId) => {
-      const escapedPath = path.resolve(dir, `${badId}.cwd.json`);
+      const escapedPath = path.resolve(
+        path.join(dir, 'chats'),
+        `${badId}.cwd.json`,
+      );
       const key = syncSessionCwdMarker({
         storage: storage(),
         sessionId: badId,

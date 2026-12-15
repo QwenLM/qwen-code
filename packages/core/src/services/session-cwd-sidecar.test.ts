@@ -5,7 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import {
+import fs, {
   closeSync,
   constants as fsConstants,
   existsSync,
@@ -20,8 +20,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MAX_SESSION_CWD_SIDECAR_BYTES,
   moveSessionCwdSidecar,
   readSessionCwdSidecar,
   removeSessionCwdSidecar,
@@ -88,6 +89,28 @@ describe('session cwd sidecar', () => {
     expect(readSessionCwdSidecar(linkPath)).toBeUndefined();
   });
 
+  it('rejects an oversized marker before parsing it', () => {
+    const filePath = sessionCwdSidecarPath(dir, sessionId);
+    writeFileSync(
+      filePath,
+      `${JSON.stringify({ version: 1, cwd })}${' '.repeat(
+        MAX_SESSION_CWD_SIDECAR_BYTES,
+      )}`,
+    );
+    expect(readSessionCwdSidecar(filePath)).toBeUndefined();
+  });
+
+  it('replaces a planted symlink instead of writing through it', () => {
+    const filePath = sessionCwdSidecarPath(dir, sessionId);
+    const victim = path.join(dir, 'victim.json');
+    writeFileSync(victim, 'victim');
+    symlinkSync(victim, filePath);
+    expect(writeSessionCwdSidecar(filePath, cwd)).toBe(true);
+    expect(readFileSync(victim, 'utf8')).toBe('victim');
+    expect(fs.lstatSync(filePath).isFile()).toBe(true);
+    expect(readSessionCwdSidecar(filePath)).toEqual({ version: 1, cwd });
+  });
+
   it('rejects a FIFO with a buffered payload without blocking or parsing it', () => {
     if (process.platform === 'win32') return;
     const fifoPath = path.join(dir, `${sessionId}.cwd.json`);
@@ -122,8 +145,58 @@ describe('session cwd sidecar', () => {
     expect(existsSync(from)).toBe(false);
     expect(readSessionCwdSidecar(to)).toEqual({ version: 1, cwd });
     moveSessionCwdSidecar(from, to);
+    expect(readSessionCwdSidecar(to)).toEqual({ version: 1, cwd });
+    moveSessionCwdSidecar(from, to, '/workspace/rewritten');
+    expect(readSessionCwdSidecar(to)).toEqual({
+      version: 1,
+      cwd: '/workspace/rewritten',
+    });
     removeSessionCwdSidecar(to);
     expect(existsSync(to)).toBe(false);
     removeSessionCwdSidecar(to);
+  });
+
+  it('copies a regular marker across devices and removes the source', () => {
+    const from = sessionCwdSidecarPath(dir, sessionId);
+    const to = sessionCwdSidecarPath(path.join(dir, 'archived'), sessionId);
+    writeSessionCwdSidecar(from, cwd);
+    let attempted = false;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      attempted = true;
+      const error = new Error('cross-device') as NodeJS.ErrnoException;
+      error.code = 'EXDEV';
+      throw error;
+    });
+    try {
+      moveSessionCwdSidecar(from, to);
+    } finally {
+      rename.mockRestore();
+    }
+    expect(attempted).toBe(true);
+    expect(existsSync(from)).toBe(false);
+    expect(readSessionCwdSidecar(to)).toEqual({ version: 1, cwd });
+  });
+
+  it('does not move or copy through a planted symlink even on EXDEV', () => {
+    const from = sessionCwdSidecarPath(dir, sessionId);
+    const to = sessionCwdSidecarPath(path.join(dir, 'archived'), sessionId);
+    const victim = path.join(dir, 'victim.json');
+    writeFileSync(victim, 'victim');
+    symlinkSync(victim, from);
+    let renameCalled = false;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      renameCalled = true;
+      const error = new Error('cross-device') as NodeJS.ErrnoException;
+      error.code = 'EXDEV';
+      throw error;
+    });
+    try {
+      moveSessionCwdSidecar(from, to);
+    } finally {
+      rename.mockRestore();
+    }
+    expect(renameCalled).toBe(false);
+    expect(existsSync(to)).toBe(false);
+    expect(readFileSync(victim, 'utf8')).toBe('victim');
   });
 });

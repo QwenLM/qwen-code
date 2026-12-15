@@ -6198,7 +6198,7 @@ export function WebShellSidebar({
         ),
     [applyOptimisticPin, selectedSessionSource, rows],
   );
-  const stacksById = useMemo(
+  const { stackSessions, stacksById } = useMemo(
     () =>
       deriveSidebarStacks(
         sourceScopedSessions,
@@ -6595,7 +6595,7 @@ export function WebShellSidebar({
   });
 
   const getSessionStackDetails = useSessionStackDetails({
-    knownSessions: sessions,
+    knownSessions: stackSessions,
     untitledLabel: t('sidebar.untitledSession'),
     resolveWorkspaceScope: resolveSessionWorkspaceScope,
     lockedWorkspaceCwd,
@@ -7090,7 +7090,7 @@ export function WebShellSidebar({
               childSessionCount={tree?.childCount || undefined}
               stack={getSessionStackDetails(
                 session,
-                tree?.stack,
+                tree?.stack ?? stacksById.get(session.sessionId),
                 resolvedCwd,
                 detailsReadOnly,
               )}
@@ -7414,7 +7414,7 @@ export function WebShellSidebar({
           ambiguousId: options.ambiguousId,
           workspaceLabel: standalone ? t('sidebar.noWorkspace') : undefined,
           childSessionCount: tree?.childCount || undefined,
-          stack: tree?.stack,
+          stack: tree?.stack ?? stacksById.get(session.sessionId),
           returnFocusEl: triggerEl ?? null,
         });
       };

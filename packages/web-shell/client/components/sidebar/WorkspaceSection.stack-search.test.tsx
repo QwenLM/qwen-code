@@ -165,6 +165,7 @@ async function render(
     session: DaemonSessionSummary;
     snippet: string;
   }> = [],
+  excludePinned = false,
 ) {
   act(() => {
     root.render(
@@ -176,6 +177,7 @@ async function render(
           expanded
           sourceType="default"
           searchQuery={searchQuery}
+          excludePinned={excludePinned}
           renderSession={stackRow}
           mapSession={mapSession}
           onError={() => {}}
@@ -236,6 +238,18 @@ describe('WorkspaceSection stack derivation under an active search', () => {
     // Deriving from the unfiltered page must not resurrect a session the page
     // itself hides until its first run.
     expect(container.querySelector('[data-session-id="d"]')).toBeNull();
+    expect(row('b').getAttribute('data-stack')).toBe('2/3');
+    expect(row('b').getAttribute('data-chain')).toBe('a,b,c');
+  });
+
+  it('keeps a hidden pinned bottom member in the stack page used for derivation', async () => {
+    const sessions = stackedSessions().map((session) =>
+      session.sessionId === 'a'
+        ? ({ ...session, isPinned: true } as DaemonSessionSummary)
+        : session,
+    );
+    await render(sessions, '', undefined, [], true);
+    expect(container.querySelector('[data-session-id="a"]')).toBeNull();
     expect(row('b').getAttribute('data-stack')).toBe('2/3');
     expect(row('b').getAttribute('data-chain')).toBe('a,b,c');
   });

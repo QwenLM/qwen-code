@@ -25,6 +25,7 @@ export interface SessionCwdSidecar {
 }
 
 export const SESSION_CWD_SIDECAR_SUFFIX = '.cwd.json';
+export const MAX_SESSION_CWD_SIDECAR_BYTES = 16 * 1024;
 
 export function sessionCwdSidecarPath(
   chatsDir: string,
@@ -50,7 +51,8 @@ export function readSessionCwdSidecar(
   let fd: number | undefined;
   try {
     fd = openSyncNoFollow(filePath, { nonBlocking: true });
-    if (!fs.fstatSync(fd).isFile()) {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_SESSION_CWD_SIDECAR_BYTES) {
       return undefined;
     }
     raw = fs.readFileSync(fd, 'utf8');
@@ -93,7 +95,7 @@ export function writeSessionCwdSidecar(filePath: string, cwd: string): boolean {
         null,
         2,
       )}\n`,
-      { mode: 0o600 },
+      { mode: 0o600, noFollow: true },
     );
     return true;
   } catch {
@@ -124,13 +126,61 @@ export function removeSessionCwdSidecar(filePath: string): void {
   }
 }
 
-export function moveSessionCwdSidecar(from: string, to: string): void {
-  if (!fs.existsSync(from)) return;
+export function moveSessionCwdSidecar(
+  from: string,
+  to: string,
+  rewriteCwd?: string,
+): void {
+  if (rewriteCwd !== undefined) {
+    removeSessionCwdSidecar(from);
+    if (!writeSessionCwdSidecar(to, rewriteCwd)) {
+      throw new Error(`Failed to write cwd sidecar ${to}`);
+    }
+    return;
+  }
+  let stats: fs.Stats | undefined;
+  try {
+    stats = fs.lstatSync(from, { throwIfNoEntry: false });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (!stats?.isFile()) return;
+  fs.mkdirSync(path.dirname(to), { recursive: true });
   try {
     fs.renameSync(from, to);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-    fs.copyFileSync(from, to);
-    fs.unlinkSync(from);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return;
+    if (code !== 'EXDEV') throw error;
+    let raw: string;
+    let fd: number | undefined;
+    try {
+      fd = openSyncNoFollow(from, { nonBlocking: true });
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > MAX_SESSION_CWD_SIDECAR_BYTES) return;
+      raw = fs.readFileSync(fd, 'utf8');
+    } catch {
+      return;
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Best-effort descriptor cleanup.
+        }
+      }
+    }
+    atomicWriteFileSync(to, raw, { mode: 0o600, noFollow: true });
+    try {
+      fs.unlinkSync(from);
+    } catch (unlinkError) {
+      try {
+        fs.rmSync(to, { force: true });
+      } catch {
+        // Best-effort rollback of destination copy.
+      }
+      throw unlinkError;
+    }
   }
 }

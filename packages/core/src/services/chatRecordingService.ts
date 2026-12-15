@@ -2865,7 +2865,7 @@ export class ChatRecordingService {
     const pendingWrite = this.operationTail.then(async () => {
       if (this.writeFailure) throw this.writeFailure;
       const managedSink = this.managedSink;
-      if (!managedSink) this.syncCwdSidecar(record.cwd);
+      if (!managedSink) this.syncCwdSidecar(this.config.getProjectRoot());
       try {
         const lease = this.binding?.lease;
         if (managedSink) {

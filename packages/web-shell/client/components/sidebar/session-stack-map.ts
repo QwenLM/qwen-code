@@ -7,11 +7,16 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { deriveSessionStacks, type SessionStackInfo } from './session-stack';
 
+export interface SidebarStackState {
+  stackSessions: DaemonSessionSummary[];
+  stacksById: Map<string, SessionStackInfo>;
+}
+
 export function deriveSidebarStacks(
   sourceSessions: readonly DaemonSessionSummary[],
   pinnedSessions: readonly DaemonSessionSummary[],
   identityOf: (session: DaemonSessionSummary) => string,
-): Map<string, SessionStackInfo> {
+): SidebarStackState {
   const byIdentity = new Map<string, DaemonSessionSummary>();
   for (const session of sourceSessions) {
     byIdentity.set(identityOf(session), session);
@@ -19,5 +24,6 @@ export function deriveSidebarStacks(
   for (const session of pinnedSessions) {
     byIdentity.set(identityOf(session), session);
   }
-  return deriveSessionStacks([...byIdentity.values()]);
+  const stackSessions = [...byIdentity.values()];
+  return { stackSessions, stacksById: deriveSessionStacks(stackSessions) };
 }

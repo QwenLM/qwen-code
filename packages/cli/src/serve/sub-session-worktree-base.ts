@@ -207,10 +207,11 @@ export async function resolveRefWorktreeBase(args: {
     '--end-of-options',
     args.baseRef,
   ]);
+  const branch = branchFromSymbolicRef(symbolic);
   return {
     repoTop: checkoutCwd,
     checkoutCwd,
     headCommit,
-    branch: branchFromSymbolicRef(symbolic),
+    branch: branch === 'HEAD' ? '' : branch,
   };
 }

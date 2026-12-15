@@ -211,6 +211,26 @@ describe('ChatRecordingService - list title sidecar', () => {
     expect(readSessionCwdSidecar(cwdSidecarPath)).toBeUndefined();
   });
 
+  it('does not let a queued pre-relocation record overwrite the cwd marker', async () => {
+    const cwdSidecarPath = sessionCwdSidecarPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    let currentRoot = root;
+    const racingService = newService(
+      makeConfig({ getProjectRoot: () => currentRoot }),
+    );
+    racingService.recordUserMessage([{ text: 'queued before relocation' }]);
+    const moved = path.join(root, 'relocated-after-queue');
+    currentRoot = moved;
+    racingService.writeWorkingDirectoryMarker(moved);
+    await racingService.flush();
+    expect(readSessionCwdSidecar(cwdSidecarPath)).toEqual({
+      version: 1,
+      cwd: moved,
+    });
+  });
+
   it('persists the first prompt as the list label', () => {
     service.recordUserMessage([{ text: '  处理 CI 报错与复验  ' }]);
 

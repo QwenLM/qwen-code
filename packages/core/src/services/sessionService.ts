@@ -2457,6 +2457,7 @@ export class SessionService {
       moveSessionCwdSidecar(
         sessionCwdSidecarPath(srcChatsDir, sessionId),
         sessionCwdSidecarPath(dstChatsDir, sessionId),
+        action === 'move' ? to.getProjectRoot() : undefined,
       ),
     );
   }

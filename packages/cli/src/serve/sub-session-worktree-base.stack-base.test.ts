@@ -102,6 +102,18 @@ describe('resolveRefWorktreeBase remote-qualified base', () => {
     });
     expect(base?.branch).toBe('feat/a');
   });
+
+  it('normalizes a remote HEAD ref to no branch', async () => {
+    const root = await makeRepo(['origin']);
+    const sha = git(root, ['rev-parse', 'feat/a']);
+    git(root, ['update-ref', '--no-deref', 'refs/remotes/origin/HEAD', sha]);
+    const base = await resolveRefWorktreeBase({
+      workspaceCwd: root,
+      baseRef: 'origin/HEAD',
+    });
+    expect(base).not.toBeNull();
+    expect(base?.branch).toBe('');
+  });
 });
 
 describe('resolveSessionWorktreeBase plain base determinism', () => {
