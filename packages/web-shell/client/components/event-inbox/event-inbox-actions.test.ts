@@ -88,6 +88,24 @@ describe('event-inbox-actions', () => {
         sessionArchiveEnabled: true,
       }),
     ).toEqual({ canStop: false, canRelease: false, canArchive: false });
+
+    // Running / active-prompt sessions cannot be archived or released (m18).
+    expect(
+      evaluateEventInboxSessionActions({
+        card: makeCard({ status: 'running', hasActivePrompt: true }),
+        isUntrustedWorkspace: false,
+        isDuplicateSessionId: false,
+        sessionArchiveEnabled: true,
+      }),
+    ).toEqual({ canStop: true, canRelease: false, canArchive: false });
+    expect(
+      evaluateEventInboxSessionActions({
+        card: makeCard({ status: 'idle', hasActivePrompt: true }),
+        isUntrustedWorkspace: false,
+        isDuplicateSessionId: false,
+        sessionArchiveEnabled: true,
+      }),
+    ).toEqual({ canStop: true, canRelease: false, canArchive: false });
   });
 
   it('routes cancel, release, and archive with isolated workspace vs standalone refresh callbacks', async () => {

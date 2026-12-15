@@ -46,6 +46,7 @@ import {
 } from '../../daemon/availability-context.js';
 import { useSuspendDaemonSessionEventStream } from '../../daemon/session/session-event-stream.js';
 import { useI18n } from '../../i18n';
+import { useWebShellPortalRoot } from '../../portalRoot';
 import {
   SESSION_LIST_PAGE_SIZE,
   SESSION_ORGANIZATION_FEATURE,
@@ -56,6 +57,7 @@ import {
   useSessionCatalogController,
   useWorkspaceLiveStateCoverage,
 } from '../../session-catalog/session-catalog-hooks';
+import { hasOpenModalSurface, isEditableTarget } from '../../utils/dom';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { workspaceLabelForCwd } from '../../utils/workspace';
 import { SessionPrBadge } from '../SessionPrBadge';
@@ -122,24 +124,27 @@ const STATUS_SUMMARY_POLL_MS = 30_000;
 const ALL_WORKSPACES_FILTER = '__all__';
 const STANDALONE_WORKSPACE_FILTER = '__standalone__';
 
+const OPEN_FLOATING_OVERLAY_SELECTOR =
+  '[data-slot="popover-content"][data-state="open"], ' +
+  '[data-slot="dropdown-menu-content"][data-state="open"], ' +
+  '[data-slot="select-content"][data-state="open"]';
+
 function isEditableOrModalFocus(target: EventTarget | null): boolean {
+  if (isEditableTarget(target)) return true;
   if (!(target instanceof HTMLElement)) return false;
-  if (
-    target.isContentEditable ||
-    target.tagName === 'INPUT' ||
-    target.tagName === 'TEXTAREA' ||
-    target.tagName === 'SELECT'
-  ) {
-    return true;
-  }
-  if (
+  return Boolean(
     target.closest(
       '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .xterm',
-    )
-  ) {
-    return true;
-  }
-  return false;
+    ),
+  );
+}
+
+function hasOpenOverlayOverPanel(portalRoot: HTMLElement | null): boolean {
+  if (hasOpenModalSurface(portalRoot)) return true;
+  return (
+    document.querySelector(OPEN_FLOATING_OVERLAY_SELECTOR) !== null ||
+    (portalRoot?.querySelector(OPEN_FLOATING_OVERLAY_SELECTOR) ?? null) !== null
+  );
 }
 
 export interface EventInboxPanelProps {
@@ -174,6 +179,7 @@ export function EventInboxPanel({
   initialFocusRef,
 }: EventInboxPanelProps) {
   const { t } = useI18n();
+  const portalRoot = useWebShellPortalRoot();
   const connection = useConnection();
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
@@ -879,9 +885,17 @@ export function EventInboxPanel({
   }, [reload, reloadOther, reloadStandalone, reloadStatus]);
 
   // Global keyboard navigation inside the Event Inbox workbench.
+  // Capture phase lets the panel claim Escape before App's bubble-phase
+  // full-view panel Escape listener tears down the entire workbench.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || isEditableOrModalFocus(event.target)) return;
+      if (
+        event.isComposing ||
+        isEditableOrModalFocus(event.target) ||
+        hasOpenOverlayOverPanel(portalRoot)
+      ) {
+        return;
+      }
       if (event.altKey && !event.ctrlKey && !event.metaKey) {
         if (event.key === 'ArrowUp' && navigation.previousId) {
           event.preventDefault();
@@ -906,15 +920,17 @@ export function EventInboxPanel({
       }
       if (event.key === 'Escape' && selectedEventId) {
         event.preventDefault();
+        event.stopPropagation();
         selectEventById(undefined);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
     handleDoneAndNext,
     navigation.nextId,
     navigation.previousId,
+    portalRoot,
     selectEventById,
     selectedEventId,
     selectedIsResolved,

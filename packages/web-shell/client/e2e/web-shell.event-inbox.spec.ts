@@ -167,6 +167,34 @@ test('desktop wide Event Inbox navigates from sidebar, opens right split pane, c
   // Resolved tab records the acknowledged error event.
   await page.getByTestId('event-inbox-tab-resolved').click();
   await expect(page.getByTestId('event-inbox-card')).toHaveCount(1);
+
+  // Escape keyboard contract inside full App shell (F1 regression):
+  // 1) Escape in search box keeps workbench open and preserves typed query.
+  await page.getByTestId('event-inbox-tab-inbox').click();
+  const search = page.getByTestId('event-inbox-search');
+  await search.focus();
+  await search.fill('20433');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
+  await expect(search).toHaveValue('20433');
+  await search.fill('');
+
+  // 2) Escape in right-pane composer keeps workbench and side pane open.
+  const sideComposer = sidePane
+    .locator('textarea, [contenteditable="true"]')
+    .first();
+  await sideComposer.waitFor({ state: 'visible' });
+  await sideComposer.click();
+  await page.keyboard.type('draft note');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
+  await expect(sidePane).toBeVisible();
+
+  // 3) Escape on non-editable splitter closes ONLY the right pane, keeping the workbench mounted.
+  await page.getByTestId('event-inbox-splitter').focus();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
+  await expect(page.getByTestId('event-inbox-placeholder')).toBeVisible();
 });
 
 test('narrow mobile Event Inbox opens in-panel overlay and preserves search state on Back', async ({

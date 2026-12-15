@@ -21,6 +21,7 @@ import {
   MAX_INBOX_SPLIT_RATIO,
   MAX_RESOLVED_EVENTS,
   MIN_INBOX_SPLIT_RATIO,
+  pruneInboxAckMap,
   reconcileEventInbox,
   resolveInboxNavigation,
   resolveNextEventExcludingEntity,
@@ -242,7 +243,8 @@ describe('event-inbox-model', () => {
       ackMap: {},
       now: t0 + 3_000,
     });
-    expect(state.resolvedItems.length).toBe(MAX_RESOLVED_EVENTS);
+    expect(state.resolvedItems.length).toBe(200);
+    expect(MAX_RESOLVED_EVENTS).toBe(200);
   });
 
   it('keeps acked items quiet while fingerprint is unchanged and wakes them up on new PR signal transitions', () => {
@@ -529,5 +531,105 @@ describe('event-inbox-model', () => {
         'ws:/repo\0s1',
       ),
     ).toBeUndefined();
+  });
+
+  it('skips auto-resolving already-acked events, wakes acked PRs on failing-check count changes, prefers live edges in ordering, and prunes ack maps to 500', () => {
+    const t0 = 1_700_000_000_000;
+    const prCard = makeCard({
+      sessionId: 'pr-count',
+      hasPrNeedsAction: true,
+      prSummary: {
+        kind: 'failingCi',
+        prNumber: 20619,
+        count: 1,
+        needsAction: true,
+        mergedPendingCleanup: false,
+      },
+    });
+    const s1 = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [prCard],
+      ackMap: {},
+      now: t0,
+    });
+    const item1 = selectTabItems(s1, 'inbox')[0]!;
+    const { nextState: ackedState, ackPatch } = applyAckToEngineState(
+      s1,
+      [item1],
+      t0 + 100,
+    );
+    expect(ackedState.resolvedItems).toHaveLength(1);
+
+    // Clearing an already-acked event must NOT append a duplicate auto_resolved entry (m03).
+    const clearedAfterAck = reconcileEventInbox(ackedState, {
+      cards: [],
+      ackMap: ackPatch,
+      now: t0 + 200,
+    });
+    expect(clearedAfterAck.resolvedItems).toHaveLength(1);
+    expect(clearedAfterAck.resolvedItems[0]?.reason).toBe('acked');
+
+    // Increasing failing check count from 1 -> 3 changes the fingerprint and wakes the acked PR card (m12).
+    const countChanged = reconcileEventInbox(ackedState, {
+      cards: [
+        {
+          ...prCard,
+          prSummary: { ...prCard.prSummary!, count: 3 },
+        },
+      ],
+      ackMap: ackPatch,
+      now: t0 + 300,
+    });
+    expect(selectTabItems(countChanged, 'inbox')).toHaveLength(1);
+
+    // Within same severity & kind, live-edge items sort ahead of non-edge baseline items even with older timestamp (m05).
+    const baselineTs = '2026-12-14T12:00:00.000Z';
+    const orderInit = reconcileEventInbox(
+      createInitialEventInboxEngineState(),
+      {
+        cards: [
+          makeCard({
+            sessionId: 'base-err',
+            status: 'error',
+            updatedAt: baselineTs,
+          }),
+          makeCard({
+            sessionId: 'edge-err',
+            status: 'idle',
+            updatedAt: '2026-12-14T09:00:00.000Z',
+          }),
+        ],
+        ackMap: {},
+        now: Date.parse('2026-12-14T10:00:00.000Z'),
+      },
+    );
+    const orderEdge = reconcileEventInbox(orderInit, {
+      cards: [
+        makeCard({
+          sessionId: 'base-err',
+          status: 'error',
+          updatedAt: baselineTs,
+        }),
+        makeCard({
+          sessionId: 'edge-err',
+          status: 'error',
+          updatedAt: '2026-12-14T09:00:00.000Z',
+        }),
+      ],
+      ackMap: {},
+      now: Date.parse('2026-12-14T10:05:00.000Z'),
+    });
+    expect(
+      selectTabItems(orderEdge, 'inbox').map((i) => i.card?.sessionId),
+    ).toEqual(['edge-err', 'base-err']);
+
+    // pruneInboxAckMap keeps the 500 newest entries (m07).
+    const oversized: EventInboxAckMap = {};
+    for (let i = 0; i < 540; i += 1) {
+      oversized[`k-${i}`] = { fingerprint: `fp-${i}`, ackedAt: i };
+    }
+    const pruned = pruneInboxAckMap(oversized);
+    expect(Object.keys(pruned)).toHaveLength(500);
+    expect(pruned['k-539']).toBeDefined();
+    expect(pruned['k-0']).toBeUndefined();
   });
 });

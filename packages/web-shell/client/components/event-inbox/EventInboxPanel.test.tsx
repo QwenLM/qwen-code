@@ -12,7 +12,13 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import { createContext, useContext, useEffect, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  type ReactNode,
+} from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   STANDALONE_SESSIONS_CAPABILITY,
@@ -145,17 +151,19 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     clientId?: string;
     children: ReactNode;
   }) => {
+    const mountPropsRef = useRef({
+      sessionId,
+      workspaceCwd,
+      sessionContext,
+      clientId,
+    });
     useEffect(() => {
-      mocks.mountedProviders.push({
-        sessionId,
-        workspaceCwd,
-        sessionContext,
-        clientId,
-      });
+      const initial = mountPropsRef.current;
+      mocks.mountedProviders.push(initial);
       return () => {
-        if (sessionId) mocks.unmountedProviders.push(sessionId);
+        if (initial.sessionId) mocks.unmountedProviders.push(initial.sessionId);
       };
-    }, [clientId, sessionContext, sessionId, workspaceCwd]);
+    }, []);
     return (
       <MockInnerSessionContext.Provider
         value={{ sessionId, status: 'connected' }}
@@ -375,20 +383,105 @@ describe('EventInboxPanel', () => {
     // Inbox list remains mounted alongside the right pane.
     expect(screen.getByTestId('event-inbox-list-pane')).toBeTruthy();
 
-    // Switch to the secondary workspace PR event: previous provider unmounts and outer SSE resumes.
+    // Select a different session in the SAME workspace (/repo/alpha): outer SSE must NOT suspend (m21).
+    fireEvent.click(cards[1]!);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
+      ).toBe('sess-err');
+    });
+    expect(mocks.unmountedProviders).toContain('sess-perm');
+    expect(mocks.suspendOuterSseCalls.at(-1)).toBe(false);
+
+    // Switch to the secondary workspace PR event: previous provider unmounts and outer SSE stays unsuspended.
     fireEvent.click(cards[2]!);
     await waitFor(() => {
       expect(
         screen.getByTestId('mock-chat-pane').getAttribute('data-session-id'),
       ).toBe('sess-pr');
     });
-    expect(mocks.unmountedProviders).toContain('sess-perm');
+    expect(mocks.unmountedProviders).toContain('sess-err');
     expect(
       screen
         .getByTestId('mock-session-provider')
         .getAttribute('data-workspace-cwd'),
     ).toBe('/repo/beta');
     expect(mocks.suspendOuterSseCalls.at(-1)).toBe(false);
+  });
+
+  it('remounts side-pane provider when switching between two workspaces that share the same sessionId and yields Escape to open modals', async () => {
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'shared-id',
+        displayName: 'Alpha Shared',
+        workspaceCwd: '/repo/alpha',
+        hasTurnError: true,
+        updatedAt: '2026-12-14T10:05:00.000Z',
+      }),
+    ];
+    mocks.otherSessions = [
+      makeSession({
+        sessionId: 'shared-id',
+        displayName: 'Beta Shared',
+        workspaceCwd: '/repo/beta',
+        hasTurnError: true,
+        updatedAt: '2026-12-14T10:04:00.000Z',
+      }),
+    ];
+
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+
+    const cards = await screen.findAllByTestId('event-inbox-card');
+    expect(cards).toHaveLength(2);
+    fireEvent.click(cards[0]!);
+    await waitFor(() => {
+      expect(
+        screen
+          .getByTestId('mock-session-provider')
+          .getAttribute('data-workspace-cwd'),
+      ).toBe('/repo/alpha');
+    });
+
+    // Switch to same sessionId in /repo/beta: provider key includes workspaceCwd so old provider unmounts (m22).
+    fireEvent.click(cards[1]!);
+    await waitFor(() => {
+      expect(
+        screen
+          .getByTestId('mock-session-provider')
+          .getAttribute('data-workspace-cwd'),
+      ).toBe('/repo/beta');
+    });
+    expect(mocks.unmountedProviders).toContain('shared-id');
+
+    // Open modal surface in DOM: capture-phase Escape must NOT close the side pane or stop propagation.
+    const modal = document.createElement('div');
+    modal.setAttribute('data-slot', 'dialog-content');
+    modal.setAttribute('data-state', 'open');
+    document.body.appendChild(modal);
+    try {
+      const bubbleSpy = vi.fn();
+      window.addEventListener('keydown', bubbleSpy);
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      window.removeEventListener('keydown', bubbleSpy);
+      expect(screen.getByTestId('event-inbox-side-pane')).toBeTruthy();
+      expect(bubbleSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      modal.remove();
+    }
+
+    // With no open modal, capture-phase Escape closes the side pane AND stops propagation so App does not tear down the workbench.
+    const appBubbleSpy = vi.fn();
+    window.addEventListener('keydown', appBubbleSpy);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    window.removeEventListener('keydown', appBubbleSpy);
+    expect(appBubbleSpy).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.getByTestId('event-inbox-placeholder')).toBeTruthy();
+    });
   });
 
   it('surfaces live running -> idle transitions and keeps side pane open with resolved banner when approval clears', async () => {
