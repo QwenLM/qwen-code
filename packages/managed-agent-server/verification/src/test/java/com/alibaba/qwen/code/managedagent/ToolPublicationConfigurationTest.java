@@ -68,6 +68,24 @@ class ToolPublicationConfigurationTest {
     }
 
     @Test
+    void directStoreConstructorRejectsBaseTimeoutExceedingVerificationMaximum() {
+        var budget = new ToolPublicationDataStore.VerificationBudget(1024, Duration.ofSeconds(9));
+        assertThatThrownBy(() -> new ToolPublicationDataStore(mock(JdbcTemplate.class),
+                mock(PlatformTransactionManager.class), mock(ToolPublicationStore.class),
+                mock(JdbcManagedSessionStore.class), mock(ToolPublicationObjectStore.class),
+                Duration.ofSeconds(10), Duration.ofSeconds(5), budget))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("exceeds its configured budget");
+        var exact = new ToolPublicationDataStore.VerificationBudget(1024, Duration.ofSeconds(10));
+        assertThat(new ToolPublicationDataStore(mock(JdbcTemplate.class),
+                mock(PlatformTransactionManager.class), mock(ToolPublicationStore.class),
+                mock(JdbcManagedSessionStore.class), mock(ToolPublicationObjectStore.class),
+                Duration.ofSeconds(10), Duration.ofSeconds(5), exact)).isNotNull();
+        assertThat(ToolPublicationDataStore.MAX_VERIFICATION_TIMEOUT)
+                .isLessThan(ToolPublicationDataStore.OBSERVATION_TIMEOUT);
+    }
+
+    @Test
     void sharedOssFactoryPreservesEndpointSigningAndRetryPolicy() {
         var properties = new ManagedAgentProperties();
         var settings = properties.getToolPublication();
