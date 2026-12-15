@@ -136,7 +136,7 @@ function isSafeWorktreePath(worktreePath: string): boolean {
 
 function normalizeDiffPathKey(rawPath: string): string | undefined {
   if (!rawPath || rawPath.includes('\0')) return undefined;
-  let normalized = rawPath.replace(/^(\.\/)+/, '');
+  let normalized = rawPath.replace(/^(\.[\\/])+/, '');
   if (
     !normalized ||
     normalized.startsWith('/') ||
@@ -196,6 +196,7 @@ export async function listWorktreeChangedFiles(
         ...NO_EXEC_CONFIG,
         'diff',
         '--name-only',
+        '--no-renames',
         '-z',
         `${baseRef}...HEAD`,
         '--',

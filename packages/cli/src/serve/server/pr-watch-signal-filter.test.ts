@@ -27,8 +27,10 @@ describe('classifyCiChecks', () => {
       [
         'route',
         'Qwen Triage / route',
+        'Qwen Triage — PR/Issue #20805 / route',
         'assign-pr-owner / assign',
         'Qwen Triage / assign-pr-owner / assign',
+        'Qwen Triage — PR/Issue #20805 / assign-pr-owner / assign',
         'pr-self-report-label / label',
         'pr-force-push-reminder',
         'pr-force-push-reminder / Remind on force-push',
@@ -48,8 +50,10 @@ describe('classifyCiChecks', () => {
     expect(result.noiseFailing).toEqual([
       'route',
       'Qwen Triage / route',
+      'Qwen Triage — PR/Issue #20805 / route',
       'assign-pr-owner / assign',
       'Qwen Triage / assign-pr-owner / assign',
+      'Qwen Triage — PR/Issue #20805 / assign-pr-owner / assign',
       'pr-self-report-label / label',
       'pr-force-push-reminder',
       'pr-force-push-reminder / Remind on force-push',

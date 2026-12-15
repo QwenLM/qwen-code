@@ -9,7 +9,7 @@ import {
   computeCommentRevision,
   isActionableTrustedBotReportComment,
   isSameCommentRevision,
-} from '../../commands/autofix-pr/bot-report-comments.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/bot-report-comments.js';
 import type { PrWatchState } from './pr-watch-store.js';
 
 export {
@@ -76,7 +76,16 @@ const PENDING_STATUSES = new Set([
 const PENDING_CONTEXT_STATES = new Set(['pending', 'expected']);
 
 function normalizeCheckLabel(raw: string): string {
-  return raw.trim().replace(/^Qwen Triage\s*\/\s*/i, '');
+  const trimmed = raw.trim();
+  const simple = trimmed.replace(/^Qwen Triage\s*\/\s*/i, '');
+  if (simple !== trimmed) return simple;
+  if (/^Qwen Triage\s*[—–-]\s*/i.test(trimmed)) {
+    const sepIndex = trimmed.indexOf(' / ');
+    if (sepIndex !== -1) {
+      return trimmed.slice(sepIndex + 3).trim();
+    }
+  }
+  return trimmed;
 }
 
 export function isApprovalGateCheck(name: string): boolean {

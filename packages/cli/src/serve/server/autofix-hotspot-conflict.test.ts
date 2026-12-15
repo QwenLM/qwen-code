@@ -212,6 +212,21 @@ describe('autofix-hotspot-conflict', () => {
     runGitSync(wt3, ['add', '.']);
     runGitSync(wt3, ['commit', '-m', 'pr3']);
 
+    // A fourth worktree renames src/solo.ts -> src/solo-renamed.ts; with
+    // --no-renames both old and new paths appear so the collision with wt3 on
+    // src/solo.ts is caught.
+    const wtRename = path.join(root, 'wt-rename');
+    runGitSync(mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'pr-rename',
+      wtRename,
+      'main',
+    ]);
+    runGitSync(wtRename, ['mv', 'src/solo.ts', 'src/solo-renamed.ts']);
+    runGitSync(wtRename, ['commit', '-m', 'rename solo']);
+
     // Direct listWorktreeChangedFiles fails open on bad ref / bad path / non-git dir.
     expect(
       await listWorktreeChangedFiles({
@@ -255,19 +270,30 @@ describe('autofix-hotspot-conflict', () => {
           worktreePath: path.join(root, 'missing-wt'),
           baseRef: 'main',
         },
+        {
+          prKey: 'github.com/org/repo#5',
+          worktreePath: wtRename,
+          baseRef: 'main',
+        },
       ],
       { defaultBaseRef: 'main' },
     );
 
-    expect(result.collisionGroups).toHaveLength(1);
-    expect(result.collisionGroups[0]!.prKeys).toEqual([
-      'github.com/org/repo#1',
-      'github.com/org/repo#2',
-    ]);
-    expect(result.collisionGroups[0]!.sharedFiles).toEqual([
-      'docs/my design 设计.md',
-    ]);
-    expect(result.groupKeyByPrKey.has('github.com/org/repo#3')).toBe(false);
+    expect(result.collisionGroups).toHaveLength(2);
+    expect(result.collisionGroups.map((g) => g.prKeys)).toEqual(
+      expect.arrayContaining([
+        ['github.com/org/repo#1', 'github.com/org/repo#2'],
+        ['github.com/org/repo#3', 'github.com/org/repo#5'],
+      ]),
+    );
+    const docsGroup = result.collisionGroups.find((g) =>
+      g.prKeys.includes('github.com/org/repo#1'),
+    )!;
+    expect(docsGroup.sharedFiles).toEqual(['docs/my design 设计.md']);
+    const renameGroup = result.collisionGroups.find((g) =>
+      g.prKeys.includes('github.com/org/repo#3'),
+    )!;
+    expect(renameGroup.sharedFiles).toEqual(['src/solo.ts']);
     expect(result.groupKeyByPrKey.has('github.com/org/repo#4')).toBe(false);
   });
 
