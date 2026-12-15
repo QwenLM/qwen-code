@@ -62,6 +62,7 @@ import {
   extractHttpStatus,
   isInvalidClientIdError,
   isAcpChildCapacityError,
+  isModelAuthRequired,
   isSessionLimitExceededError,
   isSystemOverloadedError,
 } from './httpErrors.js';
@@ -3378,8 +3379,8 @@ export function createDaemonSessionActions({
           'create_session',
           isSessionLimitExceededError(error)
             ? { code: 'session_limit_exceeded' }
-            : isSystemOverloadedError(error)
-              ? { code: 'system_overloaded' }
+            : isModelAuthRequired(error)
+              ? { code: 'model_auth_required' }
               : undefined,
         );
       }

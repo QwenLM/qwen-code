@@ -99,6 +99,7 @@ import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
 } from './session-artifact-summary-sidecar.js';
+import { syncSessionCwdMarker } from './chat-recording-cwd-marker.js';
 import {
   sessionAttributionSidecarPath,
   writeFencedSessionAttributionSidecar,
@@ -1294,6 +1295,7 @@ export class ChatRecordingService {
   private turnPromptIds: Array<string | undefined> = [];
   private turnDaemonPromptIds: Array<string | undefined> = [];
   private chatsDirEnsured = false;
+  private cwdSidecarKey: string | undefined;
   private cachedConversationFile: string | undefined;
   private prefixUuidBloom: PromptUuidBloomState | undefined;
   private prefixUuidBloomPath: string | undefined;
@@ -1537,6 +1539,21 @@ export class ChatRecordingService {
       this.chatsDirEnsured = false;
     }
     return chatsDir;
+  }
+
+  private syncCwdSidecar(cwd: string): void {
+    this.cwdSidecarKey = syncSessionCwdMarker({
+      storage: this.config.storage,
+      sessionId: this.getSessionId(),
+      cwd,
+      cachedKey: this.cwdSidecarKey,
+      managed: this.managedSink !== undefined,
+    });
+  }
+
+  /** Refreshes the durable cwd marker right after a relocation. */
+  writeWorkingDirectoryMarker(cwd: string): void {
+    this.syncCwdSidecar(cwd);
   }
 
   /** Resolve the existing local transcript without initializing a writer. */
@@ -2829,6 +2846,7 @@ export class ChatRecordingService {
     const pendingWrite = this.operationTail.then(async () => {
       if (this.writeFailure) throw this.writeFailure;
       const managedSink = this.managedSink;
+      if (!managedSink) this.syncCwdSidecar(this.config.getProjectRoot());
       try {
         const lease = this.binding?.lease;
         if (managedSink) {
@@ -3758,6 +3776,7 @@ export class ChatRecordingService {
       throw new SessionWriterUnavailableError();
     }
     this.chatsDirEnsured = false;
+    this.cwdSidecarKey = undefined;
     this.cachedConversationFile = undefined;
     this.clearPrefixUuidBloom();
     this.resetExternalRecordIndex();

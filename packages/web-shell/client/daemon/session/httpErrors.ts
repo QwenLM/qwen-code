@@ -41,6 +41,21 @@ export function isAcpChildCapacityError(error: unknown): boolean {
   ].includes('acp_child_capacity_exhausted');
 }
 
+export function isModelAuthRequired(error: unknown): boolean {
+  return (
+    error instanceof DaemonHttpError &&
+    error.status === 500 &&
+    isRecord(error.body) &&
+    error.body['code'] === -32000 &&
+    typeof error.body['error'] === 'string' &&
+    error.body['error'].endsWith(
+      'Use /auth to sign in or configure a model first.',
+    ) &&
+    isRecord(error.body['data']) &&
+    Array.isArray(error.body['data']['authMethods'])
+  );
+}
+
 export function isSessionLimitExceededError(error: unknown): boolean {
   if (!(error instanceof DaemonHttpError) || !isRecord(error.body))
     return false;
