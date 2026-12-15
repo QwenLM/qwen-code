@@ -11,6 +11,8 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { getContextUsageLevel } from '../../utils/contextUsage';
 import { formatContextTokens as formatTokens } from '../../utils/formatTokenCount';
+import type { ContextInspectorTarget } from '../artifacts/contextInspectorTypes';
+import { renderContextUsageLiveDetails } from './ContextUsageInspectorDetails';
 import styles from './ContextUsageMessage.module.css';
 
 const SENTINEL = 'web-shell:context-usage:v1:';
@@ -201,35 +203,17 @@ function DetailRow({
   name,
   tokens,
   tokenLabel,
-  onOpen,
 }: {
   name: string;
   tokens: number;
   tokenLabel: string;
-  onOpen?: () => void;
 }) {
-  const fileStart = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1;
   return (
     <div className={styles.detailRow}>
       <span className={styles.secondary}>{'\u2514'} </span>
-      {onOpen ? (
-        <button
-          type="button"
-          className={styles.detailNameButton}
-          title={name}
-          onClick={onOpen}
-          aria-label={name}
-        >
-          {fileStart > 0 && (
-            <span className={styles.directory}>{name.slice(0, fileStart)}</span>
-          )}
-          <span className={styles.filename}>{name.slice(fileStart)}</span>
-        </button>
-      ) : (
-        <span className={styles.detailName} title={name}>
-          {name}
-        </span>
-      )}
+      <span className={styles.detailName} title={name}>
+        {name}
+      </span>
       <span className={styles.value}>
         {formatTokens(tokens)} {tokenLabel}
       </span>
@@ -237,68 +221,18 @@ function DetailRow({
   );
 }
 
-function McpDetails({
-  tools,
-  tokenLabel,
-}: {
-  tools: ContextUsageToolDetail[];
-  tokenLabel: string;
-}) {
-  const groups = new Map<string, ContextUsageToolDetail[]>();
-  const other: ContextUsageToolDetail[] = [];
-  for (const tool of tools) {
-    const [server, name, extra] = tool.name.split('__');
-    if (
-      !server ||
-      !name ||
-      extra !== undefined ||
-      server.endsWith('_') ||
-      name.startsWith('_')
-    ) {
-      other.push(tool);
-      continue;
-    }
-    const items = groups.get(server) ?? [];
-    items.push({ ...tool, name });
-    groups.set(server, items);
-  }
-  return (
-    <>
-      {Array.from(groups, ([server, items]) => (
-        <details key={server}>
-          <summary className={styles.server}>
-            {server} ·{' '}
-            {formatTokens(items.reduce((sum, item) => sum + item.tokens, 0))}{' '}
-            {tokenLabel}
-          </summary>
-          <DetailSection items={items} tokenLabel={tokenLabel} />
-        </details>
-      ))}
-      <DetailSection items={other} tokenLabel={tokenLabel} />
-    </>
-  );
-}
-
-function DetailSection({
+function StaticDetailSection({
   items,
   tokenLabel,
-  onOpen,
 }: {
   items: readonly (ContextUsageToolDetail | ContextUsageMemoryDetail)[];
   tokenLabel: string;
-  onOpen?: (item: ContextUsageMemoryDetail) => void;
 }) {
   const sorted = sortByTokens(items);
   if (sorted.length === 0) return null;
   return (
     <>
       {sorted.map((item) => {
-        // Only real files (those carrying an absolute path) are openable;
-        // synthetic aggregates such as the auto-memory prompt are not.
-        const handleOpen =
-          onOpen && 'absolutePath' in item && item.absolutePath
-            ? () => onOpen(item)
-            : undefined;
         const name = 'path' in item ? item.path : item.name;
         return (
           <DetailRow
@@ -306,7 +240,6 @@ function DetailSection({
             name={name}
             tokens={item.tokens}
             tokenLabel={tokenLabel}
-            onOpen={handleOpen}
           />
         );
       })}
@@ -314,35 +247,27 @@ function DetailSection({
   );
 }
 
-function SkillsSection({
+function StaticSkillsSection({
   skills,
   labels,
 }: {
   skills: readonly ContextUsageSkillDetail[];
-  labels: {
-    bodyLoaded: string;
-    tokens: string;
-  };
+  labels: { bodyLoaded: string; tokens: string };
 }) {
   const sorted = [...skills].sort((a, b) => {
     if (!a.loaded !== !b.loaded) return a.loaded ? -1 : 1;
     return b.tokens + (b.bodyTokens ?? 0) - (a.tokens + (a.bodyTokens ?? 0));
   });
   if (sorted.length === 0) return null;
-
   return (
     <>
       {sorted.map((skill) => (
         <div key={skill.name} className={styles.skillBlock}>
-          <div className={styles.detailRow}>
-            <span className={styles.secondary}>{'\u2514'} </span>
-            <span className={styles.detailName} title={skill.name}>
-              {skill.name}
-            </span>
-            <span className={styles.value}>
-              {formatTokens(skill.tokens)} {labels.tokens}
-            </span>
-          </div>
+          <DetailRow
+            name={skill.name}
+            tokens={skill.tokens}
+            tokenLabel={labels.tokens}
+          />
           {skill.loaded && skill.bodyTokens != null && skill.bodyTokens > 0 && (
             <div className={styles.subDetailRow}>
               <span className={styles.secondary}>{'  \u2514'} </span>
@@ -363,6 +288,7 @@ export function ContextUsageMessage({
   onShowDetail,
   compact = false,
   onOpenMemoryFile,
+  onInspectTarget,
 }: {
   status: ContextUsageReading;
   /** Run /context detail, exactly like typing it. */
@@ -370,6 +296,8 @@ export function ContextUsageMessage({
   compact?: boolean;
   /** Open a memory file row in a read-only preview. */
   onOpenMemoryFile?: (file: ContextUsageMemoryDetail) => void;
+  /** Open a read-only context inspector preview for a skill, tool, or auto-memory entry. */
+  onInspectTarget?: (target: ContextInspectorTarget) => void;
 }) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
@@ -394,17 +322,25 @@ export function ContextUsageMessage({
   const hasDetails = usage.showDetails;
   const reserve = breakdown.autocompactBuffer ?? 0;
   const hasThreshold = compact && reserve > 0 && reserve < contextWindowSize;
-  const categories = [
+  const categories: Array<{
+    label: string;
+    tokens: number | undefined;
+    items?: readonly (ContextUsageToolDetail | ContextUsageMemoryDetail)[];
+    skills?: readonly ContextUsageSkillDetail[];
+    inspectKind?: 'builtin_tool' | 'mcp_tool' | 'auto_memory';
+  }> = [
     { label: t('contextUsage.systemPrompt'), tokens: breakdown.systemPrompt },
     {
       label: t('contextUsage.builtinTools'),
       tokens: breakdown.builtinTools,
       items: usage.builtinTools,
+      inspectKind: 'builtin_tool',
     },
     {
       label: t('contextUsage.mcpTools'),
       tokens: breakdown.mcpTools || undefined,
       items: usage.mcpTools,
+      inspectKind: 'mcp_tool',
     },
     {
       label: t('contextUsage.instructionFiles'),
@@ -419,6 +355,9 @@ export function ContextUsageMessage({
       ),
       tokens: breakdown.memoryFiles,
       items: usage.memoryFiles,
+      ...(breakdown.instructionFiles !== undefined
+        ? { inspectKind: 'auto_memory' as const }
+        : {}),
     },
     {
       label: t('contextUsage.skills'),
@@ -607,7 +546,7 @@ export function ContextUsageMessage({
         </summary>
         <div className={styles.categories}>
           {categories.map(
-            ({ label, tokens, items, skills }) =>
+            ({ label, tokens, items, skills, inspectKind }) =>
               tokens !== undefined && (
                 <CategoryRow
                   key={label}
@@ -617,29 +556,38 @@ export function ContextUsageMessage({
                   contextWindowSize={compact ? scale : contextWindowSize}
                   hideRatio={compact ? !estimatesFit : windowUnknown}
                 >
-                  {hasDetails && items?.length ? (
-                    compact &&
-                    items === usage.mcpTools &&
-                    status.workspaceCwd !== undefined ? (
-                      <McpDetails
-                        tools={usage.mcpTools}
-                        tokenLabel={t('contextUsage.tokens')}
-                      />
-                    ) : (
-                      <DetailSection
+                  {hasDetails && (items?.length || skills?.length) ? (
+                    renderContextUsageLiveDetails ? (
+                      renderContextUsageLiveDetails({
+                        compact,
+                        hasWorkspaceCwd: status.workspaceCwd !== undefined,
+                        items,
+                        skills,
+                        isMcpCategory: items === usage.mcpTools,
+                        inspectKind,
+                        tokenLabel: t('contextUsage.tokens'),
+                        bodyLoadedLabel: t('contextUsage.bodyLoaded'),
+                        loadedGroupLabel: t('contextUsage.skillsLoadedGroup'),
+                        descriptionGroupLabel: t(
+                          'contextUsage.skillsDescriptionGroup',
+                        ),
+                        onOpenMemoryFile,
+                        onInspectTarget,
+                      })
+                    ) : items?.length ? (
+                      <StaticDetailSection
                         items={items}
                         tokenLabel={t('contextUsage.tokens')}
-                        onOpen={onOpenMemoryFile}
                       />
-                    )
-                  ) : hasDetails && skills?.length ? (
-                    <SkillsSection
-                      skills={skills}
-                      labels={{
-                        bodyLoaded: t('contextUsage.bodyLoaded'),
-                        tokens: t('contextUsage.tokens'),
-                      }}
-                    />
+                    ) : skills?.length ? (
+                      <StaticSkillsSection
+                        skills={skills}
+                        labels={{
+                          bodyLoaded: t('contextUsage.bodyLoaded'),
+                          tokens: t('contextUsage.tokens'),
+                        }}
+                      />
+                    ) : undefined
                   ) : undefined}
                 </CategoryRow>
               ),

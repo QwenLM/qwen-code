@@ -94,7 +94,10 @@ import {
   WorktreeResetUnsupportedError,
   WorktreeSessionSupersededError,
 } from './worktree-reset-errors.js';
-import { WorktreeRestoreUnavailableError } from './worktree-restore-errors.js';
+import {
+  WorktreeRestoreIntegrityError,
+  WorktreeRestoreUnavailableError,
+} from './worktree-restore-errors.js';
 
 export type BridgeErrorContext = {
   route?: string;
@@ -801,6 +804,15 @@ export function sendBridgeError(
     });
     return;
   }
+  if (err instanceof WorktreeRestoreIntegrityError) {
+    res.status(409).json({
+      error: err.message,
+      code: err.code,
+      sessionId: err.sessionId,
+      ...(err.path === undefined ? {} : { path: err.path }),
+    });
+    return;
+  }
   if (err instanceof WorktreeMarkerMissingError) {
     res.status(409).json({
       error: err.message,
@@ -1306,6 +1318,20 @@ export function sendBridgeError(
           code: kind,
           errorKind: kind,
           ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+        });
+        return;
+      }
+      if (kind === 'context_preview_not_found') {
+        res.status(404).json({
+          error: errorMessage(err),
+          code: 'context_preview_not_found',
+        });
+        return;
+      }
+      if (kind === 'invalid_context_preview_request') {
+        res.status(400).json({
+          error: errorMessage(err),
+          code: 'invalid_context_preview_request',
         });
         return;
       }

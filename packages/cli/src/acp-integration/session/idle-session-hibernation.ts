@@ -42,6 +42,7 @@ export const ACP_CHILD_INDEX_CACHE_OVERSIZED_MAX_BYTES = 64 * 1024 * 1024;
  */
 export const HYDRATING_ACP_EXT_METHODS: ReadonlySet<string> = new Set([
   SERVE_STATUS_EXT_METHODS.sessionContextUsage,
+  SERVE_STATUS_EXT_METHODS.sessionContextPreview,
   SERVE_STATUS_EXT_METHODS.sessionContextComposition,
   SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots,
   SERVE_CONTROL_EXT_METHODS.sessionCd,
@@ -258,8 +259,9 @@ export class SessionHibernationController {
       return 'pending_managed_binding';
     }
     if (this.host.hasPendingExternalAgentContext()) {
-      // The transcript already carries the record, so waking would splice the
-      // same agent message into the prompt a second time.
+      // Waking replays the transcript while the record is still pending (or
+      // still being written), splicing the same agent message into the prompt
+      // a second time.
       return 'pending_external_agent_context';
     }
     if (this.host.hasPendingRecovery()) {

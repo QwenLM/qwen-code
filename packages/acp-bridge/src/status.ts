@@ -140,6 +140,7 @@ export const SERVE_STATUS_EXT_METHODS = {
   workspacePreflight: 'qwen/status/workspace/preflight',
   sessionContext: 'qwen/status/session/context',
   sessionContextUsage: 'qwen/status/session/context_usage',
+  sessionContextPreview: 'qwen/status/session/context_preview',
   sessionContextComposition: 'qwen/status/session/context_composition',
   sessionSupportedCommands: 'qwen/status/session/supported_commands',
   sessionTasks: 'qwen/status/session/tasks',
@@ -2294,3 +2295,5 @@ export function mapDomainErrorToErrorKind(
   }
   return undefined;
 }
+
+export * from './context-preview.js';

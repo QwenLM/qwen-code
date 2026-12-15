@@ -13,6 +13,7 @@ export {
   useDaemonWorkspaceEventSignals,
   useDaemonActiveTodoList,
   useDaemonConnection,
+  useOptionalDaemonConnection,
   useDaemonPendingPermissions,
   useDaemonPromptStatus,
   useDaemonSessionNotices,

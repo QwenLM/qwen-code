@@ -623,6 +623,22 @@ class FakeBridge {
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };
   }
+  async getSessionContextPreviewStatus(sessionId: string) {
+    return {
+      v: 1 as const,
+      sessionId,
+      workspaceCwd: '/repo',
+      capturedAt: '2026-12-15T00:00:00.000Z',
+      preview: {
+        kind: 'auto_memory' as const,
+        recallMode: 'legacy' as const,
+        protectedInstructionsOmitted: true as const,
+        catalogEvidence: 'unavailable' as const,
+        entries: [],
+        redactedCount: 0,
+      },
+    };
+  }
   async getSessionContextComposition(sessionId: string) {
     return {
       v: 1 as const,

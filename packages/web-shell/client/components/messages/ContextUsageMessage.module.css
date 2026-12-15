@@ -297,6 +297,47 @@
   cursor: pointer;
 }
 
+.skillGroup {
+  min-width: 0;
+}
+
+.skillGroupSummary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-block: 5px;
+  color: var(--chat-editor-text-secondary);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.skillGroupSummary::-webkit-details-marker {
+  display: none;
+}
+
+.skillGroupSummary::before {
+  content: '\203A' / '';
+  width: 10px;
+  flex-shrink: 0;
+  transition: transform 0.12s ease;
+}
+
+.skillGroup[open] > .skillGroupSummary::before {
+  transform: rotate(90deg);
+}
+
+.skillGroupSummary:hover {
+  color: var(--agent-blue-500);
+}
+
+.skillGroupSummary:focus-visible,
+.detailNameButton:focus-visible {
+  outline: 2px solid var(--agent-blue-500);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .compact .detailName {
   color: var(--foreground);
 }
@@ -304,6 +345,9 @@
 .compact .detailNameButton {
   display: flex;
   align-items: center;
+}
+
+.compact .detailPathButton {
   direction: ltr;
 }
 
@@ -321,6 +365,7 @@
 
 @media (pointer: coarse) {
   .compact .server,
+  .compact .skillGroupSummary,
   .compact .detailNameButton,
   .compact .detailSummary,
   .compact .advancedSummary {
