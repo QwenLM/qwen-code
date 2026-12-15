@@ -77,12 +77,20 @@ export function managedStatsSummarySupplement(
   if (bucket.requests.total <= 0) {
     return { requestRecordsAvailable: true };
   }
-  const hasKnownTokens =
-    bucket.usageKnown.prompt > 0 || bucket.usageKnown.candidates > 0;
+  const inputReports = bucket.usageKnown.prompt;
+  const outputReports = bucket.usageKnown.candidates;
+  const hasKnownTokens = inputReports > 0 || outputReports > 0;
   const tokens: TrajectorySummarySupplement['tokens'] = hasKnownTokens
     ? {
         input: bucket.tokens.prompt,
         output: bucket.tokens.candidates,
+        ...(bucket.usageKnown.cached > 0
+          ? { cached: bucket.tokens.cached }
+          : {}),
+        reports: Math.max(bucket.usageKnown.total, inputReports, outputReports),
+        inputReports,
+        outputReports,
+        complete: Math.min(inputReports, outputReports),
       }
     : undefined;
   return {

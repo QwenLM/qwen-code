@@ -275,7 +275,15 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
     expect(fullSummary.mainRequestMs).toBe(2_800);
     expect(fullSummary.elapsedMs).toBe(4_400);
     expect(fullSummary.activeMs).toBe(3_577);
-    expect(fullSummary.tokens).toEqual({ input: 3_800, output: 830 });
+    expect(fullSummary.tokens).toEqual({
+      input: 3_800,
+      output: 830,
+      cached: 1_200,
+      reports: 2,
+      inputReports: 2,
+      outputReports: 2,
+      complete: 2,
+    });
 
     const timeline = buildTimeline(trajectory, { mode: 'clock' });
     expect(timeline).toBeDefined();
@@ -615,6 +623,11 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
     expect(summarizeTrajectory(trajectory).tokens).toEqual({
       input: 100,
       output: 10,
+      cached: 20,
+      reports: 1,
+      inputReports: 1,
+      outputReports: 1,
+      complete: 1,
     });
   });
 

@@ -100,9 +100,10 @@ Out of scope for this slice (owned by parallel dogfooding slices):
     the newest page owns `[pageMin, +inf)`, and a cold history page without a
     cached newer bound falls back to `[pageMin, pageMax]`, so boundary requests
     are neither dropped into timestamp gaps nor duplicated across pages.
-  - Pass a verified session-level `summarySupplement` (real `tokens`
-    `{ input, output }`, `mainRequestMs`, `requestCount`, and
-    `requestFailures` from `sources.main` / `totals`) when the current window
+  - Pass a verified session-level `summarySupplement` (real `tokens` with
+    input/output/cached totals and reporting counts derived from `usageKnown`,
+    `mainRequestMs`, `requestCount`, and `requestFailures` from `sources.main`
+    / `totals`) when the current window
     covers the full session (`mode === 'latest' && !truncated`), and set
     `requestRecordsAvailable` to `true` whenever `statistics` is available
     (`schemaVersion === 1`).
