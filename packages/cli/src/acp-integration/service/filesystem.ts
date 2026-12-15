@@ -17,11 +17,9 @@ import type {
   FileSystemService,
   ReadTextFileResponse,
 } from '@qwen-code/qwen-code-core';
-import {
-  createDebugLogger,
-  getErrorMessage,
-  isSubpath,
-} from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   STAGED_WRITE_MAX_BYTES,
   STAGED_WRITE_META_KEY,

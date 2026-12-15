@@ -14,7 +14,10 @@ import {
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
+import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
 import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
+import { AUTOFIX_PR_SETTINGS_SCHEMA } from './settings-schema-autofix-pr.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -51,7 +54,7 @@ import type { Mem0Settings } from './mem0-settings.js';
 import {
   SERVE_CLEANUP_SETTINGS,
   SERVE_SESSION_PR_WATCH_SETTINGS,
-} from './serve-settings.js';
+} from '@qwen-code/settings/config/serve-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
 import { DEFAULT_OPENAI_LOG_RETENTION_DAYS } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
@@ -431,8 +434,11 @@ const SETTINGS_SCHEMA = {
       sessionPrWatch: SERVE_SESSION_PR_WATCH_SETTINGS,
       cleanup: SERVE_CLEANUP_SETTINGS,
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
+      autofixPr: SERVE_AUTOFIX_PR_SETTING,
     },
   },
+
+  managed: MANAGED_SETTINGS_SCHEMA,
 
   // Model providers configuration grouped by provider id
   modelProviders: {
@@ -4974,6 +4980,8 @@ const SETTINGS_SCHEMA = {
       },
     },
   },
+
+  autofixPr: AUTOFIX_PR_SETTINGS_SCHEMA,
 
   omni: {
     type: 'object',

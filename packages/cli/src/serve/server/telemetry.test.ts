@@ -157,6 +157,32 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
         route: 'POST /autofix-pr/watches',
       });
     }
+    for (const path of [
+      '/autofix-pr/fleet',
+      '/AUTOFIX-PR/FLEET',
+      '/autofix-pr/fleet/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('GET', path))).toEqual({
+        route: 'GET /autofix-pr/fleet',
+      });
+    }
+    for (const path of [
+      '/autofix-pr/fleet/pause',
+      '/AUTOFIX-PR/FLEET/PAUSE',
+      '/autofix-pr/fleet/pause/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/pause',
+      });
+    }
+    for (const path of [
+      '/autofix-pr/fleet/resume',
+      '/autofix-pr/fleet/resume/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/resume',
+      });
+    }
   });
 
   it('includes deferred runtime wait in the request span', () => {
@@ -1733,6 +1759,66 @@ describe('Hosted Harness telemetry routes', () => {
       'DELETE',
       '/workspaces/secondary/settings',
       'DELETE /workspace/settings',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/prepare',
+      'POST /internal/hosted-harness/v1/managed-packages/prepare',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/inspect',
+      'POST /internal/hosted-harness/v1/managed-packages/inspect',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/preview',
+      'POST /internal/hosted-harness/v1/managed-packages/preview',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/linked/prepare',
+      'POST /internal/hosted-harness/v1/managed-packages/linked/prepare',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/linked/inspect',
+      'POST /internal/hosted-harness/v1/managed-packages/linked/inspect',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/linked/preview',
+      'POST /internal/hosted-harness/v1/managed-packages/linked/preview',
+      undefined,
+    ],
+    [
+      'GET',
+      '/internal/hosted-harness/v1/managed-packages/prep-1/archive',
+      'GET /internal/hosted-harness/v1/managed-packages/:id/archive',
+      undefined,
+    ],
+    [
+      'DELETE',
+      '/internal/hosted-harness/v1/managed-packages/prep-1',
+      'DELETE /internal/hosted-harness/v1/managed-packages/:id',
+      undefined,
+    ],
+    [
+      'POST',
+      '/workspaces/ws-1/managed-packages/prepare',
+      'POST /workspaces/:workspace/managed-packages/prepare',
+      undefined,
+    ],
+    [
+      'GET',
+      '/workspaces/ws-1/managed-packages/prep-1/archive',
+      'GET /workspaces/:workspace/managed-packages/:id/archive',
       undefined,
     ],
   ])(

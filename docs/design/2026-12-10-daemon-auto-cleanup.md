@@ -23,7 +23,7 @@ The session-scoped sweeps — `file-history`, session `debug` logs, `subagents`,
 - Lock- and cross-process PID-lease-protected managed npm update version GC (`pruneManagedNpmUpdateVersions`).
 - Process-global routes `GET /daemon/cleanup` and `POST /daemon/cleanup` (with `dryRun` preview and per-category filtering) and the CLI command `qwen daemon cleanup`.
 - User/system-scoped settings under `serve.cleanup` (workspace settings cannot override daemon-wide policy; configuration read failures fail closed by disabling automatic deletion).
-- Single-source shared defaults (`packages/serve/src/support/config/serve-cleanup-defaults.ts`) consumed by the settings schema, the cleanup controller, and managed update GC.
+- Single-source shared defaults (`packages/settings/src/config/serve-cleanup-defaults.ts`) consumed by the settings schema, the cleanup controller, and managed update GC.
 - Disk-pressure triggering that **reuses the shipped `disk-space-monitor.ts`** as the single `statfs` sampler and the single operator-facing disk indicator. No second sampler, status field, issue family, or Overview row is added.
 
 ### Non-Goals

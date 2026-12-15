@@ -18,7 +18,7 @@ import {
   DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
   DEFAULT_STALE_AGENT_WORKTREE_DAYS,
   MAX_SERVE_CLEANUP_INTERVAL_HOURS,
-} from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
+} from '@qwen-code/settings/config/serve-cleanup-defaults.js';
 import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import { loadSettings } from '../config/settings.js';
 import { pruneManagedNpmUpdateVersions } from '../utils/managed-npm-update.js';

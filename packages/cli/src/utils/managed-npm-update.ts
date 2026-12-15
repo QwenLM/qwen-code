@@ -17,7 +17,7 @@ import {
   nativePlatformPackageName,
   resolveNativePlatformPackageRoot,
 } from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
-import { DEFAULT_MANAGED_NPM_KEEP_VERSIONS } from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
+import { DEFAULT_MANAGED_NPM_KEEP_VERSIONS } from '@qwen-code/settings/config/serve-cleanup-defaults.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';

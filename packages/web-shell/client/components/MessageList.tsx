@@ -65,6 +65,7 @@ import {
   shouldOfferAssistantFeedback,
 } from '../utils/assistantFeedback';
 import { MessageItem } from './MessageItem';
+import { useReadAloudTranscriptTeardown } from '../read-aloud/read-aloud-controller';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 import {
   restoreTurnFolds,
@@ -2926,7 +2927,14 @@ export function shouldUseVirtualScroll(
   return totalCount > threshold;
 }
 
-/** Matches the `@container turn-status (max-width: 599px)` threshold (600 px + 40 px list horizontal padding). */
+/**
+ * Matches `@container turn-status (max-width: 599px)` on the normal path
+ * (600 px + 40 px `.list` horizontal padding). In deletion mode,
+ * `.deletionMode [data-web-shell-message-row]` adds 32 px of inline-start
+ * padding on the container itself, so the CSS narrow tier fires 32 px earlier
+ * (at list `clientWidth` 640–671 px) while JS keeps wide markup — failing safe
+ * because icon markup can never render without the narrow container rules.
+ */
 const NARROW_TURN_HEADER_LIST_WIDTH = 640;
 
 function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
@@ -3672,6 +3680,8 @@ export const MessageList = memo(
   ) {
     const frozenViewportRef = useRef(frozenViewport);
     frozenViewportRef.current = frozenViewport;
+    const readAloudSessionKey = sessionKey ?? sourceSessionId;
+    useReadAloudTranscriptTeardown(readAloudSessionKey, messages);
     const { t } = useI18n();
     const transcriptRenderMode = useTranscriptRenderMode();
     const compactMode = useContext(CompactModeContext);
@@ -6774,6 +6784,7 @@ export const MessageList = memo(
           return (
             <MessageItem
               message={displayItem.message}
+              sessionKey={readAloudSessionKey}
               hookTurn={hookTurns.get(displayItem.message.id)}
               onLocateBackgroundSource={
                 displayItem.message.role === 'system' &&
@@ -6927,6 +6938,7 @@ export const MessageList = memo(
         onOpenMemoryFile,
         displayItems,
         scrollToMessage,
+        readAloudSessionKey,
         onImagePreview,
         onAttachmentPreview,
         onInsightReportOpen,
@@ -7133,6 +7145,7 @@ export const MessageList = memo(
             />
             <div
               ref={containerRef}
+              tabIndex={-1}
               className={joinClassNames(
                 styles.list,
                 deletion?.active ? styles.deletionMode : undefined,

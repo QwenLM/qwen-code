@@ -9,7 +9,7 @@ import {
   DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
   DEFAULT_STALE_AGENT_WORKTREE_DAYS,
   MAX_SERVE_CLEANUP_INTERVAL_HOURS,
-} from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
+} from './serve-cleanup-defaults.js';
 
 export const SERVE_SESSION_PR_WATCH_SETTINGS = {
   type: 'object',

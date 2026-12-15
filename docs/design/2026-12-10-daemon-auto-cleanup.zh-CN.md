@@ -23,7 +23,7 @@
 - 由锁与跨进程 PID 租约保护的托管 npm 更新版本 GC（`pruneManagedNpmUpdateVersions`）。
 - 进程级路由 `GET /daemon/cleanup`、`POST /daemon/cleanup`（支持 `dryRun` 预览与按类别过滤）与 CLI 命令 `qwen daemon cleanup`。
 - `serve.cleanup` 下的用户/系统级设置（工作区设置不能覆盖 Daemon 级策略；配置读取失败时 fail-closed 关闭自动删除）。
-- 单一来源的共享默认值（`packages/serve/src/support/config/serve-cleanup-defaults.ts`），由设置 schema、清理控制器与托管更新 GC 共同消费。
+- 单一来源的共享默认值（`packages/settings/src/config/serve-cleanup-defaults.ts`），由设置 schema、清理控制器与托管更新 GC 共同消费。
 - 磁盘压力触发**复用已落地的 `disk-space-monitor.ts`** 作为唯一 `statfs` 采样器与唯一面向运维的磁盘指标，不新增第二个采样器、状态字段、告警族或 Overview 行。
 
 ### 非目标
