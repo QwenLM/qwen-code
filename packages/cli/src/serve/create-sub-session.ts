@@ -2263,7 +2263,8 @@ export function createSubSessionLauncher(
           markPromptAdmitted();
         };
         // A scheduled run's caller is not who sent it.
-        const source = isScheduledTaskRunSource(info)
+        const scheduled = isScheduledTaskRunSource(info);
+        const source = scheduled
           ? undefined
           : remote
             ? remote.source
@@ -2288,7 +2289,9 @@ export function createSubSessionLauncher(
                         [DAEMON_INPUT_ANNOTATIONS_META_KEY]: [source],
                       },
                     }
-                  : {}),
+                  : scheduled
+                    ? { _meta: { 'qwen.daemon.followupSuggestionCount': 0 } }
+                    : {}),
               } as Parameters<AcpSessionBridge['sendPrompt']>[1],
               dispatchSignal ??
                 (remote || guardedSent ? stopAc.signal : undefined),
