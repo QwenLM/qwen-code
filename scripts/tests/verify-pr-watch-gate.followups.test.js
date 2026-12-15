@@ -6,6 +6,7 @@
 
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -86,7 +87,7 @@ describe('verify-pr-watch-gate post-merge follow-ups', () => {
     // Directory at state path -> ignored by both conflictingStateFiles and --check --claim.
     mkdirSync(stateFile);
     expect(conflictingStateFiles(mainRepo, 501)).toEqual([]);
-    let res = spawnSync(
+    const res = spawnSync(
       process.execPath,
       [GATE_SCRIPT, '501', '--check', '--claim', '--state-root', mainRepo],
       { encoding: 'utf8', env: gitEnv },
@@ -95,20 +96,6 @@ describe('verify-pr-watch-gate post-merge follow-ups', () => {
     expect(existsSync(ownershipPath(mainRepo, 501))).toBe(true);
     rmSync(ownershipPath(mainRepo, 501));
     rmSync(stateFile, { recursive: true, force: true });
-
-    // Symlink at state path (pointing to a live state file outside) -> ignored.
-    const outside = join(makeRoot(), 'target.json');
-    writeFileSync(outside, '{"version":1}');
-    symlinkSync(outside, stateFile);
-    expect(conflictingStateFiles(mainRepo, 501)).toEqual([]);
-    res = spawnSync(
-      process.execPath,
-      [GATE_SCRIPT, '501', '--check', '--claim', '--state-root', mainRepo],
-      { encoding: 'utf8', env: gitEnv },
-    );
-    expect(res.status, res.stderr).toBe(0);
-    rmSync(ownershipPath(mainRepo, 501));
-    rmSync(stateFile);
 
     // Finished (ended) regular state file in the main root -> ignored.
     writeFileSync(
@@ -120,12 +107,44 @@ describe('verify-pr-watch-gate post-merge follow-ups', () => {
     );
     expect(conflictingStateFiles(mainRepo, 501)).toEqual([]);
 
+    // Tampered unversioned/malformed ended flags still claim the cursor.
+    writeFileSync(stateFile, JSON.stringify({ ended: true }));
+    expect(conflictingStateFiles(mainRepo, 501)).toEqual([stateFile]);
+    writeFileSync(stateFile, JSON.stringify({ version: 1, ended: true }));
+    expect(conflictingStateFiles(mainRepo, 501)).toEqual([stateFile]);
+
     // Controls: live or malformed regular state file still blocks install.
     writeFileSync(stateFile, '{"version":1}');
     expect(conflictingStateFiles(mainRepo, 501)).toEqual([stateFile]);
     writeFileSync(stateFile, '{corrupt');
     expect(conflictingStateFiles(mainRepo, 501)).toEqual([stateFile]);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'ignores a symlink at the same-root state path in conflictingStateFiles and --check --claim',
+    () => {
+      const gitEnv = makeGitEnv(makeRoot());
+      const mainRepo = makeRoot();
+      initRepo(mainRepo, gitEnv);
+      const tmp = join(mainRepo, '.qwen', 'tmp');
+      mkdirSync(tmp, { recursive: true });
+      const [, stateName] = ownedStateFiles(501);
+      const stateFile = join(tmp, stateName);
+
+      // Symlink at state path (pointing to a live state file outside) -> ignored.
+      const outside = join(makeRoot(), 'target.json');
+      writeFileSync(outside, '{"version":1}');
+      symlinkSync(outside, stateFile);
+      expect(conflictingStateFiles(mainRepo, 501)).toEqual([]);
+      const res = spawnSync(
+        process.execPath,
+        [GATE_SCRIPT, '501', '--check', '--claim', '--state-root', mainRepo],
+        { encoding: 'utf8', env: gitEnv },
+      );
+      expect(res.status, res.stderr).toBe(0);
+      expect(existsSync(ownershipPath(mainRepo, 501))).toBe(true);
+    },
+  );
 
   it.skipIf(process.platform === 'win32')(
     'ignores stray .git markers while failing closed with an accurate message on real clones when git fails',
@@ -180,6 +199,24 @@ exec '${realGit}' "$@"
       expect(brokenRes.status, brokenRes.stderr).toBe(0);
       expect(existsSync(ownershipPath(brokenGitfile, 602))).toBe(true);
 
+      // Stray non-gitdir .git file -> not a clone -> install allowed.
+      const plainGitfile = makeRoot();
+      writeFileSync(join(plainGitfile, '.git'), 'not a gitdir\n');
+      const plainRes = spawnSync(
+        process.execPath,
+        [
+          GATE_SCRIPT,
+          '605',
+          '--check',
+          '--claim',
+          '--state-root',
+          plainGitfile,
+        ],
+        { encoding: 'utf8', env: failEnv },
+      );
+      expect(plainRes.status, plainRes.stderr).toBe(0);
+      expect(existsSync(ownershipPath(plainGitfile, 605))).toBe(true);
+
       // Real clone + total git failure -> refused, and does NOT blame git < 2.36.
       const realClone = makeRoot();
       initRepo(realClone, gitEnv);
@@ -212,6 +249,51 @@ exec '${realGit}' "$@"
       expect(linkedRes.status).toBe(3);
       expect(linkedRes.stderr).toContain('git worktree list failed');
       expect(existsSync(ownershipPath(linkedWt, 604))).toBe(false);
+
+      // Damaged real clone: `.git` entries remain but HEAD was deleted -> the
+      // marker cannot be verified -> refused rather than read as "no clone".
+      const headlessClone = makeRoot();
+      initRepo(headlessClone, gitEnv);
+      rmSync(join(headlessClone, '.git', 'HEAD'));
+      const headlessRes = spawnSync(
+        process.execPath,
+        [
+          GATE_SCRIPT,
+          '606',
+          '--check',
+          '--claim',
+          '--state-root',
+          headlessClone,
+        ],
+        { encoding: 'utf8', env: failEnv },
+      );
+      expect(headlessRes.status).toBe(3);
+      expect(headlessRes.stderr).toContain('git worktree list failed');
+      expect(existsSync(ownershipPath(headlessClone, 606))).toBe(false);
+
+      // Damaged real clone: `.git` is unreadable -> refused, not "no clone".
+      const lockedClone = makeRoot();
+      initRepo(lockedClone, gitEnv);
+      chmodSync(join(lockedClone, '.git'), 0o000);
+      try {
+        const lockedRes = spawnSync(
+          process.execPath,
+          [
+            GATE_SCRIPT,
+            '607',
+            '--check',
+            '--claim',
+            '--state-root',
+            lockedClone,
+          ],
+          { encoding: 'utf8', env: failEnv },
+        );
+        expect(lockedRes.status).toBe(3);
+        expect(lockedRes.stderr).toContain('git worktree list failed');
+        expect(existsSync(ownershipPath(lockedClone, 607))).toBe(false);
+      } finally {
+        chmodSync(join(lockedClone, '.git'), 0o755);
+      }
     },
   );
 

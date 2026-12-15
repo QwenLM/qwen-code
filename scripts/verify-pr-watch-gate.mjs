@@ -32,6 +32,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   statSync,
   unlinkSync,
@@ -95,52 +96,86 @@ function resolveMainWorktree(dir) {
 }
 
 /**
- * Whether `dir` holds a real git worktree marker — either a `.git` directory
- * containing a `HEAD` file or a `.git` gitfile whose `gitdir:` target contains
- * `HEAD`. An empty `.git/` directory or a dangling `gitdir:` file is not a
- * clone and must not trigger the broken-clone refusal.
+ * Parses a `.git` file's `gitdir:` pointer; null for any other content.
+ * Shared by the marker check and clone vouching so both read gitfiles alike.
  */
-function hasValidGitMarker(dir) {
+function parseGitdirPointer(text) {
+  if (!text.startsWith('gitdir: ')) return null;
+  return text.slice('gitdir: '.length).replace(/[\r\n]+$/, '');
+}
+
+/**
+ * Classifies `dir`'s git marker as `'clone'` (HEAD-bearing `.git` directory or
+ * gitfile target), `'none'` (no `.git`, an empty `.git` directory, a file that
+ * is not a gitfile, or a dangling `gitdir:`), or `'unverifiable'` (marker
+ * entries exist but HEAD is missing/unreadable, or the marker could not be
+ * inspected). An unverifiable marker is not evidence of "no clone": a real
+ * clone whose `.git/HEAD` was deleted or whose `.git` is unreadable still has
+ * linked worktrees that git enumeration would have to find.
+ */
+function gitMarkerState(dir) {
   const dotGit = join(dir, '.git');
+  let entry;
+  try {
+    entry = lstatSync(dotGit, { throwIfNoEntry: false });
+  } catch {
+    return 'unverifiable';
+  }
+  if (!entry) return 'none';
   let st;
   try {
-    st = statSync(dotGit, { throwIfNoEntry: false });
+    st = statSync(dotGit);
   } catch {
-    return false;
+    return 'unverifiable';
   }
-  if (!st) return false;
   if (st.isDirectory()) {
+    let head;
     try {
-      return (
-        lstatSync(join(dotGit, 'HEAD'), { throwIfNoEntry: false })?.isFile() ===
-        true
-      );
+      head = lstatSync(join(dotGit, 'HEAD'), { throwIfNoEntry: false });
     } catch {
-      return false;
+      return 'unverifiable';
     }
+    if (head) return head.isFile() ? 'clone' : 'unverifiable';
+    let entries;
+    try {
+      entries = readdirSync(dotGit);
+    } catch {
+      return 'unverifiable';
+    }
+    return entries.length === 0 ? 'none' : 'unverifiable';
   }
-  if (!st.isFile()) return false;
+  if (!st.isFile()) return 'unverifiable';
   let text;
   try {
     text = readFileSync(dotGit, 'utf8');
   } catch {
-    return false;
+    return 'unverifiable';
   }
-  if (!text.startsWith('gitdir: ')) return false;
-  const pointer = text
-    .slice('gitdir: '.length)
-    .replace(/[\r\n]+$/, '')
-    .trim();
-  if (pointer === '') return false;
+  const pointer = parseGitdirPointer(text);
+  if (pointer === null || pointer === '') return 'none';
   const target = isAbsolute(pointer) ? pointer : resolve(dir, pointer);
+  let head;
   try {
-    return (
-      lstatSync(join(target, 'HEAD'), { throwIfNoEntry: false })?.isFile() ===
-      true
-    );
+    head = lstatSync(join(target, 'HEAD'), { throwIfNoEntry: false });
   } catch {
-    return false;
+    return 'unverifiable';
   }
+  if (head) return head.isFile() ? 'clone' : 'unverifiable';
+  let targetStat;
+  try {
+    targetStat = statSync(target, { throwIfNoEntry: false });
+  } catch {
+    return 'unverifiable';
+  }
+  if (!targetStat) return 'none';
+  if (!targetStat.isDirectory()) return 'unverifiable';
+  let entries;
+  try {
+    entries = readdirSync(target);
+  } catch {
+    return 'unverifiable';
+  }
+  return entries.length === 0 ? 'none' : 'unverifiable';
 }
 
 function sameRealpath(a, b) {
@@ -305,7 +340,7 @@ export function ownedStateFiles(prNumber) {
 /**
  * Whether `candidate` is a regular Autofix state file whose watch has not
  * ended. Directories and symlinks are not state the helpers write; an
- * unreadable or malformed regular file still claims the cursor (fail closed).
+ * unreadable or non-JSON regular file still claims the cursor (fail closed).
  */
 function isLiveAutofixStateFile(candidate) {
   let stat;
@@ -316,7 +351,23 @@ function isLiveAutofixStateFile(candidate) {
   }
   if (stat?.isFile() !== true) return false;
   try {
-    if (JSON.parse(readFileSync(candidate, 'utf8'))?.ended) return false;
+    const parsed = JSON.parse(readFileSync(candidate, 'utf8'));
+    // Mirror `readState` in `autofix-pr/state.ts` as far as a standalone gate
+    // can: only a version-1 state carrying the `ended` record shape
+    // `writeState` writes is a finished watch. An unversioned or malformed
+    // `ended` value still claims the cursor, just as `readState` throwing
+    // makes `autofixOwnsCursor` claim it. Full schema validation stays in the
+    // CLI, so a tampered version-1 file that lacks other required fields
+    // reads as finished here while `autofixOwnsCursor` would still claim it;
+    // helpers never write such a state.
+    if (
+      parsed?.version === 1 &&
+      typeof parsed.ended === 'object' &&
+      parsed.ended !== null &&
+      typeof parsed.ended.at === 'string' &&
+      typeof parsed.ended.reason === 'string'
+    )
+      return false;
   } catch {
     // An unreadable or malformed state still claims the cursor: fail closed.
   }
@@ -402,8 +453,8 @@ function vouchesForClone(root, genuineCommon, genuineWorktrees) {
   } catch {
     return false;
   }
-  if (!text.startsWith('gitdir: ')) return false;
-  const pointer = text.slice('gitdir: '.length).replace(/[\r\n]+$/, '');
+  const pointer = parseGitdirPointer(text);
+  if (pointer === null || pointer === '') return false;
   let entry;
   try {
     entry = realpathSync(isAbsolute(pointer) ? pointer : join(root, pointer));
@@ -741,7 +792,7 @@ function refuse(prNumber, conflicts) {
   process.exit(3);
 }
 
-function refuseIncompleteEnumeration(prNumber, reason = 'no-z') {
+function refuseIncompleteEnumeration(prNumber, reason) {
   const detail =
     reason === 'no-z'
       ? '(git worktree list --porcelain -z is unsupported here), so an Autofix watch ' +
@@ -826,12 +877,14 @@ function main() {
 
   if (args.check) {
     const { roots: worktrees, complete, reason } = listCloneWorktrees(root);
-    // A root without a valid `.git` marker is not a clone, so there is nothing
-    // to scan clone-wide. A root that *is* a clone but whose worktrees could
-    // not be enumerated — pre-2.36 git, git absent from PATH, or a
-    // dubious-ownership refusal — must not read as "no clone": an Autofix
-    // owner in a linked worktree would be invisible while the claim is written.
-    if (!complete && (worktrees.length > 0 || hasValidGitMarker(root)))
+    // A root positively without a clone marker is not a clone, so there is
+    // nothing to scan clone-wide. A root that *is* a clone — or whose marker
+    // exists but cannot be verified (HEAD deleted or unreadable) — but whose
+    // worktrees could not be enumerated (pre-2.36 git, git absent from PATH,
+    // or a dubious-ownership refusal) must not read as "no clone": an Autofix
+    // owner in a linked worktree would be invisible while the claim is
+    // written.
+    if (!complete && (worktrees.length > 0 || gitMarkerState(root) !== 'none'))
       refuseIncompleteEnumeration(args.pr, reason);
     const cloneStates = worktrees.some((wt) => sameRealpath(wt, root))
       ? cloneAutofixStateFiles(worktrees, args.pr)

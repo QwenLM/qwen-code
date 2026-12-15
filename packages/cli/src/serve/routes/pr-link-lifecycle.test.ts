@@ -313,27 +313,34 @@ it('refuses a Verify link while a malformed sibling Autofix state still claims t
   }
 });
 
-it('ignores a non-regular same-root Autofix state path for Verify while still refusing malformed regular state', async () => {
+it('ignores a directory at a same-root Autofix state path for Verify', async () => {
   await setup('verify');
   const statePath = autofixPrPaths(root, 7).statePath;
-  const outside = mkdtempSync(join(tmpdir(), 'pr-same-root-nonreg-'));
-  try {
-    // Directory at state path -> Verify can link and pause/resume (matches gate & sibling scan).
-    mkdirSync(statePath);
-    expect(await act('link')).toBe(true);
-    expect(await act('pause')).toBe(true);
-    rmSync(statePath, { recursive: true, force: true });
-
-    // Symlink at state path -> Verify can still resume and observe merged→disable.
-    const outsideFile = join(outside, 'state.json');
-    writeFileSync(outsideFile, '{"version":1}');
-    symlinkSync(outsideFile, statePath);
-    expect(await act('resume')).toBe(true);
-    expect(await observe('merged')).toBe(true);
-  } finally {
-    rmSync(outside, { recursive: true, force: true });
-  }
+  // Directory at state path -> Verify can link and pause/resume (matches gate & sibling scan).
+  mkdirSync(statePath);
+  expect(await act('link')).toBe(true);
+  expect(await act('pause')).toBe(true);
 });
+
+it.skipIf(process.platform === 'win32')(
+  'ignores a symlink at a same-root Autofix state path for Verify',
+  async () => {
+    await setup('verify');
+    const statePath = autofixPrPaths(root, 7).statePath;
+    const outside = mkdtempSync(join(tmpdir(), 'pr-same-root-nonreg-'));
+    try {
+      const outsideFile = join(outside, 'state.json');
+      writeFileSync(outsideFile, '{"version":1}');
+      symlinkSync(outsideFile, statePath);
+      expect(await act('link')).toBe(true);
+      expect(await act('pause')).toBe(true);
+      expect(await act('resume')).toBe(true);
+      expect(await observe('merged')).toBe(true);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  },
+);
 
 it('still refuses a Verify link on a malformed same-root regular state file', async () => {
   await setup('verify');
