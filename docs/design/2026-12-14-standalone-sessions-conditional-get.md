@@ -25,7 +25,7 @@ Investigation and live end-to-end verification uncovered two separate gaps that 
 
 1. Extend `DaemonClient.standaloneJsonRequest()` with an optional `conditionalGet?: boolean` flag.
 2. When `conditionalGet` is `true`, `body === undefined`, and `method` is absent or `'GET'`, call `this.fetchConditionalJson()` with `mode: 'rest'` and `validate: (value) => parse(value, route)`.
-3. For all other standalone calls, strip `conditionalGet` and keep the existing `jsonRequest()` path unchanged.
+3. For all other standalone calls, keep forwarding options to the existing `jsonRequest()` path, whose `conditionalGet` gate requires no body and a `GET` method (so mutations and non-GET calls are not conditionally fetched).
 4. Enable `conditionalGet: true` in `listStandaloneSessionsPage()`. `listStandaloneSessions()` delegates to `listStandaloneSessionsPage()` and inherits the same behavior automatically.
 
 ### Server route (`packages/cli/src/serve/routes/standalone-sessions.ts`)
@@ -48,7 +48,7 @@ Under RFC 9110 §5.2.1.4 and §13.1.2, sending `Cache-Control: no-cache` togethe
 
 ### Unwatched watcher arming guard on the server
 
-When `If-None-Match` matches but the conditional list record is missing or expired (`UNWATCHED_LIST_MAX_AGE_MS = 2_000`), `listConditional()` recomputes the list. Arming a new record requires capturing the reverse archive state's persisted versions. On an unwatched runtime (including macOS where `fs.watch` is disabled), the reverse state typically has no fresh version entry, so an unconditional fallback would run a second full listing for the other archive state on every 10-second poll. `captureReversePersistedListVersions()` now checks the current state's fresh watcher signal (`readFreshPersistedListVersions(...).hasHealthyWatcher`) before falling back to a full reverse listing; when no healthy watcher exists and no fresh reverse version or missing archive state is available, it skips the fallback and arming. The route still compares the recomputed ETag with `If-None-Match` and returns `304`, so the poll costs one active listing instead of two while the healthy-watcher path still primes the reverse scope once. This revises the priming contract in [Standalone Session List Concurrency and Conditional Revalidation](./standalone-sessions-list-perf.md).
+When `If-None-Match` matches but the conditional list record is missing or expired (`UNWATCHED_LIST_MAX_AGE_MS = 2_000`), `listConditional()` recomputes the list. Arming a new record requires capturing the reverse archive state's persisted versions. On an unwatched runtime (including macOS where `fs.watch` is disabled), the reverse state typically has no fresh version entry, so an unconditional fallback would run a second full listing for the other archive state on every 10-second poll. `captureReversePersistedListVersions()` now checks the current state's fresh watcher signal (`readFreshPersistedListVersions(...).hasHealthyWatcher`) before falling back to a full reverse listing; when the requested archive scope has no healthy watcher and no fresh reverse version or missing archive state is available, it skips the fallback and arming. The route still compares the recomputed ETag with `If-None-Match` and returns `304`, so the poll costs one active listing instead of two while the healthy-watcher path still primes the reverse scope once. This revises the priming contract in [Standalone Session List Concurrency and Conditional Revalidation](./standalone-sessions-list-perf.md).
 
 ### Query, client, and transport isolation
 
