@@ -44,6 +44,47 @@ function writeMinimalTranscript(
   fs.writeFileSync(filePath, `${JSON.stringify(record)}\n`, 'utf8');
 }
 
+function writeOversizedLedgerWithLiveRecordOutsideWindow(
+  archiveDir: string,
+  liveId: string,
+  liveTs: string,
+): string {
+  fs.mkdirSync(archiveDir, { recursive: true });
+  fs.writeFileSync(path.join(archiveDir, `${liveId}.jsonl`), '{}\n', 'utf8');
+  const lines = [
+    JSON.stringify({
+      v: 1,
+      op: 'archive',
+      sessionId: liveId,
+      archivedAt: liveTs,
+    }),
+  ];
+  // Tombstones for sessions whose transcripts are already gone push the live
+  // record above out of the bounded tail window without adding live entries.
+  let bytes = Buffer.byteLength(`${lines[0]}\n`, 'utf8');
+  for (
+    let filler = 0;
+    bytes <= ARCHIVE_METADATA_MAX_READ_BYTES + 4096;
+    filler++
+  ) {
+    const line = `${JSON.stringify({
+      v: 1,
+      op: 'clear',
+      sessionId: `filler-${filler}`,
+    })}\n`;
+    bytes += Buffer.byteLength(line, 'utf8');
+    lines.push(line.slice(0, -1));
+  }
+  const ledgerPath = archiveMetadataPath(archiveDir);
+  fs.writeFileSync(ledgerPath, `${lines.join('\n')}\n`, 'utf8');
+  return ledgerPath;
+}
+
+function readFullLedgerEntries(ledgerPath: string): Map<string, string> {
+  return parseArchiveMetadataContent(fs.readFileSync(ledgerPath, 'utf8'))
+    .entries;
+}
+
 describe('session-archive-metadata', () => {
   let tmpDir: string;
 
@@ -208,6 +249,38 @@ describe('session-archive-metadata', () => {
     const map = await readArchiveMetadataMap(archiveDir);
     expect(map.get(newestId)).toBe('2026-11-25T10:00:00.000Z');
     expect(map.get(oldestId)).toBe(oldestTs);
+  });
+
+  it('preserves a timestamp outside the read window when repairing an archive conflict', async () => {
+    const archiveDir = path.join(tmpDir, 'archive-preserve');
+    const id = makeUuid('7');
+    const originalTs = '2026-01-01T00:00:00.000Z';
+    const ledgerPath = writeOversizedLedgerWithLiveRecordOutsideWindow(
+      archiveDir,
+      id,
+      originalTs,
+    );
+
+    await recordSessionArchived(archiveDir, id, {
+      archivedAt: '2026-11-25T10:00:00.000Z',
+      preserveExisting: true,
+    });
+
+    expect(readFullLedgerEntries(ledgerPath).get(id)).toBe(originalTs);
+  });
+
+  it('clears a timestamp outside the read window on unarchive', async () => {
+    const archiveDir = path.join(tmpDir, 'archive-clear');
+    const id = makeUuid('8');
+    const ledgerPath = writeOversizedLedgerWithLiveRecordOutsideWindow(
+      archiveDir,
+      id,
+      '2026-01-01T00:00:00.000Z',
+    );
+
+    await clearSessionArchived(archiveDir, id);
+
+    expect(readFullLedgerEntries(ledgerPath).has(id)).toBe(false);
   });
 
   it('lazily compacts cleared and orphaned entries while keeping live archives', async () => {

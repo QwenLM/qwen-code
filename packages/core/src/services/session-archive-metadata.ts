@@ -253,9 +253,8 @@ async function compactLedgerUnderLock(
   filePath: string,
   assertCanCommit?: () => void,
 ): Promise<void> {
-  // A destructive rewrite must see every record. Callers read through the
-  // bounded tail window, which drops the oldest live entries of an oversized
-  // ledger, so compaction re-reads in full instead of trusting that map.
+  // A destructive rewrite must see every record, so compaction re-reads in
+  // full under the lock instead of trusting a map handed in by a caller.
   const full = await readLedgerText(filePath, {
     maxBytes: Number.POSITIVE_INFINITY,
   });
@@ -322,7 +321,12 @@ export async function recordSessionArchived(
 
   await enqueueLedgerMutation(filePath, async () => {
     options.assertCanCommit?.();
-    const existingContent = await readLedgerText(filePath);
+    // Deciding whether to preserve an existing timestamp must see every live
+    // record; the bounded tail window drops the oldest ones of an oversized
+    // ledger and would let conflict repair overwrite them.
+    const existingContent = await readLedgerText(filePath, {
+      maxBytes: Number.POSITIVE_INFINITY,
+    });
     const parsed = existingContent
       ? parseArchiveMetadataContent(existingContent.raw)
       : { entries: new Map<string, string>(), totalLines: 0 };
@@ -374,7 +378,11 @@ export async function clearSessionArchived(
 
   await enqueueLedgerMutation(filePath, async () => {
     options.assertCanCommit?.();
-    const existingContent = await readLedgerText(filePath);
+    // Deciding whether a clear is needed must see every live record, or an
+    // entry outside the bounded tail window would survive an unarchive.
+    const existingContent = await readLedgerText(filePath, {
+      maxBytes: Number.POSITIVE_INFINITY,
+    });
     if (!existingContent) return;
     const parsed = parseArchiveMetadataContent(existingContent.raw);
     if (!parsed.entries.has(normalizedId)) {
