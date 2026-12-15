@@ -1,6 +1,6 @@
 # Qwen Managed Agent Server
 
-The application lives in `packages/managed-agent-server`, alongside the Java SDK. It builds as one Maven reactor with fourteen production modules and a verification module. The executable remains one Spring Boot service. Install the Java SDK before building the reactor; see [Runtime Broker internals](docs/runtime-broker.md).
+The application lives in `packages/managed-agent-server`, alongside the Java SDK. It builds as one Maven reactor with thirteen production modules and a verification module. The executable remains one Spring Boot service. Install the Java SDK before building the reactor; see [Runtime Broker internals](docs/runtime-broker.md).
 
 Every configuration property, with its environment variable and default, is listed in the [configuration reference](../../docs/users/managed-agent-configuration-reference.md). It is generated from this module's configuration metadata and the descriptions in `configuration-descriptions.json`; a new property needs a description there, and a settings class declared outside `ManagedAgentProperties` needs `@NestedConfigurationProperty` on its field, or the metadata leaves it out.
 
@@ -17,6 +17,13 @@ authentication and writer credentials" below.
 
 设计说明：[English](../../docs/design/2026-09-19-managed-agent-spring-server.md) |
 [简体中文](../../docs/design/2026-09-19-managed-agent-spring-server.zh-CN.md)
+
+## Section map
+
+- **Setup & architecture**: [Local embedded profile](#local-embedded-profile) · [Maven modules and Java packages](#maven-modules-and-java-packages) · [Integration status](#integration-status) · [API contract](#api-contract) · [Experimental reference distribution](#experimental-reference-distribution) · [Prerequisites](#prerequisites)
+- **Sessions, storage & development**: [Personal memory](#personal-memory-opt-in) · [Workspace and user instructions](#workspace-and-user-instructions) · [Public Session lifecycle](#public-session-lifecycle) · [Private Managed Session store](#private-managed-session-store) · [Managed automation (H6)](#managed-automation-h6) · [Full WebShell dual-path development entry](#full-webshell-dual-path-development-entry)
+- **Runtime Broker & extensions**: [Embedded Runtime Broker](#embedded-runtime-broker) · [Managed tool results (O3)](#managed-tool-results-o3) · [Managed extension packages](#managed-extension-packages) · [Managed-only Skill and MCP installation](#managed-only-skill-and-mcp-installation)
+- **Verification & operations**: [Managed Session Store verification](#managed-session-store-verification) · [Disposable MySQL safety](#disposable-mysql-safety) · [Real-model end-to-end check](#real-model-end-to-end-check)
 
 ## Local embedded profile
 
@@ -143,14 +150,19 @@ See the complete Maven boundary design: [English](../../docs/design/2026-10-29-m
 
 ## Integration status
 
-The Hosted path supports durable no-tool Sessions and private Workspace tool
-profiles. G0 adds opt-in public creation with an initial Workspace Turn (file tools, or mandatory-approval foreground Shell under the Shell opt-in) through
-the production Broker. This is not complete Workspace lifecycle, in-flight
-recovery or distributed provisioning support. See the G0 section below for its
-exact deployment and admission boundary, and the historical
+The control plane supports pull-only Hosted Harness scheduling with work-poll
+boot-lease writer bounds, multi-replica coordination over SQL and
+`EventTransport`, durable Session/Turn/trajectory stores, Workspace lifecycle
+and worktrees, and Runtime Broker tool execution across `local-process`,
+`ssh-process`, `external-scratch`, `external-workspace`, and `static` backends.
+Public, WebShell, and ACP surfaces cover stored AgentDefinitions, child agents
+and teams, Managed extension packages (Skills, MCP, Hooks), Channels, and
+Managed automation. Kubernetes Runtime and Resident Workspace CSI Java sources
+are archived outside the reactor under
+`packages/sdk-java/managed-kubernetes-archive/`; see the sections below for each
+feature's exact admission and deployment boundary, and the historical
 [review corrections](../../docs/design/2026-09-25-managed-agent-review-corrections.md)
-for the original split's merge gates; earlier preview timing and recovery
-results below do not establish completion of later slices.
+for the original split's merge gates.
 
 ## API contract
 
@@ -1683,7 +1695,7 @@ This standalone reference keeps the one configured directory for legacy unbound
 Sessions. Persisted bound Sessions use the private Workspace execution path
 below.
 
-Managed Server and Runtime Broker share the single 38-table baseline in
+Managed Server and Runtime Broker share the single V1 baseline in
 [`persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
 Until the first formal Managed Agent release, schema changes update this V1 baseline
 in place. Do not add V2+ migrations or increment the database schema version before
@@ -1834,7 +1846,7 @@ for record capacity and rewind semantics.
 
 ### Verified original-mount recovery (W1a)
 
-The current fresh 38-table baseline requires this physical mount guard for LOCAL tool and child Git execution in a trusted, single-host OpenJDK 21 `local-process` deployment on Linux or macOS with a persistent, unambiguous root birth time. Enable `QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED=true` and complete offline registration before admitting that work. Text-only Turns can run without registration; LOCAL tool acquisition fails with `409 workspace_unavailable` when the physical mapping is absent. Taking the next tool Turn after a Broker restart also requires `durable-local-process=true`. macOS supports same-boot adoption and, with trusted reboot recovery, whole-host reboot recovery on the same hardware; when a reboot changes the numeric device of a legacy registration, upgrade it with the offline `workspace-identity-reattest` maintenance flow described in the macOS storage identity section above. Linux whole-host restart succeeds only while the registered physical identity still matches. The shared V1 baseline stores registration, independent `mount_birth_time` and mount fence in `ma_storage` and `ma_storage_owner`. An unregistered mount is never registered from the directory found at startup.
+The current fresh V1 baseline requires this physical mount guard for LOCAL tool and child Git execution in a trusted, single-host OpenJDK 21 `local-process` deployment on Linux or macOS with a persistent, unambiguous root birth time. Enable `QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED=true` and complete offline registration before admitting that work. Text-only Turns can run without registration; LOCAL tool acquisition fails with `409 workspace_unavailable` when the physical mapping is absent. Taking the next tool Turn after a Broker restart also requires `durable-local-process=true`. macOS supports same-boot adoption and, with trusted reboot recovery, whole-host reboot recovery on the same hardware; when a reboot changes the numeric device of a legacy registration, upgrade it with the offline `workspace-identity-reattest` maintenance flow described in the macOS storage identity section above. Linux whole-host restart succeeds only while the registered physical identity still matches. The shared V1 baseline stores registration, independent `mount_birth_time` and mount fence in `ma_storage` and `ma_storage_owner`. An unregistered mount is never registered from the directory found at startup.
 
 Marker v2 stores birth time as a canonical `Instant` string. Linux reads creation time, mtime, device and inode in one JDK `unix` attribute snapshot and rejects creation time at/before epoch or equal to mtime, which OpenJDK 21 may return when birth time is unsupported. A real Linux birth time equal to mtime is also conservatively refused; prepare the project layout or update the root's mtime offline before retrying. macOS reads native nanosecond birth time with `stat` and cross-checks its device/inode against the JDK canonical-directory snapshot, because JDK 21 truncates macOS birth time to seconds. A positive native macOS birth time is independent even when it equals mtime; fresh empty roots keep their original birth time. Mtime is not an identity field, and ordinary mtime changes do not invalidate an unchanged birth time. The marker contains an application-specific HMAC-SHA256 host ID with `Qwen-Code/verified-workspace/v2` as input. Its key is the trimmed machine-id UTF-8 bytes on Linux or the original `IOPlatformUUID` UTF-8 bytes on macOS; neither raw identity is stored in the marker.
 
