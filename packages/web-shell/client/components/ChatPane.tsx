@@ -2173,6 +2173,7 @@ export function ChatPane({
     store,
     t,
   ]);
+  const recoveryLock = useRef(false);
   const availableModels = useMemo(
     () =>
       (connection.models ?? []).filter(isVisibleComposerModel).map((model) => ({
@@ -2180,6 +2181,28 @@ export function ChatPane({
         label: getModelDisplayName(model.label || model.id),
       })),
     [connection.models],
+  );
+  const recoveryModels = useMemo(
+    () =>
+      !readOnly && !connection.runtimeStopped
+        ? {
+            client: workspace.client,
+            models: availableModels,
+            lock: recoveryLock,
+            refreshContext: () => {
+              void actions
+                .refreshModels(undefined, { reloadProviders: false })
+                .catch(() => undefined);
+            },
+          }
+        : undefined,
+    [
+      actions,
+      availableModels,
+      connection.runtimeStopped,
+      readOnly,
+      workspace.client,
+    ],
   );
   const handleSelectMode = useCallback(
     (modeId: string) => {
@@ -2917,6 +2940,8 @@ export function ChatPane({
                           />
                         )}
                         <SessionRecoveryBanner
+                          recoveryModels={recoveryModels}
+                          recoveryLock={recoveryLock}
                           blocked={
                             readOnly || approvalActive || sessionHasActivePrompt
                           }

@@ -4658,6 +4658,12 @@ describe('ChatPane continuation errors', () => {
         state: {},
         recovery: { kind: 'interrupted_prompt', canContinue: true },
       };
+      connectionState.clientId = 'pane-client';
+      connectionState.currentModel = 'alpha';
+      connectionState.models = [
+        { id: 'alpha', label: 'Alpha' },
+        { id: 'beta', label: 'Beta' },
+      ];
       // Actual action + actual ChatPane/Banner; only SDK request and hook state
       // delivery are simulated. No SSE frames or provider replay are invented.
       const actions = createDaemonSessionActions({
@@ -4682,6 +4688,11 @@ describe('ChatPane continuation errors', () => {
       Object.assign(daemonActions, { continueSession: continueAction });
       try {
         render({ onError });
+        expect(
+          testid('session-recovery-banner')?.querySelector(
+            '[aria-label="Switch model and continue"]',
+          ),
+        ).toBeTruthy();
         const button = testid('session-recovery-banner')?.querySelector(
           'button',
         );

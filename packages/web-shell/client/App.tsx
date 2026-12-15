@@ -24396,6 +24396,11 @@ export function App({
   );
 
   const recoveryLock = useRef(false);
+  const refreshRecoveryModelContext = useCallback(() => {
+    void sessionActions
+      .refreshModels(undefined, { reloadProviders: false })
+      .catch(() => undefined);
+  }, [sessionActions]);
   const handleRetry = useCallback(() => {
     if (
       recoveryLock.current ||
@@ -26391,6 +26396,7 @@ export function App({
           client: workspace.client,
           models: availableModels,
           lock: recoveryLock,
+          refreshContext: refreshRecoveryModelContext,
         }
       : undefined;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
@@ -30866,6 +30872,7 @@ export function App({
                         )}
                         <SessionRecoveryBanner
                           recoveryModels={recoveryModels}
+                          recoveryLock={recoveryLock}
                           blocked={
                             isDisabled ||
                             isStartingNewSessionSuggestion ||

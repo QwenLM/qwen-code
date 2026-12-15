@@ -11,11 +11,30 @@ import { mapSessionContextModels } from '../daemon/session/mappers';
 import { useI18n } from '../i18n';
 import { Select, SelectContent, SelectItem, SelectTrigger } from './ui/select';
 
+const PROVIDER_MODEL_ERROR_PATTERNS = [
+  /\b(?:model_not_found|not_found_error|invalid_api_key|authentication_error|permission_error|rate_limit_error|rate_limit_exceeded|insufficient_quota|billing_hard_limit_reached)\b/,
+  /\b(?:invalid|incorrect|unsupported|unknown)\s+model\b/,
+  /\bmodel\s+[`"'a-z0-9_.:/-]{1,100}\s+(?:(?:was|is)\s+)?(?:not found|not exist(?:s)?|does not exist)\b/,
+  /\bmodels\/\S+[\s\S]{0,120}\bnot found\b/,
+  /\b(?:invalid|incorrect)\s+api\s+key\b/,
+  /\bapi\s+key\s+(?:not valid|is invalid|was rejected)\b/,
+  /\brate limit (?:exceeded|reached)\b/,
+  /\binsufficient\s+quota\b/,
+  /\bquota exceeded\b/,
+  /\byou (?:have )?exceeded your (?:current )?quota\b/,
+  /(?:^|[\s:.(])(?:(?:got\s+)?status(?:\s+code)?|http(?:\s+error)?|api\s*error|error)\s*:?\s*(?:401|402|403|404|429)\b/,
+  /^\s*(?:401|402|403|404|429)\b/,
+];
+
+const LOCAL_FAILURE_TEXT =
+  /^(?:disk|filesystem|file|directory|workspace|process)\b|\b(?:tool|shell|command|script|mcp|function)\b[\s\S]{0,60}\b(?:fail(?:ed|ure)?|error)\b/;
+
 export function isModelTurnError(block: DaemonTranscriptBlock | undefined) {
   if (block?.kind !== 'error' || block.source !== 'turn_error') return false;
   if (block.errorKind) return block.errorKind === 'model_stream_interrupted';
-  return (
-    block.text?.trim().toLowerCase() === 'terminated' ||
+  const text = block.text?.trim().toLowerCase() ?? '';
+  if (
+    text === 'terminated' ||
     block.code === '429' ||
     block.code === 'model_not_found' ||
     block.code === 'rate_limit_exceeded' ||
@@ -24,7 +43,11 @@ export function isModelTurnError(block: DaemonTranscriptBlock | undefined) {
       block.data !== null &&
       'subscriptionQuota' in block.data &&
       !!block.data.subscriptionQuota)
-  );
+  ) {
+    return true;
+  }
+  if (LOCAL_FAILURE_TEXT.test(text)) return false;
+  return PROVIDER_MODEL_ERROR_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 export interface RecoveryModels {
@@ -34,6 +57,7 @@ export interface RecoveryModels {
   >;
   models: readonly { id: string; label: string }[];
   lock: { current: boolean };
+  refreshContext?: () => void;
 }
 
 export function withModelRetry(
@@ -60,10 +84,13 @@ export function TurnModelSwitch({
   client,
   models,
   lock,
+  refreshContext,
   action,
+  confirmBeforeSwitch,
   onRecover,
 }: RecoveryModels & {
   action: 'retry' | 'continue';
+  confirmBeforeSwitch?: () => boolean;
   onRecover: () => void;
 }) {
   const { t } = useI18n();
@@ -93,17 +120,22 @@ export function TurnModelSwitch({
       : 'session.recovery.switchContinue',
   );
   const switchModel = async (target: string) => {
-    if (lock.current || !choices.some(({ id }) => id === target)) return;
+    const option = choices.find(({ id }) => id === target);
+    if (lock.current || !option) return;
     const owner = guard.capture({ includeRecovery: true });
     const attempt = generation.current;
     const current = () => generation.current === attempt && owner.isCurrent();
+    const display =
+      option.label === target ? target : `${option.label} · ${target}`;
     if (
       !window.confirm(
-        `${label}\n${t('session.recovery.switchConfirm', { model: target })}`,
+        `${label}\n${t('session.recovery.switchConfirm', { model: display })}`,
       ) ||
       !current()
     )
       return;
+    if (confirmBeforeSwitch && !confirmBeforeSwitch()) return;
+    if (!current()) return;
     lock.current = true;
     setPending(true);
     setFailed(false);
@@ -115,8 +147,10 @@ export function TurnModelSwitch({
           status.hasActivePrompt === false &&
           status.pendingPromptCount === 0 &&
           !status.backgroundTurn &&
+          status.hasRunningBackgroundTasks !== true &&
           !status.pendingInteractionCount &&
-          status.activeWorkState === 'idle' &&
+          (status.activeWorkState === 'idle' ||
+            status.activeWorkState === 'unsupported') &&
           (action !== 'retry' || status.hasTurnError === true)
         );
       };
@@ -156,6 +190,7 @@ export function TurnModelSwitch({
       lock.current = false;
       if (generation.current === attempt) setPending(false);
     }
+    refreshContext?.();
     onRecover();
   };
 

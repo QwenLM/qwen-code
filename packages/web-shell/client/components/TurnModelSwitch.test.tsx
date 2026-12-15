@@ -77,6 +77,60 @@ it('only offers model retry for recognized turn failures', () => {
   expect(
     isModelTurnError({ ...error, text: 'tool failed: 429', code: '-32603' }),
   ).toBe(false);
+  expect(
+    isModelTurnError({
+      ...error,
+      code: '-32603',
+      text: 'model_not_found: The model demo does not exist',
+    }),
+  ).toBe(true);
+  expect(
+    isModelTurnError({
+      ...error,
+      code: '-32603',
+      text: 'OpenAI API error: 401 Incorrect API key provided',
+    }),
+  ).toBe(true);
+  expect(
+    isModelTurnError({
+      ...error,
+      code: '-32603',
+      text: 'got status: 404 Not Found',
+    }),
+  ).toBe(true);
+  for (const text of [
+    'Error: 429 Too Many Requests',
+    'Request failed with status code 404 Not Found',
+    'HTTP 429 Too Many Requests',
+    'The model demo does not exist',
+    'You exceeded your current quota, please check your plan and billing details',
+    'You have exceeded your current quota',
+    'quota exceeded',
+    'insufficient quota',
+  ]) {
+    expect(isModelTurnError({ ...error, code: '-32603', text })).toBe(true);
+  }
+  for (const text of [
+    'file not found',
+    'tool failed: unauthorized',
+    'tool failed: request failed with status: 429',
+    'tool error: 429',
+    'mcp error: 401',
+    'script error: 404',
+    'model request failed: tool schema not found',
+    'disk quota exceeded',
+    'Error: tool failed: 429',
+  ]) {
+    expect(isModelTurnError({ ...error, code: '-32603', text })).toBe(false);
+  }
+  expect(
+    isModelTurnError({
+      ...error,
+      code: '429',
+      errorKind: 'repetitive_tool_calls',
+      text: 'tool failed',
+    }),
+  ).toBe(false);
 });
 it('preserves the original error only through hidden model status', () => {
   const status = {
@@ -102,7 +156,8 @@ describe('session-only recovery', () => {
     workspaceCwd: '/demo',
     hasActivePrompt: false,
     pendingPromptCount: 0,
-    activeWorkState: 'idle' as const,
+    hasRunningBackgroundTasks: false,
+    activeWorkState: 'idle' as 'active' | 'idle' | 'unknown' | 'unsupported',
     hasTurnError: true,
   };
   const fresh = {
@@ -118,19 +173,22 @@ describe('session-only recovery', () => {
     sessionContext: vi.fn(async () => fresh),
   };
   const retry = vi.fn();
+  const refresh = vi.fn();
   const models = [{ id: 'beta(openai)', label: 'Beta' }];
   const lock = { current: false };
+  const recoveryModels = { client, models, lock, refreshContext: refresh };
   function render(resume = false) {
     act(() =>
       root.render(
         <I18nProvider language="zh-CN">
           {resume ? (
-            <SessionRecoveryBanner recoveryModels={{ client, models, lock }} />
+            <SessionRecoveryBanner
+              recoveryModels={recoveryModels}
+              recoveryLock={lock}
+            />
           ) : (
             <TurnModelSwitch
-              client={client}
-              models={models}
-              lock={lock}
+              {...recoveryModels}
               action="retry"
               onRecover={retry}
             />
@@ -159,6 +217,9 @@ describe('session-only recovery', () => {
       trigger.click();
     });
     expect(window.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('Beta · beta(openai)'),
+    );
+    expect(window.confirm).toHaveBeenCalledWith(
       expect.stringContaining('可能造成重复'),
     );
     expect(client.setSessionModel).toHaveBeenCalledExactlyOnceWith(
@@ -169,6 +230,7 @@ describe('session-only recovery', () => {
     );
     expect(client.sessionContext).toHaveBeenCalledWith('a', 'tab');
     expect(retry).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledOnce();
   });
   it('never switches on declined confirmation or queued work', async () => {
     const trigger = render();
@@ -179,6 +241,33 @@ describe('session-only recovery', () => {
       ...idle,
       pendingPromptCount: 1,
     });
+    await act(async () => trigger.click());
+    expect(client.setSessionModel).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['unsupported', true],
+    ['idle', true],
+    ['active', false],
+    ['unknown', false],
+  ])('handles activeWorkState %s', async (workState, allowed) => {
+    client.sessionStatus.mockResolvedValueOnce({
+      ...idle,
+      activeWorkState: workState as typeof idle.activeWorkState,
+    });
+    const trigger = render();
+    await act(async () => trigger.click());
+    expect(client.setSessionModel).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(retry).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  });
+  it('does not switch while background tasks run', async () => {
+    client.sessionStatus.mockResolvedValueOnce({
+      ...idle,
+      activeWorkState: 'unsupported',
+      hasRunningBackgroundTasks: true,
+    });
+    const trigger = render();
     await act(async () => trigger.click());
     expect(client.setSessionModel).not.toHaveBeenCalled();
     expect(retry).not.toHaveBeenCalled();
@@ -217,6 +306,7 @@ describe('session-only recovery', () => {
     await act(async () => trigger.click());
     expect(client.setSessionModel).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
   });
   it('continues only with the original cancellation identity and confirmation', async () => {
     const trigger = render(true);
@@ -228,10 +318,62 @@ describe('session-only recovery', () => {
     await act(async () => trigger.click());
     expect(state.resume).not.toHaveBeenCalled();
     await act(async () => trigger.click());
-    expect(window.confirm).toHaveBeenCalledTimes(3);
+    expect(window.confirm).toHaveBeenCalledTimes(4);
     expect(state.resume).toHaveBeenCalledExactlyOnceWith({
       confirmCancellation: 'cancel-a',
     });
     expect(retry).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+  it('cancels before switching when cancellation confirmation declines', async () => {
+    vi.mocked(window.confirm)
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(false);
+    const trigger = render(true);
+    await act(async () => trigger.click());
+    expect(client.setSessionModel).not.toHaveBeenCalled();
+    expect(state.resume).not.toHaveBeenCalled();
+    expect(lock.current).toBe(false);
+  });
+  it('keeps the lock blocking continuation when model options disappear', async () => {
+    lock.current = true;
+    act(() =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <SessionRecoveryBanner recoveryLock={lock} />
+        </I18nProvider>,
+      ),
+    );
+    const button = document.querySelector<HTMLButtonElement>(
+      '[role="status"] button',
+    )!;
+    await act(async () => button.click());
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(state.resume).not.toHaveBeenCalled();
+    lock.current = false;
+    await act(async () => button.click());
+    expect(state.resume).toHaveBeenCalledOnce();
+  });
+  it('holds the shared lock while the original continuation is pending', async () => {
+    let resolve!: () => void;
+    const pending = new Promise<void>((done) => {
+      resolve = done;
+    });
+    state.resume.mockReturnValueOnce(pending);
+    render(true);
+    const button = document.querySelector<HTMLButtonElement>(
+      '[role="status"] button',
+    )!;
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+    });
+    expect(lock.current).toBe(true);
+    expect(state.resume).toHaveBeenCalledOnce();
+    await act(async () => {
+      resolve();
+      await pending;
+    });
+    expect(lock.current).toBe(false);
   });
 });

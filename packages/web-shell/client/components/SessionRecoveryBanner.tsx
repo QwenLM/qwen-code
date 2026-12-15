@@ -13,9 +13,11 @@ import { TurnModelSwitch, type RecoveryModels } from './TurnModelSwitch';
 export function SessionRecoveryBanner({
   blocked = false,
   recoveryModels,
+  recoveryLock,
 }: {
   blocked?: boolean;
   recoveryModels?: RecoveryModels;
+  recoveryLock?: { current: boolean };
 }) {
   const connection = useConnection();
   const actions = useActions();
@@ -56,17 +58,26 @@ export function SessionRecoveryBanner({
     return null;
   }
 
-  const continueSession = async () => {
-    if (pendingRef.current || recoveryModels?.lock.current) return;
-    const confirmCancellation = recovery?.cancellationConfirmationId;
-    if (confirmCancellation) {
-      // Re-check identity after the blocking dialog; only when one was shown.
-      const confirmationOwner = ownerGuard.capture({ includeRecovery: true });
-      if (!window.confirm(t('session.recovery.confirmCancellation'))) return;
-      if (!confirmationOwner.isCurrent()) return;
-    }
+  const lock = recoveryLock ?? recoveryModels?.lock;
+  const confirmCancellation = recovery?.cancellationConfirmationId;
+  const confirmCancellationNow = () => {
+    const confirmationOwner = ownerGuard.capture({ includeRecovery: true });
+    return (
+      window.confirm(t('session.recovery.confirmCancellation')) &&
+      confirmationOwner.isCurrent()
+    );
+  };
+  const continueSession = async (cancellationConfirmed = false) => {
+    if (pendingRef.current || lock?.current) return;
+    if (
+      confirmCancellation &&
+      !cancellationConfirmed &&
+      !confirmCancellationNow()
+    )
+      return;
     const owner = ownerGuard.capture();
     pendingRef.current = owner;
+    if (lock) lock.current = true;
     setPending(true);
     setFailedOwner(null);
     try {
@@ -79,6 +90,7 @@ export function SessionRecoveryBanner({
         setFailedOwner(ownerGuard.capture({ includeRecovery: true }));
       }
     } finally {
+      if (lock) lock.current = false;
       if (pendingRef.current === owner) {
         pendingRef.current = null;
         setPending(false);
@@ -119,14 +131,19 @@ export function SessionRecoveryBanner({
         </Button>
       )}
       {recoveryModels &&
+        lock &&
         !pending &&
         recovery?.canContinue &&
         (recovery.kind === 'interrupted_prompt' ||
           recovery.kind === 'interrupted_turn') && (
           <TurnModelSwitch
             {...recoveryModels}
+            lock={lock}
             action="continue"
-            onRecover={() => void continueSession()}
+            confirmBeforeSwitch={
+              confirmCancellation ? confirmCancellationNow : undefined
+            }
+            onRecover={() => void continueSession(true)}
           />
         )}
     </div>
