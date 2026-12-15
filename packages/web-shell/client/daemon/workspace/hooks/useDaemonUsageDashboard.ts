@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import type { DaemonUsageRange } from '@qwen-code/sdk/daemon';
 import { useDaemonWorkspaceActions } from '../DaemonWorkspaceProvider.js';
 import type { DaemonResourceOptions } from '../types.js';
@@ -18,6 +18,16 @@ export interface DaemonUsageDashboardOptions extends DaemonResourceOptions {
   heatmapDays?: number;
 }
 
+export interface UsageDashboardReloadOptions {
+  /**
+   * When `true` (the default for explicit Refresh), sends `?refresh=1` to
+   * bypass server SWR and await a fresh load. Pass `false` when retrying a
+   * failed/timed-out open so a snapshot the daemon just finished can be served
+   * immediately.
+   */
+  refresh?: boolean;
+}
+
 /**
  * Loads the aggregate token-usage dashboard (`GET /usage/dashboard`) behind the
  * Daemon Status "统计 / Usage" tab. Like {@link useDaemonStatusReport}, this is a
@@ -29,13 +39,47 @@ export function useDaemonUsageDashboard(
 ) {
   const { range, heatmapDays, ...resourceOptions } = options;
   const workspaceActions = useDaemonWorkspaceActions();
-  const load = useCallback(
-    () => workspaceActions.loadUsageDashboard({ range, heatmapDays }),
-    [workspaceActions, range, heatmapDays],
+  const forceRefreshRef = useRef(false);
+  const load = useCallback(() => {
+    const refresh = forceRefreshRef.current;
+    forceRefreshRef.current = false;
+    return workspaceActions.loadUsageDashboard({
+      range,
+      heatmapDays,
+      ...(refresh ? { refresh: true } : {}),
+    });
+  }, [workspaceActions, range, heatmapDays]);
+  const {
+    reload: baseReload,
+    reloadWithOutcome: baseReloadWithOutcome,
+    ...rest
+  } = useDaemonResource(load, resourceOptions);
+  const runWithRefresh = useCallback(
+    <T>(runner: () => T, reloadOptions?: UsageDashboardReloadOptions): T => {
+      const shouldForce = reloadOptions?.refresh !== false;
+      forceRefreshRef.current = shouldForce;
+      try {
+        return runner();
+      } finally {
+        forceRefreshRef.current = false;
+      }
+    },
+    [],
   );
-  const result = useDaemonResource(load, resourceOptions);
+  const reload = useCallback(
+    (reloadOptions?: UsageDashboardReloadOptions) =>
+      runWithRefresh(baseReload, reloadOptions),
+    [baseReload, runWithRefresh],
+  );
+  const reloadWithOutcome = useCallback(
+    (reloadOptions?: UsageDashboardReloadOptions) =>
+      runWithRefresh(baseReloadWithOutcome, reloadOptions),
+    [baseReloadWithOutcome, runWithRefresh],
+  );
   return {
-    ...result,
-    dashboard: result.data,
+    ...rest,
+    reload,
+    reloadWithOutcome,
+    dashboard: rest.data,
   };
 }
