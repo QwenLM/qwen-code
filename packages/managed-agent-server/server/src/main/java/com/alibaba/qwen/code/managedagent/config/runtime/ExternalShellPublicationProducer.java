@@ -22,7 +22,6 @@ import org.apache.commons.codec.digest.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Duration;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -80,7 +79,8 @@ public final class ExternalShellPublicationProducer
      */
     private static final Set<String> PERMANENT = Set.of(
             "managed_tool_publication_storage_denied",
-            "managed_tool_publication_quota_exhausted");
+            "managed_tool_publication_quota_exhausted",
+            "managed_tool_publication_verification_budget_exceeded");
     private static final ObjectMapper JSON = new ObjectMapper();
     private final HttpRuntimeTransport transport;
     private final ToolPublicationDataStore publications;
@@ -494,7 +494,7 @@ public final class ExternalShellPublicationProducer
      */
     private JsonNode operation(JsonNode key, String publicationId, String token,
             String operationId, Supplier<JsonNode> submit) {
-        long deadline = System.nanoTime() + Duration.ofMinutes(30).toNanos();
+        long deadline = System.nanoTime() + ToolPublicationDataStore.OBSERVATION_TIMEOUT.toNanos();
         int recoveries = 0;
         JsonNode status = null;
         while (System.nanoTime() < deadline) {

@@ -3151,17 +3151,11 @@ jobs:
           if [ "$RC" -ne 0 ]; then df -hT 2>/dev/null || df -h 2>/dev/null || true; df -i 2>/dev/null || true; grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null || true; fi
           exit "$RC"
 
-  # Windows counterpart of test_macos (see that job's note). Upstream ECS is the default
-  # with a windows-2022 kill-switch fallback; the check name stays unchanged so
-  # it matches the required-status-check context. The `!= 'pull_request'` arm
-  # of `runs-on` is inert while the pull-request trigger is off, and stays for
-  # when it returns: a pull_request run executes the workflow YAML from the
-  # PR's own merge commit, so any PR this lane admits could rewrite `runs-on`
-  # in the same diff that reaches it. A gate the gated tree controls is no
-  # gate; the pool is reached only by triggers an unreviewed PR cannot open —
-  # the post-approval merge queue, schedule and dispatch. ECS-only tuning is
-  # gated on runner.environment; the hosted fallback is the pre-ECS job plus
-  # the checkout guard and a job-level timeout-minutes.
+  # Windows counterpart of test_macos (see that job's note). Runs on hosted
+  # windows-2022 while no self-hosted ecs-win runner is provisioned; the check
+  # name stays unchanged so it matches the required-status-check context.
+  # ECS-only tuning remains gated on runner.environment so re-enabling a
+  # self-hosted Windows runner later stays a one-line runs-on change.
   test_windows:
     name: 'Test (windows-latest, Node 22.x)'
     needs: 'classify_pr'
@@ -3173,7 +3167,7 @@ jobs:
           github.event_name == 'workflow_dispatch'
         )
       }}
-    runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.repository == ''QwenLM/qwen-code'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'
+    runs-on: 'windows-2022'
     timeout-minutes: 60
     permissions:
       contents: 'read'

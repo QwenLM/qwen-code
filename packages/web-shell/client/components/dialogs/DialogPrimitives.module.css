@@ -24,7 +24,11 @@
   align-items: center;
   gap: 8px;
   padding: 4px 12px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   min-height: 24px;
 }
 
@@ -39,7 +43,11 @@
   outline: none;
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
 }
 
 .picker-search-hint {
@@ -71,7 +79,11 @@
 .picker-empty {
   padding: 16px 12px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .picker-item {
@@ -85,7 +97,11 @@
   background: transparent;
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   text-align: start;
   cursor: pointer;
 }
@@ -129,7 +145,11 @@
   flex: 1 1 auto;
   min-width: 0;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -139,7 +159,10 @@
 .picker-item-checkbox {
   color: var(--muted-foreground);
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   white-space: pre;
 }
 
@@ -164,7 +187,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--muted-foreground);
 }
 
@@ -212,14 +239,21 @@
   transform: translateY(-50%);
   color: var(--agent-blue-500, #4a9eff);
   font-weight: bold;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1;
 }
 
 .picker-item-badge {
   flex-shrink: 0;
   margin-inline-start: 8px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   color: var(--agent-blue-500, #4a9eff);
   opacity: 0.8;
   white-space: nowrap;
@@ -230,9 +264,12 @@
   margin-inline-start: auto;
   border-radius: 4px;
   background: var(--muted);
-  font-size: 12px;
-  line-height: 18px;
-  padding: 0 6px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+  padding: 1px 6px;
   white-space: nowrap;
 }
 
@@ -349,7 +386,11 @@
   background: var(--muted);
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   padding: 4px 8px;
   cursor: pointer;
 }
@@ -403,7 +444,11 @@
   flex-direction: column;
   gap: 4px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
 }
 
 .dialog-form input,
@@ -414,7 +459,11 @@
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   padding: 6px 8px;
 }
 
@@ -452,7 +501,10 @@
 
 .tools-desc-body {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   white-space: pre-wrap;
   line-height: 1.5;
 }
@@ -484,7 +536,11 @@
   padding: 8px;
   border-radius: 6px;
   background: var(--background);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .extensions-detail-actions {
@@ -509,13 +565,19 @@
 
 .extensions-detail-label {
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
 }
 
 .extensions-detail-value {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -547,7 +609,11 @@
 }
 
 .dialog-detail-shortcut {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   font-weight: 400;
   color: var(--error-color);
   opacity: 0.8;
@@ -555,12 +621,19 @@
 
 .dialog-detail-meta {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .dialog-detail-body {
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   white-space: pre-wrap;
   line-height: 1.5;
   border: 1px solid var(--border);
