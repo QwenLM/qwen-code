@@ -14,8 +14,10 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import {
   checkHostedRecordArtifactInput,
+  createHostedDeliverableTrackingState,
   HostedDeliverablePublisher,
   hostedDeliverableMaxContentBytes,
+  hostedDeliverableTrackingOptions,
   HOSTED_RECORD_ARTIFACT_MAX_METADATA_KEYS,
   isHostedRecordArtifactEnabled,
   type HostedDeliverableChunkReader,
@@ -902,5 +904,91 @@ describe('hosted-deliverable-publisher', () => {
     );
     expect(recordSignals).toEqual([controller.signal]);
     expect(chunkSignals).toEqual([controller.signal]);
+  });
+
+  it('caches untracked updateOnly misses on resumed sessions and clears cache when recorded or deleted', async () => {
+    const trackedOnServer = new Set<string>();
+    const recordedPaths: Array<{ path?: string; updateOnly?: boolean }> = [];
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables(req) {
+        const item = req.deliverables[0]!;
+        recordedPaths.push({
+          path: item.workspacePath,
+          updateOnly: item.updateOnly,
+        });
+        if (item.updateOnly) {
+          if (!item.workspacePath || !trackedOnServer.has(item.workspacePath)) {
+            return { turnId: 'turn-1', deliverables: [] };
+          }
+        } else if (item.workspacePath) {
+          trackedOnServer.add(item.workspacePath);
+        }
+        return {
+          turnId: 'turn-1',
+          deliverables: [
+            {
+              id: 'deliv_resumed',
+              revision: 1,
+              storage: 'workspace',
+              content_status: 'none',
+              workspace_path: item.workspacePath,
+            },
+          ],
+        };
+      },
+      async uploadDeliverableContent(req) {
+        return {
+          id: req.deliverableId,
+          revision: (req.expectedRevision ?? 1) + 1,
+          storage: 'workspace',
+          content_status: 'available',
+        };
+      },
+    };
+    const readChunk: HostedDeliverableChunkReader = async (input) => ({
+      status: 'ok',
+      workspacePath: input.path,
+      sizeBytes: 2,
+      offset: 0,
+      bytesBase64: Buffer.from('ok').toString('base64'),
+      eof: true,
+      fingerprint: 'fp-1',
+    });
+
+    const tracking = createHostedDeliverableTrackingState(false);
+    const publisher = new HostedDeliverablePublisher(
+      store,
+      readChunk,
+      1024,
+      hostedDeliverableTrackingOptions(tracking),
+    );
+    const ctx = {
+      promptId: 'prompt-1',
+      toolCallId: 'call-1',
+      toolName: 'edit',
+      source: 'tool' as const,
+    };
+    const editApp = {
+      title: 'app.ts',
+      storage: 'workspace' as const,
+      workspacePath: 'src/app.ts',
+      updateOnly: true,
+    };
+
+    // First edit on resumed session probes once and caches the miss.
+    await publisher.publish(ctx, [editApp]);
+    await publisher.publish(ctx, [editApp]);
+    expect(recordedPaths).toEqual([{ path: 'src/app.ts', updateOnly: true }]);
+
+    // Recording src/app.ts clears the negative cache and tracks it.
+    await publisher.publish(ctx, [{ ...editApp, updateOnly: false }]);
+    await publisher.publish(ctx, [editApp]);
+    expect(recordedPaths).toHaveLength(3);
+
+    // If removed on the server, the next updateOnly probe evicts tracked state.
+    trackedOnServer.delete('src/app.ts');
+    await publisher.publish(ctx, [editApp]);
+    await publisher.publish(ctx, [editApp]);
+    expect(recordedPaths).toHaveLength(4);
   });
 });

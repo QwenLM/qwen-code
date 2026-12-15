@@ -38,6 +38,7 @@ export const DEFAULT_HOSTED_DELIVERABLE_MAX_CONTENT_BYTES = 32 * 1024 * 1024;
 export const HOSTED_DELIVERABLE_CHUNK_BYTES =
   MANAGED_DELIVERABLE_MAX_CHUNK_BYTES;
 export const HOSTED_DELIVERABLE_MAX_ARTIFACTS = 20;
+const MAX_CACHED_UNTRACKED_PATHS = 2048;
 // Reserve 1 slot below the 64-entry Java transport/server cap for core
 // RecordArtifactTool derived markers (derivedFromTitle / expandedFromDirectory).
 export const HOSTED_RECORD_ARTIFACT_MAX_METADATA_KEYS = 63;
@@ -415,6 +416,37 @@ export type HostedDeliverableChunkReader = (
   signal?: AbortSignal,
 ) => Promise<DeliverableFileChunkResult>;
 
+export interface HostedDeliverableTrackingState {
+  readonly trackedWorkspacePaths: Set<string>;
+  readonly untrackedWorkspacePaths: Set<string>;
+  readonly authoritative: boolean;
+}
+
+export function createHostedDeliverableTrackingState(
+  authoritative: boolean,
+): HostedDeliverableTrackingState {
+  return {
+    trackedWorkspacePaths: new Set(),
+    untrackedWorkspacePaths: new Set(),
+    authoritative,
+  };
+}
+
+export function hostedDeliverableTrackingOptions(
+  state: HostedDeliverableTrackingState,
+): Pick<
+  HostedDeliverablePublisherOptions,
+  | 'skipUpdateOnlyWhenUntracked'
+  | 'trackedWorkspacePaths'
+  | 'untrackedWorkspacePaths'
+> {
+  return {
+    skipUpdateOnlyWhenUntracked: state.authoritative,
+    trackedWorkspacePaths: state.trackedWorkspacePaths,
+    untrackedWorkspacePaths: state.untrackedWorkspacePaths,
+  };
+}
+
 export interface HostedDeliverablePublisherOptions {
   /**
    * When true, `updateOnly: true` workspace probes are skipped unless the
@@ -424,6 +456,10 @@ export interface HostedDeliverablePublisherOptions {
   readonly skipUpdateOnlyWhenUntracked?: boolean;
   /** Shared set of normalized workspace paths already recorded as deliverables. */
   readonly trackedWorkspacePaths?: Set<string>;
+  /** Shared negative cache of workspace paths confirmed absent on the server. */
+  readonly untrackedWorkspacePaths?: Set<string>;
+  /** Optional dynamic predicate gating workspace chunk reads on reused instances. */
+  readonly canReadWorkspace?: () => boolean;
 }
 
 function inferArtifactStorage(artifact: ToolArtifact): string | undefined {
@@ -528,7 +564,11 @@ export class HostedDeliverablePublisher {
       ...(artifact.updateOnly === true ? { updateOnly: true } : {}),
     };
 
-    if (storage !== 'workspace' || !baseItem.workspacePath || !this.readChunk) {
+    const readChunk =
+      this.readChunk && this.options.canReadWorkspace?.() !== false
+        ? this.readChunk
+        : undefined;
+    if (storage !== 'workspace' || !baseItem.workspacePath || !readChunk) {
       if (
         baseItem.updateOnly === true &&
         baseItem.workspacePath &&
@@ -541,6 +581,12 @@ export class HostedDeliverablePublisher {
         deliverables: [baseItem],
         signal,
       });
+      if (recorded.deliverables.length === 0) {
+        if (baseItem.updateOnly === true && baseItem.workspacePath) {
+          this.markUntracked(baseItem.workspacePath);
+        }
+        return;
+      }
       this.markTracked(recorded.deliverables, baseItem.workspacePath);
       return;
     }
@@ -573,13 +619,14 @@ export class HostedDeliverablePublisher {
       });
       probed = recorded.deliverables[0];
       if (!probed) {
+        this.markUntracked(baseItem.workspacePath);
         return;
       }
       this.markTracked(recorded.deliverables, baseItem.workspacePath);
     }
 
     if (signal?.aborted) return;
-    const first = await this.readChunk(
+    const first = await readChunk(
       {
         path: baseItem.workspacePath,
         offset: 0,
@@ -606,7 +653,11 @@ export class HostedDeliverablePublisher {
         ],
         signal,
       });
-      this.markTracked(recorded.deliverables, first.workspacePath);
+      this.markTracked(
+        recorded.deliverables,
+        baseItem.workspacePath,
+        first.workspacePath,
+      );
       return;
     }
 
@@ -652,7 +703,11 @@ export class HostedDeliverablePublisher {
       if (!saved) {
         return;
       }
-      this.markTracked(recorded.deliverables, first.workspacePath);
+      this.markTracked(
+        recorded.deliverables,
+        baseItem.workspacePath,
+        first.workspacePath,
+      );
     }
 
     try {
@@ -786,30 +841,49 @@ export class HostedDeliverablePublisher {
   }
 
   private shouldSkipUpdateOnly(workspacePath: string): boolean {
+    if (this.options.trackedWorkspacePaths?.has(workspacePath)) {
+      return false;
+    }
+    if (this.options.untrackedWorkspacePaths?.has(workspacePath)) {
+      return true;
+    }
     if (!this.options.skipUpdateOnlyWhenUntracked) {
       return false;
     }
     if (this.options.trackedWorkspacePaths) {
-      return !this.options.trackedWorkspacePaths.has(workspacePath);
+      return true;
     }
     return !this.hasTrackedDeliverable;
   }
 
   private markTracked(
     deliverables: readonly ManagedDeliverableRecord[],
-    fallbackWorkspacePath?: string,
+    ...fallbackWorkspacePaths: Array<string | undefined>
   ): void {
     if (deliverables.length === 0) return;
     this.hasTrackedDeliverable = true;
     const tracked = this.options.trackedWorkspacePaths;
-    if (!tracked) return;
-    if (fallbackWorkspacePath) {
-      tracked.add(fallbackWorkspacePath);
+    const untracked = this.options.untrackedWorkspacePaths;
+    for (const candidate of fallbackWorkspacePaths) {
+      if (!candidate) continue;
+      untracked?.delete(candidate);
+      tracked?.add(candidate);
     }
     for (const item of deliverables) {
-      if (item.workspace_path) {
-        tracked.add(item.workspace_path);
-      }
+      if (!item.workspace_path) continue;
+      untracked?.delete(item.workspace_path);
+      tracked?.add(item.workspace_path);
     }
+  }
+
+  private markUntracked(workspacePath: string): void {
+    this.options.trackedWorkspacePaths?.delete(workspacePath);
+    const untracked = this.options.untrackedWorkspacePaths;
+    if (!untracked || untracked.has(workspacePath)) return;
+    if (untracked.size >= MAX_CACHED_UNTRACKED_PATHS) {
+      const oldest = untracked.values().next().value;
+      if (oldest !== undefined) untracked.delete(oldest);
+    }
+    untracked.add(workspacePath);
   }
 }

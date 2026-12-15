@@ -25,6 +25,10 @@ import type {
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { DeliverableFileChunkResult } from './managed-runtime-provider-protocol.js';
 import type { HostedHookSession } from './hosted-hook-session.js';
+import {
+  createHostedDeliverableTrackingState,
+  type HostedDeliverableTrackingState,
+} from './hosted-deliverable-publisher.js';
 import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 
 const broker = vi.hoisted(() => ({
@@ -185,6 +189,7 @@ describe('HostedWorkspaceToolTurn deliverables & record_artifact gating', () => 
     profile?: string;
     recordArtifactEnabled?: boolean;
     deliverableMaxContentBytes?: number;
+    deliverableTracking?: HostedDeliverableTrackingState;
     hooks?: HostedHookSession;
   }): HostedWorkspaceToolTurn {
     return new HostedWorkspaceToolTurn(
@@ -215,6 +220,7 @@ describe('HostedWorkspaceToolTurn deliverables & record_artifact gating', () => 
       {
         profile: options.profile ?? 'hosted-workspace-files/1',
         deliverables: deliverablesStore,
+        deliverableTracking: options.deliverableTracking,
         recordArtifactEnabled: options.recordArtifactEnabled,
         deliverableMaxContentBytes: options.deliverableMaxContentBytes,
         hooks: options.hooks,
@@ -651,5 +657,168 @@ describe('HostedWorkspaceToolTurn deliverables & record_artifact gating', () => 
     );
     expect(recordedItems[1]?.items[0]?.updateOnly).toBe(true);
     expect(uploadedBytes).toHaveLength(2);
+  });
+
+  it('skips untracked updateOnly probes even when record_artifact and hooks are enabled, and preserves tracked paths across turns', async () => {
+    const v1 = Buffer.from('export const v = 1;\n');
+    const v2 = Buffer.from('export const v = 2;\n');
+    const fakeHooks = {
+      broker: {
+        resolveCapabilities: async () => {},
+        runtimeSessionId: 'hooks-owner',
+        capabilityDigest: `sha256:${'a'.repeat(64)}`,
+        runtime: {
+          bindingId: 'binding-1',
+          generation: '1',
+          provisionerKind: 'local-process',
+        },
+        fileHistory: broker.fileHistory,
+        warm: broker.warm,
+        acquire: broker.acquire,
+        prepare: broker.prepare,
+        execute: broker.execute,
+        cancel: broker.cancel,
+        release: broker.release,
+        readDeliverableFileChunk: broker.readDeliverableFileChunk,
+      },
+      fire: vi.fn().mockResolvedValue(undefined),
+      acquire: vi.fn().mockResolvedValue(undefined),
+      drain: vi.fn().mockResolvedValue(undefined),
+      ensureReady: vi.fn().mockResolvedValue(undefined),
+      hasHooks: vi.fn().mockReturnValue(true),
+      close: vi.fn().mockResolvedValue(undefined),
+    } as unknown as HostedHookSession;
+
+    broker.execute
+      .mockResolvedValueOnce({
+        executionStatus: 'success',
+        responseParts: [{ type: 'text', text: 'edited app.ts' }],
+        artifacts: [
+          {
+            title: 'app.ts',
+            kind: 'file',
+            storage: 'workspace',
+            workspacePath: 'src/app.ts',
+            updateOnly: true,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        executionStatus: 'success',
+        responseParts: [{ type: 'text', text: 'recorded app.ts' }],
+        artifacts: [
+          {
+            title: 'app.ts',
+            kind: 'file',
+            storage: 'workspace',
+            workspacePath: 'src/app.ts',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        executionStatus: 'success',
+        responseParts: [{ type: 'text', text: 'edited other.ts' }],
+        artifacts: [
+          {
+            title: 'other.ts',
+            kind: 'file',
+            storage: 'workspace',
+            workspacePath: 'src/other.ts',
+            updateOnly: true,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        executionStatus: 'success',
+        responseParts: [{ type: 'text', text: 'updated app.ts' }],
+        artifacts: [
+          {
+            title: 'app.ts',
+            kind: 'file',
+            storage: 'workspace',
+            workspacePath: 'src/app.ts',
+            updateOnly: true,
+          },
+        ],
+      });
+    broker.readDeliverableFileChunk
+      .mockResolvedValueOnce({
+        status: 'ok',
+        workspacePath: 'src/app.ts',
+        sizeBytes: v1.byteLength,
+        offset: 0,
+        bytesBase64: v1.toString('base64'),
+        eof: true,
+        fingerprint: 'fp-app-v1',
+        mimeType: 'text/typescript',
+      } satisfies DeliverableFileChunkResult)
+      .mockResolvedValueOnce({
+        status: 'ok',
+        workspacePath: 'src/app.ts',
+        sizeBytes: v2.byteLength,
+        offset: 0,
+        bytesBase64: v2.toString('base64'),
+        eof: true,
+        fingerprint: 'fp-app-v2',
+        mimeType: 'text/typescript',
+      } satisfies DeliverableFileChunkResult);
+
+    const tracking = createHostedDeliverableTrackingState(true);
+    const signal = new AbortController().signal;
+
+    // Turn 1: untracked edit skips probe even with record_artifact + hooks on;
+    // explicit record_artifact then registers src/app.ts in shared tracking.
+    const turn1 = createTurn({
+      profile: 'hosted-workspace-files/1',
+      recordArtifactEnabled: true,
+      deliverableTracking: tracking,
+      hooks: fakeHooks,
+    });
+    await turn1.declarations(signal);
+    const turn1Calls = [
+      toolCall('edit', 'call-edit-untracked', { file_path: 'src/app.ts' }),
+      toolCall('record_artifact', 'call-record-app', {
+        title: 'app.ts',
+        workspacePath: 'src/app.ts',
+      }),
+    ];
+    await turn1.execute(
+      turn1Calls,
+      turn1Calls.map((c) => ({
+        functionCall: { id: c.callId, name: c.name, args: c.args },
+      })),
+      'test-model',
+      signal,
+    );
+
+    // Turn 2: fresh turn instance sharing session tracking skips untracked
+    // src/other.ts but updates tracked src/app.ts.
+    const turn2 = createTurn({
+      profile: 'hosted-workspace-files/1',
+      recordArtifactEnabled: true,
+      deliverableTracking: tracking,
+      hooks: fakeHooks,
+    });
+    await turn2.declarations(signal);
+    const turn2Calls = [
+      toolCall('edit', 'call-edit-other', { file_path: 'src/other.ts' }),
+      toolCall('edit', 'call-edit-tracked', { file_path: 'src/app.ts' }),
+    ];
+    await turn2.execute(
+      turn2Calls,
+      turn2Calls.map((c) => ({
+        functionCall: { id: c.callId, name: c.name, args: c.args },
+      })),
+      'test-model',
+      signal,
+    );
+
+    expect(recordedItems.map((entry) => entry.items[0]?.workspacePath)).toEqual(
+      ['src/app.ts', 'src/app.ts'],
+    );
+    expect(recordedItems[0]?.items[0]?.updateOnly).toBeUndefined();
+    expect(recordedItems[1]?.items[0]?.updateOnly).toBe(true);
+    expect(uploadedBytes).toHaveLength(2);
+    expect(uploadedBytes[1]!.bytes.equals(v2)).toBe(true);
   });
 });

@@ -78,6 +78,7 @@ import { HostedChannelSession } from '../hosted-channel-session.js';
 import { HostedChildAgentSession } from '../hosted-child-agent-session.js';
 import { HostedChildRunSession } from '../hosted-child-run-session.js';
 import { HostedCronSession } from '../hosted-cron-session.js';
+import { createHostedDeliverableTrackingState } from '../hosted-deliverable-publisher.js';
 import {
   type HostedChildExtensionAgent,
   hostedChildExtensionApplyCommand,
@@ -2300,6 +2301,7 @@ export function registerHostedSessionOpenRoutes({
         admissions: new Map(),
         blocked: false,
         childConsumption: new Set(),
+        deliverableTracking: createHostedDeliverableTrackingState(create),
         onApprovalRecoveryStart: recordApprovalRecoveryStart,
         heldRuntimeTurns: new Set(),
         mcpRecovering: 0,

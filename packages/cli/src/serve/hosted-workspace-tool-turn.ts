@@ -122,8 +122,11 @@ import {
   HOSTED_RECORD_ARTIFACT_TOOL,
   HostedDeliverablePublisher,
   checkHostedRecordArtifactInput,
+  createHostedDeliverableTrackingState,
+  hostedDeliverableTrackingOptions,
   isHostedRecordArtifactEnabled,
   type HostedDeliverablePublishContext,
+  type HostedDeliverableTrackingState,
 } from './hosted-deliverable-publisher.js';
 import {
   LoopWakeupError,
@@ -1938,10 +1941,8 @@ export class HostedWorkspaceToolTurn {
   private readonly skills?: HostedSkillCatalog;
   private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
-  private readonly deliverables?: ManagedDeliverableStoreClient;
+  private readonly deliverablePublisher?: HostedDeliverablePublisher;
   private readonly recordArtifactEnabled: boolean;
-  private readonly deliverableMaxContentBytes?: number;
-  private readonly trackedDeliverablePaths = new Set<string>();
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
   /** b3b: whether this Session's run carries a member preamble (once read). */
   private memberPreamble?: boolean;
@@ -2051,6 +2052,7 @@ export class HostedWorkspaceToolTurn {
       publicPlanMode?: boolean;
       recoveryBroker?: HostedWorkspaceBroker;
       deliverables?: ManagedDeliverableStoreClient;
+      deliverableTracking?: HostedDeliverableTrackingState;
       recordArtifactEnabled?: boolean;
       deliverableMaxContentBytes?: number;
     },
@@ -2140,11 +2142,27 @@ export class HostedWorkspaceToolTurn {
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
     this.skillGrants = this.foregroundOnly ? undefined : extras?.skillGrants;
-    this.deliverables = extras?.deliverables;
     this.recordArtifactEnabled = isHostedRecordArtifactEnabled(
       extras?.recordArtifactEnabled,
     );
-    this.deliverableMaxContentBytes = extras?.deliverableMaxContentBytes;
+    this.deliverablePublisher = extras?.deliverables
+      ? new HostedDeliverablePublisher(
+          extras.deliverables,
+          (chunk, chunkSignal) =>
+            this.broker.readDeliverableFileChunk(chunk, chunkSignal),
+          extras.deliverableMaxContentBytes,
+          {
+            ...hostedDeliverableTrackingOptions(
+              extras.deliverableTracking ??
+                createHostedDeliverableTrackingState(true),
+            ),
+            canReadWorkspace: () =>
+              (this.acquired || this.hooks !== undefined) &&
+              !this.confined &&
+              !this.memoryOnly,
+          },
+        )
+      : undefined;
     this.extensionAgents = extras?.extensionAgents ?? [];
     this.allowedToolNames = extras?.allowedToolNames;
     this.extensionChild = extras?.extensionChild;
@@ -2270,25 +2288,8 @@ export class HostedWorkspaceToolTurn {
     artifacts: readonly ToolArtifact[],
     signal?: AbortSignal,
   ): Promise<void> {
-    if (!this.deliverables || artifacts.length === 0) return;
-    const canReadWorkspace =
-      (this.acquired || this.hooks !== undefined) &&
-      !this.confined &&
-      !this.memoryOnly;
-    const publisher = new HostedDeliverablePublisher(
-      this.deliverables,
-      canReadWorkspace
-        ? (chunk, chunkSignal) =>
-            this.broker.readDeliverableFileChunk(chunk, chunkSignal)
-        : undefined,
-      this.deliverableMaxContentBytes,
-      {
-        skipUpdateOnlyWhenUntracked:
-          !this.recordArtifactEnabled && this.hooks === undefined,
-        trackedWorkspacePaths: this.trackedDeliverablePaths,
-      },
-    );
-    await publisher.publish(context, artifacts, signal);
+    if (!this.deliverablePublisher || artifacts.length === 0) return;
+    await this.deliverablePublisher.publish(context, artifacts, signal);
   }
 
   private declaresLoopTool(): boolean {

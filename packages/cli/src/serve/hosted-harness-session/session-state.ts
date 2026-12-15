@@ -36,6 +36,7 @@ import type { HostedChildRunSession } from '../hosted-child-run-session.js';
 import type { HostedClientFilesSession } from '../hosted-client-files-session.js';
 import type { HostedContextCompression } from '../hosted-context-compression.js';
 import type { HostedCronSession } from '../hosted-cron-session.js';
+import type { HostedDeliverableTrackingState } from '../hosted-deliverable-publisher.js';
 import type { HostedChildExtensionAgent } from '../hosted-extension-agent.js';
 import type {
   HostedExtensionPackage,
@@ -204,6 +205,8 @@ export interface HostedSession {
   childDepth?: number;
   /** Tool-arm results answered by a turn; flushed at that turn's settle. */
   readonly childConsumption: Set<string>;
+  /** Session-scoped workspace deliverable path cache for skipping untracked updateOnly probes. */
+  readonly deliverableTracking?: HostedDeliverableTrackingState;
   /** H5: the Session's channel routes and deliveries, on every profile. */
   channels?: HostedChannelSession;
   /** Pending channel reply-plan retries; live work that blocks suspension. */

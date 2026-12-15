@@ -932,6 +932,7 @@ export async function executeHostedTurn(
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
                   deliverables: session.stores?.deliverables,
+                  deliverableTracking: session.deliverableTracking,
                   childRuns: session.childRuns,
                   monitors: session.monitors,
                   loops: session.loops,
