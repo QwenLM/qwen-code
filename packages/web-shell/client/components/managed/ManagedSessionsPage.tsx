@@ -3118,20 +3118,22 @@ function ManagedSessionsContent({
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => {
+                      onClick={() =>
                         openRightPanel({
                           sessionId: summary.sessionId,
-                          kind:
-                            summary.capabilities.artifacts &&
-                            provider.toolResults
-                              ? 'tool_results'
-                              : 'usage',
-                        });
-                      }}
+                          kind: defaultManagedRightPanelKind(
+                            provider,
+                            summary.capabilities,
+                          ),
+                        })
+                      }
                     >
-                      {summary.capabilities.artifacts && provider.toolResults
-                        ? t('managed.result.outputs')
-                        : t('tokenUsage.title')}
+                      {t(
+                        defaultManagedRightPanelLabelKey(
+                          provider,
+                          summary.capabilities,
+                        ),
+                      )}
                     </Button>
                   )}
                   {gateway && showUpgrade && (
@@ -3159,28 +3161,6 @@ function ManagedSessionsContent({
                   <span className="text-muted-foreground" data-managed-model>
                     {t('managed.modelPreset')}: {displayedModel}
                   </span>
-                )}
-                {rightPanelAvailable && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      openRightPanel({
-                        sessionId: summary.sessionId,
-                        kind: defaultManagedRightPanelKind(
-                          provider,
-                          summary.capabilities,
-                        ),
-                      })
-                    }
-                  >
-                    {t(
-                      defaultManagedRightPanelLabelKey(
-                        provider,
-                        summary.capabilities,
-                      ),
-                    )}
-                  </Button>
                 )}
               </div>
             </div>

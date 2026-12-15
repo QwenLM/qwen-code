@@ -1341,4 +1341,32 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       ),
     ).toBe(true);
   });
+  it('R2-1: standalone renders exactly one right-panel open button in the header actions', async () => {
+    const summary = makeRunningSummary('s1');
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-rightpanel',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    // getTranscript-only provider => default kind is trajectory ("Trajectory").
+    const rightPanelButtons = [...container.querySelectorAll('button')].filter(
+      (button) => button.textContent === 'Trajectory',
+    );
+    expect(rightPanelButtons.length).toBe(1);
+    expect(
+      rightPanelButtons[0]!.closest('[class*="standaloneMetaRow"]'),
+    ).toBeNull();
+  });
 });
