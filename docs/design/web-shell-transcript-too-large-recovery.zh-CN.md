@@ -108,6 +108,10 @@ provider 的 load 起点都会在目标就是该标记所描述的会话时保�
    时优先使用 `measuredBytes`（`maxBytes` 限制的是该维度度量）并展示度量体积说明。
 2. 当 daemon 支持 `session_transcript_compact` 且错误非 `retryable`、维度非
    `replay` 时：
+   - 只读窗格绝不提供压缩：压缩会改写持久化的 transcript。卡片仍照常渲染并提供
+     导出与重开动作。
+   - 压缩 POST 自带调用方控制的 120 s 截止 signal，避免 REST 桥默认 30 s 超时
+     截断对 >1 GiB transcript 的无损重写。
    - standalone/Live 连接绝不借用 provider 的 workspace cwd，因此重开不会把
      workspace cwd 与其 `sessionContext` 一起传入，压缩走 primary 路由；
      workspace 作用域会话仍使用 workspace-qualified 路由。

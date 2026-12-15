@@ -2670,7 +2670,7 @@ export function ChatPane({
       )}
 
       {connection.transcriptTooLarge && (
-        <TranscriptTooLargeNotice connection={connection} />
+        <TranscriptTooLargeNotice connection={connection} readOnly={readOnly} />
       )}
 
       {connection.error &&

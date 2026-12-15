@@ -274,6 +274,7 @@ test('mobile 390px EN keeps the card readable', async ({
     isMobile: true,
     hasTouch: true,
     deviceScaleFactor: 2,
+    reducedMotion: 'reduce',
   });
   const page = await context.newPage();
   await setup413(page, resolveBaseURL(testInfo), { capability: true });
@@ -291,6 +292,7 @@ test('mobile 390px zh-CN keeps the card readable', async ({
     isMobile: true,
     hasTouch: true,
     deviceScaleFactor: 2,
+    reducedMotion: 'reduce',
   });
   const page = await context.newPage();
   await setup413(page, resolveBaseURL(testInfo), { capability: true });

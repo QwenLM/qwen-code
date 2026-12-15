@@ -208,6 +208,20 @@ describe('requestSessionTranscriptCompact', () => {
     expect(JSON.parse(init.body)).toEqual({ dryRun: true });
   });
 
+  it('forwards the caller abort signal to the REST request', async () => {
+    restMock.mockResolvedValue(Response.json(successBody));
+    const controller = new AbortController();
+    await requestSessionTranscriptCompact({
+      baseUrl: 'https://daemon.example',
+      sessionId: 's1',
+      signal: controller.signal,
+    });
+    expect(restMock).toHaveBeenCalledWith(
+      '/session/s1/compact',
+      expect.objectContaining({ signal: controller.signal }),
+    );
+  });
+
   it('maps 409 session_busy to busy', async () => {
     restMock.mockResolvedValue(
       Response.json(

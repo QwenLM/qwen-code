@@ -35,20 +35,26 @@ type RecoveryPhase =
   | 'error';
 
 const COMPACT_FEEDBACK_HOLD_MS = 900;
+// Lossless compaction on the daemon has to rewrite a transcript that is over
+// the 1 GiB read ceiling, which can exceed the REST bridge's 30 s default.
+const COMPACT_REQUEST_TIMEOUT_MS = 120_000;
 
 /**
  * Recovery card for a terminal `413 transcript_too_large`. Renders only while
  * the connection carries structured transcript-too-large state; a fulfilled
  * load or a switch to another session clears it and unmounts the card, while a
  * failed reopen of the same session keeps this card as its error surface. The
- * connection is passed
- * in by the mounting surface; actions and workspace are read from optional
- * contexts so the card degrades gracefully outside a live session provider.
+ * connection is passed in by the mounting surface; actions and workspace are
+ * read from optional contexts so the card degrades gracefully outside a live
+ * session provider.
  */
 export function TranscriptTooLargeNotice({
   connection,
+  readOnly = false,
 }: {
   connection: DaemonConnectionState;
+  /** A read-only pane must not offer an action that rewrites the transcript. */
+  readOnly?: boolean;
 }) {
   const { t } = useI18n();
   const actions = useOptionalDaemonActions();
@@ -82,8 +88,10 @@ export function TranscriptTooLargeNotice({
   );
   // Compaction is only offered for deterministic oversized snapshots: a
   // retryable (memory-pressure) or replay-dimension failure is not something
-  // lossless compaction resolves, and a missing sessionId cannot be targeted.
+  // lossless compaction resolves, a missing sessionId cannot be targeted, and a
+  // read-only pane has no business mutating the persisted transcript at all.
   const offerCompact =
+    !readOnly &&
     compactSupported &&
     info?.retryable !== true &&
     info?.dimension !== 'replay' &&
@@ -146,6 +154,11 @@ export function TranscriptTooLargeNotice({
     setPhase('compacting');
     setErrorMessage(undefined);
     let feedbackShown = false;
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(),
+      COMPACT_REQUEST_TIMEOUT_MS,
+    );
     try {
       const outcome = await compactAndReloadSession({
         baseUrl,
@@ -153,6 +166,7 @@ export function TranscriptTooLargeNotice({
         client: workspace?.client,
         sessionId,
         workspaceCwd,
+        signal: controller.signal,
         onCompacted: (data) => {
           feedbackShown = true;
           setFeedback({
@@ -182,6 +196,8 @@ export function TranscriptTooLargeNotice({
       }
     } catch (error) {
       fail(error, feedbackShown ? 'reopen' : 'compact');
+    } finally {
+      clearTimeout(timeout);
     }
   }, [
     sessionId,

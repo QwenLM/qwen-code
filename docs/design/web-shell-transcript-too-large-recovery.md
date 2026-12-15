@@ -125,6 +125,11 @@ is React 18/19 compatible, and keeps touch targets >= 44px. It renders only when
    measurement `maxBytes` caps) and uses a measured-size caption.
 2. When the daemon supports `session_transcript_compact` and the error is not
    `retryable` and the dimension is not `replay`:
+   - A read-only pane never offers compaction: it rewrites the persisted
+     transcript. The card still renders with its export and reopen actions.
+   - The compact POST carries a caller-owned 120 s deadline signal, so the REST
+     bridge's 30 s default does not cut off a lossless rewrite of a >1 GiB
+     transcript.
    - A standalone/Live connection never borrows the provider workspace cwd, so
      reopen does not pass a workspace cwd alongside its `sessionContext` and
      compact uses the primary route; workspace-scoped sessions still use the

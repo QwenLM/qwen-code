@@ -112,6 +112,7 @@ afterEach(() => {
 
 async function mount(
   language: WebShellLanguage = 'en',
+  readOnly = false,
 ): Promise<HTMLDivElement> {
   await loadLanguage(language);
   container = document.createElement('div');
@@ -122,6 +123,7 @@ async function mount(
       <I18nProvider language={language}>
         <TranscriptTooLargeNotice
           connection={state.connection as unknown as DaemonConnectionState}
+          readOnly={readOnly}
         />
       </I18nProvider>,
     );
@@ -160,6 +162,14 @@ describe('TranscriptTooLargeNotice', () => {
     expect(query('transcript-too-large-compact')?.textContent).toContain(
       'Compact losslessly & reopen',
     );
+    expect(query('transcript-too-large-reopen')).not.toBeNull();
+  });
+
+  it('hides the compact action in a read-only pane and keeps the escape actions', async () => {
+    await mount('en', true);
+    expect(query('transcript-too-large-notice')).not.toBeNull();
+    expect(query('transcript-too-large-compact')).toBeNull();
+    expect(query('transcript-too-large-download')).not.toBeNull();
     expect(query('transcript-too-large-reopen')).not.toBeNull();
   });
 
@@ -334,6 +344,13 @@ describe('TranscriptTooLargeNotice', () => {
         workspaceCwd: '/ws',
       }),
     );
+    const compactArgs = state.compactMock.mock.calls[0]?.[0] as
+      | { signal?: AbortSignal }
+      | undefined;
+    // Without a caller signal the REST bridge inherits its 30 s default, which
+    // a >1 GiB lossless rewrite can exceed.
+    expect(compactArgs?.signal).toBeInstanceOf(AbortSignal);
+    expect(compactArgs?.signal?.aborted).toBe(false);
     // The before/after feedback renders immediately; the reopen is held briefly
     // so the result is readable before the card unmounts.
     expect(query('transcript-too-large-compacted')?.textContent).toContain(

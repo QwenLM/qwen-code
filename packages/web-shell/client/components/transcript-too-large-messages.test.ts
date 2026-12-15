@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { getTranslator } from '../i18n';
 import { ZH } from '../i18n-zh-cn';
@@ -18,7 +20,15 @@ import {
   TRANSCRIPT_TOO_LARGE_MESSAGES_RU,
   TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
 } from './transcript-too-large-messages';
+import * as catalog from './transcript-too-large-messages';
 import * as stub from './transcript-too-large-messages.transcript-stub';
+
+const CONFIG_PATH = fileURLToPath(
+  new URL('../../vite.lib.config.ts', import.meta.url),
+);
+const MODULE = './client/components/transcript-too-large-messages.ts';
+const STUB =
+  './client/components/transcript-too-large-messages.transcript-stub.ts';
 
 const KEYS = Object.keys(TRANSCRIPT_TOO_LARGE_MESSAGES_EN);
 
@@ -59,19 +69,18 @@ describe('transcript-too-large catalog parity', () => {
     }
   });
 
-  it('keeps one empty transcript stub per real catalog export', () => {
-    expect(Object.keys(stub).sort()).toEqual(
-      [
-        'TRANSCRIPT_TOO_LARGE_MESSAGES_AR',
-        'TRANSCRIPT_TOO_LARGE_MESSAGES_EN',
-        'TRANSCRIPT_TOO_LARGE_MESSAGES_RU',
-        'TRANSCRIPT_TOO_LARGE_MESSAGES_ZH',
-        'TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW',
-      ].sort(),
-    );
+  it('keeps one empty transcript stub per real catalog export and registers it in vite.lib.config.ts', () => {
+    expect(Object.keys(stub).sort()).toEqual(Object.keys(catalog).sort());
+    expect(Object.keys(stub).length).toBeGreaterThan(0);
     for (const value of Object.values(stub)) {
       expect(value).toEqual({});
     }
+    const configSource = readFileSync(CONFIG_PATH, 'utf8').replace(
+      /^\s*\/\/.*$/gm,
+      '',
+    );
+    expect(configSource).toContain(`'${MODULE}'`);
+    expect(configSource).toContain(`'${STUB}'`);
   });
 
   it('translates every key away from English and keeps zh-TW traditional', () => {

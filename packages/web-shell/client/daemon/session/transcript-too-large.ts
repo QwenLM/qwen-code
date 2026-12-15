@@ -29,7 +29,7 @@ export interface TranscriptTooLargeInfo {
   measuredBytes?: number;
   dimension?: TranscriptTooLargeDimension;
   retryable?: boolean;
-  /** Raw daemon message, kept as a last-resort display fallback. */
+  /** Raw daemon message, retained for diagnostics and test fixtures. */
   message: string;
 }
 
