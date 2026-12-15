@@ -545,9 +545,7 @@ export function MemoryDialog({ onClose }: MemoryDialogProps) {
         })}
       </Box>
 
-      {/* Shares a single margin with the hint: the dialog region is capped to
-          dialogHeight with overflow hidden, so an extra row clips the border. */}
-      <Box flexDirection="column">
+      <Box marginTop={1} flexDirection="column">
         <Text color={theme.text.secondary}>{getMemoryAdvisoryNotice()}</Text>
         <Text color={theme.text.secondary}>
           {t('Enter to confirm · Esc to cancel')}
