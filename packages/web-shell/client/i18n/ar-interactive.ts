@@ -2590,6 +2590,56 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
+  'sidebar.sessionPrActionsMenu': 'إجراءات PR',
+  'sidebar.sessionPrActionsMenuFor': (v) =>
+    `إجراءات PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranch': 'تحديث الفرع',
+  'sidebar.sessionPrUpdatingBranch': 'جارٍ التحديث…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `تحديث فرع PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranchConflictHint':
+    'قم بحل تعارضات الدمج محليًا أولاً',
+  'sidebar.sessionPrUpdateBranchSucceeded': 'تم تحديث الفرع.',
+  'sidebar.sessionPrUpdateBranchFailed': 'فشل تحديث الفرع.',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `تحديث فرع PR رقم ${v?.['number'] ?? ''}؟`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    'سيؤدي دمج الفرع الأساسي على GitHub إلى تشغيل CI جديد وقد يُلغي الموافقات الحالية حسب قواعد المستودع.',
+  'sidebar.sessionPrUpdateBranchConfirmAction': 'تحديث الفرع',
+  'sidebar.sessionPrDismissReview': 'رفض طلب التعديل…',
+  'sidebar.sessionPrDismissReviewMenu': 'رفض طلبات التعديل…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `رفض طلبات التعديل على PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewDesc':
+    'اختر المراجعات المانعة لرفضها وأدخل سببًا يُسجّل على GitHub.',
+  'sidebar.sessionPrDismissReviewLoading': 'جارٍ تحميل المراجعات المانعة…',
+  'sidebar.sessionPrDismissReviewLoadFailed': 'تعذر تحميل المراجعات المانعة.',
+  'sidebar.sessionPrDismissReviewRetry': 'إعادة المحاولة',
+  'sidebar.sessionPrDismissReviewEmpty':
+    'لا توجد مراجعات نشطة تطلب تعديلات على هذا PR.',
+  'sidebar.sessionPrDismissReviewTerminal': 'لم يعد هذا PR مفتوحًا.',
+  'sidebar.sessionPrDismissReviewTruncated': 'عرض أحدث 50 مراجعة ذات قرار.',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `إيداع قديم ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `الإيداع الحالي ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `التنفيذ بصفتك @${v?.['login'] ?? ''} على GitHub`,
+  'sidebar.sessionPrDismissReviewReasonLabel': 'سبب الرفض',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder':
+    'اشرح سبب رفض طلب التعديل…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': 'تمت المعالجة في أحدث إيداع',
+  'sidebar.sessionPrDismissReviewPresetOutdated': 'المراجعة أصبحت قديمة',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking': 'لم تعد تمنع الدمج',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    `رفض ${v?.['count'] ?? 0} مراجعة`,
+  'sidebar.sessionPrDismissReviewSubmitting': 'جارٍ الرفض…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    `تم رفض ${v?.['count'] ?? 0} مراجعة.`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `تم رفض ${v?.['dismissed'] ?? 0} وفشل ${v?.['failed'] ?? 0}.`,
+  'sidebar.sessionPrDismissReviewFailed': 'فشل رفض المراجعة.',
+  'sidebar.sessionPrActionCancel': 'إلغاء',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `الفحوصات معلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
