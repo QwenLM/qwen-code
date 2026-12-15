@@ -457,6 +457,29 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
+  it.each(WEB_SHELL_LANGUAGES)(
+    'localizes empty panel states in %s',
+    async (language) => {
+      const { lazyCatalogs } =
+        await vi.importActual<typeof import('./i18n-catalogs.js')>(
+          './i18n-catalogs.js',
+        );
+      const catalog = await lazyCatalogs.get(language)?.();
+      for (const key of [
+        'sessionsOverview.empty',
+        'sessionsOverview.noData',
+        'changeOverview.emptyUncommitted',
+      ]) {
+        const text = getTranslator(language)(key);
+        expect(text).not.toBe(key);
+        if (language !== 'en') {
+          expect(catalog?.[key]).toBe(text);
+          expect(text).not.toBe(getTranslator('en')(key));
+        }
+      }
+    },
+  );
+
   it('keeps every change-overview translation in both locales', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');
