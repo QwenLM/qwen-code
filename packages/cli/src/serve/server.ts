@@ -2914,6 +2914,7 @@ export function createServeApp(
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !trusted,
       workspaceTrusted: trusted,
+      preserveInvalidWorkspaceSettings: true,
     });
     const scope =
       writeScope ?? getModelProvidersOwnerScope(settings) ?? SettingScope.User;

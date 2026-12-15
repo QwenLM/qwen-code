@@ -357,12 +357,17 @@ export function createExtensionsController(
     const settings = loadSettings(
       workspaceDir,
       workspaceTrusted === undefined
-        ? { skipLoadEnvironment: true, consumeCorruptionEnvVars: false }
+        ? {
+            skipLoadEnvironment: true,
+            consumeCorruptionEnvVars: false,
+            preserveInvalidWorkspaceSettings: true,
+          }
         : {
             skipLoadEnvironment: true,
             skipWorkspaceSettings: !workspaceTrusted,
             workspaceTrusted,
             consumeCorruptionEnvVars: false,
+            preserveInvalidWorkspaceSettings: true,
           },
     ).merged;
     // `deps.env` is the bound runtime's LIVE env delegate: every read goes
@@ -1257,6 +1262,7 @@ export function createExtensionsController(
           : loadSettings(boundWorkspace, {
               skipLoadEnvironment: true,
               consumeCorruptionEnvVars: false,
+              preserveInvalidWorkspaceSettings: true,
             }).merged;
       const trusted =
         trustedFromDeps ??
@@ -1278,6 +1284,7 @@ export function createExtensionsController(
               consumeCorruptionEnvVars: false,
               skipWorkspaceSettings: true,
               workspaceTrusted: false,
+              preserveInvalidWorkspaceSettings: true,
             }).merged;
       const locale = resolveExtensionLocale(mergedSettings);
       if (

@@ -516,6 +516,7 @@ const buildExtensionSkillStates = (
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !runtime.trusted,
       workspaceTrusted: runtime.trusted,
+      preserveInvalidWorkspaceSettings: true,
     }),
   );
   const parentEnabled =

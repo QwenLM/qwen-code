@@ -5181,6 +5181,7 @@ async function runQwenServeImpl(
           skipLoadEnvironment: true,
           skipWorkspaceSettings: !trustedWorkspace,
           workspaceTrusted: trustedWorkspace,
+          preserveInvalidWorkspaceSettings: true,
         },
       );
     } catch (err) {

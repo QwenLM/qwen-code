@@ -237,6 +237,35 @@ describe('buildHooksStateWrites', () => {
     ).toEqual([]);
   });
 
+  it('refuses an enable when another scope holds a same-key sibling name', () => {
+    const userHook = {
+      type: 'command',
+      command: 'echo shared',
+      name: 'user-name',
+    };
+    const projectHook = {
+      type: 'command',
+      command: 'echo shared',
+      name: 'project-name',
+    };
+    const sharedKey = computeHookKey('PreToolUse', undefined, userHook);
+    writeUserSettings({
+      hooks: { PreToolUse: [{ hooks: [userHook] }] },
+    });
+    writeWorkspaceSettings({
+      hooks: {
+        disabled: ['project-name'],
+        PreToolUse: [{ hooks: [projectHook] }],
+      },
+    });
+    expect(() =>
+      buildHooksStateWrites(load(), {
+        scope: SettingScope.User,
+        enable: [sharedKey],
+      }),
+    ).toThrow(/disabled in a different scope/);
+  });
+
   it('keeps a same-key sibling name entry on enable', () => {
     const userHook = {
       type: 'command',

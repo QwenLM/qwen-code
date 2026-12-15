@@ -104,6 +104,7 @@ function isKeyDisabledReason(reason?: string): boolean {
 function canToggle(hook: DaemonHookEntry) {
   if (hook.source === 'session' || hook.ambiguous || !hook.hookKey)
     return false;
+  if (hook.disabledReason === 'autoMuted') return true;
   if (hook.enabled) return !hook.disabledScopes?.length;
   return (
     isKeyDisabledReason(hook.disabledReason) &&
@@ -369,7 +370,7 @@ export function WorkspaceHooksDialog({
   const canToggleHere = useCallback(
     (hook: DaemonHookEntry) =>
       canToggle(hook) &&
-      (hook.enabled
+      (hook.disabledReason === 'autoMuted' || hook.enabled
         ? scopeWritable(hookWriteScope(hook))
         : (hook.disabledScopes ?? []).every(
             (scope) => writable(scope) && scopeWritable(scope),
@@ -732,7 +733,8 @@ export function WorkspaceHooksDialog({
                   <div className="flex items-center gap-2">
                     {hook.source !== 'session' &&
                     (hook.enabled ||
-                      isKeyDisabledReason(hook.disabledReason)) ? (
+                      isKeyDisabledReason(hook.disabledReason) ||
+                      hook.disabledReason === 'autoMuted') ? (
                       <Switch
                         size="sm"
                         checked={hook.enabled}
@@ -745,7 +747,7 @@ export function WorkspaceHooksDialog({
                         title={t('workspaceHooks.reinjectNote')}
                         onCheckedChange={(next) =>
                           void runAction(async (write) => {
-                            if (!next)
+                            if (!next || hook.disabledReason === 'autoMuted')
                               return write({
                                 scope: hookWriteScope(hook),
                                 disable: [hook.hookKey!],

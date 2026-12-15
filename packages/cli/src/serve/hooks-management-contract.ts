@@ -150,6 +150,54 @@ function commandWords(command: string): string[] {
   return words;
 }
 
+const PLATFORM_SHELL_NO_ARG_SHORT_FLAGS = /^[+-][aefhmnuvxlp]+$/;
+const PLATFORM_SHELL_NO_ARG_LONG_FLAGS = new Set([
+  '--noprofile',
+  '--norc',
+  '--posix',
+  '--login',
+  '--restricted',
+  '--verbose',
+]);
+const PLATFORM_PYTHON_NO_ARG_SHORT_FLAGS = /^-[BEIOsSuvqP]+$/;
+const PLATFORM_NODE_NO_ARG_FLAGS = new Set([
+  '--experimental-strip-types',
+  '--no-warnings',
+  '--enable-source-maps',
+  '--trace-warnings',
+  '--preserve-symlinks',
+  '--expose-gc',
+  '--no-deprecation',
+]);
+const PLATFORM_NODE_VALUE_FLAGS = new Set([
+  '-r',
+  '--require',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '--env-file',
+]);
+const PLATFORM_POWERSHELL_NO_ARG_FLAGS = new Set([
+  '-noprofile',
+  '-noninteractive',
+  '-nologo',
+  '-nop',
+  '-sta',
+  '-mta',
+  '-noexit',
+]);
+const PLATFORM_POWERSHELL_VALUE_FLAGS = new Set([
+  '-executionpolicy',
+  '-ep',
+  '-windowstyle',
+  '-workingdirectory',
+  '-wd',
+  '-outputformat',
+  '-of',
+  '-inputformat',
+  '-if',
+]);
+
 function platformScriptArg(
   interpreter: string,
   args: readonly string[],
@@ -176,8 +224,72 @@ function platformScriptArg(
       ) {
         return undefined;
       }
+      if (PLATFORM_POWERSHELL_NO_ARG_FLAGS.has(flag)) continue;
+      if (PLATFORM_POWERSHELL_VALUE_FLAGS.has(flag)) {
+        i++;
+        continue;
+      }
+      if (flag.startsWith('-') || flag.startsWith('/')) return undefined;
+      return args[i];
     }
-    return interpreterScript(args, false);
+    return undefined;
+  }
+  if (base === 'bash' || base === 'sh' || base === 'zsh' || base === 'dash') {
+    let afterDoubleDash = false;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (afterDoubleDash) return arg;
+      if (arg === '--') {
+        afterDoubleDash = true;
+        continue;
+      }
+      if (!arg.startsWith('-') && !arg.startsWith('+')) return arg;
+      if (arg === '-o' || arg === '+o') {
+        i++;
+        continue;
+      }
+      if (
+        PLATFORM_SHELL_NO_ARG_SHORT_FLAGS.test(arg) ||
+        PLATFORM_SHELL_NO_ARG_LONG_FLAGS.has(arg)
+      ) {
+        continue;
+      }
+      return undefined;
+    }
+    return undefined;
+  }
+  if (base === 'python' || base === 'python3') {
+    for (const arg of args) {
+      if (!arg.startsWith('-')) return arg;
+      if (PLATFORM_PYTHON_NO_ARG_SHORT_FLAGS.test(arg)) continue;
+      return undefined;
+    }
+    return undefined;
+  }
+  if (base === 'node') {
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (!arg.startsWith('-')) return arg;
+      if (
+        arg === '--inspect' ||
+        arg === '--inspect-brk' ||
+        arg.startsWith('--inspect=') ||
+        arg.startsWith('--inspect-brk=') ||
+        PLATFORM_NODE_NO_ARG_FLAGS.has(arg) ||
+        arg.startsWith('--require=') ||
+        arg.startsWith('--import=') ||
+        arg.startsWith('--loader=') ||
+        arg.startsWith('--env-file=')
+      ) {
+        continue;
+      }
+      if (PLATFORM_NODE_VALUE_FLAGS.has(arg)) {
+        i++;
+        continue;
+      }
+      return undefined;
+    }
+    return undefined;
   }
   if (!INTERPRETER_RE.test(interpreter)) return undefined;
   return interpreterScript(args, SHELL_INTERPRETER_RE.test(interpreter));

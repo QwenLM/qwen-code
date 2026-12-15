@@ -303,6 +303,7 @@ export function createDaemonWorkspaceService(
       skipLoadEnvironment: skipLoadEnvironment || !workspaceTrusted,
       skipWorkspaceSettings: !workspaceTrusted,
       workspaceTrusted,
+      preserveInvalidWorkspaceSettings: true,
     });
   };
   const assertActiveGeneration = () => assertGenerationOpen?.();

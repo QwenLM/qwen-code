@@ -477,6 +477,31 @@ describe('WorkspaceHooksDialog management', () => {
     });
   });
 
+  it('offers a working switch for an auto-muted project hook without disabledScopes', async () => {
+    await renderDialog(
+      statusWith([
+        {
+          ...projectHook,
+          enabled: false,
+          disabledReason: 'autoMuted',
+          disabledScopes: undefined,
+          muteMessage: 'Last error: failed',
+          health: { status: 'broken', code: 'missing_executable' },
+        },
+      ]),
+    );
+    expect(container.textContent).toContain('Auto-muted after failures');
+    const toggle = findSwitch('Enable hook');
+    expect(toggle.hasAttribute('disabled')).toBe(false);
+    await act(async () => toggle.click());
+    await vi.waitFor(() => {
+      expect(updateWorkspaceHooksStateQualified).toHaveBeenCalledWith({
+        scope: 'workspace',
+        disable: ['v1:PreToolUse:Bash:proj'],
+      });
+    });
+  });
+
   it('enables a key-disabled hook and routes user hooks to the primary surface', async () => {
     await renderDialog(
       statusWith([

@@ -597,51 +597,52 @@ describe('checkHookHealth (read-only static)', () => {
       process.platform === 'win32'
         ? '/usr/local/bin/hook.ps1'
         : 'C:\\hooks\\x.ps1';
-    const shellCommands =
-      process.platform === 'win32'
-        ? [
-            `powershell -File ${foreign}`,
-            `bash ${foreign}`,
-            `cmd /c ${foreign}`,
-          ]
-        : [
-            `powershell -File ${foreign}`,
-            `bash ${foreign}`,
-            `sh "${foreign}"`,
-            `cmd /c "${foreign}"`,
-          ];
+    const shellCommands = [
+      `powershell -File ${foreign}`,
+      `bash ${foreign}`,
+      `bash -e ${foreign}`,
+      `bash -l ${foreign}`,
+      `sh -e ${foreign}`,
+      `bash --noprofile ${foreign}`,
+      `node --no-warnings ${foreign}`,
+      `node --require helper.js ${foreign}`,
+      `cmd /c ${foreign}`,
+      ...(process.platform === 'win32'
+        ? []
+        : [`sh "${foreign}"`, `cmd /c "${foreign}"`]),
+    ];
     for (const command of shellCommands) {
       expect(checkHookHealth({ type: 'command', command }, dir)).toMatchObject({
         status: 'broken',
         code: 'platform_path_mismatch',
       });
     }
-    expect(
-      checkHookHealth(
-        { type: 'command', command: 'bash', args: [foreign] },
-        dir,
-      ),
-    ).toMatchObject({
-      status: 'broken',
-      code: 'platform_path_mismatch',
-    });
+    for (const args of [[foreign], ['-e', foreign]]) {
+      expect(
+        checkHookHealth({ type: 'command', command: 'bash', args }, dir),
+      ).toMatchObject({
+        status: 'broken',
+        code: 'platform_path_mismatch',
+      });
+    }
     if (process.platform === 'win32') {
       expect(
         checkHookHealth({ type: 'command', command: 'cmd /c echo hi' }, dir),
       ).toEqual({ status: 'ok' });
     }
     fs.writeFileSync(path.join(dir, 'check.js'), '');
+    fs.writeFileSync(path.join(dir, 'run.sh'), '');
+    fs.chmodSync(path.join(dir, 'run.sh'), 0o755);
     const foreignArg =
       process.platform === 'win32' ? '/api/v1' : 'C:\\tmp\\out.json';
-    expect(
-      checkHookHealth(
-        {
-          type: 'command',
-          command: `node check.js --report ${foreignArg}`,
-        },
-        dir,
-      ),
-    ).toEqual({ status: 'ok' });
+    for (const command of [
+      `node check.js --report ${foreignArg}`,
+      `bash run.sh ${foreignArg}`,
+    ]) {
+      expect(checkHookHealth({ type: 'command', command }, dir)).toEqual({
+        status: 'ok',
+      });
+    }
     expect(
       checkHookHealth(
         {
