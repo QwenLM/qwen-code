@@ -63,8 +63,40 @@ case "$RPC_RETRY" in
 esac
 # The main lane's workspaces: the CLI, serve, and core suites.
 main_workspaces=('@qwen-code/qwen-code' '@qwen-code/serve' '@qwen-code/qwen-code-core')
-# The heap cap `npm run test:ci:workspaces` gives each workspace suite.
-workspace_node_options='--max-old-space-size=3072'
+# Self-hosted egress-proxy runners export NODE_USE_ENV_PROXY=1, causing Node 22
+# to emit `[UNDICI-EHPA]` on stderr for every child process and breaking suites
+# that assert exact stderr. Suppress only that experimental warning across all
+# lanes while avoiding duplication on nested invocations.
+raw_node_options="${NODE_OPTIONS:-}"
+base_node_options="$raw_node_options"
+case " ${base_node_options} " in
+  *" --disable-warning=UNDICI-EHPA "*) ;;
+  *) base_node_options="${base_node_options:+${base_node_options} }--disable-warning=UNDICI-EHPA" ;;
+esac
+# The heap cap `npm run test:ci:workspaces` gives each workspace suite. Keep
+# that cap authoritative and drop preload carriers from inherited options so a
+# runner's NODE_OPTIONS cannot replace the heap limit or inject preloads.
+ambient_node_options=()
+if [ -n "${raw_node_options}" ]; then
+  read -r -a inherited_options <<< "${raw_node_options}" || true
+  skip_next=false
+  for option in "${inherited_options[@]}"; do
+    if [ "${skip_next}" = true ]; then
+      skip_next=false
+      continue
+    fi
+    case "${option}" in
+      --max-old-space-size=* | --require=* | --import=* | --loader=* | --experimental-loader=* | -r=* | --disable-warning=UNDICI-EHPA) ;;
+      --max-old-space-size | --require | --import | --loader | --experimental-loader | -r) skip_next=true ;;
+      -r?*) ;;
+      *) ambient_node_options+=("${option}") ;;
+    esac
+  done
+fi
+workspace_node_options='--max-old-space-size=3072 --disable-warning=UNDICI-EHPA'
+if ((${#ambient_node_options[@]} > 0)); then
+  workspace_node_options="${ambient_node_options[*]} ${workspace_node_options}"
+fi
 
 # Half a Vitest worker cap, at least 1; 2 where the cap is unset or not a count.
 half_cap() {
@@ -351,7 +383,7 @@ if [ "${QWEN_CI_WORKSPACE:-}" = 'packages/web-shell' ]; then
   if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
     scripts_args+=(--reporter=default --reporter=junit --outputFile.junit=scripts/tests/junit.xml)
   fi
-  run_suite npm run test:scripts:unit -- \
+  NODE_OPTIONS="$base_node_options" run_suite npm run test:scripts:unit -- \
     scripts/tests/export-transcript-document-template.test.js \
     scripts/tests/transcript-css-entry-filter.test.js \
     scripts/tests/export-html-import-meta-guard.test.js \
@@ -431,13 +463,13 @@ unset SIDE_LANE_LOG
   standalone_rc=0
   # A sharded run skips it on every shard but one.
   if [ -z "${QWEN_CI_SKIP_STANDALONE_RUNTIMES:-}" ]; then
-    npm run test:standalone:runtimes:ci
+    NODE_OPTIONS="$base_node_options" npm run test:standalone:runtimes:ci
     standalone_rc=$?
   fi
   if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
     suite_args+=(--reporter=default --reporter=junit --outputFile.junit=scripts/tests/junit.xml)
   fi
-  VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
+  NODE_OPTIONS="$base_node_options" VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
     run_suite npm run test:scripts:unit -- "${suite_args[@]}"
   scripts_rc=$?
   for lane_rc in "$workspaces_rc" "$standalone_rc" "$scripts_rc"; do

@@ -737,6 +737,7 @@ export type {
   DaemonGeneratedUiStateWriteResult,
   DaemonMcpAppToolResult,
   DaemonSessionAgentTaskStatus,
+  DaemonSessionMonitorRecentEvent,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
@@ -773,6 +774,12 @@ export type {
   DaemonSessionSearchResult,
 } from './types.js';
 export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+  ManagedLocalOpsWorkerItem,
+} from './managed-local-ops-types.js';
+export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
   DaemonSessionSearchStreamHit,
@@ -808,8 +815,10 @@ export type {
   DaemonPendingUserQuestionInteraction,
   DaemonSessionState,
   DaemonSessionSummary,
+  DaemonSessionShellChildProcess,
   DaemonSessionShellTaskRuntime,
   DaemonSessionShellTaskStatus,
+  DaemonSessionTaskRuntimeOptions,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionCancelableTaskKind,
   DaemonSessionScheduledTaskStatus,
@@ -845,6 +854,7 @@ export type {
   DaemonLogIssue,
   DaemonLogMode,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonUpdateStatus,
   DaemonStatusReportDetail,
   DaemonStatusReportIssue,
