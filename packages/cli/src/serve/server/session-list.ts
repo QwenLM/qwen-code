@@ -1167,6 +1167,16 @@ function mergeLiveSessionSummary(
     } else {
       merged.worktree = worktree;
     }
+    // Both surfaces publish the dependency list, so the durable owner picked
+    // above has to win on the nested copy too. Otherwise one row can name two
+    // different upstreams and a consumer reading `worktree` renders a link the
+    // sidecar says was cleared.
+    if (merged.dependsOnSessionIds !== undefined) {
+      merged.worktree = {
+        ...merged.worktree,
+        dependsOnSessionIds: merged.dependsOnSessionIds,
+      };
+    }
   }
   // Work in flight supersedes the persisted cut-off evidence: the running
   // turn owns the transcript tail now, so a fresh catalog read of a running

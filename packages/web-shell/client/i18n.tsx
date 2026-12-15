@@ -1259,6 +1259,7 @@ const EN: Messages = {
   'hooks.executions': 'Runs',
   'hooks.blocked': 'Blocked',
   'hooks.unsuccessful': 'Failed',
+  'hooks.count': (v) => String(v?.count ?? 0),
   'hooks.duration': 'Total time',
   'hooks.compactSummary': (v) =>
     `${v?.executions ?? 0} runs · ${v?.blocked ?? 0} blocked · ${v?.unsuccessful ?? 0} failed · ${v?.duration ?? '—'}`,
