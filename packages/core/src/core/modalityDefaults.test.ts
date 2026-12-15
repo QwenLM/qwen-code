@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { invalidateModelCatalog } from '../models/model-catalog.js';
 import {
   defaultModalities,
+  isQwen4NativeEffortModel,
   isQwenFamilyWireModel,
   isTieredEffortWireModel,
 } from './modalityDefaults.js';
@@ -413,5 +414,22 @@ describe('isTieredEffortWireModel', () => {
         disableField: 'reasoning_effort',
       }),
     ).toBe(true);
+  });
+});
+
+describe('isQwen4NativeEffortModel', () => {
+  it('matches qwen4-max and qwen4-35b variants case-insensitively', () => {
+    expect(isQwen4NativeEffortModel('qwen4-max')).toBe(true);
+    expect(isQwen4NativeEffortModel('Qwen4-Max-2026-10-01')).toBe(true);
+    expect(isQwen4NativeEffortModel('qwen4-35b-a3b')).toBe(true);
+    expect(isQwen4NativeEffortModel('Qwen4-35B-A3B-Q4_K_M')).toBe(true);
+  });
+
+  it('rejects other qwen4 routes, legacy tiered models, and non-qwen ids', () => {
+    expect(isQwen4NativeEffortModel('qwen4')).toBe(false);
+    expect(isQwen4NativeEffortModel('qwen4-plus')).toBe(false);
+    expect(isQwen4NativeEffortModel('qwen3.8-max')).toBe(false);
+    expect(isQwen4NativeEffortModel('company-qwen4-35b-a3b')).toBe(false);
+    expect(isQwen4NativeEffortModel(undefined)).toBe(false);
   });
 });
