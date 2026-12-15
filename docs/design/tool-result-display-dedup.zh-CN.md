@@ -149,7 +149,11 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
 信封降级为缺失展示，并通过 `validateTranscriptRecord` 的诊断通道报告非
 致命 `corrupt_tool_result_display` 诊断（warning，
 `affectsCompleteness: false`），而不是把信封对象泄漏给渲染器（同构编解码器
-避免本应为回调注入的 Node 专属 `debugLogger`）。
+避免本应为回调注入的 Node 专属 `debugLogger`）。本地校验把该诊断视为非致命
+并只丢弃损坏的展示；Managed 读取围栏（`validateManagedReaderFacingRecord`）
+会拒绝任何带诊断的记录，因此 Managed 正文中的损坏信封会让该次投影显式失败。
+Managed 写入方从不产生信封（见上方 sink 守卫），所以走到这条路径需要正文本身
+已损坏或为外来记录。
 
 分页选择按物理分片字节计预算，而还原信封会返回大得多的记录。因此当页内含
 已还原信封时，读取器按还原后的序列化字节计账
@@ -233,7 +237,7 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
   （−57.4%）；1 517 / 4 230 条记录被信封化；全部 1 517 条无损往返。
 - 真实会话 `dc315aa3`（926 MiB）：`tool_result` 行 47.42 → 23.07 MiB
   （−51.4%）；1 135 / 4 516 条记录被信封化；全部 1 135 条无损往返。
-- 单元：26 个编解码器测试、4 个还原分页预算测试、fork 再瘦身与 OpenTUI
+- 单元：27 个编解码器测试、4 个还原分页预算测试、fork 再瘦身与 OpenTUI
   还原测试，加上记录器、读取器、native-select、回放、洞察、虚拟子代理套件
   ——全部通过。移除解压上限、破坏 base64 多分块循环、移除分页还原字节预算、
   移除 fork 再瘦身四组变异均被测试杀死（4/4）。

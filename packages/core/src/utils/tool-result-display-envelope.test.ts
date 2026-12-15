@@ -4,9 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
+
+const inflateOptions = vi.hoisted(() => ({
+  outLengths: [] as Array<number | undefined>,
+}));
+
+vi.mock('fflate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fflate')>();
+  return {
+    ...actual,
+    inflateSync: (
+      data: Uint8Array,
+      opts?: Parameters<typeof actual.inflateSync>[1],
+    ) => {
+      inflateOptions.outLengths.push(opts?.out?.length);
+      return actual.inflateSync(data, opts);
+    },
+  };
+});
 import {
   isToolResultDisplayEnvelope,
   slimToolResultDisplay,
@@ -238,6 +256,27 @@ describe('restoreToolResultDisplayEnvelope', () => {
     expect(restored.toolCallResult.resultDisplay).toBeUndefined();
     expect(errors).toEqual([
       'inflated display payload exceeds the size ceiling',
+    ]);
+  });
+
+  it('pins the ceiling+1 scratch buffer passed to fflate inflateSync', () => {
+    inflateOptions.outLengths.length = 0;
+    const text = 'bounded '.repeat(2000);
+    const record = {
+      toolCallResult: {
+        resultDisplay: {
+          $qwenDisplayEnvelope: 1,
+          enc: 'deflate',
+          data: deflateRawSync(
+            Buffer.from(JSON.stringify(text), 'utf8'),
+          ).toString('base64'),
+        },
+      },
+    };
+    const restored = restoreToolResultDisplayEnvelope(record);
+    expect(restored.toolCallResult.resultDisplay).toBe(text);
+    expect(inflateOptions.outLengths).toEqual([
+      TOOL_RESULT_DISPLAY_ENVELOPE_MAX_BYTES + 1,
     ]);
   });
 

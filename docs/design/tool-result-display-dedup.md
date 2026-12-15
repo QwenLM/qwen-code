@@ -173,6 +173,11 @@ display and reports a non-fatal `corrupt_tool_result_display` diagnostic
 (warning, `affectsCompleteness: false`) through `validateTranscriptRecord`'s
 diagnostics channel rather than leaking the envelope object to a renderer (the
 isomorphic codec avoids Node-only `debugLogger` and stays callback-injected).
+Local validation treats that diagnostic as non-fatal and drops only the corrupt
+display; the Managed reader fence (`validateManagedReaderFacingRecord`) rejects
+any record with diagnostics, so a corrupt envelope inside a Managed body fails
+that projection loudly. Managed writers never emit envelopes (the sink guard
+above), so reaching this path requires a corrupted or foreign Managed body.
 
 Page selection budgets physical segment bytes, while restoring envelopes
 returns much larger records. The reader therefore tracks restored serialized
@@ -276,7 +281,7 @@ byte-exact with respect to everything the disk ever stored.
   (−57.4%); 1 517 / 4 230 records enveloped; all 1 517 round-trip losslessly.
 - Real session `dc315aa3` (926 MiB): `tool_result` lines 47.42 → 23.07 MiB
   (−51.4%); 1 135 / 4 516 records enveloped; all 1 135 round-trip losslessly.
-- Unit: 26 codec tests, 4 restored-page-budget tests, the fork re-slim and
+- Unit: 27 codec tests, 4 restored-page-budget tests, the fork re-slim and
   OpenTUI restore tests, plus recorder, reader, native-select, replay, insight
   and virtual-subagent suites — all pass. Mutations removing the inflate cap,
   breaking the multi-chunk base64 loop, removing restored-byte page budgeting,
