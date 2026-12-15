@@ -141,3 +141,38 @@ export function summarizeTrajectory(trajectory: Trajectory): TrajectorySummary {
   }
   return summary;
 }
+
+export interface TrajectorySummarySupplement {
+  readonly mainRequestMs?: number;
+  readonly requestCount?: number;
+  readonly requestFailures?: number;
+  readonly tokens?: NonNullable<TrajectorySummary['tokens']>;
+}
+
+export function applyTrajectorySummarySupplement(
+  base: TrajectorySummary,
+  supplement: TrajectorySummarySupplement | undefined,
+  enabled: boolean,
+): TrajectorySummary {
+  if (!enabled || !supplement) return base;
+  const useAggregateRequests =
+    supplement.requestCount !== undefined &&
+    supplement.requestCount > base.requestCount;
+  return {
+    ...base,
+    ...(useAggregateRequests
+      ? {
+          requestCount: supplement.requestCount!,
+          ...(supplement.mainRequestMs !== undefined
+            ? { mainRequestMs: supplement.mainRequestMs }
+            : {}),
+          ...(supplement.requestFailures !== undefined
+            ? { requestFailures: supplement.requestFailures }
+            : {}),
+        }
+      : {}),
+    ...(base.tokens === undefined && supplement.tokens !== undefined
+      ? { tokens: supplement.tokens }
+      : {}),
+  };
+}
