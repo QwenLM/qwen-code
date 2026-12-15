@@ -29,6 +29,7 @@ import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-me
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
+import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_RU } from './daemon/session/worktree-lock-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
@@ -77,5 +78,6 @@ export const RU: Messages = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,
   ...OVERVIEW_MESSAGES_RU,
   ...DAEMON_OPS_MESSAGES_RU,
+  ...MONITOR_MESSAGES_RU,
   ...WORKTREE_LOCK_MESSAGES_RU,
 };
