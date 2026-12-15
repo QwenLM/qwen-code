@@ -16,7 +16,11 @@ import * as os from 'node:os';
 // Mock @qwen-code/qwen-code-core to avoid the undici dependency chain.
 // This is required so @qwen-code/acp-bridge/status can load (it imports
 // SkillError from core).
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { clampReasoningEffort } = await import(
+    '@qwen-code/qwen-code-core/core/reasoning-effort.js'
+  );
+
   class SkillError extends Error {
     code: string;
     constructor(message: string, code: string) {
@@ -69,9 +73,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     },
     REASONING_EFFORT_TIERS: ['low', 'medium', 'high', 'xhigh', 'max'],
     getGptReasoningCapabilities: vi.fn(() => undefined),
-    clampReasoningEffort: (
-      await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
-    ).clampReasoningEffort,
+    clampReasoningEffort,
     DEFAULT_STOP_HOOK_BLOCK_CAP: 5,
     DEFAULT_MAX_SUBAGENT_DEPTH: 5,
     DEFAULT_TOOL_OUTPUT_BATCH_BUDGET: 100_000,
