@@ -371,6 +371,7 @@ interface ChatEditorProps {
   contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
   welcomeComposer?: boolean;
+  renderFirstTasks?: (editor: EditorHandle) => ReactNode;
   /** Current context-window occupancy for the `contextUsage` toolbar ring. */
   tokenCount?: number;
   contextWindow?: number;
@@ -2178,6 +2179,7 @@ export const ChatEditor = memo(
       contextChipPlacement = 'toolbar',
       mobileControlsRow = false,
       welcomeComposer = false,
+      renderFirstTasks,
       tokenCount = 0,
       contextWindow = 0,
       contextUsageAlwaysVisible = false,
@@ -4940,6 +4942,20 @@ export const ChatEditor = memo(
         onDragOver={cancelShellFileDrag}
         onDrop={cancelShellFileDrag}
       >
+        {renderFirstTasks &&
+          welcomeComposer &&
+          !disabled &&
+          !isRunning &&
+          !composerPreparing &&
+          !core.submitBlocked &&
+          !core.shellMode &&
+          !core.hasContent &&
+          !core.hasAttachments &&
+          !core.composerTags.length &&
+          !core.getText() &&
+          !voiceActive &&
+          !fileUpload.uploads.length &&
+          renderFirstTasks(core.handle)}
         {fileUpload.uploads.length > 0 && (
           <div className={styles.uploadStrip} data-web-shell-upload-strip>
             {/* One live region per strip, fed only by terminal transitions:
