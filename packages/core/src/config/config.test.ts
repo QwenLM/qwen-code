@@ -10848,6 +10848,38 @@ describe('Server Config (config.ts)', () => {
     expect(largeIndex).toBeGreaterThan(smallIndex);
   });
 
+  it('counts multi-byte characters at a CJK-aware token rate in the context warning', () => {
+    const config = makeConfig({
+      userMemory: '中'.repeat(200),
+      ...smallWindow(),
+    });
+
+    expectWarning(config, ALWAYS_ON_CONTEXT);
+  });
+
+  it('names the contributors in the context warning and points at auto-memory when it dominates', async () => {
+    const config = makeConfig(smallWindow());
+    vi.mocked(loadServerHierarchicalMemory).mockResolvedValue(
+      memoryLoad({ memoryContent: 'short project rules', fileCount: 1 }),
+    );
+    vi.mocked(readAutoMemoryIndexWithStats).mockResolvedValueOnce(
+      mockAutoMemoryIndexRead(
+        '# Managed Auto-Memory Index\n\n' + 'remember this '.repeat(80),
+      ),
+    );
+
+    await config.refreshHierarchicalMemory();
+
+    const warning = config
+      .getWarnings()
+      .find((w) => w.includes(ALWAYS_ON_CONTEXT));
+    expect(warning).toMatch(/QWEN\.md context files: [\d,]+ tokens/);
+    expect(warning).toMatch(/auto-memory: [\d,]+ tokens/);
+    expect(warning).toContain(
+      'Most of it comes from auto-memory; prune or merge entries in the memory topic files.',
+    );
+  });
+
   it('refreshHierarchicalMemory should warn when always-loaded context is large for the model window', async () => {
     const config = makeConfig(smallWindow());
     vi.mocked(loadServerHierarchicalMemory).mockResolvedValueOnce(

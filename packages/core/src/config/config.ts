@@ -358,7 +358,7 @@ import {
   type ChatRecordingFailureListener,
   type ManagedSessionRecordWriter,
 } from '../services/chatRecordingService.js';
-import { CHARS_PER_TOKEN } from '../services/tokenEstimation.js';
+import { estimateTextTokens } from '../utils/request-tokenizer/textTokenizer.js';
 import {
   clearRuntimeStatus,
   writeRuntimeStatus,
@@ -5401,13 +5401,22 @@ export class Config {
     );
   }
 
-  private buildMemoryContextWarning(memoryContent: string): string | undefined {
+  private buildMemoryContextWarning(
+    contextFilesContent: string,
+    autoMemoryContent: string,
+  ): string | undefined {
     const contextWindowSize = this.getModelContextWindowSize();
-    if (!contextWindowSize || contextWindowSize <= 0 || !memoryContent) {
+    if (
+      !contextWindowSize ||
+      contextWindowSize <= 0 ||
+      (!contextFilesContent && !autoMemoryContent)
+    ) {
       return undefined;
     }
 
-    const estimatedTokens = Math.ceil(memoryContent.length / CHARS_PER_TOKEN);
+    const contextFileTokens = estimateTextTokens(contextFilesContent);
+    const autoMemoryTokens = estimateTextTokens(autoMemoryContent);
+    const estimatedTokens = contextFileTokens + autoMemoryTokens;
     const ratioTokens = Math.floor(
       contextWindowSize * MEMORY_CONTEXT_WARNING_RATIO,
     );
@@ -5427,11 +5436,15 @@ export class Config {
       thresholdTokens === ratioTokens
         ? windowClause
         : `${MEMORY_CONTEXT_WARNING_MAX_TOKENS.toLocaleString()} tokens — the smaller of that and ${windowClause}`;
+    const dominantAdvice =
+      autoMemoryTokens > contextFileTokens
+        ? ' Most of it comes from auto-memory; prune or merge entries in the memory topic files.'
+        : '';
     return (
       `Warning: Loaded always-on context (QWEN.md context files + auto-memory) uses about ` +
-      `${estimatedTokens.toLocaleString()} tokens, more than ${bound}. ` +
+      `${estimatedTokens.toLocaleString()} tokens (QWEN.md context files: ${contextFileTokens.toLocaleString()} tokens; auto-memory: ${autoMemoryTokens.toLocaleString()} tokens), more than ${bound}. ` +
       `Consider trimming long always-loaded context or moving details into ` +
-      `on-demand files.`
+      `on-demand files.${dominantAdvice}`
     );
   }
 
@@ -6248,11 +6261,8 @@ export class Config {
   getWarnings(): string[] {
     // Include the current catalog as well as the system memory policy.
     const memoryContextWarning = this.buildMemoryContextWarning(
-      [
-        this.getUserMemory(),
-        this.getAutoMemoryPrompt(),
-        this.getAutoMemoryContext(),
-      ]
+      this.getUserMemory(),
+      [this.getAutoMemoryPrompt(), this.getAutoMemoryContext()]
         .filter(Boolean)
         .join('\n\n'),
     );
