@@ -283,7 +283,10 @@
   flex-shrink: 0;
   padding: 1px 5px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   line-height: 1.2;
   color: var(--muted-foreground);
@@ -301,7 +304,10 @@
 
 .stopError {
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--error-color, var(--destructive, #b91c1c));
 }
 
@@ -380,7 +386,10 @@
   );
   color: var(--destructive, #b91c1c);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
