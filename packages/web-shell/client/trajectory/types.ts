@@ -38,7 +38,11 @@ export type TrajectoryEntry =
    * its counts sum into the previous round's. Reading the frame where it
    * arrived is what keeps each round's tokens on the round that spent them.
    */
-  | { kind: 'usage'; usage: DaemonTurnUsage };
+  | {
+      kind: 'usage';
+      usage: DaemonTurnUsage;
+      missingUsage?: 'input' | 'output' | 'both';
+    };
 
 /**
  * Recorded span of one row. Only values the daemon actually measured appear
@@ -92,6 +96,7 @@ export interface TrajectoryRequestRow extends TrajectoryRowBase {
   model?: string;
   /** Folded from the round's assistant block; absent when none carried it. */
   usage?: DaemonTurnUsage;
+  missingUsage?: 'input' | 'output' | 'both';
   recordId?: string;
   executionId?: string;
   responseId?: string;

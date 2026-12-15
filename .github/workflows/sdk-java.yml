@@ -1804,9 +1804,9 @@ jobs:
     # not its MySQL service. The rewritten-command arm delegates its own
     # cgroup root below. Each arm also runs when an earlier one failed.
     # Ceilings: 30 arms × 10 + the capped cgroup delegation × 10 + the
-    # PR-watch bound-session rig × 10 + MySQL setup × 10 = 330, plus
-    # 15 minutes for the remaining setup steps.
-    timeout-minutes: 345
+    # PR-watch bound-session rig × 10 + the managed-local serve smoke × 10 +
+    # MySQL setup × 10 = 340, plus 15 minutes for the remaining setup steps.
+    timeout-minutes: 355
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
       QWEN_E2E_EXTENSION_CGROUP_ROOT: '/sys/fs/cgroup/a3-command-rewrite-${{ github.run_id }}-${{ github.run_attempt }}'
@@ -1903,6 +1903,11 @@ jobs:
         run: >-
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
           -DskipTests package
+      - name: 'Run managed-local serve smoke E2E'
+        if: '${{ !cancelled() }}'
+        timeout-minutes: 10
+        run: >-
+          npm run test:e2e:managed-local-smoke
       # The arms need a server and its share tree. The hosted leg installs
       # them; a pool host stages the pinned image's binaries instead, never
       # its libc (#14416 and the fs.aio-nr budget), and passes the staged

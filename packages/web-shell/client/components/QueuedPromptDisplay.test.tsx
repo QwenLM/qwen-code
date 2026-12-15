@@ -197,14 +197,22 @@ describe('QueuedPromptDisplay', () => {
     const buttons = [...container.querySelectorAll('button')];
     expect(buttons).toHaveLength(2);
     expect(buttons.every((button) => !button.disabled)).toBe(true);
-    expect(container.textContent).not.toContain('插入');
+    expect(container.textContent).not.toContain(t('queue.insert'));
   });
 
-  it('shows an explicit insert action for a locally held message', () => {
-    const { container } = setup({
-      prompts: [{ id: 1, text: '等待主动插入' }],
+  it('keeps insert, delete and edit inline for a local prompt', () => {
+    const { container, handlers } = setup({
+      prompts: [{ id: 42, text: '等待处理' }],
     });
-    expect(container.textContent).toContain('插入');
+    const buttons = [...container.querySelectorAll('button')];
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+      t('queue.insert'),
+      t('queue.delete'),
+      t('queue.edit'),
+    ]);
+    expect(buttons[0]!.textContent).toBe('插队');
+    act(() => buttons[2]!.click());
+    expect(handlers.onEdit).toHaveBeenCalledExactlyOnceWith(42);
   });
 
   it('hides insert when mid-turn mutation is unavailable', () => {
