@@ -892,4 +892,27 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     expect(container!.innerHTML).not.toContain('\x1b');
     expect(container!.innerHTML).not.toContain('\u202e');
   });
+
+  it('escapes control and bidi characters in a remote-run chip title', () => {
+    mount(
+      <ComposerTaskChips
+        tasks={[
+          {
+            kind: 'remote-run',
+            id: 'run-remote',
+            label: 'Reviewer \x1b[31m \u202e',
+            status: 'running',
+          },
+        ]}
+        onSelectTask={vi.fn()}
+      />,
+    );
+    const chip = container!.querySelector<HTMLButtonElement>('button[title]')!;
+    expect(chip).not.toBeNull();
+    expect(chip.getAttribute('title')).toContain(
+      'Reviewer \\u001b[31m \\u202e',
+    );
+    expect(container!.innerHTML).not.toContain('\x1b');
+    expect(container!.innerHTML).not.toContain('\u202e');
+  });
 });
