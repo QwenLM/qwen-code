@@ -90,6 +90,7 @@ import styles from './WorkspaceSection.module.css';
 import sidebarStyles from './WebShellSidebar.module.css';
 import { useSessionCatalogQuery } from '../../session-catalog/session-catalog-hooks';
 import type { SessionCatalogQuery } from '../../session-catalog/session-catalog-store';
+import { useWorkspaceSessionPages } from './use-workspace-session-pages';
 
 function cx(...classes: Array<string | false | undefined>): string {
   return classes.filter(Boolean).join(' ');
@@ -515,6 +516,42 @@ export function WorkspaceSection({
     loading: sessionsLoading,
   } = sessionsResult;
   const sessionsActive = sessionsEnabled && sessionsVisible;
+  const pagedWorkspaceSessions = useWorkspaceSessionPages({
+    client,
+    query: sessionsQuery,
+    firstPageSessions: sessionsResult.sessions,
+    firstPageNextCursor: sessionsResult.nextCursor,
+    firstPageLoading: sessionsLoading || sessionsStale,
+    enabled: sessionsActive,
+    scopeKey: `${workspace.cwd}\0${sortBy ?? ''}\0${sourceType ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
+    reloadToken,
+    flat: readOnly,
+    hidePinned: excludePinned,
+    groupedReveal: {
+      getSections: () => [
+        ...(channelGroupEntries ?? []).map((entry) => ({
+          id: entry.group.id,
+          sessions: entry.group.sessions,
+        })),
+        ...(groupedColorEntries ?? []).map((entry) => ({
+          id: entry.id,
+          sessions: entry.sessions,
+        })),
+        ...(groupedSectionEntries ?? []).map((entry) => ({
+          id: `group:${entry.group.id}`,
+          sessions: entry.sessions,
+        })),
+        ...(groupedSessions?.scheduledSections ?? []).map((section) => ({
+          id: section.id,
+          sessions: section.sessions,
+        })),
+        ...(groupedSessions && ungroupedPreview
+          ? [{ id: 'ungrouped', sessions: groupedSessions.ungrouped }]
+          : []),
+      ],
+      setVisibleCounts: setGroupVisibleCounts,
+    },
+  });
   const previousSessionsActiveRef = useRef(sessionsActive);
   const previousReadOnlyRef = useRef(readOnly);
   useEffect(() => {
@@ -547,7 +584,7 @@ export function WorkspaceSection({
     sessionsEnabled ? creations : undefined,
     workspace.cwd,
     sourceType,
-    sessionsResult.sessions,
+    pagedWorkspaceSessions.sessions,
   );
   const loadError =
     Boolean(sessionsResult.error) || (!available && !sessionsPage);
@@ -824,7 +861,8 @@ export function WorkspaceSection({
       sessions,
       // Either more pages follow, or the daemon capped its scan and marked
       // the page a lower bound.
-      Boolean(sessionsResult.nextCursor) || sessionsResult.truncated === true,
+      Boolean(pagedWorkspaceSessions.nextCursor) ||
+        sessionsResult.truncated === true,
     );
   }, [
     overviewEnabled,
@@ -832,7 +870,7 @@ export function WorkspaceSection({
     sessions,
     sessionsEnabled,
     sessionsPage,
-    sessionsResult.nextCursor,
+    pagedWorkspaceSessions.nextCursor,
     sessionsResult.truncated,
   ]);
   // Collapsing a row disables its catalog query, so keep the last counts the
@@ -891,13 +929,17 @@ export function WorkspaceSection({
     searchQuery,
     `${reloadToken}:${sessionMembershipKey}`,
   );
+  const scopedSessions = useMemo(
+    () =>
+      sessions
+        .filter((session) => !session.scheduledTaskPending)
+        .map((session) => mapSession?.(session) ?? session),
+    [mapSession, sessions],
+  );
   const searchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const scoped = sessions
-      .filter((session) => !session.scheduledTaskPending)
-      .map((session) => mapSession?.(session) ?? session);
-    if (!query) return scoped;
-    const localMatches = scoped.filter((session) => {
+    if (!query) return scopedSessions;
+    const localMatches = scopedSessions.filter((session) => {
       const label = (session.displayName || '').toLowerCase();
       return (
         label.includes(query) ||
@@ -908,13 +950,22 @@ export function WorkspaceSection({
     // Merge daemon transcript-content hits into the local fast-path
     // matches (shared with WebShellSidebar's copy — see sessionSearch).
     return mergeSessionContentHits(
-      scoped,
+      scopedSessions,
       localMatches,
       contentSearchHits,
       sourceType,
       mapSession,
     );
-  }, [contentSearchHits, mapSession, searchQuery, sessions, sourceType]);
+  }, [contentSearchHits, mapSession, scopedSessions, searchQuery, sourceType]);
+  const stackPageSessions = useMemo(() => {
+    const ids = new Set(scopedSessions.map((session) => session.sessionId));
+    const extras = searchedSessions.filter(
+      (session) => !ids.has(session.sessionId),
+    );
+    return extras.length === 0
+      ? scopedSessions
+      : [...scopedSessions, ...extras];
+  }, [scopedSessions, searchedSessions]);
   const renderSessionWithSnippet = (
     session: DaemonSessionSummary,
     tree?: SessionTreeRenderOptions,
@@ -971,6 +1022,7 @@ export function WorkspaceSection({
     {
       activeSessionId,
       isSessionUnread,
+      stackPageSessions,
     },
   );
   const buildSessionTreeRows = (
@@ -1425,12 +1477,15 @@ export function WorkspaceSection({
           (section) => section.sessions.length > 0,
         ))
     );
+  const canShowLoadMoreServerPage =
+    !searchActive && !loadError && pagedWorkspaceSessions.hasMore;
   // A source switch swaps the query key; until the new source's page
   // settles there is no data yet, so the "no sessions" notice would flash
   // for a whole fetch round-trip.
   const showsEmpty =
     !loadError &&
     emptyCondition &&
+    !canShowLoadMoreServerPage &&
     !pending &&
     !pendingSession &&
     !(sessionsLoading && sessionsPage === undefined);
@@ -1439,6 +1494,26 @@ export function WorkspaceSection({
     !emptyCondition &&
     !channelGroupEntries &&
     !(groupedSessions && groupedSectionEntries);
+  const handleLoadMoreServerPage = useCallback(() => {
+    const previousRootCount = directRootCount;
+    const previousVisibleCount = directPreview.visibleCount;
+    void pagedWorkspaceSessions.loadMore().then((result) => {
+      if (showsDirectList && result.addedTopLevel > 0) {
+        setVisibleSessionCount((count) =>
+          Math.max(
+            count,
+            Math.max(previousRootCount, previousVisibleCount) +
+              result.addedTopLevel,
+          ),
+        );
+      }
+    });
+  }, [
+    directPreview.visibleCount,
+    directRootCount,
+    pagedWorkspaceSessions,
+    showsDirectList,
+  ]);
   return (
     <WorkspaceGroup
       storageKey={storageId}
@@ -1485,7 +1560,9 @@ export function WorkspaceSection({
         ) : undefined
       }
       showMore={
-        showsDirectList && directPreview.previewLimited
+        showsDirectList &&
+        directPreview.previewLimited &&
+        !pagedWorkspaceSessions.loadMoreError
           ? {
               label: t('sidebar.showMoreSessions', {
                 count: Math.min(
@@ -1501,7 +1578,16 @@ export function WorkspaceSection({
                 ),
               className: sidebarStyles.showAllSessions,
             }
-          : undefined
+          : canShowLoadMoreServerPage
+            ? {
+                label: pagedWorkspaceSessions.loadingMore
+                  ? t('sidebar.loadingMoreSessions')
+                  : t('sidebar.loadMoreSessions'),
+                onClick: handleLoadMoreServerPage,
+                disabled: pagedWorkspaceSessions.loadingMore,
+                className: sidebarStyles.showAllSessions,
+              }
+            : undefined
       }
     >
       {pending}
@@ -1695,6 +1781,11 @@ export function WorkspaceSection({
             );
           })}
         </>
+      )}
+      {canShowLoadMoreServerPage && pagedWorkspaceSessions.loadMoreError && (
+        <div className={styles.error} role="status">
+          {t('sidebar.loadMoreFailed')}
+        </div>
       )}
     </WorkspaceGroup>
   );

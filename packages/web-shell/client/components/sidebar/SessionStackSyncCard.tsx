@@ -128,13 +128,19 @@ function StackSyncCard({
   );
   // A confirmed sync rebases the checkout but does not rewrite the recorded
   // creation base, so the same downstream keeps its verdict and stays first in
-  // the queue. Advancing past the ids already sent is what makes the other
-  // members reachable; the stale verdict itself is left untouched.
-  const [sentIds, setSentIds] = useState<readonly string[]>([]);
-  const pending = items.filter(
-    (item) => !sentIds.includes(item.target.sessionId),
-  );
-  const primary = pending[0] ?? items[0];
+  // the queue. Advancing past the decisions already sent is what makes the
+  // other members reachable; the stale verdict itself is left untouched.
+  const keyOf = (item: StackDownstream) =>
+    `${item.target.sessionId}:${item.lifecycle.state}:${item.lifecycle.upstreamHeadSha ?? ''}`;
+  const [sentKeys, setSentKeys] = useState<readonly string[]>([]);
+  const pending = items.filter((item) => !sentKeys.includes(keyOf(item)));
+  // Once every member is sent, stay on the last one sent: its panel key is
+  // unchanged, so the result survives and the confirm button stays gone.
+  // Falling back to the first item would remount a fresh panel for a target
+  // already synced and offer to dispatch the same instruction again.
+  const lastSentKey = sentKeys[sentKeys.length - 1];
+  const primary =
+    pending[0] ?? items.find((item) => keyOf(item) === lastSentKey);
   if (!primary) return null;
   const { lifecycle } = primary;
   // A new target, verdict, or upstream head is a new decision. Remounting
@@ -145,11 +151,14 @@ function StackSyncCard({
     <StackSyncPanel
       key={`${primary.target.sessionId}:${lifecycle.state}:${lifecycle.upstreamHeadSha ?? ''}`}
       downstream={primary}
-      extraCount={items.length - 1}
+      extraCount={pending.filter((item) => item !== primary).length}
       compact={compact}
       onSendSyncFollowUp={onSendSyncFollowUp}
-      onSent={(id) =>
-        setSentIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
+      onSent={() =>
+        setSentKeys((prev) => {
+          const key = keyOf(primary);
+          return prev.includes(key) ? prev : [...prev, key];
+        })
       }
     />
   );
@@ -169,7 +178,7 @@ function StackSyncPanel({
     targetSessionId: string,
     prompt: string,
   ) => Promise<void>;
-  onSent: (targetSessionId: string) => void;
+  onSent: () => void;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -198,7 +207,7 @@ function StackSyncPanel({
     try {
       await onSendSyncFollowUp(target.sessionId, prompt);
       setSent(true);
-      onSent(target.sessionId);
+      onSent();
     } catch (sendError) {
       setError(extractErrorDetail(sendError));
     } finally {

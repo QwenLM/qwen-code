@@ -232,6 +232,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   restart_recovery: [],
   workspace_session_metadata: ['sessionOps'],
   session_pr_refresh: [],
+  session_pr_actions: [],
   session_worktree_persistence_v1: [],
   session_worktree_reset_v1: [],
   session_worktree_restore_v1: [],
