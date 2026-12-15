@@ -168,11 +168,12 @@ export function installWebShellShadowStyles(
   } catch {
     // Fall back to style elements in browsers without constructable sheets.
   }
+  const firstChild = shadowRoot.firstChild;
   const elements = styles.map((css) => {
     const style = shadowRoot.ownerDocument.createElement('style');
     style.dataset.qwenWebShellShadow = '';
     style.textContent = css;
-    shadowRoot.appendChild(style);
+    shadowRoot.insertBefore(style, firstChild);
     return style;
   });
   let released = false;
