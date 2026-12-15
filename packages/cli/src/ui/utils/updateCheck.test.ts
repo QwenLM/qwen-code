@@ -473,21 +473,28 @@ describe('checkForUpdates', () => {
       }
     });
 
-    it('still resolves the update path when fetchInfo returns before the timeout', async () => {
-      // Guards against the timer accidentally firing on a healthy fast fetch —
-      // if it did, every /update call would silently drop back to error.
+    it('accepts a successful npm lookup that takes 11 seconds', async () => {
       getPackageJson.mockResolvedValue({
         name: 'test-package',
         version: '1.0.0',
       });
-      const fetchGlobalNpm = vi.fn().mockResolvedValue({
-        current: '1.0.0',
-        latest: '1.1.0',
-        type: 'latest',
-        name: 'test-package',
-      });
+      const fetchGlobalNpm = vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => {
+              resolve({
+                current: '1.0.0',
+                latest: '1.1.0',
+                type: 'latest',
+                name: 'test-package',
+              });
+            }, 11_000);
+          }),
+      );
 
-      const result = await checkForUpdatesDetailed(fetchGlobalNpm);
+      const resultPromise = checkForUpdatesDetailed(fetchGlobalNpm);
+      await vi.advanceTimersByTimeAsync(11_000);
+      const result = await resultPromise;
 
       expect(result.status).toBe('update');
       if (result.status === 'update') {
