@@ -8,6 +8,7 @@
  * task_create tool — create a new task in the team task list.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type {
   ToolCallConfirmationDetails,
   ToolInfoConfirmationDetails,
@@ -129,7 +130,11 @@ class TaskCreateInvocation extends BaseToolInvocation<
     });
 
     const llmContent = `Task #${task.id} created: "${task.subject}"`;
-    return { llmContent, returnDisplay: llmContent };
+    return {
+      ...codeModeFields(() => ({ task_id: task.id })),
+      llmContent,
+      returnDisplay: llmContent,
+    };
   }
 }
 
@@ -137,6 +142,8 @@ export class TaskCreateTool extends BaseDeclarativeTool<
   TaskCreateParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'task_id?: string; truncated?: boolean';
   static readonly Name = ToolNames.TASK_CREATE;
 
   constructor(private config: Config) {

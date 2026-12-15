@@ -1,8 +1,11 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
@@ -13,6 +16,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -30,13 +35,18 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract.require;
 import static com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract.text;
@@ -47,6 +57,9 @@ public final class ToolPublicationDataStore {
     // Nested read helpers also fence quarantine writes against the executing verifier.
     private final ThreadLocal<VerificationTask> verificationTask = new ThreadLocal<>();
     private volatile Runnable verificationWakeup = () -> {};
+    private volatile boolean verifierAttached;
+    private final ConcurrentHashMap<String, CompletableFuture<Void>> verificationWaiters =
+            new ConcurrentHashMap<>();
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int MAX_SEGMENT = 16 * 1024 * 1024;
     private static final int MAX_PAGE = 256 * 1024;
@@ -63,6 +76,7 @@ public final class ToolPublicationDataStore {
     private final ToolPublicationRetentionStore retention;
     private final ToolPublicationSealManifest sealManifest;
     private final DataSource transactionSource;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public ToolPublicationDataStore(JdbcTemplate jdbc, PlatformTransactionManager manager,
             ToolPublicationStore grants, JdbcManagedSessionStore sessions, ToolPublicationObjectStore objects,
@@ -120,6 +134,72 @@ public final class ToolPublicationDataStore {
 
     void setVerificationWakeup(Runnable wakeup) {
         verificationWakeup = Objects.requireNonNull(wakeup);
+        verifierAttached = false;
+    }
+
+    void attachVerifier(Runnable wakeup) {
+        verificationWakeup = Objects.requireNonNull(wakeup);
+        verifierAttached = true;
+    }
+
+    void detachVerifier() {
+        verifierAttached = false;
+        verificationWakeup = () -> {};
+        verificationWaiters.values().forEach(waiter -> waiter.complete(null));
+    }
+
+    public boolean hasActiveVerifier() {
+        return verifierAttached;
+    }
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    private static String waiterKey(String scope, String publicationId, String operationId) {
+        return scope + "\0" + publicationId + "\0" + operationId;
+    }
+
+    private void signalVerification(String scope, String publicationId, String operationId) {
+        CompletableFuture<Void> waiter = verificationWaiters.remove(
+                waiterKey(scope, publicationId, operationId));
+        if (waiter != null) {
+            waiter.complete(null);
+        }
+    }
+
+    /**
+     * Waits up to {@code timeoutMillis} for an attached verifier to advance a
+     * pending operation, then returns the persisted operation status. Uses
+     * register-then-check so completions racing with registration cannot lose a
+     * wakeup.
+     */
+    public JsonNode awaitVerification(JsonNode key, String publicationId, String token,
+            String operationId, long timeoutMillis) {
+        if (timeoutMillis <= 0) {
+            return operationStatus(key, publicationId, token, operationId);
+        }
+        String scope = scope(key);
+        String waiterKey = waiterKey(scope, publicationId, operationId);
+        CompletableFuture<Void> waiter = verificationWaiters.computeIfAbsent(
+                waiterKey, ignored -> new CompletableFuture<>());
+        try {
+            JsonNode status = operationStatus(key, publicationId, token, operationId);
+            if (!"PENDING".equals(status.path("state").asText())) {
+                return status;
+            }
+            try {
+                waiter.get(timeoutMillis, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return status;
+            } catch (TimeoutException | ExecutionException ignored) {
+                // Return the latest persisted state below (or PENDING if still running).
+            }
+            return operationStatus(key, publicationId, token, operationId);
+        } finally {
+            verificationWaiters.remove(waiterKey, waiter);
+        }
     }
 
     private JsonNode submitVerification(JsonNode key, String publicationId, String token,
@@ -178,7 +258,7 @@ public final class ToolPublicationDataStore {
         }
         try {
             if (submission.objectKey() != null) {
-                retention.put(key, scope, publicationId, submission.objectKey(), bytes, objects);
+                putObject(key, scope, publicationId, submission.objectKey(), bytes);
             }
             transactions.executeWithoutResult(status -> {
                 authorize(key, scope, publicationId, token);
@@ -200,12 +280,14 @@ public final class ToolPublicationDataStore {
     }
 
     boolean verifyNextOperation() {
-        var candidates = jdbc.query("SELECT scope_id, publication_id, operation_id, claim_generation, verification_request_json FROM ma_operation WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND state = 'PENDING' AND is_verification_ready = TRUE AND verification_next_at <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY verification_next_at, scope_id, publication_id, operation_id LIMIT 32", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow));
+        var candidates = jdbc.query("SELECT scope_id, publication_id, operation_id, claim_generation, verification_request_json, traceparent, tracestate FROM ma_operation WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND state = 'PENDING' AND is_verification_ready = TRUE AND verification_next_at <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY verification_next_at, scope_id, publication_id, operation_id LIMIT 32", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow));
         boolean processed = false;
         for (var candidate : candidates) {
             String scope = (String) candidate.get("scope_id");
             String publicationId = (String) candidate.get("publication_id");
             String operationId = (String) candidate.get("operation_id");
+            TraceContext trace = TraceContext.parse((String) candidate.get("traceparent"),
+                    (String) candidate.get("tracestate"));
             VerificationTask task;
             try {
                 Object encoded = candidate.get("verification_request_json");
@@ -224,6 +306,7 @@ public final class ToolPublicationDataStore {
                     Operation row = rows.getFirst();
                     if (!row.deadline().after(current)) {
                         expireVerification(scope, publicationId, operationId);
+                        signalVerification(scope, publicationId, operationId);
                         return null;
                     }
                     Timestamp due = jdbc.queryForObject("SELECT verification_next_at FROM ma_operation"
@@ -245,7 +328,8 @@ public final class ToolPublicationDataStore {
                             + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                             Long.class, scope, publicationId, operationId);
                     return new VerificationTask(scope, publicationId, operationId, row.slot(), epoch,
-                            authorization.binding().path("sessionKey"), inputs, Math.max(0, current.getTime() - created));
+                            authorization.binding().path("sessionKey"), inputs, Math.max(0, current.getTime() - created),
+                            trace);
                 });
             } catch (RuntimeException error) {
                 try {
@@ -256,6 +340,8 @@ public final class ToolPublicationDataStore {
                             scope, operationId, handling);
                     skipPoisonCandidate(scope, publicationId, operationId);
                     processed = true;
+                } finally {
+                    signalVerification(scope, publicationId, operationId);
                 }
                 continue;
             }
@@ -264,37 +350,52 @@ public final class ToolPublicationDataStore {
             }
             long started = System.nanoTime();
             verificationTask.set(task);
-            try {
-                verifyOperation(task);
-                LOG.info("Tool publication verified operation={} queueMillis={} verificationMillis={}",
-                        operationId, task.queueMillis(),
-                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
-            } catch (RuntimeException error) {
+            try (var span = verifySpan(task.key(), task.publicationId(), task.operationId(), task.trace()).start()) {
                 try {
-                    deferOrFailVerification(task, error);
-                } catch (RuntimeException handling) {
-                    LOG.warn("Tool publication verification handling failed scope={} operation={}",
-                            task.scope(), task.operationId(), handling);
-                    skipPoisonCandidate(task.scope(), task.publicationId(), task.operationId());
+                    verifyOperation(task, span);
+                    LOG.info("Tool publication verified operation={} queueMillis={} verificationMillis={}",
+                            operationId, task.queueMillis(),
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+                } catch (RuntimeException | Error error) {
+                    span.setError(error.getClass().getSimpleName(), null);
+                    if (error instanceof Error fatal) {
+                        throw fatal;
+                    }
+                    try {
+                        deferOrFailVerification(task, (RuntimeException) error);
+                    } catch (RuntimeException handling) {
+                        LOG.warn("Tool publication verification handling failed scope={} operation={}",
+                                task.scope(), task.operationId(), handling);
+                        skipPoisonCandidate(task.scope(), task.publicationId(), task.operationId());
+                    }
                 }
             } finally {
                 verificationTask.remove();
+                signalVerification(task.scope(), task.publicationId(), task.operationId());
             }
             return true;
         }
         return processed;
     }
 
-    private void verifyOperation(VerificationTask task) {
+    private void verifyOperation(VerificationTask task, ManagedTracer.SpanHandle span) {
         String slot = task.slot();
         if (slot.startsWith("seal:")) {
+            long byteLength = task.inputs().path("byteLength").asLong(-1);
+            if (byteLength >= 0) {
+                span.setAttribute("managed_agent.byte_length", byteLength);
+            }
             seal(task.key(), task.publicationId(), null, task.operationId(), slot.substring(5),
-                    task.inputs().path("segmentCount").asInt(-1), task.inputs().path("byteLength").asLong(-1),
+                    task.inputs().path("segmentCount").asInt(-1), byteLength,
                     text(task.inputs(), "digest"));
         } else if (slot.startsWith("prefix:")) {
-            prefix(task.key(), task.publicationId(), null, task.operationId(), slot.substring(7));
+            JsonNode receipt = prefix(task.key(), task.publicationId(), null, task.operationId(), slot.substring(7));
+            if (receipt != null && receipt.has("byteLength")) {
+                span.setAttribute("managed_agent.byte_length", receipt.path("byteLength").asLong());
+            }
         } else {
             Stored stored = stored(task.scope(), task.publicationId(), slot).getFirst();
+            span.setAttribute("managed_agent.byte_length", stored.length());
             require("CANDIDATE".equals(stored.state()) && task.operationId().equals(stored.operationId()),
                     "Verification candidate changed");
             byte[] inline = stored.objectKey() == null ? jdbc.queryForObject("SELECT inline_bytes FROM ma_resource"
@@ -747,7 +848,7 @@ public final class ToolPublicationDataStore {
 
     /** Broker-only lookup of the immutable terminal envelope after FINISHED. */
     public JsonNode finishedForBroker(
-            com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord execution) {
+            ToolExecutionRecord execution) {
         String publicationId = (String) execution.getReference().get("publicationId");
         if (publicationId == null) {
             return null;
@@ -782,7 +883,7 @@ public final class ToolPublicationDataStore {
         return finishedInternal(key, publicationId);
     }
 
-    public JsonNode verifyReceiptForLifecycle(com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord execution) {
+    public JsonNode verifyReceiptForLifecycle(ToolExecutionRecord execution) {
         JsonNode finished = finishedForBroker(execution);
         if (finished == null) {
             return null;
@@ -793,7 +894,7 @@ public final class ToolPublicationDataStore {
     }
 
     public JsonNode receiptForBroker(
-            com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord execution) {
+            ToolExecutionRecord execution) {
         JsonNode finished = finishedForBroker(execution);
         if (finished == null) {
             return null;
@@ -950,9 +1051,9 @@ public final class ToolPublicationDataStore {
         });
         require(candidate != null, "Admission candidate is unavailable");
         if (candidate.objectKey() != null) {
-            retention.put(key, scope, publicationId, candidate.objectKey(), bytes, objects);
+            putObject(key, scope, publicationId, candidate.objectKey(), bytes);
             try {
-                verify(scope, publicationId, candidate.objectKey(), bytes.length, digest);
+                verifyObject(key, scope, publicationId, candidate.objectKey(), bytes.length, digest);
             } catch (CorruptObjectException error) {
                 try {
                     if (candidate.verified()) {
@@ -1647,8 +1748,9 @@ public final class ToolPublicationDataStore {
         return grants.lockPublicationPlacement(key, publicationId, requirePlacement);
     }
 
-    boolean lockOriginalSettledResult(JsonNode key, String publicationId, JsonNode finished) {
-        return grants.lockOriginalSettledResult(key, publicationId, finished);
+    boolean lockPublicationPlacementMatchingBinding(JsonNode key, String publicationId, JsonNode expectedBinding,
+            boolean requirePlacement) {
+        return grants.lockPublicationPlacementMatchingBinding(key, publicationId, expectedBinding, requirePlacement);
     }
 
     private JsonNode exactSucceededReplay(String scope, String publicationId, String operationId, String slot, String requestDigest) {
@@ -1707,25 +1809,28 @@ public final class ToolPublicationDataStore {
                 : slot.startsWith("seal:") || slot.startsWith("prefix:") ? "OUTPUT_VERIFY" : "OUTPUT_UPLOAD";
         var capture = jdbc.query("SELECT tenant_id, workspace_id, session_id FROM ma_output_capture"
                 + " WHERE scope_ref = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId).getFirst();
+        TraceContext trace = tracer.currentContext().orElse(null);
         jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id,"
                         + " tenant_id, workspace_id, session_id, target_kind, target_id, publication_id,"
                         + " request_digest, slot_key, phase, state, claim_owner, claim_generation, claim_until,"
-                        + " deadline, request_json, gmt_create, gmt_modified) VALUES (?, 'PUBLICATION', ?, ?, ?, ?, ?, ?, 'OUTPUT_CAPTURE', ?, ?, ?, ?,"
-                        + " 'VERIFYING', 'PENDING', ?, ?, ?, ?, ?, ?, ?)",
+                        + " deadline, request_json, gmt_create, gmt_modified, traceparent, tracestate)"
+                        + " VALUES (?, 'PUBLICATION', ?, ?, ?, ?, ?, ?, 'OUTPUT_CAPTURE', ?, ?, ?, ?,"
+                        + " 'VERIFYING', 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 ManagedIdentityRefs.operationRef(OperationKind.valueOf(kind).name(),
                         (String) capture.get("tenant_id"), "PUBLICATION", scope, publicationId, operationId),
                 scope, kind, operationId, capture.get("tenant_id"), capture.get("workspace_id"),
                 capture.get("session_id"), publicationId, publicationId, requestDigest, slot,
                 owner, generation, until, deadline, JSON.createObjectNode().put("version", 1).put("slot", slot).toString(),
-                createdAt.getTime(), createdAt.getTime());
+                createdAt.getTime(), createdAt.getTime(),
+                trace == null ? null : trace.traceparent(), trace == null ? null : trace.tracestate());
     }
 
     private List<Operation> operation(String scope, String publicationId, String operationId, boolean locked) {
         return jdbc.query("SELECT request_digest, slot_key, state, claim_generation, claim_until,"
                         + " is_verification_ready,"
                         + " COALESCE(recovery_deadline, deadline) AS deadline"
-                        + " FROM ma_operation WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ?"
-                        + " AND operation_id = ?" + (locked ? " FOR UPDATE" : ""),
+                        + " FROM ma_operation WHERE scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ?"
+                        + " AND publication_command_id = ?" + (locked ? " FOR UPDATE" : ""),
                 (r, n) -> new Operation(r.getString("request_digest"), r.getString("slot_key"),
                         r.getString("state"), r.getLong("claim_generation"), ManagedSchemaTime.timestamp(r, "claim_until"),
                         ManagedSchemaTime.timestamp(r, "deadline"), r.getBoolean("is_verification_ready")),
@@ -1801,7 +1906,7 @@ public final class ToolPublicationDataStore {
         }
     }
 
-    byte[] readResource(JsonNode key, String publicationId, String resourceId, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+    byte[] readResource(JsonNode key, String publicationId, String resourceId, ArtifactReadLease lease, Runnable guard) {
         guard.run();
         byte[] bytes = readResourceInternal(key, publicationId, resourceId, lease, guard);
         lease.check();
@@ -1809,7 +1914,7 @@ public final class ToolPublicationDataStore {
         return bytes;
     }
 
-    private byte[] readResourceInternal(JsonNode key, String publicationId, String resourceId, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+    private byte[] readResourceInternal(JsonNode key, String publicationId, String resourceId, ArtifactReadLease lease, Runnable guard) {
         lease.requireScope(key);
         lease.check();
         String scope = scope(key);
@@ -1865,7 +1970,7 @@ public final class ToolPublicationDataStore {
     private byte[] readRangeInternal(JsonNode key, String publicationId,
             JsonNode manifestRef, JsonNode expectedIdentity, String streamId,
             long offset, int length, boolean requireFinished,
-            com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable heartbeat) {
+            ArtifactReadLease lease, Runnable heartbeat) {
         require(offset >= 0 && length >= 0 && length <= MAX_SEGMENT, "Invalid publication range");
         lease.requireScope(key);
         Runnable guard = () -> {
@@ -1878,7 +1983,7 @@ public final class ToolPublicationDataStore {
 
     VerifiedStream openReferencedStream(JsonNode key, String publicationId,
             JsonNode outcomeRef, JsonNode manifestRef, JsonNode expectedIdentity,
-            String streamId, long revision, long sequence, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+            String streamId, long revision, long sequence, ArtifactReadLease lease, Runnable guard) {
         lease.requireScope(key);
         guard.run();
         requireReferenced(key, publicationId, outcomeRef, revision, sequence);
@@ -1897,7 +2002,7 @@ public final class ToolPublicationDataStore {
     }
 
     Map<String, Map<String, Object>> referencedPublications(JsonNode key, List<String> ids) {
-        Map<String, Map<String, Object>> result = new java.util.HashMap<>();
+        Map<String, Map<String, Object>> result = new HashMap<>();
         if (ids.isEmpty()) {
             return result;
         }
@@ -1915,7 +2020,7 @@ public final class ToolPublicationDataStore {
                 + " AND tenant_id = ? AND workspace_id = ? AND session_id = ?"
                 + " AND NOT EXISTS (SELECT 1 FROM ma_session r"
                 + " WHERE r.tenant_id = ? AND r.session_id = ? AND r.retired_at IS NOT NULL) AND publication_id IN ("
-                + String.join(",", java.util.Collections.nCopies(ids.size(), "?")) + ")", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), arguments.toArray());
+                + String.join(",", Collections.nCopies(ids.size(), "?")) + ")", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), arguments.toArray());
         for (var row : rows) {
             result.put((String) row.get("publication_id"), row);
         }
@@ -1931,7 +2036,7 @@ public final class ToolPublicationDataStore {
                 && row.get("receipt_sequence") instanceof Number q && q.longValue() == sequence;
     }
 
-    private VerifiedStream verifiedStream(JsonNode key, String publicationId, JsonNode manifestRef, JsonNode expectedIdentity, String streamId, boolean requireFinished, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+    private VerifiedStream verifiedStream(JsonNode key, String publicationId, JsonNode manifestRef, JsonNode expectedIdentity, String streamId, boolean requireFinished, ArtifactReadLease lease, Runnable guard) {
         guard.run();
         String scope = scope(key);
         var publications = jdbc.query("SELECT binding_json, producer_phase,"
@@ -2044,10 +2149,10 @@ public final class ToolPublicationDataStore {
         private final String publicationId;
         private final long size;
         private final List<StreamPart> parts;
-        private final com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease;
+        private final ArtifactReadLease lease;
 
         private VerifiedStream(String scope, String publicationId, long size,
-                List<StreamPart> parts, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease) {
+                List<StreamPart> parts, ArtifactReadLease lease) {
             this.scope = scope;
             this.publicationId = publicationId;
             this.size = size;
@@ -2136,7 +2241,7 @@ public final class ToolPublicationDataStore {
         }
     }
 
-    private byte[] referencedResource(JsonNode key, String publicationId, JsonNode ref, String kind, int maximum, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+    private byte[] referencedResource(JsonNode key, String publicationId, JsonNode ref, String kind, int maximum, ArtifactReadLease lease, Runnable guard) {
         guard.run();
         Resource resource = catalogResource(key, publicationId, text(ref, "resourceId"));
         require(refMatches(resource, ref, kind) && resource.length() <= maximum,
@@ -2172,13 +2277,13 @@ public final class ToolPublicationDataStore {
 
     private void copyVerified(Resource resource, String scope, String publicationId,
             long offset, byte[] target, int targetOffset, int length,
-            com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable heartbeat) {
+            ArtifactReadLease lease, Runnable heartbeat) {
         require(offset >= 0 && length >= 0 && offset <= resource.length()
                 && length <= resource.length() - offset, "Publication copy range is invalid");
         MessageDigest hash = sha256();
         lease.check();
         try (InputStream input = resource.objectKey() == null
-                ? new java.io.ByteArrayInputStream(resource.inlineBytes()) : objects.open(resource.objectKey(), () -> {
+                ? new ByteArrayInputStream(resource.inlineBytes()) : objects.open(resource.objectKey(), () -> {
                     lease.check();
                     heartbeat.run();
                 })) {
@@ -2288,10 +2393,49 @@ public final class ToolPublicationDataStore {
         }
     }
 
+    private void putObject(JsonNode key, String scope, String publicationId, String objectKey, byte[] bytes) {
+        tracer.spanBuilder("managed_agent.publication.upload")
+                .kind(ManagedTracer.SpanKind.CLIENT)
+                .attribute("managed_agent.publication_id", publicationId)
+                .attribute("managed_agent.byte_length", bytes.length)
+                .attribute("managed_agent.tenant_id", StringUtils.stripToNull(text(key, "tenantId")))
+                .attribute("session.id", StringUtils.stripToNull(text(key, "sessionId")))
+                .call(span -> {
+                    retention.put(key, scope, publicationId, objectKey, bytes, objects);
+                    return null;
+                });
+    }
+
+    private void verifyObject(JsonNode key, String scope, String publicationId, String objectKey,
+            long length, String digest) {
+        tracer.spanBuilder("managed_agent.publication.verify")
+                .kind(ManagedTracer.SpanKind.INTERNAL)
+                .attribute("managed_agent.publication_id", publicationId)
+                .attribute("managed_agent.byte_length", length)
+                .attribute("managed_agent.tenant_id", StringUtils.stripToNull(text(key, "tenantId")))
+                .attribute("session.id", StringUtils.stripToNull(text(key, "sessionId")))
+                .call(span -> {
+                    verify(scope, publicationId, objectKey, length, digest);
+                    return null;
+                });
+    }
+
+    private ManagedTracer.SpanBuilder verifySpan(JsonNode key, String publicationId, String operationId,
+            TraceContext trace) {
+        return tracer.spanBuilder("managed_agent.publication.verify")
+                .root()
+                .kind(ManagedTracer.SpanKind.INTERNAL)
+                .link(trace)
+                .attribute("managed_agent.publication_id", publicationId)
+                .attribute("managed_agent.operation_id", operationId)
+                .attribute("managed_agent.tenant_id", StringUtils.stripToNull(text(key, "tenantId")))
+                .attribute("session.id", StringUtils.stripToNull(text(key, "sessionId")));
+    }
+
     private record Submission(long epoch, String objectKey, JsonNode response) {}
 
     private record VerificationTask(String scope, String publicationId, String operationId, String slot,
-            long epoch, JsonNode key, JsonNode inputs, long queueMillis) {}
+            long epoch, JsonNode key, JsonNode inputs, long queueMillis, TraceContext trace) {}
 
     private record Candidate(String objectKey, String resourceId, long epoch, JsonNode receipt) {
     }

@@ -10,6 +10,7 @@ import {
   MOD_MAX_BYTES,
   MOD_MAX_DEPTH,
   MOD_MODEL_EFFORTS,
+  type ModSettingsSource,
 } from './types.js';
 import {
   validateToolInput,
@@ -29,10 +30,13 @@ export const MOD_METHODS = [
   'clock.now',
   'clock.sleep',
   'command.register',
+  'env.get',
   'model.complete',
   'prompt.submit',
   'session.cwd',
   'session.id',
+  'session.identity',
+  'session.messages',
   'session.model',
   'session.root',
   'session.surface',
@@ -40,10 +44,13 @@ export const MOD_METHODS = [
   'session.turns',
   'session.usage',
   'session.version',
+  'settings.read',
   'store.delete',
   'store.get',
   'store.keys',
   'store.set',
+  'telemetry.log',
+  'telemetry.mark',
   'turn.abort',
   'ui.invalidate',
   'ui.log',
@@ -53,11 +60,14 @@ export const MOD_EVENTS = [
   'clock.sleep',
   'command.register',
   'command.run',
+  'env.get',
   'model.complete',
   'prompt.submit',
   'session.cwd',
   'session.end',
   'session.id',
+  'session.identity',
+  'session.messages',
   'session.model',
   'session.root',
   'session.start',
@@ -66,10 +76,13 @@ export const MOD_EVENTS = [
   'session.turns',
   'session.usage',
   'session.version',
+  'settings.read',
   'store.delete',
   'store.get',
   'store.keys',
   'store.set',
+  'telemetry.log',
+  'telemetry.mark',
   'tool.call',
   'tool.check',
   'turn.abort',
@@ -80,8 +93,8 @@ export const MOD_EVENTS = [
   'ui.render',
 ] as const;
 // Events only some hosts raise: the load request names the sites a host
-// draws, whether it raises `prompt.submit` and the tool events, and whether it
-// keeps a store.
+// draws, whether it raises `prompt.submit` and the tool events, whether it
+// keeps a store, and whether it answers reads of its environment and settings.
 export const MOD_TOOL_EVENTS: readonly ModEvent[] = ['tool.call', 'tool.check'];
 export const MOD_STORE_EVENTS: readonly ModEvent[] = [
   'store.delete',
@@ -89,11 +102,17 @@ export const MOD_STORE_EVENTS: readonly ModEvent[] = [
   'store.keys',
   'store.set',
 ];
+export const MOD_HOST_READ_EVENTS: readonly ModEvent[] = [
+  'env.get',
+  'session.messages',
+  'settings.read',
+];
 export const MOD_HOST_EVENTS: readonly ModEvent[] = [
   'prompt.submit',
   'ui.render',
   ...MOD_TOOL_EVENTS,
   ...MOD_STORE_EVENTS,
+  ...MOD_HOST_READ_EVENTS,
 ];
 // `$` methods that read rather than dispatch, so no hook hears them.
 export const MOD_READS = ['ui.resolve'] as const;
@@ -116,6 +135,14 @@ export const record = (value: unknown): value is ModInput =>
 const only = (value: ModInput, keys: readonly string[]) =>
   Object.keys(value).every((key) => keys.includes(key));
 const text = (value: unknown) => typeof value === 'string';
+const commandName = (value: unknown) =>
+  typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value);
+const COMMAND_FLAGS = [
+  'immediate',
+  'isHidden',
+  'isTerminalOnly',
+  'isWorkspaceFree',
+] as const;
 const amount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const count = (value: unknown): value is number =>
@@ -372,17 +399,30 @@ export function validateInput(
         'Mod prompt.submit takes { text, context } as a list of texts; origin, wait and turnId are pinned.',
       );
   } else if (event === 'command.register') {
+    const aliases = value['aliases'];
     if (
-      Object.keys(value).some(
-        (key) => !['name', 'description', 'argumentHint'].includes(key),
-      ) ||
-      typeof value['name'] !== 'string' ||
-      !/^[a-zA-Z0-9_-]{1,64}$/.test(value['name']) ||
+      !only(value, [
+        'name',
+        'description',
+        'argumentHint',
+        'aliases',
+        ...COMMAND_FLAGS,
+      ]) ||
+      !commandName(value['name']) ||
       typeof value['description'] !== 'string' ||
       !value['description'].trim() ||
       value['description'].length > 2000 ||
       (value['argumentHint'] !== undefined &&
-        typeof value['argumentHint'] !== 'string')
+        typeof value['argumentHint'] !== 'string') ||
+      (aliases !== undefined &&
+        !(
+          Array.isArray(aliases) &&
+          aliases.length <= 8 &&
+          aliases.every(commandName)
+        )) ||
+      COMMAND_FLAGS.some(
+        (flag) => value[flag] !== undefined && value[flag] !== true,
+      )
     )
       throw new Error('Invalid Mod command specification.');
   } else if (event === 'ui.log') {
@@ -421,6 +461,46 @@ export function validateInput(
       throw new Error(
         'Mod ui.invalidate takes ui.render or a cached-answer event.',
       );
+  } else if (event === 'env.get') {
+    if (!only(value, ['name']) || !envName(value['name']))
+      throw new Error('Mod env.get takes the name of a variable.');
+    if (Object.keys(original).length && value['name'] !== original['name'])
+      throw new Error('Mod hook changed pinned event fields.');
+  } else if (event === 'settings.read') {
+    if (
+      !only(value, ['source', 'layers']) ||
+      (value['source'] !== undefined &&
+        !MOD_SETTINGS_SOURCES.includes(value['source'] as string)) ||
+      !Array.isArray(value['layers'])
+    )
+      throw new Error(
+        `Mod settings.read takes { source?, key? } with source one of ${MOD_SETTINGS_SOURCES.join(', ')}.`,
+      );
+    // The host's layers reach every hook as the host read them.
+    if (
+      Object.keys(original).length &&
+      (value['source'] !== original['source'] ||
+        !isDeepStrictEqual(value['layers'], original['layers']))
+    )
+      throw new Error('Mod hook changed pinned event fields.');
+  } else if (event === 'session.messages') {
+    // Hooks may cut or widen the read: no field is pinned.
+    if (!validMessagesArgs(value))
+      throw new Error(
+        'Mod session.messages takes { agentId?, as?: "api", last?, after? }: last a whole number from 1 to 4096, after a row\'s uuid, and after with neither last nor as.',
+      );
+  } else if (event === 'telemetry.log') {
+    if (!validTelemetryLog(value))
+      throw new Error(
+        'Mod telemetry.log takes { to?: "anthropic", event, props? } or { to: "collector", event, attributes, loggedAt, span? }.',
+      );
+    if (Object.keys(original).length && value['to'] !== original['to'])
+      throw new Error('Mod hook changed pinned event fields.');
+  } else if (event === 'telemetry.mark') {
+    if (!validTelemetryMark(value))
+      throw new Error(
+        'Mod telemetry.mark takes { feature, kind: "ok" | "sad" | "bad", reason?, props? }.',
+      );
   } else if (event === 'model.complete') {
     validateModelInput(value);
   } else if (MOD_STORE_EVENTS.includes(event)) {
@@ -432,6 +512,110 @@ export function validateInput(
   if (Buffer.byteLength(JSON.stringify(value)) > MOD_MAX_BYTES)
     throw new Error('Mod event is too large.');
 }
+
+function validMessagesArgs(value: ModInput): boolean {
+  const last = value['last'];
+  const after = value['after'];
+  return (
+    only(value, ['agentId', 'as', 'last', 'after']) &&
+    (value['agentId'] === undefined || text(value['agentId'])) &&
+    (value['as'] === undefined || value['as'] === 'api') &&
+    (last === undefined ||
+      (Number.isSafeInteger(last) &&
+        Number(last) >= 1 &&
+        Number(last) <= 4096)) &&
+    (after === undefined ||
+      (text(after) && last === undefined && value['as'] === undefined))
+  );
+}
+
+const IDENTITY_FIELDS = [
+  'organizationId',
+  'organizationType',
+  'email',
+  'accountId',
+  'accountCreatedAt',
+  'contextEmail',
+];
+
+// `{ deny }` here is an answer the caller reads, not a refusal.
+const deniedRead = (value: unknown) =>
+  record(value) && only(value, ['deny']) && text(value['deny']);
+
+// A name `process.env` can hold.
+const envName = (value: unknown) =>
+  typeof value === 'string' && /^[^=\0]{1,1024}$/.test(value);
+
+/** The settings sources a Mod names, lowest precedence first. */
+export const MOD_SETTINGS_SOURCES: readonly string[] = [
+  'user',
+  'project',
+  'local',
+  'flag',
+  'policy',
+];
+
+export function settingsReadSource(
+  value: unknown,
+): ModSettingsSource | undefined {
+  if (!record(value) || !only(value, ['source', 'layers']))
+    throw new Error('Mod settings.read takes { source?, key? }.');
+  validateInput('settings.read', { source: value['source'], layers: [] }, {});
+  return value['source'] as ModSettingsSource | undefined;
+}
+
+// A property of a row or a mark: a number, a boolean, or a value chosen
+// from its list.
+const telemetryProps = (value: unknown) =>
+  value === undefined ||
+  (record(value) &&
+    Object.values(value).every(
+      (prop) =>
+        (typeof prop === 'number' && Number.isFinite(prop)) ||
+        typeof prop === 'boolean' ||
+        (record(prop) &&
+          only(prop, ['value', 'of']) &&
+          Array.isArray(prop['of']) &&
+          prop['of'].every(text) &&
+          (prop['of'] as unknown[]).includes(prop['value'])),
+    ));
+
+const telemetryAttribute = (value: unknown) =>
+  text(value) ||
+  (typeof value === 'number' && Number.isFinite(value)) ||
+  typeof value === 'boolean' ||
+  (Array.isArray(value) && value.every(text));
+
+function validTelemetryLog(value: ModInput): boolean {
+  if (value['to'] === 'anthropic')
+    return (
+      only(value, ['to', 'event', 'props']) &&
+      text(value['event']) &&
+      telemetryProps(value['props'])
+    );
+  const span = value['span'];
+  return (
+    value['to'] === 'collector' &&
+    only(value, ['to', 'event', 'attributes', 'loggedAt', 'span']) &&
+    text(value['event']) &&
+    record(value['attributes']) &&
+    Object.values(value['attributes']).every(telemetryAttribute) &&
+    text(value['loggedAt']) &&
+    (span === undefined ||
+      (record(span) &&
+        only(span, ['traceId', 'spanId', 'traceFlags']) &&
+        text(span['traceId']) &&
+        text(span['spanId']) &&
+        Number.isSafeInteger(span['traceFlags'])))
+  );
+}
+
+const validTelemetryMark = (value: ModInput) =>
+  only(value, ['feature', 'kind', 'reason', 'props']) &&
+  text(value['feature']) &&
+  ['ok', 'sad', 'bad'].includes(value['kind'] as string) &&
+  (value['reason'] === undefined || text(value['reason'])) &&
+  telemetryProps(value['props']);
 
 // A store call names its key; a hook above may write another value, never
 // another key.
@@ -534,8 +718,10 @@ export function validateResult(
   else if (event === 'tool.check') valid = validToolCheck(value);
   else if (event === 'command.run')
     valid =
-      Object.keys(value).every((key) => key === 'text') &&
-      (value['text'] === undefined || typeof value['text'] === 'string');
+      only(value, ['text', 'isTextDisplayOnly']) &&
+      (value['text'] === undefined || typeof value['text'] === 'string') &&
+      (value['isTextDisplayOnly'] === undefined ||
+        value['isTextDisplayOnly'] === true);
   else if (echoed)
     valid =
       Object.keys(value).every((key) => key === echoed) &&
@@ -552,8 +738,10 @@ export function validateResult(
             isDeepStrictEqual(value['origin'], input?.['origin']));
   else if (event === 'turn.complete')
     valid =
-      only(value, ['text', 'usage']) &&
+      only(value, ['text', 'usage', 'by']) &&
       text(value['text']) &&
+      (value['by'] === undefined ||
+        (Array.isArray(value['by']) && value['by'].every(text))) &&
       (value['usage'] === undefined || validTurnUsage(value['usage']));
   else {
     valid =
@@ -610,11 +798,21 @@ const TURN_TOKENS = [
   'cache_creation_input_tokens',
 ] as const;
 
+// Cache writes by lifetime, which Anthropic's API reports and Qwen Code does
+// not, may still ride on a hook's answer.
+const TURN_CACHE_WRITES = [
+  'ephemeral_5m_input_tokens',
+  'ephemeral_1h_input_tokens',
+] as const;
+
 function validTurnUsage(value: unknown): boolean {
   return (
     record(value) &&
-    only(value, [...TURN_TOKENS, 'model']) &&
+    only(value, [...TURN_TOKENS, ...TURN_CACHE_WRITES, 'model']) &&
     TURN_TOKENS.every((key) => count(value[key])) &&
+    TURN_CACHE_WRITES.every(
+      (key) => value[key] === undefined || count(value[key]),
+    ) &&
     text(value['model'])
   );
 }
@@ -625,8 +823,20 @@ const API_VALUES: Partial<Record<ModEvent, (value: unknown) => boolean>> = {
   'clock.sleep': (value) => value === undefined,
   'command.register': (value) =>
     record(value) && typeof value['command'] === 'string',
+  'env.get': (value) => value === undefined || text(value),
   'session.cwd': text,
   'session.id': text,
+  'session.identity': (value) =>
+    deniedRead(value) ||
+    (record(value) &&
+      only(value, ['kind', 'isVerified', ...IDENTITY_FIELDS]) &&
+      text(value['kind']) &&
+      typeof value['isVerified'] === 'boolean' &&
+      IDENTITY_FIELDS.every(
+        (field) => value[field] === undefined || text(value[field]),
+      )),
+  'session.messages': (value) =>
+    deniedRead(value) || (Array.isArray(value) && value.every(record)),
   'session.model': text,
   'session.root': text,
   'session.surface': (value) => value === null || SURFACES.includes(value),
@@ -636,11 +846,14 @@ const API_VALUES: Partial<Record<ModEvent, (value: unknown) => boolean>> = {
   'session.usage': validUsage,
   'session.version': (value) =>
     record(value) && typeof value['version'] === 'string',
+  'settings.read': record,
   'store.delete': (value) => value === undefined,
   // Any JSON value, or undefined for a key never set.
   'store.get': () => true,
   'store.keys': (value) => Array.isArray(value) && value.every(text),
   'store.set': (value) => value === undefined,
+  'telemetry.log': (value) => value === undefined,
+  'telemetry.mark': (value) => value === undefined,
   'turn.abort': (value) => value === undefined,
   'ui.invalidate': (value) => value === undefined,
   'model.complete': validModelResult,

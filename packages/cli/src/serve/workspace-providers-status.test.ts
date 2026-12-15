@@ -8,11 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   loadSettings,
   resetHomeEnvBootstrapForTesting,
 } from '../config/settings.js';
-import { createWorkspaceProvidersStatusProvider } from './workspace-providers-status.js';
+import {
+  createWorkspaceProvidersStatusProvider,
+  listWorkspacePreferenceModels,
+} from './workspace-providers-status.js';
 import { listModelConfigurations } from './model-configuration.js';
 
 const coreMock = vi.hoisted(() => ({
@@ -28,23 +32,39 @@ const coreMock = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  class TestModelsConfig extends actual.ModelsConfig {
-    constructor(options: ConstructorParameters<typeof actual.ModelsConfig>[0]) {
-      if (coreMock.throwModelsConfigError) {
-        throw new Error(coreMock.modelsConfigErrorMessage);
-      }
-      super(options);
-    }
-  }
-  return {
-    ...actual,
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+    >()),
     createDebugLogger: () => coreMock.debugLogger,
-    ModelsConfig: TestModelsConfig,
-  };
-});
+  }),
+);
+
+vi.mock(
+  '@qwen-code/qwen-code-core/models/modelsConfig.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/models/modelsConfig.js')
+      >();
+    class TestModelsConfig extends actual.ModelsConfig {
+      constructor(
+        options: ConstructorParameters<typeof actual.ModelsConfig>[0],
+      ) {
+        if (coreMock.throwModelsConfigError) {
+          throw new Error(coreMock.modelsConfigErrorMessage);
+        }
+        super(options);
+      }
+    }
+    return {
+      ...actual,
+      ModelsConfig: TestModelsConfig,
+    };
+  },
+);
 
 describe('createWorkspaceProvidersStatusProvider', () => {
   let tmpDir: string;
@@ -108,6 +128,189 @@ describe('createWorkspaceProvidersStatusProvider', () => {
         modelId: 'same(openai-responses)',
       },
     });
+  });
+
+  it.each([
+    ['auth settings', undefined, undefined, 'https://settings.example/v1'],
+    [
+      'environment',
+      'https://proxy.example/v1',
+      undefined,
+      'https://proxy.example/v1',
+    ],
+    [
+      'explicit selection',
+      'https://proxy.example/v1',
+      'https://B.example/v1',
+      'https://B.example/v1',
+    ],
+  ] as const)(
+    'uses the effective preference key from %s',
+    async (_source, proxy, selected, current) => {
+      const endpoints = ['https://a.example/v1', 'https://B.example/v1'];
+      const implicit = proxy ?? 'https://settings.example/v1';
+      await writeUserSettings({
+        $version: 4,
+        security: {
+          auth: {
+            selectedType: 'openai',
+            baseUrl: 'https://settings.example/v1',
+          },
+        },
+        model: { name: 'shared', baseUrl: selected },
+        modelProviders: {
+          openai: [
+            { id: 'shared', generationConfig: { contextWindowSize: 200000 } },
+            ...endpoints.map((baseUrl) => ({ id: 'shared', baseUrl })),
+            { id: 'another' },
+          ],
+        },
+      });
+      const rows = listWorkspacePreferenceModels(
+        workspace,
+        loadSettings(workspace, { skipLoadEnvironment: true }),
+        { OPENAI_API_KEY: 'test-key', OPENAI_BASE_URL: proxy },
+      ).filter(({ authType }) => authType === 'openai');
+      expect(
+        rows.filter(({ isCurrent }) => isCurrent).map(({ key }) => key),
+      ).toEqual([getModelPreferenceKey('openai', 'shared', current)]);
+      expect(new Set(rows.map(({ key }) => key))).toEqual(
+        new Set([
+          ...[implicit, ...endpoints].map((url) =>
+            getModelPreferenceKey('openai', 'shared', url),
+          ),
+          getModelPreferenceKey('openai', 'another', implicit),
+        ]),
+      );
+      expect(
+        rows.find(
+          ({ key }) =>
+            key === getModelPreferenceKey('openai', 'shared', implicit),
+        )?.contextLimit,
+      ).toBe(200000);
+      const status = await createWorkspaceProvidersStatusProvider({
+        env: {
+          OPENAI_API_KEY: 'test-key',
+          ...(proxy ? { OPENAI_BASE_URL: proxy } : {}),
+        },
+      })(workspace, false);
+      const models = status.providers
+        .filter(({ authType }) => authType === 'openai')
+        .flatMap((provider) => provider.models);
+      expect(new Set(models.map((model) => model.preferenceKey))).toEqual(
+        new Set(rows.map(({ key }) => key)),
+      );
+      expect(
+        models.find(({ baseModelId }) => baseModelId === 'another'),
+      ).toMatchObject({
+        baseUrl: 'https://api.openai.com/v1',
+        endpointHost: new URL(implicit).host,
+      });
+    },
+  );
+
+  it('filters preference rows to the enforced authentication type', async () => {
+    await writeUserSettings({
+      $version: 4,
+      security: { auth: { selectedType: 'openai', enforcedType: 'openai' } },
+      model: { name: 'primary' },
+      modelProviders: {
+        openai: [{ id: 'primary' }],
+        anthropic: [{ id: 'blocked', baseUrl: 'https://anthropic.example/v1' }],
+      },
+    });
+    const rows = listWorkspacePreferenceModels(
+      workspace,
+      loadSettings(workspace, { skipLoadEnvironment: true }),
+      { OPENAI_API_KEY: 'test-key' },
+    );
+    expect(rows.map(({ authType, modelId }) => [authType, modelId])).toEqual([
+      ['openai', 'primary'],
+    ]);
+  });
+
+  it('keeps current route metadata when an implicit endpoint matches an explicit one', async () => {
+    const baseUrl = 'https://proxy.example/v1';
+    const explicit = {
+      id: 'shared',
+      name: 'Selected route',
+      baseUrl,
+      generationConfig: { contextWindowSize: 128000 },
+    };
+    const settings = {
+      $version: 4,
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'shared', baseUrl },
+      modelProviders: {
+        openai: [
+          { id: 'shared', generationConfig: { contextWindowSize: 200000 } },
+          explicit,
+        ],
+      },
+    };
+    await writeUserSettings(settings);
+    const env = { OPENAI_BASE_URL: baseUrl };
+    const rows = listWorkspacePreferenceModels(
+      workspace,
+      loadSettings(workspace, { skipLoadEnvironment: true }),
+      env,
+    ).filter(({ authType }) => authType === 'openai');
+    const provider = createWorkspaceProvidersStatusProvider({ env });
+    const status = await provider(workspace, false);
+    const models = status.providers.find(
+      ({ authType }) => authType === 'openai',
+    )?.models;
+    const selected = models?.find(({ name }) => name === 'Selected route');
+    const implicit = models?.find(({ name }) => name !== 'Selected route');
+    expect(selected?.modelId).toBeDefined();
+    expect(implicit?.preferenceKey).toBe(selected?.preferenceKey);
+    expect(implicit?.registryRouteKey).toBe(
+      getModelPreferenceKey('openai', 'shared', undefined),
+    );
+    expect(rows).toEqual([
+      expect.objectContaining({
+        key: getModelPreferenceKey('openai', 'shared', baseUrl),
+        providerModelId: selected?.modelId,
+        registryRouteKey: selected?.registryRouteKey,
+        name: 'Selected route',
+        isCurrent: true,
+        contextLimit: 128000,
+      }),
+    ]);
+
+    await writeUserSettings({
+      ...settings,
+      modelProviders: { openai: [explicit] },
+    });
+    const afterDelete = await provider(workspace, false);
+    const [remaining] = afterDelete.providers.find(
+      ({ authType }) => authType === 'openai',
+    )!.models;
+    expect(remaining.modelId).not.toBe(selected?.modelId);
+    expect(remaining).toMatchObject({
+      preferenceKey: selected?.preferenceKey,
+      registryRouteKey: getModelPreferenceKey('openai', 'shared', baseUrl),
+    });
+  });
+
+  it('keys an unregistered current model by its effective endpoint', async () => {
+    const baseUrl = 'https://proxy.example/v1';
+    await writeUserSettings({
+      $version: 4,
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'unregistered', baseUrl: 'https://old.example/v1' },
+    });
+    const rows = listWorkspacePreferenceModels(
+      workspace,
+      loadSettings(workspace, { skipLoadEnvironment: true }),
+      { OPENAI_API_KEY: 'test-key', OPENAI_BASE_URL: baseUrl },
+    );
+    expect(rows.filter(({ isCurrent }) => isCurrent)).toEqual([
+      expect.objectContaining({
+        key: getModelPreferenceKey('openai', 'unregistered', baseUrl),
+        modelId: 'unregistered',
+      }),
+    ]);
   });
 
   it('aligns configuration keys for implicit and explicit default endpoints', async () => {
@@ -819,6 +1022,88 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     ).toBe(true);
   });
 
+  it.each([
+    ['a trusted workspace', true, true, 'xhigh', 'low'],
+    ['an untrusted workspace', false, true, 'medium', 'medium'],
+    ['a standalone runtime', true, false, 'medium', 'medium'],
+  ] as const)(
+    'projects route-specific reasoning defaults in %s',
+    async (
+      _scope,
+      workspaceTrusted,
+      workspaceModelPreferences,
+      workspaceEffort,
+      userEffort,
+    ) => {
+      const modelId = 'qwen3.8-max';
+      const workspaceEndpoint = 'https://workspace.example/v1';
+      const userEndpoint = 'https://user.example/v1';
+      const provider = createWorkspaceProvidersStatusProvider({
+        env: { OPENAI_BASE_URL: userEndpoint },
+        workspaceTrusted,
+        workspaceModelPreferences,
+      });
+      await writeUserSettings({
+        $version: 4,
+        security: { auth: { selectedType: 'openai' } },
+        model: {
+          name: modelId,
+          baseUrl: workspaceEndpoint,
+          reasoningEffort: 'medium',
+          preferences: {
+            [getModelPreferenceKey('openai', modelId, userEndpoint)]: {
+              reasoning: { effort: 'low' },
+            },
+          },
+        },
+        modelProviders: {
+          openai: [
+            {
+              id: modelId,
+              name: 'Workspace route',
+              baseUrl: workspaceEndpoint,
+            },
+            { id: modelId, name: 'Inherited endpoint' },
+            {
+              id: modelId,
+              name: 'Other route',
+              baseUrl: 'https://other.example/v1',
+            },
+          ],
+        },
+      });
+      const workspaceSettings = path.join(workspace, '.qwen');
+      await fs.mkdir(workspaceSettings);
+      await fs.writeFile(
+        path.join(workspaceSettings, 'settings.json'),
+        JSON.stringify({
+          $version: 4,
+          model: {
+            preferences: {
+              [getModelPreferenceKey('openai', modelId, workspaceEndpoint)]: {
+                reasoning: { effort: 'xhigh' },
+              },
+            },
+          },
+        }),
+      );
+
+      const status = await provider(workspace, false);
+      const models = status.providers.flatMap((entry) => entry.models);
+      for (const [name, currentValue] of [
+        ['Workspace route', workspaceEffort],
+        ['Inherited endpoint', userEffort],
+        ['Other route', 'medium'],
+      ]) {
+        expect(
+          models.find((model) => model.name === name)?.configOptions,
+        ).toContainEqual(
+          expect.objectContaining({ id: 'reasoning_effort', currentValue }),
+        );
+      }
+    },
+  );
+
   it('projects Kimi K3 reasoning for a custom OpenAI-compatible route', async () => {
     const provider = createWorkspaceProvidersStatusProvider({ env: {} });
     await writeUserSettings({
@@ -1504,6 +1789,15 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     expect(JSON.stringify(result)).toContain('https://broken.example/v1');
     expect(JSON.stringify(result)).not.toContain('sec ret');
     expect(result.initialized).toBe(false);
+    expect(() =>
+      listWorkspacePreferenceModels(
+        workspace,
+        loadSettings(workspace, { skipLoadEnvironment: true }),
+        {},
+      ),
+    ).toThrow(
+      'Unable to resolve model catalog: Failed loading provider https://broken.example/v1',
+    );
   });
 
   async function writeUserSettings(settings: Record<string, unknown>) {

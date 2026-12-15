@@ -42,6 +42,7 @@ import type {
   QwenAgentMessageMeta,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonMessageAuthor } from '../../adapters/messageTypes';
+import { TrajectoryLink } from '../../trajectory/TrajectoryLink';
 import { AuthorAvatar } from './AuthorAvatar';
 import { SquadTag } from './squad-tag';
 import { AgentMessageDetails, isBlankAgentText } from './agent-message-details';
@@ -59,6 +60,7 @@ import { HookStatistics } from './HookStatistics';
 import type { HookStatisticsTurn } from './hook-statistics-context';
 
 export interface AssistantMessageProps {
+  sourceRecordIds?: readonly string[];
   hookTurn?: HookStatisticsTurn;
   content: string;
   author?: DaemonMessageAuthor;
@@ -85,6 +87,7 @@ export interface AssistantMessageProps {
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  sourceRecordIds,
   hookTurn,
   content,
   author,
@@ -123,11 +126,16 @@ export const AssistantMessage = memo(function AssistantMessage({
   const showFooter =
     !!content &&
     !blankAgentReply &&
-    (!isStreaming || hookTurn !== undefined) &&
+    !isStreaming &&
     (showFooterActions ||
       hookTurn !== undefined ||
       (turnSources?.length ?? 0) > 0) &&
     !documentMode;
+  const inlineHookFooter =
+    showFooter &&
+    !showFooterActions &&
+    !turnSources?.length &&
+    !footerAlwaysVisible;
   const customFooter = useMemo(
     () =>
       customFooterInfo
@@ -233,7 +241,9 @@ export const AssistantMessage = memo(function AssistantMessage({
     );
   }
   return (
-    <div className={styles.message}>
+    <div
+      className={`${styles.message}${inlineHookFooter ? ` ${styles.messageWithInlineHook}` : ''}`}
+    >
       {author && (
         <div className={styles.author}>
           <AuthorAvatar name={author.name} color={author.color} />
@@ -271,6 +281,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         <TooltipProvider delayDuration={300} disableHoverableContent>
           <div
             className={`${styles.messageFooter}${footerAlwaysVisible ? ` ${styles.messageFooterVisible}` : ''}`}
+            data-inline-hook-footer={inlineHookFooter ? '' : undefined}
           >
             {showFooterActions && (
               <>
@@ -341,6 +352,12 @@ export const AssistantMessage = memo(function AssistantMessage({
                   </TooltipContent>
                 </Tooltip>
               </>
+            )}
+            {showFooterActions && (sourceRecordIds?.length ?? 0) > 0 && (
+              <TrajectoryLink
+                target={{ records: sourceRecordIds ?? [] }}
+                className={styles.copyButton}
+              />
             )}
             {showFooterActions && showBranchAction && onBranchSession && (
               <Tooltip>
@@ -663,7 +680,9 @@ export const ThinkingMessage = memo(function ThinkingMessage({
               translateContent={thinkingActive ? undefined : content}
               showTranslateButton={
                 !documentMode &&
-                (language === 'zh-CN' || language === 'zh-TW') &&
+                (language === 'zh-CN' ||
+                  language === 'zh-TW' ||
+                  language === 'ar') &&
                 !thinkingActive &&
                 generateContent !== undefined
               }
@@ -767,7 +786,9 @@ export function ThinkingTranslateButton({
             ? 'Traditional Chinese'
             : language === 'zh-CN'
               ? 'Simplified Chinese'
-              : 'English';
+              : language === 'ar'
+                ? 'Arabic'
+                : 'English';
         const prompt =
           mode === 'explain-shell'
             ? `Explain the following shell command in ${targetLanguage}. Describe what it does and call out any notable risks. Be concise and output only the explanation.\n\n\`\`\`shell\n${content}\n\`\`\``

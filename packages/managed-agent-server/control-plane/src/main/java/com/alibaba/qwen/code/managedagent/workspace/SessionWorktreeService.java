@@ -11,14 +11,19 @@ import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descri
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Row;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
-import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.LeaseRenewalRunner;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -30,27 +35,25 @@ public class SessionWorktreeService {
     private final WorkspaceExecutionStore execution;
     private final ManagedAgentSettings properties;
     private final TurnExecutionStore sessions;
-    private final HarnessCoordinator coordinator;
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("session-worktree-" + UUID.randomUUID(), "session-worktree-renewal");
     private final String owner = runner.owner();
-    private SessionWorktreeOperations git;
+    private volatile SessionWorktreeOperations git;
     private SessionWorktreeOperations.Factory gitFactory;
     private WorktreeFiles worktreeFiles;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public void configureWorktreeFiles(WorktreeFiles files, SessionWorktreeOperations.Factory factory) {
         worktreeFiles = files;
         gitFactory = factory;
     }
 
     public SessionWorktreeService(SessionWorktreeStore store, WorkspaceExecutionStore execution,
-            ManagedAgentSettings properties, TurnExecutionStore sessions, HarnessCoordinator coordinator) {
+            ManagedAgentSettings properties, TurnExecutionStore sessions) {
         this.store = store;
         this.execution = execution;
         this.properties = properties;
         this.sessions = sessions;
-        this.coordinator = coordinator;
     }
 
     public record Request(String baseRef) { }
@@ -75,7 +78,7 @@ public class SessionWorktreeService {
         return broker.isSessionWorktreesEnabled() && broker.isEnabled() && broker.isDurableLocalProcess()
                 && "local-process".equals(broker.getProvisioner())
                 && "session".equals(broker.getBoundSessionIsolationClass())
-                && java.nio.charset.StandardCharsets.UTF_8.name().equalsIgnoreCase(System.getProperty("sun.jnu.encoding", ""))
+                && StandardCharsets.UTF_8.name().equalsIgnoreCase(System.getProperty("sun.jnu.encoding", ""))
                 && !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
     }
 
@@ -164,8 +167,8 @@ public class SessionWorktreeService {
         boolean preparing = "PREPARING".equals(row.state());
         try (renewal) {
             if (preparing && !store.active(row) && row.identityJson() == null) {
-                if (java.nio.file.Files.exists(java.nio.file.Path.of(row.plan().root()).resolve(row.plan().worktreeRoot()),
-                        java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.exists(Path.of(row.plan().root()).resolve(row.plan().worktreeRoot()),
+                        LinkOption.NOFOLLOW_LINKS)) {
                     store.complete(row, owner, "READY", worktreeFiles.verify(row.plan(), null), null);
                 } else {
                     store.complete(row, owner, "FAILED", null, "worktree_session_closed");
@@ -201,10 +204,7 @@ public class SessionWorktreeService {
                     execution.releaseMaintenance(binding, row.operationId(), row.generation(), step);
                 }
             }
-            if (store.complete(row, owner, preparing ? "READY" : "REMOVED", identity, null)
-                    && preparing && store.active(row)) {
-                coordinator.warmSession(row.tenantId(), row.sessionId());
-            }
+            store.complete(row, owner, preparing ? "READY" : "REMOVED", identity, null);
         } catch (RuntimeException exception) {
             String code = code(exception);
             if (store.maintenanceHeld(row)) {
@@ -214,7 +214,7 @@ public class SessionWorktreeService {
                 store.defer(row, owner, code);
             } else if (!"maintenance_stop_unverified".equals(code) && row.attempts() < 15
                     && (exception instanceof ChildWorkspaceException child && child.retryable()
-                    || exception instanceof com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException broker && broker.isRetryable())) {
+                    || exception instanceof RuntimeBrokerException broker && broker.isRetryable())) {
                 store.retry(row, owner, code);
             } else {
                 String state = "maintenance_stop_unverified".equals(code) || "worktree_identity_conflict".equals(code)
@@ -227,12 +227,18 @@ public class SessionWorktreeService {
         }
     }
 
-    private synchronized SessionWorktreeOperations git() {
-        if (git == null) {
-            var broker = properties.getRuntimeBroker();
-            git = gitFactory.create(broker.getChildWorkspaceGit(), broker.getChildWorkspaceGitTimeout());
+    private SessionWorktreeOperations git() {
+        SessionWorktreeOperations existing = git;
+        if (existing != null) {
+            return existing;
         }
-        return git;
+        synchronized (this) {
+            if (git == null) {
+                var broker = properties.getRuntimeBroker();
+                git = gitFactory.create(broker.getChildWorkspaceGit(), broker.getChildWorkspaceGitTimeout());
+            }
+            return git;
+        }
     }
 
     private static String code(RuntimeException exception) {
@@ -247,7 +253,7 @@ public class SessionWorktreeService {
                 default -> "worktree_git_failed";
             };
         }
-        if (exception instanceof com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException broker) {
+        if (exception instanceof RuntimeBrokerException broker) {
             return broker.getCode();
         }
         return "worktree_git_unavailable";

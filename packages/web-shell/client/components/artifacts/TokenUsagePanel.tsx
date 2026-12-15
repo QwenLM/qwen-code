@@ -8,15 +8,9 @@ import {
 import {
   CircleAlertIcon,
   CircleCheckIcon,
-  ChevronRightIcon,
   RefreshCwIcon,
   TriangleAlertIcon,
 } from 'lucide-react';
-import type {
-  DaemonSessionActions,
-  DaemonSessionStatsModelMetrics,
-  DaemonSessionStatsStatus,
-} from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { isTransientSessionReadError } from '../../utils/sessionErrors';
 import { formatDuration } from '../messages/StatsMessage';
@@ -24,19 +18,12 @@ import {
   localizeAgentTypeName,
   localizeToolDisplayName,
 } from '../messages/toolFormatting';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '../ui/tooltip';
 import styles from './TokenUsagePanel.module.css';
-import {
-  SpeedSpread,
-  TokenUsageTrend,
-  sampleSpeed,
-  type TrendSeries,
-} from './TokenUsageTrend';
+import { UsageHistory } from './UsageHistory';
+import { UsageSection as Section } from './UsageSection';
+import { UsageTimeline } from './UsageTimeline';
+import { SpeedSpread, TokenUsageTrend } from './TokenUsageTrend';
+import { sampleSpeed, type TrendSeries } from './usageTrend';
 import {
   formatCompact,
   inputTokens,
@@ -44,34 +31,53 @@ import {
   outputTokens,
   summarizeSessionUsage,
   totalTokens,
+  type SessionUsageModelMetrics,
+  type SessionUsagePanelSnapshot,
+  type SessionUsageTokens,
+  type UsageStatsReader,
 } from './tokenUsageTotals';
 
 const POLL_INTERVAL_MS = 2_000;
 /** Distinct series colors; later models share a neutral color. */
 const MODEL_COLOR_COUNT = 6;
+/** Time rows shown before "show more". */
+const TIME_ROW_LIMIT = 5;
+const NESTED_RUN_TOOLS = new Set([
+  'agent',
+  'task',
+  'workflow',
+  'advisor',
+  'exec',
+]);
 
 interface TokenUsagePanelProps {
-  sessionActions?: DaemonSessionActions;
+  sessionActions?: UsageStatsReader;
   sessionId?: string;
+  /** Read cadence while visible; Managed backends poll slower than daemon. */
+  pollIntervalMs?: number;
+  /** False while a keep-alive host hides this tab; pauses polling until reactivated. */
+  active?: boolean;
 }
 
 interface ModelEntry {
   key: string;
   label: string;
-  metrics: DaemonSessionStatsModelMetrics;
+  metrics: SessionUsageModelMetrics;
   /** Color slot by first use, so a model keeps its color as ranks change. */
   color: string;
 }
 
+type TokenCounts = SessionUsageTokens;
+
 function flattenModels(
-  models: Record<string, DaemonSessionStatsModelMetrics>,
+  models: Readonly<Record<string, SessionUsageModelMetrics>>,
 ): ModelEntry[] {
   // The daemon serializes models in first-request order.
   return Object.entries(models)
     .filter(([, m]) => m.api.totalRequests > 0)
     .map(([key, metrics], index) => ({
       key,
-      label: key,
+      label: metrics.label ?? key,
       metrics,
       color: index < MODEL_COLOR_COUNT ? String(index) : 'other',
     }))
@@ -82,6 +88,10 @@ function flattenModels(
 
 function formatCount(n: number): string {
   return n.toLocaleString('en-US');
+}
+
+function percentOf(part: number, whole: number): number {
+  return whole > 0 ? (part / whole) * 100 : 0;
 }
 
 interface RequestOutcome {
@@ -113,9 +123,11 @@ const OUTCOME_ICONS = {
 export function TokenUsagePanel({
   sessionActions,
   sessionId,
+  pollIntervalMs = POLL_INTERVAL_MS,
+  active = true,
 }: TokenUsagePanelProps) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<DaemonSessionStatsStatus | null>(null);
+  const [status, setStatus] = useState<SessionUsagePanelSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sessionMismatch, setSessionMismatch] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<number>(0);
@@ -177,17 +189,20 @@ export function TokenUsagePanel({
     }
     pollingPausedRef.current = false;
     setSessionMismatch(false);
+    if (!active) {
+      return () => {
+        mountedRef.current = false;
+      };
+    }
     refresh();
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') refresh();
-    }, POLL_INTERVAL_MS);
+    }, pollIntervalMs);
     return () => {
       mountedRef.current = false;
       window.clearInterval(interval);
     };
-  }, [refresh, sessionActions]);
-
-  const hasModels = status !== null && flattenModels(status.models).length > 0;
+  }, [refresh, sessionActions, pollIntervalMs, active]);
 
   return (
     <div className={styles.panel} data-testid="token-usage-panel">
@@ -206,11 +221,11 @@ export function TokenUsagePanel({
         <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
       ) : status === null ? (
         <div className={styles.empty}>{t('common.loading')}</div>
-      ) : !hasModels ? (
-        <div className={styles.empty}>{t('tokenUsage.noData')}</div>
+      ) : status.unavailable ? (
+        <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
       ) : (
         <TokenUsageBody
-          status={status!}
+          status={status}
           lastUpdated={lastUpdated}
           onRefresh={() => refresh(true)}
         />
@@ -219,37 +234,540 @@ export function TokenUsagePanel({
   );
 }
 
+interface TimeRow {
+  key: string;
+  /** Model color slot; undefined for a tool. */
+  color?: string;
+  name: string;
+  title: string;
+  caption: ReactNode;
+  durationMs: number;
+  detail?: ReactNode;
+}
+
+interface TimeBreakdown {
+  apiMs: number;
+  toolMs: number;
+  rows: TimeRow[];
+  excludedTools: Array<{
+    row: TimeRow;
+    overlapMs: number;
+    unallocatedMs: number;
+  }>;
+  hasOverlap: boolean;
+  hasUnallocated: boolean;
+  legacyToolMs: number;
+  /** The backend reports no tool time; only API time is known. */
+  toolsUnavailable: boolean;
+}
+
 function TokenUsageBody({
   status,
   lastUpdated,
   onRefresh,
 }: {
-  status: DaemonSessionStatsStatus;
+  status: SessionUsagePanelSnapshot;
   lastUpdated: number;
   onRefresh: () => void;
 }) {
   const { t } = useI18n();
   const entries = flattenModels(status.models);
   const totals = summarizeSessionUsage(status);
-  const legacySpeed = totals.legacySpeed;
-  const grandTotal = totals.total;
-  const trendSeries: TrendSeries[] = entries
-    .map((entry) => ({
-      key: entry.key,
-      label: entry.label,
-      color: entry.color,
-      samples: entry.metrics.timingSamples ?? [],
-      legacySpeed,
-      failures: entry.metrics.failures?.recent ?? [],
-    }))
-    .filter((s) => s.samples.length > 0 || s.failures.length > 0);
-  // One scale for every card's spread so their positions compare directly.
-  const speedScaleMax = Math.max(
-    0,
-    ...trendSeries.flatMap((s) =>
-      s.samples.map((sample) => sampleSpeed(sample, legacySpeed) ?? 0),
-    ),
+  const time = useTimeBreakdown(status, entries);
+  const timeline = (
+    <UsageTimeline
+      key={status.sessionId}
+      status={status}
+      fallback={
+        entries.length ? null : (
+          <div className={styles.empty}>{t('tokenUsage.noData')}</div>
+        )
+      }
+    />
   );
+  if (!entries.length) {
+    return (
+      <div key="boards" className={styles.boardsSingle}>
+        <div key="secondary" className={styles.secondaryColumn}>
+          {timeline}
+        </div>
+      </div>
+    );
+  }
+  const { generation } = totals;
+  const speed = outputSpeed(generation, totals.legacySpeed);
+  const sessionCacheUnknown =
+    status.cacheHitUnknown === true ||
+    (totals.hasUnknownCacheBucket &&
+      (totals.cachedKnownPrompt === 0 ||
+        totals.cachedKnownPrompt < totals.prompt));
+  const figures: Array<{ label: string; value: string; wide?: true }> = [
+    {
+      label: t('tokenUsage.total'),
+      value: formatCompact(totals.total),
+      wide: true,
+    },
+    {
+      label: t('tokenUsage.cacheHit'),
+      value: sessionCacheUnknown
+        ? t('tokenUsage.unknown')
+        : `${percentOf(Math.min(totals.cached, totals.cachedKnownPrompt), totals.cachedKnownPrompt).toFixed(1)}%`,
+    },
+    {
+      label: t(
+        time.toolsUnavailable
+          ? 'tokenUsage.apiTimeOnly'
+          : time.hasUnallocated
+            ? 'tokenUsage.attributedTime'
+            : 'tokenUsage.totalTime',
+      ),
+      value: formatDuration(time.apiMs + time.toolMs),
+    },
+    ...(speed !== undefined
+      ? [
+          {
+            label: t('tokenUsage.outputSpeed'),
+            value: t('tokenUsage.tokensPerSecond', { rate: speed.toFixed(1) }),
+          },
+        ]
+      : []),
+    ...(generation.timedRequests > 0
+      ? [
+          {
+            label: t('tokenUsage.firstToken'),
+            value: formatDuration(
+              generation.totalTtftMs / generation.timedRequests,
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div key="boards" className={styles.boards}>
+      <div key="primary" className={styles.primaryColumn}>
+        <div className={styles.heroMeta}>
+          <button
+            type="button"
+            className={styles.refreshButton}
+            aria-label={t('tokenUsage.refresh')}
+            title={t('tokenUsage.refresh')}
+            onClick={onRefresh}
+          >
+            <RefreshCwIcon size={14} aria-hidden="true" />
+          </button>
+          {lastUpdated > 0 && (
+            <span className={styles.updatedAt}>
+              {t('tokenUsage.updatedAt', {
+                time: new Date(lastUpdated).toLocaleTimeString(),
+              })}
+            </span>
+          )}
+        </div>
+        <dl className={styles.hero} data-testid="token-usage-hero">
+          {figures.map(({ label, value, wide }) => (
+            <div key={label} data-wide={wide}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <TrendSection
+          sessionId={status.sessionId}
+          entries={entries}
+          legacySpeed={totals.legacySpeed}
+          truncated={status.timingSamplesTruncated === true}
+          windowSize={status.timingWindowSize ?? 0}
+          countFromSamples={status.trendUsesSampleCount === true}
+        />
+        <TokenSection status={status} entries={entries} totals={totals} />
+      </div>
+      <div key="secondary" className={styles.secondaryColumn}>
+        <UsageHistory key={`history:${status.sessionId}`} status={status} />
+        <TimeSection time={time} />
+        {timeline}
+        <PerformanceSection entries={entries} totals={totals} />
+        <ToolSection status={status} />
+      </div>
+    </div>
+  );
+}
+
+function useTimeBreakdown(
+  status: SessionUsagePanelSnapshot,
+  entries: ModelEntry[],
+): TimeBreakdown {
+  const { t } = useI18n();
+  const apiRows: TimeRow[] = entries.map((entry) => ({
+    key: `model:${entry.key}`,
+    color: entry.color,
+    name: entry.label,
+    title: entry.key,
+    caption: t('tokenUsage.apiRequests', {
+      count: formatCount(entry.metrics.api.totalRequests),
+    }),
+    durationMs: entry.metrics.api.totalLatencyMs,
+  }));
+  const byName = status.tools?.byName;
+  const toolRows: TimeRow[] = [];
+  const excludedTools: TimeBreakdown['excludedTools'] = [];
+  const legacyToolMs = status.tools
+    ? byName
+      ? 0
+      : status.tools.totalDurationMs
+    : 0;
+  let hasOverlap = false;
+  let hasUnallocated = legacyToolMs > 0;
+  for (const [name, tool] of Object.entries(byName ?? {})) {
+    if (tool.count <= 0) continue;
+    const wrapper = NESTED_RUN_TOOLS.has(name);
+    const overlap = tool.timing?.overlapMs ?? 0;
+    const attributed = wrapper
+      ? (tool.timing?.attributedMs ?? 0)
+      : tool.durationMs - overlap;
+    const unallocated = Math.max(0, tool.durationMs - attributed - overlap);
+    const excluded = overlap > 0 || unallocated > 0;
+    const row: TimeRow = {
+      key: `tool:${name}`,
+      name: localizeToolDisplayName(name, t),
+      title: name,
+      caption: (
+        <>
+          {t('tokenUsage.calls', { count: formatCount(tool.count) })}
+          {tool.fail > 0 && (
+            <span className={styles.unsuccessfulCount}>
+              {' · '}
+              {t('tokenUsage.unsuccessfulCount', {
+                count: formatCount(tool.fail),
+              })}
+            </span>
+          )}
+        </>
+      ),
+      durationMs: attributed,
+      detail: t(
+        excluded ? 'tokenUsage.fullToolDetail' : 'tokenUsage.toolDetail',
+        {
+          name,
+          duration: formatDuration(tool.durationMs / tool.count),
+          success: formatCount(tool.success),
+          count: formatCount(tool.count),
+        },
+      ),
+    };
+    if (attributed > 0 || !excluded) {
+      toolRows.push(row);
+    }
+    if (excluded) {
+      excludedTools.push({
+        row,
+        overlapMs: overlap,
+        unallocatedMs: unallocated,
+      });
+      hasOverlap ||= overlap > 0;
+      hasUnallocated ||= unallocated > 0;
+    }
+  }
+  return {
+    apiMs: apiRows.reduce((sum, row) => sum + row.durationMs, 0),
+    toolMs: toolRows.reduce((sum, row) => sum + row.durationMs, 0),
+    rows: [...apiRows, ...toolRows].sort((a, b) => b.durationMs - a.durationMs),
+    excludedTools,
+    hasOverlap,
+    hasUnallocated,
+    legacyToolMs,
+    toolsUnavailable: status.tools === undefined,
+  };
+}
+
+/** Success rate, or `detail` in its place, behind a status icon. */
+function SuccessRateValue({
+  outcome,
+  detail,
+}: {
+  outcome: RequestOutcome;
+  detail?: string;
+}) {
+  const { t } = useI18n();
+  const rate = successRate(outcome);
+  const level = outcomeLevel(rate);
+  const Icon = OUTCOME_ICONS[level];
+  return (
+    <span
+      className={styles.outcome}
+      data-level={level}
+      title={t('tokenUsage.successDetail', {
+        failed: formatCount(outcome.failed),
+        requests: formatCount(outcome.requests),
+      })}
+    >
+      <Icon size={12} aria-hidden="true" />
+      {detail ?? formatRate(rate)}
+    </span>
+  );
+}
+
+/** A bar of parts that add up to a whole. */
+function CompositionBar({
+  label,
+  parts,
+}: {
+  label: string;
+  parts: Array<{ key: string; share: number; kind: string }>;
+}) {
+  return (
+    <span className={styles.composition} role="img" aria-label={label}>
+      {parts.map((part) =>
+        part.share > 0 ? (
+          <span
+            key={part.key}
+            className={styles.compositionPart}
+            data-kind={part.kind}
+            style={{ flexGrow: part.share }}
+          />
+        ) : null,
+      )}
+    </span>
+  );
+}
+
+function UsageRow({
+  color,
+  name,
+  title,
+  caption,
+  value,
+  share,
+  detail,
+  ...data
+}: {
+  color?: string;
+  name: string;
+  title: string;
+  caption?: ReactNode;
+  value: string;
+  share: number;
+  detail?: ReactNode;
+  'data-source-id'?: string;
+  'data-main-agent'?: true;
+}) {
+  const head = (
+    <>
+      <span className={styles.rowSwatch} aria-hidden="true" />
+      <span className={styles.rowName}>
+        <span className={styles.rowLabel} title={name}>
+          {name}
+        </span>
+        {caption && <span className={styles.rowCaption}>{caption}</span>}
+      </span>
+      <span className={styles.rowValue}>{value}</span>
+      <span className={styles.rowShare}>{share.toFixed(1)}%</span>
+      <span className={styles.rowBar} aria-hidden="true">
+        <span style={{ width: `${Math.min(share, 100)}%` }} />
+      </span>
+    </>
+  );
+  const shared = {
+    className: styles.row,
+    'data-share-color': color,
+    'data-tool': color === undefined ? true : undefined,
+    title,
+    ...data,
+  };
+  return detail ? (
+    <details {...shared}>
+      <summary className={styles.rowHead}>{head}</summary>
+      <div className={styles.rowDetail}>{detail}</div>
+    </details>
+  ) : (
+    <div {...shared}>
+      <div className={styles.rowHead}>{head}</div>
+    </div>
+  );
+}
+
+function TokenSection({
+  status,
+  entries,
+  totals,
+}: {
+  status: SessionUsagePanelSnapshot;
+  entries: ModelEntry[];
+  totals: ReturnType<typeof summarizeSessionUsage>;
+}) {
+  const { t } = useI18n();
+  const [view, setView] = useState<'models' | 'agents'>('models');
+  const grandTotal = totals.total;
+  const allCacheUnknown =
+    status.cacheHitUnknown === true ||
+    (totals.hasUnknownCacheBucket && totals.cachedKnownPrompt === 0);
+  const cached = allCacheUnknown
+    ? 0
+    : Math.min(totals.cached, totals.cachedKnownPrompt);
+  const uncached = allCacheUnknown
+    ? 0
+    : Math.max(0, totals.cachedKnownPrompt - cached);
+  const unknownInput = allCacheUnknown
+    ? totals.prompt
+    : Math.max(0, totals.prompt - totals.cachedKnownPrompt);
+  const partialCacheUnknown = !allCacheUnknown && unknownInput > 0;
+  const cacheRate = percentOf(cached, totals.cachedKnownPrompt).toFixed(1);
+  const showAgents = view === 'agents' && status.sources !== undefined;
+
+  return (
+    <Section
+      id="tokens"
+      title={t('tokenUsage.tokens')}
+      summary={
+        <CompositionBar
+          label={
+            allCacheUnknown
+              ? t('tokenUsage.tokenCompositionNoCache', {
+                  input: formatCompact(totals.prompt),
+                  output: formatCompact(totals.output),
+                })
+              : partialCacheUnknown
+                ? t('tokenUsage.tokenCompositionPartialCache', {
+                    input: formatCompact(totals.prompt),
+                    cached: formatCompact(cached),
+                    measured: formatCompact(totals.cachedKnownPrompt),
+                    percent: cacheRate,
+                    unknown: formatCompact(unknownInput),
+                    output: formatCompact(totals.output),
+                  })
+                : t('tokenUsage.tokenComposition', {
+                    input: formatCompact(totals.prompt),
+                    percent: cacheRate,
+                    output: formatCompact(totals.output),
+                  })
+          }
+          parts={
+            allCacheUnknown
+              ? [
+                  // Keep input proportional without fabricating a cached/uncached split.
+                  { key: 'input', kind: 'input', share: totals.prompt },
+                  { key: 'output', kind: 'output', share: totals.output },
+                ]
+              : [
+                  { key: 'cached', kind: 'cached', share: cached },
+                  { key: 'uncached', kind: 'uncached', share: uncached },
+                  ...(unknownInput > 0
+                    ? [{ key: 'input', kind: 'input', share: unknownInput }]
+                    : []),
+                  { key: 'output', kind: 'output', share: totals.output },
+                ]
+          }
+        />
+      }
+    >
+      <div className={styles.bodyHeader}>
+        <span className={styles.sectionAside}>
+          {t('tokenUsage.inputTotal', {
+            count: formatCompact(totals.prompt),
+          })}
+        </span>
+        {status.sources !== undefined && (
+          <div className={styles.viewToggle} role="group">
+            {(['models', 'agents'] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={view === value}
+                onClick={() => setView(value)}
+              >
+                {t(
+                  value === 'models'
+                    ? 'tokenUsage.models'
+                    : 'tokenUsage.agents',
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <ul className={styles.legend}>
+        <li data-kind="cached">
+          {allCacheUnknown
+            ? `${t('tokenUsage.cached')}: ${t('tokenUsage.unknown')}`
+            : partialCacheUnknown
+              ? t('tokenUsage.cachedDetailMeasured', {
+                  count: formatCompact(cached),
+                  percent: cacheRate,
+                  measured: formatCompact(totals.cachedKnownPrompt),
+                })
+              : t('tokenUsage.cachedDetail', {
+                  count: formatCompact(cached),
+                  percent: cacheRate,
+                })}
+        </li>
+        {!allCacheUnknown && (
+          <li data-kind="uncached">
+            {t('tokenUsage.uncachedDetail', { count: formatCompact(uncached) })}
+          </li>
+        )}
+        {partialCacheUnknown && (
+          <li data-kind="input">
+            {t('tokenUsage.unknownCacheInput', {
+              count: formatCompact(unknownInput),
+            })}
+          </li>
+        )}
+        <li data-kind="output">
+          {t('tokenUsage.outputDetail', {
+            count: formatCompact(totals.output),
+            thoughts: formatCompact(totals.thoughts),
+          })}
+        </li>
+      </ul>
+      <div className={styles.rows}>
+        {showAgents ? (
+          <AgentRows status={status} totals={totals} />
+        ) : (
+          entries.map((entry) => {
+            const rowCacheUnknown =
+              allCacheUnknown || entry.metrics.cacheHitUnknown === true;
+            return (
+              <UsageRow
+                key={entry.key}
+                color={entry.color}
+                name={entry.label}
+                title={entry.key}
+                caption={
+                  rowCacheUnknown
+                    ? undefined
+                    : t('tokenUsage.rowCacheRate', {
+                        percent: percentOf(
+                          entry.metrics.tokens.cached,
+                          inputTokens(entry.metrics.tokens),
+                        ).toFixed(1),
+                      })
+                }
+                value={formatCompact(totalTokens(entry.metrics.tokens))}
+                share={percentOf(totalTokens(entry.metrics.tokens), grandTotal)}
+                detail={
+                  <TokenDetails
+                    tokens={entry.metrics.tokens}
+                    cacheHitUnknown={rowCacheUnknown}
+                  />
+                }
+              />
+            );
+          })
+        )}
+      </div>
+    </Section>
+  );
+}
+
+function AgentRows({
+  status,
+  totals,
+}: {
+  status: SessionUsagePanelSnapshot;
+  totals: ReturnType<typeof summarizeSessionUsage>;
+}) {
+  const { t } = useI18n();
+  const grandTotal = totals.total;
   // Keep legacy daemon responses correctly ordered when total is omitted.
   const subagentEntries = [...(status.sources ?? [])].sort(
     (a, b) => totalTokens(b.tokens) - totalTokens(a.tokens),
@@ -278,209 +796,460 @@ function TokenUsageBody({
     cached: Math.min(mainRemainder.cached, mainInput),
     thoughts: Math.min(mainRemainder.thoughts, mainOutput),
   };
-
+  const mainName = t('tokenUsage.mainAgent');
   return (
-    <TooltipProvider delayDuration={300} disableHoverableContent>
-      <div className={styles.hero}>
-        <div className={styles.heroHeader}>
-          <div className={styles.heroValue}>
-            {formatCompact(grandTotal)}
-            <span className={styles.heroLabel}>{t('tokenUsage.total')}</span>
-          </div>
-          <span className={styles.heroMeta}>
-            <button
-              type="button"
-              className={styles.refreshButton}
-              aria-label={t('tokenUsage.refresh')}
-              title={t('tokenUsage.refresh')}
-              onClick={onRefresh}
-            >
-              <RefreshCwIcon size={14} aria-hidden="true" />
-            </button>
-            {lastUpdated > 0 && (
-              <span className={styles.updatedAt}>
-                {t('tokenUsage.updatedAt', {
-                  time: new Date(lastUpdated).toLocaleTimeString(),
-                })}
-              </span>
-            )}
+    <>
+      <UsageRow
+        color="agent"
+        name={mainName}
+        title={mainName}
+        value={formatCompact(totalTokens(mainTokens))}
+        share={percentOf(totalTokens(mainTokens), grandTotal)}
+        detail={<TokenDetails tokens={mainTokens} />}
+        data-main-agent
+      />
+      {subagentEntries.map((source) => {
+        const typeName = source.type
+          ? localizeAgentTypeName(source.type, t)
+          : '';
+        return (
+          <UsageRow
+            key={source.id}
+            color="agent"
+            name={source.name}
+            title={source.id}
+            caption={
+              typeName && typeName.toLowerCase() !== source.name.toLowerCase()
+                ? typeName
+                : undefined
+            }
+            value={formatCompact(totalTokens(source.tokens))}
+            share={percentOf(totalTokens(source.tokens), grandTotal)}
+            detail={<TokenDetails tokens={source.tokens} />}
+            data-source-id={source.id}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+function TokenDetails({
+  tokens,
+  cacheHitUnknown = false,
+}: {
+  tokens: TokenCounts;
+  cacheHitUnknown?: boolean;
+}) {
+  const { t } = useI18n();
+  const input = inputTokens(tokens);
+  const metrics = [
+    {
+      label: t('tokenUsage.input'),
+      value: cacheHitUnknown
+        ? formatCompact(input)
+        : t('tokenUsage.inputWithCacheRate', {
+            count: formatCompact(input),
+            percent: percentOf(tokens.cached, input).toFixed(1),
+          }),
+    },
+    {
+      label: t('tokenUsage.cached'),
+      value: cacheHitUnknown
+        ? t('tokenUsage.unknown')
+        : formatCompact(tokens.cached),
+    },
+    {
+      label: t('tokenUsage.output'),
+      value: formatCompact(outputTokens(tokens)),
+    },
+    { label: t('tokenUsage.thoughts'), value: formatCompact(tokens.thoughts) },
+  ];
+  return (
+    <dl className={styles.tokenDetails}>
+      {metrics.map(({ label, value }) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function TimeSection({ time }: { time: TimeBreakdown }) {
+  const { t } = useI18n();
+  const [showAll, setShowAll] = useState(false);
+  const total = time.apiMs + time.toolMs;
+  const hidden = time.rows.slice(TIME_ROW_LIMIT);
+  const visible = showAll ? time.rows : time.rows.slice(0, TIME_ROW_LIMIT);
+  const apiShare = percentOf(time.apiMs, total).toFixed(1);
+  const toolShare = total > 0 ? (100 - Number(apiShare)).toFixed(1) : '0.0';
+  const compositionLabel = time.toolsUnavailable
+    ? `${t('tokenUsage.apiTimeOnly')} · ${formatDuration(time.apiMs)}`
+    : t('tokenUsage.timeComposition', {
+        api: apiShare,
+        tools: toolShare,
+      });
+  return (
+    <Section
+      id="time"
+      title={t('tokenUsage.time')}
+      summary={
+        // Without the bar the label is the board's only accessible summary,
+        // so it must live outside the aria-hidden subtree.
+        <span
+          className={styles.timeComposition}
+          role={time.toolsUnavailable ? 'img' : undefined}
+          aria-label={time.toolsUnavailable ? compositionLabel : undefined}
+        >
+          <span className={styles.timeCompositionLabel} aria-hidden="true">
+            {compositionLabel}
           </span>
-        </div>
-        <TokenSummary
-          input={totals.prompt}
-          output={totals.output}
-          cached={totals.cached}
-          thoughts={totals.thoughts}
-          outcome={{ requests: totals.requests, failed: totals.failed }}
-          generation={totals.generation}
-          legacySpeed={legacySpeed}
-        />
-      </div>
-
-      {trendSeries.length > 0 && (
-        <section className={`${styles.section} ${styles.modelSection}`}>
-          <TokenUsageTrend series={trendSeries} />
-        </section>
-      )}
-
-      <section className={`${styles.section} ${styles.modelSection}`}>
-        <h3 className={styles.sectionTitle}>{t('tokenUsage.models')}</h3>
-        {entries.length > 1 && (
-          <ModelShares entries={entries} grandTotal={grandTotal} />
-        )}
-        <div className={styles.modelList}>
-          {entries.map((entry) => (
-            <ModelCard
-              key={entry.key}
-              entry={entry}
-              grandTotal={grandTotal}
-              legacySpeed={legacySpeed}
-              speedScaleMax={speedScaleMax}
+          {!time.toolsUnavailable && (
+            <CompositionBar
+              label={compositionLabel}
+              parts={[
+                { key: 'api', kind: 'api', share: time.apiMs },
+                { key: 'tools', kind: 'tools', share: time.toolMs },
+              ]}
             />
-          ))}
-        </div>
-      </section>
-
-      {status.sources !== undefined && (
-        <details className={`${styles.section} ${styles.detailSection}`}>
-          <summary className={styles.collapsibleSummary}>
-            <h3 className={styles.sectionTitle}>{t('tokenUsage.agents')}</h3>
-            <ChevronRightIcon
-              className={styles.collapseIcon}
-              size={14}
-              aria-hidden="true"
-            />
-          </summary>
-          <div className={styles.subagentList}>
-            <AgentCard
-              name={t('tokenUsage.mainAgent')}
-              tokens={mainTokens}
-              grandTotal={grandTotal}
-            />
-            {subagentEntries.map((source) => (
-              <AgentCard
-                key={source.id}
-                sourceId={source.id}
-                name={source.name}
-                type={source.type}
-                tokens={source.tokens}
-                grandTotal={grandTotal}
-              />
-            ))}
-          </div>
-        </details>
-      )}
-
-      {status.tools.byName !== undefined && (
-        <details className={`${styles.section} ${styles.detailSection}`}>
-          <summary className={styles.collapsibleSummary}>
-            <h3 className={styles.sectionTitle}>{t('tokenUsage.tools')}</h3>
-            <ChevronRightIcon
-              className={styles.collapseIcon}
-              size={14}
-              aria-hidden="true"
-            />
-          </summary>
-          <ToolList status={status} />
-        </details>
-      )}
-    </TooltipProvider>
-  );
-}
-
-function ModelShares({
-  entries,
-  grandTotal,
-}: {
-  entries: ModelEntry[];
-  grandTotal: number;
-}) {
-  const { t } = useI18n();
-  const shares = entries.map((entry) => ({
-    entry,
-    share:
-      grandTotal > 0
-        ? (totalTokens(entry.metrics.tokens) / grandTotal) * 100
-        : 0,
-  }));
-  return (
-    <div className={styles.modelShares} data-testid="token-usage-model-shares">
-      <div
-        className={styles.shareStack}
-        role="img"
-        aria-label={t('tokenUsage.modelSharesLabel')}
-      >
-        {shares.map(({ entry, share }) =>
-          share > 0 ? (
-            <div
-              key={entry.key}
-              className={styles.shareSegment}
-              data-share-color={entry.color}
-              style={{ flexGrow: share }}
-            />
-          ) : null,
-        )}
-      </div>
-      <ul className={styles.shareLegend}>
-        {shares.map(({ entry, share }) => (
-          <li key={entry.key} data-share-color={entry.color}>
-            <span className={styles.shareSwatch} aria-hidden="true" />
-            <span className={styles.shareLegendName} title={entry.key}>
-              {entry.label}
-            </span>
-            <span className={styles.shareLegendValue}>{share.toFixed(1)}%</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** Success rate, or `detail` in its place, behind a status icon. */
-function SuccessRateValue({
-  outcome,
-  detail,
-}: {
-  outcome: RequestOutcome;
-  detail?: string;
-}) {
-  const { t } = useI18n();
-  const rate = successRate(outcome);
-  const level = outcomeLevel(rate);
-  const Icon = OUTCOME_ICONS[level];
-  return (
-    <span
-      className={styles.outcome}
-      data-level={level}
-      title={
-        detail ??
-        t('tokenUsage.successDetail', {
-          failed: formatCount(outcome.failed),
-          requests: formatCount(outcome.requests),
-        })
+          )}
+        </span>
       }
     >
-      <Icon size={12} aria-hidden="true" />
-      {detail ?? formatRate(rate)}
-    </span>
+      <div className={styles.bodyHeader}>
+        <span className={styles.sectionAside}>
+          {time.toolsUnavailable
+            ? compositionLabel
+            : t(
+                time.hasUnallocated
+                  ? 'tokenUsage.attributedTimeTotal'
+                  : 'tokenUsage.timeTotal',
+                { duration: formatDuration(total) },
+              )}
+        </span>
+      </div>
+      {!time.toolsUnavailable && (
+        <ul className={styles.legend}>
+          <li data-kind="api">
+            {t('tokenUsage.apiTime', {
+              duration: formatDuration(time.apiMs),
+              percent: apiShare,
+            })}
+          </li>
+          <li data-kind="tools">
+            {t('tokenUsage.toolTime', {
+              duration: formatDuration(time.toolMs),
+              percent: toolShare,
+            })}
+          </li>
+        </ul>
+      )}
+      {time.toolsUnavailable && (
+        <p
+          className={styles.approvalNote}
+          data-testid="token-usage-tool-time-unavailable"
+        >
+          {t('tokenUsage.toolTimeUnavailable')}
+        </p>
+      )}
+      <div className={styles.rows}>
+        {visible.map((row) => (
+          <UsageRow
+            key={row.key}
+            color={row.color}
+            name={row.name}
+            title={row.title}
+            caption={row.caption}
+            value={formatDuration(row.durationMs)}
+            share={percentOf(row.durationMs, total)}
+            detail={row.detail}
+          />
+        ))}
+      </div>
+      {hidden.length > 0 && (
+        <button
+          type="button"
+          className={styles.moreButton}
+          aria-expanded={showAll}
+          onClick={() => setShowAll((open) => !open)}
+        >
+          {showAll
+            ? t('tokenUsage.showFewer')
+            : t('tokenUsage.showMore', {
+                count: hidden.length,
+                duration: formatDuration(
+                  hidden.reduce((acc, row) => acc + row.durationMs, 0),
+                ),
+              })}
+        </button>
+      )}
+      {!time.toolsUnavailable && (
+        <p className={styles.approvalNote}>
+          {t('tokenUsage.approvalTimeNote')}
+        </p>
+      )}
+      {(time.hasOverlap || time.hasUnallocated) && (
+        <details
+          className={styles.note}
+          data-testid="token-usage-excluded-time"
+        >
+          <summary>{t('tokenUsage.excludedTime')}</summary>
+          {time.hasOverlap && <p>{t('tokenUsage.overlapTimeNote')}</p>}
+          {time.hasUnallocated && <p>{t('tokenUsage.unallocatedTimeNote')}</p>}
+          {time.legacyToolMs > 0 && (
+            <p>
+              {t('tokenUsage.unallocatedTime', {
+                duration: formatDuration(time.legacyToolMs),
+              })}
+            </p>
+          )}
+          {time.excludedTools.length > 0 && (
+            <ul>
+              {time.excludedTools.map(({ row, overlapMs, unallocatedMs }) => (
+                <li key={row.key}>
+                  <strong>{row.name}</strong>
+                  {' · '}
+                  {row.caption}
+                  <div>{row.detail}</div>
+                  {overlapMs > 0 && (
+                    <div>
+                      {t('tokenUsage.overlapTime', {
+                        duration: formatDuration(overlapMs),
+                      })}
+                    </div>
+                  )}
+                  {unallocatedMs > 0 && (
+                    <div>
+                      {t('tokenUsage.unallocatedTime', {
+                        duration: formatDuration(unallocatedMs),
+                      })}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </details>
+      )}
+    </Section>
   );
 }
 
-function ModelCard({
-  entry,
-  grandTotal,
+function PerformanceSection({
+  entries,
+  totals,
+}: {
+  entries: ModelEntry[];
+  totals: ReturnType<typeof summarizeSessionUsage>;
+}) {
+  const { t } = useI18n();
+  return (
+    <Section
+      id="performance"
+      title={t('tokenUsage.performance')}
+      summary={
+        <>
+          {t('tokenUsage.modelCount', { count: formatCount(entries.length) })}
+          {' · '}
+          <SuccessRateValue
+            outcome={{ requests: totals.requests, failed: totals.failed }}
+            detail={`${formatCount(totals.requests - totals.failed)}/${formatCount(totals.requests)}`}
+          />
+        </>
+      }
+    >
+      <div className={styles.modelList}>
+        {entries.map((entry) => (
+          <ModelPerformance
+            key={entry.key}
+            entry={entry}
+            legacySpeed={totals.legacySpeed}
+          />
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+/** Tools by how often they ran; the Time board ranks them by duration. */
+function ToolSection({ status }: { status: SessionUsagePanelSnapshot }) {
+  const { t } = useI18n();
+  if (status.tools === undefined) return null;
+  const { byName, totalCalls, totalFail } = status.tools;
+  if (byName === undefined) return null;
+  const tools = Object.entries(byName)
+    .filter(([, tool]) => tool.count > 0)
+    .sort((a, b) => b[1].count - a[1].count);
+  return (
+    <Section
+      id="tools"
+      title={t('tokenUsage.tools')}
+      summary={
+        <span className={styles.toolsSummary}>
+          {t('tokenUsage.calls', { count: formatCount(totalCalls) })}
+          {totalFail > 0 && (
+            <span className={styles.unsuccessfulCount}>
+              {' · '}
+              {t('tokenUsage.unsuccessfulCount', {
+                count: formatCount(totalFail),
+              })}
+            </span>
+          )}
+        </span>
+      }
+    >
+      <div className={styles.rows}>
+        {tools.map(([name, tool]) => (
+          <UsageRow
+            key={name}
+            name={localizeToolDisplayName(name, t)}
+            title={name}
+            caption={
+              <span className={styles.toolsCaption}>
+                {t('tokenUsage.toolAverage', {
+                  duration: formatDuration(tool.durationMs / tool.count),
+                })}
+                {tool.fail > 0 && (
+                  <span className={styles.unsuccessfulCount}>
+                    {' · '}
+                    {t('tokenUsage.unsuccessfulCount', {
+                      count: formatCount(tool.fail),
+                    })}
+                  </span>
+                )}
+              </span>
+            }
+            value={t('tokenUsage.calls', { count: formatCount(tool.count) })}
+            share={percentOf(tool.count, totalCalls)}
+          />
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+function TrendSection({
+  sessionId,
+  entries,
   legacySpeed,
-  speedScaleMax,
+  truncated = false,
+  windowSize = 0,
+  countFromSamples = false,
+}: {
+  sessionId: string;
+  entries: ModelEntry[];
+  legacySpeed: boolean;
+  truncated?: boolean;
+  windowSize?: number;
+  countFromSamples?: boolean;
+}) {
+  const { t } = useI18n();
+  const trendSeries: TrendSeries[] = entries
+    .map((entry) => ({
+      key: entry.key,
+      label: entry.label,
+      color: entry.color,
+      samples: entry.metrics.timingSamples ?? [],
+      legacySpeed: entry.metrics.generation
+        ? entry.metrics.generation.totalOutputSpeedDurationMs === undefined
+        : legacySpeed,
+      // When the backend counts plotted samples separately from its broader
+      // TTFT/error totals (Managed), omit Daemon's 200/50 retention-cap inputs
+      // so Daemon-specific limit banners never misfire over Managed's window.
+      timed: countFromSamples
+        ? undefined
+        : entry.metrics.generation?.timedRequests,
+      errors: countFromSamples
+        ? undefined
+        : Math.max(
+            entry.metrics.api.totalErrors,
+            Object.values(entry.metrics.failures?.byKind ?? {}).reduce(
+              (sum, count) => sum + count,
+              0,
+            ),
+          ),
+      failures: entry.metrics.failures?.recent ?? [],
+    }))
+    .filter(
+      (s) => s.samples.length || s.failures.length || s.timed || s.errors,
+    );
+  if (!trendSeries.some((s) => s.samples.length || s.failures.length))
+    return null;
+  // One scale for every model's spread so their positions compare directly.
+  const speedScaleMax = Math.max(
+    0,
+    ...trendSeries.flatMap((s) =>
+      s.samples.map((sample) => sampleSpeed(sample, s.legacySpeed) ?? 0),
+    ),
+  );
+  const requestCount = countFromSamples
+    ? trendSeries.reduce((sum, series) => sum + series.samples.length, 0)
+    : entries.reduce(
+        (sum, { metrics }) =>
+          sum +
+          (metrics.generation?.timedRequests ??
+            metrics.timingSamples?.length ??
+            0),
+        0,
+      );
+  return (
+    <Section
+      id="speed"
+      lazy
+      title={t('tokenUsage.speedDetails')}
+      summary={
+        <>
+          {t('tokenUsage.timedRequests', {
+            count: formatCount(requestCount),
+          })}
+          {truncated && (
+            <>
+              {' · '}
+              {t('tokenUsage.trendWindow', { count: windowSize })}
+            </>
+          )}
+        </>
+      }
+    >
+      <TokenUsageTrend key={sessionId} series={trendSeries} />
+      {trendSeries.map(
+        (series) =>
+          series.samples.length > 0 && (
+            <div
+              key={series.key}
+              className={styles.spreadRow}
+              data-share-color={series.color}
+            >
+              <span className={styles.rowSwatch} aria-hidden="true" />
+              <span className={styles.rowLabel} title={series.key}>
+                {series.legacySpeed
+                  ? t('tokenUsage.generationSpeed')
+                  : t('tokenUsage.effective')}{' '}
+                · {series.label}
+              </span>
+              <SpeedSpread
+                samples={series.samples}
+                legacy={series.legacySpeed}
+                scaleMax={speedScaleMax}
+              />
+            </div>
+          ),
+      )}
+    </Section>
+  );
+}
+
+function ModelPerformance({
+  entry,
+  legacySpeed,
 }: {
   entry: ModelEntry;
-  grandTotal: number;
   legacySpeed: boolean;
-  speedScaleMax: number;
 }) {
   const { t } = useI18n();
   const m = entry.metrics;
-  const total = totalTokens(m.tokens);
-  const share = grandTotal > 0 ? (total / grandTotal) * 100 : 0;
   const avgLatency =
     m.api.totalRequests > 0 ? m.api.totalLatencyMs / m.api.totalRequests : 0;
   const { generation } = m;
@@ -494,91 +1263,76 @@ function ModelCard({
   const showGeneration =
     speed !== undefined ||
     (generationTotal !== undefined && generationTotal > 0);
-  const timing =
-    generation && generation.timedRequests > 0
-      ? {
-          ttft: generation.totalTtftMs / generation.timedRequests,
-          generation:
-            showGeneration && generationTotal !== undefined
-              ? generationTotal / generation.timedRequests
-              : undefined,
-          speed,
-        }
-      : undefined;
-  const stats: Array<{ label: string; value: string; node?: ReactNode }> = [
-    ...(timing
+  // Each average divides by its own population: TTFT by timedRequests, the
+  // generation sum by the window count when the backend reports one.
+  const windowCount =
+    generation?.generationWindowCount ?? generation?.timedRequests ?? 0;
+  const timing = generation
+    ? {
+        ttft:
+          generation.timedRequests > 0
+            ? generation.totalTtftMs / generation.timedRequests
+            : undefined,
+        generation:
+          showGeneration && generationTotal !== undefined && windowCount > 0
+            ? generationTotal / windowCount
+            : undefined,
+        speed,
+      }
+    : undefined;
+  const stats: Array<{ label: string; value: string }> = [
+    ...(timing?.speed !== undefined
+      ? [
+          {
+            label: t('tokenUsage.outputSpeed'),
+            value: t('tokenUsage.tokensPerSecond', {
+              rate: timing.speed.toFixed(1),
+            }),
+          },
+        ]
+      : []),
+    ...(timing?.ttft !== undefined
       ? [
           {
             label: t('tokenUsage.firstToken'),
             value: formatDuration(timing.ttft),
           },
-          ...(timing.speed !== undefined
-            ? [
-                {
-                  label: t('tokenUsage.outputSpeed'),
-                  value: t('tokenUsage.tokensPerSecond', {
-                    rate: timing.speed.toFixed(1),
-                  }),
-                },
-              ]
-            : []),
-          ...(timing.generation !== undefined
-            ? [
-                {
-                  label: t('tokenUsage.generation'),
-                  value: formatDuration(timing.generation),
-                },
-              ]
-            : []),
         ]
       : []),
-    {
-      label: t('tokenUsage.requests'),
-      value: formatCount(m.api.totalRequests),
-    },
-    {
-      label: t('tokenUsage.successRate'),
-      value: formatRate(
-        successRate({
-          requests: m.api.totalRequests,
-          failed: m.api.totalErrors,
-        }),
-      ),
-      node: (
-        <SuccessRateValue
-          outcome={{ requests: m.api.totalRequests, failed: m.api.totalErrors }}
-        />
-      ),
-    },
+    ...(timing?.generation !== undefined
+      ? [
+          {
+            label: t('tokenUsage.generation'),
+            value: formatDuration(timing.generation),
+          },
+        ]
+      : []),
     { label: t('tokenUsage.avgLatency'), value: formatDuration(avgLatency) },
   ];
+  const outcome = { requests: m.api.totalRequests, failed: m.api.totalErrors };
   return (
     <div className={styles.modelCard} data-color={entry.color}>
       <div className={styles.modelHeader}>
-        <div className={styles.modelName} title={entry.key}>
+        <span className={styles.rowSwatch} aria-hidden="true" />
+        <span className={styles.modelName} title={entry.key}>
           {entry.label}
-        </div>
+        </span>
+        <SuccessRateValue
+          outcome={outcome}
+          detail={`${formatCount(outcome.requests - outcome.failed)}/${formatCount(outcome.requests)}`}
+        />
       </div>
       <dl className={styles.modelStats}>
-        {stats.map(({ label, value, node }) => (
+        {stats.map(({ label, value }) => (
           <div key={label}>
             <dt title={label}>{label}</dt>
-            <dd title={value}>{node ?? value}</dd>
+            <dd title={value}>{value}</dd>
           </div>
         ))}
       </dl>
-      {m.timingSamples && (
-        <SpeedSpread
-          samples={m.timingSamples}
-          legacy={legacySpeed}
-          scaleMax={speedScaleMax}
-        />
-      )}
       {m.failures && Object.keys(m.failures.byKind).length > 0 && (
         <FailureKinds byKind={m.failures.byKind} />
       )}
-      <TokenDetails tokens={m.tokens} />
-      <ShareBar share={share} />
     </div>
   );
 }
@@ -594,273 +1348,6 @@ function FailureKinds({ byKind }: { byKind: Record<string, number> }) {
   return (
     <div className={styles.failureKinds} title={text}>
       {text}
-    </div>
-  );
-}
-
-function ShareBar({ share }: { share: number }) {
-  const { t } = useI18n();
-  const [shareOpen, setShareOpen] = useState(false);
-  const label = t('tokenUsage.shareTooltip', { percent: share.toFixed(1) });
-  return (
-    <div className={styles.shareRow}>
-      <Tooltip open={shareOpen} onOpenChange={setShareOpen}>
-        <TooltipTrigger asChild>
-          <div
-            className={styles.shareTrack}
-            role="img"
-            aria-label={label}
-            tabIndex={0}
-            onClick={(event) => {
-              event.preventDefault();
-              setShareOpen(true);
-            }}
-          >
-            <div className={styles.shareFill} style={{ width: `${share}%` }} />
-          </div>
-        </TooltipTrigger>
-        <TooltipContent
-          side="top"
-          sideOffset={6}
-          style={{ pointerEvents: 'none' }}
-        >
-          {label}
-        </TooltipContent>
-      </Tooltip>
-      <span className={styles.modelShare}>{share.toFixed(1)}%</span>
-    </div>
-  );
-}
-
-function TokenSummary({
-  input,
-  output,
-  cached,
-  thoughts,
-  outcome,
-  generation,
-  legacySpeed,
-}: {
-  input: number;
-  output: number;
-  cached: number;
-  thoughts: number;
-  outcome: RequestOutcome;
-  generation: NonNullable<DaemonSessionStatsModelMetrics['generation']>;
-  legacySpeed: boolean;
-}) {
-  const { t } = useI18n();
-  const speed = outputSpeed(generation, legacySpeed);
-  return (
-    <dl className={styles.overview}>
-      <div className={styles.summaryMetric}>
-        <dt className={styles.inputLabel}>{t('tokenUsage.input')}</dt>
-        <dd>
-          <strong className={styles.summaryValue}>
-            {formatCompact(input)}
-          </strong>
-          <span className={styles.summaryCaption}>
-            {t('tokenUsage.cachedDetail', {
-              count: formatCompact(cached),
-              percent: input > 0 ? ((cached / input) * 100).toFixed(1) : '0.0',
-            })}
-          </span>
-        </dd>
-      </div>
-      <div className={styles.summaryMetric}>
-        <dt className={styles.outputLabel}>{t('tokenUsage.output')}</dt>
-        <dd>
-          <strong className={styles.summaryValue}>
-            {formatCompact(output)}
-          </strong>
-          <span className={styles.summaryCaption}>
-            {t('tokenUsage.thoughtsDetail', { count: formatCompact(thoughts) })}
-          </span>
-        </dd>
-      </div>
-      <div className={styles.summaryMetric}>
-        <dt
-          className={styles.summaryLabel}
-          title={t('tokenUsage.successRateHint')}
-        >
-          {t('tokenUsage.successRate')}
-        </dt>
-        <dd>
-          <strong className={styles.summaryValue}>
-            {formatRate(successRate(outcome))}
-          </strong>
-          <span className={styles.summaryCaption}>
-            <SuccessRateValue
-              outcome={outcome}
-              detail={t('tokenUsage.successDetail', {
-                failed: formatCount(outcome.failed),
-                requests: formatCount(outcome.requests),
-              })}
-            />
-          </span>
-        </dd>
-      </div>
-      {speed !== undefined && (
-        <div className={styles.summaryMetric}>
-          <dt className={styles.summaryLabel}>{t('tokenUsage.outputSpeed')}</dt>
-          <dd>
-            <strong className={styles.summaryValue}>
-              {speed.toFixed(1)}
-              <span className={styles.summaryUnit}> tok/s</span>
-            </strong>
-            <span className={styles.summaryCaption}>
-              {t('tokenUsage.firstTokenDetail', {
-                duration: formatDuration(
-                  generation.totalTtftMs / generation.timedRequests,
-                ),
-              })}
-            </span>
-          </dd>
-        </div>
-      )}
-    </dl>
-  );
-}
-
-function TokenDetails({
-  tokens,
-}: {
-  tokens: DaemonSessionStatsModelMetrics['tokens'];
-}) {
-  const { t } = useI18n();
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const input = inputTokens(tokens);
-  const output = outputTokens(tokens);
-  const { cached, thoughts } = tokens;
-  const cacheRate = input > 0 ? ((cached / input) * 100).toFixed(1) : '0.0';
-  const metrics = [
-    { label: t('tokenUsage.input'), value: formatCompact(input) },
-    {
-      label: t('tokenUsage.cached'),
-      value: t('tokenUsage.valueWithRate', {
-        count: formatCompact(cached),
-        percent: cacheRate,
-      }),
-    },
-    { label: t('tokenUsage.output'), value: formatCompact(output) },
-    { label: t('tokenUsage.thoughts'), value: formatCompact(thoughts) },
-  ];
-
-  return (
-    <Tooltip open={detailsOpen} onOpenChange={setDetailsOpen}>
-      <TooltipTrigger asChild>
-        <dl
-          className={styles.tokenDetails}
-          tabIndex={0}
-          onClick={(event) => {
-            event.preventDefault();
-            setDetailsOpen(true);
-          }}
-        >
-          <div>
-            <dt>{t('tokenUsage.input')}</dt>
-            <dd>
-              {t('tokenUsage.inputWithCacheRate', {
-                count: formatCompact(input),
-                percent: cacheRate,
-              })}
-            </dd>
-          </div>
-          <div>
-            <dt>{t('tokenUsage.output')}</dt>
-            <dd>{formatCompact(output)}</dd>
-          </div>
-        </dl>
-      </TooltipTrigger>
-      <TooltipContent side="top" sideOffset={6}>
-        <dl className={styles.tokenDetailsTooltip}>
-          {metrics.map(({ label, value }) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-function AgentCard({
-  sourceId,
-  name,
-  type,
-  tokens,
-  grandTotal,
-}: {
-  sourceId?: string;
-  name: string;
-  type?: string;
-  tokens: DaemonSessionStatsModelMetrics['tokens'];
-  grandTotal: number;
-}) {
-  const { t } = useI18n();
-  const typeName = type ? localizeAgentTypeName(type, t) : '';
-  const total = totalTokens(tokens);
-  const share = grandTotal > 0 ? (total / grandTotal) * 100 : 0;
-  return (
-    <div
-      className={styles.subagentCard}
-      data-source-id={sourceId}
-      data-main-agent={sourceId === undefined ? true : undefined}
-      title={sourceId}
-    >
-      <div className={styles.subagentHeader}>
-        <span className={styles.subagentName} title={name}>
-          {name}
-        </span>
-        {typeName && typeName.toLowerCase() !== name.toLowerCase() && (
-          <span className={styles.subagentType} title={typeName}>
-            {typeName}
-          </span>
-        )}
-      </div>
-      <TokenDetails tokens={tokens} />
-      <ShareBar share={share} />
-    </div>
-  );
-}
-
-function ToolList({ status }: { status: DaemonSessionStatsStatus }) {
-  const { t } = useI18n();
-  const { tools } = status;
-  const entries = Object.entries(tools.byName ?? {})
-    .filter(([, s]) => s.count > 0)
-    .sort((a, b) => b[1].count - a[1].count);
-  if (entries.length === 0) {
-    return <div className={styles.empty}>{t('tokenUsage.noTools')}</div>;
-  }
-  return (
-    <div className={styles.toolList}>
-      {entries.map(([name, s]) => {
-        const rate = (s.success / s.count) * 100;
-        const avg = s.durationMs / s.count;
-        const displayName = localizeToolDisplayName(name, t);
-        return (
-          <div key={name} className={styles.toolCard}>
-            <div className={styles.toolHeader}>
-              <span className={styles.toolName} title={name}>
-                {displayName}
-                {displayName !== name && (
-                  <span className={styles.toolWireName}>({name})</span>
-                )}
-              </span>
-              <span className={styles.toolMeta}>
-                {t('tokenUsage.toolRow', {
-                  count: formatCount(s.count),
-                  rate: rate.toFixed(0),
-                  duration: formatDuration(avg),
-                })}
-              </span>
-            </div>
-          </div>
-        );
-      })}
     </div>
   );
 }

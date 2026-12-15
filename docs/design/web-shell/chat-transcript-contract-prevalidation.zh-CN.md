@@ -617,7 +617,7 @@ source build 委托到已发布 renderer 时，按该 renderer 的 schema 上限
 - `rendererVersion` 必须是精确 CLI 版本或内容 hash，禁止 `latest`、`~`、`^`、比较范围和 `*`；
 - renderer 明确声明支持的 schema 版本；不兼容时显示只读错误页，不宽松解析；
 - schema 升级保留上一已发布版本的读取和安全 canary 测试，直到对应 CLI 退出支持；
-- automatic-trigger 的 document 投影遵循上述递增：版本 2 的 user block 可增加单键、固定为 `cron` 的 `meta.source`。版本 1 的产生器和文件仍拒绝该字段；HTML writer 根据编译时声明的 renderer schema 上限选择版本；当前本地 renderer 支持 2，pre-V2 委托默认选择 1，只有实际 renderer、身份和 SRI 均支持 2 时才允许显式上限 2。reader 同时接受版本 1 和版本 2，其它版本值仍触发只读错误页。V2 的其余 metadata 排除规则不变。
+- automatic-trigger 的 document 投影遵循上述递增：版本 2 的 user block 可增加单键、固定为 `cron` 的 `meta.source`。版本 1 的产生器会省略该字段，而 V1 schema 校验、读取端与持久化 V1 文件仍拒绝该字段；HTML writer 根据编译时声明的 renderer schema 上限选择版本；当前本地 renderer 支持 2，pre-V2 委托默认选择 1，只有实际 renderer、身份和 SRI 均支持 2 时才允许显式上限 2。reader 同时接受版本 1 和版本 2，其它版本值仍触发只读错误页。V2 的其余 metadata 排除规则不变。
 - `fixtureVersion` 只描述测试录制格式，不代替 export schema version。
 
 ## 11. Fixture、schema 与 capability matrix
@@ -647,7 +647,7 @@ V1 schema 的唯一生产副本仍位于 `packages/cli/src/ui/utils/export/expor
 
 - 只使用确定性合成数据，不采集真实用户会话；
 - ID、时间、cwd、用户名、URL、token 和图片使用固定测试值；
-- manifest 记录 source、consumer、capability、expected diagnostics 和所有 case/schema SHA-256；
+- 每个 case 的 manifest 记录 source、consumer、capability、expected diagnostics 和全部 case 文件的 SHA-256；共享 fixture 与 schema 摘要（`capability-matrix.md` 与 `schema/manifest.schema.json`）固定在 `integration-tests/chat-transcript-contract.test.ts` 的 `sharedFixtureHashes` 中；
 - 普通测试只验证，不自动覆盖 fixture；
 - gate report 是测试运行产物，不写回 hash fixture；
 - `complete: true` 表示 fixture case 完整，不代表迁移 gate PASS。
@@ -670,7 +670,7 @@ V1 schema 的唯一生产副本仍位于 `packages/cli/src/ui/utils/export/expor
 
 ### 11.3 capability matrix
 
-MR1 的紧凑矩阵每项记录 Capability、当前 source/path、Fixture/Evidence、Owner 和 Gate；其中 path 合并 native source 与当前 mapping，evidence 合并 contract/render 证据。MR2 增加真实消费者时再拆出 Consumers 和 Render/action mapping，不能用省略列隐藏未验证能力。
+MR1 最初采用五列紧凑矩阵（Capability、当前 source/path、Fixture/Evidence、Owner、Gate）。当前交付的 `capability-matrix.md` 已展开为 MR2A 的完整列（Capability、Native source、Contract mapping、Real consumer mapping、Consumers、Fixture/evidence、Owner、Gate），避免用省略列隐藏未验证能力。
 
 required 项不能以 `unknown`、`TBD`、人工截图或“测试能运行”通过。PASS、FAIL、BLOCKED、DEFERRED 必须分别使用，不能把预计后续修复写成当前 PASS。
 
@@ -698,7 +698,7 @@ required 项不能以 `unknown`、`TBD`、人工截图或“测试能运行”�
 - VS Code timeline 迁移或路径选择；
 - HTML exporter wiring。
 
-MR1 验收：测试通过，同时 `expected-gate.json` 保持 `overall: "fail"`、两候选 FAIL、`selectedVscodePath: null`。
+MR1 验收（历史基线）：测试通过，同时 `expected-gate.json` 保持 `overall: "fail"`、两候选 FAIL、`selectedVscodePath: null`。在当前 MR2A 代码树中，`expected-gate.json` 已将两候选（`directDaemon` 与 `acp`）记录为 `pass`，同时在 MR2B 之前继续保持 `overall: "fail"` 与 `selectedVscodePath: null`。
 
 ### 12.2 MR2A：HTML Export MR
 
@@ -736,14 +736,14 @@ MR2B 从 MR2A 之后开始，并由真实 VS Code consumer 驱动：
 
 MR2A 先独立收敛产品 HTML Export。MR2B 再接入 VS Code live timeline，避免 renderer、transport、host actions、VSIX 与许可证变更挤入同一评审。JSON Schema 无法表达的 credential URL、脱敏 path、总字节和资源预算继续由小型语义安全层负责，不恢复重复的逐字段结构 validator。
 
-### 12.4 legacy HTML renderer 退休
+### 12.4 已退休的 legacy HTML renderer
 
-MR2A 落地后，`@qwen-code/webui` 只剩 HTML Export 的 legacy 回退这一个消费者。该 package 随后被整体退休，legacy renderer 一并移除。删除证据：
+MR2A 落地后，`@qwen-code/webui` 只剩 HTML Export 的 legacy 回退这一个消费者。该 package 与 legacy HTML renderer 均已整体退休，退役证据如下：
 
-1. **无剩余产品消费者**：CLI `/export html`、Web API `session-export` 和 VS Code `/export html` 都无条件传入原始 records，因此 legacy 分支在产品路径上不可达；
-2. **接口收紧**：`toHtml(sessionData, originalRecords)` 的第二参改为必填，`loadHtmlTemplate` 与 `injectDataIntoHtmlTemplate` 连同 UMD/CDN 模板一并删除，document renderer 成为唯一 HTML 导出实现；
+1. **无剩余产品消费者**：CLI `/export html`、Web API `session-export` 和 VS Code `/export html` 都无条件传入原始 records，产品路径中已无 legacy 分支；
+2. **接口收紧**：`toHtml(sessionData, originalRecords)` 的第二参已为必填，`loadHtmlTemplate`、`injectDataIntoHtmlTemplate` 及 UMD/CDN 模板已删除，document renderer 已成为唯一 HTML 导出实现；
 3. **回退被显式拒绝而非静默降级**：integration runner 遇到 legacy exported JSONL 时直接报错，要求提供 source ChatRecord JSONL，避免用一条未经 allowlist 的路径渲染旧文件；
-4. **一次性确认**：退役合并前扫描全仓，确认没有剩余产品依赖或 workspace 路径引用。
+4. **全仓确认**：全仓扫描已确认没有剩余产品依赖或 `@qwen-code/webui` workspace 路径引用。
 
 本节只覆盖 legacy HTML renderer。VS Code legacy `MessageList` 不在此范围内，其移除仍受 §15 的观察期与删除证据约束。
 
@@ -850,10 +850,9 @@ MR2B 只有在上述三组门禁和真实消费者验证全部通过后才能选
 
 ### 15.2 HTML Export
 
-- 新 exporter 与旧 exporter 可独立切换；
+- legacy HTML exporter、新旧切换开关及重复 renderer 已按 §12.4 退休，HTML 导出仅通过 document 管线执行；
 - 生成失败不覆盖已有文件；
 - schema/version 错误显示安全只读页面；
-- integration runner 与产品模板在新路径稳定后再删除重复 renderer；
 - 回滚 renderer 不得放宽已经发布的 schema 安全语义。
 
 ### 15.3 Web 与 Desktop
