@@ -11,19 +11,17 @@ import path from 'node:path';
 import { summaryCommand } from './summaryCommand.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import type { CommandContext } from './types.js';
-import { runSideQuery } from '@qwen-code/qwen-code-core';
+import { runSideQuery } from '@qwen-code/qwen-code-core/utils/sideQuery.js';
 import type { Content } from '@google/genai';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    getProjectSummaryPrompt: () => 'summary prompt',
-    runSideQuery: vi.fn(async () => ({ text: 'SUMMARY BODY' })),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/core/prompts.js', () => ({
+  getProjectSummaryPrompt: () => 'summary prompt',
+}));
+
+vi.mock('@qwen-code/qwen-code-core/utils/sideQuery.js', () => ({
+  runSideQuery: vi.fn(async () => ({ text: 'SUMMARY BODY' })),
+}));
 
 const makeContext = (projectRoot: string): CommandContext => {
   const chat = {
