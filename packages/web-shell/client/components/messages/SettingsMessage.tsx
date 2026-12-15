@@ -96,6 +96,7 @@ import { Separator } from '../ui/separator';
 import { Spinner } from '../ui/spinner';
 import { Switch } from '../ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { CareModeQuickToggle, CareModeSettingsRow } from '../../care-mode';
 
 import {
   isItemVisible,
@@ -346,6 +347,7 @@ interface CategoryGroup {
 }
 
 const LOCAL_SETTING_IDS = {
+  careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
@@ -746,6 +748,7 @@ export function SettingsMessage({
         })),
       }));
       const localItems: LocalSettingItem[] = [
+        { type: 'local', localKey: 'careMode' },
         { type: 'local', localKey: 'chatWidth' },
       ];
       if (hasArrowKeyHistory) {
@@ -1609,6 +1612,14 @@ export function SettingsMessage({
     const separator = index > 0 && (
       <Separator className="mx-5 w-auto max-md:mx-4" />
     );
+    if (item.type === 'local' && item.localKey === 'careMode') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <CareModeSettingsRow />
+        </div>
+      );
+    }
     if (
       item.type === 'local' &&
       item.localKey === 'arrowKeyHistory' &&
@@ -2116,6 +2127,9 @@ export function SettingsMessage({
                     {modifiedCount}
                   </span>
                 </Button>
+                {isItemVisible('builtin:care-mode', presentation) && (
+                  <CareModeQuickToggle />
+                )}
               </div>
             )}
           </div>
