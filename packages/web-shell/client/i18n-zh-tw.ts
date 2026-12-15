@@ -28,7 +28,6 @@ import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-l
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
-import { TRIAGE_MESSAGES_ZH_TW } from './components/triage/triage-messages.js';
 
 type MessageValue =
   | string
@@ -1629,6 +1628,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': '系統提示詞',
   'contextUsage.title': '上下文使用情況',
+  'contextUsage.sampledAt': (v) => `讀取於 ${v?.time}`,
+  'contextUsage.samples': (v) => `最近 ${v?.count} 次讀數`,
+  'contextUsage.beforeCompression': '距自動壓縮還剩',
+  'contextUsage.composition': '估算明細',
+  'contextUsage.ofUsed': '佔已用量',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
@@ -7323,5 +7327,4 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
-  ...TRIAGE_MESSAGES_ZH_TW,
 };
