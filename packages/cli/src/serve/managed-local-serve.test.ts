@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   openState: vi.fn(),
   startWeb: vi.fn(),
   stdout: vi.fn(),
+  stderr: vi.fn(),
   loadModels: vi.fn(),
 }));
 
@@ -54,7 +55,7 @@ vi.mock('./web-shell-resolver.js', () => ({
 }));
 vi.mock('../utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
-  writeStderrLine: vi.fn(),
+  writeStderrLine: mocks.stderr,
 }));
 
 describe('Managed local service environment', () => {
@@ -185,7 +186,22 @@ describe('Managed local startup supervision', () => {
       mocks.loadModels.mockReturnValue({ models, defaultModelId });
       await mkdir(path.join(directory, 'logs'));
       mocks.stdout.mockClear();
-      mocks.openState.mockResolvedValue({ state, directory, release });
+      mocks.stderr.mockClear();
+      mocks.openState.mockClear();
+      const markStartupReady = vi.fn(async () => ({
+        schemaVersion: 1 as const,
+      }));
+      mocks.openState.mockResolvedValue({
+        state,
+        directory,
+        storageBackup: {
+          backupCreated: true,
+          backupPath: path.join(directory, 'backups', 'pre-upgrade-ok'),
+          prunedBackups: ['pre-upgrade-old-1'],
+        },
+        markStartupReady,
+        release,
+      });
       mocks.spawn.mockImplementation((_command, _args, options) => {
         const pid = 123_456 + children.length;
         const child = Object.assign(new EventEmitter(), {
@@ -249,6 +265,13 @@ describe('Managed local startup supervision', () => {
         );
         expect(close).toHaveBeenCalled();
         expect(release).toHaveBeenCalledOnce();
+        expect(mocks.openState).toHaveBeenCalledWith(undefined, {
+          serverJarPath: '/package/server.jar',
+        });
+        expect(markStartupReady).toHaveBeenCalledTimes(1);
+        expect(mocks.stdout.mock.calls.flat().join('\n')).toContain(
+          'Pruned old pre-upgrade H2 backup(s): pre-upgrade-old-1',
+        );
         expect(mocks.startWeb).toHaveBeenCalledWith(
           expect.objectContaining({
             workspace: process.cwd(),
@@ -371,12 +394,121 @@ describe('Managed local startup supervision', () => {
         /flyway-checksum-mismatch[\s\S]*pre-upgrade-test/,
       );
       expect(diagnoseJavaFailure).toHaveBeenCalledTimes(1);
+      expect(diagnoseJavaFailure).toHaveBeenCalledWith(
+        path.join(directory, 'logs', 'server.log'),
+        0,
+        expect.stringContaining('server exited (1)'),
+      );
       expect(markStartupReady).not.toHaveBeenCalled();
       expect(mocks.stdout.mock.calls.flat().join('\n')).toContain(
         'Created pre-upgrade H2 backup:',
       );
       expect(release).toHaveBeenCalledTimes(1);
     } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('continues serving when persisting readiness metadata fails after Java becomes ready', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-meta-warn-'),
+    );
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const markStartupReady = vi.fn(async () => {
+      throw Object.assign(new Error('EACCES: permission denied'), {
+        code: 'EACCES',
+      });
+    });
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: 'install-warn',
+      publicToken: 'p'.repeat(64),
+      signingKey: 's'.repeat(64),
+      harnessToken: 'h'.repeat(64),
+      brokerToken: 'b'.repeat(64),
+      writerBindingKey: 'w'.repeat(64),
+      runtimeCredentialKey: Buffer.alloc(32, 4).toString('base64'),
+      capabilityDigest: `sha256:${'d'.repeat(64)}`,
+      javaPort: 45223,
+      harnessPort: 45224,
+    };
+    const children: ChildProcess[] = [];
+    try {
+      await mkdir(path.join(directory, 'logs'), { recursive: true });
+      mocks.stdout.mockClear();
+      mocks.stderr.mockClear();
+      mocks.loadModels.mockReturnValue({ models: [] });
+      mocks.openState.mockResolvedValue({
+        state,
+        directory,
+        storageBackup: {
+          backupCreated: false,
+          prunedBackups: [],
+        },
+        markStartupReady,
+        release,
+      });
+      mocks.spawn.mockImplementation((_command, _args, options) => {
+        const pid = 223_456 + children.length;
+        const child = Object.assign(new EventEmitter(), {
+          pid,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: vi.fn(() => {
+            Object.assign(child, { signalCode: 'SIGTERM' });
+            child.emit('exit', null, 'SIGTERM');
+            return true;
+          }),
+        }) as unknown as ChildProcess;
+        if (children.length === 0) {
+          const runtimeDir = (
+            options as { env?: NodeJS.ProcessEnv } | undefined
+          )?.env?.['QWEN_RUNTIME_DIR'];
+          if (runtimeDir) {
+            mkdirSync(runtimeDir, { recursive: true });
+            writeFileSync(
+              path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+              JSON.stringify({
+                format: HOSTED_HARNESS_HEALTH_FORMAT,
+                pid,
+                instanceId: 'managed-local',
+                bootId: '22222222-2222-4222-8222-222222222222',
+                state: 'ACCEPTING',
+                pollStatus: 'ok',
+                startedAt: Date.now(),
+                lastPollAt: Date.now(),
+                updatedAt: Date.now(),
+              }),
+            );
+          }
+        }
+        children.push(child);
+        return child;
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('ready'))
+          .mockResolvedValueOnce(new Response('{}')),
+      );
+      mocks.startWeb.mockResolvedValue({
+        url: 'http://127.0.0.1:4170',
+        server: new EventEmitter(),
+        close,
+      });
+
+      const handle = await runManagedLocalServe({ port: 4170 });
+      expect(markStartupReady).toHaveBeenCalledTimes(1);
+      expect(mocks.startWeb).toHaveBeenCalled();
+      expect(mocks.stderr.mock.calls.flat().join('\n')).toContain(
+        'failed to persist Managed local startup metadata',
+      );
+      await handle.close();
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
       await rm(directory, { recursive: true, force: true });
     }
   });

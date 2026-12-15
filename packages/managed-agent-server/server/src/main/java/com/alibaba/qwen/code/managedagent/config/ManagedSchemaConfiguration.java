@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationInfoService;
@@ -30,7 +29,12 @@ public class ManagedSchemaConfiguration {
 
     @Bean
     public FlywayMigrationStrategy freshManagedSchema(DataSource source) {
-        return migrationStrategy(source, ManagedSchema.migrations(), ManagedSchemaContract.TABLES);
+        return freshManagedSchema(source, ManagedSchema.migrations());
+    }
+
+    FlywayMigrationStrategy freshManagedSchema(
+            DataSource source, List<ManagedSchema.MigrationScript> scripts) {
+        return migrationStrategy(source, scripts, ManagedSchema.canonicalTargetTables(scripts));
     }
 
     public FlywayMigrationStrategy migrationStrategy(

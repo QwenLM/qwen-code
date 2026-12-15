@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.flywaydb.core.Flyway;
 import org.h2.jdbcx.JdbcDataSource;
@@ -16,7 +15,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -34,7 +32,7 @@ class ManagedLocalH2MigrationTest {
     private static final String V2_SQL =
             """
             ALTER TABLE ma_session
-                ADD COLUMN local_note VARCHAR(128) NULL;
+                ADD COLUMN local_note VARCHAR(200) NULL;
 
             ALTER TABLE ma_session
                 ADD CONSTRAINT ck_ma_session_local_note
@@ -66,11 +64,10 @@ class ManagedLocalH2MigrationTest {
                                 + " Add an incremental V2__*.sql migration under"
                                 + " db/managed-schema/ instead of editing V1 in place.")
                 .isEqualTo(ManagedSchema.FROZEN_V1_SHA256);
-        assertThat(ManagedSchema.latestVersion()).isEqualTo("1");
-        assertThat(ManagedSchema.migrations())
-                .extracting(ManagedSchema.MigrationScript::fileName)
-                .containsExactly("V1__managed_schema.sql");
-        assertThat(ManagedSchema.schemaFingerprint()).matches("^sha256:[0-9a-f]{64}$");
+        List<ManagedSchema.MigrationScript> chain = ManagedSchema.migrations();
+        assertThat(chain).isNotEmpty();
+        assertThat(chain.getFirst().fileName()).isEqualTo("V1__managed_schema.sql");
+        assertThat(chain.getFirst().normalizedVersion()).isEqualTo("1");
         assertThat(ManagedSchema.compareVersionStrings("2", "10")).isNegative();
         assertThat(ManagedSchema.compareVersionStrings("1.0", "01")).isZero();
     }
@@ -94,15 +91,16 @@ class ManagedLocalH2MigrationTest {
         assertThat(ManagedSchema.schemaVersion(v1Source)).isEqualTo(1);
         assertThat(Files.exists(dataDir.resolve("database").resolve("managed.mv.db"))).isTrue();
 
+        // Drives freshManagedSchema (deriving expected tables from the chain, not a hand-built table set).
         List<ManagedSchema.MigrationScript> v2Chain = v2MigrationChain();
-        Set<String> v2Tables = v2ExpectedTables();
+        Set<String> v2Tables = ManagedSchema.canonicalTargetTables(v2Chain);
         DataSource v2Source = fileH2DataSource(dataDir);
         Flyway v2Flyway =
                 Flyway.configure()
                         .dataSource(v2Source)
                         .locations("filesystem:" + v2MigrationsDir.toAbsolutePath())
                         .load();
-        strategyFactory.migrationStrategy(v2Source, v2Chain, v2Tables).migrate(v2Flyway);
+        strategyFactory.freshManagedSchema(v2Source, v2Chain).migrate(v2Flyway);
 
         assertThat(ManagedSchema.schemaVersion(v2Source, v2Chain, v2Tables)).isEqualTo(2);
         JdbcTemplate jdbc = new JdbcTemplate(v2Source);
@@ -132,6 +130,11 @@ class ManagedLocalH2MigrationTest {
                 .isEqualTo("COMPLETED");
         assertThat(
                         jdbc.queryForObject(
+                                "SELECT parts_json FROM ma_message WHERE item_id = 'msg-v1'",
+                                String.class))
+                .isEqualTo("[{\"type\":\"text\",\"text\":\"hello from v1\"}]");
+        assertThat(
+                        jdbc.queryForObject(
                                 "SELECT COUNT(*) FROM ma_request_receipt",
                                 Integer.class))
                 .isEqualTo(1);
@@ -145,7 +148,16 @@ class ManagedLocalH2MigrationTest {
                                 String.class))
                 .isEqualTo("upgraded cleanly");
 
-        // V2 CHECK constraint is actively enforced by H2 after upgrade.
+        // V2 CHECK constraint exists in INFORMATION_SCHEMA and rejects 129 chars with SQLState 23513
+        // (column width is VARCHAR(200), so width alone cannot satisfy this assertion).
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
+                                        + " WHERE LOWER(TABLE_NAME) = 'ma_session'"
+                                        + " AND LOWER(CONSTRAINT_NAME) = 'ck_ma_session_local_note'"
+                                        + " AND CONSTRAINT_TYPE = 'CHECK'",
+                                Integer.class))
+                .isEqualTo(1);
         String tooLong = "x".repeat(129);
         assertThatThrownBy(
                         () -> {
@@ -158,19 +170,89 @@ class ManagedLocalH2MigrationTest {
                                 stmt.executeUpdate();
                             }
                         })
-                .isInstanceOf(SQLException.class);
+                .isInstanceOf(SQLException.class)
+                .extracting(error -> ((SQLException) error).getSQLState())
+                .isEqualTo("23513");
 
         // Restarting on V2 is idempotent and leaves flyway_schema_history unchanged.
         var historyBeforeRestart =
                 jdbc.queryForList(
                         "SELECT installed_rank, version, type, success FROM flyway_schema_history"
                                 + " ORDER BY installed_rank");
-        strategyFactory.migrationStrategy(v2Source, v2Chain, v2Tables).migrate(v2Flyway);
+        strategyFactory.freshManagedSchema(v2Source, v2Chain).migrate(v2Flyway);
         assertThat(
                         jdbc.queryForList(
                                 "SELECT installed_rank, version, type, success FROM flyway_schema_history"
                                         + " ORDER BY installed_rank"))
                 .isEqualTo(historyBeforeRestart);
+    }
+
+    @Test
+    void baselinesBrokerInitializedV2CatalogAtLatestVersionWithoutReapplyingV2(@TempDir Path tempDir)
+            throws Exception {
+        Path dataDir = prepareLocalDataDir(tempDir);
+        Path v2MigrationsDir =
+                writeMigrationDirectory(tempDir.resolve("migrations-v2"), ManagedSchema.ddl(), V2_SQL);
+        DataSource source = fileH2DataSource(dataDir);
+        List<ManagedSchema.MigrationScript> v2Chain = v2MigrationChain();
+        Set<String> v2Tables = ManagedSchema.canonicalTargetTables(v2Chain);
+
+        // Broker initialized the complete V1+V2 schema directly without flyway_schema_history.
+        ManagedSchema.initialize(source, v2Chain, v2Tables);
+        seedHistoricalLocalData(source);
+        JdbcTemplate jdbc = new JdbcTemplate(source);
+        jdbc.update("UPDATE ma_session SET local_note = 'broker-seed' WHERE session_id = 'sess-v1'");
+
+        var strategyFactory = new ManagedSchemaConfiguration();
+        Flyway v2Flyway =
+                Flyway.configure()
+                        .dataSource(source)
+                        .locations("filesystem:" + v2MigrationsDir.toAbsolutePath())
+                        .load();
+        strategyFactory.freshManagedSchema(source, v2Chain).migrate(v2Flyway);
+
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT version FROM flyway_schema_history WHERE type = 'BASELINE'",
+                                String.class))
+                .containsExactly("2");
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT version FROM flyway_schema_history WHERE type = 'SQL'",
+                                String.class))
+                .isEmpty();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT local_note FROM ma_session WHERE session_id = 'sess-v1'",
+                                String.class))
+                .isEqualTo("broker-seed");
+        assertThat(ManagedSchema.schemaVersion(source, v2Chain, v2Tables)).isEqualTo(2);
+
+        // Subsequent V3 migration on top of the Broker-baselined V2 catalog must validate
+        // the full V1+V2 applied prefix (not just V2 alone) and apply V3 cleanly.
+        String v3Sql = "ALTER TABLE ma_session ADD COLUMN local_tag VARCHAR(64) NULL;\n";
+        Files.writeString(
+                v2MigrationsDir.resolve("V3__add_local_tag.sql"),
+                v3Sql,
+                StandardCharsets.UTF_8);
+        List<ManagedSchema.MigrationScript> v3Chain =
+                List.of(
+                        v2Chain.get(0),
+                        v2Chain.get(1),
+                        new ManagedSchema.MigrationScript("3", "V3__add_local_tag.sql", v3Sql));
+        Set<String> v3Tables = ManagedSchema.canonicalTargetTables(v3Chain);
+        Flyway v3Flyway =
+                Flyway.configure()
+                        .dataSource(source)
+                        .locations("filesystem:" + v2MigrationsDir.toAbsolutePath())
+                        .load();
+        strategyFactory.freshManagedSchema(source, v3Chain).migrate(v3Flyway);
+        assertThat(ManagedSchema.schemaVersion(source, v3Chain, v3Tables)).isEqualTo(3);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT local_note FROM ma_session WHERE session_id = 'sess-v1'",
+                                String.class))
+                .isEqualTo("broker-seed");
     }
 
     @Test
@@ -203,7 +285,7 @@ class ManagedLocalH2MigrationTest {
         assertThatThrownBy(
                         () ->
                                 strategyFactory
-                                        .migrationStrategy(source, tamperedChain, v2ExpectedTables())
+                                        .freshManagedSchema(source, tamperedChain)
                                         .migrate(tamperedFlyway))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Migration checksum mismatch");
@@ -250,7 +332,7 @@ class ManagedLocalH2MigrationTest {
         assertThatThrownBy(
                         () ->
                                 strategyFactory
-                                        .migrationStrategy(source, v2MigrationChain(), v2ExpectedTables())
+                                        .freshManagedSchema(source, v2MigrationChain())
                                         .migrate(v2Flyway))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Managed schema validation failed");
@@ -264,28 +346,81 @@ class ManagedLocalH2MigrationTest {
     }
 
     @Test
-    void refusesForeignCatalogWithForgedFlywayHistoryBeforeInvokingFlyway(@TempDir Path tempDir)
-            throws Exception {
-        Path dataDir = prepareLocalDataDir(tempDir);
-        DataSource source = fileH2DataSource(dataDir);
-        JdbcTemplate jdbc = new JdbcTemplate(source);
-        jdbc.execute(
-                "CREATE TABLE flyway_schema_history ("
-                        + "installed_rank INT PRIMARY KEY,"
-                        + "version VARCHAR(50),"
-                        + "success BOOLEAN NOT NULL)");
-        jdbc.update("INSERT INTO flyway_schema_history VALUES (1, '1', TRUE)");
-        jdbc.execute("CREATE TABLE foreign_data (id INT PRIMARY KEY)");
-
-        Flyway flyway = mock(Flyway.class);
+    void refusesForeignViewExtraManagedTableAndInvalidHistoryBeforeInvokingFlyway(
+            @TempDir Path tempDir) throws Exception {
+        // 1. Foreign non-ma_ table with forged history
+        Path foreignDir = prepareLocalDataDir(tempDir.resolve("foreign"));
+        DataSource foreignSource = fileH2DataSource(foreignDir);
+        seedHistoryTable(foreignSource, "1");
+        new JdbcTemplate(foreignSource).execute("CREATE TABLE foreign_data (id INT PRIMARY KEY)");
+        Flyway foreignFlyway = mock(Flyway.class);
         assertThatThrownBy(
                         () ->
                                 new ManagedSchemaConfiguration()
-                                        .freshManagedSchema(source)
-                                        .migrate(flyway))
+                                        .freshManagedSchema(foreignSource)
+                                        .migrate(foreignFlyway))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Managed schema validation failed");
-        verifyNoInteractions(flyway);
+        verifyNoInteractions(foreignFlyway);
+
+        // 2. View inside catalog with history
+        Path viewDir = prepareLocalDataDir(tempDir.resolve("view"));
+        DataSource viewSource = fileH2DataSource(viewDir);
+        seedHistoryTable(viewSource, "1");
+        new JdbcTemplate(viewSource).execute("CREATE VIEW v_unexpected AS SELECT 1 AS id");
+        Flyway viewFlyway = mock(Flyway.class);
+        assertThatThrownBy(
+                        () ->
+                                new ManagedSchemaConfiguration()
+                                        .freshManagedSchema(viewSource)
+                                        .migrate(viewFlyway))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed");
+        verifyNoInteractions(viewFlyway);
+
+        // 3. Unexpected ma_ table with history
+        Path extraDir = prepareLocalDataDir(tempDir.resolve("extra-ma"));
+        DataSource extraSource = fileH2DataSource(extraDir);
+        seedHistoryTable(extraSource, "1");
+        new JdbcTemplate(extraSource)
+                .execute("CREATE TABLE ma_unexpected_extra (id INT PRIMARY KEY)");
+        Flyway extraFlyway = mock(Flyway.class);
+        assertThatThrownBy(
+                        () ->
+                                new ManagedSchemaConfiguration()
+                                        .freshManagedSchema(extraSource)
+                                        .migrate(extraFlyway))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed");
+        verifyNoInteractions(extraFlyway);
+
+        // 4. Invalid history version string
+        Path badVerDir = prepareLocalDataDir(tempDir.resolve("bad-ver"));
+        DataSource badVerSource = fileH2DataSource(badVerDir);
+        seedHistoryTable(badVerSource, "not-a-version");
+        new JdbcTemplate(badVerSource).execute("CREATE TABLE ma_session (id INT PRIMARY KEY)");
+        Flyway badVerFlyway = mock(Flyway.class);
+        assertThatThrownBy(
+                        () ->
+                                new ManagedSchemaConfiguration()
+                                        .freshManagedSchema(badVerSource)
+                                        .migrate(badVerFlyway))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed");
+        verifyNoInteractions(badVerFlyway);
+    }
+
+    @Test
+    void enforcesFrozenV1TableContractTripwireInsideCanonicalTargetTables() {
+        List<ManagedSchema.MigrationScript> brokenV1 =
+                List.of(
+                        new ManagedSchema.MigrationScript(
+                                "1",
+                                "V1__managed_schema.sql",
+                                "CREATE TABLE ma_session (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB;"));
+        assertThatThrownBy(() -> ManagedSchema.canonicalTargetTables(brokenV1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("ManagedSchemaContract.TABLES");
     }
 
     @Test
@@ -301,7 +436,7 @@ class ManagedLocalH2MigrationTest {
                         .dataSource(source)
                         .locations("filesystem:" + v2MigrationsDir.toAbsolutePath())
                         .load();
-        strategyFactory.migrationStrategy(source, v2MigrationChain(), v2ExpectedTables()).migrate(v2Flyway);
+        strategyFactory.freshManagedSchema(source, v2MigrationChain()).migrate(v2Flyway);
 
         // Simulate booting an older distribution that only ships V1 against the V2 H2 database.
         Flyway v1OnlyFlyway =
@@ -342,10 +477,14 @@ class ManagedLocalH2MigrationTest {
                 new ManagedSchema.MigrationScript("2", V2_FILE, V2_SQL));
     }
 
-    private static Set<String> v2ExpectedTables() {
-        Set<String> tables = new HashSet<>(ManagedSchemaContract.TABLES);
-        tables.add("ma_local_migration_note");
-        return Set.copyOf(tables);
+    private static void seedHistoryTable(DataSource source, String version) {
+        JdbcTemplate jdbc = new JdbcTemplate(source);
+        jdbc.execute(
+                "CREATE TABLE flyway_schema_history ("
+                        + "installed_rank INT PRIMARY KEY,"
+                        + "version VARCHAR(50),"
+                        + "success BOOLEAN NOT NULL)");
+        jdbc.update("INSERT INTO flyway_schema_history VALUES (1, ?, TRUE)", version);
     }
 
     private static void seedHistoricalLocalData(DataSource source) {
@@ -364,6 +503,13 @@ class ManagedLocalH2MigrationTest {
                         + " payload_digest, status, gmt_create, gmt_modified)"
                         + " VALUES ('local', 'sess-v1', 'turn-v1', 'prompt-1', '[]', 'digest-1',"
                         + " 'COMPLETED', 1000, 1000)");
+        jdbc.update(
+                "INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id, item_type,"
+                        + " item_role, item_status, attributes_json, first_sequence, last_sequence,"
+                        + " gmt_create, gmt_modified, revision, parts_json)"
+                        + " VALUES ('local', 'sess-v1', 'msg-v1', 'turn-v1', 'MESSAGE', 'USER',"
+                        + " 'COMPLETED', '{}', 1, 1, 1000, 1000, 1,"
+                        + " '[{\"type\":\"text\",\"text\":\"hello from v1\"}]')");
         jdbc.update(
                 "INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind,"
                         + " scope_ref, scope_id, idempotency_key, idempotency_digest,"

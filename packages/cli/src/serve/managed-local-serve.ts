@@ -267,6 +267,11 @@ export async function runManagedLocalServe(
         `Created pre-upgrade H2 backup: ${local.storageBackup.backupPath}`,
       );
     }
+    if (local.storageBackup?.prunedBackups?.length) {
+      writeStdoutLine(
+        `Pruned old pre-upgrade H2 backup(s): ${local.storageBackup.prunedBackups.join(', ')}`,
+      );
+    }
     const javaUrl = `http://127.0.0.1:${state.javaPort}`;
     const harnessDir = path.join(directory, 'harness');
     const harnessHealthFile = path.join(
@@ -335,7 +340,13 @@ export async function runManagedLocalServe(
       }
       throw error;
     }
-    await local.markStartupReady?.();
+    try {
+      await local.markStartupReady?.();
+    } catch (error) {
+      writeStderrLine(
+        `Warning: failed to persist Managed local startup metadata: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     await waitFor('Hosted Harness', async () => {
       const body: unknown = JSON.parse(readFileSync(harnessHealthFile, 'utf8'));
       return Boolean(

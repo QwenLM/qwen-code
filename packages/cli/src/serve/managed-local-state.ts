@@ -107,7 +107,6 @@ export interface OpenManagedLocalStateOptions {
   cliVersion?: string;
   serverJarPath?: string;
   runtimeFingerprint?: string;
-  maxBackups?: number;
 }
 
 export interface ManagedLocalStateHandle {
@@ -244,7 +243,6 @@ export async function openManagedLocalState(
       {
         cliVersion,
         runtimeFingerprint,
-        maxBackups: options?.maxBackups,
       },
     );
     return {

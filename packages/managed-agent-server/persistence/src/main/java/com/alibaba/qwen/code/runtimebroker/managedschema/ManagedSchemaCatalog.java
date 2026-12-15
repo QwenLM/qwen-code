@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.IndexSpec;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.ParsedDdl;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.TableSpec;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.UniqueKeySpec;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 
 import java.sql.Connection;
@@ -386,15 +387,16 @@ final class ManagedSchemaCatalog {
                 }
             }
         }
-        for (List<String> required : table.uniqueKeys()) {
+        for (UniqueKeySpec required : table.uniqueKeys()) {
             boolean found =
                     uniqueIndexes.stream()
                             .anyMatch(
                                     index ->
                                             new ArrayList<>(indexes.get(index).values())
-                                                    .equals(required));
+                                                    .equals(required.columns()));
             if (!found) {
-                throw new SQLException("Managed schema unique key is missing: " + name + required);
+                throw new SQLException(
+                        "Managed schema unique key is missing: " + name + required.columns());
             }
         }
         for (IndexSpec index : externalIndexes) {
