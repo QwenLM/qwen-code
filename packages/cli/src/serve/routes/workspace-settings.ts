@@ -1281,15 +1281,17 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     // the Phase 3 core-route trust gate.
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     try {
+      const modelPolicyEnv = runtime.env.effectiveEnv;
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
         runtime.routeFileSystemFactory?.sshWorkspace ||
-          runtime.provenance === 'live-conversation'
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv
           ? new Set(
               [...readableKeys].filter((key) => !isSessionModelPolicy(key)),
             )
           : readableKeys,
-        runtime.env.effectiveEnv ?? {},
+        modelPolicyEnv ?? {},
       );
       res.status(200).json(response);
     } catch (err) {
@@ -1393,13 +1395,15 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         return;
       }
     }
+    const modelPolicyEnv = runtime.env.effectiveEnv;
     if (
       (isSessionModelPolicy(key) &&
         (runtime.routeFileSystemFactory?.sshWorkspace ||
-          runtime.provenance === 'live-conversation')) ||
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv)) ||
       !validPolicyWrite(
         runtime.workspaceCwd,
-        runtime.env.effectiveEnv ?? {},
+        modelPolicyEnv ?? {},
         key,
         scope,
         mode === 'set' ? value : undefined,
