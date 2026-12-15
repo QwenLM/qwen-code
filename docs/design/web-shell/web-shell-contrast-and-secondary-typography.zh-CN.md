@@ -137,8 +137,9 @@
    - 断言 `.themeLight`、`.themeDark` 以及生产 `[data-web-shell-shadcn].dark` 层叠态的全部核心前景/背景组合均满足 WCAG 2.1 AA **≥ 4.5:1**（涵盖 `--muted-foreground`、`--secondary-foreground`、`--agent-gray-500`、`--warning-color`、`--error-color`、`--success-color`、`--chat-editor-text-secondary`、`--chat-editor-text-dimmed` 在主底、次级灰底、侧栏底、表头底、编辑区底及状态半透明底上的组合）。
    - 断言 `DialogShell.module.css` 与 `App.module.css` 的共享主题变量保持一致。
 2. **次级排版下限与缩放契约测试（`packages/web-shell/client/styles/secondary-typography.test.ts`）**：
-   - 使用 PostCSS 解析全部目标次级 CSS 模块，断言每条 `font-size` 声明都引用 `--web-shell-font-scale`，并在 scale `1` 下求值出有效 `px` 字号 `>= 12px`（支持 `var()` 回退、`calc()`、`clamp()`、`min()`、`max()`，对无法识别的算术或单位 fail closed），仅对已记录的装饰图标选择器豁免下限但仍要求其缩放。
+   - 使用 PostCSS 解析全部目标次级 CSS 模块，断言每条 `font-size` 声明都引用 `--web-shell-font-scale`，在 scale `1` 下求值出有效 `px` 字号 `>= 12px`，并在 scale `1.5` 下严格增大（支持 `var()` 回退、`calc()`、`clamp()`、`min()`、`max()`，对无法识别的算术、单位或恒定/反向缩放表达式 fail closed），仅对已记录的装饰图标选择器豁免下限但仍要求其缩放。
    - 拒绝范围内模块中的非关键字 `font` 简写，防止绕过 `font-size` 守卫。
+   - 扫描生产 CSS 中的 `--web-shell-text-*` 定义，要求其保持未定义或随 `--web-shell-font-scale` 缩放。
    - 断言目标规则不存在已修复的固定高度 / 像素行高裁切回归，并钉住关键防裁切声明。
 3. **真实浏览器 150% 防裁切 E2E 测试（`packages/web-shell/client/e2e/web-shell.a11y-scale.spec.ts`）**：
    - 打上 `@smoke` 标签，使其进入 CI 的 web-shell smoke 套件而不只在本地运行。

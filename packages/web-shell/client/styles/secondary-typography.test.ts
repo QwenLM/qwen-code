@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
@@ -91,7 +92,7 @@ function parseFunctionCall(
   return { name: match[1]!.toLowerCase(), body: match[2]!.trim() };
 }
 
-function evaluateCssLength(input: string): CssLength {
+function evaluateCssLength(input: string, scale = 1): CssLength {
   const value = input.replace(/\s+/g, ' ').trim();
   if (!value) throw new Error('Empty CSS length value');
   const call = parseFunctionCall(value);
@@ -102,19 +103,23 @@ function evaluateCssLength(input: string): CssLength {
       if (!varName || !/^--[\w-]+$/.test(varName)) {
         throw new Error(`Unsupported var() syntax: ${value}`);
       }
-      if (varName === '--web-shell-font-scale') return { value: 1, unit: null };
+      if (varName === '--web-shell-font-scale') {
+        return { value: scale, unit: null };
+      }
       if (args.length < 2) {
         throw new Error(
-          `Cannot evaluate ${varName} at scale 1 without fallback`,
+          `Cannot evaluate ${varName} at scale ${scale} without fallback`,
         );
       }
-      return evaluateCssLength(args.slice(1).join(','));
+      return evaluateCssLength(args.slice(1).join(','), scale);
     }
     if (call.name === 'calc') {
-      return evaluateCalcExpression(call.body);
+      return evaluateCalcExpression(call.body, scale);
     }
     if (call.name === 'clamp' || call.name === 'min' || call.name === 'max') {
-      const args = splitTopLevelArgs(call.body).map(evaluateCssLength);
+      const args = splitTopLevelArgs(call.body).map((arg) =>
+        evaluateCssLength(arg, scale),
+      );
       const unit = args[0]!.unit;
       if (args.some((arg) => arg.unit !== unit)) {
         throw new Error(`Mixed units in ${value}`);
@@ -142,7 +147,7 @@ function evaluateCssLength(input: string): CssLength {
   };
 }
 
-function evaluateCalcExpression(expression: string): CssLength {
+function evaluateCalcExpression(expression: string, scale = 1): CssLength {
   const src = expression;
   let index = 0;
 
@@ -253,7 +258,7 @@ function evaluateCalcExpression(expression: string): CssLength {
         }
         const functionText = src.slice(start, end + 1);
         index = end + 1;
-        return evaluateCssLength(functionText);
+        return evaluateCssLength(functionText, scale);
       }
       throw new Error(`Unsupported identifier in calc(${src})`);
     }
@@ -295,27 +300,35 @@ function assertFontSizeFloor(
       `Unscaled font-size (${value}) found in ${relPath} (${selectorText})`,
     );
   }
-  let length: CssLength;
-  try {
-    length = evaluateCssLength(value);
-  } catch (error) {
-    throw new Error(
-      `Unrecognized font-size expression (${value}) in ${relPath} (${selectorText}): ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  }
-  if (length.unit !== 'px') {
+  const evaluateAt = (scale: number): CssLength => {
+    try {
+      return evaluateCssLength(value, scale);
+    } catch (error) {
+      throw new Error(
+        `Unrecognized font-size expression (${value}) in ${relPath} (${selectorText}): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  };
+  const base = evaluateAt(1);
+  const scaled = evaluateAt(1.5);
+  if (base.unit !== 'px' || scaled.unit !== 'px') {
     throw new Error(
       `font-size (${value}) in ${relPath} (${selectorText}) must resolve to px`,
     );
   }
-  if (!isDecorativeIcon && length.value < 12) {
+  if (!isDecorativeIcon && base.value < 12) {
     throw new Error(
-      `Sub-12px effective font-size (${length.value}px from ${value}) found in ${relPath} (${selectorText})`,
+      `Sub-12px effective font-size (${base.value}px from ${value}) found in ${relPath} (${selectorText})`,
     );
   }
-  return length.value;
+  if (scaled.value <= base.value) {
+    throw new Error(
+      `font-size (${value}) in ${relPath} (${selectorText}) must increase with --web-shell-font-scale (scale 1: ${base.value}px -> scale 1.5: ${scaled.value}px)`,
+    );
+  }
+  return base.value;
 }
 
 function assertFontShorthand(
@@ -448,12 +461,52 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
         'calc(12px * var(--web-shell-font-scale, 1) + 1em)',
       ),
     ).toThrow(/Unrecognized font-size expression/);
+    for (const flatOrInverted of [
+      'calc(12px + 0px * var(--web-shell-font-scale, 1))',
+      'calc(12px / var(--web-shell-font-scale, 1))',
+      'calc(24px - 12px * var(--web-shell-font-scale, 1))',
+      'max(12px, calc(1px * var(--web-shell-font-scale, 1)))',
+    ]) {
+      expect(() =>
+        assertFontSizeFloor(relPath, selector, flatOrInverted),
+      ).toThrow(/must increase with --web-shell-font-scale/);
+    }
     expect(() =>
       assertFontShorthand(relPath, selector, '11px/1.2 system-ui'),
     ).toThrow(/Non-keyword font shorthand/);
     expect(() =>
       assertFontShorthand(relPath, selector, 'inherit'),
     ).not.toThrow();
+  });
+
+  it('keeps --web-shell-text-* tokens undefined or scale-aware across production CSS', () => {
+    const cssRoot = fileURLToPath(new URL('..', import.meta.url));
+    const listCssFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name.startsWith('.')) {
+          continue;
+        }
+        const fullPath = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...listCssFiles(fullPath));
+        } else if (entry.name.endsWith('.css')) {
+          files.push(fullPath);
+        }
+      }
+      return files;
+    };
+    const cssFiles = listCssFiles(cssRoot);
+    expect(cssFiles.length).toBeGreaterThan(0);
+    for (const file of cssFiles) {
+      postcss.parse(readFileSync(file, 'utf8')).walkDecls((decl) => {
+        if (!/^--web-shell-text-(xs|sm|base|md|lg)$/.test(decl.prop)) return;
+        expect(
+          decl.value,
+          `${decl.prop} in ${file} must remain undefined or scale-aware`,
+        ).toContain('--web-shell-font-scale');
+      });
+    }
   });
 
   it('replaces fixed clipping heights and pixel line-heights on key secondary rows and pills', () => {
