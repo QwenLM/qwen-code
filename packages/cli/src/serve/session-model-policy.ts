@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import { MAX_CRON_TASK_ROUTING_ID_LENGTH } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
 import {
   buildAcpModelOptions,
@@ -254,16 +255,22 @@ export async function resolveSessionModelPolicy(
         'Cannot confirm the parent model. Specify a model explicitly.',
       );
   }
-  try {
-    const rows = catalog(loaded, environment);
-    const exact = explicit && rows.find((row) => row.modelId === explicit);
-    if (exact) return { modelServiceId: exact.modelId };
-    const matches = rows.filter((row) =>
-      explicit ? row.baseModelId === explicit : row.value === value,
-    );
-    if (matches.length === 1) return { modelServiceId: matches[0]!.modelId };
-  } catch {
-    // Do not expose provider configuration through a delegation error.
+  if (explicit) {
+    if (
+      explicit.length <= MAX_CRON_TASK_ROUTING_ID_LENGTH &&
+      !/\p{Cc}/u.test(explicit)
+    ) {
+      return { modelServiceId: explicit };
+    }
+  } else {
+    try {
+      const matches = catalog(loaded, environment).filter(
+        (row) => row.value === value,
+      );
+      if (matches.length === 1) return { modelServiceId: matches[0]!.modelId };
+    } catch {
+      // Do not expose provider configuration through a delegation error.
+    }
   }
   throw new SessionStartupConfigError(
     'invalid_startup_config',

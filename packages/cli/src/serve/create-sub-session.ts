@@ -388,6 +388,8 @@ export class SubSessionLaunchRefusal extends Error {
 /** What a target launcher needs to know about a caller in another workspace. */
 export interface RemoteSubSessionCaller {
   parentModelChannel?: string;
+  /** Resolve the caller's confirmed channel only when the target inherits. */
+  resolveParentModelChannel?: () => Promise<string | undefined>;
   /** The caller's live approval mode at admission. */
   approvalMode: ApprovalMode;
   /** A person sent this from the caller's page: keep the target's own mode. */
@@ -652,9 +654,7 @@ function delegatedApprovalMode(
 
 async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
   const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId);
-  const status = bridge.getConfirmedSessionContextStatus
-    ? await bridge.getConfirmedSessionContextStatus(sessionId)
-    : await bridge.getSessionContextStatus(sessionId);
+  const status = await bridge.getSessionContextStatus(sessionId);
   assertCurrent();
   const { modes } = status.state;
   const modeId =
@@ -663,7 +663,6 @@ async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
       : undefined;
   return {
     mode: APPROVAL_MODES.find((mode) => mode === modeId),
-    models: status.state.models,
     assertCurrent,
     canAcceptBackgroundNotifications:
       status.canAcceptBackgroundNotifications === true,
@@ -2130,19 +2129,22 @@ export function createSubSessionLauncher(
             boundWorkspace,
             opts.modelPolicyEnv,
             async () => {
-              if (remote) return remote.parentModelChannel;
+              if (remote) {
+                return remote.resolveParentModelChannel
+                  ? await remote.resolveParentModelChannel()
+                  : remote.parentModelChannel;
+              }
+              if (!opts.modelPolicyEnv) return undefined;
               const status = bridge.getConfirmedSessionContextStatus
                 ? await bridge.getConfirmedSessionContextStatus(
                     info.callerSessionId,
                   )
                 : await bridge.getSessionContextStatus(info.callerSessionId);
-              return opts.modelPolicyEnv
-                ? resolveConfirmedModelChannel(
-                    status.state.models,
-                    boundWorkspace,
-                    opts.modelPolicyEnv,
-                  )
-                : undefined;
+              return resolveConfirmedModelChannel(
+                status.state.models,
+                boundWorkspace,
+                opts.modelPolicyEnv,
+              );
             },
             info.model,
           );
@@ -3293,13 +3295,19 @@ export function createSubSessionLauncher(
         approvalMode: callerApproval.mode,
         ...(!local.model && !local.sessionId && !byPerson
           ? {
-              parentModelChannel: opts.modelPolicyEnv
-                ? resolveConfirmedModelChannel(
-                    callerApproval.models,
-                    boundWorkspace,
-                    opts.modelPolicyEnv,
-                  )
-                : undefined,
+              resolveParentModelChannel: async () => {
+                if (!opts.modelPolicyEnv) return undefined;
+                const status = bridge.getConfirmedSessionContextStatus
+                  ? await bridge.getConfirmedSessionContextStatus(
+                      info.callerSessionId,
+                    )
+                  : await bridge.getSessionContextStatus(info.callerSessionId);
+                return resolveConfirmedModelChannel(
+                  status.state.models,
+                  boundWorkspace,
+                  opts.modelPolicyEnv,
+                );
+              },
             }
           : {}),
         ...(byPerson ? { byPerson: true } : {}),

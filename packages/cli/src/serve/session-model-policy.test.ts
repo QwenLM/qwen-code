@@ -241,17 +241,28 @@ describe('workspace session model policy', () => {
       .expect(403);
     expect(untrusted.persistSetting).not.toHaveBeenCalled();
   });
-  it('honors explicit selection even if the policy is stale', async () => {
+  it('passes explicit selectors through strict startup config when a policy is set', async () => {
     const { launcher, fake } = setup('stale');
     await launcher.launch({ ...info, model: 'other(openai)' });
     expect(fake.spawns[0]).toMatchObject({
       startupConfig: { modelServiceId: 'other(openai)' },
     });
     expect(fake.spawns[0]).not.toHaveProperty('modelServiceId');
+    await launcher.launch({
+      ...info,
+      model: '$runtime|openai|snapshot-1',
+    });
+    expect(fake.spawns[1]).toMatchObject({
+      startupConfig: { modelServiceId: '$runtime|openai|snapshot-1' },
+    });
     await expect(
-      launcher.launch({ ...info, model: 'unknown(openai)' }),
+      resolveSessionModelPolicy(
+        '/target',
+        { TARGET: 'yes' },
+        undefined,
+        'bad\nmodel',
+      ),
     ).rejects.toThrow(/unavailable/);
-    expect(fake.spawns).toHaveLength(1);
     launcher.stop();
   });
   it('validates policy writes with a version-tolerant snapshot', () => {
@@ -405,5 +416,40 @@ describe('workspace session model policy', () => {
       startupConfig: { modelServiceId: 'chat(openai)' },
     });
     launcher.stop();
+  });
+  it('resolves a remote inherited channel lazily, not for fixed policies', async () => {
+    const remoteCaller = {
+      approvalMode: ApprovalMode.DEFAULT,
+      assertCurrent: vi.fn(),
+      deliverCompletion: vi.fn(),
+    };
+    const inherit = setup('inherit');
+    vi.mocked(inherit.fake.bridge.getSessionContextStatus).mockResolvedValue({
+      state: { models, modes: { currentModeId: ApprovalMode.DEFAULT } },
+    } as never);
+    const lazyResolver = vi.fn().mockResolvedValue(pin);
+    await inherit.launcher.launchForRemoteCaller(info, {
+      ...remoteCaller,
+      resolveParentModelChannel: lazyResolver,
+    });
+    expect(lazyResolver).toHaveBeenCalledOnce();
+    expect(inherit.fake.spawns[0]).toMatchObject({
+      startupConfig: { modelServiceId: 'chat(openai)' },
+    });
+    inherit.launcher.stop();
+    const fixed = setup(pin);
+    vi.mocked(fixed.fake.bridge.getSessionContextStatus).mockResolvedValue({
+      state: { models, modes: { currentModeId: ApprovalMode.DEFAULT } },
+    } as never);
+    const unusedResolver = vi.fn().mockResolvedValue(pin);
+    await fixed.launcher.launchForRemoteCaller(info, {
+      ...remoteCaller,
+      resolveParentModelChannel: unusedResolver,
+    });
+    expect(unusedResolver).not.toHaveBeenCalled();
+    expect(fixed.fake.spawns[0]).toMatchObject({
+      startupConfig: { modelServiceId: 'chat(openai)' },
+    });
+    fixed.launcher.stop();
   });
 });

@@ -47,6 +47,7 @@ it.each([false, true])(
     expect(options.startupConfig).toEqual(
       explicit ? { modelServiceId: 'alpha(openai)' } : undefined,
     );
+    expect(options).not.toHaveProperty('modelServiceId');
     expect(mockSessionActions.setModel).not.toHaveBeenCalled();
   },
 );
