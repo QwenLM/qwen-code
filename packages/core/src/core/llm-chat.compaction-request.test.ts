@@ -7,9 +7,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Content, Part } from '@google/genai';
 import { LlmChat, StreamEventType } from './llm-chat.js';
+import { wrapSystemReminder } from './environmentContext.js';
 import { CompressionStatus } from './turn.js';
 import type { Config } from '../config/config.js';
 import { ChatCompressionService } from '../services/chatCompressionService.js';
+import { estimateContentTokens } from '../services/tokenEstimation.js';
 import { modelChunk } from '../test-utils/model-fixtures.js';
 
 vi.mock('../services/sleepInhibitor.js', () => ({
@@ -48,7 +50,10 @@ const compression = (newHistory: Content[] | null) => ({
   },
 });
 
-function makeConfig(generateContentStream: unknown): Config {
+function makeConfig(
+  generateContentStream: unknown,
+  contextWindowSize?: number,
+): Config {
   return {
     getSessionId: () => 'compaction-request-session',
     getTelemetryLogPromptsEnabled: () => false,
@@ -57,6 +62,7 @@ function makeConfig(generateContentStream: unknown): Config {
     getContentGeneratorConfig: () => ({
       authType: 'gemini',
       model: 'test-model',
+      contextWindowSize,
     }),
     getModel: () => 'test-model',
     getModelRouteIdentity: () => 'test-model@test',
@@ -217,4 +223,80 @@ describe('the request sent after a compaction', () => {
 
     expect(sentInlineImages(generateContentStream, 1)).toBe(20);
   });
+
+  it.each([true, false])(
+    'fits a repetitive-tool retry in the window (restoring startup context: %s)',
+    async (restoreStartupContext) => {
+      const contextWindowSize = 32_768;
+      const startupContext = user(wrapSystemReminder('skills '.repeat(1_143)));
+      vi.spyOn(ChatCompressionService.prototype, 'compress')
+        .mockResolvedValueOnce(compression(null))
+        .mockImplementationOnce(async (_chat, options) => {
+          expect(options.repetitiveToolCalls).toBe(true);
+          return {
+            newHistory: [user('x'.repeat(112_000)), model('ack')],
+            info: {
+              compressionStatus: CompressionStatus.COMPRESSED,
+              originalTokenCount: options.originalTokenCount,
+              newTokenCount: 28_000,
+            },
+          };
+        });
+      const generateContentStream = vi
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(
+            new Error(
+              'Repetitive tool calls detected in the conversation history',
+            ),
+            { status: 400 },
+          ),
+        )
+        .mockImplementationOnce(
+          async (request: {
+            contents: Content[];
+            config: { maxOutputTokens: number };
+          }) => {
+            const inputTokens = estimateContentTokens(request.contents);
+            const { maxOutputTokens } = request.config;
+            if (inputTokens + maxOutputTokens > contextWindowSize) {
+              throw new Error('Retry exceeds the provider context window');
+            }
+            return answer();
+          },
+        );
+      const chat = new LlmChat(
+        makeConfig(generateContentStream, contextWindowSize),
+        {},
+        [user('x'.repeat(104_000)), model('ack')],
+      );
+      chat.setLastPromptTokenCount(26_000);
+
+      const events: StreamEventType[] = [];
+      for await (const event of await chat.sendMessageStream(
+        'test-model',
+        { message: 'go' },
+        'prompt-id',
+      )) {
+        events.push(event.type);
+        if (
+          event.type === StreamEventType.COMPRESSED &&
+          restoreStartupContext
+        ) {
+          chat.setHistory([startupContext, ...chat.getHistoryShallow()]);
+        }
+      }
+
+      expect(events).toContain(StreamEventType.COMPRESSED);
+      expect(generateContentStream).toHaveBeenCalledTimes(2);
+      const retry = generateContentStream.mock.calls[1][0];
+      expect(sentContents(generateContentStream, 1).includes('skills ')).toBe(
+        restoreStartupContext,
+      );
+      expect(retry.config.maxOutputTokens).toBeGreaterThan(0);
+      if (!restoreStartupContext) {
+        expect(retry.config.maxOutputTokens).toBe(4_000);
+      }
+    },
+  );
 });

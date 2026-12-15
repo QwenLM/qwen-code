@@ -5310,19 +5310,9 @@ export class LlmChat {
                       manualPlanExitNoticeText,
                       options?.suppressedHookContext,
                     );
-                    if (repetitiveToolCalls.isRepetitiveToolCalls) {
-                      const maxOutputTokens = rr.recompressedRetryOutputTokens(
-                        outputCeiling,
-                        contextWindowForClamp,
-                        promptTokensForClamp,
-                        reactiveInfo,
-                      );
-                      self.lastRequestMaxOutputTokens = maxOutputTokens;
-                      params = {
-                        ...params,
-                        config: { ...params.config, maxOutputTokens },
-                      };
-                    }
+                    const startupContextWasMissing =
+                      repetitiveToolCalls.isRepetitiveToolCalls &&
+                      getStartupContextLength(self.history) === 0;
                     debugLogger.info(
                       `Reactive compression succeeded: ` +
                         `${reactiveInfo.originalTokenCount} -> ` +
@@ -5335,6 +5325,32 @@ export class LlmChat {
                     // As after the pre-send COMPRESSED event above.
                     currentUserContent = self.history.at(-1);
                     requestContents = buildRequestContents();
+                    if (repetitiveToolCalls.isRepetitiveToolCalls) {
+                      // The compaction count predates startup context restoration.
+                      const restoredStartupTokens = startupContextWasMissing
+                        ? estimateContentTokens(
+                            self.history.slice(
+                              0,
+                              getStartupContextLength(self.history),
+                            ),
+                          )
+                        : 0;
+                      const maxOutputTokens = rr.recompressedRetryOutputTokens(
+                        outputCeiling,
+                        contextWindowForClamp,
+                        promptTokensForClamp +
+                          Math.ceil(
+                            restoredStartupTokens *
+                              CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
+                          ),
+                        reactiveInfo,
+                      );
+                      self.lastRequestMaxOutputTokens = maxOutputTokens;
+                      params = {
+                        ...params,
+                        config: { ...params.config, maxOutputTokens },
+                      };
+                    }
                     // Drop the stale continuation before telling the UI to
                     // clear it: the consumer may cancel at the RETRY yield.
                     resetTransportContinuation();
