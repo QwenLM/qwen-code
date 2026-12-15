@@ -46,10 +46,13 @@ afterEach(() => {
 function renderDiff(
   id = 'one',
   variant: 'inline' | 'floating' = 'floating',
-  deletion = false,
+  kind: 'add' | 'delete' | 'oversized' = 'add',
 ) {
   const before = 'context\n';
-  const after = before + 'first change\nsecond change';
+  const after =
+    kind === 'oversized'
+      ? 'x'.repeat(100_001)
+      : before + 'first change\nsecond change';
   act(() =>
     root.render(
       <I18nProvider language="en">
@@ -64,8 +67,8 @@ function renderDiff(
               {
                 type: 'diff',
                 path: 'example.txt',
-                oldText: deletion ? after : before,
-                newText: deletion ? before : after,
+                oldText: kind === 'delete' ? after : before,
+                newText: kind === 'delete' ? before : after,
               },
             ],
           }}
@@ -76,14 +79,21 @@ function renderDiff(
   return container.querySelector<HTMLElement>('[data-plan-interactive]')!;
 }
 
-it.each(['add', 'delete'])(
+it.each(['add', 'delete'] as const)(
   'shows the first %s with a quarter viewport of context',
   (kind) => {
-    expect(
-      renderDiff('one', 'floating', kind === 'delete').scrollTop,
-    ).toBeCloseTo(462.5);
+    expect(renderDiff('one', 'floating', kind).scrollTop).toBeCloseTo(462.5);
   },
 );
+
+it('leaves the omission notice at the top for an oversized diff', () => {
+  const region = renderDiff('one', 'floating', 'oversized');
+  expect(region.textContent).toContain(
+    'Diff omitted because it is too large to display safely.',
+  );
+  expect(region.querySelector('[data-diff-change]')).toBeNull();
+  expect(region.scrollTop).toBe(0);
+});
 
 it('keeps the header visible for a change near the top', () => {
   offset = 70;
