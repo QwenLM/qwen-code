@@ -95,7 +95,7 @@ args}`; `validateToolParams` is **name-membership only** — no review gate.
 
 ### 1. Setting `skills.listing`
 
-- Enum `'full' | 'names'`, **default `'names'`** (decision D2), `requiresRestart: true`.
+- Enum `'full' | 'names'`, **default `'full'`** (decision D2), `requiresRestart: true`.
 - Plumbing follows the existing `skills.*` template: `settingsSchema.ts` →
   `loadCliConfig` (`packages/cli/src/config/config.ts`) → `ConfigParameters`
   and `Config.getSkillListingMode()` (`packages/core/src/config/config.ts`) →
@@ -186,14 +186,10 @@ a new CI size pin.
   ~250 chars of schema, zero new declarations, is available wherever the Skill
   tool is (including subagents), and needs no review gate (invocation is already
   name-membership).
-- **D2 — Default `'names'`.** The maintainer explicitly chose fully on-demand.
-  Skill invocation needs only the name (unlike tool schemas, which need the full
-  parameter schema to call correctly), so names-only is more viable for skills
-  than for tools. Mitigations for the #12702 concern: (a) the Skill description
-  instructs querying when no name clearly matches; (b) event-driven deltas carry
-  full descriptions; (c) `full` is a one-line escape hatch. Counter-evidence
-  (#12702, governance plan) is recorded above; if E2E shows selection
-  degradation, flip the default before shipping.
+- **D2 — Default `'full'`.** After #20187, the maintainer reported worse
+  results with names alone. A name suffices to invoke a skill, but may not
+  explain when to choose it. Show descriptions up front and let users opt
+  into `'names'` to save context.
 - **D3 — Keep the XML skeleton in names mode.** ~1,100 chars more than a plain
   name list buys zero contract churn for the _resident_ consumers (`/context`
   regex, per-entry rows, dedup, opener anchor). The skeleton is NOT shape-neutral
@@ -253,8 +249,8 @@ a new CI size pin.
   query instruction, full event deltas, `full` escape hatch; E2E selection group.
 - **Extra round trip when querying.** One call; instruction biases toward direct
   invocation when a name clearly matches.
-- **Default change affects all users.** Escape hatch + recorded decision;
-  maintainer-authored (core triage gate exempt).
+- **Higher startup context cost.** Only users without an explicit setting
+  change modes. Set `skills.listing` to `'names'` to keep the smaller listing.
 
 ## Validation plan
 
@@ -263,7 +259,7 @@ a new CI size pin.
   rank-ordering fixture); query membership invariant (disabled / hidden /
   path-gated excluded) and sanitized query echo; validation (skill vs query);
   core Config tier + derived inheritance; cli `loadCliConfig` mapping (default
-  names, full opt-out, bare/safe full); names-mode generated-UI enable/disable
+  full, names opt-in, bare/safe full); names-mode generated-UI enable/disable
   projection; dedup with a names snapshot; `/context` regex on a names block;
   opener predicate with appended guidance.
 - **E2E** (plan in `.qwen/e2e-tests/skill-listing-on-demand.md`): baseline global
@@ -286,6 +282,5 @@ a new CI size pin.
 
 ## Resolved questions
 
-- Default `'names'` vs `'full'`: **decided** — the maintainer chose fully
-  on-demand (2026-12-12) and `'names'` ships as the product default in this PR
-  (D2); `'full'` remains the one-line escape hatch. No open decision remains.
+- **Decided (2026-12-15):** restore `'full'` as the default and keep `'names'`
+  opt-in (D2). This supersedes the 2026-12-12 decision.
