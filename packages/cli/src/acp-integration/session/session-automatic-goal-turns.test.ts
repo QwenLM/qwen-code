@@ -471,6 +471,59 @@ describe('Session automatic turns under a Goal', () => {
     expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
   });
 
+  it('releases the permit when a prompt arrives during regular Goal turn startup', async () => {
+    const firstResponse = gate();
+    const secondStart = gate();
+    const sendStart = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(firstResponse.promise))
+      .mockResolvedValueOnce(createEmptyStream())
+      .mockImplementation(openStream);
+    let goalStarts = 0;
+    vi.mocked(mockClient.extNotification).mockImplementation(
+      async (method, params) => {
+        if (
+          method !== '_qwencode/start_turn' ||
+          params?.['source'] !== 'goal'
+        ) {
+          return;
+        }
+        goalStarts++;
+        if (goalStarts === 2) {
+          secondStart.open();
+          await sendStart.promise;
+        }
+      },
+    );
+
+    const { runtime, started } = await startGoal();
+    const beginTurn = vi.spyOn(runtime, 'beginTurn');
+    firstResponse.open();
+    await secondStart.promise;
+    const turnKey = `goal-runtime:${started[1].turnId}`;
+    expect(runtime.permitForTurn(turnKey)).toEqual(started[1]);
+
+    const prompt = session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: 'user input' }],
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(beginTurn).toHaveBeenCalledWith(
+          expect.stringMatching(/^goal-user:/),
+        ),
+      );
+    } finally {
+      sendStart.open();
+    }
+    await prompt;
+
+    await vi.waitFor(() =>
+      expect(runtime.permitForTurn(turnKey)).toBeUndefined(),
+    );
+  });
+
   it.each([
     ['ends', false],
     ['throws the abort reason', true],

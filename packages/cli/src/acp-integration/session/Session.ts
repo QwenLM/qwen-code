@@ -6271,8 +6271,9 @@ export class Session implements SessionContext {
     // awaiting the previous prompt so a session/cancel during that wait
     // targets us. A cancel during admission cannot target this pending prompt.
     this.pendingPrompt?.abort(NEW_PROMPT_ABORT_REASON);
-    // A cron or notification turn holding the Goal's turn hands it over too.
-    if (!scheduledGoalTurn)
+    // Only abort a borrowed turn here. A regular continuation may still be
+    // starting and unable to settle an abort before it owns pendingPrompt.
+    if (!scheduledGoalTurn && !this.goalProcessing)
       this.activeGoalTurn?.controller.abort(NEW_PROMPT_ABORT_REASON);
     const pendingSend = goalTurn?.controller ?? new AbortController();
     if (turnRecording) turnRecording.abortController = pendingSend;
