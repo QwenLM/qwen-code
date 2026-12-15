@@ -946,6 +946,20 @@ describe('event-adapter (ServerGeminiStreamEvent -> neutral)', () => {
           message: 'working',
         }),
       ).toBe('◌ working');
+      expect(
+        renderResultDisplay({
+          type: 'mcp_tool_progress',
+          progress: '5',
+          total: 10,
+        }),
+      ).toBe('◌ 0%');
+      expect(
+        renderResultDisplay({
+          type: 'mcp_tool_progress',
+          progress: 5,
+          total: '10',
+        }),
+      ).toBe('◌ Processing… 5');
     });
 
     it('renders structured shell results as their display text', () => {

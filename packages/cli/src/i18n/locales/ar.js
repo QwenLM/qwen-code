@@ -2993,4 +2993,6 @@ export default {
     'نصيحة: استخدم ‎/btw لطرح سؤال جانبي سريع دون مقاطعة العمل الحالي',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(حاول النموذج استدعاء {{tool}} بدلاً من الإجابة مباشرة. جرّب إعادة الصياغة أو اطرح السؤال في المحادثة الرئيسية.)',
+  'Processing…': 'جارٍ المعالجة…',
+  'Processing… {{value}}': 'جارٍ المعالجة… {{value}}',
 };

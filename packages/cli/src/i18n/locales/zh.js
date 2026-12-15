@@ -2916,4 +2916,6 @@ export default {
     '提示：用 /btw 顺带问一个旁路问题，不打断当前工作',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '（模型试图调用 {{tool}}，而没有直接回答。请换个问法，或在主对话中提问。）',
+  'Processing…': '处理中…',
+  'Processing… {{value}}': '处理中… {{value}}',
 };

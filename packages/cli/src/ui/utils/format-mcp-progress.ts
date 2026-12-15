@@ -5,6 +5,7 @@
  */
 
 import type { McpToolProgressData } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { t } from '../../i18n/index.js';
 
 /**
  * Formats MCP progress for human display, without the spinner prefix.
@@ -17,9 +18,9 @@ export function formatMcpProgressLabel(
 ): string {
   const { progress, total } = data;
   const rawMessage = data.message?.trim() ?? '';
-  // A message that only repeats the number adds no information.
+  // A purely numeric message just echoes the machine progress value.
   const message =
-    rawMessage.length > 0 && Number(rawMessage) !== progress ? rawMessage : '';
+    rawMessage.length > 0 && Number.isNaN(Number(rawMessage)) ? rawMessage : '';
   if (typeof total === 'number' && total > 0) {
     const percent = Math.round(
       Math.min(1, Math.max(0, progress / total)) * 100,
@@ -30,6 +31,8 @@ export function formatMcpProgressLabel(
     return message;
   }
   return Number.isFinite(progress)
-    ? `Processing… ${Number(progress.toFixed(2))}`
-    : 'Processing…';
+    ? t('Processing… {{value}}', {
+        value: String(Number(progress.toFixed(2))),
+      })
+    : t('Processing…');
 }
