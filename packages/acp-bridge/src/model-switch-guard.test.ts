@@ -9,7 +9,13 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SessionBusyError, SessionNotFoundError } from './bridgeErrors.js';
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from './bridgeTypes.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
-import { BridgeTimeoutError, SERVE_STATUS_EXT_METHODS } from './status.js';
+import { guardedContext } from './model-switch-guard.js';
+import {
+  BridgeTimeoutError,
+  SERVE_STATUS_EXT_METHODS,
+  type ServeSessionContextStatus,
+} from './status.js';
+import { SESSION_MODEL_SWITCH_ROUTE_META_KEY } from './bridgeTypes.js';
 
 function gate() {
   let release!: () => void;
@@ -32,7 +38,10 @@ async function setup(initializeTimeoutMs = 10_000) {
   };
   const models = {
     currentModelId: 'route:a',
-    availableModels: [{ ...target, modelId: 'route:a' }, target],
+    availableModels: [
+      { ...target, modelId: 'route:a', _meta: { ...target._meta } },
+      target,
+    ],
   };
   const read = vi.fn(async () => {});
   const write = vi.fn(async (request: SetSessionModelRequest) => {
@@ -109,6 +118,116 @@ async function setup(initializeTimeoutMs = 10_000) {
 }
 
 describe('overview model switch guard', () => {
+  it('omits guards for qwen-live and realtime voice sessions', () => {
+    const status = {
+      v: 1,
+      sessionId: 's',
+      workspaceCwd: WS_A,
+      state: {
+        models: {
+          currentModelId: 'a',
+          availableModels: [
+            {
+              modelId: 'a',
+              _meta: {
+                authType: 'openai',
+                baseModelId: 'a',
+                baseUrl: 'https://one.invalid/v1',
+                isRuntime: false,
+              },
+            },
+          ],
+        },
+      },
+    } as unknown as ServeSessionContextStatus;
+    expect(
+      guardedContext({ sessionId: 's', workspaceCwd: WS_A }, status)
+        .modelSwitchGuard,
+    ).toBeDefined();
+    for (const owner of [
+      { sourceType: 'qwen-live' },
+      { sourceId: 'realtime_voice:s' },
+    ])
+      expect(
+        guardedContext({ sessionId: 's', workspaceCwd: WS_A, ...owner }, status)
+          .modelSwitchGuard,
+      ).toBeUndefined();
+  });
+
+  it('omits guards for runtime, missing, invalid or duplicate current routes', () => {
+    const entry = { sessionId: 's', workspaceCwd: WS_A };
+    const base = {
+      v: 1,
+      sessionId: 's',
+      workspaceCwd: WS_A,
+      state: {
+        models: {
+          currentModelId: 'a',
+          availableModels: [
+            {
+              modelId: 'a',
+              _meta: {
+                authType: 'openai',
+                baseModelId: 'a',
+                baseUrl: 'https://one.invalid/v1',
+                isRuntime: false,
+              },
+            },
+          ],
+        },
+      },
+    };
+    const context = (mutate?: (value: typeof base) => void) => {
+      const value = structuredClone(base);
+      mutate?.(value);
+      return guardedContext(entry, value as ServeSessionContextStatus)
+        .modelSwitchGuard;
+    };
+    expect(context()).toBeDefined();
+    expect(
+      context((v) => {
+        v.state.models.availableModels[0]!._meta.authType = 'qwen-subscription';
+      }),
+    ).toBeDefined();
+    const invalid = [
+      (v: typeof base) => {
+        v.state.models.availableModels[0]!._meta.isRuntime = true;
+      },
+      (v: typeof base) => {
+        v.state.models.currentModelId = 'missing';
+      },
+      (v: typeof base) => {
+        v.state.models.availableModels.push(
+          structuredClone(v.state.models.availableModels[0]!),
+        );
+      },
+      (v: typeof base) => {
+        v.state.models.availableModels[0]!._meta.baseUrl =
+          'https://user:pass@one.invalid/v1';
+      },
+      (v: typeof base) => {
+        v.state.models.availableModels[0]!._meta.baseUrl =
+          'https://one.invalid/v1?key=hidden';
+      },
+      (v: typeof base) => {
+        v.state.models.availableModels[0]!._meta.baseModelId = '';
+      },
+    ];
+    for (const mutate of invalid) expect(context(mutate)).toBeUndefined();
+  });
+
+  it('treats malformed _meta as a legacy request', async () => {
+    const { bridge, sessionId, clientId, target, write } = await setup();
+    await expect(
+      bridge.setSessionModel(
+        sessionId,
+        { sessionId, modelId: target.modelId, _meta: 'bad' as never },
+        { clientId },
+      ),
+    ).resolves.toEqual({});
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it('binds the live instance even across identical sessions and catalogs', async () => {
     const first = await setup();
     const next = await setup();
@@ -166,6 +285,38 @@ describe('overview model switch guard', () => {
     },
   );
 
+  it.each([
+    [
+      'missing base model',
+      (meta: Record<string, unknown>) => delete meta['baseModelId'],
+    ],
+    [
+      'endpoint query',
+      (meta: Record<string, unknown>) => {
+        meta['baseUrl'] = 'https://two.invalid/v1?key=hidden';
+      },
+    ],
+    [
+      'endpoint credentials',
+      (meta: Record<string, unknown>) => {
+        meta['baseUrl'] = 'https://user:pass@two.invalid/v1';
+      },
+    ],
+    [
+      'invalid env key',
+      (meta: Record<string, unknown>) => {
+        meta['envKey'] = 'bad-key';
+      },
+    ],
+  ])('refuses an unsafe target: %s', async (_kind, mutate) => {
+    const { target, guard, change, write } = await setup();
+    mutate(target._meta as unknown as Record<string, unknown>);
+    await expect(change(await guard())).rejects.toBeInstanceOf(
+      SessionBusyError,
+    );
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('serializes simultaneous writes and rejects the stale second selection without a queue cycle', async () => {
     const { guard, change, write, prompt, agent } = await setup();
     const token = await guard();
@@ -182,6 +333,14 @@ describe('overview model switch guard', () => {
     expect(
       write.mock.calls[0]?.[0]._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY],
     ).toBe(false);
+    expect(
+      write.mock.calls[0]?.[0]._meta?.[SESSION_MODEL_SWITCH_ROUTE_META_KEY],
+    ).toEqual({
+      authType: 'openai',
+      baseModelId: 'b',
+      baseUrl: 'https://one.invalid',
+      isRuntime: false,
+    });
     await prompt();
     expect(agent.promptCalls).toHaveLength(1);
   });

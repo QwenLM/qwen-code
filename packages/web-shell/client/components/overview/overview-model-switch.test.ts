@@ -12,6 +12,7 @@ import {
   runSwitch,
   type ModelRow,
 } from './overview-model-switch';
+import { mergeModelSnapshots, projectModelRow } from './use-overview-models';
 
 function option(
   modelId: string,
@@ -119,6 +120,9 @@ describe('overview model switch', () => {
       'unavailable',
       'unchanged',
     ]);
+    expect(results.get('changed')?.guard).toBeUndefined();
+    expect(results.get('changed')?.current).toBeUndefined();
+    expect(results.get('failed')?.guard).toBe('guard-failed');
     expect(client.setSessionModel).toHaveBeenCalledTimes(4);
     for (const id of ['idle', 'child', 'failed', 'pending'])
       expect(client.setSessionModel).toHaveBeenCalledWith(
@@ -152,6 +156,8 @@ describe('overview model switch', () => {
     for (let i = 0; i < 2; i++)
       await runSwitch([row], key, client, (result) => results.push(result));
     expect(results.map((r) => r.status)).toEqual(['changed', 'pending']);
+    expect(results.map((r) => r.guard)).toEqual([undefined, undefined]);
+    expect(results.map((r) => r.current)).toEqual([undefined, undefined]);
     value.state.models.availableModels.push(
       option('other', 'target'),
       option('secret', 'key', 'https://example/v1?key=hidden'),
@@ -174,11 +180,113 @@ describe('overview model switch', () => {
       ...client,
       sessionContext: async () => ({
         ...value,
-        workspaceCwd: '/repo',
+        workspaceCwd: '/repo/.worktrees/child',
         modelSwitchGuard: undefined,
       }),
     });
     expect(legacy.status).toBe('unsupported');
     expect(legacy.current?.model).toBe('source');
+  });
+
+  it('shows subscription and runtime current models but switches only to safe targets', async () => {
+    const [card] = deriveSessionCards(
+      [{ sessionId: 's', workspaceCwd: '/repo', clientCount: 1 }],
+      undefined,
+    );
+    const subscription = option('sub', 'source');
+    subscription._meta = {
+      ...subscription._meta,
+      authType: 'qwen-subscription',
+    };
+    const value = context('s');
+    value.state.models.availableModels = [
+      subscription,
+      option('safe', 'target'),
+    ];
+    value.state.models.currentModelId = 'sub';
+    const client = {
+      sessionContext: vi.fn(async () => value),
+      setSessionModel: vi.fn(async () => {
+        value.state.models.currentModelId = 'safe';
+        return {};
+      }),
+    };
+    const row = await inspectModel(card!, client);
+    expect(row.status).toBe('ready');
+    expect(row.current?.model).toBe('source');
+    expect(row.routes.map((item) => item.id)).toEqual(['safe']);
+    const result: ModelRow[] = [];
+    await runSwitch([row], row.routes[0]!.key, client, (item) =>
+      result.push(item),
+    );
+    expect(client.setSessionModel).toHaveBeenCalledWith(
+      's',
+      'safe',
+      undefined,
+      { persistDefault: false, modelSwitchGuard: 'guard-s' },
+    );
+    expect(result[0]?.status).toBe('applied');
+    value.state.models.availableModels = [subscription];
+    value.state.models.currentModelId = 'sub';
+    const onlySubscription = await inspectModel(card!, client);
+    expect(onlySubscription.status).toBe('unavailable');
+    expect(onlySubscription.current?.model).toBe('source');
+    expect(onlySubscription.guard).toBeUndefined();
+    value.state.models.currentModelId = 'sub';
+    const runtimeOption = {
+      ...option('sub', 'source', 'https://runtime.example/v1'),
+      _meta: {
+        ...option('sub', 'source', 'https://runtime.example/v1')._meta,
+        isRuntime: true,
+      },
+    };
+    value.state.models.availableModels = [
+      runtimeOption,
+      option('safe', 'target'),
+    ];
+    const runtime = await inspectModel(card!, client);
+    expect(runtime.status).toBe('unsupported');
+    expect(runtime.current?.model).toBe('source');
+  });
+
+  it('keeps terminal or pending outcomes out of the next ready preview', () => {
+    const [card] = deriveSessionCards(
+      [{ sessionId: 's', workspaceCwd: '/repo', clientCount: 1 }],
+      undefined,
+    );
+    const snapshot: ModelRow = {
+      card: card!,
+      routes: [],
+      guard: 'guard-s',
+      status: 'ready',
+    };
+    for (const status of ['pending', 'failed', 'changed'] as const)
+      expect(projectModelRow(card!, { ...snapshot, status }).status).toBe(
+        status,
+      );
+    expect(
+      projectModelRow(card!, { ...snapshot, status: 'applied' }).status,
+    ).toBe('ready');
+  });
+
+  it('keeps a completed result over a concurrent full reload', () => {
+    const [card] = deriveSessionCards(
+      [{ sessionId: 's', workspaceCwd: '/repo', clientCount: 1 }],
+      undefined,
+    );
+    const oldRow: ModelRow = { card: card!, routes: [], status: 'ready' };
+    const appliedRow: ModelRow = {
+      ...oldRow,
+      guard: 'fresh',
+      status: 'applied',
+    };
+    const fetched = new Map([['s:/repo', oldRow]]);
+    const updates = new Map([['s:/repo', { row: appliedRow, revision: 2 }]]);
+    expect(
+      mergeModelSnapshots(fetched, updates, 1).get('s:/repo')?.status,
+    ).toBe('applied');
+    expect(
+      mergeModelSnapshots(fetched, updates, 2).get('s:/repo')?.status,
+    ).toBe('ready');
   });
 });

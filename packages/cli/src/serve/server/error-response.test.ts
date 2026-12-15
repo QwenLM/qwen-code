@@ -574,6 +574,38 @@ describe('sendBridgeError session writer errors', () => {
     });
   });
 
+  it('maps model switch timeouts to pending-safe 504 without retry advice', () => {
+    const { response, status, json, set } = responseMock();
+    const error = new BridgeTimeoutError('setSessionModel', 10_000);
+
+    sendBridgeError(response, error);
+
+    expect(set).not.toHaveBeenCalled();
+    expect(status).toHaveBeenCalledWith(504);
+    expect(json).toHaveBeenCalledWith({
+      error: error.message,
+      code: 'model_switch_timeout',
+      errorKind: 'model_switch_timeout',
+      timeoutMs: 10_000,
+    });
+  });
+
+  it('maps a model route change to 409 changed', () => {
+    const { response, status, json } = responseMock();
+    const error = new RequestError(-32602, 'route changed', {
+      errorKind: 'model_route_changed',
+    });
+
+    sendBridgeError(response, error);
+
+    expect(status).toHaveBeenCalledWith(409);
+    expect(json).toHaveBeenCalledWith({
+      error: 'route changed',
+      code: 'model_route_changed',
+      errorKind: 'model_route_changed',
+    });
+  });
+
   it('maps channel initialization timeouts without caller context to the reduced contract', () => {
     const { response, status, json, set } = responseMock();
     const error = new BridgeTimeoutError('initialize', 10_000);

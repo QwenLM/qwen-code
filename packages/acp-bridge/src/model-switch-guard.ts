@@ -7,7 +7,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { SetSessionModelRequest } from '@agentclientprotocol/sdk';
 import { SessionBusyError } from './bridgeErrors.js';
-import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from './bridgeTypes.js';
+import {
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+  SESSION_MODEL_SWITCH_ROUTE_META_KEY,
+} from './bridgeTypes.js';
 import { raceLongLived } from './race-long-lived.js';
 import { isReservedStandaloneSessionSourceType } from './session-source.js';
 import type { ServeSessionContextStatus } from './status.js';
@@ -30,6 +33,7 @@ export function guardedContext(
   if (
     context.sessionId !== entry.sessionId ||
     isReservedStandaloneSessionSourceType(entry.sourceType) ||
+    entry.sourceType === 'qwen-live' ||
     entry.sourceId?.startsWith('realtime_voice:') ||
     !models ||
     typeof models !== 'object' ||
@@ -40,6 +44,8 @@ export function guardedContext(
     !Array.isArray(models.availableModels)
   )
     return context;
+  const current = routeFor(models, models.currentModelId, true);
+  if (!current || current.isRuntime) return context;
   const { workspaceCwd } = entry;
   const identity = identities.get(entry) ?? randomUUID();
   identities.set(entry, identity);
@@ -58,41 +64,98 @@ interface Entry extends Owner {
   backgroundTurn?: unknown;
 }
 
-function uniqueTarget(models: unknown, selector: string): boolean {
+interface RouteMeta {
+  authType: string;
+  baseModelId: string;
+  baseUrl?: string;
+  envKey?: string;
+  isRuntime: boolean;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function routeMeta(value: unknown): RouteMeta | undefined {
+  if (!isRecord(value)) return;
+  const { authType, baseModelId, baseUrl, envKey } = value;
   if (
-    !models ||
-    typeof models !== 'object' ||
-    !('availableModels' in models) ||
-    !Array.isArray(models.availableModels)
+    typeof authType !== 'string' ||
+    !authType ||
+    typeof baseModelId !== 'string' ||
+    !baseModelId
   )
-    return false;
-  const available: unknown[] = models.availableModels;
+    return;
+  if (
+    envKey !== undefined &&
+    (typeof envKey !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]*$/.test(envKey))
+  )
+    return;
+  if (baseUrl !== undefined) {
+    if (typeof baseUrl !== 'string') return;
+    try {
+      const url = new URL(baseUrl);
+      if (
+        !['https:', 'http:'].includes(url.protocol) ||
+        url.username ||
+        url.password ||
+        url.hash ||
+        url.search ||
+        url.pathname.includes('://')
+      )
+        return;
+    } catch {
+      return;
+    }
+  }
+  return {
+    authType,
+    baseModelId,
+    ...(baseUrl !== undefined ? { baseUrl } : {}),
+    ...(envKey !== undefined ? { envKey } : {}),
+    isRuntime: value['isRuntime'] === true,
+  };
+}
+
+function routeFor(
+  models: unknown,
+  selector: unknown,
+  allowSubscription: boolean,
+): RouteMeta | undefined {
+  if (
+    !isRecord(models) ||
+    typeof selector !== 'string' ||
+    !selector ||
+    selector !== selector.trim() ||
+    !Array.isArray(models['availableModels']) ||
+    models['availableModels'].length === 0
+  )
+    return;
+  const available = models['availableModels'] as unknown[];
   const matches = available.filter(
-    (model) =>
-      model &&
-      typeof model === 'object' &&
-      'modelId' in model &&
-      model.modelId === selector,
+    (item) => isRecord(item) && item['modelId'] === selector,
   );
-  const target = matches[0];
-  if (!target || typeof target !== 'object' || !('_meta' in target))
-    return false;
-  const meta = target._meta;
-  return (
-    matches.length === 1 &&
-    !!selector &&
-    selector === selector.trim() &&
-    !!meta &&
-    typeof meta === 'object' &&
-    'authType' in meta &&
-    typeof meta.authType === 'string' &&
-    !!meta.authType &&
-    meta.authType !== 'qwen-subscription' &&
-    !('isRuntime' in meta && meta.isRuntime)
-  );
+  if (matches.length !== 1 || !isRecord(matches[0])) return;
+  const meta = routeMeta(matches[0]['_meta']);
+  if (!meta || (!allowSubscription && meta.authType === 'qwen-subscription'))
+    return;
+  return meta;
 }
 
 const settled = () => undefined;
+
+function getModelSwitchGuardMeta(
+  req: SetSessionModelRequest,
+): Record<string, unknown> | undefined {
+  const meta = req._meta;
+  return meta && typeof meta === 'object' && 'qwenModelSwitchGuard' in meta
+    ? meta
+    : undefined;
+}
+
+export function hasModelSwitchGuard(req: SetSessionModelRequest): boolean {
+  return !!getModelSwitchGuardMeta(req);
+}
 
 export function queueModelChange<E extends Entry, T>(
   entry: E,
@@ -106,12 +169,13 @@ export function queueModelChange<E extends Entry, T>(
     busy: () => boolean;
   },
 ): Promise<T> {
-  if (!req._meta || !('qwenModelSwitchGuard' in req._meta)) {
+  const meta = getModelSwitchGuardMeta(req);
+  if (!meta) {
     const work = entry.modelChangeQueue.then(() => apply(settled));
     entry.modelChangeQueue = work.then(settled, settled);
     return work;
   }
-  const token = req._meta['qwenModelSwitchGuard'];
+  const token = meta['qwenModelSwitchGuard'];
   const refused = new SessionBusyError(
     entry.sessionId,
     'Session or model catalog unavailable, busy or changed',
@@ -145,11 +209,10 @@ export function queueModelChange<E extends Entry, T>(
       assertReady(1);
       const context = guardedContext(entry, await deps.readContext());
       assertReady(1);
-      if (
-        context.modelSwitchGuard?.token !== token ||
-        !uniqueTarget(context.state.models, req.modelId)
-      )
-        throw refused;
+      if (context.modelSwitchGuard?.token !== token) throw refused;
+      const target = routeFor(context.state?.models, req.modelId, false);
+      if (!target || target.isRuntime) throw refused;
+      meta[SESSION_MODEL_SWITCH_ROUTE_META_KEY] = target;
     } catch {
       throw refused;
     }

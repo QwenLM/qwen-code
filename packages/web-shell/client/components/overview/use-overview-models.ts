@@ -14,6 +14,41 @@ import {
   type ModelRow,
 } from './overview-model-switch';
 
+export function projectModelRow(
+  card: SessionCard,
+  snapshot: ModelRow | undefined,
+): ModelRow {
+  const status = grade(card);
+  if (!snapshot || !card.isLive || status === 'unsupported') {
+    return {
+      card,
+      routes: [],
+      status: status === 'ready' ? 'unavailable' : status,
+    };
+  }
+  const dynamic =
+    snapshot.status === 'ready' ||
+    snapshot.status === 'busy' ||
+    snapshot.status === 'applied';
+  return {
+    ...snapshot,
+    card,
+    status: snapshot.guard && dynamic ? status : snapshot.status,
+  };
+}
+
+export function mergeModelSnapshots(
+  fetched: Map<string, ModelRow>,
+  updates: ReadonlyMap<string, { row: ModelRow; revision: number }>,
+  afterRevision: number,
+): Map<string, ModelRow> {
+  const merged = new Map(fetched);
+  for (const [identity, update] of updates) {
+    if (update.revision > afterRevision) merged.set(identity, update.row);
+  }
+  return merged;
+}
+
 export function useOverviewModels(
   cards: SessionCard[],
   client: DaemonClient,
@@ -24,11 +59,18 @@ export function useOverviewModels(
   const [loading, setLoading] = useState(false);
   const [snapshots, setSnapshots] = useState(new Map<string, ModelRow>());
   const [revision, setRevision] = useState(0);
+  const latestUpdates = useRef(
+    new Map<string, { row: ModelRow; revision: number }>(),
+  );
+  const updateRevision = useRef(0);
   const onRefresh = useCallback(() => setRevision((n) => n + 1), []);
   const onResult = useCallback((row: ModelRow) => {
-    setSnapshots((prev) =>
-      new Map(prev).set(getSessionIdentity(row.card), row),
-    );
+    const identity = getSessionIdentity(row.card);
+    latestUpdates.current.set(identity, {
+      row,
+      revision: ++updateRevision.current,
+    });
+    setSnapshots((prev) => new Map(prev).set(identity, row));
   }, []);
   const live = cards.filter(
     (card) => card.isLive && grade(card) !== 'unsupported',
@@ -38,10 +80,13 @@ export function useOverviewModels(
   latest.current = live;
   useEffect(() => {
     if (!enabled) {
+      latestUpdates.current.clear();
+      updateRevision.current = 0;
       setSnapshots(new Map());
       setLoading(false);
       return;
     }
+    const startedAt = updateRevision.current;
     let cancelled = false;
     const next = new Map<string, ModelRow>();
     setLoading(true);
@@ -50,7 +95,7 @@ export function useOverviewModels(
         next.set(getSessionIdentity(card), await inspectModel(card, client));
     }).then(() => {
       if (cancelled) return;
-      setSnapshots(next);
+      setSnapshots(mergeModelSnapshots(next, latestUpdates.current, startedAt));
       setLoading(false);
     });
     return () => {
@@ -60,22 +105,10 @@ export function useOverviewModels(
   const byIdentity = useMemo(() => {
     const map = new Map<string, ModelRow>();
     for (const card of cards) {
-      const identity = getSessionIdentity(card);
-      const snapshot = snapshots.get(identity);
-      const status = grade(card);
-      const row: ModelRow =
-        !snapshot || !card.isLive || status === 'unsupported'
-          ? {
-              card,
-              routes: [],
-              status: status === 'ready' ? 'unavailable' : status,
-            }
-          : {
-              ...snapshot,
-              card,
-              status: snapshot.guard ? status : snapshot.status,
-            };
-      map.set(identity, row);
+      map.set(
+        getSessionIdentity(card),
+        projectModelRow(card, snapshots.get(getSessionIdentity(card))),
+      );
     }
     return map;
   }, [cards, snapshots]);

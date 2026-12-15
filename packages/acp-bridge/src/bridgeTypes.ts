@@ -668,6 +668,7 @@ export const SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY =
   'qwen.session.startupSubscriptionModel';
 export const SESSION_MODEL_PERSIST_DEFAULT_META_KEY =
   'qwen.session.modelPersistDefault';
+export const SESSION_MODEL_SWITCH_ROUTE_META_KEY = 'qwenModelSwitchRoute';
 
 export const CHANNEL_STARTUP_PROFILE_META_KEY =
   'qwen.daemon.channelStartupProfile';

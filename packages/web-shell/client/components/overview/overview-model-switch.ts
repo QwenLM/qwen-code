@@ -41,7 +41,13 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function route(value: unknown): ModelRoute | undefined {
+interface ParsedRoute {
+  route: ModelRoute;
+  runtime: boolean;
+  selectable: boolean;
+}
+
+function route(value: unknown): ParsedRoute | undefined {
   if (!record(value) || !record(value['_meta'])) return;
   const { modelId: id, _meta: meta } = value;
   const { baseModelId: model, authType, baseUrl, envKey } = meta;
@@ -52,9 +58,7 @@ function route(value: unknown): ModelRoute | undefined {
     !id ||
     id !== id.trim() ||
     typeof authType !== 'string' ||
-    !authType ||
-    meta['isRuntime'] ||
-    authType === 'qwen-subscription'
+    !authType
   )
     return;
   if (
@@ -77,12 +81,17 @@ function route(value: unknown): ModelRoute | undefined {
       return;
     endpoint = url.href;
   }
+  const runtime = Boolean(meta['isRuntime']);
   const channel = [authType, endpoint, envKey].filter(Boolean).join(' · ');
   return {
-    id,
-    model,
-    channel,
-    key: JSON.stringify([model, authType, endpoint, envKey]),
+    route: {
+      id,
+      model,
+      channel,
+      key: JSON.stringify([model, authType, endpoint, envKey]),
+    },
+    runtime,
+    selectable: !runtime && authType !== 'qwen-subscription',
   };
 }
 
@@ -116,22 +125,35 @@ export async function inspectModel(
     } = await client.sessionContext(card.sessionId);
     if (
       sessionId !== card.sessionId ||
-      (guard?.workspaceCwd ?? workspaceCwd) !== card.workspaceCwd
+      (guard && (guard.workspaceCwd ?? workspaceCwd) !== card.workspaceCwd)
     )
       return { ...empty, status: 'changed' };
     const models = state.models;
     if (!record(models) || !Array.isArray(models['availableModels']))
       return { ...empty, status: 'unsupported' };
-    const routes = models['availableModels']
+    const parsed = models['availableModels']
       .map(route)
-      .filter((item): item is ModelRoute => !!item);
-    const current = routes.find((item) => item.id === models['currentModelId']);
+      .filter((item): item is ParsedRoute => !!item);
+    const routes = parsed
+      .filter((item) => item.selectable)
+      .map((item) => item.route);
+    const currentEntry = parsed.find(
+      (item) => item.route.id === models['currentModelId'],
+    );
+    const current = currentEntry?.route;
+    const advertisedIds = models['availableModels'].flatMap((item) =>
+      record(item) && typeof item['modelId'] === 'string'
+        ? [item['modelId']]
+        : [],
+    );
     if (
       !guard?.token ||
-      !current ||
-      new Set(routes.map((item) => item.id)).size !== routes.length
+      !currentEntry ||
+      currentEntry.runtime ||
+      new Set(advertisedIds).size !== advertisedIds.length
     )
       return { ...empty, current, status: 'unsupported' };
+    if (!routes.length) return { card, routes, current, status: 'unavailable' };
     return { card, routes, current, guard: guard.token, status };
   } catch (error) {
     return {
@@ -185,17 +207,25 @@ export async function runSwitch(
       });
     } catch (error) {
       const code = record(error) ? error['status'] : undefined;
-      onResult({
-        ...row,
-        status:
-          code === 409
-            ? 'changed'
-            : code === 404
-              ? 'offline'
-              : typeof code !== 'number' || code === 504 || code === 408
-                ? 'pending'
-                : 'failed',
-      });
+      const status: ModelStatus =
+        code === 409
+          ? 'changed'
+          : code === 404
+            ? 'offline'
+            : typeof code !== 'number' || code === 504 || code === 408
+              ? 'pending'
+              : 'failed';
+      onResult(
+        status === 'failed'
+          ? { ...row, status }
+          : {
+              ...row,
+              guard: undefined,
+              current: undefined,
+              routes: [],
+              status,
+            },
+      );
       return;
     }
     const updated = await inspectModel(row.card, client);

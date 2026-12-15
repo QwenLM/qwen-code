@@ -45,7 +45,11 @@ import {
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
 import { forwardPrompt } from './channel-connection.js';
-import { guardedContext, queueModelChange } from './model-switch-guard.js';
+import {
+  guardedContext,
+  hasModelSwitchGuard,
+  queueModelChange,
+} from './model-switch-guard.js';
 import * as path from 'node:path';
 import {
   type CancelNotification,
@@ -15579,7 +15583,7 @@ export function createSessionControlPlane(
     async setSessionModel(sessionId, req, context) {
       const entry = byId.get(sessionId);
       if (!entry) {
-        if (req._meta && 'qwenModelSwitchGuard' in req._meta)
+        if (hasModelSwitchGuard(req))
           throw new SessionBusyError(sessionId, 'Session no longer live');
         throw new SessionNotFoundError(sessionId);
       }

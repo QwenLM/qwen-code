@@ -144,6 +144,13 @@ export function resolveAcpModelOption(
   baseUrl?: string;
   registryBaseUrl?: string | null;
   isRuntime: boolean;
+  routeMeta: {
+    authType: string;
+    baseModelId: string;
+    baseUrl?: string;
+    envKey?: string;
+    isRuntime: boolean;
+  };
 } | null {
   const matched = buildAcpModelOptions(models).find(
     (option) => option.modelId === input.trim(),
@@ -159,6 +166,17 @@ export function resolveAcpModelOption(
       ? { registryBaseUrl: matched.model.registryBaseUrl ?? null }
       : {}),
     isRuntime: matched.model.isRuntimeModel === true,
+    routeMeta: {
+      authType: matched.model.authType,
+      baseModelId: matched.model.id,
+      ...(matched.model.baseUrl !== undefined
+        ? { baseUrl: sanitizeProviderBaseUrl(matched.model.baseUrl) }
+        : {}),
+      ...(matched.model.envKey !== undefined
+        ? { envKey: matched.model.envKey }
+        : {}),
+      isRuntime: matched.model.isRuntimeModel === true,
+    },
   };
 }
 
