@@ -104,6 +104,7 @@ import {
   type SessionConfigSyncMap,
   type SessionConfigSync,
 } from './session-config-sync.js';
+import { applyModelRefreshToConnection } from './session-model-sync.js';
 import {
   createCreateTracker,
   detachOutgoingSession,
@@ -2620,88 +2621,21 @@ export function createDaemonSessionActions({
           models.models.some((model) => model.id === refreshed?.currentModel)
             ? refreshed?.currentModel
             : undefined;
-        setConnection((current) => {
-          if (!isCurrent(current)) return current;
-          if (
-            current.context?.sessionId === session.sessionId &&
-            getModelStateOrder(current.context.state.models) > modelReadOrder
-          ) {
-            const preserved = mapSessionContextModels(current.context);
-            const preservedState = current.context.state.models as
-              | Record<string, unknown>
-              | undefined;
-            const hasPreservedCatalog =
-              preserved !== undefined &&
-              (preserved.models.length > 0 ||
-                Array.isArray(preservedState?.['availableModels']));
-            return {
-              ...current,
-              providers,
-              ...(preserved
-                ? {
-                    models: hasPreservedCatalog
-                      ? preserved.models
-                      : current.models,
-                    contextWindow:
-                      preserved.contextWindow ?? current.contextWindow,
-                  }
-                : {}),
-            };
-          }
-          const currentContext = current.context;
-          const appliesContext =
-            priorModelMutation === modelMutationGeneration &&
-            (currentContext
-              ? readOnly || current.currentModel === refreshed?.currentModel
-              : !readOnly && status.sessionId === session.sessionId);
-          if (appliesContext) {
-            recordModelStateOrder(status.state.models, modelReadOrder);
-          }
-          return {
-            ...current,
+        setConnection((current) =>
+          applyModelRefreshToConnection(current, {
+            isCurrent,
+            sessionId: session.sessionId,
+            readOnly,
+            status,
             providers,
-            models: models.models,
-            ...(appliesContext
-              ? {
-                  context: {
-                    ...(currentContext ?? status),
-                    state: {
-                      ...(currentContext?.state ?? status.state),
-                      ...(readOnly && currentContext
-                        ? {
-                            _meta: {
-                              ...currentContext.state._meta,
-                              authType: status.state._meta?.['authType'],
-                            },
-                          }
-                        : {}),
-                      models: status.state.models,
-                    },
-                  },
-                }
-              : {}),
-            contextWindow:
-              models.models.find((model) => model.id === current.currentModel)
-                ?.contextWindow ?? current.contextWindow,
-            ...((readOnly ||
-              (models.models.length === 0 && !providers.current?.authType)) &&
-            priorModelMutation === modelMutationGeneration
-              ? {
-                  currentModel,
-                  contextWindow:
-                    models.models.find((model) => model.id === currentModel)
-                      ?.contextWindow ??
-                    (current.currentModel === currentModel
-                      ? current.contextWindow
-                      : undefined),
-                  reasoning:
-                    current.currentModel === currentModel
-                      ? current.reasoning
-                      : undefined,
-                }
-              : {}),
-          };
-        });
+            refreshed,
+            models,
+            currentModel,
+            priorModelMutation,
+            modelMutationGeneration,
+            modelReadOrder,
+          }),
+        );
         if (!readOnly && !modelCatalogWarning)
           checkSubscriptionSelection(models.models);
       } else {

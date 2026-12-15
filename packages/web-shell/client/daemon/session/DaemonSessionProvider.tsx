@@ -168,7 +168,6 @@ import {
   applySessionConfigContext,
   beginModelStateRead,
   getConfigOptionsUpdate,
-  getModelStateOrder,
   mapWorkflowMode,
   getCurrentMode,
   getPlanExecutionMode,
@@ -180,10 +179,13 @@ import {
   mapSessionContextReasoning,
   mapSupportedCommands,
   mapWorkspaceSkills,
-  recordModelStateOrder,
   selectGoalStateFromRead,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
+import {
+  adoptMetadataModelContext,
+  shouldRefreshConfigOnModelSwitch,
+} from './session-model-sync.js';
 import {
   selectDaemonActiveTodoList,
   selectDaemonPendingPermissions,
@@ -3976,28 +3978,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               if (current.sessionId !== activeSession.sessionId) {
                 return current;
               }
-              const staleMetadataModelState =
-                context !== undefined &&
-                configSnapshotCurrent &&
-                metadataModelReadOrder !== undefined &&
-                current.context?.sessionId === context.sessionId &&
-                getModelStateOrder(current.context.state.models) >
-                  metadataModelReadOrder;
-              const acceptedMetadataContext =
-                configSnapshotCurrent &&
-                context !== undefined &&
-                !staleMetadataModelState
-                  ? context
-                  : undefined;
-              if (
-                acceptedMetadataContext &&
-                metadataModelReadOrder !== undefined
-              ) {
-                recordModelStateOrder(
-                  acceptedMetadataContext.state.models,
+              const { staleMetadataModelState, acceptedMetadataContext } =
+                adoptMetadataModelContext(
+                  current,
+                  context,
+                  configSnapshotCurrent,
                   metadataModelReadOrder,
                 );
-              }
               const catalogCurrent =
                 current.models === atLoad.models &&
                 current.providers === atLoad.providers;
@@ -4297,12 +4284,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             }
             if (event.type === 'replay_complete') replayingEvents = false;
             if (
-              event.type === 'model_switched' &&
-              !replayingEvents &&
-              !(
-                activeWorkspaceScoped &&
-                isRecord(event.data) &&
-                event.data['subscriptionSignedOut'] === true
+              shouldRefreshConfigOnModelSwitch(
+                event,
+                replayingEvents,
+                activeWorkspaceScoped,
               )
             )
               refreshConfig();

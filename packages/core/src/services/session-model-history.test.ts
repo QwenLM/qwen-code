@@ -72,13 +72,21 @@ describe('session model history projection', () => {
       { modelId: 'b', authType: 'openai', turnCount: 2, recordUuid: 'rb' },
       { modelId: 'legacy', authType: 'openai', recordUuid: 'rc' },
     ];
+    const activeBranchRecords = [
+      { uuid: 'ra' },
+      { uuid: 'rb' },
+      { uuid: 'rc' },
+    ] as unknown as ChatRecord[];
     expect(
-      filterModelHistoryForRewind(history, 1, new Set(['rc']), true).map(
-        (entry) => entry.modelId,
-      ),
+      filterModelHistoryForRewind(
+        history,
+        1,
+        [null, 'rb'],
+        activeBranchRecords,
+      ).map((entry) => entry.modelId),
     ).toEqual(['a']);
     expect(
-      filterModelHistoryForRewind(history, 1, new Set(), false).map(
+      filterModelHistoryForRewind(history, 1, [null, 'rb'], []).map(
         (entry) => entry.modelId,
       ),
     ).toEqual(['a']);

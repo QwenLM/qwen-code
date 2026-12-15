@@ -5043,17 +5043,11 @@ export class ChatRecordingService {
       }
       this.pendingHookTurnParents.clear();
       const targetParentUuid = this.turnParentUuids[targetTurnIndex] ?? null;
-      const targetParentIndex =
-        targetParentUuid === null
-          ? -1
-          : this.activeBranchRecords.findIndex(
-              (entry) => entry.uuid === targetParentUuid,
-            );
-      const droppedRecordUuids = new Set(
-        (targetParentIndex < 0
-          ? this.activeBranchRecords
-          : this.activeBranchRecords.slice(targetParentIndex + 1)
-        ).map((entry) => entry.uuid),
+      const nextModelHistory = filterModelHistoryForRewind(
+        this.modelHistory,
+        targetTurnIndex,
+        this.turnParentUuids,
+        this.activeBranchRecords,
       );
       // Re-root: point back to the record just before the target user turn.
       this.lastRecordUuid = targetParentUuid;
@@ -5094,15 +5088,7 @@ export class ChatRecordingService {
       // Drop the sidecar so resume cannot restore the pre-rewind state.
       this.queueAttributionSidecar(undefined);
 
-      this.modelHistory =
-        targetParentUuid === null
-          ? []
-          : filterModelHistoryForRewind(
-              this.modelHistory,
-              targetTurnIndex,
-              droppedRecordUuids,
-              targetParentIndex >= 0,
-            );
+      this.modelHistory = nextModelHistory;
 
       // Last-wins session_model may now sit on the abandoned branch. Re-append
       // the live binding so cold restore still sees the model Config is on.

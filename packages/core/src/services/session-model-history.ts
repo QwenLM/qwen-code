@@ -82,9 +82,21 @@ export function appendModelHistory(
 export function filterModelHistoryForRewind(
   history: readonly ModelHistoryEntry[],
   targetTurnIndex: number,
-  droppedRecordUuids: ReadonlySet<string>,
-  branchKnown: boolean,
+  turnParentUuids: ReadonlyArray<string | null | undefined>,
+  activeBranchRecords: readonly ChatRecord[],
 ): ModelHistoryEntry[] {
+  const targetParentUuid = turnParentUuids[targetTurnIndex] ?? null;
+  if (targetParentUuid === null) return [];
+  const targetParentIndex = activeBranchRecords.findIndex(
+    (entry) => entry.uuid === targetParentUuid,
+  );
+  const droppedRecordUuids = new Set(
+    (targetParentIndex < 0
+      ? activeBranchRecords
+      : activeBranchRecords.slice(targetParentIndex + 1)
+    ).map((entry) => entry.uuid),
+  );
+  const branchKnown = targetParentIndex >= 0;
   return history.filter((entry) => {
     if (entry.recordUuid && droppedRecordUuids.has(entry.recordUuid)) {
       return false;
