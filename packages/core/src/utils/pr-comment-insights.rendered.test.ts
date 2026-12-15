@@ -204,6 +204,15 @@ describe('extractCommentExcerpt rendered semantics', () => {
     expectWithinLatencyBudget(elapsedMs, 500, { poolMultiplier: 20 });
   });
 
+  it('scans a 65 KB less-than-dense body in linear time', () => {
+    const flood = '<details>\n<summary>Logs</summary>\n' + '<'.repeat(65_536);
+    const started = Date.now();
+    const excerpt = extractCommentExcerpt(flood);
+    const elapsedMs = Date.now() - started;
+    expect(excerpt).toBe('Logs');
+    expectWithinLatencyBudget(elapsedMs, 500, { poolMultiplier: 20 });
+  });
+
   it('keeps a visible line after a strikethrough-wrapped closer', () => {
     // `~~</details>~~` is strikethrough, not a code span: inside the HTML block
     // the closer is literal and really closes the details, so the line after it
@@ -393,6 +402,159 @@ describe('extractCommentExcerpt rendered semantics', () => {
         '<details>\n<summary>Fix `</details>` here</summary>\nSECRETHIDDEN\n</details>\n\nVISIBLEMARK request',
       ),
     ).toBe('VISIBLEMARK request');
+  });
+
+  it('handles CRLF line endings like LF in HTML blocks and blank lines', () => {
+    const body = [
+      '<details>',
+      '<summary>Build log</summary>',
+      'SECRETHIDDEN only-inside-collapsed-details',
+      '',
+      'Now the fix handles `</details>` in prose',
+      'VISIBLEMARK',
+      '',
+    ].join('\r\n');
+    expect(extractCommentExcerpt(body)).toBe('Build log');
+    expect(extractCommentExcerpt(body.replace(/\r\n/g, '\n'))).toBe(
+      'Build log',
+    );
+    expect(
+      extractCommentExcerpt(
+        [
+          '<details>',
+          '<summary>Build log</summary>',
+          'SECRETHIDDEN only-inside-collapsed-details',
+          '',
+          '- Now the fix handles `</details>` in a list',
+          '- VISIBLEMARK',
+          '',
+        ].join('\r\n'),
+      ),
+    ).toBe('Build log');
+    expect(
+      extractCommentExcerpt(
+        [
+          '<details>',
+          '<summary>Logs</summary>',
+          '',
+          '```js',
+          'const x = `</details>`;',
+          '```',
+          '',
+          '</details>',
+          '',
+          'VISIBLEMARK request',
+          '',
+        ].join('\r\n'),
+      ),
+    ).toBe('VISIBLEMARK request');
+    expect(
+      extractCommentExcerpt(
+        [
+          '<details>',
+          '',
+          'Run `stray',
+          '---',
+          'before </details> after `close',
+          '',
+        ].join('\r\n'),
+      ),
+    ).toBe('after `close');
+    expect(
+      extractCommentExcerpt(
+        [
+          '<details>',
+          '<summary>Logs</summary>',
+          '',
+          'Run `stray',
+          '',
+          'before </details> after `close',
+          '',
+        ].join('\r\n'),
+      ),
+    ).toBe('after `close');
+    expect(
+      extractCommentExcerpt(
+        [
+          '<details>',
+          '<summary>Logs</summary>',
+          '',
+          '<x-note>',
+          '`</details>`',
+          'SECRETHIDDEN',
+          '',
+          'VISIBLE request',
+          '',
+        ].join('\r\n'),
+      ),
+    ).toBe('`');
+    expect(
+      extractCommentExcerpt(
+        [
+          '<details>',
+          '<summary>Logs</summary>',
+          '',
+          '```',
+          'code',
+          '```',
+          '<div>',
+          '`</details>`',
+          '',
+          'VISIBLE request',
+          '',
+        ].join('\r\n'),
+      ),
+    ).toBe('`');
+  });
+
+  it('hides raw HTML declaration blocks and preserves visible text around them', () => {
+    expect(
+      extractCommentExcerpt(
+        '<?php echo 1;\nSECRETHIDDEN\nplain text line here',
+      ),
+    ).toBeUndefined();
+    expect(extractCommentExcerpt('<?php echo 1; ?>\nVISIBLE after')).toBe(
+      'VISIBLE after',
+    );
+    expect(
+      extractCommentExcerpt('<?php echo 1; ?> VISIBLE same line\nNEXT'),
+    ).toBe('VISIBLE same line');
+    expect(extractCommentExcerpt('<!DOCTYPE html>\nVISIBLE after')).toBe(
+      'VISIBLE after',
+    );
+    expect(extractCommentExcerpt('<!DOCTYPE html>')).toBeUndefined();
+    expect(extractCommentExcerpt('<![CDATA[foo]]>\nVISIBLE line after')).toBe(
+      'VISIBLE line after',
+    );
+    expect(
+      extractCommentExcerpt('<![CDATA[\nhidden\n]]>\nVISIBLE line after'),
+    ).toBe('VISIBLE line after');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary>Logs</summary>\n\n<?php echo 1;\nSECRETHIDDEN\n\nVISIBLE after\n</details>',
+      ),
+    ).toBe('Logs');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary>Logs</summary>\n\n<?php\nSECRET\n?>\n</details>\n\nVISIBLE after',
+      ),
+    ).toBe('VISIBLE after');
+  });
+
+  it('returns the first visible table cell instead of pipe-separated row syntax', () => {
+    expect(
+      extractCommentExcerpt(
+        '| a | b |\n| --- | --- |\n| c | d |\n\nVISIBLE after',
+      ),
+    ).toBe('a');
+  });
+
+  it('treats a type-7 HTML block line as raw HTML context', () => {
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n\n<x-note>\n`</details>`\nSECRETHIDDEN\n\nVISIBLE request',
+      ),
+    ).toBe('`');
   });
 
   it('collects the leading renderer line when a summary nests another details', () => {

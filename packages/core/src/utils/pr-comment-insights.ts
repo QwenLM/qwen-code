@@ -177,23 +177,26 @@ function decodeHtmlEntities(raw: string): string {
   return raw.includes('&') ? decodeHTML(raw) : raw;
 }
 
-function stripHtmlCommentsLinear(raw: string): string {
-  let out = '';
-  let cursor = 0;
-  while (cursor < raw.length) {
-    const start = raw.indexOf('<!--', cursor);
-    if (start === -1) {
-      out += raw.slice(cursor);
-      break;
-    }
-    out += raw.slice(cursor, start);
-    const end = raw.indexOf('-->', start + 4);
-    if (end === -1) {
-      break;
-    }
-    cursor = end + 3;
+/**
+ * CommonMark HTML block types 3–5: processing instructions (`<?` … `?>`),
+ * declarations (`<!` + letter … `>`), and CDATA (`<![CDATA[` … `]]>`). The
+ * rendered comment never shows their raw text; return the exclusive end of the
+ * span (to end of input when unterminated), or null when `start` is not one.
+ */
+function htmlDeclarationEnd(raw: string, start: number): number | null {
+  if (raw.charCodeAt(start + 1) === 63) {
+    const close = raw.indexOf('?>', start + 2);
+    return close === -1 ? raw.length : close + 2;
   }
-  return out;
+  if (raw.startsWith('<![CDATA[', start)) {
+    const close = raw.indexOf(']]>', start + 9);
+    return close === -1 ? raw.length : close + 3;
+  }
+  if (isAsciiLetter(raw.charCodeAt(start + 2))) {
+    const close = raw.indexOf('>', start + 2);
+    return close === -1 ? raw.length : close + 1;
+  }
+  return null;
 }
 
 /**
@@ -219,7 +222,7 @@ function collectTopLevelSummaries(
   while (i < depthMask.length) {
     const lt = depthMask.indexOf('<', i);
     if (lt === -1) break;
-    if (!/^<\/?[a-zA-Z]/.test(depthMask.slice(lt, lt + 3))) {
+    if (!isHtmlTagStart(depthMask, lt)) {
       i = lt + 1;
       continue;
     }
@@ -256,16 +259,6 @@ function collectTopLevelSummaries(
 const RAW_TEXT_TAGS =
   'script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|template';
 const RAW_TEXT_OPEN_RE = new RegExp('^<(' + RAW_TEXT_TAGS + ')\\b', 'i');
-const RAW_TEXT_BLOCK_RE = new RegExp(
-  '<(' + RAW_TEXT_TAGS + ')\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>',
-  'gi',
-);
-// Applied after the closed blocks are gone, so any remaining opener runs to the
-// end of the block — exactly where an HTML parser would stop looking for text.
-const RAW_TEXT_UNTERMINATED_RE = new RegExp(
-  '<(?:' + RAW_TEXT_TAGS + ')\\b[\\s\\S]*$',
-  'i',
-);
 // The boolean `open` attribute is an attribute NAME, not a substring: a
 // `data-open` (or any `*-open`) attribute leaves the block collapsed, so match
 // `open` only where an attribute name starts (after whitespace) and ends at a
@@ -274,6 +267,16 @@ const DETAILS_OPEN_ATTR_RE = /\sopen(?=[\s=/>]|$)/i;
 
 function blankSpan(span: string): string {
   return ' '.repeat(span.length);
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isHtmlTagStart(raw: string, index: number): boolean {
+  const next = raw.charCodeAt(index + 1);
+  if (isAsciiLetter(next)) return true;
+  return next === 47 && isAsciiLetter(raw.charCodeAt(index + 2));
 }
 
 function findTagEnd(raw: string, start: number): number {
@@ -349,14 +352,14 @@ function isFenceCloseLine(
   line: string,
   fence: { char: string; run: number },
 ): boolean {
-  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t\r]*$/.exec(line);
   return Boolean(
     match && match[1]![0] === fence.char && match[1]!.length >= fence.run,
   );
 }
 
 function nonParagraphBlockLine(line: string): boolean {
-  return /^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:[-*_][ \t]*){3,}$|(?:=+|-+)[ \t]*$)/.test(
+  return /^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:[-*_][ \t\r]*){3,}$|(?:=+|-+)[ \t\r]*$)/.test(
     line,
   );
 }
@@ -404,7 +407,7 @@ function findCodeSpanClose(
       nextNewline === -1 ? raw.length : nextNewline,
     );
     if (
-      /^[ \t]*$/.test(nextLine) ||
+      /^[ \t\r]*$/.test(nextLine) ||
       fenceOpenOf(nextLine) !== null ||
       nonParagraphBlockLine(nextLine)
     ) {
@@ -439,7 +442,7 @@ function htmlBlockStartOf(
   }
   if (!paragraphOpen) {
     const type7 =
-      /^(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^ "'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>)[ \t]*$/.test(
+      /^(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^ "'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>)[ \t\r]*$/.test(
         body,
       );
     if (type7) return { untilBlank: true };
@@ -465,7 +468,7 @@ function computeMarkdownContext(raw: string): Uint8Array {
     const newline = raw.indexOf('\n', lineStart);
     const lineEnd = newline === -1 ? raw.length : newline;
     const line = raw.slice(lineStart, lineEnd);
-    const blank = /^[ \t]*$/.test(line);
+    const blank = /^[ \t\r]*$/.test(line);
     let markdownLine = false;
     if (htmlEnd) {
       if (htmlEnd.untilBlank) {
@@ -610,7 +613,19 @@ function maskNonContent(
       i += run;
       continue;
     }
-    if (char === '<' && /^<\/?[a-zA-Z]/.test(raw.slice(i, i + 3))) {
+    if (
+      char === '<' &&
+      (raw.charCodeAt(i + 1) === 63 || raw.charCodeAt(i + 1) === 33) &&
+      (htmlOnly || markdownContext === undefined || markdownContext[i] === 0)
+    ) {
+      const declarationEnd = htmlDeclarationEnd(raw, i);
+      if (declarationEnd !== null) {
+        out += blankSpan(raw.slice(i, declarationEnd));
+        i = declarationEnd;
+        continue;
+      }
+    }
+    if (char === '<' && isHtmlTagStart(raw, i)) {
       const end = findTagEnd(raw, i);
       if (end === -1) {
         out += blankSpan(raw.slice(i));
@@ -644,7 +659,10 @@ function maskSummaryBodies(masked: string): string {
       break;
     }
     out += masked.slice(i, lt);
-    if (!/^<summary\b/i.test(masked.slice(lt, lt + 9))) {
+    if (
+      (masked.charCodeAt(lt + 1) | 32) !== 115 ||
+      !/^<summary\b/i.test(masked.slice(lt, lt + 9))
+    ) {
       out += '<';
       i = lt + 1;
       continue;
@@ -675,7 +693,7 @@ function maskSummaryBodies(masked: string): string {
         resolved = true;
         break;
       }
-      if (!/^<\/?[a-zA-Z]/.test(masked.slice(nextLt, nextLt + 3))) {
+      if (!isHtmlTagStart(masked, nextLt)) {
         cursor = nextLt + 1;
         continue;
       }
@@ -753,24 +771,28 @@ function findDetailsBlockEnd(masked: string, start: number): number {
   // nested closer cannot end the enclosing block early. The quote-aware tag-end
   // scan has no fixed slice, so an opener with arbitrarily long attributes is
   // still counted (a 256-char window used to drop it and end the block early).
+  // Only real tag starts invoke the tag-end scan; `<`-dense text skips each
+  // non-tag character in O(1), and a tag-end scan that reaches the end
+  // terminates the whole search because no later tag can close either.
   let depth = 0;
   let i = start;
   while (i < masked.length) {
-    if (masked[i] === '<') {
-      const end = findTagEnd(masked, i);
-      if (end !== -1) {
-        const tag = masked.slice(i, end + 1);
-        if (/^<details\b/i.test(tag)) {
-          depth += 1;
-        } else if (/^<\/details\s*>/i.test(tag)) {
-          depth -= 1;
-          if (depth <= 0) return end + 1;
-        }
-        i = end + 1;
-        continue;
-      }
+    const lt = masked.indexOf('<', i);
+    if (lt === -1) break;
+    if (!isHtmlTagStart(masked, lt)) {
+      i = lt + 1;
+      continue;
     }
-    i += 1;
+    const end = findTagEnd(masked, lt);
+    if (end === -1) return masked.length;
+    const tag = masked.slice(lt, end + 1);
+    if (/^<details\b/i.test(tag)) {
+      depth += 1;
+    } else if (/^<\/details\s*>/i.test(tag)) {
+      depth -= 1;
+      if (depth <= 0) return end + 1;
+    }
+    i = end + 1;
   }
   return masked.length;
 }
@@ -1136,9 +1158,7 @@ function extractFirstLineFromBlockTokens(
       const visibleRaw = removeCollapsedDetails(raw, state, summaryFallbacks);
       if (visibleRaw.trim().length === 0) continue;
       const cleanedHtml = decodeHtmlEntities(
-        stripHtmlCommentsLinear(visibleRaw)
-          .replace(RAW_TEXT_BLOCK_RE, '')
-          .replace(RAW_TEXT_UNTERMINATED_RE, '')
+        maskNonContent(visibleRaw, { htmlOnly: true })
           .replace(BR_TAG_RE, '\n')
           .replace(BLOCK_HTML_TAG_RE, '\n')
           .replace(HTML_TAG_RE, ''),
@@ -1224,8 +1244,11 @@ function extractFirstLineFromBlockTokens(
       }
       case 'table': {
         const table = token as Tokens.Table;
-        const headerLine = table.header
-          .map((cell) =>
+        // The renderer lays out table cells as separate blocks; the leading
+        // visible line is the first non-empty cell, not a `a | b` row preview.
+        const cells = [...table.header, ...table.rows.flat()];
+        for (const cell of cells) {
+          const cellText = finalizeCandidateLine(
             extractInlineTokensText(
               cell.tokens,
               {
@@ -1234,12 +1257,10 @@ function extractFirstLineFromBlockTokens(
               },
               blockBoundaries,
               captureCollapsedSummaries,
-            ).trim(),
-          )
-          .filter(Boolean)
-          .join(' | ');
-        const line = finalizeCandidateLine(headerLine);
-        if (line !== undefined) return line;
+            ),
+          );
+          if (cellText !== undefined) return cellText;
+        }
         break;
       }
       default:
