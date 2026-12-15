@@ -11,6 +11,7 @@ import type { RequestContext } from './types.js';
 import { classifyRetryError } from '../../utils/retryErrorClassification.js';
 import { APIConnectionTimeoutError } from 'openai';
 import { AuthType } from '../../utils/auth-type.js';
+import { parseAndFormatApiError } from '../../utils/errorParsing.js';
 
 const debugLoggerSpy = vi.hoisted(() => ({
   error: vi.fn(),
@@ -204,6 +205,28 @@ describe('EnhancedErrorHandler', () => {
       expect(() => {
         errorHandler.handle(timeoutError, mockContext, mockRequest);
       }).toThrow(/Request timeout after 5s.*Troubleshooting tips:/s);
+    });
+
+    it('keeps a permanent HTTP client error provider message unchanged', () => {
+      const providerError = Object.assign(
+        new Error('400 upstream request timeout'),
+        {
+          status: 400,
+          error: { message: 'upstream request timeout' },
+        },
+      );
+      let thrown: unknown;
+
+      try {
+        errorHandler.handle(providerError, mockContext, mockRequest);
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).toBe(providerError);
+      expect(parseAndFormatApiError(thrown)).toBe(
+        '[API Error: 400 upstream request timeout]',
+      );
     });
 
     it('preserves transport metadata when enhancing timeout errors', () => {
