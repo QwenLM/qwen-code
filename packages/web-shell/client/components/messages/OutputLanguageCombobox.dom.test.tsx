@@ -252,14 +252,12 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       expect(onCommit).toHaveBeenLastCalledWith('Japanese');
 
       // For this draft alone, a casing-differing prefix is a pair-only witness
-      // for the unique-prefix branch's normalization: dropping toLowerCase()
-      // from both comparisons reds it, while either single side leaves this
-      // draft matching because the English option's value and label are the
-      // same text. Within the single-operand family the suite is not pair-only:
-      // the IME case's `Chi` draft independently pins the value side there (a
-      // value-only drop reds that case), and dropping both reds two cases; the
-      // symmetric family is pair-only (either side alone survives). The target
-      // differs from every earlier commit so dedup cannot answer for it.
+      // for the unique-prefix branch's normalization: either single operand
+      // leaves it matching because the English option's value and label are
+      // the same text. The target differs from every earlier commit in this
+      // case, so in-flight dedup cannot answer for the assertion. The mutant
+      // map and its family scopes live in one place — the design record's
+      // Follow-up validation section — and are not restated here.
       typeDraft(input, 'engl');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('English');
