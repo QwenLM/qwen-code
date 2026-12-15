@@ -50,6 +50,7 @@
 - 提供 `getRecentGitStatusAsync(cwd, options)`，基于非阻塞 `child_process.execFile` 并行运行 `git status --short --branch` 与 `git log --oneline -n 5`，复用 `gitUtils.ts` 中的格式化逻辑保证输出字节级一致。
 - 维护有界 LRU（最多 32 个规范化 `cwd`），默认短 TTL 为 `DEFAULT_GIT_STATUS_CACHE_TTL_MS = 5_000` ms，并按 `cwd` 做单飞合并（single-flight），同一工作区并发新建多会话仅触发一次异步 git 探测。
 - `bypassCache: true`（用于 `LlmClient.resetChat()` 与 `addWorkingDirectoryChangedContext()`）强制异步刷新最新状态且不阻塞事件循环。
+- `ClientGitStatusState.invalidate()` 递增 generation 计数并在每次探测 await 之后校验，防止失效前的旧探测晚返回时覆盖强制刷新得到的新快照。
 - 保留同步 `getRecentGitStatus()` 与 `LlmClient.getCachedGitStatus()` 语义不变，兼容既有调用方与测试。
 
 ### 2. 基于 mtime 校验的记忆与上下文 Bootstrap 缓存（`packages/core/src/memory/memory-bootstrap-cache.ts`）
@@ -64,7 +65,7 @@
      - 规范化 `currentWorkingDirectory`、有序规范化 `includeDirectories`、`explicitOnly`（`bareMode`）、`folderTrust`（严格隔离受信任与未受信任工作区）、`importFormat`、`extensionContextFilePaths`、`extensionRuleSources`、`contextRuleExcludes`、配置的记忆文件名列表、`Storage.getGlobalQwenDir()` 与 `homedir()`。
    - 记录所有已读文件（含 `@import` 目标与规则文件）及所有探测过的父目录/全局目录/包含目录/规则目录的 `watchedPaths`（上限 128 条）及其 `(exists, dev, ino, size, mtimeNs, ctimeNs)` 指纹。
    - 命中时并行复核全部 `watchedPaths`，按原序回放 `options.onInstructionsLoaded` 回调（保证 `InstructionsLoaded` 钩子行为完全一致），并返回共享同一不可变 `memoryContent` 字符串引用的新响应对象（消除多会话重复分配大字符串）。
-   - 含 racy 路径（`age < 50 ms`）、任一观测路径的 mtime/ctime 位于载入起始前 50 ms 内（防止文件系统粗粒度时钟落后于 `Date.now()`）、或观测路径超过 128 条的快照不入缓存。
+   - 含 racy 路径（`age < 50 ms`）、任一观测路径的 mtime/ctime 位于其粒度感知一致性窗口内（至少 50 ms，或由时间戳与 1 秒的最大公约数推导出的亚秒量化量子；整秒时间戳为 2 s——同时防止文件系统粗粒度时钟与 FAT/exFAT/SMB/NFS 时间戳量化）、或观测路径超过 128 条的快照不入缓存。
 
 ### 3. 慢建会话分阶段诊断与引导告警去重（`packages/cli/src/acp-integration/acp-session-start-profiler.ts`）
 
@@ -89,7 +90,7 @@
 - 默认空闲阈值 `5 * 60_000` ms（支持环境变量 `QWEN_ACP_HIBERNATE_IDLE_MS`，`0` 关闭自动巡检），巡检间隔 `60_000` ms。
 - **严格冬眠资格守卫（在 `flush()` 前检查，并在 `flush()` 完成后同步复核，彻底杜绝 TOCTOU 竞态）**：
   - 会话存活、未关闭/未释放、未处于冬眠或水合态，且连续空闲时长 `>= idleThresholdMs`。
-  - `session.isIdle()` 为真，且 `session.collectActiveWorkHolds({ includeScheduledTasks: true }).length === 0`、`!session.hasRunningBackgroundTasks()`、`!session.hasPendingPermission()`、`!session.hasPendingDeletedMessages()`、`!session.shouldHintAskUserQuestionRestore()`、`!session.isWaitingForManagedConversationBinding()`。
+  - `session.isIdle()` 为真，且 `session.collectActiveWorkHolds({ includeScheduledTasks: true }).length === 0`、`!session.hasRunningBackgroundTasks()`、`!session.hasPendingPermission()`、`!session.hasPendingDeletedMessages()`、`!session.shouldHintAskUserQuestionRestore()`、`!session.isWaitingForManagedConversationBinding()`、`!session.hasPendingExternalAgentContext()`、`!session.hasPendingRecovery()`。
   - `recording.getIdleHibernationInfo().canHibernate` 为真，且经 `fs.stat()` 确认磁盘 `.jsonl` 文件存在且 `size > 0`。
   - 会话确实持有可释放的重型状态（`history.length > startupPreludeLength || activeBranchRecords.length > 0`）。
 - **冬眠动作**：
@@ -98,9 +99,10 @@
   - 保留 `Session` 在 `this.sessions` 中的控制面句柄，继续持有 `SessionWriterLease`、`Config`、`FileReadCache`、`FileHistoryService`、`uiTelemetryService` 指标与 `cumulativeUsage`。
 - **按需透明水合（`ensureHydrated()`）**：
   - 非冬眠态走同步 O(1) 快路径；冬眠态并发请求通过单飞 `Promise` 合并为一次磁盘读取。
-  - 通过 `recording.readActiveTranscriptChain()` 读取活动链，经 `buildSessionHistoryFromConversation()` 无损重建 `apiHistory` 与 `completedToolCallIds`，拼回保存的启动前导并恢复 `llmClient.setHistory(...)` 与 `memoryManager.restoreMemoryBodiesPresentInHistory(...)`。
+  - 通过 `recording.readActiveTranscriptChain()` 读取活动链，经 `buildSessionHistoryFromConversation()` 无损重建 `apiHistory` 与 `completedToolCallIds`，仅当重建历史未以启动上下文开头时才拼回保存的启动前导（`getStartupContextLength(rebuilt) === 0`），并恢复 `llmClient.setHistory(...)` 与 `memoryManager.restoreMemoryBodiesPresentInHistory(...)`。
   - 若持久化文件不可读则 fail-closed（保持 `hibernated = true` 并向上抛错，绝不静默以空历史继续）。
-  - 所有依赖会话历史的路径均自动触发 `ensureHydrated()`（`prompt`、cron/通知/goal 排空、`sessionContextUsage`、`sessionRewindSnapshots`、`sessionRewind`、`sessionMessagesDelete`、`sessionBranch`、`sessionSideTask`、`sessionForkAgent`、`sessionBtw`、`sessionGenerationStart`、`sessionContinue`、`sessionChapterTitle`、`sessionRecap`、`sessionTitleSuggest`、`sessionLiveTranscript`、`sessionCd` 及命中已存活会话的 `loadSession`）；轻量只读状态查询（`sessionStats`、`sessionContext`、`sessionTurnStatus`、`sessionTasks`、`sessionAgents`、`sessionHooks`、`activeWorkReporter`）**不会**唤醒冬眠会话。
+  - 外部 agent 记录写入前会先唤醒（`sessionExternalRecord` 扩展路由位于水合集合中，且 `#writeExternalRecord` 也会 await `ensureHydrated()` 覆盖延迟队列排空），保证 transcript 回放与活的 `pendingExternalAgentContext` 注入永不重复。
+  - 所有依赖会话历史的路径均自动触发 `ensureHydrated()`（`prompt`、cron/通知/goal 排空、`sessionContextUsage`、`sessionRewindSnapshots`、`sessionRewind`、`sessionMessagesDelete`、`sessionBranch`、`sessionSideTask`、`sessionForkAgent`、`sessionBtw`、`sessionGenerationStart`、`sessionContinue`、`sessionChapterTitle`、`sessionRecap`、`sessionTitleSuggest`、`sessionLiveTranscript`、`sessionCd`、`sessionShellHistory`、`sessionExternalRecord` 及命中已存活会话的 `loadSession`）；轻量只读状态查询（`sessionStats`、`sessionContext`、`sessionTurnStatus`、`sessionTasks`、`sessionAgents`、`sessionHooks`、`activeWorkReporter`）**不会**唤醒冬眠会话。
 
 ### 7. ACP 子进程 `indexCache` 堆上限调优（`packages/core/src/services/session-transcript-reader.ts`）
 
@@ -109,7 +111,7 @@
 ## 约束与风险
 
 - **信任与工作区隔离**：层次上下文缓存键涵盖规范化 `cwd`、`folderTrust`、`explicitOnly`、`includeDirectories`、`Storage.getGlobalQwenDir()` 与 `homedir()`，未信任目录绝不会复用已信任快照，不同 worktree 绝不会串用。
-- **同 tick 文件修改**：50 ms 的 racy-mtime 防护保证同时间戳量子内的极速修改绕过缓存重读，绝不返回脏内容。
+- **同 tick 与粗粒度文件系统修改**：50 ms 的 racy-mtime 防护叠加粒度感知的载入起始分离窗口（整秒时间戳最高 2 s，或时间戳自身的亚秒量化量子）保证同时间戳量子内的极速修改绕过缓存重读，绝不返回脏内容。
 - **零数据丢失**：无持久化本地 `.jsonl` 的会话（关闭 `chatRecording`、写失败、存在未决工具调用或纯 managed sink）绝不冬眠。
 - **水合延迟**：唤醒冬眠会话仅增加一次本地 `.jsonl` 读取（通常 5–40 ms），相对 LLM 首字延迟可忽略不计。
 

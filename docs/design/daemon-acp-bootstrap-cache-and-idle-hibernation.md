@@ -50,6 +50,7 @@ To comply with `scripts/ts-file-size-ratchet.mjs`, all new caching, profiling, a
 - Provide `getRecentGitStatusAsync(cwd, options)` using `child_process.execFile` (non-blocking) with parallel `git status --short --branch` and `git log --oneline -n 5` execution, formatting output through the shared formatter in `gitUtils.ts`.
 - Cache results in a bounded LRU map (max 32 normalized `cwd` entries) with `DEFAULT_GIT_STATUS_CACHE_TTL_MS = 5_000` ms and per-`cwd` single-flight coalescing so concurrent `session/new` requests in the same workspace issue only one async git probe.
 - `bypassCache: true` (used on `LlmClient.resetChat()` and `addWorkingDirectoryChangedContext()`) refreshes asynchronously without blocking the event loop.
+- `ClientGitStatusState.invalidate()` bumps a generation counter checked after each probe await, so a pre-invalidate probe resolving late cannot overwrite the forced-fresh snapshot.
 - Preserve synchronous `getRecentGitStatus()` and `LlmClient.getCachedGitStatus()` unchanged for existing callers and tests.
 
 ### 2. Mtime-Validated Memory Bootstrap Cache (`packages/core/src/memory/memory-bootstrap-cache.ts`)
@@ -64,7 +65,7 @@ Two bounded, process-scoped LRU caches with **racy-mtime protection** (`MIN_RACY
      - Canonical `currentWorkingDirectory`, ordered canonical `includeDirectories`, `explicitOnly` (`bareMode`), `folderTrust` (strictly separating trusted vs untrusted), `importFormat`, `extensionContextFilePaths`, `extensionRuleSources`, `contextRuleExcludes`, configured memory filenames, `Storage.getGlobalQwenDir()`, and `homedir()`.
    - Stores a `watchedPaths` list (`<= 128` entries) recording `(exists, dev, ino, size, mtimeNs, ctimeNs)` for every loaded file (including `@import` targets and rules files) and every probed parent/global/include/rules directory.
    - On cache hit, verifies all `watchedPaths` in parallel via `fs.stat(..., { bigint: true })`, replays recorded `InstructionsLoadedNotification` callbacks for `options.onInstructionsLoaded`, and returns a fresh container sharing the immutable `memoryContent` string reference (eliminating per-session string duplication in V8 heap).
-   - Never caches snapshots containing racy paths (`age < 50 ms`), any watched path whose mtime/ctime lies within 50 ms of load start (guarding against filesystem coarse clocks lagging `Date.now()`), or exceeding 128 watched paths.
+   - Never caches snapshots containing racy paths (`age < 50 ms`), any watched path whose mtime/ctime lies within its coherence window of load start (50 ms minimum, or the timestamp's sub-second quantization derived from its gcd with one second, 2 s for whole-second timestamps — guarding against coarse clocks and FAT/exFAT/SMB/NFS timestamp quantization), or exceeding 128 watched paths.
 
 ### 3. Slow `session_start` Diagnostics and Bootstrap Warning Dedup (`packages/cli/src/acp-integration/acp-session-start-profiler.ts`)
 
@@ -89,7 +90,7 @@ Two bounded, process-scoped LRU caches with **racy-mtime protection** (`MIN_RACY
 - Default idle threshold: `5 * 60_000` ms (`QWEN_ACP_HIBERNATE_IDLE_MS`, `0` disables automatic sweeps); sweep interval `60_000` ms.
 - **Eligibility guards (checked before `flush()` AND re-checked synchronously after `flush()` to eliminate TOCTOU races)**:
   - Session is live, not disposed/closing, not already hibernated/rehydrating, and idle for `>= idleThresholdMs`.
-  - `session.isIdle()` is true AND `session.collectActiveWorkHolds({ includeScheduledTasks: true }).length === 0` AND `!session.hasRunningBackgroundTasks()` AND `!session.hasPendingPermission()` AND `!session.hasPendingDeletedMessages()` AND `!session.shouldHintAskUserQuestionRestore()` AND `!session.isWaitingForManagedConversationBinding()`.
+  - `session.isIdle()` is true AND `session.collectActiveWorkHolds({ includeScheduledTasks: true }).length === 0` AND `!session.hasRunningBackgroundTasks()` AND `!session.hasPendingPermission()` AND `!session.hasPendingDeletedMessages()` AND `!session.shouldHintAskUserQuestionRestore()` AND `!session.isWaitingForManagedConversationBinding()` AND `!session.hasPendingExternalAgentContext()` AND `!session.hasPendingRecovery()`.
   - `recording.getIdleHibernationInfo().canHibernate` is true AND the flushed `.jsonl` file on disk is verified via `fs.stat()` to exist with `size > 0`.
   - Session actually holds heavy in-memory state (`history.length > startupPreludeLength || activeBranchRecords.length > 0`).
 - **Hibernation action**:
@@ -98,9 +99,10 @@ Two bounded, process-scoped LRU caches with **racy-mtime protection** (`MIN_RACY
   - Keep `Session` registered in `this.sessions`, retaining `SessionWriterLease`, `Config`, `FileReadCache`, `FileHistoryService`, `uiTelemetryService` metrics, and `cumulativeUsage`.
 - **Transparent on-demand rehydration (`ensureHydrated()`)**:
   - Zero-cost synchronous fast path when not hibernated; single-flight coalesced `Promise` when waking.
-  - Reads the persisted active chain via `recording.readActiveTranscriptChain()`, reconstructs exact `apiHistory` and `completedToolCallIds` via `buildSessionHistoryFromConversation()`, prepends the saved startup prelude, restores `llmClient.setHistory(...)` and `memoryManager.restoreMemoryBodiesPresentInHistory(...)`.
+  - Reads the persisted active chain via `recording.readActiveTranscriptChain()`, reconstructs exact `apiHistory` and `completedToolCallIds` via `buildSessionHistoryFromConversation()`, prepends the saved startup prelude only when the rebuilt history does not already open with the startup context (`getStartupContextLength(rebuilt) === 0`), and restores `llmClient.setHistory(...)` and `memoryManager.restoreMemoryBodiesPresentInHistory(...)`.
   - Fail-closed if the persisted transcript cannot be read (leaves `hibernated = true` and propagates error rather than silently continuing with empty history).
-  - Invoked automatically by every history-dependent path (`prompt`, cron/notification/goal drain, `sessionContextUsage`, `sessionRewindSnapshots`, `sessionRewind`, `sessionMessagesDelete`, `sessionBranch`, `sessionSideTask`, `sessionForkAgent`, `sessionBtw`, `sessionGenerationStart`, `sessionContinue`, `sessionChapterTitle`, `sessionRecap`, `sessionTitleSuggest`, `sessionLiveTranscript`, `sessionCd`, `loadSession` live hit); lightweight read-only status routes (`sessionStats`, `sessionContext`, `sessionTurnStatus`, `sessionTasks`, `sessionAgents`, `sessionHooks`, `activeWorkReporter`) do **not** wake hibernated sessions.
+  - External agent record writes wake before persisting (the `sessionExternalRecord` ext route is in the hydrating set, and `#writeExternalRecord` also awaits `ensureHydrated()` for deferred drains), so the transcript replay and live `pendingExternalAgentContext` injection never double up.
+  - Invoked automatically by every history-dependent path (`prompt`, cron/notification/goal drain, `sessionContextUsage`, `sessionRewindSnapshots`, `sessionRewind`, `sessionMessagesDelete`, `sessionBranch`, `sessionSideTask`, `sessionForkAgent`, `sessionBtw`, `sessionGenerationStart`, `sessionContinue`, `sessionChapterTitle`, `sessionRecap`, `sessionTitleSuggest`, `sessionLiveTranscript`, `sessionCd`, `sessionShellHistory`, `sessionExternalRecord`, `loadSession` live hit); lightweight read-only status routes (`sessionStats`, `sessionContext`, `sessionTurnStatus`, `sessionTasks`, `sessionAgents`, `sessionHooks`, `activeWorkReporter`) do **not** wake hibernated sessions.
 
 ### 7. ACP Child `indexCache` Cap (`packages/core/src/services/session-transcript-reader.ts`)
 
@@ -109,7 +111,7 @@ Two bounded, process-scoped LRU caches with **racy-mtime protection** (`MIN_RACY
 ## Constraints and Risks
 
 - **Trust and worktree isolation**: Hierarchical memory cache keys include canonical `cwd`, `folderTrust`, `explicitOnly`, `includeDirectories`, `Storage.getGlobalQwenDir()`, and `homedir()`. Untrusted folders never reuse trusted snapshots; distinct worktrees never collide.
-- **Same-tick file edits**: Racy-mtime guard (`50 ms`) ensures rapid edits within the same filesystem timestamp quantum bypass the cache rather than serving stale content.
+- **Same-tick and coarse filesystem edits**: The `50 ms` racy-mtime guard plus granularity-aware load-start separation (up to 2 s for whole-second timestamps, or the timestamp's sub-second quantization) ensures rapid edits within a filesystem timestamp quantum bypass the cache rather than serving stale content.
 - **Durability / zero data loss**: Sessions without an active durable local `.jsonl` file (e.g. `chatRecording: false`, write failures, pending tool calls, or managed-only sinks) are never hibernated.
 - **Rehydration latency**: Waking an idle session performs one local `.jsonl` read (typically 5–40 ms) before sending the LLM request; negligible compared to LLM TTFT.
 
