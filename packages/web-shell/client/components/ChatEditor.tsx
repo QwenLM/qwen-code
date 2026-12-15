@@ -388,6 +388,7 @@ interface ChatEditorProps {
     'sessionId' | 'workspaceId' | 'workspaceCwd' | 'daemonBaseUrl'
   >;
   availableModels?: Array<{ id: string; label?: string }>;
+  onConnectModel?: () => void;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onSelectMode?: (mode: string) => void;
@@ -1046,6 +1047,7 @@ function ToolbarPopover({
   trigger,
   tooltip,
   modelRefresh,
+  onConnectModel,
   effortLabel,
   reasoningControls,
   compact = false,
@@ -1063,6 +1065,7 @@ function ToolbarPopover({
   trigger: ReactNode;
   tooltip?: ReactNode;
   modelRefresh?: ModelRefreshState;
+  onConnectModel?: () => void;
   effortLabel?: string;
   reasoningControls?: ReactNode;
   compact?: boolean;
@@ -1185,13 +1188,27 @@ function ToolbarPopover({
           overlayRoot={overlayRoot}
         />
       ))}
-      {visibleItems.length === 0 && pickerContext && (
-        <div className={styles.dropdownEmpty} role="status">
-          {searchQuery
-            ? t('model.noMatch', { query: searchQuery })
-            : t('model.none')}
-        </div>
-      )}
+      {visibleItems.length === 0 &&
+        pickerContext &&
+        (onConnectModel && !searchQuery ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full"
+            onClick={() => {
+              onOpenChange(false);
+              onConnectModel();
+            }}
+          >
+            {t('auth.connectModel')}
+          </Button>
+        ) : (
+          <div className={styles.dropdownEmpty} role="status">
+            {searchQuery
+              ? t('model.noMatch', { query: searchQuery })
+              : t('model.none')}
+          </div>
+        ))}
     </div>
   );
   // iOS zooms the page when a focused field is under 16px. The sheet also
@@ -2171,6 +2188,7 @@ export const ChatEditor = memo(
       modelRefresh,
       modelPickerScope,
       availableModels = [],
+      onConnectModel,
       unavailableModels,
       mountUnavailableModelTooltip,
       onSelectMode,
@@ -3422,7 +3440,9 @@ export const ChatEditor = memo(
           : getModelDisplayName(currentModel)))
       : '';
     const { modelLabel, modelLabelReady } = resolveToolbarModelLabel({
-      currentModelLabel,
+      currentModelLabel: onConnectModel
+        ? t('auth.connectModel')
+        : currentModelLabel,
       lastConfirmedModelLabel,
     });
     const effortLabel = !reasoning?.enabled
@@ -4378,6 +4398,7 @@ export const ChatEditor = memo(
               open={modelDropdownOpen}
               items={modelItems}
               modelRefresh={modelRefresh}
+              onConnectModel={onConnectModel}
               activeId={currentModel}
               onOpenChange={(open) => {
                 setModelDropdownOpen(open);
