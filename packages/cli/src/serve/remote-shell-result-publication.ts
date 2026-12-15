@@ -37,6 +37,14 @@ import {
 import type { ManagedContextBoot } from './managed-context-envelope.js';
 import { extractWorkerTraceHeaders } from './worker-trace-headers.js';
 
+// Coupled with managed-agent-server ToolPublicationDataStore.MAX_VERIFICATION_TIMEOUT (25m),
+// leaving observation headroom within the 30-minute per-operation worker budget.
+export const PUBLICATION_OBSERVATION_TIMEOUT_MS = 30 * 60_000;
+const PUBLICATION_POLL_INITIAL_MS = 25;
+const PUBLICATION_POLL_MAX_MS = 250;
+const PUBLICATION_RETRY_INITIAL_MS = 200;
+const PUBLICATION_RETRY_MAX_MS = 1_000;
+
 export const PUBLICATION_INSTALL_ROUTE = Object.freeze({
   key: 'publication-install',
   method: 'POST',
@@ -70,6 +78,33 @@ function refusal(error: unknown): ToolResultStoreCode | null {
     error.code === 'managed_tool_result_digest_mismatch'
     ? error.code
     : null;
+}
+
+function safeDiagnosticCode(value: string): string {
+  return /^[a-z0-9_.:-]{1,64}$/i.test(value) ? value : 'unknown';
+}
+
+function describeFailure(failure: unknown): string {
+  if (failure instanceof PublicationRejection) {
+    return `HTTP ${failure.status} (${safeDiagnosticCode(failure.code)})`;
+  }
+  if (
+    failure instanceof DOMException &&
+    ['AbortError', 'TimeoutError'].includes(failure.name)
+  ) {
+    return failure.name;
+  }
+  if (failure instanceof TypeError) {
+    return 'network_error';
+  }
+  return 'unknown';
+}
+
+function jitteredDelay(baseMs: number, remainingMs: number): number {
+  if (remainingMs <= 0) return 0;
+  const spread = Math.floor(baseMs * 0.25);
+  const offset = spread > 0 ? Math.round((Math.random() * 2 - 1) * spread) : 0;
+  return Math.min(remainingMs, Math.max(1, baseMs + offset));
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -212,9 +247,28 @@ class PublicationClient {
     body: Buffer,
     headers?: Record<string, string>,
   ): Promise<Record<string, unknown>> {
-    const deadline = Date.now() + 30 * 60_000;
+    const deadline = Date.now() + PUBLICATION_OBSERVATION_TIMEOUT_MS;
     let recoveries = 0;
+    let retryDelay = PUBLICATION_RETRY_INITIAL_MS;
+    let lastCause = '';
     const statusPath = `/operations/${encodeURIComponent(operationId)}`;
+    const timeoutError = (): Error =>
+      new Error(
+        lastCause
+          ? `Publication operation exceeded its observation deadline (last: ${lastCause}).`
+          : 'Publication operation exceeded its observation deadline.',
+      );
+    const sleep = async (baseMs: number): Promise<void> => {
+      const delay = jitteredDelay(baseMs, deadline - Date.now());
+      if (delay > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    };
+    const nextRetryDelay = (): number => {
+      const current = retryDelay;
+      retryDelay = Math.min(retryDelay * 2, PUBLICATION_RETRY_MAX_MS);
+      return current;
+    };
     const resumableRefusal = (failure: PublicationRejection): boolean =>
       failure.status === 409 &&
       [
@@ -233,6 +287,7 @@ class PublicationClient {
           (failure instanceof DOMException &&
             ['AbortError', 'TimeoutError'].includes(failure.name));
     const observe = async (): Promise<Record<string, unknown> | null> => {
+      let observeDelay = PUBLICATION_RETRY_INITIAL_MS;
       while (Date.now() < deadline) {
         try {
           return await this.request(statusPath, operationId);
@@ -243,25 +298,30 @@ class PublicationClient {
           )
             return null;
           if (!retryable(failure)) throw failure;
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          lastCause = describeFailure(failure);
+          await sleep(observeDelay);
+          observeDelay = Math.min(observeDelay * 2, PUBLICATION_RETRY_MAX_MS);
         }
       }
-      throw new Error(
-        'Publication operation exceeded its observation deadline.',
-      );
+      throw timeoutError();
     };
     while (Date.now() < deadline) {
       let initial: Record<string, unknown>;
       try {
         initial = await this.request(suffix, operationId, body, headers);
+        retryDelay = PUBLICATION_RETRY_INITIAL_MS;
+        lastCause = `state ${safeDiagnosticCode(String(initial['state']))}`;
       } catch (failure) {
         if (failure instanceof Error && failure.message === 'quota_exhausted')
           throw failure;
         if (
           failure instanceof PublicationRejection &&
-          failure.code === 'managed_tool_publication_storage_denied'
+          (failure.code === 'managed_tool_publication_storage_denied' ||
+            failure.code ===
+              'managed_tool_publication_verification_budget_exceeded')
         )
           throw failure;
+        lastCause = describeFailure(failure);
         const status = await observe();
         if (status !== null) {
           if (
@@ -276,12 +336,12 @@ class PublicationClient {
           initial = status;
         } else {
           if (!retryable(failure)) throw failure;
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          await sleep(nextRetryDelay());
           continue;
         }
       }
       let status = initial;
-      let pollDelay = 25;
+      let pollDelay = PUBLICATION_POLL_INITIAL_MS;
       while (Date.now() < deadline) {
         if (status['state'] === 'SUCCEEDED') return record(status['receipt']);
         if (status['state'] === 'FAILED') {
@@ -310,15 +370,18 @@ class PublicationClient {
               operationId,
               Buffer.from('{}'),
             );
+            retryDelay = PUBLICATION_RETRY_INITIAL_MS;
+            lastCause = `state ${safeDiagnosticCode(String(status['state']))}`;
           } catch (failure) {
             if (!retryable(failure)) throw failure;
+            lastCause = describeFailure(failure);
             if (
               failure instanceof PublicationRejection &&
               [409, 429].includes(failure.status) &&
               failure.code === 'managed_tool_publication_busy'
             )
               recoveries--;
-            await new Promise((resolve) => setTimeout(resolve, 250));
+            await sleep(nextRetryDelay());
             status = (await observe()) ?? status;
           }
           continue;
@@ -327,18 +390,19 @@ class PublicationClient {
           throw new Error(
             `Publication operation ended as ${String(status['state'])}.`,
           );
-        await new Promise((resolve) => setTimeout(resolve, pollDelay));
-        pollDelay = Math.min(pollDelay * 2, 250);
+        await sleep(pollDelay);
+        pollDelay = Math.min(pollDelay * 2, PUBLICATION_POLL_MAX_MS);
         const current = await observe();
         if (current === null)
           throw new Error(
             'Publication operation disappeared during observation.',
           );
         status = current;
+        lastCause = `state ${safeDiagnosticCode(String(status['state']))}`;
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await sleep(nextRetryDelay());
     }
-    throw new Error('Publication operation exceeded its observation deadline.');
+    throw timeoutError();
   }
 }
 

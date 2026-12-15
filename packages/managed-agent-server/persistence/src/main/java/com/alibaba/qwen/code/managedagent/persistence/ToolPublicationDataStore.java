@@ -115,20 +115,37 @@ public final class ToolPublicationDataStore {
                 && history.toString().getBytes(StandardCharsets.UTF_8).length <= 64 * 1024;
     }
 
+    /**
+     * Worker per-operation observation timeout, coupled with
+     * {@link #MAX_VERIFICATION_TIMEOUT} (25 minutes) and the CLI publisher's
+     * {@code PUBLICATION_OBSERVATION_TIMEOUT_MS} (30 minutes).
+     */
+    public static final Duration OBSERVATION_TIMEOUT = Duration.ofMinutes(30);
+    /**
+     * Upper bound for verification timeout, leaving observation headroom inside
+     * {@link #OBSERVATION_TIMEOUT}.
+     */
+    public static final Duration MAX_VERIFICATION_TIMEOUT = Duration.ofMinutes(25);
+
     public record VerificationBudget(long bytesPerSecond, Duration maximumTimeout) {
         public VerificationBudget {
             require(bytesPerSecond > 0 && maximumTimeout != null && !maximumTimeout.isNegative()
-                    && !maximumTimeout.isZero() && maximumTimeout.compareTo(Duration.ofMinutes(25)) <= 0,
+                    && !maximumTimeout.isZero()
+                    && maximumTimeout.compareTo(MAX_VERIFICATION_TIMEOUT) <= 0,
                     "Invalid publication verification budget");
         }
 
         public Duration timeout(Duration base, long bytes) {
-            require(bytes >= 0, "Invalid publication verification size");
-            long seconds = bytes / bytesPerSecond + (bytes % bytesPerSecond == 0 ? 0 : 1);
-            Duration window = base.plusSeconds(seconds);
+            Duration window = requiredWindow(base, bytes);
             require(window.compareTo(maximumTimeout) <= 0,
                     "Publication verification exceeds its configured budget");
             return window;
+        }
+
+        Duration requiredWindow(Duration base, long bytes) {
+            require(bytes >= 0, "Invalid publication verification size");
+            long seconds = bytes / bytesPerSecond + (bytes % bytesPerSecond == 0 ? 0 : 1);
+            return base.plusSeconds(seconds);
         }
     }
 
@@ -2374,7 +2391,19 @@ public final class ToolPublicationDataStore {
                     + " WHERE scope_ref = ? AND publication_id = ? AND capture_state = 'VERIFIED'"
                     + " AND slot_key LIKE ?", Long.class, scope, publicationId, "segment:" + stream + ":%");
         }
-        return verificationBudget.timeout(operationTimeout, bytes);
+        long workBytes = bytes == null ? 0L : bytes;
+        Duration window = verificationBudget.requiredWindow(operationTimeout, workBytes);
+        if (window.compareTo(verificationBudget.maximumTimeout()) > 0) {
+            LOG.warn("Tool publication verification budget exceeded publication={} slot={} bytes={}"
+                            + " requiredSeconds={} maxTimeoutSeconds={} bytesPerSecond={}",
+                    publicationId, slot, workBytes, window.toSeconds(),
+                    verificationBudget.maximumTimeout().toSeconds(),
+                    verificationBudget.bytesPerSecond());
+            throw new ManagedAgentException(409,
+                    "managed_tool_publication_verification_budget_exceeded",
+                    "Publication verification exceeds its configured budget");
+        }
+        return window;
     }
 
     private static void requireContract(boolean valid, int status, String code, String message) {
