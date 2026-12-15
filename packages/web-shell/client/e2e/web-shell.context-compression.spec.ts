@@ -297,7 +297,7 @@ for (const theme of ['light', 'dark']) {
     await expect(hover).toContainText(
       'Compressed: 64.0% → 20.0% (released 44.0k tokens)',
     );
-    await expect(panel).toContainText('Remaining 80.0k');
+    await expect(panel).toContainText('Until auto-compression 70.0k');
     await expect(historical.locator('[class*="percentage"]')).toHaveText(
       '64.0%',
     );
@@ -361,7 +361,7 @@ for (const theme of ['light', 'dark']) {
     readFails = false;
     await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect(ring).toHaveAttribute('aria-label', '15.0% context used');
-    await expect(panel).toContainText('Remaining 85.0k');
+    await expect(panel).toContainText('Until auto-compression 75.0k');
     expect(submitted).toHaveLength(3);
     await expect(historical.locator('[class*="percentage"]')).toHaveText(
       '64.0%',

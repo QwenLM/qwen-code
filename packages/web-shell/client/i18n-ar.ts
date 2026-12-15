@@ -28,6 +28,7 @@ import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-li
 import { CONTEXT_COMPRESSION_UX_MESSAGES_AR } from './components/context-compression-ux-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S2_MESSAGES_AR } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WATCH_FLEET_MESSAGES_AR } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
@@ -64,6 +65,7 @@ export const AR: Messages = {
   ...WORKSPACE_PAGINATION_MESSAGES_AR,
   ...CARE_MODE_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
+  ...WORKSPACE_PRS_S2_MESSAGES_AR,
   ...WATCH_FLEET_MESSAGES_AR,
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,

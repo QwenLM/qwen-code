@@ -565,8 +565,8 @@ for (const theme of THEMES) {
         .getByRole('button', { name: 'Context Usage', exact: true })
         .click();
       const panel = page.locator('[class*="panel"][aria-busy]');
-      await expect(panel).toContainText('Remaining 40.0k');
-      await panel.locator('summary').filter({ hasText: 'Advanced' }).click();
+      await expect(panel).toContainText('Until auto-compression 30.0k');
+      await expect(panel.getByText('Messages', { exact: true })).toBeVisible();
       await expect(
         panel.getByRole('button', { name: 'Compress context', exact: true }),
       ).toBeEnabled();
@@ -629,8 +629,8 @@ for (const theme of THEMES) {
         .getByRole('button', { name: 'Context Usage', exact: true })
         .click();
       const panel = page.locator('[class*="panel"][aria-busy]');
-      await expect(panel).toContainText('Remaining 40.0k');
-      await panel.locator('summary').filter({ hasText: 'Advanced' }).click();
+      await expect(panel).toContainText('Until auto-compression 30.0k');
+      await expect(panel.getByText('Messages', { exact: true })).toBeVisible();
       await panel
         .locator('summary')
         .filter({ hasText: 'Instruction files' })
@@ -925,7 +925,7 @@ for (const theme of THEMES) {
       await page.locator('[data-slot="alert-dialog-action"]').click();
       await expect(
         panel
-          .getByText('No data', { exact: true })
+          .getByText('No matching sessions', { exact: true })
           .or(panel.getByText(/Failed to delete session/)),
       ).toBeVisible();
       await captureScreenshot(
@@ -939,7 +939,9 @@ for (const theme of THEMES) {
       expect(scenario.sessions.map((session) => session.sessionId)).toEqual([
         scenario.sessionId,
       ]);
-      await expect(panel.getByText('No data', { exact: true })).toBeVisible();
+      await expect(
+        panel.getByText('No matching sessions', { exact: true }),
+      ).toBeVisible();
       await expect(panel).not.toContainText('Failed to delete session');
       expect(browserErrors).toEqual([]);
     });
