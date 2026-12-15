@@ -351,12 +351,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
-// Merging main d987c59ed4c3 with the trajectory polish branch measures
-// 2,152,969 injected JS bytes on this host's full build (component CSS
-// 1,988,129); the FORBIDDEN_DOCUMENT_INPUTS guard passes and the
+// Merging main 8bc317c6b625 on top of the table readability slice (which adds
+// the 5-locale markdownTable.readability.cellDialogTitle key and the
+// table-value-format module) measures 2,153,787 injected JS bytes on Node
+// 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
+// with the same 713 / 1,713 margins so the hard ceiling clears.
+// Merging main e140402d3b51 with the trajectory polish branch measures
+// 2,154,922 injected JS bytes on this host's full build (component CSS
+// 1,981,862); the FORBIDDEN_DOCUMENT_INPUTS guard passes and the
 // third-party input mix is unchanged. Re-track to the merged measurement
 // with the derived 713 / 1,713 warning and ceiling margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_152_969;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_154_922;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

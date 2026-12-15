@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -106,6 +107,35 @@ describe('GET /capabilities caching and ETag / 304', () => {
     while (tmpDirs.length > 0) {
       fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
     }
+  });
+
+  it('retires first tasks across projects and invalidates the welcome ETag', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'first-task-'));
+    tmpDirs.push(home);
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(home);
+    vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(home);
+    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 1 });
+    const primary = runtimes[0]!;
+    expect(
+      (await request(app).get('/capabilities')).body.firstTaskAvailable,
+    ).toBeUndefined();
+    Object.assign(primary, { sessionRuntimeBaseDir: home, trusted: false });
+    expect(
+      (await request(app).get('/capabilities')).body.firstTaskAvailable,
+    ).toBeUndefined();
+    Object.assign(primary, { trusted: true });
+    const first = await request(app).get('/capabilities').expect(200);
+    expect(first.body.firstTaskAvailable).toBe(true);
+    fs.mkdirSync(path.join(home, 'projects', 'other'), { recursive: true });
+    const next = await request(app)
+      .get('/capabilities')
+      .set('If-None-Match', first.headers['etag'] as string)
+      .expect(200);
+    expect(next.body.firstTaskAvailable).toBeUndefined();
+    fs.renameSync(path.join(home, 'projects'), path.join(home, 'old'));
+    expect(
+      (await request(app).get('/capabilities')).body.firstTaskAvailable,
+    ).toBeUndefined();
   });
 
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {
