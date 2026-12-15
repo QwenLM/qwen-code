@@ -34,7 +34,9 @@ Out of scope (separate slices): S2 transcript/task persistence and restart
 redelivery; S3 structured delivery summaries; S4 safe recovery/follow-up to an
 existing worktree session; S5 bounded queueing and fair scheduling; S6 batch
 launches with a shared worktree base; S7 Web Shell fleet overview; S8 broader
-resource observability and dual execution/delivery status. The `first-turn`
+resource observability and dual execution/delivery status. S1, S2, and S3 ship
+together in PR A; these slice labels describe ownership boundaries, not
+separate releases. The `first-turn`
 completion path and its timeout semantics are intentionally preserved.
 
 ## Goals

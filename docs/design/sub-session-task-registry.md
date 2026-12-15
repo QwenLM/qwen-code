@@ -20,9 +20,11 @@ Out of scope, deliberately:
 - Result-body and deliverable recovery belongs to S3, using the same composite
   identity. This registry never stores result bodies, summaries, or full
   transcripts; a recovered completed task reports `resultUnavailable: true`
-  until S3 supplies result retrieval. The only exception is the already-built
-  completion notification envelope kept in the outbox until the parent
-  durably accepts it, after which it is deleted.
+  until the S3 result store supplies retrieval. The only exception is the
+  already-built completion notification envelope kept in the outbox until the
+  parent durably accepts it, after which it is deleted. S1, S2, and S3 ship
+  together in PR A; these slice labels describe ownership boundaries, not
+  separate releases.
 - The registry never stores the prompt and never auto-runs a recovered task.
 
 ## Identity and isolation
