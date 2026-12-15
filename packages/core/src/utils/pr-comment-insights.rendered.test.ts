@@ -172,12 +172,53 @@ describe('extractCommentExcerpt rendered semantics', () => {
     ).toBe('Visible request');
   });
 
-  it('keeps code-span text in a non-leading collapsed summary fallback', () => {
+  it('treats backticks as literal text in a raw-HTML-block summary fallback', () => {
+    // Backticks are literal in an HTML block: the nested <details> and comment
+    // are real HTML constructs, so the renderer's leading line is "Fix `".
     expect(
       extractCommentExcerpt(
         '<div></div>\n<details><summary>Fix `<details>` and `<!-- foo -->`</summary>hidden</details>',
       ),
-    ).toBe('Fix <details> and <!-- foo -->');
+    ).toBe('Fix `');
+  });
+
+  it('collects a multi-block summary whose text is its own paragraph', () => {
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\nLogs\n</summary>\nhidden\n</details>',
+      ),
+    ).toBe('Logs');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>\n\nLogs\n</summary>\nhidden\n</details>',
+      ),
+    ).toBe('Logs');
+  });
+
+  it('keeps Markdown code-span semantics for a multi-block summary paragraph', () => {
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>\n\nUse `<details>` tag\n\n</summary>\nhidden\n</details>',
+      ),
+    ).toBe('Use <details> tag');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\n`<summary>FAKE</summary>`\n</summary>\nhidden\n</details>',
+      ),
+    ).toBe('<summary>FAKE</summary>');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\nLogs `</summary>` still visible\n</details>',
+      ),
+    ).toBe('Logs </summary> still visible');
+  });
+
+  it('does not rewrite a summary placeholder character as a backtick', () => {
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details><summary>P \uE000 `<details>`</summary>hidden</details>',
+      ),
+    ).toBe('P \uE000 `');
   });
 
   it('masks a 65 KB attribute-quote flood in linear time', () => {
@@ -529,6 +570,22 @@ describe('extractCommentExcerpt rendered semantics', () => {
     expect(
       extractCommentExcerpt('<![CDATA[\nhidden\n]]>\nVISIBLE line after'),
     ).toBe('VISIBLE line after');
+    expect(extractCommentExcerpt('<![cdata[foo]]>\nVISIBLE after')).toBe(
+      'VISIBLE after',
+    );
+    expect(extractCommentExcerpt('<![Cdata[\nhidden\n]]>\nVISIBLE after')).toBe(
+      'VISIBLE after',
+    );
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n\n<![cdata[\n</details>\nSECRETHIDDEN collapsed line\n]]>\n',
+      ),
+    ).toBe('Logs');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n\n<![Cdata[\n</details>\nSECRETHIDDEN\n]]>\n',
+      ),
+    ).toBe('Logs');
     expect(
       extractCommentExcerpt(
         '<details><summary>Logs</summary>\n\n<?php echo 1;\nSECRETHIDDEN\n\nVISIBLE after\n</details>',

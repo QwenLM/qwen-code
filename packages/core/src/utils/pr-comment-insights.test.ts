@@ -84,12 +84,13 @@ describe('extractCommentExcerpt', () => {
     expect(extractCommentExcerpt('> ```ts\n> const a = 1;\n> ```')).toBe(
       'const a = 1;',
     );
-    // Summary code spans mentioning <details> or <!-- must stay verbatim too.
+    // In an HTML block, backticks are literal; a backticked <details>/comment
+    // is a real HTML construct, so the renderer's leading line is "Fix `".
     expect(
       extractCommentExcerpt(
         '<details><summary>Fix `<details>` and `<!-- foo -->`</summary>hidden</details>',
       ),
-    ).toBe('Fix <details> and <!-- foo -->');
+    ).toBe('Fix `');
     // Leading <details> containing quoted or commented </details>: inside an
     // HTML block the backticked </details> is literal HTML, so it really closes
     // the details and the rest of that line is the first visible text.
