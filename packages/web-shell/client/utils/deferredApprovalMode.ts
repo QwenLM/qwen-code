@@ -37,9 +37,7 @@ export function getConfirmedApprovalMode(
   const rawMode = planMode
     ? (planExecutionMode ?? 'default')
     : (currentMode ?? 'default');
-  const mode = (
-    rawMode === 'plan' ? 'default' : rawMode
-  ) as DaemonApprovalMode;
+  const mode = (rawMode === 'plan' ? 'default' : rawMode) as DaemonApprovalMode;
   return { mode, planMode };
 }
 

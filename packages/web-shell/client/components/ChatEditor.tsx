@@ -1048,6 +1048,7 @@ function ToolbarPopover({
   onSelect,
   trigger,
   tooltip,
+  header,
   modelRefresh,
   onConnectModel,
   effortLabel,
@@ -1066,6 +1067,7 @@ function ToolbarPopover({
   onSelect: (id: string, source?: 'sheet') => void;
   trigger: ReactNode;
   tooltip?: ReactNode;
+  header?: ReactNode;
   modelRefresh?: ModelRefreshState;
   onConnectModel?: () => void;
   effortLabel?: string;
@@ -1161,6 +1163,7 @@ function ToolbarPopover({
           </Button>
         </div>
       )}
+      {header}
       {pickerHeader}
       {pickerContext && (
         <div className={styles.modelSectionTitle}>{t('model.section')}</div>

@@ -103,14 +103,18 @@ async function expectCycle(
   daemon: MockDaemonController,
   modes: string[],
 ) {
+  const labels: Record<string, string> = {
+    default: 'Ask Approval',
+    'auto-edit': 'Auto Edit',
+    auto: 'Classifier Approval',
+    yolo: 'Full Access',
+  };
   for (const mode of modes) {
     const previousCount = modeRequests(daemon).length;
     await page.locator('[data-web-shell-composer-editor] .cm-content').focus();
     await page.keyboard.press('Shift+Tab');
-    await expect
-      .poll(() => modeRequests(daemon).length)
-      .toBe(previousCount + 1);
-    expect(modeRequests(daemon).at(-1)?.body).toMatchObject({ mode });
+    await expect(page.locator(modeButton)).toContainText(labels[mode]);
+    expect(modeRequests(daemon)).toHaveLength(previousCount);
     await expect(page.locator(modeButton)).toBeEnabled();
   }
 }
@@ -180,12 +184,8 @@ test('empty allowlist keeps Plan independently dismissible @smoke', async ({
   const daemon = await openShell(page, info, { host: [], currentMode: 'plan' });
   await expect(page.locator(modeButton)).toBeDisabled();
   await page.locator('[data-web-shell-plan-chip]').click();
-  await expect.poll(() => modeRequests(daemon).length).toBe(1);
-  expect(modeRequests(daemon)[0].body).toMatchObject({
-    mode: 'default',
-    planMode: false,
-  });
   await expect(page.locator('[data-web-shell-plan-chip]')).toHaveCount(0);
+  expect(modeRequests(daemon)).toHaveLength(0);
 });
 
 test('Plan menu keeps its checked state visible in forced colors @smoke', async ({
@@ -213,7 +213,8 @@ test('Plan menu keeps its checked state visible in forced colors @smoke', async 
   const checkedPosition = await visibleIndicator();
   await plan.screenshot({ path: info.outputPath('plan-forced-checked.png') });
   await plan.click();
-  await expect.poll(() => modeRequests(daemon).length).toBe(1);
+  await expect(trigger).toHaveAttribute('data-pending-next-prompt', '');
+  expect(modeRequests(daemon)).toHaveLength(0);
   await expect(trigger).toBeEnabled();
   await trigger.click();
   await expect(plan).toHaveAttribute('aria-checked', 'false');
@@ -257,6 +258,14 @@ test('dynamic host changes update an open picker @smoke', async ({
   );
   await expect(page.locator(dialogOptions)).toHaveCount(1);
   await page.keyboard.press('Enter');
+  await expect(page.locator(modeButton)).toContainText('Full Access');
+  expect(modeRequests(daemon)).toHaveLength(0);
+  await page.locator(modeButton).click();
+  await expect(page.locator('[data-web-shell-mode-pending-hint]')).toHaveText(
+    'Applies on next prompt',
+  );
+  await page.keyboard.press('Escape');
+  await submitLocalCommand(page, 'Apply staged approval mode');
   await expect.poll(() => modeRequests(daemon).length).toBe(1);
   expect(modeRequests(daemon)[0].body).toMatchObject({ mode: 'yolo' });
 });

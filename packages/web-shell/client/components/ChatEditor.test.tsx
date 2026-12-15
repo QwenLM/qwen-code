@@ -556,6 +556,7 @@ interface ChatEditorRenderProps
     | 'workflowMode'
     | 'workflowModeStatus'
     | 'workflowModePending'
+    | 'modePendingNextPrompt'
     | 'onWorkflowModeChange'
     | 'modelPickerScope'
     | 'onCollapseComposer'
@@ -10588,46 +10589,23 @@ describe('ChatEditor composerIntegrations boundary', () => {
   });
 
   it('shows and clears the next-prompt indicator on the approval mode button', () => {
-    const container = renderChatEditor({
+    const props: ChatEditorRenderProps = {
       language: 'zh-CN',
       currentMode: 'auto',
       availableModes: ['default', 'auto', 'yolo'],
       modePendingNextPrompt: true,
-    });
-    const modeBtn = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-mode-button]',
-    );
-    expect(modeBtn?.hasAttribute('data-pending-next-prompt')).toBe(true);
-    expect(
-      modeBtn?.querySelector('[data-web-shell-mode-pending-badge]')
-        ?.textContent,
-    ).toBe('下次提问生效');
-
-    const entry = mounted.at(-1)!;
-    renderChatEditorInto(entry.root, entry.portalRoot, {
-      language: 'en',
-      currentMode: 'auto',
-      availableModes: ['default', 'auto', 'yolo'],
-      modePendingNextPrompt: true,
-    });
-    expect(
-      container.querySelector('[data-web-shell-mode-pending-badge]')
-        ?.textContent,
-    ).toBe('Next prompt');
-
-    renderChatEditorInto(entry.root, entry.portalRoot, {
-      language: 'zh-CN',
-      currentMode: 'auto',
-      availableModes: ['default', 'auto', 'yolo'],
-      modePendingNextPrompt: false,
-    });
-    expect(
-      container
-        .querySelector('[data-web-shell-mode-button]')
-        ?.hasAttribute('data-pending-next-prompt'),
-    ).toBe(false);
-    expect(
-      container.querySelector('[data-web-shell-mode-pending-badge]'),
-    ).toBeNull();
+    };
+    const container = renderChatEditor(props);
+    const button = () =>
+      container.querySelector('[data-web-shell-mode-button]');
+    const badge = () =>
+      button()?.querySelector('[data-web-shell-mode-pending-badge]');
+    expect(button()?.hasAttribute('data-pending-next-prompt')).toBe(true);
+    expect(badge()?.textContent).toBe('下次提问生效');
+    rerenderChatEditor(container, { ...props, language: 'en' });
+    expect(badge()?.textContent).toBe('Next prompt');
+    rerenderChatEditor(container, { ...props, modePendingNextPrompt: false });
+    expect(button()?.hasAttribute('data-pending-next-prompt')).toBe(false);
+    expect(badge()).toBeNull();
   });
 });

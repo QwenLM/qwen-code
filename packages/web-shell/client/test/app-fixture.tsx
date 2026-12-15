@@ -373,6 +373,7 @@ type ChatEditorTestProps = {
   skillsLoadError?: boolean;
   skillsLoaded?: boolean;
   currentMode?: string;
+  modePendingNextPrompt?: boolean;
   availableModes?: readonly string[];
   onCycleMode?: () => void;
   planMode?: boolean;

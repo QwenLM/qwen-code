@@ -837,6 +837,23 @@ function testid(id: string): HTMLElement | null {
   return container!.querySelector(`[data-testid="${id}"]`);
 }
 
+function planApproval(id: string) {
+  return {
+    id,
+    toolName: 'exit_plan_mode',
+    toolKind: 'switch_mode',
+    options: [{ id: 'restore_previous', kind: 'allow_once' }],
+    content: [],
+  };
+}
+
+function confirmPlan() {
+  return latestToolApprovalProps!.onConfirm(
+    'plan-approval',
+    'restore_previous',
+  );
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -2114,13 +2131,7 @@ describe('ChatPane', () => {
   it('hides the composer during plan approval and restores it after resolution', () => {
     connectionState.currentMode = 'plan';
     connectionState.planExecutionMode = 'default';
-    pendingPermission = {
-      id: 'perm-plan',
-      toolName: 'exit_plan_mode',
-      toolKind: 'switch_mode',
-      options: [{ id: 'restore_previous', kind: 'allow_once' }],
-      content: [],
-    };
+    pendingPermission = planApproval('perm-plan');
     render();
     const composerWrapper = () =>
       container!.querySelector('[data-web-shell-composer]')?.parentElement;
@@ -4155,25 +4166,14 @@ describe('ChatPane', () => {
   it('blocks same-tick duplicate plan handoff and permits retry after rejection', async () => {
     connectionState.currentMode = 'plan';
     connectionState.planExecutionMode = 'yolo';
-    pendingPermission = {
-      id: 'plan-approval',
-      toolName: 'exit_plan_mode',
-      toolKind: 'switch_mode',
-      options: [{ id: 'restore_previous', kind: 'allow_once' }],
-      content: [],
-    };
+    pendingPermission = planApproval('plan-approval');
     const handoff = deferred<boolean>();
     respondToPermission.mockReturnValueOnce(handoff.promise);
     render();
     let firstConfirm: void | Promise<void>;
     await act(async () => {
-      firstConfirm = latestToolApprovalProps!.onConfirm(
-        'plan-approval',
-        'restore_previous',
-      );
-      await expect(
-        latestToolApprovalProps!.onConfirm('plan-approval', 'restore_previous'),
-      ).rejects.toThrow('Approval was not accepted');
+      firstConfirm = confirmPlan();
+      await expect(confirmPlan()).rejects.toThrow('Approval was not accepted');
     });
     expect(respondToPermission).toHaveBeenCalledOnce();
     expect(latestToolApprovalProps!.disabled).toBe(true);
@@ -4182,31 +4182,20 @@ describe('ChatPane', () => {
       await firstConfirm?.catch(() => undefined);
     });
     expect(latestToolApprovalProps!.disabled).toBe(false);
-    await act(async () =>
-      latestToolApprovalProps!.onConfirm('plan-approval', 'restore_previous'),
-    );
+    await act(async () => confirmPlan());
     expect(respondToPermission).toHaveBeenCalledTimes(2);
   });
 
   it('holds plan handoff until authoritative mode exit, blocking permission and Plan changes', async () => {
     connectionState.currentMode = 'plan';
     connectionState.planExecutionMode = 'yolo';
-    pendingPermission = {
-      id: 'plan-approval',
-      toolName: 'exit_plan_mode',
-      toolKind: 'switch_mode',
-      options: [{ id: 'restore_previous', kind: 'allow_once' }],
-      content: [],
-    };
+    pendingPermission = planApproval('plan-approval');
     const permission = deferred<boolean>();
     respondToPermission.mockReturnValueOnce(permission.promise);
     render();
     let submitted: void | Promise<void>;
     act(() => {
-      submitted = latestToolApprovalProps!.onConfirm(
-        'plan-approval',
-        'restore_previous',
-      );
+      submitted = confirmPlan();
       latestChatEditorProps.onSelectMode('default');
       latestChatEditorProps.onTogglePlan();
     });
@@ -4242,24 +4231,14 @@ describe('ChatPane', () => {
 
   it('releases plan handoff on failure and owner replacement', async () => {
     connectionState.currentMode = 'plan';
-    pendingPermission = {
-      id: 'plan-approval',
-      toolName: 'exit_plan_mode',
-      toolKind: 'switch_mode',
-      options: [{ id: 'restore_previous', kind: 'allow_once' }],
-      content: [],
-    };
+    pendingPermission = planApproval('plan-approval');
     render();
     submitPermission.mockRejectedValueOnce(new Error('permission failed'));
     await act(async () => {
-      await expect(
-        latestToolApprovalProps!.onConfirm('plan-approval', 'restore_previous'),
-      ).rejects.toThrow('Approval was not accepted');
+      await expect(confirmPlan()).rejects.toThrow('Approval was not accepted');
     });
     expect(latestChatEditorProps.modeControlsDisabled).toBe(false);
-    await act(async () =>
-      latestToolApprovalProps!.onConfirm('plan-approval', 'restore_previous'),
-    );
+    await act(async () => confirmPlan());
     expect(latestChatEditorProps.modeControlsDisabled).toBe(true);
     ownerVersion += 1;
     rerender();
@@ -4272,13 +4251,7 @@ describe('ChatPane', () => {
   it('changes execution permission during Plan without approving the pending plan', async () => {
     connectionState.currentMode = 'plan';
     connectionState.planExecutionMode = 'default';
-    pendingPermission = {
-      id: 'plan-approval',
-      toolName: 'exit_plan_mode',
-      toolKind: 'switch_mode',
-      options: [{ id: 'restore_previous', kind: 'allow_once' }],
-      content: [],
-    };
+    pendingPermission = planApproval('plan-approval');
     render();
     await act(async () => latestChatEditorProps.onSelectMode('yolo'));
     expect(setApprovalMode).not.toHaveBeenCalled();
@@ -4293,23 +4266,14 @@ describe('ChatPane', () => {
     async (command) => {
       connectionState.currentMode = 'plan';
       connectionState.planExecutionMode = 'yolo';
-      pendingPermission = {
-        id: 'plan-approval',
-        toolName: 'exit_plan_mode',
-        toolKind: 'switch_mode',
-        options: [{ id: 'restore_previous', kind: 'allow_once' }],
-        content: [],
-      };
+      pendingPermission = planApproval('plan-approval');
       const pendingHandoff = deferred<boolean>();
       respondToPermission.mockReturnValueOnce(pendingHandoff.promise);
       const onError = vi.fn();
       render({ onError });
       let submitted: void | Promise<void>;
       act(() => {
-        submitted = latestToolApprovalProps!.onConfirm(
-          'plan-approval',
-          'restore_previous',
-        );
+        submitted = confirmPlan();
       });
       expect(latestChatEditorProps.modeControlsDisabled).toBe(true);
 
@@ -4366,13 +4330,7 @@ describe('ChatPane', () => {
       ];
       connectionState.currentMode = 'plan';
       connectionState.planExecutionMode = 'yolo';
-      pendingPermission = {
-        id: 'plan-compress-gate',
-        toolName: 'exit_plan_mode',
-        toolKind: 'switch_mode',
-        options: [{ id: 'restore_previous', kind: 'allow_once' }],
-        content: [],
-      };
+      pendingPermission = planApproval('plan-compress-gate');
       let controls!: ContextUsageControls;
       const registerContextUsageControls = (value: ContextUsageControls) => {
         controls = value;
@@ -4495,11 +4453,7 @@ describe('ChatPane', () => {
 
   it("stages THIS pane's approval mode when one is picked and applies it on next prompt", async () => {
     render();
-    act(() =>
-      testid('pane-pick-mode')!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true }),
-      ),
-    );
+    act(() => testid('pane-pick-mode')!.click());
     expect(setApprovalMode).not.toHaveBeenCalled();
     expect(testid('pane-mode')?.textContent).toBe('yolo');
     expect(latestChatEditorProps.modePendingNextPrompt).toBe(true);
@@ -4558,11 +4512,7 @@ describe('ChatPane', () => {
     const onError = vi.fn();
     sendPrompt.mockRejectedValueOnce(new Error('mode switch failed'));
     render({ onError });
-    act(() => {
-      testid('pane-pick-mode')!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true }),
-      );
-    });
+    act(() => testid('pane-pick-mode')!.click());
     expect(onError).not.toHaveBeenCalled();
     expect(latestChatEditorProps.modePendingNextPrompt).toBe(true);
     await act(async () => {
@@ -5234,13 +5184,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
   it('releases ExitPlanMode handoff lock when respondToPermission returns false', async () => {
     connectionState.currentMode = 'plan';
     connectionState.planExecutionMode = 'yolo';
-    pendingPermission = {
-      id: 'plan-unapplied',
-      toolName: 'exit_plan_mode',
-      toolKind: 'switch_mode',
-      options: [{ id: 'restore_previous', kind: 'allow_once' }],
-      content: [],
-    };
+    pendingPermission = planApproval('plan-unapplied');
     respondToPermission.mockResolvedValueOnce(false);
     render();
     await act(async () => {
@@ -5258,13 +5202,6 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     const onError = vi.fn();
     connectionState.currentMode = 'plan';
     connectionState.planExecutionMode = 'yolo';
-    pendingPermission = {
-      id: 'plan-diag',
-      toolName: 'exit_plan_mode',
-      toolKind: 'switch_mode',
-      options: [{ id: 'restore_previous', kind: 'allow_once' }],
-      content: [],
-    };
     pendingPermission = {
       id: 'plan-diag',
       toolName: 'exit_plan_mode',
