@@ -179,9 +179,9 @@ returns much larger records. The reader therefore tracks restored serialized
 bytes when a page contains a restored envelope
 (`services/transcript-page-restored-budget.ts`): a backward page keeps its
 newest suffix, a forward page its oldest prefix, and an anchored page keeps the
-target record, so a physically small page cannot serialize past the workspace
-response cap and dead-end at 413. Pages without envelopes keep the legacy
-behavior unchanged.
+target record (dropping optional prefix before newer records that still fit),
+so a physically small page cannot serialize past the workspace response cap and
+dead-end at 413. Pages without envelopes keep the legacy behavior unchanged.
 
 ### Lossless guarantee
 
@@ -276,7 +276,7 @@ byte-exact with respect to everything the disk ever stored.
   (−57.4%); 1 517 / 4 230 records enveloped; all 1 517 round-trip losslessly.
 - Real session `dc315aa3` (926 MiB): `tool_result` lines 47.42 → 23.07 MiB
   (−51.4%); 1 135 / 4 516 records enveloped; all 1 135 round-trip losslessly.
-- Unit: 26 codec tests, 3 restored-page-budget tests, the fork re-slim and
+- Unit: 26 codec tests, 4 restored-page-budget tests, the fork re-slim and
   OpenTUI restore tests, plus recorder, reader, native-select, replay, insight
   and virtual-subagent suites — all pass. Mutations removing the inflate cap,
   breaking the multi-chunk base64 loop, removing restored-byte page budgeting,

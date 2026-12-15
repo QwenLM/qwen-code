@@ -138,14 +138,25 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
 ### 读侧
 
 `restoreToolResultDisplayEnvelope(record)` 在 `validateTranscriptRecord` 返回
-的记录上调用——这是唯一的 TS 校验咽喉点——并由两个裸 JSONL 展示消费者
-（`DataProcessor.ts` 与 `findToolCallMetrics`）显式调用。它解压并
-`JSON.parse` 回精确的原始展示。没有信封时返回同一记录引用（热路径零分配）。
-每个信封对象最多解压一次：还原结果以信封对象为键记忆化在模块级 `WeakMap`
-中，因为结构性流程（消息组列举与删除会对同一批裸记录对象多次运行
-`prepareTranscriptRecords`）从不读取展示。损坏的信封静默降级为缺失展示，而
-不是把信封对象泄漏给渲染器（同构编解码器避免依赖 Node 专属的
-`debugLogger`）。
+的记录上调用——这是唯一的 TS 校验咽喉点——并由三个裸 JSONL 展示消费者
+（`DataProcessor.ts`、`findToolCallMetrics` 与 OpenTUI 适配器）显式调用。它
+解压并 `JSON.parse` 回精确的原始展示。没有信封时返回同一记录引用（热路径零
+分配）。每个信封对象最多解压一次：还原结果以信封对象为键记忆化在模块级
+`WeakMap` 中，因为结构性流程（消息组列举与删除会对同一批裸记录对象多次运行
+`prepareTranscriptRecords`）从不读取展示。解压通过共享的有界输出缓冲区
+（`inflateSync` 配合 ceiling + 1 字节的 `out` 缓冲区）与解码前的 `data` 长度
+上限约束在写侧 4 MiB 上限内，因此伪造或损坏的载荷无法无界分配内存。损坏的
+信封降级为缺失展示，并通过 `validateTranscriptRecord` 的诊断通道报告非
+致命 `corrupt_tool_result_display` 诊断（warning，
+`affectsCompleteness: false`），而不是把信封对象泄漏给渲染器（同构编解码器
+避免本应为回调注入的 Node 专属 `debugLogger`）。
+
+分页选择按物理分片字节计预算，而还原信封会返回大得多的记录。因此当页内含
+已还原信封时，读取器按还原后的序列化字节计账
+（`services/transcript-page-restored-budget.ts`）：向后页保留最新后缀，向前页
+保留最旧前缀，锚定页保留目标记录（优先裁掉可选前缀而不丢弃目标之后仍能放下
+的记录），使物理上很小的页不会序列化超过工作区响应上限而在 413 死锁。未含
+信封的页保持旧行为不变。
 
 ### 无损保证
 
@@ -222,7 +233,7 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
   （−57.4%）；1 517 / 4 230 条记录被信封化；全部 1 517 条无损往返。
 - 真实会话 `dc315aa3`（926 MiB）：`tool_result` 行 47.42 → 23.07 MiB
   （−51.4%）；1 135 / 4 516 条记录被信封化；全部 1 135 条无损往返。
-- 单元：26 个编解码器测试、3 个还原分页预算测试、fork 再瘦身与 OpenTUI
+- 单元：26 个编解码器测试、4 个还原分页预算测试、fork 再瘦身与 OpenTUI
   还原测试，加上记录器、读取器、native-select、回放、洞察、虚拟子代理套件
   ——全部通过。移除解压上限、破坏 base64 多分块循环、移除分页还原字节预算、
   移除 fork 再瘦身四组变异均被测试杀死（4/4）。

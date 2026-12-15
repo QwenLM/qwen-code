@@ -277,14 +277,17 @@ export function restoreToolResultDisplayEnvelope<T extends object>(
   if (!isToolResultDisplayEnvelope(display)) return record;
 
   let restored: unknown;
+  let restoredOk = false;
   const cached = restoredDisplays.get(display);
   if (cached) {
     if (!cached.ok) options?.onCorruptEnvelope?.(cached.error);
+    restoredOk = cached.ok;
     restored = cached.ok ? cached.value : undefined;
   } else {
     const entry = decodeDisplayEnvelope(display);
     restoredDisplays.set(display, entry);
     if (!entry.ok) options?.onCorruptEnvelope?.(entry.error);
+    restoredOk = entry.ok;
     restored = entry.ok ? entry.value : undefined;
   }
 
@@ -292,6 +295,6 @@ export function restoreToolResultDisplayEnvelope<T extends object>(
     ...record,
     toolCallResult: { ...toolCallResult, resultDisplay: restored },
   } as T;
-  restoredRecordMarks.add(result);
+  if (restoredOk) restoredRecordMarks.add(result);
   return result;
 }

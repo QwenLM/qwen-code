@@ -69,7 +69,7 @@ export class RestoredPageBudgetTracker {
       }
       this.measureEntries();
       const bytes = serializedRecordBytes(record);
-      if (this.totalBytes + bytes > this.budget) {
+      if (!this.fitsWithPrefixTrim(bytes)) {
         this.trimmed = true;
         return false;
       }
@@ -78,7 +78,7 @@ export class RestoredPageBudgetTracker {
       return true;
     }
     const bytes = serializedRecordBytes(record);
-    if (this.totalBytes + bytes > this.budget) {
+    if (!this.fitsWithPrefixTrim(bytes)) {
       this.trimmed = true;
       return false;
     }
@@ -90,20 +90,13 @@ export class RestoredPageBudgetTracker {
   /**
    * For an anchored page the target record is mandatory; drop optional prefix
    * expansion from the front when the restored page is over budget without
-   * dropping the target itself.
+   * dropping the target itself or newer records that still fit once the
+   * prefix is gone.
    */
   finish(): void {
     if (this.anchorUuid === undefined) return;
     if (!this.measured && this.sawRestored) this.measureEntries();
-    while (
-      this.entries.length > 1 &&
-      this.entries[0]!.record.uuid !== this.anchorUuid &&
-      this.totalBytes > this.budget
-    ) {
-      const removed = this.entries.shift()!;
-      this.totalBytes -= removed.bytes;
-      this.trimmed = true;
-    }
+    if (this.measured) this.fitsWithPrefixTrim(0);
   }
 
   get records(): readonly ChatRecord[] {
@@ -112,6 +105,21 @@ export class RestoredPageBudgetTracker {
 
   get wasTrimmed(): boolean {
     return this.trimmed;
+  }
+
+  private fitsWithPrefixTrim(additionalBytes: number): boolean {
+    if (this.totalBytes + additionalBytes <= this.budget) return true;
+    if (this.anchorUuid === undefined) return false;
+    while (
+      this.entries.length > 1 &&
+      this.entries[0]!.record.uuid !== this.anchorUuid &&
+      this.totalBytes + additionalBytes > this.budget
+    ) {
+      const removed = this.entries.shift()!;
+      this.totalBytes -= removed.bytes;
+      this.trimmed = true;
+    }
+    return this.totalBytes + additionalBytes <= this.budget;
   }
 
   private measureEntries(): void {

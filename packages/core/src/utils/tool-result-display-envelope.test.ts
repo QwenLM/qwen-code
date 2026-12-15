@@ -11,6 +11,7 @@ import {
   isToolResultDisplayEnvelope,
   slimToolResultDisplay,
   restoreToolResultDisplayEnvelope,
+  wasToolResultDisplayRestored,
   TOOL_RESULT_DISPLAY_ENVELOPE_MIN_BYTES,
   TOOL_RESULT_DISPLAY_ENVELOPE_MAX_BYTES,
 } from './tool-result-display-envelope.js';
@@ -150,6 +151,7 @@ describe('restoreToolResultDisplayEnvelope', () => {
     expect(restored.toolCallResult.resultDisplay).toEqual(
       JSON.parse(JSON.stringify(display)),
     );
+    expect(wasToolResultDisplayRestored(restored)).toBe(true);
   });
 
   it('restores a shell display to its exact JSON representation', () => {
@@ -212,6 +214,7 @@ describe('restoreToolResultDisplayEnvelope', () => {
     const restored = restoreToolResultDisplayEnvelope(record);
     expect(restored.toolCallResult.resultDisplay).toBeUndefined();
     expect(restored.toolCallResult.status).toBe('success');
+    expect(wasToolResultDisplayRestored(restored)).toBe(false);
   });
 
   it('bounds inflation of an envelope that expands past the write ceiling', () => {

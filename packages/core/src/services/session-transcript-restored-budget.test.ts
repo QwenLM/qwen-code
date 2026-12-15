@@ -174,6 +174,112 @@ describe('restored-byte transcript page budget', () => {
     ).toBe(true);
   });
 
+  it('trims an anchored restored prefix without dropping records after the target', async () => {
+    resetSessionTranscriptIndexCacheForTest();
+    const timestamp = (seq: number) =>
+      new Date(BASE_MS + seq * 1000).toISOString();
+    const records = [
+      {
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId,
+        timestamp: timestamp(0),
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceDir,
+        version: '1.0.0',
+        message: { role: 'user', parts: [{ text: 'prompt' }] },
+      },
+      {
+        uuid: 'a1',
+        parentUuid: 'u1',
+        sessionId,
+        timestamp: timestamp(1),
+        type: 'assistant',
+        provenance: 'assistant_output',
+        cwd: workspaceDir,
+        version: '1.0.0',
+        message: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                name: 'run_shell_command',
+                id: 'call-1',
+                args: {},
+              },
+            },
+          ],
+        },
+        toolCallResult: slimToolResultDisplay({
+          callId: 'call-prefix',
+          status: 'success' as const,
+          resultDisplay: 'prefix-'.repeat(4000),
+        }),
+      },
+      {
+        uuid: 'uc1',
+        parentUuid: 'a1',
+        sessionId,
+        timestamp: timestamp(2),
+        type: 'user',
+        subtype: 'cron',
+        provenance: 'real_user',
+        cwd: workspaceDir,
+        version: '1.0.0',
+        systemPayload: { displayText: 'Scheduled review' },
+        message: {
+          role: 'user',
+          parts: [{ text: 'model schedule payload' }],
+        },
+      },
+      {
+        uuid: 'r1',
+        parentUuid: 'uc1',
+        sessionId,
+        timestamp: timestamp(3),
+        type: 'tool_result',
+        provenance: 'tool_result',
+        cwd: workspaceDir,
+        version: '1.0.0',
+        message: {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                name: 'run_shell_command',
+                id: 'call-1',
+                response: { output: 'ok' },
+              },
+            },
+          ],
+        },
+        toolCallResult: slimToolResultDisplay({
+          callId: 'call-1',
+          status: 'success' as const,
+          resultDisplay: 'result-'.repeat(1600),
+        }),
+      },
+    ];
+    await fs.writeFile(
+      reader.getSessionFilePath(sessionId),
+      records.map((record) => JSON.stringify(record)).join('\n') + '\n',
+    );
+    setSessionTranscriptExpandedPageBytesForTest(100_000);
+
+    const index = await reader.readTurnIndexPage(sessionId);
+    const page = await reader.readPage(sessionId, {
+      atRecordId: 'uc1',
+      snapshot: index.snapshot,
+      limit: 2,
+      maxBytes: 10_000,
+    });
+    expect(page.records.map((record) => record.uuid)).toEqual(['uc1', 'r1']);
+    expect(page.targetRecordId).toBe('uc1');
+    expect(serializedBytes(page.records)).toBeLessThanOrEqual(20_000);
+    expect(page.hasOlder).toBe(true);
+  });
+
   it('stops a forward page on restored bytes while returning the oldest prefix', async () => {
     const page = await reader.readPage(sessionId, {
       limit: 250,
