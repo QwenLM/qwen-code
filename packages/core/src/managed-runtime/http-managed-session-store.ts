@@ -1256,8 +1256,11 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   releaseCommitted(refs: readonly ManagedSessionDurableRef[]): void {
     for (const ref of refs) {
       const staged = this.staged.get(ref.resourceId);
-      if (staged?.nested !== undefined)
-        this.remember(staged.ref, staged.nested);
+      if (staged !== undefined) {
+        this.cached.set(staged.ref, staged.bytes);
+        if (staged.nested !== undefined)
+          this.remember(staged.ref, staged.nested);
+      }
       this.staged.delete(ref.resourceId);
     }
   }
