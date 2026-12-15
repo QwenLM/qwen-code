@@ -7,6 +7,7 @@
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
+  formatWorkflowErrorMessage,
   stringifyWorkflowResult,
   truncateWorkflowText,
 } from './workflow-result-format.js';
@@ -32,6 +33,63 @@ describe('workflow result formatting', () => {
         JSON.parse(stringifyWorkflowResult({ errors: [failure] }, pretty)),
       ).toEqual({ errors: ['Error: disk full'] });
     }
+  });
+
+  it('retains nested causes and AggregateError reasons across VM realms', () => {
+    const withCause: unknown = runInContext(
+      `new Error('outer', { cause: new Error('inner', { cause: new TypeError('root') }) })`,
+      createContext({}),
+    );
+    const causeText = stringifyWorkflowResult(withCause);
+    expect(causeText).toContain('Error: outer');
+    expect(causeText).toContain('Error: inner');
+    expect(causeText).toContain('TypeError: root');
+    expect(causeText).not.toMatch(/\n\s+at /);
+    const aggregate: unknown = runInContext(
+      `new AggregateError([new Error('first'), new Error('second')], 'batch')`,
+      createContext({}),
+    );
+    const aggregateText = stringifyWorkflowResult(aggregate);
+    expect(aggregateText).toContain('AggregateError: batch');
+    expect(aggregateText).toContain('Error: first');
+    expect(aggregateText).toContain('Error: second');
+    expect(aggregateText).not.toMatch(/\n\s+at /);
+  });
+
+  it('bounds cyclic, deep, and wide error graphs without stacks', () => {
+    const cyclic = new Error('loop');
+    (cyclic as Error & { cause?: unknown }).cause = cyclic;
+    const cyclicText = stringifyWorkflowResult(cyclic);
+    expect(cyclicText).toContain('Error: loop');
+    expect(cyclicText).toContain('[circular error]');
+    expect(cyclicText.length).toBeLessThan(500);
+    let deep = new Error('leaf');
+    for (let i = 0; i < 20; i++) {
+      deep = new Error(`level-${i}`, { cause: deep });
+    }
+    const deepText = stringifyWorkflowResult(deep);
+    expect(deepText).toContain('level-19');
+    expect(deepText).toContain('level-18');
+    expect(deepText).toContain('level-17');
+    expect(deepText).not.toContain('level-16');
+    const wide = new AggregateError(
+      Array.from({ length: 20 }, (_, i) => new Error(`inner-${i}`)),
+      'wide',
+    );
+    const wideText = stringifyWorkflowResult(wide);
+    expect(wideText).toContain('inner-4');
+    expect(wideText).not.toContain('inner-5');
+    expect(wideText).toContain('+15 more');
+  });
+
+  it('keeps ordinary extracted messages unchanged and appends nested reasons', () => {
+    expect(formatWorkflowErrorMessage(new Error('plain'))).toBe('plain');
+    expect(formatWorkflowErrorMessage('raw')).toBe('raw');
+    expect(
+      formatWorkflowErrorMessage(
+        new AggregateError([new Error('one')], 'outer'),
+      ),
+    ).toBe('outer (errors: Error: one)');
   });
 
   it('renders a messageless Error without its runtime stack', () => {

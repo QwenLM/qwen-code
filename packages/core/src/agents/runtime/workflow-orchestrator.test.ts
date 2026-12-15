@@ -2264,6 +2264,24 @@ describe('WorkflowOrchestrator failure-context preservation', () => {
     expect(wfErr.phases).toEqual(['plan', 'execute']);
     expect(wfErr.logs).toEqual(['starting', 'about to fail']);
   });
+
+  it.each([
+    [
+      `throw new Error('outer', { cause: new Error('inner cause') });`,
+      ['outer', 'inner cause'],
+    ],
+    [
+      `throw new AggregateError([new Error('first'), new Error('second')], 'batch failed');`,
+      ['batch failed', 'first', 'second'],
+    ],
+  ])('preserves nested VM error reasons: %s', async (script, expected) => {
+    const caught = (await rejectionOf(
+      runWf({ script }),
+    )) as WorkflowExecutionError;
+    expect(caught).toBeInstanceOf(WorkflowExecutionError);
+    for (const text of expected) expect(caught.message).toContain(text);
+    expect(caught.message).not.toMatch(/\n\s+at /);
+  });
 });
 
 describe('WorkflowOrchestrator schema preflight', () => {
