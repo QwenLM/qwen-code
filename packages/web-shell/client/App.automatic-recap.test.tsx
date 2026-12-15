@@ -291,7 +291,7 @@ describe('App automatic recap', () => {
     expect(getAutoRecap(container)).toBeNull();
   });
 
-  it('hides regeneration while session writes are blocked', async () => {
+  it('disables regeneration without hiding the card while session writes are blocked', async () => {
     const { recap, container, rerender } = await triggerAutoRecap();
     await act(async () => {
       recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
@@ -306,13 +306,22 @@ describe('App automatic recap', () => {
     try {
       rerender();
       await flush();
-      expect(regenerate()).toBeNull();
+      expect(getAutoRecap(container)).not.toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Copy"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Dismiss recap"]'),
+      ).not.toBeNull();
+      expect(regenerate()?.getAttribute('aria-disabled')).toBe('true');
+      act(() => regenerate()?.click());
+      expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
     } finally {
       mockConnection.loadingTranscript = false;
     }
     rerender();
     await flush();
-    expect(regenerate()).not.toBeNull();
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
   });
 
   it.each(['idle', 'responding'] as const)(

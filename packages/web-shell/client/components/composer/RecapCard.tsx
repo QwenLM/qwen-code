@@ -28,6 +28,7 @@ export interface RecapCardProps {
   recap: string;
   onDismiss: () => void;
   onRegenerate?: () => void;
+  regenerateDisabled?: boolean;
 }
 
 interface CopyState {
@@ -37,16 +38,21 @@ interface CopyState {
 
 const action = 'pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]';
 
-export function RecapCard({ recap, onDismiss, onRegenerate }: RecapCardProps) {
+export function RecapCard({
+  recap,
+  onDismiss,
+  onRegenerate,
+  regenerateDisabled = false,
+}: RecapCardProps) {
   const { t } = useI18n();
   const statusId = useId();
   const bodyRef = useRef<HTMLSpanElement>(null);
   const recapRef = useRef(recap);
-  recapRef.current = recap;
   const copyTokenRef = useRef(0);
   const [expanded, setExpanded] = useState(false);
   const [copyState, setCopyState] = useState<CopyState | null>(null);
   useLayoutEffect(() => {
+    recapRef.current = recap;
     copyTokenRef.current += 1;
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
     setExpanded(false);
@@ -54,7 +60,12 @@ export function RecapCard({ recap, onDismiss, onRegenerate }: RecapCardProps) {
   }, [recap]);
   useEffect(() => {
     if (copyState === null) return;
-    const timer = window.setTimeout(() => setCopyState(null), 2000);
+    const { token } = copyState;
+    const timer = window.setTimeout(
+      () =>
+        setCopyState((current) => (current?.token === token ? null : current)),
+      2000,
+    );
     return () => window.clearTimeout(timer);
   }, [copyState]);
   const copyLabel =
@@ -77,8 +88,11 @@ export function RecapCard({ recap, onDismiss, onRegenerate }: RecapCardProps) {
         : TriangleAlertIcon;
   const scrollExpandedBodyOnKey = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!expanded) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+      return;
     const body = bodyRef.current;
     if (!body || body.scrollHeight <= body.clientHeight) return;
+    const maxScroll = Math.max(body.scrollHeight - body.clientHeight, 0);
     const lineHeight =
       Number.parseFloat(window.getComputedStyle(body).lineHeight) || 20;
     const page = Math.max(body.clientHeight - lineHeight, lineHeight);
@@ -89,7 +103,7 @@ export function RecapCard({ recap, onDismiss, onRegenerate }: RecapCardProps) {
     }
     if (event.key === 'End') {
       event.preventDefault();
-      body.scrollTop = body.scrollHeight;
+      body.scrollTop = maxScroll;
       return;
     }
     const delta =
@@ -104,7 +118,7 @@ export function RecapCard({ recap, onDismiss, onRegenerate }: RecapCardProps) {
               : 0;
     if (delta === 0) return;
     event.preventDefault();
-    body.scrollTop += delta;
+    body.scrollTop = Math.min(Math.max(body.scrollTop + delta, 0), maxScroll);
   };
   return (
     <div className="flex min-w-0 items-center rounded-lg bg-muted/50 text-foreground">
@@ -130,7 +144,7 @@ export function RecapCard({ recap, onDismiss, onRegenerate }: RecapCardProps) {
         <span
           ref={bodyRef}
           aria-hidden="true"
-          className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${expanded ? 'max-h-[min(25dvh,12rem)] overflow-y-auto overscroll-contain whitespace-pre-wrap' : 'line-clamp-2'}`}
+          className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${expanded ? 'max-h-[min(25dvh,12rem,calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_8rem))] overflow-y-auto overscroll-contain whitespace-pre-wrap' : 'line-clamp-2'}`}
         >
           <strong>{t('recap.label')}:</strong> {recap}
         </span>
@@ -167,10 +181,13 @@ export function RecapCard({ recap, onDismiss, onRegenerate }: RecapCardProps) {
           type="button"
           variant="ghost"
           size="icon"
-          className={action}
+          className={regenerateDisabled ? `${action} opacity-50` : action}
           aria-label={t('recap.regenerate')}
+          aria-disabled={regenerateDisabled || undefined}
           title={t('recap.regenerate')}
-          onClick={onRegenerate}
+          onClick={() => {
+            if (!regenerateDisabled) onRegenerate();
+          }}
         >
           <RefreshCwIcon aria-hidden />
         </Button>

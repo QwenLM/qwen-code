@@ -18,11 +18,12 @@ conversation, where it stays after the user sends a new message.
   editable.
   Only an explicit `true` enables the automatic request. Keep the existing
   daemon capability, idle, absence, and transcript-activity checks.
-- Display the automatic recap as a single, truncated status line above the
-  composer. Give it a keyboard-accessible close button. Close it when the user
-  sends or queues a message, turns off automatic recap, switches conversations,
-  or clears the screen. Ignore an in-flight result if its request or session is
-  no longer current.
+- Display the automatic recap as a two-line expandable card above the
+  composer (see [web-shell-recap-s1.md](web-shell-recap-s1.md)) with
+  keyboard-accessible expand, copy, regenerate and close controls. Close it
+  when the user sends or queues a message, turns off automatic recap, switches
+  conversations, or clears the screen. Ignore an in-flight result if its
+  request or session is no longer current.
   The hint remains visible when the mobile composer is collapsed.
 - Keep the manual `/recap` command available regardless of the setting. It
   closes the automatic hint and shows the result in the transcript. A later

@@ -46,20 +46,19 @@ it('keeps the original nullable interface and resets on replacement', () => {
   render('First');
   expect(container.querySelector('[aria-label="Regenerate recap"]')).toBeNull();
   expect(container.querySelector('button [role="status"]')).toBeNull();
+  const status = container.querySelector('[role="status"]')!;
   const firstToggle = getToggle();
   expect(firstToggle.getAttribute('aria-expanded')).toBe('false');
-  expect(container.querySelector('[role="status"]')?.textContent).toBe(
-    'Recap: First',
-  );
+  expect(firstToggle.getAttribute('aria-labelledby')).toBe(status.id);
+  expect(status.textContent).toBe('Recap: First');
   act(() => firstToggle.click());
   expect(firstToggle.getAttribute('aria-expanded')).toBe('true');
   render('Second');
   expect(getToggle()).toBe(firstToggle);
   expect(firstToggle.textContent).toContain('Second');
   expect(firstToggle.getAttribute('aria-expanded')).toBe('false');
-  expect(container.querySelector('[role="status"]')?.textContent).toBe(
-    'Recap: Second',
-  );
+  expect(container.querySelector('[role="status"]')).toBe(status);
+  expect(status.textContent).toBe('Recap: Second');
 });
 
 it('resets its own disclosure and copy feedback when recap changes without remounting', async () => {
@@ -73,7 +72,11 @@ it('resets its own disclosure and copy feedback when recap changes without remou
     });
   render('First');
   const toggle = getToggle();
+  const body = toggle.querySelector<HTMLSpanElement>(
+    'span[aria-hidden="true"]',
+  )!;
   act(() => toggle.click());
+  body.scrollTop = 100;
   vi.mocked(writeClipboardText).mockResolvedValueOnce(undefined);
   await act(async () =>
     container
@@ -86,6 +89,7 @@ it('resets its own disclosure and copy feedback when recap changes without remou
   render('Second');
   expect(getToggle()).toBe(toggle);
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(body.scrollTop).toBe(0);
   expect(container.querySelector('button[aria-label="Copy"]')).not.toBeNull();
   expect(container.querySelector('[role="status"]')?.textContent).toBe(
     'Recap: Second',
@@ -147,11 +151,13 @@ it('copies the full text and supports retry without dispatching other actions', 
     .mockResolvedValueOnce(undefined);
   await act(async () => copy.click());
   expect(copy.title).toBe('Could not copy content');
+  expect(copy.getAttribute('aria-label')).toBe('Could not copy content');
   expect(container.querySelectorAll('[role="status"]')[1]?.textContent).toBe(
     'Could not copy content',
   );
   await act(async () => copy.click());
   expect(copy.title).toBe('Copied!');
+  expect(copy.getAttribute('aria-label')).toBe('Copied!');
   expect(container.querySelectorAll('[role="status"]')[1]?.textContent).toBe(
     'Copied!',
   );
@@ -212,19 +218,23 @@ it('scrolls the expanded body with keyboard keys', () => {
   const body = toggle.querySelector<HTMLSpanElement>(
     'span[aria-hidden="true"]',
   )!;
-  Object.defineProperty(body, 'clientHeight', {
-    value: 40,
-    configurable: true,
-  });
-  Object.defineProperty(body, 'scrollHeight', {
-    value: 400,
-    configurable: true,
-  });
-  const press = (key: string) => {
+  const setHeights = (clientHeight: number, scrollHeight: number) => {
+    Object.defineProperty(body, 'clientHeight', {
+      value: clientHeight,
+      configurable: true,
+    });
+    Object.defineProperty(body, 'scrollHeight', {
+      value: scrollHeight,
+      configurable: true,
+    });
+  };
+  setHeights(40, 400);
+  const press = (key: string, init: KeyboardEventInit = {}) => {
     const event = new KeyboardEvent('keydown', {
       key,
       bubbles: true,
       cancelable: true,
+      ...init,
     });
     act(() => toggle.dispatchEvent(event));
     return event;
@@ -233,20 +243,59 @@ it('scrolls the expanded body with keyboard keys', () => {
   expect(body.scrollTop).toBe(0);
   act(() => toggle.click());
   expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  setHeights(40, 40);
+  expect(press('ArrowDown').defaultPrevented).toBe(false);
+  expect(body.scrollTop).toBe(0);
+  setHeights(40, 400);
   expect(press('ArrowDown').defaultPrevented).toBe(true);
   expect(body.scrollTop).toBe(20);
   expect(press('PageDown').defaultPrevented).toBe(true);
   expect(body.scrollTop).toBe(40);
   expect(press('End').defaultPrevented).toBe(true);
-  expect(body.scrollTop).toBe(400);
+  expect(body.scrollTop).toBe(360);
+  expect(press('PageUp').defaultPrevented).toBe(true);
+  expect(body.scrollTop).toBe(340);
   expect(press('Home').defaultPrevented).toBe(true);
   expect(body.scrollTop).toBe(0);
   body.scrollTop = 100;
   expect(press('ArrowUp').defaultPrevented).toBe(true);
   expect(body.scrollTop).toBe(80);
+  expect(press('PageDown', { ctrlKey: true }).defaultPrevented).toBe(false);
+  expect(body.scrollTop).toBe(80);
   act(() => toggle.click());
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(body.scrollTop).toBe(0);
+});
+
+it('disables regeneration without removing the control', () => {
+  const onRegenerate = vi.fn();
+  const render = (regenerateDisabled: boolean) =>
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <RecapCard
+            recap="Text"
+            onDismiss={vi.fn()}
+            onRegenerate={onRegenerate}
+            regenerateDisabled={regenerateDisabled}
+          />
+        </I18nProvider>,
+      ),
+    );
+  render(true);
+  const button = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Regenerate recap"]',
+  )!;
+  expect(button.getAttribute('aria-disabled')).toBe('true');
+  act(() => button.click());
+  expect(onRegenerate).not.toHaveBeenCalled();
+  render(false);
+  expect(container.querySelector('button[aria-label="Regenerate recap"]')).toBe(
+    button,
+  );
+  expect(button.getAttribute('aria-disabled')).toBeNull();
+  act(() => button.click());
+  expect(onRegenerate).toHaveBeenCalledOnce();
 });
 
 it.each([
