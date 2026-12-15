@@ -2311,6 +2311,13 @@ button.livePendingSession:hover {
   text-align: start;
 }
 
+/* The filled position pill needs the same breathing room as the branch badge.
+   Its neighbour is the PR number (2px of inline padding, so 8px of ink) or,
+   without a PR, the branch badge (no padding, so exactly 6px). */
+.detailedRow .sessionStackBadge {
+  margin-inline-end: 3px;
+}
+
 @container (max-width: 70px) {
   .detailedRow .sessionWorktreeBadge > svg {
     display: none;
