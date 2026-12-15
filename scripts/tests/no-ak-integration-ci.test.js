@@ -263,6 +263,7 @@ describe('no-AK integration CI wiring', () => {
       './qwen-live-m2-permission.test.ts',
       './qwen-live-m2-steering.test.ts',
       './cli/_prompt-latency-policy.test.ts',
+      './cli/compress-cancel.test.ts',
       './cli/agent-loop-parity.test.ts',
       './cli/agent-loop-visibility.test.ts',
       './cli/acp-agent-loop-parity.test.ts',
