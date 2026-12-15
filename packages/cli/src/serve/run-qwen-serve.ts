@@ -54,7 +54,7 @@ import {
   walkWorkerAnchorPath,
   workerDialHost,
 } from './worker-tls-cert-chain.js';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from './ssh-workspace-store.js';
 import {
   acquireSessionScannerWorkerMode,
