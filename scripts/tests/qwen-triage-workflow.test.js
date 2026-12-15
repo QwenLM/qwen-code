@@ -8880,6 +8880,17 @@ describe('qwen-triage verify hardening round 2', () => {
       expect(webShell).toContain('`context.sessionId` and `request.model`');
     }
 
+    for (const [name, marker] of [
+      ['managed-agent', 'BOOT-INF/lib/*runtime-broker*.jar'],
+      ['daemon-rigs', 'QWEN_CLI_ENTRY'],
+      ['windows', 'windows-2022'],
+    ]) {
+      const referencePath = `.qwen/skills/verify-pr/references/${name}.md`;
+      expect(flat).toContain(`references/${name}.md`);
+      expect(existsSync(referencePath)).toBe(true);
+      expect(readFileSync(referencePath, 'utf8')).toContain(marker);
+    }
+
     // The Android recipe lives in a reference file the restored .qwen tree
     // carries, so the pointer must resolve.
     expect(flat).toContain('references/android.md');
@@ -8961,6 +8972,10 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(androidFlat).toContain('adb reverse');
     expect(androidFlat).toContain('odd offset');
     expect(androidFlat).toContain('Migration and persisted-state PRs');
+    expect(androidFlat).toContain('getprop ro.boot.qemu.avd_name');
+    expect(androidFlat).toContain('-no-window -gpu host -cores 4');
+    expect(androidFlat).toContain('svc power stayon true');
+    expect(androidFlat).toContain('adb shell "run-as <pkg> sh -c \'…\'"');
     expect(flat).toContain('**Migration and persisted-state PRs**');
     for (const doc of [verifySkill, androidRef]) {
       const expression = doc.match(/Search raw bytes with `([^`]+)`/)?.[1];
