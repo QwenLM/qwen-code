@@ -20,7 +20,9 @@ Gate shell mode on the daemon capability `session_shell_command`. The daemon App
 and ChatPane pass `shellModeEnabled` from the advertised features and set
 `oneShotShellMode: true` to match the Managed host. When the capability is
 absent (including older daemons that advertise no features), the composer hides
-the shell entry and keeps `!` as ordinary text.
+the shell entry and keeps `!` as ordinary text. The same capability boolean is
+threaded into the existing queued-prompt command classifier and pending-welcome
+prompt check so `!ls` stays insertable prose when shell commands are unsupported.
 
 Add a “Run command” entry to the desktop Add menu and align the mobile Add menu
 with the same terminal icon, action label, and one-line description, plus the
@@ -40,13 +42,22 @@ monospace font.
 Fix the input state machine:
 
 - Empty-input `Backspace` exits shell mode in both CodeMirror and the mobile
-  textarea.
-- Switching session or workspace resets shell mode to `false`.
+  textarea only after staged attachments and removable tags have been cleared.
+  `Escape` exits shell mode on both backends with a non-empty draft as well.
+- Switching session or workspace resets shell mode to `false`; materializing a
+  session id for an already-open draft does not reset it.
 - Mobile typing and paste mirror desktop entry: empty `!` (half-width or
   full-width after IME composition) enters shell mode without inserting the
-  bang; a single-line pasted command starting with `!` strips the bang and
-  enters shell mode; leading bangs typed or pasted while already in shell mode
-  are stripped instead of producing `!!cmd`.
+  bang; a single-line pasted command starting with `!` or `！` strips the bang
+  and enters shell mode; leading bangs typed or pasted while already in shell
+  mode are stripped instead of producing `!!cmd`; a select-all bang
+  replacement is swallowed without losing the draft.
+- A multi-line paste beginning with `!` stays ordinary prose in normal mode.
+  In shell mode its leading bang is stripped while the newlines are preserved;
+  the composer marks the submit as shell mode so the host dispatches the
+  multi-line command, while unmarked multi-line `!` drafts stay on the prompt
+  path. Shell submits with staged attachments are refused with a notice, and
+  ChatPane refuses shell submits while a turn is active.
 - The headless helper `shell-mode-input.ts` keeps the transitions pure and
   testable; `useComposerShellModeInput.ts` owns the DOM/CodeMirror wiring.
 
@@ -59,11 +70,12 @@ still use the controlled textarea contract and update the DOM value/caret in the
 same transition.
 
 This slice owns the composer entry, visual state, chip, menu alignment,
-capability gating, and input state machine only. Shell message rendering
-(`UserShellMessage`, `MessageItem`, `managed-session-messages`, and
-`packages/sdk-protocol`) belongs to slice S2; queued shell commands, prompt
-display, `useAtMentionMenu`, and history shortcuts belong to slice S3 and are
-not modified here.
+capability gating, input state machine, and the minimal capability-aware
+command classification for existing queued/welcome prompt surfaces. Shell
+message rendering (`UserShellMessage`, `MessageItem`,
+`managed-session-messages`, and `packages/sdk-protocol`) belongs to slice S2;
+queued shell command execution, new queue display features, `useAtMentionMenu`,
+and history shortcuts belong to slice S3 and are not added here.
 
 Affected files under `packages/web-shell/client` include `App.tsx`,
 `components/ChatPane.tsx`, `components/ChatEditor.tsx`,
@@ -86,9 +98,11 @@ suites within the file-size ratchet.
   exit state.
 - The chip shows the cwd tooltip and desktop exit hint, exits on click, hands
   focus off when unmounted, and carries the mobile 44px target marker.
-- Half-width and full-width `!`, leading-bang paste, double-bang prevention,
-  empty Backspace exit, session/workspace reset, and one-shot submission are
-  covered by focused unit and DOM tests.
+- Half-width and full-width `!`, leading-bang paste, shell-mode multi-line
+  paste, select-all bang handling, double-bang prevention, empty Backspace
+  (after attachment removal), Escape exit on both backends, session/workspace
+  reset, attachment refusal, and one-shot submission are covered by focused
+  unit and DOM tests.
 - `npm run build && npm run typecheck`, focused vitest, lint, i18n catalog
   checks, and the file-size guards pass. Real before/after screenshots are
   captured on desktop and mobile and attached to the PR.
