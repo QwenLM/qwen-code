@@ -12,6 +12,7 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import {
   applyRestoredSessionModel,
+  projectModelHistory,
   recordDaemonSessionModel,
   recordDaemonSessionModelFromConfig,
   restoreSessionModelThenAuthenticate,
@@ -43,6 +44,33 @@ function resolvedWhen(baseUrl: string) {
 }
 
 describe('session-model-persistence', () => {
+  it('matches only unique routes, never exposing the registered endpoints', () => {
+    const a = {
+      modelId: 'same',
+      authType: 'openai',
+      baseUrl: 'https://one.test',
+    };
+    const b = { ...a, baseUrl: 'https://two.test' };
+    const options = [a, b].map(({ modelId, authType, baseUrl }, i) => ({
+      modelId: `qwen-route:${i}`,
+      model: { id: modelId, authType, registryBaseUrl: baseUrl },
+    }));
+    const history = projectModelHistory(
+      [a, b, { ...a, baseUrl: undefined }, { ...a, isRuntime: true }],
+      options,
+    );
+    expect(history.map((row) => row.id)).toEqual([
+      'qwen-route:0',
+      'qwen-route:1',
+      undefined,
+      undefined,
+    ]);
+    expect(JSON.stringify(history)).not.toContain('.test');
+    expect(
+      projectModelHistory([a], [...options, ...options])[0].id,
+    ).toBeUndefined();
+  });
+
   it('records through ChatRecordingService', async () => {
     const recordSessionModel = vi.fn().mockResolvedValue(true);
     const config = {

@@ -5,6 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import { DaemonSessionClient } from '../../src/daemon/DaemonSessionClient.js';
 
 const baseUrl = 'http://127.0.0.1:3131';
 function clientWith(
@@ -129,10 +130,12 @@ describe('Subscription transport', () => {
   it('can switch a live session without saving defaults again', async () => {
     const { client, fetch } = clientWith(200, {});
     const modelId = 'qwen3.8-max(qwen-subscription)';
-    await client.setSessionModel('session', modelId);
-    await client.setSessionModel('session', modelId, undefined, {
-      persistDefault: false,
+    const session = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'session', workspaceCwd: '/demo', attached: true },
     });
+    await session.setModel(modelId);
+    await session.setModel(modelId, { persistDefault: false });
     expect(
       fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
     ).toEqual([

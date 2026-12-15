@@ -10,6 +10,50 @@ import {
 } from '../../test/daemon-session-actions';
 
 describe('model catalog refresh races', () => {
+  it('forwards a session-only return and reconciles the recorded history', async () => {
+    const h = createModelRefreshHarness();
+    const models = {
+      currentModelId: 'previous',
+      _meta: { modelHistory: [{ id: 'old-model' }, { id: 'previous' }] },
+    };
+    h.session.context.mockResolvedValueOnce({
+      ...h.context,
+      state: { models },
+    });
+    await h.actions.setModel('previous', { persistDefault: false });
+    expect(h.session.setModel).toHaveBeenCalledWith('previous', {
+      persistDefault: false,
+    });
+    expect(h.getConnection().context?.state.models).toEqual(models);
+  });
+
+  it('invalidates a previous selector when its endpoint disappeared but its name survived', async () => {
+    const h = createModelRefreshHarness();
+    const models = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model' }, { modelId: 'same' }],
+      _meta: { modelHistory: [{ name: 'same' }, { id: 'old-model' }] },
+    };
+    h.replaceConnection({
+      ...h.getConnection(),
+      context: {
+        ...h.context,
+        state: {
+          models: {
+            ...models,
+            _meta: { modelHistory: [{ id: 'same' }, { id: 'old-model' }] },
+          },
+        },
+      },
+    });
+    h.session.context.mockResolvedValueOnce({
+      ...h.context,
+      state: { models },
+    });
+    await h.actions.refreshModels();
+    expect(h.getConnection().context?.state.models).toEqual(models);
+  });
+
   it('keeps the old catalog and selection during a failed provider readback', async () => {
     const h = createModelRefreshHarness();
     h.replaceConnection({
@@ -87,9 +131,11 @@ describe('model catalog refresh races', () => {
     h.replaceConnection({
       ...h.getConnection(),
       workflowModeStatus: 'unsupported',
+      context: { ...h.context, state: {} },
     });
     h.context.state.models = {
-      currentModelId: 'new-default',
+      currentModelId: 'old-model',
+      _meta: { modelHistory: [{ name: 'gone' }, { id: 'old-model' }] },
       availableModels: [
         { modelId: 'old-model', contextLimit: 4096 },
         { modelId: 'new-model' },
@@ -120,6 +166,9 @@ describe('model catalog refresh races', () => {
       expect(h.getConnection().reasoning?.effort).toBe('low'),
     );
     expect(h.getConnection().models).toBe(refreshed.models);
+    expect(h.getConnection().context?.state.models).toEqual(
+      h.context.state.models,
+    );
     expect(h.getConnection().currentModel).toBe('old-model');
     expect(h.getConnection().contextWindow).toBe(4096);
   });

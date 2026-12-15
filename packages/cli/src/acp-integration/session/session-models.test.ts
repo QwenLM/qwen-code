@@ -323,7 +323,9 @@ describe('Session', () => {
         'security.auth.selectedType',
         AuthType.USE_OPENAI,
       );
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+      ).toEqual({
         modelId: 'qwen3-coder-plus',
         authType: AuthType.USE_OPENAI,
       });
@@ -438,8 +440,8 @@ describe('Session', () => {
             : { baseUrl },
         );
         expect(
-          mockChatRecordingService.recordSessionModel,
-        ).toHaveBeenCalledWith(expect.objectContaining({ authType }));
+          mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+        ).toMatchObject({ authType });
       },
     );
 
@@ -523,7 +525,9 @@ describe('Session', () => {
         modelId: `${snapshotId}(${AuthType.USE_OPENAI})`,
       });
 
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+      ).toEqual({
         modelId: snapshotId,
         authType: AuthType.USE_OPENAI,
         isRuntime: true,
@@ -618,7 +622,9 @@ describe('Session', () => {
           },
         },
       });
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+      ).toEqual({
         modelId: 'shared-model',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://two.example/v1',
@@ -806,10 +812,10 @@ describe('Session', () => {
         undefined,
       );
       expect(mockSettings.setValue).not.toHaveBeenCalled();
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
-        modelId: 'qwen3-coder-flash',
-        authType: AuthType.USE_OPENAI,
-      });
+      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith(
+        { modelId: 'qwen3-coder-flash', authType: AuthType.USE_OPENAI },
+        { modelId: 'qwen3-code-plus', authType: AuthType.USE_OPENAI },
+      );
     });
 
     it('clears only the live override for a non-persisting ACP model switch', async () => {
@@ -1339,7 +1345,9 @@ describe('Session', () => {
       ).resolves.toBeDefined();
 
       expect(state.live.reasoning).toBeUndefined();
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+      ).toEqual({
         modelId: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
       });
@@ -1454,11 +1462,8 @@ describe('Session', () => {
           expect(refreshSubscriptionModels).not.toHaveBeenCalled();
         }
         expect(
-          mockChatRecordingService.recordSessionModel,
-        ).toHaveBeenCalledWith({
-          modelId,
-          authType,
-        });
+          mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+        ).toEqual({ modelId, authType });
       },
     );
 

@@ -74,7 +74,18 @@ import {
 } from '../tools/tool-result-boundary-diagnostics.js';
 import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
 import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
-import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
+import {
+  appendModelHistory,
+  type ModelHistoryEntry,
+  isValidSessionModelPayload,
+  normalizeSessionModelPayload,
+  sessionModelPayloadsEqual,
+} from './session-model-history.js';
+export {
+  isValidSessionModelPayload,
+  normalizeSessionModelPayload,
+  sessionModelPayloadsEqual,
+};
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
 import {
@@ -637,6 +648,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
    * Contains enriched info (displayName, status, result, etc.) not in API format.
    */
   toolCallResult?: Partial<ToolCallResponseInfo> & { status?: Status };
+  previousSessionModel?: SessionModelRecordPayload;
 
   /**
    * Payload for records that need non-API metadata. For chat compression, this
@@ -948,46 +960,6 @@ export function sessionApprovalModePayloadsEqual(
   );
 }
 
-export function isValidSessionModelPayload(
-  payload: unknown,
-): payload is SessionModelRecordPayload {
-  const candidate = payload as SessionModelRecordPayload | null | undefined;
-  return (
-    typeof candidate?.modelId === 'string' &&
-    Boolean(candidate.modelId.trim()) &&
-    typeof candidate.authType === 'string' &&
-    Boolean(candidate.authType.trim())
-  );
-}
-
-export function normalizeSessionModelPayload(
-  payload: SessionModelRecordPayload,
-): SessionModelRecordPayload {
-  const normalized: SessionModelRecordPayload = {
-    modelId: stripRuntimeSnapshotPrefix(payload.modelId.trim()),
-    authType: payload.authType.trim(),
-  };
-  if (payload.baseUrl !== undefined) {
-    normalized.baseUrl = payload.baseUrl;
-  }
-  if (payload.isRuntime) {
-    normalized.isRuntime = true;
-  }
-  return normalized;
-}
-
-export function sessionModelPayloadsEqual(
-  a: SessionModelRecordPayload,
-  b: SessionModelRecordPayload,
-): boolean {
-  return (
-    a.modelId === b.modelId &&
-    a.authType === b.authType &&
-    (a.baseUrl ?? '') === (b.baseUrl ?? '') &&
-    Boolean(a.isRuntime) === Boolean(b.isRuntime)
-  );
-}
-
 /**
  * Stored payload for UI telemetry replay.
  */
@@ -1262,6 +1234,7 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   sourceType?: string;
   sourceId?: string;
   sessionModel?: SessionModelRecordPayload;
+  modelHistory?: ModelHistoryEntry[];
   sessionApprovalMode?: SessionApprovalModeRecordPayload;
   sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
 }
@@ -1395,6 +1368,11 @@ export class ChatRecordingService {
   private currentSourceId: string | undefined;
   /** Last-wins daemon session model binding, used to skip duplicate writes. */
   private currentSessionModel: SessionModelRecordPayload | undefined;
+  private modelHistory: ModelHistoryEntry[] = [];
+
+  getModelHistory(): readonly ModelHistoryEntry[] {
+    return this.modelHistory;
+  }
   private currentSessionWorkflowMode: boolean | undefined;
   /** Last-wins daemon session approval state, used to skip duplicate writes. */
   private currentSessionApprovalMode:
@@ -2529,6 +2507,7 @@ export class ChatRecordingService {
     this.currentSourceType = undefined;
     this.currentSourceId = undefined;
     this.currentSessionModel = undefined;
+    this.modelHistory = [];
     this.currentSessionApprovalMode = undefined;
     this.currentSessionWorkflowMode = undefined;
     this.activeBranchRecords = [];
@@ -2575,6 +2554,7 @@ export class ChatRecordingService {
         this.currentSourceId = payload?.sourceId;
       } else if (record.subtype === 'session_model') {
         if (isValidSessionModelPayload(record.systemPayload)) {
+          appendModelHistory(this.modelHistory, record);
           this.currentSessionModel = normalizeSessionModelPayload(
             record.systemPayload,
           );
@@ -2655,6 +2635,7 @@ export class ChatRecordingService {
     this.currentParentSessionId = state.parentSessionId;
     this.currentSourceType = state.sourceType;
     this.currentSourceId = state.sourceId;
+    this.modelHistory = state.modelHistory?.slice() ?? [];
     this.currentSessionModel = state.sessionModel
       ? normalizeSessionModelPayload(state.sessionModel)
       : undefined;
@@ -5483,6 +5464,7 @@ export class ChatRecordingService {
   /** Persist the daemon session's current model so load/resume can restore it. */
   async recordSessionModel(
     payload: SessionModelRecordPayload,
+    before?: SessionModelRecordPayload,
   ): Promise<boolean> {
     if (!isValidSessionModelPayload(payload)) {
       return false;
@@ -5499,6 +5481,9 @@ export class ChatRecordingService {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'session_model',
+        ...(before && !this.currentSessionModel
+          ? { previousSessionModel: normalizeSessionModelPayload(before) }
+          : {}),
         systemPayload: normalized,
       };
       // Assign before the awaited write so a rewind landing in the
@@ -5508,9 +5493,13 @@ export class ChatRecordingService {
       // otherwise skip the write.
       const previous = this.currentSessionModel;
       this.currentSessionModel = normalized;
+      const history = this.modelHistory;
+      this.modelHistory = history.slice();
+      appendModelHistory(this.modelHistory, record);
       try {
         await this.appendRecordStrict(record);
       } catch (error) {
+        this.modelHistory = history;
         this.currentSessionModel = previous;
         throw error;
       }

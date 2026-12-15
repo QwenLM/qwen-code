@@ -2602,16 +2602,22 @@ export function createDaemonSessionActions({
                 ...current,
                 providers,
                 models: models.models,
-                ...(readOnly && current.context
+                ...(current.context &&
+                priorModelMutation === modelMutationGeneration &&
+                (readOnly || current.currentModel === refreshed?.currentModel)
                   ? {
                       context: {
                         ...current.context,
                         state: {
                           ...current.context.state,
-                          _meta: {
-                            ...current.context.state._meta,
-                            authType: status.state._meta?.['authType'],
-                          },
+                          ...(readOnly
+                            ? {
+                                _meta: {
+                                  ...current.context.state._meta,
+                                  authType: status.state._meta?.['authType'],
+                                },
+                              }
+                            : {}),
                           models: status.state.models,
                         },
                       },
@@ -2698,7 +2704,7 @@ export function createDaemonSessionActions({
       }
     },
 
-    async setModel(modelId) {
+    async setModel(modelId, options) {
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -2709,7 +2715,9 @@ export function createDaemonSessionActions({
       try {
         const result = await trackSessionConfigMutation(
           session,
-          session.setModel(modelId),
+          options
+            ? session.setModel(modelId, options)
+            : session.setModel(modelId),
           'Set model timed out',
           undefined,
           false,

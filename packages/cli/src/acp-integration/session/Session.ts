@@ -15870,9 +15870,8 @@ export class Session implements SessionContext {
     }
     const parsed = resolvedRoute ?? parseAcpModelOption(rawModelId);
     const previousAuthType = this.config.getAuthType?.();
-    const previousModelId =
-      this.config.getActiveRuntimeModelSnapshot?.()?.id ??
-      this.config.getModel();
+    const previousSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
+    const previousModelId = previousSnapshot?.id ?? this.config.getModel();
     const previousBaseUrl = this.config.getCurrentModelRegistryBaseUrl?.();
     const selectedAuthType = parsed.authType ?? previousAuthType;
 
@@ -15976,16 +15975,30 @@ export class Session implements SessionContext {
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault,
     });
-    void recordDaemonSessionModel(this.config, {
-      modelId: isRuntime
-        ? (resolvedRoute?.modelId ?? parsed.modelId)
-        : effectiveModelId,
-      authType: effectiveAuthType,
-      ...(resolvedRoute && !isRuntime && resolvedRoute.baseUrl !== undefined
-        ? { baseUrl: resolvedRoute.baseUrl ?? '' }
-        : {}),
-      ...(isRuntime ? { isRuntime: true } : {}),
-    });
+    void recordDaemonSessionModel(
+      this.config,
+      {
+        modelId: isRuntime
+          ? (resolvedRoute?.modelId ?? parsed.modelId)
+          : effectiveModelId,
+        authType: effectiveAuthType,
+        ...(resolvedRoute && !isRuntime && resolvedRoute.baseUrl !== undefined
+          ? { baseUrl: resolvedRoute.baseUrl ?? '' }
+          : {}),
+        ...(isRuntime ? { isRuntime: true } : {}),
+      },
+      previousAuthType && previousModelId
+        ? {
+            modelId: previousModelId,
+            authType: previousAuthType,
+            ...(previousSnapshot
+              ? { isRuntime: true }
+              : typeof previousBaseUrl === 'string'
+                ? { baseUrl: previousBaseUrl }
+                : {}),
+          }
+        : undefined,
+    );
     const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
     const currentAcpModelId = getCurrentAcpModelId(
       buildAcpModelOptions(this.config.getAllConfiguredModels()),

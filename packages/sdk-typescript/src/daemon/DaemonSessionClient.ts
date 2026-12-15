@@ -1172,8 +1172,18 @@ export class DaemonSessionClient {
     );
   }
 
-  setModel(modelId: string): Promise<SetModelResult> {
-    return this.client.setSessionModel(this.sessionId, modelId, this.clientId);
+  setModel(
+    modelId: string,
+    options?: { persistDefault: false },
+  ): Promise<SetModelResult> {
+    return options
+      ? this.client.setSessionModel(
+          this.sessionId,
+          modelId,
+          this.clientId,
+          options,
+        )
+      : this.client.setSessionModel(this.sessionId, modelId, this.clientId);
   }
 
   /**

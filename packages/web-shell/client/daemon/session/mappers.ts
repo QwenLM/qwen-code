@@ -353,6 +353,12 @@ export function applySessionConfigContext(
       contextWindow: models?.contextWindow ?? current.contextWindow,
       context: {
         ...context,
+        ...(current.models !== modelsAtReadStart &&
+        current.context?.sessionId === context.sessionId
+          ? {
+              state: { ...context.state, models: current.context.state.models },
+            }
+          : {}),
         recovery: current.context?.recovery ?? context.recovery,
       },
     },

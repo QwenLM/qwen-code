@@ -3616,6 +3616,10 @@ describe('SessionTranscriptReader', () => {
       authType: 'openai',
       baseUrl: 'https://example.test/v1',
     });
+    expect(recording?.modelHistory?.map((row) => row.modelId)).toEqual([
+      'old-model',
+      'qwen3-coder-plus',
+    ]);
     expect(recording?.lastAssistantModel).toBe('other-turn-model');
   });
 

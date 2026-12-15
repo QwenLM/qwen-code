@@ -312,6 +312,7 @@ import {
 } from './components/ComposerTaskChips';
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
+import { DaemonModelHistory } from './components/SessionModelHistory';
 import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
 import { GoalEditDialog } from './components/dialogs/GoalEditDialog';
@@ -25002,8 +25003,12 @@ export function App({
     composerPlaceholders?.[composerPlaceholderState];
 
   const handleModelSelect = useCallback(
-    (modelId: string) => {
-      if (sessionWriteBlocked) return;
+    (modelId: string, sessionOnly = false) => {
+      if (
+        sessionWriteBlocked ||
+        (sessionOnly && !connectionRef.current.sessionId)
+      )
+        return;
       if (!connectionRef.current.sessionId) {
         selectWelcomeModel(modelId);
         return;
@@ -25015,8 +25020,10 @@ export function App({
       const owner = sessionOwnerGuard.capture();
       const modelActionToken = ++modelActionTokenRef.current;
       setModelActionBusy(true);
-      sessionActions
-        .setModel(modelId)
+      (sessionOnly
+        ? sessionActions.setModel(modelId, { persistDefault: false })
+        : sessionActions.setModel(modelId)
+      )
         .then(() => {
           if (!owner.isCurrent()) return;
           setPendingModel(modelId);
@@ -30675,6 +30682,17 @@ export function App({
                             />
                           )}
                         </div>
+                        {logicalSessionKey && connection.sessionId && (
+                          <DaemonModelHistory
+                            key={logicalSessionKey}
+                            connection={connection}
+                            models={availableModels.filter((model) => !unavailableModels?.some((row) => row.id === model.id))}
+                            disabled={sessionWriteBlocked || modelActionBusy || modelRefresh.refreshing || Boolean(modelRefresh.error) || connection.catchingUp || connection.status !== 'connected'}
+                            onBack={(id) => {
+                              if (connectionRef.current === connection) handleModelSelect(id, true);
+                            }}
+                          />
+                        )}
                         {(queuedPrompts.length > 0 ||
                           liveGoalSnapshot?.goal) && (
                           <ComposerStatusStack

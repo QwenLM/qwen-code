@@ -4248,6 +4248,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
 
   'model.setVision': 'Set Vision Model',
   'model.switch': 'Switch Model',
+  'model.history': 'Model history',
+  'model.back': 'Switch back',
+  'model.backHint': 'Switch back in this session only',
+  'model.historyUnavailable': 'Unavailable',
   'model.unknown': 'unknown',
   'resume.current': 'current',
   'resume.activePrompt': 'active prompt',

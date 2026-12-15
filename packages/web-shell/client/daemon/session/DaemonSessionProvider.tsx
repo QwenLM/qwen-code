@@ -4292,6 +4292,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               break;
             }
             if (event.type === 'replay_complete') replayingEvents = false;
+            if (
+              event.type === 'model_switched' &&
+              !replayingEvents &&
+              !(
+                activeWorkspaceScoped &&
+                isRecord(event.data) &&
+                event.data['subscriptionSignedOut'] === true
+              ) &&
+              event.originatorClientId !== activeSession.clientId
+            )
+              refreshConfig();
             requestInitialConfigRead();
             const configUpdate = getConfigOptionsUpdate(event);
             if (configUpdate && !replayingEvents && isConfigOwner()) {

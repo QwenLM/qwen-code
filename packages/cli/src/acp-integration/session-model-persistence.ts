@@ -19,6 +19,34 @@ import { selectSubscriptionModel } from '@qwen-code/qwen-code-core/qwen/subscrip
 import { RequestError } from '@agentclientprotocol/sdk';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
 
+export function projectModelHistory(
+  history: ReadonlyArray<SessionModelRecordPayload & { at?: string }>,
+  options: ReadonlyArray<{
+    modelId: string;
+    model: {
+      id: string;
+      authType: string;
+      isRuntimeModel?: boolean;
+      registryBaseUrl?: string | null;
+    };
+  }>,
+) {
+  return history.map(({ modelId, authType, isRuntime, baseUrl, at }) => {
+    const matches = options.filter(
+      ({ model }) =>
+        model.id === modelId &&
+        model.authType === authType &&
+        Boolean(model.isRuntimeModel) === Boolean(isRuntime) &&
+        (isRuntime || (model.registryBaseUrl ?? '') === (baseUrl ?? '')),
+    );
+    return {
+      at,
+      name: /^[\w.+-]{1,128}$/.test(modelId) ? modelId : undefined,
+      id: matches.length === 1 ? matches[0].modelId : undefined,
+    };
+  });
+}
+
 const debugLogger = createDebugLogger('SESSION_MODEL');
 const AUTH_TYPES = new Set<string>(Object.values(AuthType));
 
@@ -43,11 +71,13 @@ function registryHonoredBaseUrl(
 export async function recordDaemonSessionModel(
   config: Config,
   payload: SessionModelRecordPayload,
+  previous?: SessionModelRecordPayload,
 ): Promise<void> {
   const recording = config.getChatRecordingService?.();
   if (!recording?.recordSessionModel) return;
   try {
-    await recording.recordSessionModel(payload);
+    if (previous) await recording.recordSessionModel(payload, previous);
+    else await recording.recordSessionModel(payload);
   } catch (error) {
     debugLogger.debug('recordSessionModel failed', error);
   }

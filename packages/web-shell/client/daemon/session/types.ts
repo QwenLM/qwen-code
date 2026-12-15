@@ -664,7 +664,10 @@ export interface DaemonSessionActions {
     },
   ): Promise<SubmitPromptResult>;
   cancel(): Promise<void>;
-  setModel(modelId: string): Promise<SetModelResult>;
+  setModel(
+    modelId: string,
+    options?: { persistDefault: false },
+  ): Promise<SetModelResult>;
   refreshModels(
     beforeRefresh?: (target: {
       workspaceCwd: string;

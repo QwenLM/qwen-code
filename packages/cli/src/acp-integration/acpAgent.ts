@@ -406,7 +406,10 @@ import {
 } from './workspace-runtime-change.js';
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
-import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
+import {
+  projectModelHistory,
+  restoreSessionModelThenAuthenticate,
+} from './session-model-persistence.js';
 import {
   copyModelPreferences,
   getModelPreferenceKey,
@@ -19010,7 +19013,13 @@ class QwenAgent implements Agent {
       },
     }));
 
+    const history = config.getChatRecordingService?.()?.getModelHistory?.();
     return {
+      ...(history?.length
+        ? {
+            _meta: { modelHistory: projectModelHistory(history, modelOptions) },
+          }
+        : {}),
       currentModelId,
       availableModels: mappedAvailableModels,
     };

@@ -4026,6 +4026,10 @@ export const ZH: Messages = {
 
   'model.setVision': '设置视觉模型',
   'model.switch': '切换模型',
+  'model.history': '模型切换历史',
+  'model.back': '切回',
+  'model.backHint': '仅在此会话切回上一个模型',
+  'model.historyUnavailable': '不可用',
   'model.unknown': '未知',
   'resume.current': '当前',
   'resume.activePrompt': '正在运行',
