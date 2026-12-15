@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment node
-import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -414,7 +414,9 @@ process.on('SIGTERM', () => process.exit(0));
     const { activator } = await setup(1);
     const workspace = scope();
     const use = activator.activate(workspace);
-    await use.endpoint;
+    const { boot } = await use.endpoint;
+    const output = path.join(boot.outputRoot, 'result');
+    await writeFile(output, 'unfinished');
     try {
       await expect(
         activator.reloadWorkspace(workspace.runtime),
@@ -428,9 +430,18 @@ process.on('SIGTERM', () => process.exit(0));
       });
       await exitWorker();
       expect(activator.workspaceActivity(workspace.runtime)).toBe(0);
+      await expect(readFile(output, 'utf8')).resolves.toBe('unfinished');
+      await expect(
+        activator.reloadWorkspace(workspace.runtime),
+      ).rejects.toThrow('surviving pgids=[stub]');
+      activator.completeReload(workspace.runtime);
       const replacement = activator.activate(workspace);
       expect((await replacement.endpoint).boot.epoch).toBe(2);
       replacement.release('completed');
+      await expect(
+        activator.revokeWorkspace(workspace.runtime),
+      ).rejects.toThrow('surviving pgids=[stub]');
+      await replacement.exited;
       await expect(activator.close()).rejects.toThrow('surviving pgids=[stub]');
     } finally {
       active.splice(active.indexOf(activator), 1);
@@ -461,7 +472,7 @@ process.on('SIGTERM', () => process.exit(0));
   });
 
   it('preserves the registry shutdown aggregate after an earlier cleanup failure', async () => {
-    stubFailingTerminate();
+    const exitWorker = stubFailingTerminate();
     const { activator } = await setup(1);
     const workspace = scope();
     const use = activator.activate(workspace);
@@ -470,25 +481,24 @@ process.on('SIGTERM', () => process.exit(0));
       'surviving pgids=[stub]',
     );
     use.release('completed');
-    // The registry drains for real, then reports its own aggregate — the
-    // same shape a genuinely unterminatable tracked child produces.
+    // Let the fixture exit normally so a forced exit on Windows cannot
+    // cause the real shutdown to throw before the stub returns its error.
+    await exitWorker();
     const realShutdown = ProcessRegistry.prototype.shutdown;
+    const aggregate = new AggregateError(
+      [new Error('surviving pgids=[stub]')],
+      'ACP child process shutdown failed',
+    );
     const shutdownSpy = vi
       .spyOn(ProcessRegistry.prototype, 'shutdown')
       .mockImplementation(async function (this: ProcessRegistry) {
         await realShutdown.call(this);
-        throw new AggregateError(
-          [new Error('surviving pgids=[stub]')],
-          'ACP child process shutdown failed',
-        );
+        throw aggregate;
       });
     onTestFinished(() => shutdownSpy.mockRestore());
     // close() is the assertion, so keep the activator out of afterEach.
     active.splice(active.indexOf(activator), 1);
-    await expect(activator.close()).rejects.toBeInstanceOf(AggregateError);
-    await expect(activator.close()).rejects.toThrow(
-      'ACP child process shutdown failed',
-    );
+    await expect(activator.close()).rejects.toBe(aggregate);
   });
 
   it.each(['resolve', 'reject'])(
@@ -530,6 +540,35 @@ process.on('SIGTERM', () => process.exit(0));
     },
   );
 
+  it('waits for both generations when the replacement fails during revoke', async () => {
+    const { activator } = await setup(1);
+    const workspace = scope();
+    const first = activator.activate(workspace);
+    await first.endpoint;
+    const removal = pauseNextRemoval();
+    try {
+      first.beginOperation()(false);
+      first.release('cancelled');
+      await Promise.race([removal.started, first.exited]);
+      const replacement = activator.activate(workspace);
+      await replacement.endpoint;
+      const failure = new Error('replacement cleanup failed');
+      vi.mocked(rm).mockRejectedValueOnce(failure);
+      const revoke = activator.revokeWorkspace(workspace.runtime);
+      const settled = vi.fn();
+      void revoke.then(settled, settled);
+      await expect(replacement.exited).rejects.toBe(failure);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).not.toHaveBeenCalled();
+      removal.resolve();
+      await expect(revoke).rejects.toBe(failure);
+    } finally {
+      removal.resolve();
+      active.splice(active.indexOf(activator), 1);
+      await activator.close().catch(() => {});
+    }
+  });
+
   it('shares one stop when an abort listener releases the last use', async () => {
     const { activator } = await setup(1);
     const workspace = scope();
@@ -559,14 +598,23 @@ process.on('SIGTERM', () => process.exit(0));
           removal.reject(previous);
           await expect(revoke).rejects.toBe(previous);
         }
-        await activator.activate(scope('b')).endpoint;
+        const next = activator.activate(scope('b'));
+        await next.endpoint;
+        let nested: Promise<void> | undefined;
+        next.signal.addEventListener('abort', () => {
+          nested = activator.close();
+        });
         vi.mocked(rm).mockRejectedValueOnce(current);
         const closing = activator.close();
         if (state === 'pending') {
           removal.reject(previous);
           await expect(revoke).rejects.toBe(previous);
         }
-        await expect(closing).rejects.toBe(current);
+        await Promise.all([
+          expect(closing).rejects.toBe(current),
+          expect(nested).rejects.toBe(current),
+        ]);
+        expect(nested).toBe(closing);
       } finally {
         removal.resolve();
         active.splice(active.indexOf(activator), 1);

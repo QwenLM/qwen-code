@@ -10,6 +10,7 @@ import { setMaxListeners } from 'node:events';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  createDeferred,
   ProcessRegistry,
   ProcessExitError,
   type TrackedChildProcess,
@@ -90,6 +91,7 @@ export class LocalProcessRuntimeActivator {
   private readonly generations = new Map<string, Generation>();
   private readonly epochs = new Map<string, number>();
   private firstCleanupFailure?: unknown;
+  private readonly workspaceFailures = new WeakMap<WorkspaceRuntime, unknown>();
   private readonly pendingStops = new Map<Generation, Promise<void>>();
   private readonly draining = new Set<WorkspaceRuntime>();
   private readonly revoked = new Set<WorkspaceRuntime>();
@@ -282,29 +284,36 @@ export class LocalProcessRuntimeActivator {
     );
     const failure = results.find((result) => result.status === 'rejected');
     if (failure) throw failure.reason;
+    // Releasing the slot does not prove that the worker's output was removed.
+    if (this.workspaceFailures.has(runtime))
+      throw this.workspaceFailures.get(runtime);
   }
   close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
     this.closed = true;
-    this.closePromise ??= (async () => {
-      // Prefer failures from stops initiated by this close over older work.
-      const pending = [...this.pendingStops.values()];
-      const stops = [...this.generations.values()]
-        .filter((g) => !g.stop)
-        .map((g) =>
-          this.stop(
-            g,
-            new ManagedRuntimeReleasedError('Managed Runtime Gateway stopped.'),
-          ),
-        );
-      const results = await Promise.allSettled([...stops, ...pending]);
-      // A surviving child takes precedence over any output cleanup error.
-      await this.registry.shutdown();
-      const failure = results.find((result) => result.status === 'rejected');
-      if (failure) throw failure.reason;
-      if (this.firstCleanupFailure !== undefined)
-        throw this.firstCleanupFailure;
-    })();
+    // An abort listener can call close() synchronously during the first stop.
+    const closing = createDeferred<void>();
+    this.closePromise = closing.promise;
+    void this.closeWorkers().then(closing.resolve, closing.reject);
     return this.closePromise;
+  }
+  private async closeWorkers(): Promise<void> {
+    // Prefer failures from stops initiated by this close over older work.
+    const pending = [...this.pendingStops.values()];
+    const stops = [...this.generations.values()]
+      .filter((g) => !g.stop)
+      .map((g) =>
+        this.stop(
+          g,
+          new ManagedRuntimeReleasedError('Managed Runtime Gateway stopped.'),
+        ),
+      );
+    const results = await Promise.allSettled([...stops, ...pending]);
+    // A surviving child takes precedence over any output cleanup error.
+    await this.registry.shutdown();
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    if (this.firstCleanupFailure !== undefined) throw this.firstCleanupFailure;
   }
   killAllSync(): void {
     this.closed = true;
@@ -473,6 +482,7 @@ export class LocalProcessRuntimeActivator {
       g.resolveExit();
     })().catch((error) => {
       g.rejectExit(error);
+      this.workspaceFailures.set(g.scope.runtime, error);
       this.log(g, 'cleanup_failed');
       this.firstCleanupFailure ??= error;
       throw error;
