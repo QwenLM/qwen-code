@@ -149,11 +149,7 @@ function getEffectiveTrust(
   config: Config,
   options: ContextPreviewCollectOptions,
 ): boolean {
-  const configTrusted =
-    typeof config.isTrustedFolder === 'function'
-      ? config.isTrustedFolder() !== false
-      : true;
-  return (options.trusted ?? true) && configTrusted;
+  return options.trusted === true && config.isTrustedFolder?.() === true;
 }
 
 async function resolveAllowedSkillRoots(
@@ -174,7 +170,7 @@ async function resolveAllowedSkillRoots(
     const realProjectRoot =
       (await resolveRealIfExists(projectRoot)) ?? path.resolve(projectRoot);
     return {
-      roots: resolvedRoots,
+      roots: resolvedRoots.filter((root) => isSubpath(realProjectRoot, root)),
       labelFor: (realFile) => toPosixRelative(realProjectRoot, realFile),
     };
   }
@@ -278,7 +274,7 @@ async function collectSkillPreview(
       ? config.isSkillEnabled(skillConfig)
       : true);
 
-  if (!loaded && !availableEntry && !isEnabledSkill) {
+  if (skillConfig ? !isEnabledSkill : !availableEntry) {
     throw new ContextPreviewNotFoundError(
       `Skill "${name}" is not available in this session.`,
     );
@@ -304,7 +300,12 @@ async function collectSkillPreview(
       : undefined;
 
   let loadedBody: ServeContextPreviewSkillPayload['loadedBody'];
-  if (loadedRaw !== undefined) {
+  if (
+    loadedRaw !== undefined &&
+    effectiveTrusted &&
+    skillConfig &&
+    skillConfig.level !== 'bundled'
+  ) {
     if (hasDetectedSecrets(loadedRaw)) {
       loadedBody = {
         truncated: false,
@@ -558,27 +559,29 @@ function collectToolPreview(
     throw new ContextPreviewNotFoundError(`Tool "${name}" is not available.`);
   }
   const allTools = toolRegistry.getAllTools();
-  const tool = allTools.find((candidate) => candidate.name === name);
-  if (!tool) {
-    throw new ContextPreviewNotFoundError(
-      `Tool "${name}" is not registered in this session.`,
-    );
+  const matches = allTools.filter((candidate) => {
+    if (candidate instanceof DiscoveredMCPTool) {
+      return (
+        kind === 'mcp_tool' &&
+        `${candidate.serverName}__${candidate.serverToolName || candidate.name}` ===
+          name
+      );
+    }
+    return kind === 'builtin_tool' && candidate.name === name;
+  });
+  if (matches.length !== 1) {
+    throw new ContextPreviewNotFoundError('Tool definition unavailable.');
   }
+  const [tool] = matches;
   const isMcp = tool instanceof DiscoveredMCPTool;
-  if ((kind === 'mcp_tool') !== isMcp) {
-    throw new ContextPreviewNotFoundError(
-      `Tool "${name}" does not belong to category "${kind}".`,
-    );
-  }
 
   const declarations = toolRegistry.getFunctionDeclarations?.() ?? [];
   const decl = declarations.find((d) => d.name === tool.name);
-  const rawDescription = decl?.description ?? tool.description ?? '';
-  const rawSchemaCandidate =
-    decl?.parametersJsonSchema ??
-    decl?.parameters ??
-    tool.schema?.parametersJsonSchema ??
-    tool.schema?.parameters;
+  if (!decl || hasDetectedSecrets(JSON.stringify(decl))) {
+    throw new ContextPreviewNotFoundError('Tool definition unavailable.');
+  }
+  const rawDescription = decl.description ?? '';
+  const rawSchemaCandidate = decl.parametersJsonSchema ?? decl.parameters;
   const schemaObj =
     rawSchemaCandidate &&
     typeof rawSchemaCandidate === 'object' &&
@@ -586,28 +589,14 @@ function collectToolPreview(
       ? (rawSchemaCandidate as Record<string, unknown>)
       : null;
 
-  const parameters = extractParameterFields(schemaObj);
-  let boundedSchema: Record<string, unknown> | null = schemaObj;
-  let rawSchemaTruncated = false;
-  if (schemaObj) {
-    try {
-      const serialized = JSON.stringify(schemaObj);
-      if (Buffer.byteLength(serialized, 'utf8') > MAX_PREVIEW_TEXT_BYTES) {
-        boundedSchema = null;
-        rawSchemaTruncated = true;
-      }
-    } catch {
-      boundedSchema = null;
-      rawSchemaTruncated = true;
-    }
-  }
+  const rawSchemaTruncated =
+    Buffer.byteLength(JSON.stringify(schemaObj)) > MAX_PREVIEW_TEXT_BYTES;
+  const boundedSchema = rawSchemaTruncated ? null : schemaObj;
+  const parameters = extractParameterFields(boundedSchema);
 
   return {
     kind,
-    name: tool.name,
-    ...(tool.displayName && tool.displayName !== tool.name
-      ? { displayName: tool.displayName }
-      : {}),
+    name,
     evidence: 'declared_schema',
     ...(isMcp
       ? {
@@ -814,7 +803,8 @@ async function collectAutoMemoryPreview(
         file.relativePath,
         scope,
       );
-      const title = parsed?.title ?? file.relativePath;
+      if (!parsed || hasDetectedSecrets(file.relativePath)) continue;
+      const title = parsed.title;
       const description = parsed?.description || undefined;
       if (
         hasDetectedSecrets(title) ||
@@ -904,7 +894,10 @@ async function collectAutoMemoryPreview(
                 matched.relativePath,
                 requestedScope,
               );
-              const bodyText = parsed ? parsed.body : read.text;
+              if (!parsed || hasDetectedSecrets(matched.relativePath)) {
+                throw new Error('Unavailable memory topic');
+              }
+              const bodyText = parsed.body;
               selectedEntry = {
                 scope: requestedScope,
                 entryId: requestedEntry,

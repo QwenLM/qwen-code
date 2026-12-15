@@ -217,7 +217,7 @@ function LiveSkillsSection({
       (a, b) =>
         b.tokens + (b.bodyTokens ?? 0) - (a.tokens + (a.bodyTokens ?? 0)),
     );
-  const hasKnownLoadedState = skills.some(
+  const hasKnownLoadedState = skills.every(
     (skill) => typeof skill.loaded === 'boolean',
   );
   const loadedSkills = sortSkills(
@@ -257,7 +257,7 @@ function LiveSkillsSection({
   // Hosts that never report `loaded` (e.g. Managed) stay flat so we never
   // misclassify unknown loading state as "Description only".
   if (!hasKnownLoadedState) {
-    return <>{descriptionSkills.map(renderSkillRow)}</>;
+    return <>{sortSkills(skills).map(renderSkillRow)}</>;
   }
 
   const descriptionDefaultOpen =

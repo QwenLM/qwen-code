@@ -367,7 +367,7 @@ describe('context-preview-collector', () => {
       },
     };
     const mcpSchema = {
-      name: 'docs__search',
+      name: 'search',
       description: 'Search docs',
       parametersJsonSchema: {
         type: 'object',
@@ -381,7 +381,7 @@ describe('context-preview-collector', () => {
       DiscoveredMCPTool.prototype,
     ) as DiscoveredMCPTool;
     Object.assign(mcpTool, {
-      name: 'docs__search',
+      name: mcpSchema.name,
       displayName: 'search (docs MCP Server)',
       serverName: 'docs',
       serverToolName: 'search',
@@ -398,7 +398,7 @@ describe('context-preview-collector', () => {
         getTool: (n: string) =>
           n === 'read_file'
             ? builtinTool
-            : n === 'docs__search'
+            : n === mcpSchema.name
               ? mcpTool
               : undefined,
         getAllTools: () => [builtinTool, mcpTool],
@@ -453,6 +453,28 @@ describe('context-preview-collector', () => {
         name: 'read_file',
       }),
     ).rejects.toThrow(ContextPreviewNotFoundError);
+  });
+
+  it('withholds undeclared tools and secrets in parameter defaults', async () => {
+    const tool = { name: 'demo' };
+    const declaration = {
+      ...tool,
+      parameters: { properties: { key: { default: `ghp_${'a'.repeat(36)}` } } },
+    };
+    for (const declarations of [[], [declaration]]) {
+      const config = createMockConfig({
+        getToolRegistry: () => ({
+          getAllTools: () => [tool],
+          getFunctionDeclarations: () => declarations,
+        }),
+      });
+      await expect(
+        collectSessionContextPreview(config, 's', {
+          kind: 'builtin_tool',
+          name: 'demo',
+        }),
+      ).rejects.toThrow(ContextPreviewNotFoundError);
+    }
   });
 
   it('previews public auto-memory entries, omits protected prompt instructions, and redacts secrets', async () => {

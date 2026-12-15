@@ -122,7 +122,7 @@ export function ContextUsagePanel({
     ContextInspectorReader | undefined
   >(() => {
     if (inspectorReader) return inspectorReader;
-    if (source || canInspectContextPreview === false) return undefined;
+    if (source || !canInspectContextPreview) return undefined;
     if (!getContextPreview) return undefined;
     return {
       readPreview: (request, opts) => getContextPreview(request, opts),
@@ -437,14 +437,16 @@ export function ContextUsagePanel({
       ) : (
         <div className={styles.state}>{t('contextUsage.unavailable')}</div>
       )}
-      {activeInspectorReader && activeInspectTarget && (
-        <ContextInspectorPreviewDialog
-          sessionId={sessionId}
-          target={activeInspectTarget}
-          reader={activeInspectorReader}
-          onClose={() => setActiveInspectTarget(null)}
-        />
-      )}
+      {status?.sessionId === sessionId &&
+        activeInspectorReader &&
+        activeInspectTarget && (
+          <ContextInspectorPreviewDialog
+            sessionId={sessionId}
+            target={activeInspectTarget}
+            reader={activeInspectorReader}
+            onClose={() => setActiveInspectTarget(null)}
+          />
+        )}
     </div>
   );
 }

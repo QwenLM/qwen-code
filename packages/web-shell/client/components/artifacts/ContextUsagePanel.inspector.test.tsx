@@ -202,7 +202,11 @@ describe('ContextUsagePanel inspector integration (P0)', () => {
 
     const { container, rerender } = render(
       <I18nProvider language="en">
-        <ContextUsagePanel sessionId="sess-1" sessionActions={actions} />
+        <ContextUsagePanel
+          sessionId="sess-1"
+          sessionActions={actions}
+          canInspectContextPreview
+        />
       </I18nProvider>,
     );
 
@@ -311,6 +315,7 @@ describe('ContextUsagePanel inspector integration (P0)', () => {
       <I18nProvider language="en">
         <ContextUsagePanel
           sessionId="sess-1"
+          canInspectContextPreview
           sessionActions={
             {
               getContextUsage,
@@ -326,7 +331,11 @@ describe('ContextUsagePanel inspector integration (P0)', () => {
     // Switching sessions must close the preview dialog so sessions never share state
     rerender(
       <I18nProvider language="en">
-        <ContextUsagePanel sessionId="sess-2" sessionActions={actions} />
+        <ContextUsagePanel
+          sessionId="sess-2"
+          sessionActions={actions}
+          canInspectContextPreview
+        />
       </I18nProvider>,
     );
     await waitFor(() => {

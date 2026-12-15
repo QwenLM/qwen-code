@@ -169,12 +169,12 @@ function SkillPreviewView({
   payload: DaemonContextPreviewSkillPayload;
 }) {
   const { t } = useI18n();
-  const defaultTab: SkillTab = payload.loaded ? 'loaded' : 'description';
+  const defaultTab: SkillTab = payload.loadedBody ? 'loaded' : 'description';
   const [tab, setTab] = useState<SkillTab>(defaultTab);
 
   useEffect(() => {
-    setTab(payload.loaded ? 'loaded' : 'description');
-  }, [payload.name, payload.loaded]);
+    setTab(defaultTab);
+  }, [payload.name, defaultTab]);
 
   const activeEvidence: DaemonContextPreviewEvidenceSource =
     tab === 'loaded'
@@ -217,7 +217,7 @@ function SkillPreviewView({
       )}
 
       <div className={styles.tabs} role="tablist">
-        {payload.loaded && (
+        {payload.loadedBody && (
           <button
             type="button"
             role="tab"
@@ -671,16 +671,21 @@ export function ContextInspectorPreviewDialog({
       .readPreview(request, { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted) return;
+        if (
+          result.sessionId !== sessionId ||
+          result.preview.kind !== request.kind ||
+          ('name' in request &&
+            (!('name' in result.preview) ||
+              result.preview.name !== request.name))
+        ) {
+          throw new Error('Preview mismatch');
+        }
         setStatus(result);
         setLoading(false);
       })
-      .catch((err) => {
+      .catch(() => {
         if (controller.signal.aborted) return;
-        setError(
-          err instanceof Error && err.message
-            ? err.message
-            : loadErrorTextRef.current,
-        );
+        setError(loadErrorTextRef.current);
         setLoading(false);
       });
 
@@ -704,20 +709,24 @@ export function ContextInspectorPreviewDialog({
         )
         .then((result) => {
           if (controller.signal.aborted) return;
+          if (
+            result.sessionId !== sessionId ||
+            result.preview.kind !== 'auto_memory' ||
+            result.preview.selectedEntry?.scope !== scope ||
+            result.preview.selectedEntry.entryId !== entryId
+          ) {
+            throw new Error('Preview mismatch');
+          }
           setStatus(result);
           setLoadingEntry(false);
         })
-        .catch((err) => {
+        .catch(() => {
           if (controller.signal.aborted) return;
-          setEntryError(
-            err instanceof Error && err.message
-              ? err.message
-              : loadErrorTextRef.current,
-          );
+          setEntryError(loadErrorTextRef.current);
           setLoadingEntry(false);
         });
     },
-    [],
+    [sessionId],
   );
 
   const handleClearSelectedEntry = useCallback(() => {
