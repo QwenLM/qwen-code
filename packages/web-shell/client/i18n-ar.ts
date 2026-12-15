@@ -22,6 +22,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markd
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
+import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
 
 export const AR: Messages = {
@@ -48,5 +49,6 @@ export const AR: Messages = {
   ...OVERVIEW_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
+  ...MONITOR_MESSAGES_AR,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
 };

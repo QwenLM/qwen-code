@@ -16,6 +16,12 @@ import type {
 export interface DaemonStatusRequestOptions {
   /** Include `runtime.metrics` (`series` and `slowRoutes`). Defaults to `true`. */
   includeMetrics?: boolean;
+  /**
+   * Optional non-negative safe integer timestamp (ms). Returns only
+   * `runtime.metrics.series` buckets with `t > metricsSince`. Ignored when
+   * `detail === 'health'` or `includeMetrics === false`.
+   */
+  metricsSince?: number;
 }
 
 export function sessionSortCapability(
@@ -66,9 +72,18 @@ export function daemonStatusQuerySuffix(
   detail: DaemonStatusReportDetail = 'summary',
   options?: DaemonStatusRequestOptions,
 ): string {
+  if (detail === 'health') return '?detail=health';
   const params = new URLSearchParams();
   if (detail !== 'summary') params.set('detail', detail);
-  if (options?.includeMetrics === false) params.set('metrics', '0');
+  if (options?.includeMetrics === false) {
+    params.set('metrics', '0');
+  } else if (
+    options?.metricsSince !== undefined &&
+    Number.isSafeInteger(options.metricsSince) &&
+    options.metricsSince >= 0
+  ) {
+    params.set('metricsSince', String(options.metricsSince));
+  }
   const query = params.toString();
   return query ? `?${query}` : '';
 }
