@@ -22,6 +22,7 @@ function renderFooter(props: {
   const loadMore = vi.fn().mockResolvedValue({
     addedSessions: 0,
     addedTopLevel: 0,
+    addedTopLevelIds: [],
   });
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -75,6 +76,16 @@ describe('WorkspaceLoadMoreFooter', () => {
         button.textContent?.trim(),
       ),
     ).toEqual(['Load more']);
+  });
+
+  it('hides the error notice when there is no continuation cursor to retry', () => {
+    renderFooter({
+      previewLimited: false,
+      loadMoreError: 'network',
+      hasMore: false,
+    });
+    expect(container!.querySelector('[role="status"]')).toBeNull();
+    expect(container!.querySelector('button')).toBeNull();
   });
 
   it('shows the error notice above the retry button when the local preview is fully expanded', () => {

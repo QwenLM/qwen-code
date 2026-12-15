@@ -523,7 +523,31 @@ export function WorkspaceSection({
     scopeKey: `${workspace.cwd}\0${sortBy ?? ''}\0${sourceType ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
     reloadToken,
     flat: readOnly,
-    hidePinned: organizationEnabled && !searchActive,
+    hidePinned: excludePinned,
+    groupedReveal: {
+      getSections: () => [
+        ...(channelGroupEntries ?? []).map((entry) => ({
+          id: entry.group.id,
+          sessions: entry.group.sessions,
+        })),
+        ...(groupedColorEntries ?? []).map((entry) => ({
+          id: entry.id,
+          sessions: entry.sessions,
+        })),
+        ...(groupedSectionEntries ?? []).map((entry) => ({
+          id: `group:${entry.group.id}`,
+          sessions: entry.sessions,
+        })),
+        ...(groupedSessions?.scheduledSections ?? []).map((section) => ({
+          id: section.id,
+          sessions: section.sessions,
+        })),
+        ...(groupedSessions && ungroupedPreview
+          ? [{ id: 'ungrouped', sessions: groupedSessions.ungrouped }]
+          : []),
+      ],
+      setVisibleCounts: setGroupVisibleCounts,
+    },
   });
   const previousSessionsActiveRef = useRef(sessionsActive);
   const previousReadOnlyRef = useRef(readOnly);
@@ -1738,7 +1762,7 @@ export function WorkspaceSection({
           })}
         </>
       )}
-      {!searchActive && !loadError && pagedWorkspaceSessions.loadMoreError && (
+      {canShowLoadMoreServerPage && pagedWorkspaceSessions.loadMoreError && (
         <div className={styles.error} role="status">
           {t('sidebar.loadMoreFailed')}
         </div>

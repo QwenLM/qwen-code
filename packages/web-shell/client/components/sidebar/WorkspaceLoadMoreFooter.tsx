@@ -84,7 +84,7 @@ export function WorkspaceLoadMoreFooter({
   return (
     <>
       {children}
-      {pages.loadMoreError && (
+      {pages.hasMore && pages.loadMoreError && (
         <div className={errorClassName} role="status">
           {t('sidebar.loadMoreFailed')}
         </div>

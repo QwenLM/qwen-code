@@ -155,4 +155,29 @@ describe('session-list MAX_SESSION_PAGE_SIZE ceiling', () => {
     expect(page2.sessions).toHaveLength(10);
     expect(page2.nextCursor).toBeUndefined();
   });
+
+  it('returns up to 500 rows on the legacy persisted branch the sidebar drives', async () => {
+    const total = MAX_SESSION_PAGE_SIZE + 1;
+    await seedPersistedSessions(runtimeBaseDir, workspaceCwd, total);
+    const bridge = makeBridge([]);
+    const readOptions = { runtimeBaseDir };
+
+    const page1 = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 500, archiveState: 'active' },
+      readOptions,
+    );
+    expect(page1.sessions).toHaveLength(MAX_SESSION_PAGE_SIZE);
+    expect(page1.nextCursor).toEqual(expect.any(String));
+
+    const page2 = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 500, archiveState: 'active', cursor: page1.nextCursor },
+      readOptions,
+    );
+    expect(page2.sessions).toHaveLength(1);
+    expect(page2.nextCursor).toBeUndefined();
+  });
 });

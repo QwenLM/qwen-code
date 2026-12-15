@@ -12,6 +12,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import type { SessionCatalogQuery } from '../../session-catalog/session-catalog-store';
+import { SIDEBAR_SESSION_PREVIEW_LIMIT } from '../../constants/sessions';
 
 /**
  * Maximum number of server pages a single "Load more" click will walk when
@@ -22,7 +23,14 @@ export const MAX_AUTO_ADVANCE_PAGES = 5;
 export interface WorkspaceSessionLoadMoreResult {
   addedSessions: number;
   addedTopLevel: number;
+  addedTopLevelIds: string[];
 }
+
+const EMPTY_LOAD_MORE_RESULT: WorkspaceSessionLoadMoreResult = {
+  addedSessions: 0,
+  addedTopLevel: 0,
+  addedTopLevelIds: [],
+};
 
 export interface UseWorkspaceSessionPagesOptions {
   client: DaemonClient | null | undefined;
@@ -58,6 +66,24 @@ export interface UseWorkspaceSessionPagesOptions {
    * not count as newly revealed rows in the workspace body.
    */
   hidePinned?: boolean;
+  /**
+   * Grouped-view reveal hookup: after loadMore adds top-level rows, sections
+   * that gained them are expanded to their root count.
+   */
+  groupedReveal?: {
+    /** Return null while grouped sections are not renderable yet. */
+    getSections: () => readonly GroupedSessionRevealSection[] | null;
+    setVisibleCounts: (
+      updater: (
+        current: ReadonlyMap<string, number>,
+      ) => ReadonlyMap<string, number>,
+    ) => void;
+  };
+}
+
+export interface GroupedSessionRevealSection {
+  id: string;
+  sessions: readonly DaemonSessionSummary[];
 }
 
 export interface UseWorkspaceSessionPagesResult {
@@ -97,6 +123,23 @@ function defaultCountsAsTopLevelRow(
   );
 }
 
+function countSessionRoots(sessions: readonly DaemonSessionSummary[]): number {
+  const topLevelIds = new Set<string>();
+  let roots = 0;
+  for (const session of sessions) {
+    if (!session.parentSessionId) {
+      roots += 1;
+      topLevelIds.add(session.sessionId);
+    }
+  }
+  for (const session of sessions) {
+    if (session.parentSessionId && !topLevelIds.has(session.parentSessionId)) {
+      roots += 1;
+    }
+  }
+  return roots;
+}
+
 function normalizeWorkspaceSessions(
   sessions: readonly DaemonSessionSummary[],
   workspaceCwd: string,
@@ -134,6 +177,7 @@ interface WalkWorkspacePagesResult {
   cursor: string | undefined;
   pagesFetched: number;
   addedTopLevel: number;
+  topLevelIds: string[];
 }
 
 async function walkWorkspacePages({
@@ -154,6 +198,7 @@ async function walkWorkspacePages({
   let cursor: string | undefined = startCursor;
   let pagesFetched = 0;
   let addedTopLevel = 0;
+  const topLevelIds: string[] = [];
 
   const result = (
     status: WalkWorkspacePagesResult['status'],
@@ -165,6 +210,7 @@ async function walkWorkspacePages({
     cursor,
     pagesFetched,
     addedTopLevel,
+    topLevelIds,
   });
 
   try {
@@ -187,6 +233,7 @@ async function walkWorkspacePages({
         for (const session of batchNew) {
           if (countsAsTopLevelRow(session, knownIds)) {
             addedTopLevel += 1;
+            topLevelIds.push(session.sessionId);
           }
         }
       }
@@ -290,6 +337,7 @@ export function useWorkspaceSessionPages({
   reloadToken = 0,
   flat = false,
   hidePinned = false,
+  groupedReveal,
 }: UseWorkspaceSessionPagesOptions): UseWorkspaceSessionPagesResult {
   const routeKind = query?.routeKind ?? routeKindOption ?? 'legacy';
   const workspaceCwd = query?.workspaceCwd ?? workspaceCwdOption;
@@ -324,6 +372,9 @@ export function useWorkspaceSessionPages({
   );
   const countsAsTopLevelRowRef = useRef(countsAsTopLevelRow);
   countsAsTopLevelRowRef.current = countsAsTopLevelRow;
+  const groupedRevealRef = useRef(groupedReveal);
+  groupedRevealRef.current = groupedReveal;
+  const pendingGroupRevealRef = useRef<string[] | null>(null);
 
   const generationRef = useRef(0);
   const loadingMoreRef = useRef(false);
@@ -334,6 +385,7 @@ export function useWorkspaceSessionPages({
     generationRef.current += 1;
     loadingMoreRef.current = false;
     pendingReloadPagesRef.current = 0;
+    pendingGroupRevealRef.current = null;
     setState((current) =>
       current === INITIAL_STATE ? current : INITIAL_STATE,
     );
@@ -351,6 +403,7 @@ export function useWorkspaceSessionPages({
       generationRef.current += 1;
       loadingMoreRef.current = false;
       pendingReloadPagesRef.current = 0;
+      pendingGroupRevealRef.current = null;
     },
     [],
   );
@@ -450,11 +503,11 @@ export function useWorkspaceSessionPages({
         !canFetchWorkspacePage(client, routeKind) ||
         loadingMoreRef.current
       ) {
-        return { addedSessions: 0, addedTopLevel: 0 };
+        return EMPTY_LOAD_MORE_RESULT;
       }
       // A pending mutation reload owns the cursor chain until page 1 settles.
       if (pendingReloadPagesRef.current > 0 || firstPageLoadingRef.current) {
-        return { addedSessions: 0, addedTopLevel: 0 };
+        return EMPTY_LOAD_MORE_RESULT;
       }
 
       const current = stateRef.current;
@@ -462,7 +515,7 @@ export function useWorkspaceSessionPages({
         ? current.extraNextCursor
         : firstPageNextCursorRef.current;
       if (!startCursor) {
-        return { addedSessions: 0, addedTopLevel: 0 };
+        return EMPTY_LOAD_MORE_RESULT;
       }
 
       const generation = ++generationRef.current;
@@ -497,9 +550,12 @@ export function useWorkspaceSessionPages({
       });
 
       if (walk.status === 'cancelled') {
-        return { addedSessions: 0, addedTopLevel: 0 };
+        return EMPTY_LOAD_MORE_RESULT;
       }
       loadingMoreRef.current = false;
+      if (walk.topLevelIds.length > 0 && groupedRevealRef.current) {
+        pendingGroupRevealRef.current = walk.topLevelIds;
+      }
 
       if (walk.status === 'error') {
         setState((prev) => ({
@@ -517,6 +573,7 @@ export function useWorkspaceSessionPages({
         return {
           addedSessions: walk.sessions.length,
           addedTopLevel: walk.addedTopLevel,
+          addedTopLevelIds: walk.topLevelIds,
         };
       }
 
@@ -534,6 +591,7 @@ export function useWorkspaceSessionPages({
       return {
         addedSessions: walk.sessions.length,
         addedTopLevel: walk.addedTopLevel,
+        addedTopLevelIds: walk.topLevelIds,
       };
     }, [client, enabled, routeKind, workspaceCwd]);
 
@@ -557,13 +615,58 @@ export function useWorkspaceSessionPages({
     canFetchWorkspacePage(client, routeKind) &&
     Boolean(nextCursor);
 
+  const loadMoreError = hasMore ? scopedState.loadMoreError : undefined;
+
+  useEffect(() => {
+    if (hasMore) return;
+    setState((prev) =>
+      prev.loadMoreError === undefined
+        ? prev
+        : { ...prev, loadMoreError: undefined },
+    );
+  }, [hasMore]);
+
+  useEffect(() => {
+    const addedIds = pendingGroupRevealRef.current;
+    const reveal = groupedRevealRef.current;
+    if (!addedIds || addedIds.length === 0 || !reveal) return;
+    const sections = reveal.getSections();
+    if (sections === null) return;
+    pendingGroupRevealRef.current = null;
+    const idSet = new Set(addedIds);
+    const reveals = new Map<string, number>();
+    for (const section of sections) {
+      if (!section.sessions.some((session) => idSet.has(session.sessionId))) {
+        continue;
+      }
+      const rootCount = countSessionRoots(section.sessions);
+      reveals.set(
+        section.id,
+        Math.max(reveals.get(section.id) ?? 0, rootCount),
+      );
+    }
+    if (reveals.size === 0) return;
+    reveal.setVisibleCounts((current) => {
+      let changed = false;
+      const next = new Map(current);
+      for (const [sectionId, rootCount] of reveals) {
+        const previous = next.get(sectionId) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
+        if (rootCount > previous) {
+          next.set(sectionId, rootCount);
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  });
+
   return useMemo(
     () => ({
       sessions,
       nextCursor,
       hasMore,
       loadingMore: scopedState.loadingMore,
-      loadMoreError: scopedState.loadMoreError,
+      loadMoreError,
       loadMore,
       reset,
     }),
@@ -572,7 +675,7 @@ export function useWorkspaceSessionPages({
       nextCursor,
       hasMore,
       scopedState.loadingMore,
-      scopedState.loadMoreError,
+      loadMoreError,
       loadMore,
       reset,
     ],

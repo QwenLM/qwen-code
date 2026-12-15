@@ -1925,6 +1925,9 @@ export function WebShellSidebar({
     secondaryWorkspaceCwds.every((cwd) => liveStateWorkspaceCwdSet.has(cwd));
   const [workspaceSessionsReloadToken, setWorkspaceSessionsReloadToken] =
     useState(0);
+  const [primaryGroupVisibleCounts, setPrimaryGroupVisibleCounts] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
   const {
     sessions: primaryFirstPageSessions,
     loading,
@@ -1960,7 +1963,11 @@ export function WebShellSidebar({
     enabled: includePrimaryWorkspaceSessions,
     scopeKey: `${primaryWorkspaceCwd ?? ''}\0${requestSort ?? ''}\0${selectedSessionSource ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
     reloadToken: workspaceSessionsReloadToken,
-    hidePinned: organizationEnabled && selectedSessionSource !== 'channel',
+    hidePinned: selectedSessionSource !== 'channel',
+    groupedReveal: {
+      getSections: () => channelSessionSections ?? sessionSections,
+      setVisibleCounts: setPrimaryGroupVisibleCounts,
+    },
   });
   const {
     sessions,
@@ -2173,9 +2180,6 @@ export function WebShellSidebar({
     () => new Map<string, DaemonSessionSummary>(),
   );
   const [bulkWorking, setBulkWorking] = useState(false);
-  const [primaryGroupVisibleCounts, setPrimaryGroupVisibleCounts] = useState<
-    ReadonlyMap<string, number>
-  >(() => new Map());
   const setPrimaryGroupVisibleCount = useCallback(
     (sectionId: string, nextCount: number) => {
       setPrimaryGroupVisibleCounts((current) => {

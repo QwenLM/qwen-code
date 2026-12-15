@@ -14,6 +14,7 @@ import {
   useWorkspaceSessionPages,
   type UseWorkspaceSessionPagesOptions,
   type UseWorkspaceSessionPagesResult,
+  type WorkspaceSessionLoadMoreResult,
 } from './use-workspace-session-pages';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -161,11 +162,15 @@ describe('useWorkspaceSessionPages', () => {
     expect(hook.current.hasMore).toBe(true);
     expect(hook.current.nextCursor).toBe('c2');
 
-    let loadResult!: { addedSessions: number; addedTopLevel: number };
+    let loadResult!: WorkspaceSessionLoadMoreResult;
     await act(async () => {
       loadResult = await hook.current.loadMore();
     });
-    expect(loadResult).toEqual({ addedSessions: 2, addedTopLevel: 2 });
+    expect(loadResult).toEqual({
+      addedSessions: 2,
+      addedTopLevel: 2,
+      addedTopLevelIds: ['s3', 's4'],
+    });
     expect(listPage).toHaveBeenCalledWith({
       pageSize: 1000,
       archiveState: 'active',
@@ -243,6 +248,7 @@ describe('useWorkspaceSessionPages', () => {
       listWorkspaceSessionsPage: listPage,
     } as unknown as DaemonClient;
 
+    const revealedCounts: Array<number | undefined> = [];
     const hook = mountHook({
       client,
       routeKind: 'legacy',
@@ -252,15 +258,38 @@ describe('useWorkspaceSessionPages', () => {
       pageOptions: { pageSize: 1000, archiveState: 'active' },
       enabled: true,
       scopeKey: '/repo|legacy',
+      groupedReveal: {
+        getSections: () => [
+          {
+            id: 'section-1',
+            sessions: [
+              makeSession('p1'),
+              makeSession('p2'),
+              makeSession('p3'),
+              makeSession('p4'),
+              makeSession('p5'),
+              makeSession('p6'),
+            ],
+          },
+        ],
+        setVisibleCounts: (updater) => {
+          revealedCounts.push(updater(new Map()).get('section-1'));
+        },
+      },
     });
 
-    let result!: { addedSessions: number; addedTopLevel: number };
+    let result!: WorkspaceSessionLoadMoreResult;
     await act(async () => {
       result = await hook.current.loadMore();
     });
     expect(listPage).toHaveBeenCalledTimes(2);
     // p2 is the only new top-level root; sub-1, sub-2, sub-3 all nest under known parents.
-    expect(result).toEqual({ addedSessions: 4, addedTopLevel: 1 });
+    expect(result).toEqual({
+      addedSessions: 4,
+      addedTopLevel: 1,
+      addedTopLevelIds: ['p2'],
+    });
+    expect(revealedCounts).toEqual([6]);
     expect(hook.current.sessions.map((s) => s.sessionId)).toEqual([
       'p1',
       'sub-1',
@@ -562,14 +591,44 @@ describe('useWorkspaceSessionPages', () => {
       hidePinned: true,
     });
 
-    let res!: { addedSessions: number; addedTopLevel: number };
+    let res!: WorkspaceSessionLoadMoreResult;
     await act(async () => {
       res = await hook.current.loadMore();
     });
     // Page 2 had only a pinned session (skipped because hidePinned=true);
     // Page 3 had a child session that counts as top-level because flat=true.
     expect(listPage).toHaveBeenCalledTimes(2);
-    expect(res).toEqual({ addedSessions: 2, addedTopLevel: 1 });
+    expect(res).toEqual({
+      addedSessions: 2,
+      addedTopLevel: 1,
+      addedTopLevelIds: ['unpinned-child'],
+    });
+  });
+
+  it('clears loadMoreError when page 1 no longer offers a continuation cursor', async () => {
+    const listPage = vi.fn().mockRejectedValueOnce(new Error('boom'));
+    const client = {
+      workspaceByCwd: () => ({ listWorkspaceSessionsPage: listPage }),
+    } as unknown as DaemonClient;
+    const base: UseWorkspaceSessionPagesOptions = {
+      client,
+      routeKind: 'qualified',
+      workspaceCwd: '/repo',
+      firstPageSessions: [makeSession('s1')],
+      firstPageNextCursor: 'c2',
+      enabled: true,
+      scopeKey: '/repo|error-clear',
+    };
+    const hook = mountHook(base);
+    await act(async () => {
+      await hook.current.loadMore();
+    });
+    expect(hook.current.loadMoreError).toBe('boom');
+    expect(hook.current.hasMore).toBe(true);
+
+    hook.rerender({ ...base, firstPageNextCursor: undefined });
+    expect(hook.current.loadMoreError).toBeUndefined();
+    expect(hook.current.hasMore).toBe(false);
   });
 
   it('keeps the returned object identity stable across unrelated parent re-renders', () => {
@@ -638,11 +697,15 @@ describe('useWorkspaceSessionPages', () => {
     expect(listPage).toHaveBeenCalledTimes(2);
     expect(hook.current.loadingMore).toBe(true);
 
-    let blocked!: { addedSessions: number; addedTopLevel: number };
+    let blocked!: WorkspaceSessionLoadMoreResult;
     await act(async () => {
       blocked = await hook.current.loadMore();
     });
-    expect(blocked).toEqual({ addedSessions: 0, addedTopLevel: 0 });
+    expect(blocked).toEqual({
+      addedSessions: 0,
+      addedTopLevel: 0,
+      addedTopLevelIds: [],
+    });
     expect(listPage).toHaveBeenCalledTimes(2);
 
     await act(async () => {
@@ -696,11 +759,15 @@ describe('useWorkspaceSessionPages', () => {
 
     hook.rerender({ ...base, reloadToken: 1, firstPageLoading: true });
     expect(hook.current.loadingMore).toBe(true);
-    let blocked!: { addedSessions: number; addedTopLevel: number };
+    let blocked!: WorkspaceSessionLoadMoreResult;
     await act(async () => {
       blocked = await hook.current.loadMore();
     });
-    expect(blocked).toEqual({ addedSessions: 0, addedTopLevel: 0 });
+    expect(blocked).toEqual({
+      addedSessions: 0,
+      addedTopLevel: 0,
+      addedTopLevelIds: [],
+    });
     expect(listPage).toHaveBeenCalledTimes(1);
 
     await act(async () => {

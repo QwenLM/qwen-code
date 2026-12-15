@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonClient,
-  DaemonSessionGroupCatalog,
+  DaemonSessionGroup,
   DaemonSessionListPage,
   DaemonSessionListPageOptions,
   DaemonSessionSummary,
@@ -119,7 +119,7 @@ function makeWorkspace(): DaemonWorkspaceCapability {
   };
 }
 
-function makeClient(): DaemonClient {
+function makeClient(groups: DaemonSessionGroup[] = []): DaemonClient {
   return {
     workspaceByCwd: vi.fn(() => ({
       workspaceGit: vi.fn().mockResolvedValue(null),
@@ -133,7 +133,10 @@ function makeClient(): DaemonClient {
         .fn()
         .mockResolvedValue({ success: true, output: '' }),
       listWorkspaceSessionsPage: listWorkspaceSessionsPageMock,
-      listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+      listSessionGroups: vi.fn().mockResolvedValue({
+        groups,
+        colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
+      }),
     })),
   } as unknown as DaemonClient;
 }
@@ -161,37 +164,46 @@ afterEach(() => {
 function renderSection(options?: {
   language?: 'en' | 'zh-CN';
   organizationEnabled?: boolean;
-  sessionGroupCatalog?: DaemonSessionGroupCatalog;
+  sessionGroups?: DaemonSessionGroup[];
+  excludePinned?: boolean;
 }) {
-  const client = makeClient();
+  const client = makeClient(options?.sessionGroups);
   const workspace = makeWorkspace();
+  const buildElement = () => (
+    <I18nProvider language={options?.language ?? 'en'}>
+      <WorkspaceSection
+        workspace={workspace}
+        client={client}
+        reloadToken={0}
+        expanded={true}
+        onExpandedChange={() => {}}
+        untrustedLabel="Untrusted"
+        readOnlyLabel="Read only"
+        trustToOpenLabel="Trust"
+        noSessionsLabel="No sessions"
+        loadErrorLabel="Failed to load"
+        organizationEnabled={options?.organizationEnabled ?? false}
+        excludePinned={options?.excludePinned ?? false}
+        onNewSession={() => {}}
+        renderSession={(session) => (
+          <div data-testid={`row-${session.sessionId}`}>
+            {session.displayName}
+          </div>
+        )}
+      />
+    </I18nProvider>
+  );
   act(() => {
-    root.render(
-      <I18nProvider language={options?.language ?? 'en'}>
-        <WorkspaceSection
-          workspace={workspace}
-          client={client}
-          reloadToken={0}
-          expanded={true}
-          onExpandedChange={() => {}}
-          untrustedLabel="Untrusted"
-          readOnlyLabel="Read only"
-          trustToOpenLabel="Trust"
-          noSessionsLabel="No sessions"
-          loadErrorLabel="Failed to load"
-          organizationEnabled={options?.organizationEnabled ?? false}
-          sessionGroupCatalog={options?.sessionGroupCatalog}
-          onNewSession={() => {}}
-          renderSession={(session) => (
-            <div data-testid={`row-${session.sessionId}`}>
-              {session.displayName}
-            </div>
-          )}
-        />
-      </I18nProvider>,
-    );
+    root.render(buildElement());
   });
-  return { client };
+  return {
+    client,
+    rerender: () => {
+      act(() => {
+        root.render(buildElement());
+      });
+    },
+  };
 }
 
 function findButtonByText(text: string): HTMLButtonElement | undefined {
@@ -292,41 +304,93 @@ describe('WorkspaceSection cursor pagination', () => {
     expect(findButtonByText('加载更多')).toBeUndefined();
   });
 
-  it('shows workspace-level Load more in grouped mode and appends fetched sessions into groups', async () => {
-    catalogState.sessions = [
-      makeSession('g1-1', { groupId: 'grp-1' }),
-      makeSession('ungrouped-1'),
-    ];
+  it('shows workspace-level Load more in grouped mode and reveals new rows inside their group', async () => {
+    catalogState.sessions = Array.from({ length: 5 }, (_, i) =>
+      makeSession(`g1-${i + 1}`, { groupId: 'grp-1' }),
+    );
     catalogState.nextCursor = 'cursor-grouped-2';
     listWorkspaceSessionsPageMock.mockResolvedValueOnce({
-      sessions: [makeSession('g1-2', { groupId: 'grp-1' })],
+      sessions: [makeSession('g1-6', { groupId: 'grp-1' })],
       nextCursor: undefined,
     });
 
     renderSection({
       organizationEnabled: true,
-      sessionGroupCatalog: {
-        groups: [
-          {
-            id: 'grp-1',
-            name: 'PRs',
-            order: 0,
-            createdAt: '2026-12-15T00:00:00.000Z',
-            updatedAt: '2026-12-15T00:00:00.000Z',
-          },
-        ],
-      },
+      sessionGroups: [
+        {
+          id: 'grp-1',
+          name: 'PRs',
+          color: 'blue',
+          order: 0,
+          createdAt: '2026-12-15T00:00:00.000Z',
+          updatedAt: '2026-12-15T00:00:00.000Z',
+        },
+      ],
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(container.querySelector('[data-testid="row-g1-1"]')).not.toBeNull();
+    const group = container.querySelector('section[aria-label="PRs"]');
+    expect(group?.querySelector('[data-testid="row-g1-1"]')).not.toBeNull();
+    expect(group?.querySelector('[data-testid="row-g1-6"]')).toBeNull();
     const loadMoreBtn = findButtonByText('Load more');
     expect(loadMoreBtn).toBeTruthy();
 
     await act(async () => {
       loadMoreBtn!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const updatedGroup = container.querySelector('section[aria-label="PRs"]');
+    expect(
+      updatedGroup?.querySelector('[data-testid="row-g1-6"]'),
+    ).not.toBeNull();
+    expect(findButtonByText('Show 1 more')).toBeUndefined();
+    expect(findButtonByText('Load more')).toBeUndefined();
+  });
+
+  it('auto-advances past pages whose only new rows are hidden pinned sessions', async () => {
+    catalogState.sessions = [makeSession('p1-1')];
+    catalogState.nextCursor = 'cursor-pinned-2';
+    listWorkspaceSessionsPageMock
+      .mockResolvedValueOnce({
+        sessions: [makeSession('pin-2', { isPinned: true })],
+        nextCursor: 'cursor-unpinned-3',
+      })
+      .mockResolvedValueOnce({
+        sessions: [makeSession('p3-1')],
+        nextCursor: undefined,
+      });
+
+    renderSection({ excludePinned: true });
+
+    const loadMoreBtn = findButtonByText('Load more');
+    expect(loadMoreBtn).toBeTruthy();
+    await act(async () => {
+      loadMoreBtn!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(listWorkspaceSessionsPageMock).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-testid="row-pin-2"]')).toBeNull();
+    expect(container.querySelector('[data-testid="row-p3-1"]')).not.toBeNull();
+    expect(findButtonByText('Load more')).toBeUndefined();
+  });
+
+  it('hides the load-more error notice once page 1 no longer offers a continuation cursor', async () => {
+    catalogState.sessions = [makeSession('p1-1')];
+    catalogState.nextCursor = 'cursor-error-2';
+    listWorkspaceSessionsPageMock.mockRejectedValueOnce(new Error('502'));
+
+    const { rerender } = renderSection();
+    await act(async () => {
+      findButtonByText('Load more')!.click();
       await Promise.resolve();
     });
-    expect(container.querySelector('[data-testid="row-g1-2"]')).not.toBeNull();
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+
+    catalogState.nextCursor = undefined;
+    rerender();
+    expect(container.querySelector('[role="status"]')).toBeNull();
     expect(findButtonByText('Load more')).toBeUndefined();
   });
 

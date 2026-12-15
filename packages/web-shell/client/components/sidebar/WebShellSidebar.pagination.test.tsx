@@ -237,7 +237,7 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
     expect(findButtonByText('Load more')).toBeUndefined();
   });
 
-  it('appends fetched grouped sessions into their group and drops the footer on exhaustion', async () => {
+  it('appends fetched grouped sessions into their group, reveals them, and drops the footer on exhaustion', async () => {
     mocks.connection.capabilities = organizationCapabilities;
     mocks.workspace.capabilities = organizationCapabilities;
     mocks.workspaceActions.listSessionGroups.mockResolvedValue({
@@ -245,18 +245,21 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
         {
           id: 'grp-1',
           name: 'PRs',
+          color: 'blue',
           order: 0,
           createdAt: '2026-12-15T00:00:00.000Z',
           updatedAt: '2026-12-15T00:00:00.000Z',
         },
       ],
-      colorOptions: [],
+      colorOptions: ['red', 'blue'],
     });
-    mocks.active.sessions = [makeSession('g1-1', { groupId: 'grp-1' })];
+    mocks.active.sessions = Array.from({ length: 5 }, (_, i) =>
+      makeSession(`g1-${i + 1}`, { groupId: 'grp-1' }),
+    );
     mocks.active.data = mocks.active.sessions;
     mocks.active.nextCursor = 'grouped-cursor-2';
     mocks.workspace.client.listWorkspaceSessionsPage.mockResolvedValueOnce({
-      sessions: [makeSession('g1-2', { groupId: 'grp-1' })],
+      sessions: [makeSession('g1-6', { groupId: 'grp-1' })],
       nextCursor: undefined,
     });
 
@@ -289,6 +292,7 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
 
     const group = container.querySelector('section[aria-label="PRs"]');
     expect(group?.textContent).toContain('Primary g1-1');
+    expect(group?.textContent).not.toContain('Primary g1-6');
     const loadMoreBtn = findButtonByText('Load more');
     expect(loadMoreBtn).toBeTruthy();
 
@@ -298,7 +302,8 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
     });
 
     const updatedGroup = container.querySelector('section[aria-label="PRs"]');
-    expect(updatedGroup?.textContent).toContain('Primary g1-2');
+    expect(updatedGroup?.textContent).toContain('Primary g1-6');
+    expect(findButtonByText('Show 1 more')).toBeUndefined();
     expect(findButtonByText('Load more')).toBeUndefined();
   });
 });
