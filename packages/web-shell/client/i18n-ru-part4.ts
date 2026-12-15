@@ -518,6 +518,9 @@ export const RU_PART4: Record<
   'auth.step.apiKey': 'API Key',
   'auth.step.models': 'ID моделей',
   'auth.step.advanced': 'Расширенные настройки',
+  'auth.format': 'Формат API',
+  'auth.optionalAdvanced': 'Расширенные настройки (необязательно)',
+  'auth.reviewConfig': 'Проверить настройки',
   'auth.protocol.openai': 'Совместимый с OpenAI',
   'auth.protocol.openaiDesc':
     'Стандартный формат OpenAI API (самый распространённый)',
@@ -528,7 +531,8 @@ export const RU_PART4: Record<
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key не может быть пустым.',
-  'auth.baseUrlInvalid': 'Base URL должен начинаться с http:// или https://.',
+  'auth.baseUrlInvalid':
+    'Введите корректный URL HTTP или HTTPS без имени пользователя и пароля.',
   'auth.baseUrlPrompt': 'Введите API endpoint для этого протокола.',
   'auth.baseUrlRequired': 'Base URL не может быть пустым.',
   'auth.documentation': 'Документация',

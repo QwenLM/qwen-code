@@ -43,7 +43,6 @@ import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
-import { TRIAGE_MESSAGES_ZH } from './components/triage/triage-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1692,6 +1691,8 @@ export const ZH: Messages = {
   'markdownTable.closeRowDetailsAria': (v) => `收起第 ${v?.index ?? ''} 行详情`,
   'markdownTable.detailsHeader': '单行详情',
   'markdownTable.cellDialogTitle': '当前字段值',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `当前字段值 · ${v.column}` : '当前字段值',
   'markdownTable.copyCell': '复制',
   'markdownTable.close': '关闭',
   'markdownTable.actions': '操作',
@@ -3414,6 +3415,9 @@ export const ZH: Messages = {
   'auth.step.apiKey': 'API Key',
   'auth.step.models': '模型 ID',
   'auth.step.advanced': '高级配置',
+  'auth.format': '接口格式',
+  'auth.optionalAdvanced': '高级配置（可选）',
+  'auth.reviewConfig': '核对配置',
   'auth.protocol.openai': 'OpenAI 兼容',
   'auth.protocol.openaiDesc': '标准 OpenAI API 格式（最常用）',
   'auth.protocol.anthropic': 'Anthropic 兼容',
@@ -3423,7 +3427,7 @@ export const ZH: Messages = {
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key 不能为空。',
-  'auth.baseUrlInvalid': 'Base URL 必须以 http:// 或 https:// 开头。',
+  'auth.baseUrlInvalid': '请输入不含用户名和密码的有效 HTTP 或 HTTPS 地址。',
   'auth.baseUrlPrompt': '输入此协议的 API endpoint。',
   'auth.baseUrlRequired': 'Base URL 不能为空。',
   'auth.documentation': '文档',
@@ -4863,10 +4867,12 @@ export const ZH: Messages = {
   'welcome.changeModel': '(/model 切换)',
   'welcome.defaultModel': '未知模型',
   'sessionsOverview.current': '当前',
-  'sessionsOverview.empty': '暂无会话',
+  'sessionsOverview.empty': '发送消息开始会话，在这里查看会话状态。',
+  'changeOverview.emptyUncommitted':
+    '修改工作区文件后，刷新即可查看未提交的变更。',
   'sessionsOverview.loadFailed': '加载会话失败',
   'sessionsOverview.loading': '正在加载会话…',
-  'sessionsOverview.noData': '暂无数据',
+  'sessionsOverview.noData': '没有匹配的会话',
   'sessionsOverview.openInSplit': '分屏打开',
   'sessionsOverview.openInSplitHint': '在本窗口内并排显示选中的会话',
   'sessionsOverview.splitLimit': (v) =>
@@ -5567,11 +5573,18 @@ export const ZH: Messages = {
   'localControl.disabledHint':
     '本地控制未开启。请在设置中开启后，配对同一网络下的手机。',
   'localControl.openSettings': '打开设置',
+  'localControl.guide': '配置 HTTPS 和添加到主屏幕',
   'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
+  'welcome.explore': '了解项目',
+  'welcome.explorePrompt':
+    '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
+  'welcome.run': '如何运行',
+  'welcome.runPrompt':
+    '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
@@ -5609,5 +5622,4 @@ export const ZH: Messages = {
   ...WORKTREE_LOCK_MESSAGES_ZH,
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
-  ...TRIAGE_MESSAGES_ZH,
 };
