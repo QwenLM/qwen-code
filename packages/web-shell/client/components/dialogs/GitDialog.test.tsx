@@ -1317,4 +1317,98 @@ describe('GitDialog', () => {
       sessionTitle: 'Autofix PR #108',
     });
   });
+
+  it('keeps GitDialog open when starting Watch in the PRs tab, and closes when jumping to a linked session', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      pullRequests: [
+        {
+          number: 204,
+          title: 'Multi-PR triage item',
+          url: 'https://github.com/o/r/pull/204',
+          author: 'octocat',
+          headRefName: 'feat/triage',
+          state: 'open',
+          reviewDecision: 'changes_requested',
+          checks: 'failing',
+          updatedAt: Math.floor(Date.now() / 1000) - 60,
+        },
+      ],
+    });
+    listWorkspaceSessions.mockResolvedValue([
+      {
+        sessionId: 'sess-linked-204',
+        workspaceCwd: '/repo',
+        displayName: 'Triage PR 204',
+        prs: [
+          {
+            number: 204,
+            url: 'https://github.com/o/r/pull/204',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    mockState.capabilities = { features: ['workspace_github_prs'] };
+
+    const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const onOpenSession = vi.fn();
+    const onClose = vi.fn();
+    const autofixCtx: AutofixPrContextValue = {
+      watchIndex: new Map(),
+      lists: new Map(),
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession,
+      startInSession: vi.fn().mockResolvedValue(undefined),
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={autofixCtx}>
+            <GitDialog
+              workspaceCwd="/repo"
+              initialView="prs"
+              sessionId="sess-active"
+              onOpenSession={onOpenSession}
+              onClose={onClose}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    // Starting Watch from the PRs list must NOT close GitDialog.
+    const watchBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="autofix-pr-action"]',
+    );
+    expect(watchBtn).toBeTruthy();
+    await act(async () => {
+      watchBtn!.click();
+      await Promise.resolve();
+    });
+    expect(startInNewSession).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Jumping to a linked session DOES close GitDialog and open that session.
+    const linkedBadge = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-pr-linked-session-204"]',
+    );
+    expect(linkedBadge).toBeTruthy();
+    await act(async () => {
+      linkedBadge!.click();
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onOpenSession).toHaveBeenCalledWith('sess-linked-204');
+  });
 });

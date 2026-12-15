@@ -42,12 +42,31 @@ function daemonErrorCode(error: unknown): unknown {
     : undefined;
 }
 
+function isUnsupportedResolveError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { status?: unknown; body?: unknown };
+  const body =
+    record.body && typeof record.body === 'object'
+      ? (record.body as { status?: unknown; code?: unknown })
+      : undefined;
+  const status =
+    typeof record.status === 'number'
+      ? record.status
+      : typeof body?.status === 'number'
+        ? body.status
+        : undefined;
+  if (status === 404 || status === 405 || status === 501) return true;
+  const code = typeof body?.code === 'string' ? body.code : undefined;
+  return code === 'not_found' || code === 'unsupported';
+}
+
 /**
  * Supplementary PR registration: binds an existing PR the automatic paths
  * missed. A URL binds normalized to its canonical /pull/<N> spelling (the
- * daemon's refresh sweep resolves its state); a bare number or #N resolves
- * through the workspace's open-PR list, so a number outside that list
- * (merged/closed or beyond the list cap) asks for the URL.
+ * daemon's refresh sweep resolves its state); a bare number or #N prefers
+ * `workspaceGitHubResolvePullRequest` (supporting any open/merged/closed PR
+ * beyond the 30-item list cap) and falls back to the cached open-PR list
+ * when speaking to an older daemon without the resolve route.
  */
 export function BindSessionPrDialog({
   workspaceCwd,
@@ -64,6 +83,7 @@ export function BindSessionPrDialog({
   const [prList, setPrList] = useState<DaemonGitHubPullRequestList | null>(
     null,
   );
+  const resolveUnsupportedRef = useRef(false);
   // A cancelled dialog must not submit the in-flight resolution: the
   // parent's guard reads a closure-captured target and runs unconditionally,
   // so the liveness check lives here, after every await.
@@ -91,19 +111,74 @@ export function BindSessionPrDialog({
     }
     const number = Number(input);
 
-    let list = prList;
-    if (!list) {
-      // A cwd-less legacy session has no workspace PR list to resolve
-      // against; asking for the URL beats a request no route resolves.
-      if (!workspaceCwd) {
+    // A cwd-less legacy session has no workspace PR routes to resolve
+    // against; asking for the URL beats a request no route resolves.
+    if (!workspaceCwd) {
+      setLocalError(t('sessionsOverview.bindPrListFailed'));
+      return;
+    }
+
+    const ws = client.workspaceByCwd(workspaceCwd);
+    const canResolve =
+      !resolveUnsupportedRef.current &&
+      typeof ws.workspaceGitHubResolvePullRequest === 'function';
+
+    if (canResolve) {
+      setResolving(true);
+      let fallbackToList = false;
+      try {
+        const resolved = await ws.workspaceGitHubResolvePullRequest(
+          String(number),
+        );
+        if (!aliveRef.current) return;
+        if (resolved.status === 'pr') {
+          const resolvedCanonical = canonicalPrUrl(resolved.url);
+          if (!resolvedCanonical) {
+            setLocalError(t('sessionsOverview.bindPrListFailed'));
+            return;
+          }
+          onSubmit({
+            number: resolvedCanonical.number,
+            url: resolvedCanonical.url,
+            state: resolved.state,
+          });
+          return;
+        }
+        if (resolved.reason === 'unavailable') {
+          setLocalError(t('githubPrs.cliUnavailable'));
+          return;
+        }
+        if (resolved.reason === 'failed') {
+          setLocalError(
+            t('sessionsOverview.bindPrNotInList', { number: String(number) }),
+          );
+          return;
+        }
         setLocalError(t('sessionsOverview.bindPrListFailed'));
         return;
+      } catch (err) {
+        if (!aliveRef.current) return;
+        if (isUnsupportedResolveError(err)) {
+          resolveUnsupportedRef.current = true;
+          fallbackToList = true;
+        } else {
+          setLocalError(
+            daemonErrorCode(err) === 'github_cli_unavailable'
+              ? t('githubPrs.cliUnavailable')
+              : t('sessionsOverview.bindPrListFailed'),
+          );
+          return;
+        }
+      } finally {
+        if (aliveRef.current && !fallbackToList) setResolving(false);
       }
+    }
+
+    let list = prList;
+    if (!list) {
       setResolving(true);
       try {
-        list = await client
-          .workspaceByCwd(workspaceCwd)
-          .workspaceGitHubPullRequests();
+        list = await ws.workspaceGitHubPullRequests();
         if (!aliveRef.current) return;
         setPrList(list);
       } catch (err) {
@@ -118,6 +193,8 @@ export function BindSessionPrDialog({
       } finally {
         if (aliveRef.current) setResolving(false);
       }
+    } else if (aliveRef.current) {
+      setResolving(false);
     }
     if (!aliveRef.current) return;
     if (!list.available) {
