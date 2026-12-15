@@ -190,7 +190,7 @@ class ManagedSchemaCatalogTest {
                 }
                 Connection connection = mariaDb(data, product, 1, 1);
                 SQLException error = assertThrows(SQLException.class,
-                        () -> ManagedSchemaCatalog.validate(connection, ManagedSchema.ddl()));
+                        () -> ManagedSchema.validate(connection));
                 assertTrue(error.getMessage().contains("requires InnoDB: MA_TENANT_GUARD"),
                         error.getMessage());
             }

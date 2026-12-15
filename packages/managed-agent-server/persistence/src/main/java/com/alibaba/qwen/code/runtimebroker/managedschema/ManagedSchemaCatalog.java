@@ -6,7 +6,6 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.ParsedDdl;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.TableSpec;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.UniqueKeySpec;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -193,10 +192,6 @@ final class ManagedSchemaCatalog {
             throw new SQLException(
                     "Managed schema contains unexpected tables before migration: " + unexpected);
         }
-    }
-
-    static void validate(Connection connection, String ddl) throws SQLException {
-        validate(connection, ManagedSchemaDdlParser.parse(ddl), ManagedSchemaContract.TABLES);
     }
 
     static void validate(
