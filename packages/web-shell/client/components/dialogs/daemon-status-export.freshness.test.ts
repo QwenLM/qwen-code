@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { DaemonDiskSpaceMountSnapshot } from '@qwen-code/web-shell';
+import type {
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
+} from '@qwen-code/web-shell';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
 import {
   ENGLISH_FRESHNESS_LABELS,
@@ -282,10 +285,10 @@ describe('daemon-status-export disk freshness', () => {
     const t1 = t0 + 30_000;
     const iso0 = '2026-12-10T09:59:59.000Z';
     const iso1 = '2026-12-10T10:00:29.000Z';
-    const render = (disk: Record<string, unknown>) =>
+    const render = (disk: DaemonDiskSpaceSnapshot) =>
       formatDaemonDiagnosticsSummary({
         report: makeSummaryReport({
-          runtime: { ...base.runtime, diskSpace: disk as never },
+          runtime: { ...base.runtime, diskSpace: disk },
         }),
         effectiveStatus: 'ok',
         issues: [],
