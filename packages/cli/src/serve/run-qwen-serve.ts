@@ -263,7 +263,12 @@ import type {
   ExternalToolGuardHandler,
 } from '@qwen-code/acp-bridge/bridgeOptions';
 import { getCliVersion } from '../utils/version.js';
-import { getRateLimiter } from './rate-limit.js';
+import {
+  disposeRateLimiters,
+  getRateLimitRejectedTotal,
+  setRateLimiter,
+} from './rate-limit.js';
+import { installRateLimiter } from './server/rate-limiter-setup.js';
 import { enableSocketKeepalive } from './socket-keepalive.js';
 import type { AcpHttpHandle } from './acp-http/index.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
@@ -2416,7 +2421,16 @@ export function createBootstrapServeApp(input: {
   const loopback = isLoopbackBind(opts.hostname);
   const exposeHealthPreAuth = loopback && !opts.requireAuth && !remoteOAuth;
   if (exposeHealthPreAuth) app.get(BOOTSTRAP_HEALTH_PATH, healthHandler);
-  if (remoteOAuth) remoteOAuth.registerPreAuthRoutes(app, { daemonLog });
+  if (remoteOAuth) {
+    const preAuthRateLimiter = opts.rateLimit
+      ? installRateLimiter(app, opts, daemonLog, { mount: false })
+      : undefined;
+    if (preAuthRateLimiter) setRateLimiter(app, preAuthRateLimiter);
+    remoteOAuth.registerPreAuthRoutes(app, {
+      daemonLog,
+      ...(preAuthRateLimiter ? { rateLimiter: preAuthRateLimiter } : {}),
+    });
+  }
   app.use(bearerAuth(authSource));
 
   if (!exposeHealthPreAuth) {
@@ -4534,6 +4548,7 @@ async function runQwenServeImpl(
   };
   let runtimeApp: Application | undefined;
   let runtimeAppForCleanup: Application | undefined;
+  let bootstrapApp: Application | undefined = undefined;
   let getWorkspaceRuntimeCoordinatorIfSupported:
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
@@ -5041,19 +5056,13 @@ async function runQwenServeImpl(
       }
     }
 
-    const rateLimiter = getRateLimiter(app);
-    if (rateLimiter) {
-      try {
-        rateLimiter.setDraining(true);
-        rateLimiter.dispose();
-      } catch (err) {
-        daemonLog.warn(
-          `rate limiter dispose error: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
+    disposeRateLimiters([app], (err) => {
+      daemonLog.warn(
+        `rate limiter dispose error: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    });
     disposeDaemonEventLoopMonitor();
   };
   const getRuntimeBridgesForCleanup = (): AcpSessionBridge[] => {
@@ -7435,12 +7444,10 @@ async function runQwenServeImpl(
         const acp = (
           currentApp?.locals?.['acpHandle'] as AcpHttpHandle | undefined
         )?.getSnapshot();
-        const hits = currentApp
-          ? getRateLimiter(currentApp)?.getHitCounts()
-          : undefined;
-        const rejectedTotal = hits
-          ? hits.prompt + hits.mutation + hits.read
-          : 0;
+        const rejectedTotal = getRateLimitRejectedTotal([
+          currentApp,
+          bootstrapApp,
+        ]);
         const rateLimitRejected =
           prevRateRejected === undefined
             ? 0
@@ -9492,7 +9499,7 @@ async function runQwenServeImpl(
   cliVersion ??= await cliVersionPromise;
 
   let bootstrapWorkspaceGenerationOptions: Promise<boolean> | undefined;
-  const bootstrapApp = createBootstrapServeApp({
+  bootstrapApp = createBootstrapServeApp({
     opts,
     getPort: () => actualPort,
     boundWorkspace,
@@ -11129,6 +11136,13 @@ async function runQwenServeImpl(
                 }
                 startProcessRegistryShutdown();
                 disposeRuntimeAppResources(appForCleanup);
+                disposeRateLimiters([bootstrapApp], (err) => {
+                  daemonLog.warn(
+                    `rate limiter dispose error: ${
+                      err instanceof Error ? err.message : String(err)
+                    }`,
+                  );
+                });
                 disposeDaemonEventLoopMonitor();
                 // Writer terminals are already in flight. Stop the worker
                 // before tearing down the bridge state it is attached to.
