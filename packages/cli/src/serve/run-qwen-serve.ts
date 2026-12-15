@@ -8,7 +8,7 @@ import {
   assertExecutionSandboxSupported,
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
-} from '../config/execution-sandbox-settings.js';
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -31,7 +31,12 @@ import express, {
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
-import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import { trace as otelTrace } from '@opentelemetry/api';
+import {
+  setStderrLineDecorator,
+  writeStderrLine,
+  writeStdoutLine,
+} from '../utils/stdioHelpers.js';
 import {
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
@@ -271,6 +276,7 @@ import {
 } from './server/workspace-shutdown.js';
 import {
   allowOriginMode,
+  buildBootstrapDaemonStatusHealthResponse,
   listenerMaxConnections,
   parseDaemonStatusQuery,
   positiveFiniteOrNull,
@@ -2459,25 +2465,7 @@ export function createBootstrapServeApp(input: {
       res.status(400).json({ error: detail.error, code: detail.code });
       return;
     }
-    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
-      await Promise.all([
-        getWorkspaceGenerationOptionsAvailable(),
-        getGitAvailability(),
-      ]);
     const runtimeError = getRuntimeError();
-    // Same gate the runtime applies (see runQwenServeImpl): pinned journal
-    // flags or a budget with no usable pool disable growth, so the
-    // bootstrap response matches what the runtime will wire.
-    const bootstrapJournalGrowthPoolMb =
-      opts.daemonMemoryBudget !== undefined
-        ? serveJournalGrowthPoolMb({
-            budget: opts.daemonMemoryBudget,
-            maxJournalEvents: opts.maxJournalEvents,
-            maxJournalBytes: opts.maxJournalBytes,
-          })
-        : 0;
-    const channelWorker = getChannelWorkerSnapshot();
-    const channelWorkers = getChannelWorkerSnapshots();
     const runtimeFailed = runtimeError !== undefined;
     const issue: DaemonStatusIssue = runtimeError
       ? {
@@ -2514,6 +2502,40 @@ export function createBootstrapServeApp(input: {
       issues.push(nativeScannerStatus.issue);
     }
     const disk = applyDiskSpaceToIssues(issues, getDiskSpaceSnapshot);
+    if (detail.detail === 'health') {
+      res.status(200).json(
+        buildBootstrapDaemonStatusHealthResponse({
+          status:
+            runtimeFailed || issues.some((e) => e.severity === 'error')
+              ? 'error'
+              : 'warning',
+          issues,
+          qwenCodeVersion,
+          runId: daemonLogStatus.runId,
+          runtimeError,
+          diskSpace: disk,
+        }),
+      );
+      return;
+    }
+    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
+      await Promise.all([
+        getWorkspaceGenerationOptionsAvailable(),
+        getGitAvailability(),
+      ]);
+    // Same gate the runtime applies (see runQwenServeImpl): pinned journal
+    // flags or a budget with no usable pool disable growth, so the
+    // bootstrap response matches what the runtime will wire.
+    const bootstrapJournalGrowthPoolMb =
+      opts.daemonMemoryBudget !== undefined
+        ? serveJournalGrowthPoolMb({
+            budget: opts.daemonMemoryBudget,
+            maxJournalEvents: opts.maxJournalEvents,
+            maxJournalBytes: opts.maxJournalBytes,
+          })
+        : 0;
+    const channelWorker = getChannelWorkerSnapshot();
+    const channelWorkers = getChannelWorkerSnapshots();
     const response: DaemonStatusResponse = {
       v: 1,
       detail: detail.detail,
@@ -3895,6 +3917,23 @@ async function runQwenServeImpl(
     process.env,
     writeStderrLine,
   );
+  const autofixPrConfig = prWatchConfigMod.resolveAutofixPrConfig(
+    bootSettings?.serve?.autofixPr,
+    writeStderrLine,
+  );
+  const { AutofixConcurrencyGate } = await import(
+    './server/autofix-concurrency-gate.js'
+  );
+  const autofixConcurrencyGate = new AutofixConcurrencyGate({
+    maxConcurrentRounds: autofixPrConfig.maxConcurrentRounds,
+    centralDriverEnabled: autofixPrConfig.centralDriver,
+    onLeaseExpired: (e) =>
+      writeStderrLine(`[daemon] autofix lease expired: ${e.prKey}`),
+    onRunnerError: (e, err) =>
+      writeStderrLine(
+        `[daemon] autofix round error (${e.prKey}): ${String(err)}`,
+      ),
+  });
   // One locale for both PR-watch seams, read once at boot like the channel
   // worker reads it at startup. The resolver is import-free so it stays out of
   // the channel runtime's dependency chain.
@@ -4552,6 +4591,7 @@ async function runQwenServeImpl(
   const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
+    autofixConcurrencyGate.dispose();
     await stopPrWatchOnShutdown?.();
   });
   serveAppLifecycle.addAppDrain(async () => {
@@ -5323,6 +5363,18 @@ async function runQwenServeImpl(
         },
       ),
     );
+    setStderrLineDecorator((line) => {
+      if (line.includes('trace_id=')) return line;
+      const spanContext = otelTrace.getActiveSpan()?.spanContext();
+      if (
+        !spanContext ||
+        !spanContext.traceId ||
+        spanContext.traceId === '00000000000000000000000000000000'
+      ) {
+        return line;
+      }
+      return `[trace_id=${spanContext.traceId} span_id=${spanContext.spanId}] ${line}`;
+    });
     core.initializeDaemonMetrics();
     const inFlightTracker = new DaemonInFlightTracker();
     daemonEventLoopMonitor?.dispose();
@@ -8663,6 +8715,7 @@ async function runQwenServeImpl(
 
     const app = runtime.createServeApp(opts, () => actualPort, {
       ...getHostCapabilities(),
+      autofixFleet: autofixConcurrencyGate,
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
       ...(runtime.mountHostedHarnessSubsystem
@@ -8944,6 +8997,11 @@ async function runQwenServeImpl(
               ...prWatchSources,
               subscription,
               hostedGithubChannels: () => channels,
+              autofixPr: autofixPrConfig,
+              autofixGate: autofixConcurrencyGate,
+              ...(prWatchDeps?.autofixCentralDriver
+                ? { autofixCentralDriver: prWatchDeps.autofixCentralDriver }
+                : {}),
               ...(prWatchDeps ? { locks: prWatchDeps.watch.locks } : {}),
             });
             if (
@@ -11245,6 +11303,14 @@ async function runQwenServeImpl(
         );
         try {
           const discoveryLogPath = daemonLog.getLogPath();
+          const managedLocalDiscovery = deps.managedLocalWeb
+            ? {
+                enabled: true as const,
+                ...(deps.managedLocalWeb.dataDirectory
+                  ? { dataDirectory: deps.managedLocalWeb.dataDirectory }
+                  : {}),
+              }
+            : undefined;
           discoveryRecordPath = writeDaemonDiscovery({
             v: DAEMON_DISCOVERY_VERSION,
             pid: process.pid,
@@ -11264,6 +11330,9 @@ async function runQwenServeImpl(
             requireAuth: opts.requireAuth === true,
             ...(discoveryLogPath ? { logPath: discoveryLogPath } : {}),
             pidNamespace: currentPidNamespace(),
+            ...(managedLocalDiscovery
+              ? { managedLocal: managedLocalDiscovery }
+              : {}),
           });
           process.once('exit', removeDiscoveryRecord);
         } catch (err) {

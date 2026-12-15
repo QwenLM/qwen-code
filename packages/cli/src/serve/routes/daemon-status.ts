@@ -114,6 +114,7 @@ export function registerDaemonStatusRoutes(
           getMetricsSeries: deps.getMetricsSeries,
           getSlowRoutes: deps.getSlowRoutes,
           includeMetrics: parsedQuery.includeMetrics,
+          metricsSince: parsedQuery.metricsSince,
           getTotalSessionAdmissionSnapshot:
             deps.getTotalSessionAdmissionSnapshot,
           getLoadAdmissionSnapshot: deps.getLoadAdmissionSnapshot,
