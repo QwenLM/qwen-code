@@ -406,39 +406,6 @@ export function AutofixPrWatchesDialog({
     [onRunPrompt, onStartWatch, runRowAction, t],
   );
 
-  const resumeOrRestart = useCallback(
-    (row: Row, kind: 'resume' | 'restart') => {
-      const prompt =
-        kind === 'resume'
-          ? resumeCommand(row.watch)
-          : buildAutofixPrRestartCommand(row.watch);
-      const fallbackError =
-        kind === 'resume'
-          ? t('autofixPrWatches.resumeFailed')
-          : t('autofixPrWatches.startFailed');
-      if (row.owner) {
-        void runRowAction(row.key, 'primary', fallbackError, () =>
-          onRunPrompt(
-            prompt,
-            row.owner!,
-            ...(row.ownerCwd !== undefined ? [row.ownerCwd] : []),
-          ),
-        );
-      } else if (onStartWatch) {
-        void runRowAction(row.key, 'primary', fallbackError, () =>
-          onStartWatch({
-            prompt,
-            ...(row.listedWorkspaceCwd
-              ? { workspaceCwd: row.listedWorkspaceCwd }
-              : {}),
-            sessionTitle: t('autofixPr.sessionTitle', { number: row.watch.pr }),
-          }),
-        );
-      }
-    },
-    [onRunPrompt, onStartWatch, runRowAction, t],
-  );
-
   const startableWorkspaces = useMemo(
     () => operable.filter((ws) => ws.trusted !== false),
     [operable],
@@ -532,6 +499,56 @@ export function AutofixPrWatchesDialog({
   });
   const fleet = sharedWatches?.fleet ?? localFleet;
 
+  const resumeOrRestart = useCallback(
+    (row: Row, kind: 'resume' | 'restart') => {
+      const rowPrKey = normalizePrUrlKey(row.watch.url);
+      if (
+        rowPrKey &&
+        (fleet.pendingPrKeys.has(rowPrKey) ||
+          fleet.admittedPrKeys.has(rowPrKey) ||
+          fleet.queuedPrKeys.has(rowPrKey))
+      ) {
+        return;
+      }
+      const prompt =
+        kind === 'resume'
+          ? resumeCommand(row.watch)
+          : buildAutofixPrRestartCommand(row.watch);
+      const fallbackError =
+        kind === 'resume'
+          ? t('autofixPrWatches.resumeFailed')
+          : t('autofixPrWatches.startFailed');
+      if (row.owner) {
+        void runRowAction(row.key, 'primary', fallbackError, () =>
+          onRunPrompt(
+            prompt,
+            row.owner!,
+            ...(row.ownerCwd !== undefined ? [row.ownerCwd] : []),
+          ),
+        );
+      } else if (onStartWatch) {
+        void runRowAction(row.key, 'primary', fallbackError, () =>
+          onStartWatch({
+            prompt,
+            ...(row.listedWorkspaceCwd
+              ? { workspaceCwd: row.listedWorkspaceCwd }
+              : {}),
+            sessionTitle: t('autofixPr.sessionTitle', { number: row.watch.pr }),
+          }),
+        );
+      }
+    },
+    [
+      fleet.admittedPrKeys,
+      fleet.pendingPrKeys,
+      fleet.queuedPrKeys,
+      onRunPrompt,
+      onStartWatch,
+      runRowAction,
+      t,
+    ],
+  );
+
   const fleetItemByKey = useMemo(
     () => indexFleetItemsByPrKey(fleet.snapshot),
     [fleet.snapshot],
@@ -615,14 +632,15 @@ export function AutofixPrWatchesDialog({
       if (!parsed || parsed.kind !== 'url') continue;
       const prKey = normalizePrUrlKey(parsed.url);
       if (!prKey) continue;
+      const primaryRow = prGroup.rows[0];
+      const fleetLinks = prGroup.links.filter((link) => link.role !== 'review');
+      if (!primaryRow && fleetLinks.length === 0) continue;
       const canonicalPrKey = canonicalKey(prKey);
       if (seenCanonicalKeys.has(canonicalPrKey)) continue;
       seenCanonicalKeys.add(canonicalPrKey);
 
-      const primaryRow = prGroup.rows[0];
       const bindingLink =
-        prGroup.links.find((link) => link.kind === 'binding') ??
-        prGroup.links[0];
+        fleetLinks.find((link) => link.kind === 'binding') ?? fleetLinks[0];
       const workspaceCwd =
         primaryRow?.listedWorkspaceCwd ??
         primaryRow?.workspaceCwd ??
@@ -633,7 +651,7 @@ export function AutofixPrWatchesDialog({
         lookupCatalogPrState(parsed.url, sessionId, workspaceCwd) ?? 'open';
       if (prState === 'merged' || prState === 'closed') continue;
 
-      const latestLinkActivity = prGroup.links
+      const latestLinkActivity = fleetLinks
         .flatMap((link) => (link.activity ? [link.activity] : []))
         .sort((a, b) => {
           const at = Date.parse(a.observedAt);
@@ -807,22 +825,45 @@ export function AutofixPrWatchesDialog({
     controls.length === 0;
   const needle = query.trim().toLowerCase();
   const effectiveFilter = rows.length > 0 ? filter : 'all';
-  const matchesDecision = (prUrl: string) => {
+  const matchesDecision = (
+    prUrl: string,
+    options: { cwd?: string; keepUnclassified?: boolean } = {},
+  ) => {
     if (decisionFilter === 'all') return true;
     const key = normalizePrUrlKey(prUrl);
     const classified = findPrKeyedEntry(classifiedByKey, key);
-    return classified
-      ? matchesWatchFleetFilter(classified.bucket, decisionFilter)
-      : true;
+    if (classified) {
+      return matchesWatchFleetFilter(classified.bucket, decisionFilter);
+    }
+    if (options.keepUnclassified) return true;
+    if (!fleetBarVisible) return true;
+    if (!watchStateReadyFor(options.cwd ?? defaultWorkspaceCwd)) return true;
+    return false;
   };
-  const matchesRow = ({ watch, title }: Row) =>
-    `${watch.repo}#${watch.pr} ${title ?? ''}`.toLowerCase().includes(needle) &&
-    matchesDecision(watch.url);
+  const matchesRow = (row: Row) => {
+    const { watch, title } = row;
+    return (
+      `${watch.repo}#${watch.pr} ${title ?? ''}`
+        .toLowerCase()
+        .includes(needle) &&
+      matchesDecision(watch.url, {
+        cwd: row.listedWorkspaceCwd ?? row.workspaceCwd,
+        keepUnclassified: row.group === 'ended',
+      })
+    );
+  };
   const matches = rows.filter(matchesRow);
   const sections = watchGroups.map((group) => {
     const items = matches.filter((row) => row.group === group);
     const cards = prGroups.flatMap((prGroup) => {
-      if (!matchesDecision(prGroup.url)) return [];
+      if (
+        !matchesDecision(prGroup.url, {
+          cwd: prGroup.links[0]?.cwd,
+          keepUnclassified: prGroup.rows.some((row) => row.group === 'ended'),
+        })
+      ) {
+        return [];
+      }
       const groupRows = prGroup.rows.filter(
         (row) => matchesRow(row) && row.group === group,
       );
@@ -847,7 +888,9 @@ export function AutofixPrWatchesDialog({
       ? prGroups.filter(
           (prGroup) =>
             prGroup.rows.length === 0 &&
-            matchesDecision(prGroup.url) &&
+            matchesDecision(prGroup.url, {
+              cwd: prGroup.links[0]?.cwd,
+            }) &&
             (!needle || prGroup.key.toLowerCase().includes(needle)),
         )
       : [];
@@ -936,6 +979,17 @@ export function AutofixPrWatchesDialog({
       )}
     </section>
   ));
+  const targetIsCatalogOnly =
+    Boolean(targetKey) &&
+    visibleCatalogOnly.some((item) => canonicalKey(item.prKey) === targetKey) &&
+    !visible.some(({ cards }) => cards.some((c) => c.key === targetKey)) &&
+    !visibleLinkOnly.some((prGroup) => prGroup.key === targetKey);
+  const targetCatalogOnlyCard = targetIsCatalogOnly
+    ? catalogOnlyCards[0]
+    : null;
+  const restCatalogOnlyCards = targetIsCatalogOnly
+    ? catalogOnlyCards.slice(1)
+    : catalogOnlyCards;
 
   return (
     <div className={styles.page}>
@@ -1045,6 +1099,7 @@ export function AutofixPrWatchesDialog({
           </>
         )}
         {targetIsLinkOnly && linkOnlyCards}
+        {targetIsCatalogOnly && targetCatalogOnlyCard}
         {visible.map(({ group, items, cards }) => (
           <details
             key={group}
@@ -1089,6 +1144,13 @@ export function AutofixPrWatchesDialog({
                         busyRow?.key === row.key && busyRow.kind === 'stop';
                       const isPrimaryBusy =
                         busyRow?.key === row.key && busyRow.kind === 'primary';
+                      const rowPrKey = normalizePrUrlKey(row.watch.url);
+                      const rowFleetBusy = Boolean(
+                        rowPrKey &&
+                          (fleet.pendingPrKeys.has(rowPrKey) ||
+                            fleet.admittedPrKeys.has(rowPrKey) ||
+                            fleet.queuedPrKeys.has(rowPrKey)),
+                      );
                       const rowCanStart = canStartForRow(row);
                       const canAct =
                         !error &&
@@ -1103,7 +1165,7 @@ export function AutofixPrWatchesDialog({
                               hint: t('autofixPrWatches.resumeHint', {
                                 pr: row.watch.pr,
                               }),
-                              busy: isPrimaryBusy,
+                              busy: isPrimaryBusy || rowFleetBusy,
                               onClick: () => resumeOrRestart(row, 'resume'),
                             }
                           : phase === 'ended' || phase === 'unscheduled'
@@ -1112,7 +1174,7 @@ export function AutofixPrWatchesDialog({
                                 hint: t('autofixPrWatches.restartHint', {
                                   pr: row.watch.pr,
                                 }),
-                                busy: isPrimaryBusy,
+                                busy: isPrimaryBusy || rowFleetBusy,
                                 onClick: () => resumeOrRestart(row, 'restart'),
                               }
                             : undefined;
@@ -1231,7 +1293,7 @@ export function AutofixPrWatchesDialog({
           </details>
         ))}
         {!targetIsLinkOnly && linkOnlyCards}
-        {catalogOnlyCards}
+        {restCatalogOnlyCards}
         {unreadable.map((entry) => (
           <div key={`unreadable:${entry.pr}`} className={styles.loadError}>
             {t('autofixPrWatches.unreadable', {

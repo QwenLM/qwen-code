@@ -21245,8 +21245,8 @@ export function App({
         if (error instanceof DOMException && error.name === 'AbortError') {
           if (isScheduledTaskCancellation(error)) {
             reportScheduledTaskError(error, t('autofixPrWatches.startFailed'));
-            if (request.surfaceFailure) throw error;
           }
+          if (request.surfaceFailure) throw error;
           return;
         }
         reportError(error, t('autofixPrWatches.startFailed'));

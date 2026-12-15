@@ -367,6 +367,13 @@ function isMergeableClean(value: string | undefined): boolean {
   return normalizeLower(value) === 'mergeable';
 }
 
+function isMergeStateReady(value: string | undefined): boolean {
+  const normalized = normalizeLower(value);
+  return (
+    normalized === '' || normalized === 'clean' || normalized === 'has_hooks'
+  );
+}
+
 function isMergeConflicting(
   mergeable: string | undefined,
   mergeStateStatus: string | undefined,
@@ -458,7 +465,8 @@ export function classifyPrDecisionBucket(input: {
     isApprovedDecision(activity?.reviewDecision) &&
     isChecksPassing(activity?.checks) &&
     hasZeroUnresolvedThreads(activity) &&
-    isMergeableClean(activity?.mergeable)
+    isMergeableClean(activity?.mergeable) &&
+    isMergeStateReady(activity?.mergeStateStatus)
   ) {
     return 'ready_to_merge';
   }

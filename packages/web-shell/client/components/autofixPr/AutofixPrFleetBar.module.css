@@ -206,7 +206,8 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px 6px 12px;
+  padding-block: 6px;
+  padding-inline: 12px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--background);
@@ -224,7 +225,7 @@
 
 .noticeDetails {
   margin: 0;
-  padding-left: 16px;
+  padding-inline-start: 16px;
   list-style: disc;
   font-size: 11px;
 }

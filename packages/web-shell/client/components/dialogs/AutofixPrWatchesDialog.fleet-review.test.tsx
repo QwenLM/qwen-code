@@ -630,4 +630,145 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
       'github.com/acme/widgets#982',
     );
   });
+
+  it('hoists a catalog-only deep-link target ahead of watch cards', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 981,
+            url: 'https://github.com/acme/widgets/pull/981',
+            state: 'open',
+          },
+          {
+            number: 982,
+            url: 'https://github.com/acme/widgets/pull/982',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    const mergedWatch = makeWatch({
+      pr: 801,
+      url: 'https://github.com/acme/widgets/pull/801',
+      stopped: 'merged',
+    });
+    const lists = new Map([
+      ['', { available: true, root: '/repo', watches: [mergedWatch] }],
+    ]);
+    await renderDialog(
+      makeCtx(lists, { fleet: makeFleet({ fleetApiAvailable: true }) }),
+      {
+        targetUrl: 'https://github.com/acme/widgets/pull/982',
+        targetNonce: 1,
+      },
+    );
+    const cards = container.querySelectorAll(
+      '[data-pr-link], [data-pr-fleet-item]',
+    );
+    expect(cards[0]?.getAttribute('data-pr-fleet-item')).toBe(
+      'github.com/acme/widgets#982',
+    );
+  });
+
+  it('skips review-role PR links from fleet classification and Watch all', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        displayName: 'Catalog session',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 704,
+            url: 'https://github.com/acme/widgets/pull/704',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    hoisted.actions.listPrLinks.mockResolvedValue({
+      partial: false,
+      links: [
+        {
+          url: 'https://github.com/acme/widgets/pull/703',
+          sessionId: 'sess-review',
+          kind: 'binding',
+          role: 'review',
+        },
+      ],
+    });
+    const fleet = makeFleet({ fleetApiAvailable: true });
+    await renderDialog(makeCtx(new Map(), { fleet }));
+    const reviewCard = container.querySelector(
+      '[data-pr-link="github.com/acme/widgets#703"]',
+    );
+    expect(reviewCard).not.toBeNull();
+    expect(reviewCard?.querySelector('[data-fleet-badge]')).toBeNull();
+    expect(
+      reviewCard?.querySelector('[data-testid="autofix-pr-action"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-pr-fleet-item="github.com/acme/widgets#703"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="watch-fleet-watch-all"]')
+        ?.textContent,
+    ).toContain('(1)');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-watch-all"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
+    const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
+    expect(requests.map((request) => request.prNumber)).toEqual([704]);
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-ready_to_merge"]',
+        )!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-pr-link="github.com/acme/widgets#703"]'),
+    ).toBeNull();
+  });
+
+  it('disables the watch-row Resume while the batch has admitted its PR', async () => {
+    const idleWatch = makeWatch({
+      pr: 801,
+      url: 'https://github.com/acme/widgets/pull/801',
+      stopped: null,
+      ended: null,
+      checkedRecently: false,
+    });
+    const lists = new Map([
+      ['', { available: true, root: '/repo', watches: [idleWatch] }],
+    ]);
+    const fleet = makeFleet({
+      fleetApiAvailable: true,
+      admittedPrKeys: new Set(['github.com/acme/widgets#801']),
+    });
+    await renderDialog(makeCtx(lists, { fleet }));
+    const resumeButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Resume watch');
+    expect(resumeButton).toBeTruthy();
+    expect(resumeButton?.disabled).toBe(true);
+    await act(async () => {
+      resumeButton!.click();
+      await Promise.resolve();
+    });
+    expect(dialogBaseProps.onStartWatch).not.toHaveBeenCalled();
+    expect(dialogBaseProps.onRunPrompt).not.toHaveBeenCalled();
+  });
 });

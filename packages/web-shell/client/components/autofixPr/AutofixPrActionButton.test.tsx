@@ -912,5 +912,40 @@ describe('AutofixPrActionButton', () => {
       });
       expect(fleet.startWatchNonPreemptive).not.toHaveBeenCalled();
     });
+
+    it('disables the idle-watch Resume while the PR is fleet-queued', async () => {
+      const idleWatch = makeWatch({
+        stopped: null,
+        ended: null,
+        checkedRecently: false,
+      });
+      const { ctx } = makeFleetContext([idleWatch], {
+        queuedPrKeys: new Set(['github.com/acme/widgets#42']),
+        snapshot: {
+          paused: false,
+          running: 4,
+          maxConcurrent: 4,
+          queued: 1,
+          items: [
+            {
+              prKey: 'github.com/acme/widgets#42',
+              state: 'queued',
+              autonomous: true,
+            },
+          ],
+        },
+      });
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'session-watch' },
+      });
+      expect(btn?.textContent).toBe('Resume');
+      expect(btn?.disabled).toBe(true);
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(ctx.startInSession).not.toHaveBeenCalled();
+      expect(ctx.startInNewSession).not.toHaveBeenCalled();
+    });
   });
 });

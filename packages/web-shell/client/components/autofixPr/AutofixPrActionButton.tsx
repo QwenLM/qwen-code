@@ -357,7 +357,7 @@ export function AutofixPrActionButton({
       <button
         type="button"
         tabIndex={tabIndex}
-        disabled={isBusy}
+        disabled={isBusy || isFleetQueued}
         className={`${styles.button} ${styles.attention}${compact ? ` ${styles.compact}` : ''}`}
         data-testid="autofix-pr-action"
         data-autofix-pr-state="idle"
@@ -366,6 +366,7 @@ export function AutofixPrActionButton({
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
+          if (isBusy || isFleetQueued) return;
           runAction(dispatch);
         }}
       >

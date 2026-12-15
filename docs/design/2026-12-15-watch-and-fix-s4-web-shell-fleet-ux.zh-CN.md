@@ -25,7 +25,7 @@
    - 批量启动自动切换为顺序回退投递，并给出清晰的内联降级回执提示，绝不静默丢弃。
    - 当 `GET /autofix-pr/fleet` 不可用时，优雅隐藏并发队列状态与全局暂停/恢复控件。
 3. **高信噪比决策分桶：** 基于现有会话 PR 元数据、实时 Watch 快照与可选 `GET /autofix-pr/fleet` 数据，将 Open PR 分类为：
-   - `ready_to_merge`（非 draft + `reviewDecision` 已批准 + checks passing + `unresolvedReviewThreads === 0` + `mergeable === 'mergeable'` + 无 `needsHuman`，且未处于修复/排队中）
+   - `ready_to_merge`（非 draft + `reviewDecision` 已批准 + checks passing + `unresolvedReviewThreads === 0` + `mergeable === 'mergeable'` + 线协议提供 `mergeStateStatus` 时须为 clean/`has_hooks` + 无 `needsHuman`，且未处于修复/排队中）
    - `needs_human`（存在待人工决策项 `needsHuman`、合并冲突、`abandonedFix` 或机群状态 `blocked`/`failed`）
    - `fixing` / `queued` / `watching` / `unwatched`
 4. **移动端优先的机群操控条：** 提供独立的 `AutofixPrFleetBar` 组件，交互控件渲染盒高度 ≥ 44px，展示不依赖 hover 的状态徽章（`Auto`、`Queued`、`Ready to Merge`、`Needs Human`）、决策快捷筛选、**Watch all open PRs**、持久化至 `localStorage` 的 **Auto / Ask** 与 **Audit on start** 偏好，以及 **Pause / Resume all**。
@@ -50,11 +50,11 @@
     1. `needs_human`：`needsHumanCount > 0`、`fleetItem.needsHuman`、`fleetItem.state` 为 `blocked`/`failed`、`watchPhase === 'abandonedFix'`、`mergeable === 'conflicting'` 或 `mergeStateStatus === 'dirty'`。
     2. `fixing`：`watchPhase === 'fixing'` 或 `fleetItem.state` 为 `fixing`/`running`。
     3. `queued`：`fleetItem.state === 'queued'` 或本地 `pendingStart === true`。
-    4. `ready_to_merge`：非 draft（`isDraft !== true` 且 `mergeStateStatus !== 'draft'`）、审批通过、checks 通过、`unresolvedReviewThreads === 0`（且未截断）、`mergeable === 'mergeable'` 且无 `needsHuman`。
+    4. `ready_to_merge`：非 draft（`isDraft !== true` 且 `mergeStateStatus !== 'draft'`）、审批通过、checks 通过、`unresolvedReviewThreads === 0`（且未截断）、`mergeable === 'mergeable'`、线协议提供 `mergeStateStatus` 时须为 `clean` 或 `has_hooks`（`behind`/`blocked`/`unstable` 排除，与 `utils/prAttention.ts` 对齐）且无 `needsHuman`。
     5. `watching`：`watchPhase === 'watching'` 或 `fleetItem.state` 为 `watching`/`paused`。
     6. `unwatched`：其余未监视的 Open PR。
 - **批量目标筛选（`selectBatchWatchTargets`）：** 筛出拥有合法 PR URL、未处于活跃监视/排队/启动中且所在工作区允许启动的全部 Open PR。
-- **线协议安全的可合并判定：** 未解决评审线程数为 0 时线协议会省略该字段，因此仅在 `commentsObservedAt` 新鲜（`>= observedAt`）时把缺失视为 0；显式非 0、过期的评论观测或截断标记都保持保守，绝不判为 `ready_to_merge`。
+- **线协议安全的可合并判定：** 未解决评审线程数为 0 时线协议会省略该字段，因此仅在 `commentsObservedAt` 新鲜（`>= observedAt`）时把缺失视为 0；若线协议提供了 `mergeStateStatus` 且不是 `clean`/`has_hooks`，同样排除 `ready_to_merge`，使机群徽章与会话注意力指示保持一致。显式非 0、过期的评论观测或截断标记都保持保守，绝不判为 `ready_to_merge`。
 
 ### 2. 非抢占启动与机群控制客户端（`autofix-pr-start-client.ts`）
 
@@ -74,7 +74,7 @@
 - 维护按 PR 独立的 `pendingPrKeys`（`Set<string>`）、`admittedPrKeys`（批量已接纳但尚未派发）与 `queuedPrKeys`（`Set<string>`），完全脱离 `App.tsx` 的单个 `pendingBoundRunRef`。
 - 启用且页面可见时轮询 `GET /autofix-pr/fleet`；首次遇到 404 即缓存 `unsupported` 并停止后续轮询，每次成功或瞬时错误都会重排下一次轮询，每个连接至多探测一次，控制台零报错（重排逻辑由假定时器测试固定）。
 - **批量启动策略：** 先探测首条目标。若后端支持 Slice 1 REST，剩余条目以有界并发（最多 4 路并发）非抢占启动；若返回 404，立即切换至串行降级队列逐条调用 `startInSession` / `startInNewSession`，避免 `pendingBoundRunRef` 互相取消，并展示清晰的降级完成回执。机群回退请求带 `keepView`（通过 detached 会话客户端派发以保留 PR Watches 视图）与 `surfaceFailure`，使非静默的旧版派发失败计入失败数与逐 PR 通知（静默 drop 与普通 AbortError 保持静默）。
-- **能力与失败边界：** 读路由不支持时不写入本地排队标记，并在权威快照返回时裁剪本地标记；Slice 1 直启返回不支持后 `directStartAvailable` 置否并禁用自动/询问与启动时自审控件；读能力与变更能力分离跟踪（`fleetMutationAvailable`），只有变更接口 404 不会关闭轮询或清空快照；暂停/恢复递增机群序号以丢弃陈旧 GET 对突变结果的覆盖；`busyAction` 同步守卫避免批量与暂停/恢复并发交叠。
+- **能力与失败边界：** 读路由不支持时不写入本地排队标记，并在权威快照返回时裁剪本地标记（刷新转 unsupported 时同时清除本地标记）；Slice 1 直启返回不支持后 `directStartAvailable` 置否并禁用自动/询问与启动时自审控件；读能力与变更能力分离跟踪（`fleetMutationAvailable`），只有变更接口 404 不会关闭轮询或清空快照；暂停/恢复进入时清除轮询定时器、等待突变期间阻塞 fleet 读取，并在应用突变快照前再次递增机群序号，避免突变前或突变中的 GET 覆盖结果；`busyAction` 同步守卫避免批量与暂停/恢复并发交叠。
 
 ### 4. 机群操控条与异常分诊 UI（`AutofixPrFleetBar.tsx`、`AutofixPrActionButton.tsx`、`AutofixPrWatchesDialog.tsx`）
 
@@ -84,7 +84,7 @@
   - 移动端友好操控栏（渲染盒高度 ≥ 44px）：**Watch all open PRs (N)**（区分「全部已监视」与「暂无可启动的开放 PR」）、**Auto / Ask** 分段单选组与 **Audit on start** 开关（直启不可用时禁用并给出提示说明），以及 **Pause all / Resume all**（仅当机群读能力与变更能力均可用时展示）。任意在途动作都会同时禁用批量与暂停/恢复控件。
   - 常驻挂载 `role="status"` live region 供读屏播报，渲染内联可关闭回执条，展示批量完成结果、逐 PR 部分失败明细（PR 编号与错误原因）或旧版 Daemon 404 顺序降级说明。
 - **`AutofixPrActionButton`：** 在 `ctx.fleet` 缺省时 100% 兼容既有行为；启用时优先走 `ctx.fleet.startWatchNonPreemptive`，独立展示单 PR 的 `Starting…` / `Queued` 状态（含批量已接纳目标），将失败启动结果就地展示为行内告警，并展示不依赖 hover 的 `Auto`、`Ready to Merge` 与 `Needs Human` 语义徽章。
-- **`AutofixPrWatchesDialog`：** 聚合 Watch 行、PR 链接与会话目录缓存中的 Open PR（跳过 `source: 'review'` 绑定与已合并/关闭链接，以规范 PR 键去重），送入 `classifyOpenPrFleet` 与 `AutofixPrFleetBar`，在每张 PR 卡片上显示语义徽章（含阻塞/失败徽章的 `reason` tooltip 与可访问名称），决策筛选下保留终态 watch 管理卡片，栏卸载时重置有效筛选，重启已结束 watch 时保留原配置，并将深链仅目录目标置顶。
+- **`AutofixPrWatchesDialog`：** 聚合 Watch 行、非 `review` 角色的 PR 链接与会话目录缓存中的 Open PR（跳过 `source: 'review'` 绑定与已合并/关闭链接，以规范 PR 键去重；review 角色 PR 链接仍作为信息卡片展示，但绝不进入机群分类或 Watch all），送入 `classifyOpenPrFleet` 与 `AutofixPrFleetBar`，在每张 PR 卡片上显示语义徽章（含阻塞/失败徽章的 `reason` tooltip 与可访问名称），在 PR 处于机群 pending/admitted/queued 时同步禁用 watch 行与操作按钮的 Resume/Restart，决策筛选下保留终态 watch 管理卡片、分类就绪后隐藏其余未分类行，栏卸载时重置有效筛选，重启已结束 watch 时保留原配置，并将深链仅目录目标置顶到 watch 分组之前。
 - **`App.tsx`：** 在 `AutofixPrContext.Provider` 处以 ≤ 25 行完成极薄接线。
 
 ### 5. 国际化（`watch-fleet-messages.ts` + `watch-fleet-messages.transcript-stub.ts`）
@@ -101,7 +101,7 @@
 
 ## 风险与缓解措施
 
-- **过期的 `reviewDecision` 或 `checks` 误标 `Ready to Merge`：** 分类器强制要求全部正向条件同时成立（非 draft、已批准、checks 通过、`unresolvedReviewThreads === 0` 且未截断、`mergeable === 'mergeable'`、无 `needsHuman`、非修复/排队中），缺失或未知字段永不判为 `ready_to_merge`。
+- **过期的 `reviewDecision` 或 `checks` 误标 `Ready to Merge`：** 分类器强制要求全部正向条件同时成立（非 draft、已批准、checks 通过、`unresolvedReviewThreads === 0` 且未截断、`mergeable === 'mergeable'`、提供 `mergeStateStatus` 时须为 `clean`/`has_hooks`、无 `needsHuman`、非修复/排队中），缺失或未知字段永不判为 `ready_to_merge`。
 - **旧版 Daemon 404 噪声：** `GET /autofix-pr/fleet` 首次 404/405/501 即关闭该连接的后续轮询，且 `DaemonAvailability` 忽略 404，不影响全局连接态。
 - **移动端触摸目标退化：** `AutofixPrFleetBar` 所有交互控件通过 CSS 保证 `min-height: 44px`，并在 Playwright headless Chromium 桌面与手机视口下实测渲染盒高度 ≥ 44px。
 

@@ -1,6 +1,6 @@
 .button {
   flex: 0 0 auto;
-  margin-left: auto;
+  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -126,7 +126,7 @@
 
 .actionGroup {
   flex: 0 0 auto;
-  margin-left: auto;
+  margin-inline-start: auto;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -134,7 +134,7 @@
 }
 
 .actionGroup .button {
-  margin-left: 0;
+  margin-inline-start: 0;
 }
 
 .readyBadge {

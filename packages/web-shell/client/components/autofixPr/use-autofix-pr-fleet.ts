@@ -229,6 +229,12 @@ export function useAutofixPrFleet({
   const runFleetFetch = useCallback(
     async (reuseInFlight: boolean) => {
       if (!enabled || fleetUnsupportedRef.current) return;
+      if (
+        busyActionRef.current === 'pause' ||
+        busyActionRef.current === 'resume'
+      ) {
+        return;
+      }
       const seq = ++fleetSeqRef.current;
       clearPollTimer();
       // Only the mount effect joins an in-flight capability probe so React
@@ -236,7 +242,6 @@ export function useAutofixPrFleet({
       // (post-action, poll, visibility, manual) invalidate any pre-action GET
       // instead of applying its stale snapshot over newer local state.
       let request = reuseInFlight ? fleetRequestRef.current : null;
-      if (!reuseInFlight) fleetRequestRef.current = null;
       if (!request) {
         const pending = startClient.getFleet();
         fleetRequestRef.current = pending;
@@ -555,6 +560,7 @@ export function useAutofixPrFleet({
 
   const pauseFleet = useCallback(async () => {
     if (!fleetApiAvailable || busyActionRef.current !== null) return;
+    clearPollTimer();
     fleetSeqRef.current += 1;
     fleetRequestRef.current = null;
     updateBusyAction('pause');
@@ -576,23 +582,29 @@ export function useAutofixPrFleet({
         });
         return;
       }
+      fleetSeqRef.current += 1;
+      fleetRequestRef.current = null;
       if (res.snapshot) {
         setSnapshot(res.snapshot);
       } else {
         setSnapshot((prev) => (prev ? { ...prev, paused: true } : prev));
         reloading = true;
-        void reloadFleet();
       }
       setLastNotice({ kind: 'paused' });
     } finally {
       if (aliveRef.current) {
         updateBusyAction(null);
-        if (!reloading) scheduleNextFleetPoll();
+        if (reloading) {
+          void reloadFleet();
+        } else {
+          scheduleNextFleetPoll();
+        }
       } else {
         busyActionRef.current = null;
       }
     }
   }, [
+    clearPollTimer,
     fleetApiAvailable,
     reloadFleet,
     scheduleNextFleetPoll,
@@ -602,6 +614,7 @@ export function useAutofixPrFleet({
 
   const resumeFleet = useCallback(async () => {
     if (!fleetApiAvailable || busyActionRef.current !== null) return;
+    clearPollTimer();
     fleetSeqRef.current += 1;
     fleetRequestRef.current = null;
     updateBusyAction('resume');
@@ -621,23 +634,29 @@ export function useAutofixPrFleet({
         });
         return;
       }
+      fleetSeqRef.current += 1;
+      fleetRequestRef.current = null;
       if (res.snapshot) {
         setSnapshot(res.snapshot);
       } else {
         setSnapshot((prev) => (prev ? { ...prev, paused: false } : prev));
         reloading = true;
-        void reloadFleet();
       }
       setLastNotice({ kind: 'resumed' });
     } finally {
       if (aliveRef.current) {
         updateBusyAction(null);
-        if (!reloading) scheduleNextFleetPoll();
+        if (reloading) {
+          void reloadFleet();
+        } else {
+          scheduleNextFleetPoll();
+        }
       } else {
         busyActionRef.current = null;
       }
     }
   }, [
+    clearPollTimer,
     fleetApiAvailable,
     reloadFleet,
     scheduleNextFleetPoll,

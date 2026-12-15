@@ -262,6 +262,30 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     ).toBe('unwatched');
   });
 
+  it('requires a clean mergeStateStatus when the wire provides one', () => {
+    const baseActivity = {
+      observedAt: '2026-12-15T00:00:00Z',
+      reviewDecision: 'approved' as const,
+      checks: 'passing' as const,
+      unresolvedReviewThreads: 0,
+      mergeable: 'mergeable' as const,
+    };
+    for (const mergeStateStatus of ['clean', 'has_hooks', 'CLEAN']) {
+      expect(
+        classifyPrDecisionBucket({
+          activity: { ...baseActivity, mergeStateStatus },
+        }),
+      ).toBe('ready_to_merge');
+    }
+    for (const mergeStateStatus of ['behind', 'blocked', 'dirty', 'unstable']) {
+      expect(
+        classifyPrDecisionBucket({
+          activity: { ...baseActivity, mergeStateStatus },
+        }),
+      ).not.toBe('ready_to_merge');
+    }
+  });
+
   it('treats wire-omitted unresolvedReviewThreads as zero only with a fresh commentsObservedAt', () => {
     const observedAt = '2026-12-15T00:00:00Z';
     // Wire shape: a zero thread count is omitted; a fresh comment observation
