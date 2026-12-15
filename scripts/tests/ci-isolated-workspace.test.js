@@ -329,8 +329,27 @@ describe('standalone workspace CI', () => {
         });
         expect(inherited.status, inherited.stderr).toBe(0);
         expect(inherited.calls).toEqual([
-          `npm run test:ci --workspace=packages/channels/aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 --trace-deprecation ${ehpaDisable}`,
+          `npm run test:ci --workspace=packages/channels/aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--trace-deprecation --max-old-space-size=3072 ${ehpaDisable}`,
         ]);
+
+        const appended = run('appended', {
+          NODE_OPTIONS: '--trace-deprecation',
+        });
+        expect(appended.status, appended.stderr).toBe(0);
+        expect(appended.calls).toEqual([
+          `npm run test:ci --workspace=packages/channels/aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--trace-deprecation --max-old-space-size=3072 ${ehpaDisable}`,
+        ]);
+
+        const filtered = run('filtered', {
+          NODE_OPTIONS:
+            '--require /nonexistent-stamp.cjs --require=/also.cjs --import=/nonexistent.mjs --max-old-space-size=8192 --trace-deprecation',
+        });
+        expect(filtered.status, filtered.stderr).toBe(0);
+        expect(filtered.calls).toEqual([
+          `npm run test:ci --workspace=packages/channels/aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--trace-deprecation --max-old-space-size=3072 ${ehpaDisable}`,
+        ]);
+        expect(filtered.calls.join('\n')).not.toContain('--require');
+        expect(filtered.calls.join('\n')).not.toContain('8192');
 
         const fail = run('fail', { STUB_FAIL: '17' });
         expect(fail.status).toBe(17);

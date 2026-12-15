@@ -1602,10 +1602,11 @@ test('starts through a symlink and reports invalid configuration', async (t) => 
   const f = await fixture(t);
   const link = join(f.config.stateDir, 'manager.mjs');
   await symlink(new URL('./manager.mjs', import.meta.url), link);
-  // Egress-proxy runners export NODE_USE_ENV_PROXY=1, causing Node 22 to emit
-  // `[UNDICI-EHPA]` on stderr before manager prints its error line.
+  // A runner behind an egress proxy exports NODE_USE_ENV_PROXY, which makes
+  // every spawned node print `[UNDICI-EHPA]` before the code under test runs.
+  // Suppress that one warning code; others still arrive.
   const nodeOptions =
-    `${process.env.NODE_OPTIONS ?? ''} --disable-warning=UNDICI-EHPA`.trim();
+    `${process.env['NODE_OPTIONS'] ?? ''} --disable-warning=UNDICI-EHPA`.trim();
   for (const extraEnv of [
     {},
     { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://127.0.0.1:8080' },
@@ -1617,8 +1618,8 @@ test('starts through a symlink and reports invalid configuration', async (t) => 
         env: {
           ...process.env,
           ...extraEnv,
-          NODE_OPTIONS: nodeOptions,
           GH_TOKEN: 'test-only',
+          NODE_OPTIONS: nodeOptions,
         },
         encoding: 'utf8',
       },

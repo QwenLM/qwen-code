@@ -66,15 +66,37 @@ main_workspaces=('@qwen-code/qwen-code' '@qwen-code/serve' '@qwen-code/qwen-code
 # Self-hosted egress-proxy runners export NODE_USE_ENV_PROXY=1, causing Node 22
 # to emit `[UNDICI-EHPA]` on stderr for every child process and breaking suites
 # that assert exact stderr. Suppress only that experimental warning across all
-# lanes while preserving inherited NODE_OPTIONS (and avoiding duplication on
-# nested invocations).
-base_node_options="${NODE_OPTIONS:-}"
+# lanes while avoiding duplication on nested invocations.
+raw_node_options="${NODE_OPTIONS:-}"
+base_node_options="$raw_node_options"
 case " ${base_node_options} " in
   *" --disable-warning=UNDICI-EHPA "*) ;;
   *) base_node_options="${base_node_options:+${base_node_options} }--disable-warning=UNDICI-EHPA" ;;
 esac
-# The heap cap `npm run test:ci:workspaces` gives each workspace suite.
-workspace_node_options="--max-old-space-size=3072 ${base_node_options}"
+# The heap cap `npm run test:ci:workspaces` gives each workspace suite. Keep
+# that cap authoritative and drop preload carriers from inherited options so a
+# runner's NODE_OPTIONS cannot replace the heap limit or inject preloads.
+ambient_node_options=()
+if [ -n "${raw_node_options}" ]; then
+  read -r -a inherited_options <<< "${raw_node_options}" || true
+  skip_next=false
+  for option in "${inherited_options[@]}"; do
+    if [ "${skip_next}" = true ]; then
+      skip_next=false
+      continue
+    fi
+    case "${option}" in
+      --max-old-space-size=* | --require=* | --import=* | --loader=* | --experimental-loader=* | -r=* | --disable-warning=UNDICI-EHPA) ;;
+      --max-old-space-size | --require | --import | --loader | --experimental-loader | -r) skip_next=true ;;
+      -r?*) ;;
+      *) ambient_node_options+=("${option}") ;;
+    esac
+  done
+fi
+workspace_node_options='--max-old-space-size=3072 --disable-warning=UNDICI-EHPA'
+if ((${#ambient_node_options[@]} > 0)); then
+  workspace_node_options="${ambient_node_options[*]} ${workspace_node_options}"
+fi
 
 # Half a Vitest worker cap, at least 1; 2 where the cap is unset or not a count.
 half_cap() {
