@@ -38,14 +38,15 @@ class JdbcManagedSessionInstructionsTest {
     private JdbcManagedSessionInstructions sessions;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:session-instructions-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:session-instructions-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         files = mock(WorkspaceFileStore.class);
         store = new ManagedInstructionStore(jdbc, new JdbcManagedWorkspaceRegistry(jdbc), files);

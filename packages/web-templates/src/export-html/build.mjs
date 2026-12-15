@@ -315,15 +315,26 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-// The Web Shell `!` command card overhaul adds structured shell status/cwd/
-// folding/action UI, concurrency identity, accessibility labels, and its EN
-// and ZH-CN strings (both inlined into the document entry): measured 2,152,934
-// injected JS bytes on Node 22.23.4 x64 (+7,711 over the 2,145,223 row above,
-// component CSS 1,943,155). Host/toolchain minifier deltas can shift this by a
-// few hundred bytes (sandbox arm64 verification observed +633 on the prior
-// head); the 713 / 1,713 margins absorb that. Third-party inputs are unchanged
-// and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_152_934;
+// Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above, all main's own. This branch touches no
+// web-templates/transcript file and none of its changed web-shell identifiers
+// reach the unminified transcript entry, so it contributes 0 bytes. Main alone
+// was not re-measured. This re-track is required, not fidelity: main's own
+// 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
+// with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
+// it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 575070c67bb6 on top of the Web Shell `!` command card overhaul
+// measures 2,155,405 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 1,966,449): +7,903 over the 2,147,502 main row above and +10,182 over the
+// 2,145,223 original row. The card adds structured shell status/cwd/folding/
+// action UI, concurrency identity, accessibility labels, and its EN and ZH-CN
+// strings (both inlined into the document entry). Host/toolchain minifier
+// deltas can shift this by a few hundred bytes (sandbox arm64 verification
+// observed +633 on an earlier head); the 713 / 1,713 margins absorb that.
+// Third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Re-track with the same margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_155_405;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
