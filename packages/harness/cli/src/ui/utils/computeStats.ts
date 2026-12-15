@@ -6,36 +6,36 @@
  */
 
 import type {
-  SessionStats,
+  SessionMetrics,
   ComputedSessionStats,
-  ModelStats,
+  ModelMetrics,
 } from '../contexts/SessionContext.js';
 
-export function calculateErrorRate(stats: ModelStats): number {
-  if (stats.api.totalRequests === 0) {
+export function calculateErrorRate(metrics: ModelMetrics): number {
+  if (metrics.api.totalRequests === 0) {
     return 0;
   }
-  return (stats.api.totalErrors / stats.api.totalRequests) * 100;
+  return (metrics.api.totalErrors / metrics.api.totalRequests) * 100;
 }
 
-export function calculateAverageLatency(stats: ModelStats): number {
-  if (stats.api.totalRequests === 0) {
+export function calculateAverageLatency(metrics: ModelMetrics): number {
+  if (metrics.api.totalRequests === 0) {
     return 0;
   }
-  return stats.api.totalLatencyMs / stats.api.totalRequests;
+  return metrics.api.totalLatencyMs / metrics.api.totalRequests;
 }
 
-export function calculateCacheHitRate(stats: ModelStats): number {
-  if (stats.tokens.prompt === 0) {
+export function calculateCacheHitRate(metrics: ModelMetrics): number {
+  if (metrics.tokens.prompt === 0) {
     return 0;
   }
-  return (stats.tokens.cached / stats.tokens.prompt) * 100;
+  return (metrics.tokens.cached / metrics.tokens.prompt) * 100;
 }
 
 export const computeSessionStats = (
-  stats: SessionStats,
+  metrics: SessionMetrics,
 ): ComputedSessionStats => {
-  const { models, tools, files } = stats;
+  const { models, tools, files } = metrics;
   const totalApiTime = Object.values(models).reduce(
     (acc, model) => acc + model.api.totalLatencyMs,
     0,

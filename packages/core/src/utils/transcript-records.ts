@@ -4,6 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  markToolResultDisplayRestored,
+  restoreToolResultDisplayEnvelope,
+  wasToolResultDisplayRestored,
+} from './tool-result-display-envelope.js';
+
 export type TranscriptRecordType =
   | 'user'
   | 'assistant'
@@ -106,34 +112,37 @@ const RECORD_TYPES = new Set<TranscriptRecordType>([
   'system',
 ]);
 
-const ARTIFACT_RECORD_SUBTYPES = new Set([
+export const ARTIFACT_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'session_artifact_event',
   'session_artifact_snapshot',
 ]);
 
-const MANAGED_SESSION_RECORD_SUBTYPES = new Set([
+export const MANAGED_SESSION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'managed_session_header_v1',
   'managed_session_event_v1',
   'managed_session_commit_v1',
   'managed_session_snapshot_base_v1',
 ]);
 
-const NON_CONVERSATION_RECORD_SUBTYPES = new Set([
+export const NON_CONVERSATION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'session_sources_snapshot',
   GENERATED_UI_STATE_SUBTYPE,
   ...MANAGED_SESSION_RECORD_SUBTYPES,
 ]);
 
-const KNOWN_RECORD_SUBTYPES = new Set([
+export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'chat_compression',
+  'microcompaction',
   'memory_catalog_snapshot',
   'permission_context_snapshot',
   'slash_command',
+  'session_clear',
   'ui_telemetry',
   'at_command',
   'attribution_snapshot',
   'notification',
   'background_task_completed',
+  'background_notification_delivery',
   'cron',
   'mid_turn_user_message',
   'realtime_message',
@@ -153,6 +162,7 @@ const KNOWN_RECORD_SUBTYPES = new Set([
   GENERATED_UI_STATE_SUBTYPE,
   'session_approval_mode',
   'session_workflow_mode',
+  'session_automatic_memory',
   'branch_checkpoint',
   'goal_state',
   'goal_runtime',
@@ -458,9 +468,14 @@ export function isInternalCodeModeToolResult(record: {
   );
 }
 
+export interface ValidateTranscriptRecordOptions {
+  readonly restoreToolResultDisplay?: boolean;
+}
+
 export function validateTranscriptRecord(
   value: unknown,
   recordIndex?: number,
+  options?: ValidateTranscriptRecordOptions,
 ): {
   readonly record?: TranscriptRecordInput;
   readonly diagnostics: readonly TranscriptProjectionDiagnostic[];
@@ -578,25 +593,46 @@ export function validateTranscriptRecord(
     }
   }
 
+  const normalizedRecord = {
+    ...value,
+    uuid,
+    parentUuid,
+    sessionId,
+    daemonPromptId:
+      typeof value['daemonPromptId'] === 'string' &&
+      value['daemonPromptId'].trim().length > 0
+        ? value['daemonPromptId']
+        : undefined,
+    type: type as TranscriptRecordType,
+    ...(typeof subtype === 'string' ? { subtype } : { subtype: undefined }),
+    ...(typeof timestamp === 'string' &&
+    Number.isFinite(new Date(timestamp).getTime())
+      ? { timestamp }
+      : { timestamp: undefined }),
+    ...(message ? { message } : { message: undefined }),
+  };
+  const record =
+    options?.restoreToolResultDisplay === false
+      ? normalizedRecord
+      : restoreToolResultDisplayEnvelope(normalizedRecord, {
+          onCorruptEnvelope: (error) => {
+            diagnostics.push(
+              diagnostic(
+                'corrupt_tool_result_display',
+                `Dropped a corrupt tool result display envelope: ${error}.`,
+                false,
+                {
+                  recordIndex,
+                  recordId,
+                  path: 'toolCallResult.resultDisplay',
+                },
+                'warning',
+              ),
+            );
+          },
+        });
   return {
-    record: {
-      ...value,
-      uuid,
-      parentUuid,
-      sessionId,
-      daemonPromptId:
-        typeof value['daemonPromptId'] === 'string' &&
-        value['daemonPromptId'].trim().length > 0
-          ? value['daemonPromptId']
-          : undefined,
-      type: type as TranscriptRecordType,
-      ...(typeof subtype === 'string' ? { subtype } : { subtype: undefined }),
-      ...(typeof timestamp === 'string' &&
-      Number.isFinite(new Date(timestamp).getTime())
-        ? { timestamp }
-        : { timestamp: undefined }),
-      ...(message ? { message } : { message: undefined }),
-    },
+    record,
     diagnostics,
   };
 }
@@ -689,7 +725,11 @@ export function aggregateTranscriptRecordFragments<
     }
   }
   base['message'] = message;
-  return base as T;
+  const result = base as T;
+  if (records.some((record) => wasToolResultDisplayRestored(record))) {
+    markToolResultDisplayRestored(result);
+  }
+  return result;
 }
 
 export function prepareTranscriptRecords(

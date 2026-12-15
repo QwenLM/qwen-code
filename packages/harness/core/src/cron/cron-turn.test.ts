@@ -8,8 +8,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QueryTurn } from '../core/query-turn.js';
 import type { Terminal } from '../core/query-event.js';
-import type { TurnRunStartInput, TurnRunEndInput } from '../core/turn-hooks.js';
+import type {
+  TurnRunStartInput,
+  TurnRunEndInput,
+  TurnStepResult,
+} from '../core/turn-hooks.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
+
+import { QueryStatistics } from '../core/query-statistics.js';
 import { CronFireRegistry } from './cron-fire-registry.js';
 import { CronTurn } from './cron-turn.js';
 
@@ -51,11 +57,10 @@ const completion = {
   statistics: {
     totalCredits: 4,
     totalOriginalCredits: 6,
-    firstRequestCacheReadTokens: 7,
   },
 };
 
-/** Drives the real hook chain so the tests do not reach into private methods. */
+// 用真实注册链模拟宿主边界，业务测试不直接调用 Cron 的私有方法。
 function lifecycle(getManager: ConstructorParameters<typeof CronTurn>[0]) {
   const module = new CronTurn(getManager).turnHookModule;
   const turn = new QueryTurn({
@@ -69,6 +74,8 @@ function lifecycle(getManager: ConstructorParameters<typeof CronTurn>[0]) {
     turnHookModule: module,
     prepare: (input: Omit<TurnRunStartInput, 'turnId' | 'agentId'>) =>
       turn.runStart(input).trigger,
+    modelRequestReturned: () =>
+      turn.stepResult({ index: 0, model: 'model', outcome: 'complete' }),
     finish: (input: Omit<TurnRunEndInput, 'turnId' | 'agentId'>) =>
       turn.runEnd(input),
   };
@@ -81,6 +88,9 @@ function fixture() {
       registry.claimPendingFires(text),
     ),
     markUserActivity: vi.fn(),
+    markModelRequest: vi.fn((scheduled: boolean) =>
+      registry.markModelRequest(scheduled),
+    ),
     addTaskCredits: vi.fn().mockResolvedValue(undefined),
     addWakeupCredits: vi.fn(),
   };
@@ -88,7 +98,23 @@ function fixture() {
   const cron = lifecycle(getManager);
   const { turn } = cron;
   const seed = (id = 'task', wakeup = false) =>
-    registry.registerFire({ taskId: id, isWakeup: wakeup });
+    registry.registerFire(
+      {
+        cron_task_kind: wakeup ? 'dynamic_wakeup' : 'interval_recurring',
+        ...(wakeup ? {} : { cron_task_id: id }),
+        cron_create_source: 'agent_tool',
+        cron_persistence: 'session',
+        cron_interval_class: 'every_n_minutes',
+        cron_prompt_sentinel: 'none',
+        prompt_length_bucket: 'm_lt_1000',
+      },
+      {
+        cron_fire_id: id,
+        cron_fire_seq: 1,
+        cron_fire_total: 1,
+        cron_lifetime_hours: 0,
+      },
+    );
   return { registry, manager, getManager, cron, turn, seed };
 }
 
@@ -118,7 +144,20 @@ describe('Cron turn preparation', () => {
     },
   );
 
-  it('does not claim or mark presence at turn.start before preparation', async () => {
+  it('propagates settlement manager lookup failure before reporting or charging', () => {
+    const { cron, seed, getManager, manager } = fixture();
+    seed();
+    cron.prepare({ ...input, promptText: marker });
+    const failure = new Error('manager lookup');
+    getManager.mockImplementation(() => {
+      throw failure;
+    });
+    expect(() => cron.finish(completion)).toThrow(failure);
+
+    expect(manager.addTaskCredits).not.toHaveBeenCalled();
+  });
+
+  it('does not claim or mark presence at turn.start or complete before preparation', async () => {
     const { cron, turn, seed, registry, manager, getManager } = fixture();
     seed();
     await turn.start(marker);
@@ -201,6 +240,10 @@ describe('Cron turn preparation', () => {
         }),
       ).toBe(trigger);
       expect(manager.markUserActivity).toHaveBeenCalledTimes(presence);
+      cron.modelRequestReturned();
+      expect(manager.markModelRequest).toHaveBeenCalledExactlyOnceWith(
+        scheduled,
+      );
     },
   );
 
@@ -209,6 +252,8 @@ describe('Cron turn preparation', () => {
     expect(
       cron.prepare({ ...input, promptText: marker, trigger: 'scheduled' }),
     ).toBe('scheduled');
+    cron.modelRequestReturned();
+    expect(manager.markModelRequest).toHaveBeenCalledExactlyOnceWith(false);
     expect(manager.markUserActivity).toHaveBeenCalledOnce();
   });
 
@@ -233,6 +278,7 @@ describe('Cron turn preparation', () => {
     );
     expect(first.registry.pendingFireCount()).toBe(1);
     expect(second.registry.pendingFireCount()).toBe(1);
+    first.cron.finish(completion);
   });
 
   it('prunes expired fires at preparation time rather than turn.start', async () => {
@@ -248,42 +294,66 @@ describe('Cron turn preparation', () => {
 });
 
 describe('Cron turn settlement', () => {
-  it('splits the turn cost across a claimed task and a claimed wakeup', () => {
-    const { cron, seed, manager } = fixture();
-    seed('task');
-    seed('wakeup', true);
-    cron.prepare({ ...input, promptText: `${marker}\n${marker}` });
-    cron.finish(completion);
-
-    expect(manager.addWakeupCredits).toHaveBeenCalledExactlyOnceWith(2);
-    expect(manager.addTaskCredits).toHaveBeenCalledExactlyOnceWith('task', 2);
-  });
-
-  it.each([0, -1])(
-    'charges nothing when the turn reports no credits (%i)',
-    (totalCredits) => {
+  it.each([
+    'end_turn',
+    'abort',
+    'error',
+    'max_turns',
+    'repeated_tool_call_denied',
+  ] as const)(
+    'reports authoritative statistics and splits credits for terminal=%s',
+    (reason) => {
       const { cron, seed, manager } = fixture();
       seed('task');
+      seed('wakeup', true);
+      cron.prepare({ ...input, promptText: `${marker}\n${marker}` });
+      cron.finish({ ...completion, terminal: { ...terminal, reason } });
+
+      expect(manager.addTaskCredits).toHaveBeenCalledExactlyOnceWith('task', 2);
+      expect(manager.addWakeupCredits).toHaveBeenCalledExactlyOnceWith(2);
+    },
+  );
+
+  it.each([0, -1])(
+    'reports but does not charge non-positive credits=%s',
+    (totalCredits) => {
+      const { cron, seed, manager } = fixture();
+      seed();
       cron.prepare({ ...input, promptText: marker });
       cron.finish({
         ...completion,
+        requestIndex: 0,
         statistics: { ...completion.statistics, totalCredits },
       });
+
       expect(manager.addTaskCredits).not.toHaveBeenCalled();
     },
   );
 
-  it('charges synchronously at the run.end hook boundary, not at turn.complete', async () => {
+  it('does not settle at turn.complete and charges synchronously at the run.end hook boundary', async () => {
     const { cron, turn, seed, manager } = fixture();
     seed('wakeup', true);
     await turn.start(marker);
     cron.prepare({ ...input, promptText: marker });
     turn.recordTerminal(terminal);
-    expect(manager.addWakeupCredits).not.toHaveBeenCalled();
+
     cron.finish(completion);
     expect(manager.addWakeupCredits).toHaveBeenCalledExactlyOnceWith(4);
+
     await turn.complete('end_turn');
     expect(manager.addWakeupCredits).toHaveBeenCalledOnce();
+  });
+
+  it('无遥测采集器时仍结算 Cron 费用', () => {
+    const { cron, seed, manager } = fixture();
+    seed();
+    seed('wakeup', true);
+    cron.prepare({ ...input, promptText: `${marker}\n${marker}` });
+
+    expect(() => cron.finish(completion)).not.toThrow();
+
+    expect(manager.addTaskCredits).toHaveBeenCalledExactlyOnceWith('task', 2);
+    expect(manager.addWakeupCredits).toHaveBeenCalledExactlyOnceWith(2);
   });
 
   it('does not wait for asynchronous accounting and suppresses its rejection', async () => {
@@ -303,9 +373,85 @@ describe('Cron turn settlement', () => {
     await Promise.resolve();
   });
 
-  it('does nothing when no manager is available', () => {
+  it('works with no execution Config and does not emit scheduled rows', async () => {
     const cron = lifecycle(() => undefined);
     expect(cron.prepare(input)).toBe('user_prompt');
-    expect(cron.finish(completion)).toBeUndefined();
+    const turn = new QueryTurn({
+      turnId: 'turn',
+      sessionId: 'session',
+      signal: new AbortController().signal,
+      modules: [cron.turnHookModule],
+    });
+    const result: TurnStepResult = {
+      turnId: 'turn',
+      index: 0,
+      answer: '',
+      toolUses: [],
+      stopReason: null,
+      usage: null,
+    };
+    const stream = turn.step(
+      { model: 'model', messageCount: 1 },
+      async function* () {
+        yield {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: '正文' },
+          },
+        };
+        return result;
+      },
+    );
+    await stream.next();
+    expect((await stream.next()).value).toBe(result);
+    cron.finish(completion);
+  });
+
+  it('uses the query statistics snapshot from real step accumulation', async () => {
+    const { cron, seed, manager } = fixture();
+    seed();
+    const statistics = new QueryStatistics();
+    const turn = new QueryTurn({
+      turnId: 'turn',
+      sessionId: 'session',
+      signal: new AbortController().signal,
+      modules: [statistics.turnHookModule, cron.turnHookModule],
+    });
+    cron.prepare({ ...input, promptText: marker });
+    const stream = turn.step(
+      { model: 'model', messageCount: 1 },
+      async function* () {
+        yield {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: '正文' },
+          },
+        };
+        return {
+          turnId: 'turn',
+          index: 0,
+          answer: '',
+          toolUses: [],
+          stopReason: 'end_turn',
+          usage: {
+            ...cloneUsage(),
+            model: 'model',
+            credits: 3,
+            original_credits: 5,
+            cache_read_input_tokens: 8,
+          },
+        };
+      },
+    );
+    await stream.next();
+    await stream.next();
+    cron.modelRequestReturned();
+    expect(manager.markModelRequest).toHaveBeenCalledExactlyOnceWith(true);
+    cron.finish({ ...completion, statistics: statistics.snapshot() });
+    expect(manager.addTaskCredits).toHaveBeenCalledExactlyOnceWith('task', 3);
   });
 });

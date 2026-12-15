@@ -3,6 +3,8 @@ import type {
   DaemonSessionAgentTaskStatus,
   DaemonSessionAttachmentReference,
   DaemonSessionArtifact,
+  DaemonSessionSubSessionTaskStatus,
+  DaemonSessionSummary,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
@@ -49,6 +51,8 @@ import { FileTypeIcon } from '../FileTypeIcon';
 import { Skeleton } from '../ui/skeleton';
 import styles from './EnvironmentPanel.module.css';
 import { SourcesSection, type SourcesState } from './SourcesSection';
+import { SubSessionFleetPanel } from './SubSessionFleetPanel';
+export { SubSessionFleetBanner } from './SubSessionFleetBanner';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 
 interface EnvironmentPanelProps {
@@ -65,6 +69,10 @@ interface EnvironmentPanelProps {
   gitStatus?: DaemonWorkspaceGitStatus;
   tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
   agentTasks?: readonly EnvironmentAgentTask[];
+  subSessions?: readonly DaemonSessionSubSessionTaskStatus[];
+  subSessionWorkspaceCwd?: string;
+  subSessionCatalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
+  cancellingSubSessionIds?: ReadonlySet<string>;
   scheduledTasks?: readonly SessionScheduledTask[];
   scheduledTaskBusyIds?: ReadonlySet<string>;
   manualRunActive?: boolean;
@@ -83,6 +91,10 @@ interface EnvironmentPanelProps {
   onOpenGitLog?: () => void;
   onOpenAgent?: (task: DaemonSessionAgentTaskStatus) => void;
   onOpenAgentWorkflow?: () => void;
+  onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
+  onCancelSubSession?: (
+    task: DaemonSessionSubSessionTaskStatus,
+  ) => Promise<void> | void;
   onOpenTask: (task: DaemonSessionTaskWithWorkflowStatus) => void;
   onOpenScheduledTask?: (task: SessionScheduledTask) => void;
   onToggleScheduledTask?: (task: SessionDurableScheduledTask) => void;
@@ -113,6 +125,7 @@ const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
     'environment',
     'sources',
     'subagents',
+    'subSessions',
     'backgroundTasks',
     'scheduledTasks',
     'artifacts',
@@ -208,6 +221,10 @@ export function EnvironmentPanel({
   gitStatus,
   tasks,
   agentTasks,
+  subSessions = [],
+  subSessionWorkspaceCwd,
+  subSessionCatalogSummaries,
+  cancellingSubSessionIds,
   scheduledTasks,
   scheduledTaskBusyIds,
   manualRunActive = false,
@@ -226,6 +243,8 @@ export function EnvironmentPanel({
   onOpenGitLog,
   onOpenAgent,
   onOpenAgentWorkflow,
+  onOpenSubSession,
+  onCancelSubSession,
   onOpenTask,
   onOpenScheduledTask,
   onToggleScheduledTask,
@@ -240,7 +259,7 @@ export function EnvironmentPanel({
   onOpenArtifact,
   onDismiss,
 }: EnvironmentPanelProps) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const panelRef = useRef<HTMLElement | null>(null);
   const agents: readonly EnvironmentAgentTask[] =
     agentTasks ??
@@ -252,6 +271,7 @@ export function EnvironmentPanel({
   const backgroundTasks = tasks.filter(isComposerTask);
   const [environmentExpanded, setEnvironmentExpanded] = useState(true);
   const [agentsExpanded, setAgentsExpanded] = useState(true);
+  const [subSessionsExpanded, setSubSessionsExpanded] = useState(true);
   const [tasksExpanded, setTasksExpanded] = useState(true);
   const [scheduledTasksExpanded, setScheduledTasksExpanded] = useState(true);
   const [artifactsExpanded, setArtifactsExpanded] = useState(true);
@@ -477,7 +497,9 @@ export function EnvironmentPanel({
             onClick={() => setEnvironmentExpanded((expanded) => !expanded)}
           >
             <span>{t('environment.title')}</span>
-            {!environmentExpanded && <ChevronRightIcon />}
+            {!environmentExpanded && (
+              <ChevronRightIcon className="rtl:-scale-x-100" />
+            )}
           </button>
           {environmentExpanded && (
             <div className={styles.sectionContent}>
@@ -514,7 +536,7 @@ export function EnvironmentPanel({
                   workspaceCwd={gitWorkspaceCwd}
                   gitCwd={gitCwd}
                   gitSessionId={gitSessionId}
-                  side="left"
+                  side={isRtl ? 'right' : 'left'}
                   status={gitStatus}
                   onOpenDiff={onOpenGitDiff}
                   onOpenCommit={onOpenGitCommit}
@@ -528,7 +550,9 @@ export function EnvironmentPanel({
                   >
                     <GitBranchIcon />
                     <span className={styles.branchName}>{activeBranch}</span>
-                    <ChevronRightIcon className={styles.rowActionIcon} />
+                    <ChevronRightIcon
+                      className={`${styles.rowActionIcon} rtl:-scale-x-100`}
+                    />
                   </button>
                 </BranchPickerPopover>
               ) : (
@@ -573,7 +597,9 @@ export function EnvironmentPanel({
               onClick={() => setAgentsExpanded((expanded) => !expanded)}
             >
               <span>{t('environment.agents')}</span>
-              {!agentsExpanded && <ChevronRightIcon />}
+              {!agentsExpanded && (
+                <ChevronRightIcon className="rtl:-scale-x-100" />
+              )}
             </button>
             {onOpenAgentWorkflow && (
               <button
@@ -637,6 +663,32 @@ export function EnvironmentPanel({
         </section>
       )}
 
+      {items.includes('subSessions') && subSessions.length > 0 && (
+        <section className={styles.section}>
+          <button
+            type="button"
+            className={styles.sectionHeader}
+            aria-expanded={subSessionsExpanded}
+            onClick={() => setSubSessionsExpanded((expanded) => !expanded)}
+          >
+            <span>{t('environment.subSessions')}</span>
+            {!subSessionsExpanded && (
+              <ChevronRightIcon className="rtl:-scale-x-100" />
+            )}
+          </button>
+          {subSessionsExpanded && (
+            <SubSessionFleetPanel
+              subSessions={subSessions}
+              baseWorkspaceCwd={subSessionWorkspaceCwd ?? workspaceCwd}
+              catalogSummaries={subSessionCatalogSummaries}
+              onOpenSubSession={onOpenSubSession}
+              onCancelSubSession={onCancelSubSession}
+              cancellingSubSessionIds={cancellingSubSessionIds}
+            />
+          )}
+        </section>
+      )}
+
       {items.includes('backgroundTasks') && backgroundTasks.length > 0 && (
         <section className={styles.section}>
           <button
@@ -646,7 +698,9 @@ export function EnvironmentPanel({
             onClick={() => setTasksExpanded((expanded) => !expanded)}
           >
             <span>{t('tasks.title')}</span>
-            {!tasksExpanded && <ChevronRightIcon />}
+            {!tasksExpanded && (
+              <ChevronRightIcon className="rtl:-scale-x-100" />
+            )}
           </button>
           {tasksExpanded && (
             <ul className={styles.tasks}>
@@ -890,7 +944,9 @@ export function EnvironmentPanel({
             onClick={() => setArtifactsExpanded((expanded) => !expanded)}
           >
             <span>{t('environment.artifacts')}</span>
-            {!artifactsExpanded && <ChevronRightIcon />}
+            {!artifactsExpanded && (
+              <ChevronRightIcon className="rtl:-scale-x-100" />
+            )}
           </button>
           {artifactsExpanded && (
             <>

@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EditorView } from '@codemirror/view';
 
 const captured = vi.hoisted(() => ({
   props: undefined as unknown,
@@ -130,6 +131,23 @@ describe('ManagedAgentWebShell', () => {
     ).toBe(true);
   });
 
+  it.each([undefined, false, true])(
+    'forwards the deployment upgrade setting (%s) to the managed page',
+    async (enableDeploymentUpgrade) => {
+      await act(async () => {
+        root.render(
+          <ManagedAgentWebShell
+            baseUrl=""
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+          />,
+        );
+      });
+      expect(captured.renders.at(-1)).toMatchObject({
+        enableDeploymentUpgrade,
+      });
+    },
+  );
+
   it('accepts an empty base URL as the supported same-origin value', async () => {
     // `new URL('', origin)` resolves to the page origin, which is what the
     // client and its storage key already assume, so `''` is a present prop.
@@ -143,6 +161,353 @@ describe('ManagedAgentWebShell', () => {
       (captured.props as { managedAgentProvider: ManagedAgentProvider })
         .managedAgentProvider.storageKey,
     ).toBe(`${window.location.origin}:managed:default`);
+  });
+
+  it('uses the authenticated ACP conversation for a selected Session when enabled', async () => {
+    let control: ReadableStreamDefaultController<Uint8Array>;
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toBe(`${window.location.origin}/acp`);
+      const headers = new Headers(init?.headers);
+      expect(headers.get('X-Test-Actor')).toBe('actor');
+      if (init?.method === 'DELETE') {
+        return new Response(null, { status: 202 });
+      }
+      if (init?.method === 'GET') {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (!headers.has('Acp-Session-Id')) control = controller;
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      const { id, method } = JSON.parse(String(init?.body)) as {
+        id: number;
+        method: string;
+      };
+      if (method === 'initialize') {
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+            },
+          },
+          { headers: { 'Acp-Connection-Id': 'connection' } },
+        );
+      }
+      expect(method).toBe('session/load');
+      const history = {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 's1',
+          update: {
+            sessionUpdate: 'user_message_chunk',
+            content: { type: 'text', text: 'ACP history from MA' },
+          },
+        },
+      };
+      const result = { jsonrpc: '2.0', id, result: {} };
+      control.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify(history)}\n\ndata: ${JSON.stringify(result)}\n\n`,
+        ),
+      );
+      return new Response(null, { status: 202 });
+    });
+
+    await act(async () => {
+      root.render(
+        <ManagedAgentWebShell
+          baseUrl=""
+          acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
+          fetch={request}
+          getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
+          sessionId="s1"
+        />,
+      );
+    });
+    expect(container.textContent).toContain('ACP history from MA');
+    expect(request.mock.calls.map(([, init]) => init?.method)).toEqual([
+      'POST',
+      'GET',
+      'POST',
+      'GET',
+    ]);
+    expect(captured.renders).toHaveLength(0);
+  });
+
+  it('adopts an active Turn and surfaces its pending approval after session/load', async () => {
+    let control!: ReadableStreamDefaultController<Uint8Array>;
+    let sessionStream!: ReadableStreamDefaultController<Uint8Array>;
+    const posted: Array<Record<string, unknown>> = [];
+    const encoder = new TextEncoder();
+    const enqueue = (
+      stream: ReadableStreamDefaultController<Uint8Array>,
+      id: number,
+      frame: Record<string, unknown>,
+    ) => {
+      stream.enqueue(
+        encoder.encode(
+          `id: ${id}\ndata: ${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n\n`,
+        ),
+      );
+    };
+    const request = vi.fn<typeof fetch>(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      if (init?.method === 'DELETE') return new Response(null, { status: 202 });
+      if (init?.method === 'GET') {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (headers.has('Acp-Session-Id')) {
+                sessionStream = controller;
+                enqueue(controller, 1, {
+                  method: 'session/request_permission',
+                  id: 'permission-act-1',
+                  params: {
+                    sessionId: 's1',
+                    toolCall: {
+                      toolCallId: 'tool-1',
+                      title: 'write_file',
+                    },
+                    options: [
+                      {
+                        optionId: 'allow',
+                        name: 'Allow once',
+                        kind: 'allow_once',
+                      },
+                    ],
+                  },
+                });
+              } else {
+                control = controller;
+              }
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      const frame = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      posted.push(frame);
+      if (frame['method'] === 'initialize') {
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id: frame['id'],
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+            },
+          },
+          { headers: { 'Acp-Connection-Id': 'conn-adopt' } },
+        );
+      }
+      if (frame['method'] === 'session/load') {
+        enqueue(control, 1, {
+          id: frame['id'],
+          result: { _meta: { qwen: { activeTurn: true } } },
+        });
+      } else if (!frame['method'] && frame['id'] === 'permission-act-1') {
+        enqueue(sessionStream, 2, {
+          method: 'session/update',
+          params: {
+            sessionId: 's1',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              messageId: 'm-adopted',
+              content: { type: 'text', text: 'Adopted Turn finished' },
+            },
+          },
+        });
+        enqueue(sessionStream, 3, {
+          method: 'session/update',
+          params: {
+            sessionId: 's1',
+            update: {
+              sessionUpdate: 'notice',
+              _meta: {
+                qwen: {
+                  adoptedTurnSettled: {
+                    status: 'completed',
+                    stopReason: 'end_turn',
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+
+    await act(async () => {
+      root.render(
+        <ManagedAgentWebShell
+          baseUrl=""
+          acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
+          fetch={request}
+          getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
+          sessionId="s1"
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector<HTMLButtonElement>('[data-option-id="allow"]'),
+      ).not.toBeNull();
+    });
+    const allowButton = container.querySelector<HTMLButtonElement>(
+      '[data-option-id="allow"]',
+    );
+    expect(allowButton).not.toBeNull();
+    await act(async () => {
+      allowButton?.click();
+    });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Adopted Turn finished');
+    });
+    expect(posted.at(-1)).toEqual({
+      jsonrpc: '2.0',
+      id: 'permission-act-1',
+      result: { outcome: { outcome: 'selected', optionId: 'allow' } },
+    });
+  });
+
+  it('allows submitting a prompt after a failed adopted session stream open', async () => {
+    const encoder = new TextEncoder();
+    const controls = new Map<
+      string,
+      ReadableStreamDefaultController<Uint8Array>
+    >();
+    const sessionStreams = new Map<
+      string,
+      ReadableStreamDefaultController<Uint8Array>
+    >();
+    const posted: Array<Record<string, unknown>> = [];
+    let connectionCount = 0;
+    let sessionGetCount = 0;
+    const enqueue = (
+      stream: ReadableStreamDefaultController<Uint8Array> | undefined,
+      id: number,
+      frame: Record<string, unknown>,
+    ) => {
+      if (!stream) throw new Error('Missing SSE stream');
+      stream.enqueue(
+        encoder.encode(
+          `id: ${id}\ndata: ${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n\n`,
+        ),
+      );
+    };
+    const request = vi.fn<typeof fetch>(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      const connId = headers.get('Acp-Connection-Id') ?? '';
+      if (init?.method === 'DELETE') return new Response(null, { status: 202 });
+      if (init?.method === 'GET') {
+        if (headers.has('Acp-Session-Id')) {
+          sessionGetCount += 1;
+          if (sessionGetCount === 1) {
+            return new Response('session stream failed', { status: 500 });
+          }
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                sessionStreams.set(connId, controller);
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          );
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controls.set(connId, controller);
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      const frame = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      posted.push(frame);
+      if (frame['method'] === 'initialize') {
+        connectionCount += 1;
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id: frame['id'],
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+            },
+          },
+          { headers: { 'Acp-Connection-Id': `conn-${connectionCount}` } },
+        );
+      }
+      if (frame['method'] === 'session/load') {
+        enqueue(controls.get(connId), 1, {
+          id: frame['id'],
+          result: { _meta: { qwen: { activeTurn: sessionGetCount === 0 } } },
+        });
+      } else if (frame['method'] === 'session/new') {
+        enqueue(controls.get(connId), 1, {
+          id: frame['id'],
+          result: { sessionId: 's-recovered' },
+        });
+      } else if (frame['method'] === 'session/prompt') {
+        enqueue(sessionStreams.get(connId), 100, {
+          id: frame['id'],
+          result: { stopReason: 'end_turn' },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+
+    await act(async () => {
+      root.render(
+        <ManagedAgentWebShell
+          baseUrl=""
+          acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
+          fetch={request}
+          getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
+          sessionId="s1"
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    });
+    const cmContent = container.querySelector<HTMLElement>('.cm-content');
+    expect(cmContent).not.toBeNull();
+    const view = EditorView.findFromDOM(cmContent!);
+    expect(view).not.toBeNull();
+    await act(async () => {
+      view!.dispatch({
+        changes: {
+          from: 0,
+          to: view!.state.doc.length,
+          insert: 'Follow-up after failed adopt',
+        },
+      });
+    });
+    const submitButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    );
+    expect(submitButton).not.toBeNull();
+    await act(async () => {
+      submitButton?.click();
+    });
+    await vi.waitFor(() => {
+      expect(posted.some((frame) => frame['method'] === 'session/prompt')).toBe(
+        true,
+      );
+    });
   });
 
   it('clears the fallback once the config arrives (resetKeys)', async () => {
@@ -404,10 +769,23 @@ describe('ManagedAgentWebShell', () => {
       expect(hostChrome.classList.contains('dark')).toBe(false);
       expect(hostChrome.style.getPropertyValue('--background')).toBe('');
       expect(wrapper.lang).toBe('zh-CN');
+      expect(wrapper.dir).toBe('ltr');
       expect(wrapper.classList.contains('dark')).toBe(true);
       expect(wrapper.style.getPropertyValue('--background')).toBe(
         'oklch(0.2 0 0)',
       );
+      await act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={target}
+            language="ar"
+            style={{ ['--background' as string]: 'oklch(0.2 0 0)' }}
+          />,
+        ),
+      );
+      expect(wrapper.lang).toBe('ar');
+      expect(wrapper.dir).toBe('rtl');
     } finally {
       target.remove();
     }
@@ -493,43 +871,51 @@ describe('ManagedAgentWebShell', () => {
     });
   });
 
-  it('shows the config fallback and renders no provider-less page when the guard fires', async () => {
-    const first = { storageKey: 'tenant-a:actor-a' } as ManagedAgentProvider;
-    const third = { storageKey: 'tenant-c:actor-c' } as ManagedAgentProvider;
-    // No provider and no baseUrl is a configuration error the baseUrl guard
-    // raises inside the boundary: that render commits nothing, which is what
-    // makes the identity-switch arm on a provider-less render unreachable.
-    // Relaxing or moving the guard lets a provider-less render commit and
-    // carry `s1` past the switch, so this test is the pin for the guard.
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const render = (provider?: ManagedAgentProvider) =>
-      act(async () =>
-        root.render(
-          <ManagedAgentWebShell
-            managedAgentProvider={provider}
-            hostSessionOnly
-            sessionId="s1"
-          />,
-        ),
-      );
-    try {
-      await render(first);
-      const committed = captured.props;
-      await render(undefined);
-      // The guard throws inside the boundary: the fallback is shown and the
-      // page never renders without a provider, so no selection state is
-      // committed for the intermediate step.
-      expect(container.textContent).toContain('Something went wrong');
-      expect(captured.props).toBe(committed);
-      await render(third);
-    } finally {
-      spy.mockRestore();
-    }
-    expect(captured.props).toMatchObject({
-      managedAgentProvider: third,
-      sessionId: 's1',
-    });
-  });
+  it.each(['s1', 's2'])(
+    'shows the config fallback without mounting a page and keeps %s across the gap',
+    async (sessionId) => {
+      vi.stubEnv('DEV', false);
+      const first = { storageKey: 'tenant-a:actor-a' } as ManagedAgentProvider;
+      const third = { storageKey: 'tenant-c:actor-c' } as ManagedAgentProvider;
+      // No provider and no baseUrl is a configuration error the baseUrl guard
+      // raises inside the boundary: that render commits nothing, which is what
+      // makes the identity-switch arm on a provider-less render unreachable.
+      // Relaxing or moving the guard lets a provider-less render commit and
+      // carry `s1` past the switch, so this test is the pin for the guard.
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const render = (provider?: ManagedAgentProvider) =>
+        act(async () =>
+          root.render(
+            <ManagedAgentWebShell
+              managedAgentProvider={provider}
+              hostSessionOnly
+              sessionId={provider === first ? 's1' : sessionId}
+            />,
+          ),
+        );
+      try {
+        await render(first);
+        const committed = captured.props;
+        await render(undefined);
+        // The guard throws inside the boundary: the fallback is shown and the
+        // page never renders without a provider, so no selection state is
+        // committed for the intermediate step.
+        expect(container.textContent).toContain('Something went wrong');
+        expect(container.textContent).toContain(
+          'Provide managedAgentProvider or baseUrl',
+        );
+        expect(captured.props).toBe(committed);
+        await render(third);
+      } finally {
+        spy.mockRestore();
+        vi.unstubAllEnvs();
+      }
+      expect(captured.props).toMatchObject({
+        managedAgentProvider: third,
+        sessionId,
+      });
+    },
+  );
 
   it('styles both wrappers when the host reuses one slot element', async () => {
     const provider = { storageKey: 'slot-reused' } as ManagedAgentProvider;
@@ -1136,6 +1522,27 @@ describe('ManagedAgentWebShell', () => {
     expect(captured.props).toMatchObject({
       onArchivedSessionsStatusChange: forwardedStatus,
     });
+
+    await act(async () =>
+      root.render(
+        <ManagedAgentWebShell
+          {...shellProps}
+          onArchivedSessionsStatusChange={second}
+        />,
+      ),
+    );
+    const next = vi.fn();
+    await act(async () =>
+      root.render(
+        <ManagedAgentWebShell
+          {...shellProps}
+          managedAgentProvider={{ storageKey: 'new' } as ManagedAgentProvider}
+          onArchivedSessionsStatusChange={next}
+        />,
+      ),
+    );
+    await act(async () => forwardedStatus({ ...status, count: 0 }));
+    expect(next.mock.calls).toEqual([[{ ...status, count: 0 }]]);
   });
 
   it('does not replay archived status into churning inline callbacks', async () => {
@@ -1172,6 +1579,70 @@ describe('ManagedAgentWebShell', () => {
     for (let index = 0; index < 3; index += 1)
       await act(async () => renderWithInline());
     expect(calls).toEqual([status]);
+  });
+
+  it('refreshes external CSS tokens when the host changes tokenSyncKey', async () => {
+    const provider = { storageKey: 'css' } as ManagedAgentProvider;
+    const target = document.createElement('div');
+    const render = (tokenSyncKey: number) =>
+      act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={target}
+            archivedNavigationTarget={target}
+            tokenSyncKey={tokenSyncKey}
+          />,
+        ),
+      );
+    await render(0);
+    const shell = container.querySelector<HTMLElement>(
+      '[data-web-shell-root]',
+    )!;
+    shell.style.setProperty('--host-accent', 'red');
+    await render(1);
+    const slots = [
+      ...target.querySelectorAll<HTMLElement>('[data-web-shell-portal-root]'),
+    ];
+    expect(
+      slots.map((slot) => slot.style.getPropertyValue('--host-accent')),
+    ).toEqual(['red', 'red']);
+    shell.style.removeProperty('--host-accent');
+    await render(2);
+    expect(
+      slots.map((slot) => slot.style.getPropertyValue('--host-accent')),
+    ).toEqual(['', '']);
+  });
+
+  it('refreshes external CSS tokens when the host changes only className', async () => {
+    const provider = { storageKey: 'css-class' } as ManagedAgentProvider;
+    const target = document.createElement('div');
+    const render = (className: string) =>
+      act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={target}
+            archivedNavigationTarget={target}
+            className={className}
+          />,
+        ),
+      );
+    await render('brand-a');
+    const shell = container.querySelector<HTMLElement>(
+      '[data-web-shell-root]',
+    )!;
+    expect(shell.className).toContain('brand-a');
+    // jsdom resolves no custom property out of a stylesheet, so what the class
+    // swap does to the root's cascade stands in as an inline declaration here.
+    shell.style.setProperty('--host-accent', 'blue');
+    await render('brand-b');
+    const slots = [
+      ...target.querySelectorAll<HTMLElement>('[data-web-shell-portal-root]'),
+    ];
+    expect(
+      slots.map((slot) => slot.style.getPropertyValue('--host-accent')),
+    ).toEqual(['blue', 'blue']);
   });
 
   it('drops a host token from the slot when the shell root stops defining it', async () => {

@@ -428,7 +428,13 @@ describe('readMediaViaOmniDelivery result shape', () => {
 
     const filePath = await realFile('pic.png');
     const config = withMemory(deliveryConfig(), registry);
-    const result = await readVia(mod, filePath, config);
+    const { runWithToolCallSource } = await import(
+      '../code-mode/tool-call-runtime.js'
+    );
+    const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+      readVia(mod, filePath, config),
+    );
+    expect(result.codeModeData).toBeUndefined();
 
     const parts = result.llmContent as Parts;
     expect(parts).toHaveLength(3);
@@ -520,7 +526,12 @@ describe('readMediaViaOmniDelivery result shape', () => {
 
     const filePath = await realFile('pic.png');
     const config = withMemory(deliveryConfig(), registry);
-    const result = await readVia(mod, filePath, config);
+    const { runWithToolCallSource } = await import(
+      '../code-mode/tool-call-runtime.js'
+    );
+    const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+      readVia(mod, filePath, config),
+    );
 
     const handleText = (result.llmContent as Parts)[0]!['text'] as string;
     // Handle form, NOT the path: the object-store fileRef is not the read
@@ -529,6 +540,7 @@ describe('readMediaViaOmniDelivery result shape', () => {
     expect(handleText).not.toContain(filePath);
     const resourceId = parseResourceHandleText(handleText);
     expect(resourceId).toBeDefined();
+    expect(result.codeModeData).toEqual({ fields: { resourceId } });
     expect(real.resolve(resourceId!)).toMatchObject({ mediaType: 'image' });
   });
 

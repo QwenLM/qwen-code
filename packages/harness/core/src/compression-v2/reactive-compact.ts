@@ -4,6 +4,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { EVENT_NAMES } from '../telemetry/eventNames.js';
+
+import { publishQueryFact } from '../core/query-facts.js';
 
 /**
  * Reactive compact — triggered by a real API prompt-too-long error.
@@ -24,11 +27,11 @@
 
 import type { CompressionPipeline, CompressOptions } from './pipeline.js';
 import type { Message } from './message-types.js';
+
 import type { CompressionPipelineResult } from './types.js';
 import { CompressionStatus } from '../core/turn-events.js';
 import { isCancellationError } from '../utils/errors.js';
 import { runLogger } from '../utils/runLogger.js';
-
 
 export interface ReactiveCompactParams {
   /** Current message history (full, including boundary markers). */
@@ -56,6 +59,8 @@ export async function tryReactiveCompact(
   runLogger.debug(
     '[reactive-compact] API returned prompt-too-long — triggering forced compaction',
   );
+
+  publishQueryFact(EVENT_NAMES.CONTEXT_WINDOW_EXCEEDED, {});
 
   let result: CompressionPipelineResult;
   try {

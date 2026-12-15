@@ -9,9 +9,9 @@
   flex: 1;
 }
 
-/* Clears the absolutely positioned dialog close button (top-2 right-2). */
+/* Clears the absolutely positioned dialog close button (top-2 end-2). */
 .fullscreenToggle {
-  margin-right: 2rem;
+  margin-inline-end: 2rem;
   flex: 0 0 auto;
 }
 
@@ -41,7 +41,11 @@
 }
 
 .body {
+  /* Contain the absolutely positioned native selects that Radix renders in forms. */
+  position: relative;
   display: flex;
+  /* Let the dialog scroll before a short viewport squeezes the fields away. */
+  min-height: 8rem;
   max-height: min(66vh, 650px);
   flex-direction: column;
   gap: 22px;
@@ -122,7 +126,7 @@
   font: inherit;
   letter-spacing: inherit;
   cursor: pointer;
-  text-align: left;
+  text-align: start;
 }
 
 .advancedChevron {
@@ -136,7 +140,7 @@
 }
 
 .advancedBadge {
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 2px 8px;
   border: 1px solid var(--border);
   border-radius: 999px;

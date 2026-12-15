@@ -8,15 +8,16 @@ import type {
   DaemonEvent,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapter,
   DaemonSessionTurnIndexEntry,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import {
-  WEB_SHELL_HISTORY_PAGE_SIZE,
   WEB_SHELL_HISTORICAL_MAX_BYTES,
   WEB_SHELL_HISTORICAL_MAX_PAGES,
+  WEB_SHELL_NAVIGATION_PAGE_SIZE,
   WEB_SHELL_TURN_INDEX_MAX_BYTES,
   WEB_SHELL_TURN_INDEX_MAX_PAGES,
   WEB_SHELL_TURN_INDEX_PAGE_SIZE,
@@ -40,7 +41,13 @@ class TurnIndexPageTooLargeError extends Error {
   }
 }
 
-export interface ConversationSearchHit {
+export interface ConversationSearchMatch {
+  snippet: string;
+  matchStart: number;
+  matchEnd: number;
+}
+
+export interface ConversationSearchHit extends ConversationSearchMatch {
   sessionId: string;
   snapshot: string;
   revision: number;
@@ -49,9 +56,6 @@ export interface ConversationSearchHit {
   turnId: string;
   turnOrdinal: number;
   role: 'user' | 'assistant';
-  snippet: string;
-  matchStart: number;
-  matchEnd: number;
 }
 
 export interface ConversationSearchResult {
@@ -67,7 +71,10 @@ export interface ConversationSearchOptions extends HistoryViewportRequest {
   stopAfterMessages?: number;
 }
 
-export function createConversationSearchSnippet(text: string, query: string) {
+export function createConversationSearchSnippet(
+  text: string,
+  query: string,
+): ConversationSearchMatch | undefined {
   if (!query) return undefined;
   const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = new RegExp(escaped, 'iu').exec(text);
@@ -142,6 +149,7 @@ export interface DaemonTurnNavigationSnapshot {
   fallbackReason?: 'unsupported' | 'too_large' | 'initial_error';
   totalTurns: number;
   effectiveTurnCount: number;
+  chapters?: readonly DaemonSessionTurnChapter[];
   indexPages: ReadonlyMap<number, DaemonTurnIndexPage>;
   provisionalTurns: readonly DaemonProvisionalTurn[];
   historicalPages: ReadonlyMap<string, HistoricalTranscriptPage>;
@@ -153,9 +161,14 @@ export interface DaemonTurnNavigationSnapshot {
 
 export interface DaemonTurnNavigationClient {
   owner: object;
+  chapterTimeZone?: string;
   getTurnIndexPage(
     options: DaemonSessionTurnIndexPageOptions,
   ): Promise<DaemonSessionTurnIndexPage>;
+  getChapterTitle?(
+    firstTurnId: string,
+    lastTurnId: string,
+  ): Promise<string | null>;
   getTranscriptPage(
     options: DaemonSessionTranscriptPageOptions,
   ): Promise<DaemonSessionTranscriptPage>;
@@ -227,6 +240,10 @@ export interface DaemonHistoryNavigationStore
     releaseAnchor: () => void,
   ): Promise<DaemonTurnLocation>;
   getViewportSnapshot(): DaemonHistoryViewportSnapshot;
+  getChapterTitle(
+    firstTurnId: string,
+    lastTurnId: string,
+  ): Promise<string | null>;
   captureLiveBoundary(): LiveHistoryBoundary;
   hasLiveOverlap(rangeId: string): boolean;
   openBeforeLive(
@@ -463,6 +480,7 @@ export function createDaemonTurnNavigationStore(
       ...snapshot,
       totalTurns: 0,
       effectiveTurnCount: 0,
+      chapters: undefined,
       indexPages: new Map(),
       historicalPages: new Map(),
       historicalRanges: Object.freeze([]),
@@ -763,6 +781,7 @@ export function createDaemonTurnNavigationStore(
         try {
           const response = await activeClient.getTurnIndexPage({
             limit: indexPageSize,
+            chapterTimeZone: activeClient.chapterTimeZone,
           });
           if (
             capturedSession !== sessionEpoch ||
@@ -952,7 +971,7 @@ export function createDaemonTurnNavigationStore(
     let page = await activeClient.getTranscriptPage({
       atRecordId: nextTurn.turnId,
       snapshot: searchSnapshot,
-      limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+      limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
     });
     let lastRecordId: string | undefined;
     let lastMatchedRecordId: string | undefined;
@@ -1094,7 +1113,7 @@ export function createDaemonTurnNavigationStore(
       previousCursor = page.nextCursor;
       page = await activeClient.getTranscriptPage({
         cursor: page.nextCursor,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
     }
   }
@@ -1124,7 +1143,7 @@ export function createDaemonTurnNavigationStore(
     let response = await activeClient.getTranscriptPage({
       atRecordId: hit.turnId,
       snapshot: entry.page.snapshot,
-      limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+      limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
     });
     let previousCursor: string | undefined;
     while (valid()) {
@@ -1214,7 +1233,7 @@ export function createDaemonTurnNavigationStore(
       previousCursor = response.nextCursor;
       response = await activeClient.getTranscriptPage({
         cursor: previousCursor,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
     }
     throw new Error('Conversation search result expired');
@@ -1392,7 +1411,7 @@ export function createDaemonTurnNavigationStore(
       const response = await activeClient.getTranscriptPage({
         atRecordId: entryWithSnapshot.entry.turnId,
         snapshot: entryWithSnapshot.page.snapshot,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
       if (
         generation !== selectionGeneration ||
@@ -1546,7 +1565,7 @@ export function createDaemonTurnNavigationStore(
             ? { beforeRecordId: request.anchorRecordId }
             : { atRecordId: request.anchorRecordId }),
           snapshot: request.snapshot,
-          limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+          limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
         });
         let fromAnchor = true;
         let newerCandidate: DaemonSessionTranscriptPage | undefined;
@@ -1598,7 +1617,7 @@ export function createDaemonTurnNavigationStore(
           response = await activeClient.getTranscriptPage({
             beforeRecordId: firstRecordId,
             snapshot: request.snapshot,
-            limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+            limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
           });
           fromAnchor = false;
         }
@@ -1608,9 +1627,9 @@ export function createDaemonTurnNavigationStore(
             ? {
                 beforeRecordId: request.beforeRecordId,
                 snapshot: request.snapshot,
-                limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+                limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
               }
-            : { cursor: request.cursor, limit: WEB_SHELL_HISTORY_PAGE_SIZE },
+            : { cursor: request.cursor, limit: WEB_SHELL_NAVIGATION_PAGE_SIZE },
         );
       }
       if (!isCurrentBoundary()) return;
@@ -1690,7 +1709,7 @@ export function createDaemonTurnNavigationStore(
     let response = await activeClient.getTranscriptPage({
       beforeRecordId,
       snapshot: head.snapshot,
-      limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+      limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
     });
     let previousCursor: string | undefined;
     while (current()) {
@@ -1714,7 +1733,7 @@ export function createDaemonTurnNavigationStore(
       previousCursor = response.nextCursor;
       response = await activeClient.getTranscriptPage({
         cursor: response.nextCursor,
-        limit: WEB_SHELL_HISTORY_PAGE_SIZE,
+        limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
       });
     }
     throw new Error('History view changed');
@@ -1730,6 +1749,7 @@ export function createDaemonTurnNavigationStore(
     try {
       const head = await activeClient.getTurnIndexPage({
         limit: indexPageSize,
+        chapterTimeZone: activeClient.chapterTimeZone,
       });
       if (!current() || generation !== headReadGeneration)
         throw new Error('History view changed');
@@ -1875,6 +1895,7 @@ export function createDaemonTurnNavigationStore(
       mode: 'ready',
       fallbackReason: undefined,
       totalTurns: response.totalTurns,
+      chapters: readChapterDirectory(response),
       ...(snapshot.error?.operation === 'index' ? { error: undefined } : {}),
     });
   }
@@ -2083,6 +2104,16 @@ export function createDaemonTurnNavigationStore(
     loadOrdinal,
     locateOrdinal,
     locateViewportOrdinal: locateOrdinal,
+    async getChapterTitle(firstTurnId, lastTurnId) {
+      const activeClient = client;
+      const revision = viewportSnapshot.revision;
+      if (!activeClient?.getChapterTitle) return null;
+      const title = await activeClient.getChapterTitle(firstTurnId, lastTurnId);
+      return isCurrentClient(activeClient) &&
+        viewportSnapshot.revision === revision
+        ? title
+        : null;
+    },
     scanConversation,
     resolveMessageRecord: async (recordId, request) =>
       (await scanConversation('', request, recordId)).hits[0],
@@ -2164,6 +2195,30 @@ function estimateIndexPageBytes(response: DaemonSessionTurnIndexPage): number {
       (turn.detail?.length ?? 0) * 2;
   }
   return bytes;
+}
+
+function readChapterDirectory(
+  response: DaemonSessionTurnIndexPage,
+): readonly DaemonSessionTurnChapter[] | undefined {
+  const chapters = response.chapters;
+  if (!Array.isArray(chapters)) return undefined;
+  let nextStart = 0;
+  for (const chapter of chapters) {
+    if (
+      !chapter ||
+      chapter.start !== nextStart ||
+      !Number.isInteger(chapter.endExclusive) ||
+      chapter.endExclusive <= chapter.start ||
+      chapter.endExclusive - chapter.start > 24 ||
+      typeof chapter.firstTurnId !== 'string' ||
+      typeof chapter.lastTurnId !== 'string' ||
+      typeof chapter.closed !== 'boolean'
+    ) {
+      return undefined;
+    }
+    nextStart = chapter.endExclusive;
+  }
+  return nextStart === response.totalTurns ? chapters : undefined;
 }
 
 function locationsEqual(

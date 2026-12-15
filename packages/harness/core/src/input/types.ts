@@ -20,7 +20,7 @@ import type {
 } from '../attachments/types.js';
 import type { HookCoordinatorAdapter } from '../core/hook-coordinator-types.js';
 import type { Config } from '../config/config.js';
-import type { DirectSkillActivation } from '../skills/selectedSkillActivation.js';
+import type { DirectSkillActivation } from '../skills/skillActivationTelemetry.js';
 
 // ============================================================================
 // PastedContent — TUI clipboard paste tracking
@@ -337,6 +337,8 @@ export interface ProcessInputResult {
 
   /** Prompt slash-command invocation that produced this model query. */
   commandInvocationId?: string;
+
+  handledSlashCommand?: boolean;
 
   /**
    * Expanded slash-command text used for attachment and JIT context discovery.

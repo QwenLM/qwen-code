@@ -30,6 +30,10 @@ export const showInputSchema = z
     html: textSchema.min(1).max(12_000),
     css: textSchema.max(6000),
     javascript: textSchema.max(12_000),
+    revises: z
+      .string({ error: 'Expected the cardId of an earlier card.' })
+      .regex(CARD_ID, 'Expected the cardId of an earlier card.')
+      .optional(),
   })
   .strict();
 
@@ -49,6 +53,7 @@ const publicResultSchema = documentSchema.pick({
   documentId: true,
   title: true,
   summary: true,
+  cardId: true,
 });
 
 const resultSchema = z
@@ -137,6 +142,7 @@ export function createShowResult(input: unknown): CallToolResult {
       documentId: document.documentId,
       title: document.title,
       summary: document.summary,
+      cardId: document.cardId,
     },
     _meta: { [META_KEY]: document },
   };
@@ -158,6 +164,8 @@ export function parseToolResult(value: unknown): GeneratedDocument {
     summary.documentId !== document.documentId ||
     summary.title !== document.title ||
     summary.summary !== document.summary ||
+    // Results recorded before revisions name no card in structured content.
+    (summary.cardId !== undefined && summary.cardId !== document.cardId) ||
     !NON_BLANK_TEXT.test(document.title) ||
     !NON_BLANK_TEXT.test(document.summary) ||
     sweep(document.title) !== document.title ||

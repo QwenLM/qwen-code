@@ -47,8 +47,8 @@ import {
   HostedToolRecoveryRequiredError,
   type HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
-import { createSettleTimeout } from '../test-utils/settle-timeout.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
+import { createSettleTimeout } from '@qwen-code/serve/support/test-utils/settle-timeout.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type {
   ManagedHookCatalog,
@@ -162,10 +162,12 @@ const state = vi.hoisted(() => ({
   root: '',
   wakeDispatch: false,
   actionParking: false,
+  actionParkIdleMs: undefined as number | undefined,
   runtimeObservation: false,
   backgroundActionParking: false,
   wakeActionParking: false,
   suspensionPlacementRelease: false,
+  ephemeralTextDeltas: false,
   wakeStamps: [] as unknown[],
   assertWritable: vi.fn(async () => undefined),
   toolResults: null as DurableToolResultResourceStore | null,
@@ -182,6 +184,22 @@ const state = vi.hoisted(() => ({
       ) => Promise<void> | void)
     | undefined,
   writerRenewalStops: 0,
+  writerRenewalPauses: 0,
+  writerRenewalResumes: 0,
+  writerLocalStops: 0,
+  /** A fenced writer's resume reports that it does not renew again. */
+  writerRenewalFenced: false,
+  writerRenewalError: undefined as (() => unknown) | undefined,
+  writerRenewalResume: undefined as (() => Promise<boolean>) | undefined,
+  writerRenewalStopError: undefined as (() => unknown) | undefined,
+  openedJournals: [] as LocalJsonlManagedSessionJournalHandle[],
+  /**
+   * When true, each store open acquires an independent local writer lock over
+   * the shared transcript file, modeling a remote HTTP Store whose prior writer
+   * lease lapsed while the evicted local client left its handle unsealed.
+   */
+  allowUnsealedTakeover: false,
+  writerLeaseAcquireSeq: 0,
   setLifecycleAuthority: vi.fn(),
   modelConfig: vi.fn(),
   memory: vi.fn(),
@@ -192,6 +210,11 @@ const state = vi.hoisted(() => ({
     { mode: 'default' | 'auto-edit' | 'yolo'; revision: number }
   >(),
   approvalQueries: [] as string[],
+  skillGrantAuthorizations: new Map<
+    string,
+    import('@qwen-code/qwen-code-core/managed-runtime/managed-skill-activation.js').ManagedSessionSkillGrantAuthorization
+  >(),
+  skillGrantQueries: [] as string[],
   appendFault: undefined as
     | ((
         journal: LocalJsonlManagedSessionJournalHandle,
@@ -216,6 +239,8 @@ const state = vi.hoisted(() => ({
       promptId?: string;
       modelScope?: import('@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js').ManagedHookModelScope;
       resumeFromToolResults?: readonly unknown[];
+      initialRound?: number;
+      maxRounds?: number;
       textDeltas?: import('./hosted-text-deltas.js').HostedTextDeltaStream;
       workspaceContext?: { read(): string | undefined };
       modelSelection?: { modelId: string; revision: number };
@@ -258,6 +283,11 @@ vi.mock(
     ) =>
       SessionWriterLease.acquire({
         ...options,
+        ...(state.allowUnsealedTakeover
+          ? {
+              sessionId: `${options.sessionId}-gen-${(state.writerLeaseAcquireSeq += 1)}`,
+            }
+          : {}),
         takeoverPolicy: 'certified',
         lockSchema: { schemaVersion: 3, formatVersion: 1 },
       }),
@@ -302,11 +332,17 @@ vi.mock(
           'store factory refused the descriptor.',
         );
       }
+      let locallyStopped = false;
       const resourceStore = LocalManagedSessionResourceStore.create({
         runtimeBaseDir: state.root,
         sessionKey: options.sessionKey,
       });
       resourceStore.publish = async (...args) => {
+        if (locallyStopped) {
+          throw new ManagedSessionRecordError(
+            'the HTTP Managed Session writer is locally stopped.',
+          );
+        }
         const published =
           await LocalManagedSessionResourceStore.prototype.publish.apply(
             resourceStore,
@@ -345,6 +381,7 @@ vi.mock(
       journalStore.open = async (request) => {
         const opened = await openJournal(request);
         journal = opened;
+        state.openedJournals.push(opened);
         // Dispatch through the prototype at call time so a test's prototype
         // spy still intercepts; a pre-bound copy would shadow it.
         const proto = Object.getPrototypeOf(opened) as {
@@ -354,6 +391,11 @@ vi.mock(
         const append = (records: readonly unknown[]) =>
           proto.appendTransaction.call(opened, records);
         opened.appendTransaction = async (records) => {
+          if (locallyStopped) {
+            throw new ManagedSessionRecordError(
+              'the HTTP Managed Session writer is locally stopped.',
+            );
+          }
           if (state.appendFault) {
             const consumed = await state.appendFault(opened, records, append);
             if (consumed) return;
@@ -364,6 +406,13 @@ vi.mock(
           commit: Parameters<typeof opened.seal>[0],
           wake?: unknown,
         ) => {
+          if (locallyStopped) {
+            return Promise.reject(
+              new ManagedSessionRecordError(
+                'the HTTP Managed Session writer is locally stopped.',
+              ),
+            );
+          }
           state.ownershipTransitions.push('seal');
           if (wake) state.wakeStamps.push(wake);
           return proto.seal.call(opened, commit);
@@ -373,11 +422,13 @@ vi.mock(
       return {
         supportsWakeDispatch: () => state.wakeDispatch,
         supportsActionParking: () => state.actionParking,
+        actionParkIdleMs: () => state.actionParkIdleMs,
         supportsRuntimeObservation: () => state.runtimeObservation,
         supportsBackgroundActionParking: () => state.backgroundActionParking,
         supportsWakeActionParking: () => state.wakeActionParking,
         supportsSuspensionPlacementRelease: () =>
           state.suspensionPlacementRelease,
+        supportsEphemeralTextDeltas: () => state.ephemeralTextDeltas,
         journalStore,
         resourceStore,
         toolResultResources: state.toolResults ?? resourceStore,
@@ -392,6 +443,12 @@ vi.mock(
           state.approvalQueries.push(options.sessionKey.sessionId);
           return state.approvalSelections.get(options.sessionKey.sessionId);
         },
+        skillGrants: async () => {
+          state.skillGrantQueries.push(options.sessionKey.sessionId);
+          return state.skillGrantAuthorizations.get(
+            options.sessionKey.sessionId,
+          );
+        },
         publication: {
           owner: async () => ({ writerId: BOOT_ID, writerGeneration: 1 }),
           request: (route: string, body: unknown, token?: string) =>
@@ -399,10 +456,28 @@ vi.mock(
           rememberAdmission: () => undefined,
         },
         close: async () => undefined,
-        stopLocal: async () => undefined,
+        stopLocal: async () => {
+          locallyStopped = true;
+          state.writerLocalStops += 1;
+        },
         stopWriterRenewal: () => {
           state.writerRenewalStops += 1;
+          if (state.writerRenewalStopError !== undefined)
+            throw state.writerRenewalStopError();
         },
+        pauseWriterRenewal: () => {
+          state.writerRenewalPauses += 1;
+        },
+        resumeWriterRenewal: async () => {
+          state.writerRenewalResumes += 1;
+          if (state.writerRenewalResume !== undefined)
+            return state.writerRenewalResume();
+          if (state.writerRenewalError !== undefined)
+            throw state.writerRenewalError();
+          return !state.writerRenewalFenced;
+        },
+        longestWriterLeaseMs: () =>
+          (options as { leaseDurationMs?: number }).leaseDurationMs ?? 60_000,
         quiesceOwnership: async (
           placement: Record<string, unknown> & { placementEpoch: number },
         ) => {
@@ -589,9 +664,22 @@ beforeEach(({ task }) => {
     'resolveCapabilities',
   ).mockResolvedValue();
   state.approvalSelections.clear();
+  state.actionParkIdleMs = undefined;
   state.approvalQueries.length = 0;
+  state.skillGrantAuthorizations.clear();
+  state.skillGrantQueries.length = 0;
   state.appendFault = undefined;
   state.writerRenewalStops = 0;
+  state.writerRenewalPauses = 0;
+  state.writerRenewalResumes = 0;
+  state.writerLocalStops = 0;
+  state.writerRenewalFenced = false;
+  state.writerRenewalError = undefined;
+  state.writerRenewalResume = undefined;
+  state.writerRenewalStopError = undefined;
+  state.openedJournals.length = 0;
+  state.allowUnsealedTakeover = false;
+  state.writerLeaseAcquireSeq = 0;
   state.automationCreates.length = 0;
   state.automationRetires.length = 0;
   state.modelConfig.mockReset();
@@ -626,8 +714,12 @@ async function app(
     suspendRetryCap?: number;
     suspendReconcileMs?: number;
     coldOpenLimit?: number;
+    maxSessions?: number;
+    maxTurns?: number;
+    insecureSessionStoreOrigin?: string;
   },
   caps?: SseAdmissionCaps,
+  lifecycleV2Profiles = ['hosted-workspace-shell/1', 'hosted-workspace-mcp/1'],
 ) {
   const result = express();
   result.use(express.json());
@@ -635,7 +727,7 @@ async function app(
     `sha256:${'a'.repeat(64)}`,
     BOOT_ID,
 
-    ['hosted-workspace-shell/1', 'hosted-workspace-mcp/1'],
+    lifecycleV2Profiles,
     instanceId,
   );
   const contract = extensionPackages
@@ -1079,10 +1171,6 @@ function runnerApiHistory(input: {
 }
 
 async function setupHostedTextSession() {
-  vi.spyOn(
-    HostedWorkspaceBroker.prototype,
-    'workspaceContext',
-  ).mockResolvedValue([]);
   resetManagedRuntimeDispatchGatesForTest();
   vi.spyOn(HostedWorkspaceBroker.prototype, 'fileHistory').mockResolvedValue({
     ownerSessionId: SESSION_ID,
@@ -1092,6 +1180,7 @@ async function setupHostedTextSession() {
   state.root = await mkdtemp(path.join(tmpdir(), 'hosted-harness-test-'));
   state.toolResults = null;
   state.suspensionPlacementRelease = false;
+  state.ephemeralTextDeltas = false;
   state.ownershipQuiesces.length = 0;
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;
@@ -1130,6 +1219,14 @@ function useHostedTextSession() {
         ]),
       ),
     );
+    await Promise.all(
+      state.openedJournals.map((opened) =>
+        opened.writerSealed
+          ? Promise.resolve()
+          : opened.abort().catch(() => undefined),
+      ),
+    );
+    state.openedJournals.length = 0;
     vi.restoreAllMocks();
     await rm(state.root, {
       recursive: true,

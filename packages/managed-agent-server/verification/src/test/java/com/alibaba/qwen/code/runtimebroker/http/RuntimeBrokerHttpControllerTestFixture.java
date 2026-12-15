@@ -101,6 +101,7 @@ public final class RuntimeBrokerHttpControllerTestFixture implements AutoCloseab
         }
         closed = true;
         Exception failure = null;
+        applicationContext.close();
         if (tomcat != null) {
             try {
                 tomcat.stop();
@@ -109,7 +110,6 @@ public final class RuntimeBrokerHttpControllerTestFixture implements AutoCloseab
                 failure = error;
             }
         }
-        applicationContext.close();
         service.close();
         try (var paths = Files.walk(baseDirectory)) {
             paths.sorted(Comparator.reverseOrder()).forEach(path -> {

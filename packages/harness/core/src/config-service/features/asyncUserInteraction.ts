@@ -13,7 +13,7 @@ export const ASYNC_USER_INTERACTION_FEATURE_GATE = 'async_user_interaction';
 export function isAsyncUserInteractionFeatureGateEnabled(): boolean {
   return (
     parseEnabledGateValue(getConfigValue(ASYNC_USER_INTERACTION_FEATURE_GATE)) ??
-    true
+    false
   );
 }
 
@@ -21,7 +21,7 @@ export function registerAsyncUserInteractionFeature(): void {
   subscribeConfigValue(ASYNC_USER_INTERACTION_FEATURE_GATE, (value) => {
     runLogger.log(
       '[config-service] async_user_interaction feature gate value received',
-      { enabled: parseEnabledGateValue(value) ?? true },
+      { enabled: parseEnabledGateValue(value) ?? false },
     );
   });
 }

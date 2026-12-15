@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   APP_URI,
   BUNDLED_APP_URI,
+  CARD_ID,
   MAX_RESULT_BYTES,
   MAX_RESULT_CHARS,
   META_KEY,
@@ -100,6 +101,11 @@ describe('built generated UI MCP artifact', () => {
           ? 'Web Shell performs neither ui.copy nor ui.download'
           : 'In a click handler, ui.copy(text) and ui.download',
       );
+      expect(tools[0]?.description).toContain(
+        appUri === APP_URI
+          ? 'Web Shell ignores revises'
+          : 'pass the cardId from its result as revises',
+      );
       expect(tools[0]).toMatchObject({
         name: 'generated_ui_show',
         inputSchema: {
@@ -111,6 +117,7 @@ describe('built generated UI MCP artifact', () => {
             html: { type: 'string', minLength: 1, maxLength: 12_000 },
             css: { type: 'string', maxLength: 6000 },
             javascript: { type: 'string', maxLength: 12_000 },
+            revises: { type: 'string', pattern: CARD_ID.source },
           },
           required: ['title', 'summary', 'html', 'css', 'javascript'],
         },
@@ -205,10 +212,37 @@ describe('built generated UI MCP artifact', () => {
       content: [
         {
           type: 'text',
-          text: "VIEW_ERROR: Script error: ReferenceError: 'workers' is not defined (line 1, column 28). Nothing was displayed. Correct the document and call generated_ui_show again with all five fields.",
+          text: "VIEW_ERROR: Script error: ReferenceError: 'workers' is not defined (line 1, column 28). Nothing was displayed. Correct the document and call generated_ui_show again with all five required fields.",
         },
       ],
     });
+  });
+
+  it('names the original card when a revision needs to be retried', async () => {
+    const client = await connect(
+      await temporary(),
+      join(packageRoot, 'dist', 'bundled-main.js'),
+    );
+    const { cardId } = parseToolResult(await show(client, input));
+    expect(cardId).toMatch(CARD_ID);
+
+    const rejected = await show(client, {
+      ...input,
+      javascript: 'throw new Error("Invalid revision");',
+      revises: cardId,
+    });
+    expect(rejected).toMatchObject({
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: expect.stringContaining(`Keep revises set to "${cardId}".`),
+        },
+      ],
+    });
+
+    const corrected = await show(client, { ...input, revises: cardId });
+    expect(parseToolResult(corrected)).toMatchObject({ revises: cardId });
   });
 
   it('keeps concurrent cards independent without mutating the resource or workspace', async () => {

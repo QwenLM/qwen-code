@@ -6,8 +6,9 @@
  */
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { act } from 'react';
-import { renderWithProviders } from '../../test-utils/render.js';
+import { renderWithProviders, writeKey } from '../../test-utils/render.js';
 import { createMockSettings } from '../../test-utils/settings.js';
 import { waitFor } from '../../test-utils/async.js';
 import { ExitPlanModeDialog } from './ExitPlanModeDialog.js';
@@ -46,19 +47,6 @@ vi.mock('node:fs', async (importOriginal) => {
     realpathSync: vi.fn((p) => p),
   };
 });
-
-const writeKey = (stdin: { write: (data: string) => void }, key: string) => {
-  act(() => {
-    stdin.write(key);
-  });
-  // Advance timers to simulate time passing between keystrokes.
-  // This avoids bufferFastReturn converting Enter to Shift+Enter.
-  if (vi.isFakeTimers()) {
-    act(() => {
-      vi.advanceTimersByTime(50);
-    });
-  }
-};
 
 describe('ExitPlanModeDialog', () => {
   const mockTargetDir = '/mock/project';
@@ -118,9 +106,9 @@ Implement a comprehensive authentication system with multiple providers.
 - Security penetration testing
 - Load testing for session management`;
 
-  let onApprove: ReturnType<typeof vi.fn>;
-  let onFeedback: ReturnType<typeof vi.fn>;
-  let onCancel: ReturnType<typeof vi.fn>;
+  let onApprove: ReturnType<typeof vi.fn<Procedure>>;
+  let onFeedback: ReturnType<typeof vi.fn<Procedure>>;
+  let onCancel: ReturnType<typeof vi.fn<Procedure>>;
 
   beforeEach(() => {
     vi.useFakeTimers();

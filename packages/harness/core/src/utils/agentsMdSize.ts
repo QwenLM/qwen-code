@@ -136,3 +136,5 @@ export function formatAgentsMdSizeWarning(
       .join('\n')
   );
 }
+
+/** No file paths/content in product telemetry. Missing/blocked reads stay distinguishable. */

@@ -654,7 +654,7 @@ describe('ContextUsagePopover', () => {
     await act(async () => h.trigger.focus());
     await h.update({ result: { kind: 'compressed' } });
     expect(h.card!.querySelector('[role="status"]')?.textContent).toBe(
-      'Compression completed. Context usage will be observed on the next turn.',
+      'Compression completed. Context usage refreshed.',
     );
     expect(h.card!.textContent).toContain(
       'Context usage has not been observed',
@@ -702,5 +702,21 @@ describe('ContextUsagePopover', () => {
     await h.switchSession();
     await advance(350);
     expect(h.card).toBeNull();
+  });
+
+  it('keeps the card closed on programmatic focus return without blocking later keyboard focus', async () => {
+    const h = await mount();
+    h.trigger.dataset.focusRestore = '1';
+    try {
+      await act(async () => h.trigger.focus());
+    } finally {
+      delete h.trigger.dataset.focusRestore;
+    }
+    expect(document.activeElement).toBe(h.trigger);
+    expect(h.card).toBeNull();
+    // Subsequent genuine keyboard focus still opens the card normally.
+    await act(async () => h.draft.focus());
+    await act(async () => h.trigger.focus());
+    expect(h.card).not.toBeNull();
   });
 });

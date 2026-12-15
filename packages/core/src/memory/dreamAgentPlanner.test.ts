@@ -124,6 +124,7 @@ describe('dreamAgentPlanner', () => {
 
     expect(prompt).toContain('`pinned/`');
     expect(prompt).toContain('Skip `pinned/` during Dream');
+    expect(prompt).toContain('Skip `archive/` during Dream');
     expect(prompt).toContain('description`, `category`, `usage_scenarios`');
     expect(prompt).toContain('2-6 discriminative retrieval terms');
     expect(prompt).toContain('at most 64 characters');

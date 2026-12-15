@@ -25,6 +25,7 @@ export {
   getToolUseDisplayMetadata,
   type ToolUseDisplayMetadata,
 } from './src/tools/tool-use-display.js';
+
 export {
   makeFakeConfig,
   createEmptyLoadedSettings,
@@ -32,6 +33,10 @@ export {
 export * from './src/utils/pathReader.js';
 export * from './src/utils/resultErrorCode.js';
 export * from './src/utils/startupTrace.js';
+export {
+  installStartupTraceRecorder,
+  type StartupTraceRecorderOptions,
+} from './src/startup/startupTraceRecorder.js';
 export { getConfigHomeDirOverride } from './src/utils/paths.js';
 export {
   resolveClientRequestId,

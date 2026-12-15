@@ -21,6 +21,7 @@ const observed = vi.hoisted(() => ({
 }));
 
 vi.mock('../daemon/session/DaemonSessionProvider', () => ({
+  useDaemonConnection: () => ({ sessionId: 'session' }),
   useOptionalDaemonHistoryNavigationStore: () => ({}),
 }));
 vi.mock('../hooks/useMessageDeletion', () => ({

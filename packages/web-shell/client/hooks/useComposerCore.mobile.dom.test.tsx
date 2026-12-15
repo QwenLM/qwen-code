@@ -10,7 +10,6 @@ import type React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
-import { WebShellPortalRootContext } from '../portalRoot';
 import {
   useComposerCore,
   type ComposerSubmitCommit,
@@ -20,139 +19,24 @@ import {
 import type { WebShellComposerInput } from '../customization';
 import type { CommandInfo } from '../adapters/types';
 import type { SkillInfo } from '../completions/slashCompletion';
-import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
 import { ArrowKeyHistoryContext } from '../WebShellContexts';
 import { createFakeIndexedDB } from '../test/fake-indexeddb';
+import {
+  mockComposerPointerDevice,
+  mountComposerHarness,
+  restoreComposerPointerDevice,
+  unmountComposerMount,
+  type ComposerHarnessProps,
+} from '../test/composerHarness';
 import { getComposerDraftSession } from './composer-draft-session';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const originalMatchMedia = window.matchMedia;
-const originalMaxTouchPoints = Object.getOwnPropertyDescriptor(
-  Navigator.prototype,
-  'maxTouchPoints',
-);
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let latest: UseComposerCoreReturn | null = null;
 
-function mockTouchDevice() {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: query === TOUCH_COMPOSER_QUERY,
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => true,
-  })) as unknown as typeof window.matchMedia;
-  Object.defineProperty(navigator, 'maxTouchPoints', {
-    value: 5,
-    configurable: true,
-  });
-}
-
-function Harness({
-  composerInput,
-  composerInputVersion,
-  onSubmit,
-  prepareSubmit,
-  onInputTextChange,
-  commands = [],
-  skills = [],
-  allowEmptySlashMenu,
-  disabled,
-  dialogOpen,
-  sessionId,
-  atWorkspaceCwd,
-  expanded = false,
-  shellModeEnabled,
-  persistFileReferences,
-  attachmentsEnabled,
-  followupState,
-  onAcceptFollowup,
-}: {
-  composerInput?: WebShellComposerInput;
-  composerInputVersion?: number;
-  onSubmit: ReturnType<typeof vi.fn>;
-  prepareSubmit?: UseComposerCoreOptions['prepareSubmit'];
-  onInputTextChange?: (text: string) => void;
-  commands?: CommandInfo[];
-  skills?: SkillInfo[];
-  allowEmptySlashMenu?: boolean;
-  disabled?: boolean;
-  dialogOpen?: boolean;
-  sessionId?: string;
-  atWorkspaceCwd?: string;
-  expanded?: boolean;
-  shellModeEnabled?: boolean;
-  persistFileReferences?: boolean;
-  attachmentsEnabled?: boolean;
-  followupState?: UseComposerCoreOptions['followupState'];
-  onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
-}) {
-  const composer = useComposerCore({
-    onSubmit,
-    prepareSubmit,
-    onInputTextChange,
-    commands,
-    skills,
-    allowEmptySlashMenu,
-    disabled,
-    dialogOpen,
-    editorTheme: {},
-    composerInput,
-    composerInputVersion,
-    sessionId,
-    atWorkspaceCwd,
-    shellModeEnabled,
-    persistFileReferences,
-    attachmentsEnabled,
-    followupState,
-    onAcceptFollowup,
-  });
-  latest = composer;
-
-  // Mirrors the ChatEditor render seam: the mobile backend renders a plain
-  // controlled textarea at the single mount point, desktop keeps the
-  // CodeMirror container div.
-  return (
-    <div {...composer.imageTransferHandlers} data-web-shell-composer-surface>
-      {composer.mobileComposer ? (
-        <textarea
-          ref={composer.mobileComposer.textareaRef}
-          value={composer.mobileComposer.value}
-          onChange={composer.mobileComposer.onChange}
-          onBlur={composer.mobileComposer.onBlur}
-          onSelect={(event) => {
-            composer.resetVerticalColumn();
-            composer.mobileComposer?.onSelect?.(event);
-          }}
-          onKeyDown={composer.mobileComposer.onKeyDown}
-          placeholder={composer.mobileComposer.placeholder}
-          data-web-shell-composer-editor
-        />
-      ) : (
-        <div ref={composer.containerRef} data-web-shell-composer-editor />
-      )}
-      {expanded && composer.mobileComposer && (
-        <textarea
-          ref={composer.mobileComposer.expandedTextareaRef}
-          value={composer.mobileComposer.value}
-          onChange={composer.mobileComposer.onChange}
-          onBlur={composer.mobileComposer.onBlur}
-          onSelect={() => composer.resetVerticalColumn()}
-          onPasteCapture={composer.imageTransferHandlers.onPasteCapture}
-          data-expanded
-        />
-      )}
-      {composer.searchState.searchMode && (
-        <input ref={composer.searchState.searchInputRef} data-history-search />
-      )}
-    </div>
-  );
-}
+const mockTouchDevice = () => mockComposerPointerDevice(true);
 
 async function mount({
   composerInput,
@@ -193,9 +77,6 @@ async function mount({
   followupState?: UseComposerCoreOptions['followupState'];
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
 } = {}) {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   let currentSessionId = sessionId;
   let currentWorkspaceCwd = atWorkspaceCwd;
   let currentAttachmentsEnabled = attachmentsEnabled;
@@ -209,50 +90,48 @@ async function mount({
   let currentExpanded = expanded;
   let currentArrowKeyHistoryEnabled = arrowKeyHistoryEnabled;
   let currentFollowupState = followupState;
-  const render = () => {
-    const content = (
-      <WebShellPortalRootContext.Provider value={null}>
-        <I18nProvider language="en">
-          <Harness
-            composerInput={currentComposerInput}
-            composerInputVersion={
-              currentComposerInput ? currentComposerInputVersion : undefined
-            }
-            onSubmit={onSubmit}
-            prepareSubmit={prepareSubmit}
-            onInputTextChange={onInputTextChange}
-            commands={currentCommands}
-            skills={currentSkills}
-            allowEmptySlashMenu={currentAllowEmptySlashMenu}
-            disabled={currentDisabled}
-            dialogOpen={currentDialogOpen}
-            sessionId={currentSessionId}
-            atWorkspaceCwd={currentWorkspaceCwd}
-            expanded={currentExpanded}
-            shellModeEnabled={shellModeEnabled}
-            persistFileReferences={persistFileReferences}
-            attachmentsEnabled={currentAttachmentsEnabled}
-            followupState={currentFollowupState}
-            onAcceptFollowup={onAcceptFollowup}
-          />
-        </I18nProvider>
-      </WebShellPortalRootContext.Provider>
-    );
-    root!.render(
-      currentArrowKeyHistoryEnabled === undefined ? (
-        content
-      ) : (
-        <ArrowKeyHistoryContext.Provider
-          value={{ enabled: currentArrowKeyHistoryEnabled }}
-        >
-          {content}
-        </ArrowKeyHistoryContext.Provider>
-      ),
-    );
-  };
-  await act(async () => {
-    render();
+  const nextProps = (): ComposerHarnessProps => ({
+    composerInput: currentComposerInput,
+    composerInputVersion: currentComposerInput
+      ? currentComposerInputVersion
+      : undefined,
+    onSubmit,
+    prepareSubmit,
+    onInputTextChange,
+    commands: currentCommands,
+    skills: currentSkills,
+    allowEmptySlashMenu: currentAllowEmptySlashMenu,
+    disabled: currentDisabled,
+    dialogOpen: currentDialogOpen,
+    sessionId: currentSessionId,
+    atWorkspaceCwd: currentWorkspaceCwd,
+    expanded: currentExpanded,
+    shellModeEnabled,
+    persistFileReferences,
+    attachmentsEnabled: currentAttachmentsEnabled,
+    followupState: currentFollowupState,
+    onAcceptFollowup,
+    onComposer: (composer) => {
+      latest = composer;
+    },
   });
+  const wrap = () =>
+    currentArrowKeyHistoryEnabled === undefined
+      ? null
+      : (children: React.ReactNode) => (
+          <ArrowKeyHistoryContext.Provider
+            value={{ enabled: currentArrowKeyHistoryEnabled }}
+          >
+            {children}
+          </ArrowKeyHistoryContext.Provider>
+        );
+  const harness = await mountComposerHarness({
+    ...nextProps(),
+    wrap: wrap() ?? undefined,
+  });
+  container = harness.container;
+  root = harness.root;
+  const render = () => harness.render(nextProps(), wrap());
   return {
     onSubmit,
     setArrowKeyHistoryEnabled(next: boolean | undefined) {
@@ -344,8 +223,12 @@ it('hoists live desktop references when a touch composer joins the draft', async
 });
 
 afterEach(() => {
+  // Some cases build their own root instead of the shared harness mount;
+  // unmount it here too, or its hook instance leaks into later tests.
   act(() => root?.unmount());
   container?.remove();
+  unmountComposerMount();
+  expect(document.body.querySelectorAll('textarea')).toHaveLength(0);
   localStorage.removeItem('qwen-web-shell-history');
   localStorage.removeItem('qwen-web-shell-command-history');
   for (let index = localStorage.length - 1; index >= 0; index--) {
@@ -363,16 +246,7 @@ afterEach(() => {
   root = null;
   container = null;
   latest = null;
-  window.matchMedia = originalMatchMedia;
-  if (originalMaxTouchPoints) {
-    Object.defineProperty(
-      Navigator.prototype,
-      'maxTouchPoints',
-      originalMaxTouchPoints,
-    );
-  } else {
-    delete (navigator as unknown as Record<string, unknown>)['maxTouchPoints'];
-  }
+  restoreComposerPointerDevice();
   window.history.replaceState({}, '', '/');
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -388,12 +262,10 @@ describe('useComposerCore mobile textarea backend', () => {
   });
 
   describe('slash command authorization', () => {
-    it('first Send fills an empty slash suggestion without submitting', async () => {
+    it('Send neither fills nor submits an empty slash suggestion', async () => {
       mockTouchDevice();
       const onSubmit = vi.fn();
-      const onAcceptFollowup = vi.fn(() => {
-        act(() => latest!.insertText('/clear'));
-      });
+      const onAcceptFollowup = vi.fn();
       await mount({
         sessionId: 'command-empty',
         onSubmit,
@@ -408,19 +280,15 @@ describe('useComposerCore mobile textarea backend', () => {
       await act(async () => latest!.submitText());
 
       expect(onSubmit).not.toHaveBeenCalled();
-      expect(onAcceptFollowup).toHaveBeenCalledWith('tab');
-      expect(latest!.mobileComposer!.value).toBe('/clear');
-      await act(async () => latest!.submitText());
-      expect(onSubmit).toHaveBeenCalledOnce();
-      expect(onSubmit.mock.calls[0][0]).toBe('/clear');
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+      expect(latest!.hasContent).toBe(false);
+      expect(latest!.mobileComposer!.value).toBe('');
     });
 
-    it('replaces a slash-prefix draft rather than appending the completion', async () => {
+    it('sends the slash prefix unchanged', async () => {
       mockTouchDevice();
       const onSubmit = vi.fn();
-      const onAcceptFollowup = vi.fn(() => {
-        act(() => latest!.insertText('/clear'));
-      });
+      const onAcceptFollowup = vi.fn();
       await mount({
         sessionId: 'command-prefix',
         onSubmit,
@@ -438,13 +306,9 @@ describe('useComposerCore mobile textarea backend', () => {
 
       await act(async () => latest!.submitText());
 
-      expect(latest!.mobileComposer!.value).toBe('/clear');
-      expect(textarea.value).toBe('/clear');
-      expect(onSubmit).not.toHaveBeenCalled();
-      expect(onAcceptFollowup).toHaveBeenCalledWith('tab');
-      await act(async () => latest!.submitText());
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
       expect(onSubmit).toHaveBeenCalledOnce();
-      expect(onSubmit.mock.calls[0][0]).toBe('/clear');
+      expect(onSubmit.mock.calls[0][0]).toBe('/cl');
     });
 
     it('does not turn an exactly typed slash command into another accept', async () => {
@@ -467,10 +331,10 @@ describe('useComposerCore mobile textarea backend', () => {
 
       expect(onSubmit).toHaveBeenCalledOnce();
       expect(onSubmit.mock.calls[0][0]).toBe('/clear');
-      expect(onAcceptFollowup).not.toHaveBeenCalledWith('tab');
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
     });
 
-    it('keeps ordinary prose completion on the one-Send fast path', async () => {
+    it('sends ordinary prose without the hidden suffix', async () => {
       mockTouchDevice();
       const onSubmit = vi.fn();
       await mount({
@@ -487,15 +351,13 @@ describe('useComposerCore mobile textarea backend', () => {
       await act(async () => latest!.submitText());
 
       expect(onSubmit).toHaveBeenCalledOnce();
-      expect(onSubmit.mock.calls[0][0]).toBe('run the tests');
+      expect(onSubmit.mock.calls[0][0]).toBe('run');
     });
 
     it('does not carry a suggested command acceptance across sessions', async () => {
       mockTouchDevice();
       const onSubmit = vi.fn();
-      const onAcceptFollowup = vi.fn(() => {
-        act(() => latest!.insertText('/clear'));
-      });
+      const onAcceptFollowup = vi.fn();
       const controller = await mount({
         sessionId: 'command-session-a',
         onSubmit,
@@ -515,7 +377,7 @@ describe('useComposerCore mobile textarea backend', () => {
       expect(onSubmit).not.toHaveBeenCalled();
       await act(async () => latest!.submitText());
       expect(onSubmit).not.toHaveBeenCalled();
-      expect(onAcceptFollowup).toHaveBeenCalledTimes(1);
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
     });
   });
 
@@ -797,6 +659,30 @@ describe('useComposerCore mobile textarea backend', () => {
     expect(onSubmit.mock.calls[0][0]).toBe('first message');
     expect(latest!.searchState.searchMode).toBe(false);
     expect(latest!.mobileComposer!.value).toBe('');
+  });
+
+  it('restores a history match instead of sending when the touch keyboard presses Enter', async () => {
+    mockTouchDevice();
+    const { onSubmit } = await mount();
+    typeText('saved prompt');
+    act(() => latest!.submitText());
+    onSubmit.mockClear();
+    act(() => latest!.setText('working draft'));
+
+    act(() => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMode).toBe(true);
+    const enter = {
+      key: 'Enter',
+      ctrlKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault: vi.fn(),
+    } as unknown as React.KeyboardEvent<HTMLInputElement>;
+    act(() => latest!.searchState.handleSearchKeyDown(enter));
+
+    expect(enter.preventDefault).toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(latest!.searchState.searchMode).toBe(false);
+    expect(latest!.mobileComposer!.value).toBe('saved prompt');
   });
 
   it('notifies onInputTextChange on programmatic draft changes', async () => {
@@ -1976,6 +1862,107 @@ describe('touch editing-row keys', () => {
     styleSpy.mockRestore();
   });
 
+  it('skips the chip commit when the touch draft changed during admission', async () => {
+    mockTouchDevice();
+    const onSubmit = vi.fn(
+      (
+        _text: string,
+        _images?: unknown,
+        _files?: unknown,
+        commitAccepted?: () => void,
+      ) => {
+        // The host admits asynchronously; the user types in the meantime.
+        typeText('typed while admitting');
+        commitAccepted?.();
+        return true;
+      },
+    );
+    await mount({ sessionId: 'chip-draft', onSubmit });
+    const commitAccepted = vi.fn();
+
+    act(() => {
+      latest!.selectFollowupChip('suggested text', commitAccepted);
+    });
+
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(commitAccepted).not.toHaveBeenCalled();
+  });
+
+  it('commits the chip on touch when the draft is untouched', async () => {
+    mockTouchDevice();
+    const onSubmit = vi.fn(
+      (
+        _text: string,
+        _images?: unknown,
+        _files?: unknown,
+        commitAccepted?: () => void,
+      ) => {
+        commitAccepted?.();
+        return true;
+      },
+    );
+    await mount({ sessionId: 'chip-clean', onSubmit });
+    const commitAccepted = vi.fn();
+
+    act(() => {
+      latest!.selectFollowupChip('suggested text', commitAccepted);
+    });
+
+    expect(commitAccepted).toHaveBeenCalledOnce();
+  });
+
+  it('preserves staged file and image attachments across selectFollowupChip without forwarding them', async () => {
+    mockTouchDevice();
+    const onSubmit = vi.fn(
+      (
+        _text: string,
+        _images?: unknown,
+        _files?: unknown,
+        commitAccepted?: () => void,
+      ) => {
+        commitAccepted?.();
+        return true;
+      },
+    );
+    await mount({ sessionId: 'chip-attachments', onSubmit });
+    act(() => {
+      latest!.handle.restoreFiles([
+        {
+          id: 'file-1',
+          name: 'notes.txt',
+          path: 'notes.txt',
+          mediaType: 'text/plain',
+        },
+      ]);
+      latest!.handle.restoreImages([
+        {
+          id: 'img-1',
+          data: 'AAAA',
+          mediaType: 'image/png',
+        },
+      ]);
+    });
+    expect(latest!.handle.hasAttachments()).toBe(true);
+
+    const commitAccepted = vi.fn();
+    let submitted = false;
+    act(() => {
+      submitted = latest!.selectFollowupChip('suggested text', commitAccepted);
+    });
+
+    expect(submitted).toBe(true);
+    expect(onSubmit).toHaveBeenCalledWith(
+      'suggested text',
+      undefined,
+      undefined,
+      expect.any(Function),
+    );
+    expect(commitAccepted).toHaveBeenCalledOnce();
+    expect(latest!.handle.hasAttachments()).toBe(true);
+    expect(latest!.pastedImages).toHaveLength(1);
+    expect(latest!.pastedFiles).toHaveLength(1);
+  });
+
   it('cycles prompt history and restores the unsent draft via touch up/down keys', async () => {
     mockTouchDevice();
     localStorage.setItem(
@@ -2085,6 +2072,31 @@ describe('touch editing-row keys', () => {
     expect(latest!.mobileComposer!.value).toBe('git status');
     act(() => latest!.pressEditingKey('down'));
     expect(latest!.mobileComposer!.value).toBe('');
+  });
+
+  it('restores draft top tags when paging back down to the shell draft', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-command-history',
+      JSON.stringify(['git status']),
+    );
+    await mount({ shellModeEnabled: true });
+    act(() => latest!.setShellMode(true));
+    const draftTag = {
+      id: 'file:draft.txt',
+      value: 'draft.txt',
+      serialized: '@draft.txt',
+    };
+    typeText('ls -la');
+    act(() => latest!.addTags([draftTag]));
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('git status');
+    expect(latest!.composerTags).toEqual([]);
+
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('ls -la');
+    expect(latest!.composerTags).toEqual([draftTag]);
   });
 
   it('respects arrowKeyHistoryEnabled on touch up/down and restores draft if disabled mid-browse', async () => {
@@ -2513,5 +2525,109 @@ describe('mobile composer slash completion', () => {
     act(() => latest!.pressEditingKey('up'));
     expect(latest!.slashMenu!.selectedIndex).toBe(0);
     expect(latest!.getText()).toBe('/');
+  });
+});
+
+describe('mobile textarea height resync', () => {
+  it('resyncs multiline textarea height when returning from display:none without field-sizing support', async () => {
+    mockTouchDevice();
+    const originalCss = globalThis.CSS;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const observerCallbacks: Array<() => void> = [];
+    let observerCreations = 0;
+    const disconnectSpy = vi.fn();
+    Object.defineProperty(globalThis, 'CSS', {
+      value: { supports: () => false },
+      configurable: true,
+    });
+    class FakeResizeObserver {
+      constructor(cb: () => void) {
+        observerCreations += 1;
+        observerCallbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {
+        disconnectSpy();
+      }
+    }
+    Object.defineProperty(globalThis, 'ResizeObserver', {
+      value: FakeResizeObserver,
+      configurable: true,
+    });
+
+    try {
+      await mount();
+      const el = container!.querySelector('textarea')!;
+      let clientWidth = 0;
+      let scrollHeight = 0;
+      Object.defineProperty(el, 'clientWidth', {
+        get: () => clientWidth,
+        configurable: true,
+      });
+      Object.defineProperty(el, 'scrollHeight', {
+        get: () => scrollHeight,
+        configurable: true,
+      });
+
+      // Multiline draft arrives while composer is collapsed (display:none).
+      // Subsequent text edits reuse the single ResizeObserver per element.
+      act(() => latest!.setText('line 1\nline 2\nline 3\nline 4'));
+      act(() => latest!.setText('line 1\nline 2\nline 3\nline 4\nline 5'));
+      expect(observerCreations).toBe(1);
+      expect(el.style.height).toBe('');
+
+      // Composer expands back into layout: width transitions 0 -> 360 and
+      // ResizeObserver triggers a height sync to the real multiline height.
+      clientWidth = 360;
+      scrollHeight = 144;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      expect(el.style.height).toBe('144px');
+
+      // Re-collapsing (width -> 0) and expanding back at the SAME width (360)
+      // after a taller draft arrives must still resync (pins lastWidth = 0).
+      clientWidth = 0;
+      scrollHeight = 0;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      clientWidth = 360;
+      scrollHeight = 168;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      expect(el.style.height).toBe('168px');
+
+      // Re-collapsing (width -> 0) and expanding at a narrower orientation
+      // (width -> 280) recalculates the taller wrapped height.
+      clientWidth = 0;
+      scrollHeight = 0;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      clientWidth = 280;
+      scrollHeight = 180;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      expect(el.style.height).toBe('180px');
+
+      // Unmounting disconnects the ResizeObserver cleanly.
+      act(() => {
+        root?.unmount();
+        root = null;
+      });
+      expect(disconnectSpy).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'CSS', {
+        value: originalCss,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, 'ResizeObserver', {
+        value: originalResizeObserver,
+        configurable: true,
+      });
+    }
   });
 });

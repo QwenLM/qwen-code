@@ -337,6 +337,7 @@ describe('configured path contracts', () => {
     const userPaths = [
       Storage.getMcpOAuthTokensPath(),
       Storage.getGlobalSettingsPath(),
+      Storage.getInstallationIdPath(),
       Storage.getUserCommandsDir(),
       Storage.getUserSkillsDir(),
       Storage.getGlobalMemoryFilePath(),

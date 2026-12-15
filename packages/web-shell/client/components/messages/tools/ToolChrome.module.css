@@ -40,7 +40,7 @@
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
-  text-align: left;
+  text-align: start;
   font: inherit;
 }
 
@@ -62,7 +62,7 @@
   gap: 7px;
   min-width: 0;
   cursor: pointer;
-  text-align: left;
+  text-align: start;
   font: inherit;
 }
 
@@ -89,7 +89,7 @@
 /* The chevron is hover-only and hugs the content, like the thinking block. */
 .chatSummaryThoughtChevronRight,
 .chatSummaryThoughtChevronDown {
-  margin-left: 7px;
+  margin-inline-start: 7px;
   width: 14px;
   height: 14px;
   position: relative;
@@ -132,13 +132,16 @@
 }
 
 .chatSummaryThoughtLabel {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
 .chatSummaryThoughtTranslate {
   flex-shrink: 0;
-  margin-left: 7px;
+  margin-inline-start: 7px;
   padding: 0;
   border: none;
   border-radius: 0;
@@ -146,7 +149,10 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: inherit;
   opacity: 0;
   pointer-events: none;
@@ -209,9 +215,12 @@
 
 .chatSummaryThoughtContent {
   margin-top: 4px;
-  padding-left: 21px;
+  padding-inline-start: 21px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   opacity: 0.9;
 }
@@ -239,8 +248,29 @@
 .workflowFallback {
   padding: 10px 12px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
+}
+
+.trajectoryLink {
+  float: inline-end;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.trajectoryLink:hover {
+  color: var(--foreground);
+}
+
+.trajectoryLink + .chatSummary {
+  width: calc(100% - 22px);
 }
 
 .chatSummary {
@@ -255,7 +285,7 @@
   gap: 7px;
   min-width: 0;
   cursor: pointer;
-  text-align: left;
+  text-align: start;
   font: inherit;
 }
 
@@ -336,7 +366,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   font-weight: 400;
 }
 
@@ -463,7 +497,11 @@
   gap: 8px;
   min-width: 0;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   font-weight: 400;
 }
 
@@ -474,16 +512,26 @@
 
 .iconError {
   color: var(--error-color);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .lineName {
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .lineArg {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -492,8 +540,11 @@
 }
 
 .lineElapsed {
-  margin-left: auto;
-  font-size: 12px;
+  margin-inline-start: auto;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   flex-shrink: 0;
 }
 
@@ -509,7 +560,7 @@
   border: 0;
   background: transparent;
   font: inherit;
-  text-align: left;
+  text-align: start;
 }
 
 .lineExpandable * {
@@ -556,6 +607,12 @@
   transform: rotate(45deg);
 }
 
+:global([dir='rtl']) .chatSummaryThoughtChevronRight,
+:global([dir='rtl']) .chatChevronRight,
+:global([dir='rtl']) .lineChevronRight {
+  transform: scaleX(-1);
+}
+
 .lineExpandable:not([aria-disabled='true']):hover .lineChevronRight,
 .lineExpandable:not([aria-disabled='true']):hover .lineChevronDown,
 .lineExpandable:focus-visible .lineChevronRight,
@@ -564,12 +621,15 @@
 }
 
 .lineOutput {
-  margin-left: 16px;
-  font-size: 12px;
+  margin-inline-start: 16px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .expandedCard {
@@ -604,7 +664,11 @@
   max-width: 100%;
   overflow-wrap: anywhere;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   font-weight: 500;
 }
 
@@ -612,8 +676,11 @@
   min-width: 0;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -637,7 +704,11 @@
 .payloadLabel {
   margin-bottom: 4px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
@@ -656,7 +727,10 @@
   border-radius: 5px;
   background: var(--muted);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -672,7 +746,11 @@
 .payloadTruncated {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .payloadTruncated {
@@ -687,7 +765,11 @@
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   cursor: pointer;
 }
 
@@ -706,7 +788,7 @@
 }
 
 .expandedLineOutput {
-  margin-left: 0;
+  margin-inline-start: 0;
 }
 
 .lineDetail {
@@ -730,7 +812,10 @@
 .expandedOutput {
   margin: 0;
   padding: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
@@ -762,13 +847,17 @@
 
 .todoProgress {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
 
 .todoBody {
-  padding: 4px 0 2px 14px;
+  padding-block: 4px 2px;
+  padding-inline: 14px 0;
 }
 
 .expandedCardBody .todoBody {
@@ -787,7 +876,11 @@
   align-items: center;
   gap: 4px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
 }
 
 .shellBody {
@@ -811,7 +904,11 @@
 .shellFailure {
   margin: 0;
   color: var(--destructive);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -823,18 +920,22 @@
 .shellSection > button {
   position: absolute;
   top: 0;
-  right: 0;
+  inset-inline-end: 0;
 }
 
 .shellSection summary {
   min-height: 24px;
-  padding-right: 32px;
+  padding-inline-end: 32px;
 }
 
 .shellSection summary,
 .shellDetails summary {
   color: color-mix(in srgb, var(--foreground) 75%, var(--muted-foreground));
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   font-weight: 500;
   cursor: pointer;
 }
@@ -852,7 +953,11 @@
   grid-template-columns: auto minmax(0, 1fr);
   gap: 4px 12px;
   margin-bottom: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .shellDetails dt {

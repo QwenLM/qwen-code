@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
@@ -60,6 +62,12 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     private final TransactionTemplate transactions;
     private final long stagedBytesWatermark;
     private final long stagedBytesHardCap;
+    private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
+
+    @Autowired(required = false)
+    public void configureActionParkingMetrics(ActionParkingMetrics value) {
+        this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
+    }
 
     @Autowired
     public JdbcRuntimeStageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -89,7 +97,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     public List<PullableRun> findPullableRuns() {
         return jdbc.query(
                 "SELECT b.tenant_id, b.workspace_id, e.harness_session_id, e.runtime_session_id,"
-                        + " e.binding_id, e.runtime_generation, e.execution_call_id"
+                        + " e.binding_id, e.runtime_generation, e.execution_call_id, e.traceparent, e.tracestate"
                         + " FROM ma_tool_execution e"
                         + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
                         + " AND b.runtime_generation = e.runtime_generation"
@@ -98,7 +106,11 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         // background runs only: filtering in the row mapper
                         // let 256 foreground PREPARED rows starve every
                         // background run sorting past the cutoff.
+                        // Exclude terminal holds (terminal-attach:*:process):
+                        // terminals have no shell-publisher outbox and would
+                        // otherwise poll as missing every cooldown tick.
                         + " AND e.execution_call_id LIKE '%:process'"
+                        + " AND e.execution_call_id NOT LIKE 'terminal-attach:%'"
                         + " ORDER BY e.binding_id, e.execution_call_id LIMIT 256",
                 (rs, index) -> {
                     String rawCallId = utf8(rs, "execution_call_id");
@@ -113,7 +125,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                             rs.getString("runtime_session_id"),
                             rs.getString("binding_id"),
                             rs.getLong("runtime_generation"),
-                            invocationId);
+                            invocationId,
+                            TraceContext.parse(rs.getString("traceparent"), rs.getString("tracestate")));
                 }).stream().filter(item -> item != null).toList();
     }
 
@@ -126,9 +139,10 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
         return transactions.execute(status -> {
             long nowMs = databaseNowMillis();
             long leaseUntilMs = nowMs + Math.max(1_000L, leaseDuration.toMillis());
-            List<PullerClaim> rows = jdbc.query(
+            record Candidate(long currentGen, PullerClaim claim) {}
+            List<Candidate> rows = jdbc.query(
                     "SELECT binding_state, observation_owner, observation_lease_until, observation_generation"
-                            + " FROM ma_runtime_binding WHERE binding_id = ? AND runtime_generation = ? FOR UPDATE",
+                            + " FROM ma_runtime_binding WHERE binding_id = ? AND runtime_generation = ?",
                     (rs, index) -> {
                         if (!"READY".equals(rs.getString("binding_state"))) {
                             return null;
@@ -139,36 +153,31 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         long currentLease = rs.getLong("observation_lease_until");
                         boolean leaseNull = rs.wasNull();
                         long currentGen = rs.getLong("observation_generation");
-                        if (currentOwner != null
-                                && !currentOwner.equals(ownerId)
-                                && !leaseNull
-                                && currentLease > nowMs) {
+                        if (currentOwner != null && !currentOwner.equals(ownerId)
+                                && !leaseNull && currentLease > nowMs) {
                             return null;
                         }
                         long nextGen = currentOwner != null && currentOwner.equals(ownerId)
                                 ? Math.max(1L, currentGen) : currentGen + 1L;
-                        return new PullerClaim(
-                                bindingId,
-                                runtimeGeneration,
-                                ownerId,
-                                nextGen,
-                                Instant.ofEpochMilli(leaseUntilMs));
+                        return new Candidate(currentGen, new PullerClaim(bindingId, runtimeGeneration,
+                                ownerId, nextGen, Instant.ofEpochMilli(leaseUntilMs)));
                     },
-                    bindingId,
-                    runtimeGeneration);
+                    bindingId, runtimeGeneration);
             if (rows.isEmpty() || rows.getFirst() == null) {
                 return null;
             }
-            PullerClaim claimed = rows.getFirst();
-            jdbc.update(
+            Candidate candidate = rows.getFirst();
+            byte[] ownerBytes = bytes(ownerId);
+            int updated = jdbc.update(
                     "UPDATE ma_runtime_binding SET observation_owner = ?, observation_lease_until = ?,"
-                            + " observation_generation = ? WHERE binding_id = ? AND runtime_generation = ?",
-                    bytes(ownerId),
-                    claimed.leaseUntil().toEpochMilli(),
-                    claimed.pullerGeneration(),
-                    bindingId,
-                    runtimeGeneration);
-            return claimed;
+                            + " observation_generation = ? WHERE binding_id = ? AND runtime_generation = ?"
+                            + " AND binding_state = 'READY' AND observation_generation = ?"
+                            + " AND (observation_owner IS NULL OR observation_owner = ?"
+                            + " OR observation_lease_until IS NULL OR observation_lease_until <= ?)",
+                    ownerBytes, candidate.claim().leaseUntil().toEpochMilli(),
+                    candidate.claim().pullerGeneration(), bindingId, runtimeGeneration,
+                    candidate.currentGen(), ownerBytes, nowMs);
+            return updated == 1 ? candidate.claim() : null;
         });
     }
 
@@ -181,20 +190,13 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                     "UPDATE ma_runtime_binding SET observation_lease_until = ?"
                             + " WHERE binding_id = ? AND runtime_generation = ? AND binding_state = 'READY'"
                             + " AND observation_owner = ? AND observation_generation = ?",
-                    leaseUntilMs,
-                    claim.bindingId(),
-                    claim.runtimeGeneration(),
-                    bytes(claim.ownerId()),
-                    claim.pullerGeneration());
+                    leaseUntilMs, claim.bindingId(), claim.runtimeGeneration(),
+                    bytes(claim.ownerId()), claim.pullerGeneration());
             if (updated == 0) {
                 return null;
             }
-            return new PullerClaim(
-                    claim.bindingId(),
-                    claim.runtimeGeneration(),
-                    claim.ownerId(),
-                    claim.pullerGeneration(),
-                    Instant.ofEpochMilli(leaseUntilMs));
+            return new PullerClaim(claim.bindingId(), claim.runtimeGeneration(),
+                    claim.ownerId(), claim.pullerGeneration(), Instant.ofEpochMilli(leaseUntilMs));
         });
     }
 
@@ -237,10 +239,12 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
         }
         return transactions.execute(status -> {
             long nowMs = databaseNowMillis();
+            // Lock Session/head before ma_runtime_binding to keep the canonical
+            // ma_session -> ma_runtime_binding order shared with admission/control lanes.
+            SessionHeadState headState = lockSessionAndHead(request.tenantId(), request.harnessSessionId());
             if (!verifyPullerClaim(request.claim(), nowMs)) {
                 return new StageOutcome(false, 0L, false, false, false);
             }
-            SessionHeadState headState = lockSessionAndHead(request.tenantId(), request.harnessSessionId());
             String callHash = RuntimeRequestKeys.valueKey(request.executionCallId());
             String scopeKey = ManagedSessionStore.sessionScopeKey(
                     request.tenantId(), request.harnessSessionId());
@@ -365,7 +369,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         nowMs,
                         request.tenantId(),
                         request.harnessSessionId());
-                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(), nowMs);
+                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(),
+                        nowMs, "background_stage", actionParkingMetrics);
             }
             return new StageOutcome(true, stagedThrough, terminalSettled, batchWakeWorthy, hardCapReached);
         });
@@ -378,7 +383,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
             String writerId,
             long writerGeneration) {
         return transactions.execute(status -> {
-            requireActiveWriter(tenantId, harnessSessionId, writerId, writerGeneration);
+            requireActiveWriter(tenantId, harnessSessionId, writerId, writerGeneration, false);
             String scopeKey = ManagedSessionStore.sessionScopeKey(tenantId, harnessSessionId);
             return jdbc.query(
                     "SELECT entry_json FROM ma_runtime_stage WHERE runtime_session_key = ?"
@@ -404,7 +409,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
             return;
         }
         transactions.executeWithoutResult(status -> {
-            requireActiveWriter(tenantId, harnessSessionId, writerId, writerGeneration);
+            requireActiveWriter(tenantId, harnessSessionId, writerId, writerGeneration, true);
             deleteStagedPrefix(tenantId, harnessSessionId, executionCallId, throughSeq);
         });
     }
@@ -419,15 +424,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
             return;
         }
         transactions.executeWithoutResult(status -> {
-            lockSessionAndHead(tenantId, harnessSessionId);
-            List<Long> generations = jdbc.query(
-                    "SELECT writer_generation FROM ma_session_head"
-                            + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
-                            + " FOR UPDATE",
-                    (rs, index) -> rs.getLong("writer_generation"),
-                    tenantId,
-                    harnessSessionId);
-            if (generations.isEmpty() || writerGeneration < generations.getFirst()) {
+            SessionHeadState head = lockSessionAndHead(tenantId, harnessSessionId);
+            if (!head.headPresent() || writerGeneration < head.writerGeneration()) {
                 throw new RuntimeBrokerException(
                         409,
                         "runtime_stage_writer_conflict",
@@ -463,30 +461,16 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
             String tenantId,
             String harnessSessionId,
             String writerId,
-            long writerGeneration) {
-        lockSessionAndHead(tenantId, harnessSessionId);
+            long writerGeneration,
+            boolean forUpdate) {
+        SessionHeadState head = loadSessionAndHead(tenantId, harnessSessionId, forUpdate);
         long nowMs = databaseNowMillis();
-        List<Boolean> valid = jdbc.query(
-                "SELECT state, writer_id, writer_generation, writer_lease_until FROM ma_session_head"
-                        + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
-                        + " FOR UPDATE",
-                (rs, index) -> {
-                    String state = rs.getString("state");
-                    byte[] rawWriter = rs.getBytes("writer_id");
-                    String currentWriter = rawWriter == null
-                            ? null : new String(rawWriter, StandardCharsets.UTF_8);
-                    long currentGen = rs.getLong("writer_generation");
-                    long leaseUntil = rs.getLong("writer_lease_until");
-                    boolean leaseNull = rs.wasNull();
-                    return "ACTIVE".equals(state)
-                            && writerId.equals(currentWriter)
-                            && writerGeneration == currentGen
-                            && !leaseNull
-                            && leaseUntil > nowMs;
-                },
-                tenantId,
-                harnessSessionId);
-        if (valid.isEmpty() || !Boolean.TRUE.equals(valid.getFirst())) {
+        boolean valid = head.headPresent()
+                && "ACTIVE".equals(head.state())
+                && writerId.equals(head.writerId())
+                && writerGeneration == head.writerGeneration()
+                && HeadLiveness.live(head.writerLeaseUntil(), head.writerBootEpoch(), head.writerBootLeaseUntil(), nowMs);
+        if (!valid) {
             throw new RuntimeBrokerException(
                     409,
                     "runtime_stage_writer_conflict",
@@ -517,8 +501,13 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     }
 
     private SessionHeadState lockSessionAndHead(String tenantId, String sessionId) {
+        return loadSessionAndHead(tenantId, sessionId, true);
+    }
+
+    private SessionHeadState loadSessionAndHead(String tenantId, String sessionId, boolean forUpdate) {
+        String lock = forUpdate ? " FOR UPDATE" : "";
         List<Boolean> sessionRetired = jdbc.query(
-                "SELECT retired_at FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                "SELECT retired_at FROM ma_session WHERE tenant_id = ? AND session_id = ?" + lock,
                 (rs, index) -> {
                     rs.getLong("retired_at");
                     return !rs.wasNull();
@@ -526,23 +515,31 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                 tenantId,
                 sessionId);
         if (!sessionRetired.isEmpty() && Boolean.TRUE.equals(sessionRetired.getFirst())) {
-            return new SessionHeadState(false, true);
+            return new SessionHeadState(false, true, null, null, 0L, null, null, null);
         }
-        List<String> headStates = jdbc.query(
-                "SELECT state FROM ma_session_head"
+        List<SessionHeadState> heads = jdbc.query(
+                "SELECT state, writer_id, writer_generation, writer_lease_until, writer_boot_epoch, "
+                        + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head"
                         + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
-                        + " FOR UPDATE",
-                (rs, index) -> rs.getString("state"),
+                        + lock,
+                (rs, index) -> {
+                    String headState = rs.getString("state");
+                    byte[] rawWriter = rs.getBytes("writer_id");
+                    String currentWriter = rawWriter == null
+                            ? null : new String(rawWriter, StandardCharsets.UTF_8);
+                    long currentGen = rs.getLong("writer_generation");
+                    long leaseUntil = rs.getLong("writer_lease_until");
+                    Long lease = rs.wasNull() ? null : leaseUntil;
+                    return new SessionHeadState(true, "DELETED".equals(headState),
+                            headState, currentWriter, currentGen, lease, rs.getObject("writer_boot_epoch", Long.class),
+                            rs.getObject(HeadLiveness.BOOT_LEASE_UNTIL, Long.class));
+                },
                 tenantId,
                 sessionId);
-        if (headStates.isEmpty()) {
-            return new SessionHeadState(false, !sessionRetired.isEmpty());
+        if (heads.isEmpty()) {
+            return new SessionHeadState(false, !sessionRetired.isEmpty(), null, null, 0L, null, null, null);
         }
-        String headState = headStates.getFirst();
-        if ("DELETED".equals(headState)) {
-            return new SessionHeadState(true, true);
-        }
-        return new SessionHeadState(true, false);
+        return heads.getFirst();
     }
 
     private long sumSessionStagedBytes(String scopeKey) {
@@ -781,6 +778,14 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
         return number.longValue();
     }
 
-    private record SessionHeadState(boolean headPresent, boolean retiredOrDeleted) {
+    private record SessionHeadState(
+            boolean headPresent,
+            boolean retiredOrDeleted,
+            String state,
+            String writerId,
+            long writerGeneration,
+            Long writerLeaseUntil,
+            Long writerBootEpoch,
+            Long writerBootLeaseUntil) {
     }
 }

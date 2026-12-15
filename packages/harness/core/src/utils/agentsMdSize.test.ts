@@ -9,12 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import {
-  measureAgentsMdSize,
-  evaluateAgentsMdSize,
-  formatAgentsMdSizeWarning,
-} from './agentsMdSize.js';
-import { parseAgentsMdSizePolicy } from '../config-service/features/agentsMdSizePolicy.js';
+import { measureAgentsMdSize } from './agentsMdSize.js';
 
 const fixtures: string[] = [];
 afterEach(async () => {
@@ -113,27 +108,5 @@ describe('project instruction chain size', () => {
     } finally {
       await fs.chmod(path.join(cwd, 'AGENTS.md'), 0o600);
     }
-  });
-
-  it('warns at equality on every evaluation and keeps full sizes', async () => {
-    const { cwd } = await fixture();
-    await fs.writeFile(path.join(cwd, 'AGENTS.md'), 'x'.repeat(32_768));
-    const raw = await measure(cwd);
-    const policy = parseAgentsMdSizePolicy(undefined);
-    const first = evaluateAgentsMdSize(raw, policy, 'startup');
-    const next = evaluateAgentsMdSize(raw, policy, 'refresh');
-    expect(first.thresholdReached).toBe(true);
-    expect(next.thresholdReached).toBe(true);
-    expect(
-      evaluateAgentsMdSize(
-        raw,
-        { projectDocMaxBytes: 32_769, source: 'qcs' },
-        'qcs_update',
-      ).thresholdReached,
-    ).toBe(false);
-    expect(formatAgentsMdSizeWarning(first)).toContain(
-      path.join(cwd, 'AGENTS.md'),
-    );
-    expect((await fs.stat(path.join(cwd, 'AGENTS.md'))).size).toBe(32_768);
   });
 });

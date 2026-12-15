@@ -2,7 +2,11 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--foreground);
 }
 
@@ -18,7 +22,11 @@
 .notice {
   padding: 8px 12px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--warning-color);
   background: color-mix(in srgb, var(--warning-color) 12%, transparent);
 }
@@ -34,7 +42,11 @@
   padding: 24px 12px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 /* The "Current" tag on the active session — green so it stands out from the
@@ -46,6 +58,105 @@
 
 .attention {
   color: var(--warning-color);
+}
+
+.errorText {
+  color: var(--destructive);
+}
+
+.progressPills {
+  line-height: 1.2;
+}
+
+.progressPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.progressPillError {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 14%, transparent);
+}
+
+.progressPillWarning {
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
+}
+
+.progressPillSuccess {
+  color: var(--success-color);
+  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+}
+
+.progressPillInfo {
+  color: var(--agent-blue-500);
+  background: color-mix(in srgb, var(--agent-blue-500) 14%, transparent);
+}
+
+.progressPillMuted {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
+}
+
+.mobileProgressStrip {
+  display: none;
+}
+
+.desktopGroupBadges {
+  display: inline-flex;
+}
+
+@media (max-width: 767px) {
+  .desktopGroupBadges {
+    display: none;
+  }
+
+  .mobileProgressStrip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+    white-space: normal;
+  }
+}
+
+.childDepth1 {
+  padding-inline-start: 16px;
+}
+
+.childDepth2 {
+  padding-inline-start: 28px;
+}
+
+.groupExpandButton {
+  flex: 0 0 auto;
+}
+
+.touchControlBar :global(button) {
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse) {
+  .touchControlBar :global(button) {
+    min-height: 44px;
+  }
+
+  .groupExpandButton {
+    padding: 10px;
+    margin: -10px;
+    background-clip: content-box;
+  }
 }
 
 /* The running indicator mirrors the sidebar's session-loading spinner: only

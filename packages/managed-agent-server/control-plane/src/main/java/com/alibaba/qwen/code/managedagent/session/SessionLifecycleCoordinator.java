@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.CwdChangeOutcome;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -117,6 +118,12 @@ public class SessionLifecycleCoordinator {
             Set.of("hosted_lifecycle_recovery_required", "hosted_turn_active",
                     "hosted_session_closing", "hosted_session_open_busy");
     private final AgentStateStore store;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
     private WorkspaceLifecycleStore lifecycle;
     private SessionResourceGcWakeup resourceGcWakeup;
 
@@ -140,13 +147,13 @@ public class SessionLifecycleCoordinator {
     }
 
     public boolean supportsWorkspaceLifecycle(String profile) {
-        return (WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
+        return (WorkspaceToolProfiles.isExternal(profile)
                 ? runtimeWarmer.supportsWorkspaceClose(profile) : runtimeWarmer.supportsWorkspaceClose()) && harness.supportsLifecycle(profile);
     }
 
     public boolean supportsWorkspaceLifecycle(SessionRecord session) {
         return session.workspace() != null && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && (WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
+                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
                         ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
     }
 
@@ -258,8 +265,7 @@ public class SessionLifecycleCoordinator {
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelayString =
             "${qwen.managed-agent.dispatch.scan-delay:1s}")
     public void recoverOperations() {
-        for (OperationTarget target : store.findDeliverableOperations(
-                clock.millis(), SCAN_LIMIT)) {
+        for (OperationTarget target : store.findDeliverableOperations(SCAN_LIMIT)) {
             dispatch(target.tenantId(), target.sessionId(),
                     target.operationId());
         }
@@ -272,6 +278,15 @@ public class SessionLifecycleCoordinator {
         if (claimed == null) {
             return;
         }
+        try (var span = OperationTracing.startOperationExecute(tracer, claimed)) {
+            deliverClaimed(claimed, span);
+        }
+    }
+
+    private void deliverClaimed(OperationRecord claimed, ManagedTracer.SpanScope span) {
+        String tenantId = claimed.tenantId();
+        String sessionId = claimed.sessionId();
+        String operationId = claimed.operationId();
         long period = LeaseRenewalRunner.renewalPeriodMillis(leaseDuration);
         LeaseRenewalRunner.RenewalHandle renewal;
         try {
@@ -282,6 +297,8 @@ public class SessionLifecycleCoordinator {
                             leaseDuration),
                     ignored -> {});
         } catch (RejectedExecutionException stopped) {
+            span.setAttribute("managed_agent.outcome", "shutdown_abandoned");
+            span.recordSafeError(stopped);
             // The coordinator is shutting down; the claim's lease lets the
             // recovery scan re-drive this operation after restart, once a
             // scan tick has room under its page limit.
@@ -301,27 +318,47 @@ public class SessionLifecycleCoordinator {
                 new AtomicBoolean(false);
         try {
             if (claimed.kind() == OperationKind.CWD_CHANGE) {
-                settleCwdChange(claimed);
+                CwdChangeSettlement settlement = settleCwdChange(claimed);
+                span.setAttribute("managed_agent.outcome", settlement.outcome());
+                if (settlement.errorCode() != null) {
+                    span.setAttribute("managed_agent.error_code", settlement.errorCode());
+                }
+                if (settlement.error()) {
+                    span.setError(
+                            settlement.errorCode() != null ? settlement.errorCode() : settlement.outcome(),
+                            null);
+                }
                 return;
             }
             harnessConfirmed = settle(claimed, harnessSettled);
             if (!renewal.isLive()) {
+                span.setAttribute("managed_agent.outcome", "lease_lost");
+                span.setAttribute("managed_agent.error_code", "operation_lease_lost");
+                span.setError("operation_lease_lost", null);
                 return;
             }
             if (!store.completeOperation(tenantId, sessionId, operationId,
                     owner, claimed.claimGeneration(), harnessConfirmed)) {
+                span.setAttribute("managed_agent.outcome", "cas_lost");
+                span.setAttribute("managed_agent.error_code", "operation_cas_lost");
+                span.setError("operation_cas_lost", null);
                 LOG.warn("Managed Session operation was claimed by another"
                                 + " worker tenant={} session={} operation={}",
                         tenantId, sessionId, operationId);
-            } else if (claimed.kind() == OperationKind.DELETE && resourceGcWakeup != null) {
-                try {
-                    resourceGcWakeup.retired(tenantId, sessionId);
-                } catch (RuntimeException failure) {
-                    LOG.warn("Session resource collection wakeup failed tenant={} session={}",
-                            tenantId, sessionId, failure);
+            } else {
+                span.setAttribute("managed_agent.outcome", "completed");
+                if (claimed.kind() == OperationKind.DELETE && resourceGcWakeup != null) {
+                    try {
+                        resourceGcWakeup.retired(tenantId, sessionId);
+                    } catch (RuntimeException failure) {
+                        LOG.warn("Session resource collection wakeup failed tenant={} session={}",
+                                tenantId, sessionId, failure);
+                    }
                 }
             }
         } catch (RuntimeException error) {
+            span.setAttribute("managed_agent.outcome", "failed");
+            span.recordSafeError(error);
             // A capability digest mismatch lands here too: nothing may be
             // completed honestly (completing unconfirmed would flip the
             // session while skipping the drain and record a clean row),
@@ -462,6 +499,7 @@ public class SessionLifecycleCoordinator {
                             operationId, owner, claimed.claimGeneration(),
                             failureCode,
                             Math.addExact(clock.millis(), delay), true);
+                    span.setAttribute("managed_agent.outcome", "blocked");
                     return;
                 }
                 LOG.error("Managed Session operation exhausted retries"
@@ -553,6 +591,7 @@ public class SessionLifecycleCoordinator {
                 store.blockLifecycleOperation(tenantId, sessionId, operationId, owner,
                         claimed.claimGeneration(), blocked, Math.addExact(clock.millis(), delay),
                         exemptWait || staleBoot);
+                span.setAttribute("managed_agent.outcome", "blocked");
             } else if (renewal.isLive() && exemptWait && !staleBoot
                     && claimed.attemptCount() >= maxOperationRetries) {
                 // Past the budget the writer wait is published: the row reads
@@ -568,6 +607,7 @@ public class SessionLifecycleCoordinator {
                         operationId, owner, claimed.claimGeneration(),
                         "session_close_writer_live",
                         Math.addExact(clock.millis(), delay), true);
+                span.setAttribute("managed_agent.outcome", "blocked");
             } else if (renewal.isLive() && !cwdChange && staleBoot
                     && claimed.attemptCount() >= maxOperationRetries) {
                 // The stale-view wait outlasts the budget only while the
@@ -581,6 +621,7 @@ public class SessionLifecycleCoordinator {
                         operationId, owner, claimed.claimGeneration(),
                         "hosted_harness_generation_mismatch",
                         Math.addExact(clock.millis(), delay), true);
+                span.setAttribute("managed_agent.outcome", "blocked");
             } else if (renewal.isLive() && daemonWaitCode != null
                     && claimed.attemptCount() >= maxOperationRetries) {
                 // The daemon's wait is published the same way: the row
@@ -591,13 +632,18 @@ public class SessionLifecycleCoordinator {
                         operationId, owner, claimed.claimGeneration(),
                         daemonWaitCode,
                         Math.addExact(clock.millis(), delay), true);
+                span.setAttribute("managed_agent.outcome", "blocked");
             } else if (renewal.isLive() && (exemptWait || staleBoot || daemonWaitCode != null)) {
                 store.retryOperation(tenantId, sessionId, operationId, owner,
                         claimed.claimGeneration(),
                         Math.addExact(clock.millis(), delay), true);
+                span.setAttribute("managed_agent.outcome", "retried");
             } else if (renewal.isLive()) {
                 store.retryOperation(tenantId, sessionId, operationId, owner,
                         claimed.claimGeneration(), Math.addExact(clock.millis(), delay));
+                span.setAttribute("managed_agent.outcome", "retried");
+            } else {
+                span.setAttribute("managed_agent.outcome", "lease_lost");
             }
             LOG.warn("Managed Session operation will retry tenant={}"
                             + " session={} operation={} retry={} delayMs={}"
@@ -684,10 +730,12 @@ public class SessionLifecycleCoordinator {
         return null;
     }
 
+    private record CwdChangeSettlement(String outcome, String errorCode, boolean error) { }
+
     // A cwd change settles without Harness or worker involvement: the probe
     // is read-only, and the commit transaction re-checks every fact it
     // depends on, so a reclaim can rerun this branch idempotently.
-    private void settleCwdChange(OperationRecord operation) {
+    private CwdChangeSettlement settleCwdChange(OperationRecord operation) {
         String tenantId = operation.tenantId();
         String sessionId = operation.sessionId();
         String operationId = operation.operationId();
@@ -715,8 +763,9 @@ public class SessionLifecycleCoordinator {
                                         + " session={} operation={} code={}",
                                 tenantId, sessionId, operationId,
                                 error.getCode(), error);
+                        return new CwdChangeSettlement("failed", error.getCode(), true);
                     }
-                    return;
+                    return new CwdChangeSettlement("cas_lost", "operation_cas_lost", true);
                 }
                 LOG.info("Managed Session cwd change probe deferred"
                                 + " tenant={} session={} operation={}"
@@ -732,12 +781,12 @@ public class SessionLifecycleCoordinator {
                                 + " failure={} {}", tenantId, sessionId,
                         operationId, error.getCode(),
                         error.getClass().getSimpleName(), error.getMessage());
-            } else {
-                LOG.warn("Managed Session cwd change refusal lost its lease"
-                                + " tenant={} session={} operation={} code={}",
-                        tenantId, sessionId, operationId, error.getCode());
+                return new CwdChangeSettlement("failed", error.getCode(), true);
             }
-            return;
+            LOG.warn("Managed Session cwd change refusal lost its lease"
+                            + " tenant={} session={} operation={} code={}",
+                    tenantId, sessionId, operationId, error.getCode());
+            return new CwdChangeSettlement("cas_lost", "operation_cas_lost", true);
         }
         CwdChangeOutcome outcome = store.completeCwdChangeOperation(
                 tenantId, sessionId, operationId, owner,
@@ -746,11 +795,17 @@ public class SessionLifecycleCoordinator {
             LOG.warn("Managed Session operation was claimed by another"
                             + " worker tenant={} session={} operation={}",
                     tenantId, sessionId, operationId);
-        } else if (!outcome.completed()) {
+            return new CwdChangeSettlement("cas_lost", "operation_cas_lost", true);
+        }
+        if (!outcome.completed()) {
             LOG.info("Managed Session cwd change failed tenant={}"
                             + " session={} operation={} failure={}",
                     tenantId, sessionId, operationId, outcome.failureCode());
+            String code = outcome.failureCode() != null && !outcome.failureCode().isBlank()
+                    ? outcome.failureCode() : "cwd_change_failed";
+            return new CwdChangeSettlement("failed", code, true);
         }
+        return new CwdChangeSettlement("completed", null, false);
     }
 
     // Returns whether the Harness that held the Session acknowledged closing
@@ -778,7 +833,7 @@ public class SessionLifecycleCoordinator {
             lifecycle.requireSettledExecutions(operation);
             JsonNode effects = lifecycle.recoverEffects(operation);
             if (effects == null) {
-                if (!(WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
+                if (!(WorkspaceToolProfiles.isExternal(session.toolProfile())
                         ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()))) {
                     throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_protocol_unavailable");
                 }
@@ -817,7 +872,7 @@ public class SessionLifecycleCoordinator {
                 String profile = session.toolProfile();
                 try {
                     harness.prepareLifecycleResources(operation);
-                    if (WorkspaceToolProfiles.isPublicShell(profile)) {
+                    if (WorkspaceToolProfiles.hasForegroundShell(profile)) {
                         var authority = WorkspaceLifecycleStore.authority(operation);
                         if (store.hasMcpServers(session)) {
                             runtimeWarmer.prepareWorkspaceResources(operation.tenantId(), operation.sessionId(), authority)
@@ -884,8 +939,12 @@ public class SessionLifecycleCoordinator {
                 // The Harness was asked and answered: even when another
                 // server's Harness replied (confirming nothing about the
                 // Session), the close was delivered — a later failure of
-                // this attempt is not "the settle never happened".
-                harnessSettled.set(true);
+                // this attempt is not "the settle never happened". In
+                // pull-only mode a Session without a live holder asks no
+                // Harness, so nothing answered and nothing was delivered.
+                if (answered != null) {
+                    harnessSettled.set(true);
+                }
                 harnessConfirmed = holder != null && holder.equals(answered);
             } else if (holder != null && !bound) {
                 throw new IllegalStateException(

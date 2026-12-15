@@ -114,21 +114,27 @@ function HookSummary({
   return (
     <div className="grid gap-1 text-xs">
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-4">
-        <div className="flex items-baseline justify-between gap-1">
+        <div className="flex items-baseline gap-1.5">
           <dt className="text-muted-foreground">{t('hooks.executions')}</dt>
-          <dd className="font-medium">{summary.totalExecutions}</dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-1">
-          <dt className="text-muted-foreground">{t('hooks.blocked')}</dt>
-          <dd className="font-medium">{summary.counts.blocked}</dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-1">
-          <dt className="text-muted-foreground">{t('hooks.unsuccessful')}</dt>
           <dd className="font-medium">
-            {summary.counts.error + summary.counts.timeout}
+            {t('hooks.count', { count: summary.totalExecutions })}
           </dd>
         </div>
-        <div className="flex items-baseline justify-between gap-1">
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-muted-foreground">{t('hooks.blocked')}</dt>
+          <dd className="font-medium">
+            {t('hooks.count', { count: summary.counts.blocked })}
+          </dd>
+        </div>
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-muted-foreground">{t('hooks.unsuccessful')}</dt>
+          <dd className="font-medium">
+            {t('hooks.count', {
+              count: summary.counts.error + summary.counts.timeout,
+            })}
+          </dd>
+        </div>
+        <div className="flex items-baseline gap-1.5">
           <dt className="text-muted-foreground">{t('hooks.duration')}</dt>
           <dd className="font-medium">{duration(summary.durationMs)}</dd>
         </div>
@@ -232,7 +238,7 @@ function HookStatisticsEntry({
               <button
                 ref={trigger}
                 type="button"
-                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="inline-flex size-5 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-secondary hover:text-muted-foreground focus-visible:bg-secondary focus-visible:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 aria-label={t('hooks.title')}
                 onClick={() => showDialog(false)}
               >
@@ -267,7 +273,7 @@ function HookStatisticsEntry({
             <button
               ref={moreTrigger}
               type="button"
-              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
+              className="inline-flex size-5 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-secondary hover:text-muted-foreground"
               aria-label={t('hooks.more')}
             >
               <MoreHorizontalIcon className="size-4" aria-hidden="true" />

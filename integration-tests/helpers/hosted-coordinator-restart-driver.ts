@@ -18,6 +18,7 @@ import { HostedHarnessProcess } from './hosted-harness-process.js';
 const configPath = process.argv[2];
 const config = JSON.parse(await readFile(configPath, 'utf8')) as {
   readyPath: string;
+  workUrl: string;
   retractFirstAttempt?: boolean;
   recoverHarness?: boolean;
 };
@@ -120,39 +121,108 @@ let harness = new HostedHarnessProcess();
 const modelUrl = `http://127.0.0.1:${modelAddress.port}/v1`;
 let harnessProxy: ReturnType<typeof createServer> | undefined;
 let control: ReturnType<typeof createServer> | undefined;
+const pendingRequests = new Map<string, { method: string; path: string }>();
 try {
-  await harness.start(modelUrl);
-  harnessProxy = createServer((request, response) => {
-    const target = new URL(request.url ?? '/', harness.baseUrl);
-    const upstream = createRequest(
-      target,
-      {
-        method: request.method,
-        headers: { ...request.headers, host: target.host },
-      },
-      (upstreamResponse) => {
-        if (
-          request.method === 'POST' &&
-          target.pathname.endsWith('/load') &&
-          upstreamResponse.statusCode === 200
-        ) {
-          loadResponses++;
-        }
-        response.writeHead(
-          upstreamResponse.statusCode ?? 502,
-          upstreamResponse.headers,
+  harnessProxy = createServer(async (request, response) => {
+    try {
+      const target = new URL(request.url ?? '/', config.workUrl);
+      const chunks: Buffer[] = [];
+      for await (const part of request) chunks.push(Buffer.from(part));
+      const body = Buffer.concat(chunks);
+      if (
+        request.method === 'POST' &&
+        target.pathname.startsWith(
+          '/internal/managed-harness-work/v1/requests/',
+        ) &&
+        target.pathname.endsWith(':reply')
+      ) {
+        const requestId = decodeURIComponent(
+          target.pathname.slice(
+            '/internal/managed-harness-work/v1/requests/'.length,
+            -':reply'.length,
+          ),
         );
-        upstreamResponse.pipe(response);
-      },
-    );
-    upstream.on('error', (error) => response.destroy(error));
-    request.pipe(upstream);
+        const meta = pendingRequests.get(requestId);
+        pendingRequests.delete(requestId);
+        if (meta && body.length > 0) {
+          const reply = JSON.parse(body.toString()) as { status?: number };
+          if (
+            meta.method === 'POST' &&
+            meta.path.endsWith('/load') &&
+            reply.status === 200
+          ) {
+            loadResponses++;
+          }
+        }
+      }
+      const outgoingHeaders = { ...request.headers };
+      delete outgoingHeaders['transfer-encoding'];
+      const upstream = createRequest(
+        target,
+        {
+          method: request.method,
+          headers: {
+            ...outgoingHeaders,
+            host: target.host,
+            'content-length': String(body.length),
+          },
+        },
+        (upstreamResponse) => {
+          const responseChunks: Buffer[] = [];
+          upstreamResponse.on('data', (chunk) =>
+            responseChunks.push(Buffer.from(chunk)),
+          );
+          upstreamResponse.on('end', () => {
+            const responseBody = Buffer.concat(responseChunks);
+            if (
+              request.method === 'POST' &&
+              target.pathname === '/internal/managed-harness-work/v1/poll' &&
+              upstreamResponse.statusCode === 200 &&
+              responseBody.length > 0
+            ) {
+              const payload = JSON.parse(responseBody.toString()) as {
+                requests?: Array<{
+                  requestId?: string;
+                  method?: string;
+                  path?: string;
+                }>;
+              };
+              for (const item of payload.requests ?? []) {
+                if (item.requestId && item.method && item.path) {
+                  pendingRequests.set(item.requestId, {
+                    method: item.method,
+                    path: item.path,
+                  });
+                }
+              }
+            }
+            const responseHeaders = { ...upstreamResponse.headers };
+            delete responseHeaders['transfer-encoding'];
+            responseHeaders['content-length'] = String(responseBody.length);
+            response.writeHead(
+              upstreamResponse.statusCode ?? 502,
+              responseHeaders,
+            );
+            response.end(responseBody);
+          });
+        },
+      );
+      upstream.on('error', (error) => response.destroy(error));
+      upstream.end(body);
+    } catch (error) {
+      response.destroy(error as Error);
+    }
   });
   await new Promise<void>((resolve) =>
     harnessProxy!.listen(0, '127.0.0.1', resolve),
   );
   const harnessProxyAddress = harnessProxy.address();
   assert(harnessProxyAddress && typeof harnessProxyAddress !== 'string');
+  const pullEnv = {
+    QWEN_HOSTED_HARNESS_INSTANCE_ID: 'harness-1',
+    QWEN_MANAGED_HARNESS_WORK_URL: `http://127.0.0.1:${harnessProxyAddress.port}`,
+  };
+  await harness.start(modelUrl, { env: pullEnv });
   control = createServer(async (request, response) => {
     const state = {
       primaryRequests,
@@ -191,7 +261,7 @@ try {
         await harness.close();
         releasePrimary();
         harness = new HostedHarnessProcess();
-        await harness.start(modelUrl);
+        await harness.start(modelUrl, { env: pullEnv });
         response.end(
           JSON.stringify({
             harnessBoot: harness.bootId,
@@ -222,7 +292,6 @@ try {
   await writeFile(
     temporary,
     JSON.stringify({
-      harnessUrl: `http://127.0.0.1:${harnessProxyAddress.port}`,
       controlUrl: `http://127.0.0.1:${controlAddress.port}`,
     }),
   );

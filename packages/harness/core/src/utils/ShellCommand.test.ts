@@ -352,9 +352,11 @@ describe('ShellCommand', () => {
       expect(ok).toBe(true);
       expect(cmd.status).toBe('backgrounded');
 
+      ac.abort();
       const result = await cmd.result;
 
       expect(cmd.status).toBe('completed');
+      expect(result.interrupted).toBe(false);
       expect(result.backgroundTaskId).toBe('bg-task-1');
       expect(result.code).toBe(0);
 
@@ -502,6 +504,34 @@ describe('ShellCommand', () => {
         cmd.cleanup();
       },
     );
+
+    it.each([
+      [0, false], // Natural completion before the first signal.
+      [7, false], // Natural command failure before the first signal.
+      [0, true], // A shell can handle SIGTERM and exit successfully.
+    ] as const)('settles exit %i during a user stop (signaled: %s)', async (code, signaled) => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 12345, stdin: null, stdout: null, stderr: null,
+      }) as ChildProcess;
+      const cmd = wrapSpawn(child, new AbortController().signal, 0);
+      cmd.background('shell-task');
+      const kill = vi.spyOn(processUtils, 'killProcessGroup').mockImplementation(
+        async ({ onLeaderSignaled }) => {
+          await Promise.resolve();
+          if (signaled) onLeaderSignaled?.();
+          child.emit('exit', code, null);
+        },
+      );
+      try {
+        const stopping = cmd.kill('user_shell_stop');
+        expect(cmd.kill('user_shell_stop')).toBe(stopping);
+        await stopping;
+        expect(await cmd.result).toMatchObject({ code, interrupted: signaled });
+        expect(kill).toHaveBeenCalledOnce();
+      } finally {
+        cmd.cleanup();
+      }
+    });
 
     it.each(['abort', 'kill', 'timeout'] as const)(
       'waits for process-tree termination after root exit on %s',
@@ -680,9 +710,14 @@ describe('ShellCommand', () => {
         path: outputPath,
         clear: vi.fn(),
       } as unknown as TaskOutput;
+      let groupExited = false;
       const killSpy = vi
         .spyOn(process, 'kill')
         .mockImplementation((pid, signal) => {
+          if (pid === -12345 && signal === 'SIGKILL') groupExited = true;
+          if (signal === 0 && groupExited) {
+            throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+          }
           if (pid === -12345 && signal === 'SIGTERM') {
             queueMicrotask(() => child.emit('exit', null, 'SIGTERM'));
           }

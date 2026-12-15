@@ -10,14 +10,12 @@ import {
   extractAtPathCommands,
   handleAtCommand,
 } from './atCommandProcessor.js';
+import { parseSessionRef } from './session-mention-ref.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  FileDiscoveryService,
-  StandardFileSystemService,
-  COMMON_IGNORE_PATTERNS,
-  Storage,
-  // DEFAULT_FILE_EXCLUDES,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
+import { StandardFileSystemService } from '@qwen-code/qwen-code-core/services/fileSystemService.js';
+import { COMMON_IGNORE_PATTERNS } from '@qwen-code/qwen-code-core/utils/ignorePatterns.js';
 import * as os from 'node:os';
 import { ToolCallStatus } from '../types.js';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
@@ -31,6 +29,21 @@ describe('extractAtPathCommands', () => {
     expect(extractAtPathCommands('hello')).toEqual([]);
     expect(extractAtPathCommands('@foo')).toEqual(['foo']);
     expect(extractAtPathCommands('@foo @bar')).toEqual(['foo', 'bar']);
+  });
+
+  it('extracts adjacent session references without splitting @ inside titles', () => {
+    expect(extractAtPathCommands('@session:Notes@Work@session:Prior')).toEqual([
+      'session:Notes@Work',
+      'session:Prior',
+    ]);
+  });
+
+  it('keeps a session marker after an escaped space in the title', () => {
+    expect(
+      extractAtPathCommands(
+        '@session:Notes\\ @session:Work @session:Prior',
+      ).map(parseSessionRef),
+    ).toEqual([{ title: 'Notes @session:Work' }, { title: 'Prior' }]);
   });
 
   // The punctuation terminators exist to stop a filesystem path at a sentence

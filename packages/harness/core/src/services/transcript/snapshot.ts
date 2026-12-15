@@ -11,6 +11,22 @@ import type { Stats } from 'node:fs';
 import { isNodeError } from '../../utils/errors.js';
 import type { TranscriptFileSnapshot } from './scanner.js';
 
+export function snapshotFromStat(stat: Stats): TranscriptFileSnapshot {
+  return {
+    device: stat.dev,
+    inode: stat.ino,
+    size: stat.size,
+    modifiedTimeMs: stat.mtimeMs,
+    changedTimeMs: stat.ctimeMs,
+  };
+}
+
+/** File versions bracketing consecutive config/worktree appends on this channel. */
+export interface TitleNeutralAppend {
+  readonly before: TranscriptFileSnapshot;
+  readonly after: TranscriptFileSnapshot;
+}
+
 export function sameTranscriptSnapshot(
   snapshot: TranscriptFileSnapshot,
   stat: Stats,
