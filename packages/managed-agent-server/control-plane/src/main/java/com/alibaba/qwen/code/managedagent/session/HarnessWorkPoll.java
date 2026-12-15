@@ -74,7 +74,7 @@ public class HarnessWorkPoll {
             "harness-instance-lifecycle/1", "holder-channel/1", "event-ingest/1", "first-placement/1");
     private static final String BOOT_LEASE_FEATURE = "boot-lease/1";
     // A boot lease lapses only after 60 s without a write, so a write skipped within this window hides no lapse.
-    private static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
+    static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
     // A held poll may belong to a process that has since crashed, and a claim made on it would wait out its
     // reservation. Only a poll's first check, or a check this soon after the poll arrived, reserves claims.
     private static final long CLAIM_FRESH_NANOS = TimeUnit.SECONDS.toNanos(2);

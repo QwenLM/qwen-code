@@ -8881,7 +8881,7 @@ describe('batch workspace session live-state route', () => {
     const { app, primaryBridge } = await makeHarness();
     for (const body of [
       { workspaces: [] },
-      { workspaces: Array.from({ length: 21 }, () => 'primary-id') },
+      { workspaces: Array.from({ length: 101 }, () => 'primary-id') },
       { workspaces: ['primary-id'], extra: true },
       { workspaces: [42] },
       { workspaces: ['x'.repeat(4097)] },
@@ -8900,11 +8900,11 @@ describe('batch workspace session live-state route', () => {
     const { app } = await makeHarness();
     const res = await batch(
       app,
-      Array.from({ length: 20 }, () => 'primary-id'),
+      Array.from({ length: 100 }, () => 'primary-id'),
     ).expect(200);
-    expect(res.body.workspaces).toHaveLength(20);
+    expect(res.body.workspaces).toHaveLength(100);
     // The route answers a valid batch with 200 and per-member error objects,
-    // so the count alone cannot tell twenty snapshots from twenty failures.
+    // so the count alone cannot tell one hundred snapshots from failures.
     for (const member of res.body.workspaces) {
       expect(member).toMatchObject({
         workspaceId: 'primary-id',

@@ -620,6 +620,8 @@ export interface CapabilitiesEnvelope {
     maxSessionsPerWorkspace?: number | null;
     maxTotalSessions?: number | null;
     sessionRestoreTimeoutMs?: number;
+    /** Present when `workspace_session_live_state_batch` is advertised. */
+    maxSessionLiveStateBatchWorkspaces?: number;
     /** Present when `workspace_file_upload` is advertised. */
     maxWorkspaceFileUploadBytes?: number;
     /** Only raw Skill archives and zip-file sources; legacy limits are unchanged. */

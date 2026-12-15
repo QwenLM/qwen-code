@@ -187,7 +187,7 @@ function normalizeData(
     return {
       ...value,
       toolCallId: value['toolCallId'] ?? value['callId'],
-      toolName: value['toolName'] ?? value['name'] ?? value['title'],
+      toolName: value['toolName'] ?? value['name'],
       failed:
         value['failed'] === true ||
         ['failed', 'cancelled'].includes(String(value['status']).toLowerCase()),

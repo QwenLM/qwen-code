@@ -1898,3 +1898,26 @@ CREATE TABLE ma_session_deliverable_turn (
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Cross-turn attribution history for Session-scoped deliverable artifacts.';
 
 CREATE INDEX idx_ma_session_deliverable_turn_lookup ON ma_session_deliverable_turn (tenant_id, session_id, turn_id, deliverable_id);
+
+CREATE TABLE ma_recovery_image (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    workspace_id VARCHAR(512) NOT NULL COMMENT 'Workspace identity within the tenant.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
+    image_id VARCHAR(128) NOT NULL COMMENT 'Stable image identity chosen by the publishing writer.',
+    covered_journal_revision BIGINT UNSIGNED NOT NULL COMMENT 'Last journal revision the image covers.',
+    committed_sequence BIGINT UNSIGNED NOT NULL COMMENT 'Committed private event sequence at the covered revision.',
+    last_commit_digest CHAR(64) NOT NULL COMMENT 'Commit digest of the covered revision.',
+    activation_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Activation generation at the covered revision.',
+    latest_checkpoint_resource_id VARBINARY(2048) COMMENT 'Resource identity of the latest committed checkpoint at the covered revision.',
+    format VARCHAR(64) NOT NULL COMMENT 'Format of the image body.',
+    schema_version INT UNSIGNED NOT NULL COMMENT 'Version of the image body schema.',
+    byte_length BIGINT UNSIGNED NOT NULL COMMENT 'Length of the image body in bytes.',
+    sha256 CHAR(64) NOT NULL COMMENT 'SHA-256 digest of the image body.',
+    image_bytes MEDIUMBLOB NOT NULL COMMENT 'Restore state of the covered journal prefix after restore-time eviction.',
+    writer_generation BIGINT UNSIGNED NOT NULL COMMENT 'Writer generation that published the image.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_recovery_image_business_key UNIQUE (tenant_id, session_id, image_id),
+    CONSTRAINT ck_ma_recovery_image_bytes CHECK (OCTET_LENGTH(image_bytes) = byte_length),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_recovery_image_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='The newest Harness-published recovery image of each Hosted Session, restored with the journal tail after it.';

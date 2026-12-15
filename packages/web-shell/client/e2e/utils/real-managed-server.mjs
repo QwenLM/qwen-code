@@ -62,6 +62,42 @@ function transcriptPage() {
     item('u1', 'user', 'Read note.txt and tell me what it says.', 1, 1000),
     item('m1', 'assistant', "I'll read the note.", 2, 1500),
     item('m2', 'assistant', 'The note says hello.', 5, 5200),
+    {
+      itemId: 'm-title',
+      sessionId: 's1',
+      turnId: 't1',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: 'call-title',
+        title: 'Read spec.md',
+        status: 'completed',
+      },
+      firstSequence: 4,
+      lastSequence: 4,
+      createdAt: BASE + 5600,
+      updatedAt: BASE + 6377,
+    },
+    {
+      itemId: 'm-title-unmeasured',
+      sessionId: 's1',
+      turnId: 't1',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: 'call-title-unmeasured',
+        title: 'Open draft.md',
+        status: 'completed',
+      },
+      firstSequence: 4,
+      lastSequence: 4,
+      createdAt: BASE + 6600,
+      updatedAt: BASE + 6600,
+    },
   ];
   const events = [
     toolEvent(3, 'in_progress', 2000, 'call-1', 'read_file', 'Read note.txt'),
@@ -120,7 +156,10 @@ function invocation(callId, toolName, durationMs) {
 }
 
 function activityPage() {
-  const items = [invocation('call-1', 'read_file', '3000')];
+  const items = [
+    invocation('call-1', 'read_file', '3000'),
+    invocation('call-title', 'read_file', '777'),
+  ];
   if (state.settled2) items.push(invocation('call-2', 'glob', '1500'));
   return {
     schemaVersion: 1,

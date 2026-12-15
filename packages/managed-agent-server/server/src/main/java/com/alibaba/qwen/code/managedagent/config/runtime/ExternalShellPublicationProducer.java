@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config.runtime;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
@@ -86,9 +87,15 @@ public final class ExternalShellPublicationProducer
     private final ExternalStorageRegistrationStore registrations;
     // Same virtual-thread rule as the other guarded repository lanes: a JDBC
     // call must not pin the carrier of the stage that scheduled it.
-    private final ExecutorService worker =
+    private final ExecutorService rawWorker =
             Executors.newThreadPerTaskExecutor(
                     Thread.ofVirtual().name("external-shell-publication-", 0).factory());
+    private volatile ExecutorService worker = rawWorker;
+
+    public void configureTracer(ManagedTracer tracer) {
+        ManagedTracer resolved = tracer == null ? ManagedTracer.NOOP : tracer;
+        this.worker = resolved.wrap(rawWorker);
+    }
 
     public ExternalShellPublicationProducer(RuntimeTransport transport,
             ToolPublicationDataStore publications,
