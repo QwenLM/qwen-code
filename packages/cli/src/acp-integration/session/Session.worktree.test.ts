@@ -20,6 +20,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Session } from './Session.js';
 import type { Part } from '@google/genai';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
+import { recalledMemory, omniMemory } from '../../test-utils/replay-memory.js';
+import { getPlanModeSystemReminder } from '@qwen-code/qwen-code-core/core/prompts.js';
 import type { Config, LlmChat } from '@qwen-code/qwen-code-core';
 import {
   ApprovalMode,
@@ -453,7 +455,7 @@ describe('Session.pendingWorktreeNotice', () => {
       ];
       if (withReminder) {
         parts.unshift({
-          text: '<system-reminder>Existing plan reminder</system-reminder>',
+          text: getPlanModeSystemReminder(),
         });
       }
       vi.mocked(mockChat.getHistory).mockReturnValue([{ role: 'user', parts }]);
@@ -479,6 +481,60 @@ describe('Session.pendingWorktreeNotice', () => {
       );
     },
   );
+
+  it('adds plan reminders when the replayed run carries only recalled memory', async () => {
+    vi.mocked(mockConfig.getApprovalMode).mockReturnValue(ApprovalMode.PLAN);
+    const parts: Part[] = [
+      { text: 'do the thing' },
+      {
+        text: recalledMemory(),
+      },
+    ];
+    vi.mocked(mockChat.getHistory).mockReturnValue([{ role: 'user', parts }]);
+    const session = new Session(
+      SESSION_ID,
+      mockConfig,
+      mockClient,
+      mockSettings,
+    );
+    await session.prompt({
+      sessionId: SESSION_ID,
+      prompt: [],
+      _meta: { 'qwen.daemon.continueLastTurn': true },
+    } as unknown as PromptRequest);
+    expect(capturedMessages).toHaveLength(1);
+    expect(capturedMessages[0]).toEqual([
+      { text: expect.stringContaining('Plan mode is active.') },
+      ...parts,
+    ]);
+  });
+
+  it('adds plan reminders when the replayed run carries only omni media memory', async () => {
+    vi.mocked(mockConfig.getApprovalMode).mockReturnValue(ApprovalMode.PLAN);
+    const parts: Part[] = [
+      { text: 'do the thing' },
+      {
+        text: omniMemory(),
+      },
+    ];
+    vi.mocked(mockChat.getHistory).mockReturnValue([{ role: 'user', parts }]);
+    const session = new Session(
+      SESSION_ID,
+      mockConfig,
+      mockClient,
+      mockSettings,
+    );
+    await session.prompt({
+      sessionId: SESSION_ID,
+      prompt: [],
+      _meta: { 'qwen.daemon.continueLastTurn': true },
+    } as unknown as PromptRequest);
+    expect(capturedMessages).toHaveLength(1);
+    expect(capturedMessages[0]).toEqual([
+      { text: expect.stringContaining('Plan mode is active.') },
+      ...parts,
+    ]);
+  });
 
   // VP5: ordering contract when the worktree notice, system reminders, and a
   // continuation that leads with functionResponse parts all combine. Locks the

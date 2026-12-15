@@ -62,6 +62,8 @@ import {
   LlmClient,
 } from '@qwen-code/qwen-code-core';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
+import { recalledMemory, omniMemory } from './test-utils/replay-memory.js';
+import { getPlanModeSystemReminder } from '@qwen-code/qwen-code-core/core/prompts.js';
 import { FinishReason, type Content, type Part } from '@google/genai';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { LoopEventBus } from '@qwen-code/qwen-code-core/event-bus/bus.js';
@@ -4205,9 +4207,21 @@ describe('runNonInteractive', () => {
         withSnapshot: true,
         withReminder: true,
       },
+      {
+        name: 'recalled memory only',
+        withSnapshot: false,
+        withReminder: false,
+        withMemory: true,
+      },
+      {
+        name: 'omni media memory only',
+        withSnapshot: false,
+        withReminder: false,
+        withOmniMemory: true,
+      },
     ])(
       'adds or deduplicates plan reminders on interrupted replay: $name',
-      async ({ withSnapshot, withReminder }) => {
+      async ({ withSnapshot, withReminder, withMemory, withOmniMemory }) => {
         setupMetricsMock();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
         mockLlmClient.stripOrphanedUserEntriesFromHistory = vi.fn();
@@ -4222,7 +4236,17 @@ describe('runNonInteractive', () => {
         }
         if (withReminder) {
           parts.unshift({
-            text: '<system-reminder>Existing plan reminder</system-reminder>',
+            text: getPlanModeSystemReminder(),
+          });
+        }
+        if (withMemory) {
+          parts.push({
+            text: recalledMemory(),
+          });
+        }
+        if (withOmniMemory) {
+          parts.push({
+            text: omniMemory(),
           });
         }
         mockLlmClient.getChat = vi.fn(() => ({

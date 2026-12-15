@@ -55,6 +55,11 @@ import {
 } from './contentGenerator.js';
 import { BaseLlmClient } from './baseLlmClient.js';
 import { MemoryManager } from '../memory/manager.js';
+import {
+  memoryDocument as fastDoc,
+  legacyRecall,
+  expectLegacyReminder,
+} from '../test-utils/legacy-memory.js';
 import { getAutoMemorySnapshot } from '../memory/request-context.js';
 import { buildAgentContentGeneratorConfig } from '../models/content-generator-config.js';
 import { LlmChat, userContentPushSnapshotKey } from './llm-chat.js';
@@ -7737,21 +7742,6 @@ Other open files:
     // the refined result has no safe delivery point at all. These cases pin
     // the fast path that closes that gap, plus the dedupe, cancellation, and
     // exactly-once guarantees it must not break.
-    const fastDoc = (filePath: string, body: string) => ({
-      type: 'user' as const,
-      scope: 'user' as const,
-      filePath,
-      relativePath: filePath.split('/').at(-1)!,
-      filename: filePath.split('/').at(-1)!,
-      category: 'uncategorized' as const,
-      title: 'User Memory',
-      description: 'User preferences',
-      keywords: ['preference'],
-      usageScenarios: ['When user preferences are relevant'],
-      body,
-      mtimeMs: 1,
-    });
-
     const fastTreeSnapshot = (revision: string) => ({
       revision,
       tree: { categories: [] },
@@ -8467,6 +8457,37 @@ Other open files:
       expect(toolText).not.toContain('- overlapping');
     });
 
+    it('preserves the legacy reminder when rebuilding after fast delivery overlap', async () => {
+      vi.useFakeTimers();
+      vi.mocked(mockConfig.getMemoryRecallMode).mockReturnValue('legacy');
+      const overlapping = fastDoc('/m/overlap.md', '- Use supplied URLs only.');
+      const remaining = fastDoc('/m/new.md', '- Verify links before use.');
+      const fast = { ...legacyRecall([overlapping]), strategy: 'heuristic' };
+      const settle = fastThenPending(fast);
+      await toolCallUserTurn('prompt-id-legacy-fast');
+      expect(mockTurnRunFn).toHaveBeenLastCalledWith(
+        ...requestWith(memoryRecallPart(fast.prompt)),
+      );
+      expectLegacyReminder(fast.prompt);
+      expect(fast.prompt).toContain(overlapping.body);
+      await refinedToolTurn(
+        settle,
+        legacyRecall([overlapping, remaining]),
+        'prompt-id-legacy-refined',
+      );
+      const request = mockTurnRunFn.mock.lastCall![1] as Part[];
+      const memoryIdx = request.findIndex(
+        (part) => part.partMetadata?.[AUTO_MEMORY_RECALL_METADATA] === true,
+      );
+      expect(request[0]).toHaveProperty('functionResponse');
+      expect(memoryIdx).toBeGreaterThan(0);
+      const memory = request[memoryIdx].text;
+      expectLegacyReminder(memory);
+      expect(memory).toContain('- Verify links before use.');
+      expect(memory).not.toContain('overlap.md');
+      expect(memory).not.toContain('- Use supplied URLs only.');
+    });
+
     it('deduplicates focused refs without shrinking the complete tree snapshot', async () => {
       const overlapping = fastDoc('/m/overlap.md', '- overlapping');
       const newDoc = fastDoc('/m/new.md', '- brand new');
@@ -8807,59 +8828,27 @@ Other open files:
       );
     });
 
-    it('excludes body-bearing memories after legacy delivery', async () => {
+    it('excludes marked legacy memories until compression resets delivery', async () => {
       vi.mocked(mockConfig.getMemoryRecallMode).mockReturnValue('legacy');
-      const memoryPath = '/test/project/root/.qwen/memory/user.md';
-      const selectedDoc = {
-        scope: 'user' as const,
-        type: 'user' as const,
-        filePath: memoryPath,
-        relativePath: 'user.md',
-        filename: 'user.md',
-        title: 'User Memory',
-        description: 'User preferences',
-        category: 'communication_preference' as const,
-        keywords: [],
-        usageScenarios: ['User preferences'],
-        body: '- User prefers terse responses.',
-        mtimeMs: 1,
-      };
+      const selectedDoc = userMemoryDoc();
+      const memoryPath = selectedDoc.filePath;
+      const recalled = legacyRecall([selectedDoc]);
       mockMemoryManager.recall
-        .mockResolvedValueOnce({
-          prompt: `## Relevant memory\n\n${selectedDoc.body}`,
-          selectedDocs: [selectedDoc],
-          strategy: 'semantic',
-        })
+        .mockResolvedValueOnce(recalled)
         .mockResolvedValueOnce({
           prompt: '',
           selectedDocs: [],
           strategy: 'none',
+        })
+        .mockImplementationOnce((_root, _query, options) => {
+          expect(options.excludedFilePaths.has(memoryPath)).toBe(false);
+          return Promise.resolve(recalled);
         });
-      mockTurnRunFn.mockReturnValue(
-        (async function* () {
-          yield { type: 'content', value: 'Hello' };
-        })(),
+      await helloTurn('First question', 'prompt-id-legacy-memory-1');
+      expect(mockTurnRunFn).toHaveBeenLastCalledWith(
+        ...requestWith(memoryRecallPart(recalled.prompt)),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
-      } as unknown as LlmChat;
-
-      for await (const _ of client.sendMessageStream(
-        [{ text: 'First question' }],
-        new AbortController().signal,
-        'prompt-id-legacy-memory-1',
-      )) {
-        // consume stream
-      }
-      for await (const _ of client.sendMessageStream(
-        [{ text: 'Second question' }],
-        new AbortController().signal,
-        'prompt-id-legacy-memory-2',
-      )) {
-        // consume stream
-      }
-
+      await helloTurn('Second question', 'prompt-id-legacy-memory-2');
       expect(mockMemoryManager.recall).toHaveBeenNthCalledWith(
         2,
         '/test/project/root',
@@ -8872,6 +8861,19 @@ Other open files:
       );
       const options = mockMemoryManager.recall.mock.calls[1]?.[2];
       expect(options?.excludedFilePaths?.has(memoryPath)).toBe(true);
+      expect(mockTurnRunFn).toHaveBeenLastCalledWith(
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('## Relevant memory')),
+        ),
+      );
+
+      client.resetManagedAutoMemoryAfterCompression();
+      await helloTurn('After compression', 'prompt-id-legacy-memory-3');
+      expect(mockTurnRunFn).toHaveBeenLastCalledWith(
+        ...requestWith(memoryRecallPart(recalled.prompt)),
+      );
+      expectLegacyReminder(recalled.prompt);
+      expect(recalled.prompt).toContain(selectedDoc.body);
     });
 
     it('should hold the main request for exactly the initial recall budget when recall never settles', async () => {
@@ -9034,7 +9036,8 @@ Other open files:
       expect(deliveryEvent.discard_reason).toBe('no_relevant_results');
     });
 
-    it('should inject auto-memory on first ToolResult when recall settles after UserQuery', async () => {
+    it('injects marked legacy memory after the first ToolResult when recall settles late', async () => {
+      vi.mocked(mockConfig.getMemoryRecallMode).mockReturnValue('legacy');
       // Recall stays pending across the UserQuery turn and settles only
       // before the ToolResult turn runs.
       let resolveRecall: RecallResolver | undefined;
@@ -9063,14 +9066,14 @@ Other open files:
       });
 
       expect(mockTurnRunFn).toHaveBeenLastCalledWith(
-        ...requestWithout(
-          memoryRecallPart(expect.stringContaining('Deferred memory result')),
-        ),
+        ...requestWithout(memoryRecallPart()),
       );
-      expectLatestRequestLacks('Deferred memory result');
+      expectLatestRequestLacks('## Relevant memory');
       expect(recallSignal?.aborted).toBe(false);
 
-      resolveRecall!(modelResult('Deferred memory result.', [userMemoryDoc()]));
+      const selectedDoc = userMemoryDoc();
+      const recalled = legacyRecall([selectedDoc]);
+      resolveRecall!(recalled);
       // Drain microtasks so the settledAt finally() callback runs
       await Promise.resolve();
       await Promise.resolve();
@@ -9091,14 +9094,15 @@ Other open files:
         (p) =>
           typeof p === 'object' &&
           p !== null &&
-          (p as { text?: unknown }).text ===
-            '## Relevant memory\n\nDeferred memory result.' &&
+          (p as { text?: unknown }).text === recalled.prompt &&
           (p as { partMetadata?: Record<string, unknown> }).partMetadata?.[
             AUTO_MEMORY_RECALL_METADATA
           ] === true,
       );
       expect(functionResponseIdx).toBeGreaterThanOrEqual(0);
       expect(memoryIdx).toBeGreaterThan(functionResponseIdx);
+      const memoryText = (requestArr[memoryIdx] as { text: string }).text;
+      expectLegacyReminder(memoryText);
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
         expect.objectContaining({
