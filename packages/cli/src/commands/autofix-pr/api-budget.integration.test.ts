@@ -447,7 +447,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(gate2Calls).toHaveLength(1);
       const probeQuery = gate2Calls[0]!.find((a) => a.startsWith('query='))!;
       expect(probeQuery).not.toContain('viewer { login }');
-      expect(probeQuery).toContain('comments(last: 1)');
+      expect(probeQuery).toContain('comments(last: 100)');
 
       // Tick 3 (quiet #2): Stage 1 probe sets 4m backoff window!
       const beforeGate3 = ghCalls().length;

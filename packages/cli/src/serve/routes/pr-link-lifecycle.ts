@@ -114,6 +114,9 @@ export function expectedAutofixTask(
       `Run /autofix-pr tick ${repo}#${state.prNumber}` +
       (watch.task ? ` --task ${watch.task}` : '') +
       (state.inPlace ? ' --in-place' : '') +
+      (state.autonomous && state.authorCanPush === true
+        ? ' --autonomous'
+        : '') +
       (watch.reply ? '' : ' --no-reply') +
       (watch.resolve === false ? ' --no-resolve' : '') +
       (watch.instructions ? ` -- ${watch.instructions}` : ''),
@@ -289,7 +292,14 @@ function authority(
     )
       return;
     const paths = autofixPrPaths(root, pr);
-    const state = readState(paths.statePath);
+    // Mirror `autofixOwnsCursor` and the gate: only a regular file can be an
+    // Autofix watch state. A directory or symlink at that path throws inside
+    // `readState`, which would turn Verify into a permanent 409 here while the
+    // sibling scan and gate ignore it. A malformed regular file still throws
+    // and fails closed; a fix watch still requires a valid `state.watch.task`.
+    const state = isRegularFile(paths.statePath)
+      ? readState(paths.statePath)
+      : null;
     let host: string;
     let token: string;
     if (role === 'fix') {
