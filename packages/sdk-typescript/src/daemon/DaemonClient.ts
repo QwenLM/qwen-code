@@ -1240,6 +1240,7 @@ export class DaemonClient {
       mode?: 'transport' | 'rest';
       signal?: AbortSignal;
       conditionalGet?: boolean;
+      validate?: (value: unknown) => T;
     } = {},
   ): Promise<T> {
     const hasBody = opts.body !== undefined;
@@ -1256,6 +1257,7 @@ export class DaemonClient {
           timeoutMs: opts.timeoutMs,
           mode: opts.mode,
           signal: opts.signal,
+          ...(opts.validate ? { validate: opts.validate } : {}),
         },
       );
     }
@@ -1272,7 +1274,8 @@ export class DaemonClient {
       },
       async (res) => {
         if (!res.ok) throw await this.failOnError(res, label);
-        return (await res.json()) as T;
+        const value: unknown = await res.json();
+        return opts.validate ? opts.validate(value) : (value as T);
       },
       opts.timeoutMs,
       opts.mode,
@@ -3440,7 +3443,10 @@ export class DaemonClient {
       `/standalone/sessions${suffix}`,
       'GET /standalone/sessions',
       parseStandaloneListPage,
-      { ...(opts.signal ? { signal: opts.signal } : {}) },
+      {
+        conditionalGet: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
     );
   }
 
@@ -3561,14 +3567,15 @@ export class DaemonClient {
       clientId?: string;
       timeoutMs?: number;
       signal?: AbortSignal;
+      conditionalGet?: boolean;
     } = {},
   ): Promise<T> {
     await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
-    const response = await this.jsonRequest<unknown>(path, route, {
+    return await this.jsonRequest<T>(path, route, {
       ...options,
       mode: 'rest',
+      validate: (value) => parse(value, route),
     });
-    return parse(response, route);
   }
 
   private async standaloneBatchRequest<T>(
