@@ -5,6 +5,7 @@
   "include": [
     "client/**/*.d.ts",
     "client/utils/inputHistoryTypes.test.ts",
+    "client/components/dialogs/daemon-status-export.freshness.test.ts",
     "client/components/sidebar/SessionTreeControls.header-scope.test.tsx",
     "client/components/sidebar/useSessionTree.search-dismissal.test.tsx",
     // Explicit fixtures only, not a claim that every changed test type-checks.
