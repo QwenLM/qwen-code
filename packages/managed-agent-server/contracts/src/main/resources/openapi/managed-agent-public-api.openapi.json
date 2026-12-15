@@ -8266,7 +8266,7 @@
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
-            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained.",
+            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set include_children=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained.",
             "headers": {
               "Cache-Control": {
                 "schema": {
