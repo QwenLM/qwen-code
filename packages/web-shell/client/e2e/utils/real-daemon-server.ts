@@ -8,7 +8,13 @@ import process from 'node:process';
 import { setTimeout } from 'node:timers';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  realpathSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -121,13 +127,23 @@ export function buildDaemonEnv(
 
 export const DAEMON_READY_PROBE_TIMEOUT_MS = 2_000;
 
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
 export function capabilitiesBelongToWorkspace(
   payload: unknown,
   workspace: string,
 ): boolean {
   if (typeof payload !== 'object' || payload === null) return false;
   const cwd = (payload as { workspaceCwd?: unknown }).workspaceCwd;
-  return typeof cwd === 'string' && resolve(cwd) === resolve(workspace);
+  return (
+    typeof cwd === 'string' && canonicalPath(cwd) === canonicalPath(workspace)
+  );
 }
 
 export async function probeDaemonWorkspace(

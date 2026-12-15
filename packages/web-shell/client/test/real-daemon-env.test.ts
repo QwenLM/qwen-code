@@ -7,7 +7,14 @@
 
 import { describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
-import { readdirSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -113,6 +120,25 @@ describe('real daemon readiness identity and cleanup', () => {
     ).toBe(false);
     expect(capabilitiesBelongToWorkspace({}, workspace)).toBe(false);
     expect(capabilitiesBelongToWorkspace(null, workspace)).toBe(false);
+  });
+
+  it('canonicalizes symlinked workspace paths on both sides', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-table-symlink-'));
+    try {
+      const real = join(root, 'real');
+      const link = join(root, 'link');
+      mkdirSync(real);
+      symlinkSync(real, link);
+      const canonical = realpathSync(real);
+      expect(
+        capabilitiesBelongToWorkspace({ workspaceCwd: canonical }, link),
+      ).toBe(true);
+      expect(
+        capabilitiesBelongToWorkspace({ workspaceCwd: link }, canonical),
+      ).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('refuses a foreign daemon response and times out a silent listener', async () => {
