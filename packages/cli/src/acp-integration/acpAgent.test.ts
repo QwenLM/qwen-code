@@ -9195,6 +9195,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect(bootstrap).toHaveBeenCalledOnce();
       expect(loadSettings).toHaveBeenCalledWith(foreign, {
         consumeCorruptionEnvVars: true,
+        preserveInvalidWorkspaceSettings: true,
         skipLoadEnvironment: true,
       });
     } finally {
