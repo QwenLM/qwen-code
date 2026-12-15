@@ -98,6 +98,26 @@
   color: color-mix(in srgb, var(--muted-foreground) 32%, var(--foreground));
 }
 
+.processedLabel:has(> .executionGroup[data-turn-stat='editedFiles']),
+.narrowPrimaryMain:has(> .iconStat[data-turn-execution]) {
+  flex-wrap: nowrap;
+}
+
+.executionGroup[data-turn-stat='editedFiles'] + .summaryMetrics {
+  flex-shrink: 0;
+  max-width: 60%;
+}
+
+.iconStat[data-turn-execution] {
+  min-width: 0;
+}
+
+.editName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .iconStatFailed {
   color: var(--destructive);
 }

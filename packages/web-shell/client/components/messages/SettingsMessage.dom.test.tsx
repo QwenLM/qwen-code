@@ -1720,6 +1720,15 @@ describe('SettingsMessage user-scope editing', () => {
     );
     // Two ordinary Model rows plus the management card: the badge reads 2.
     expect(modelNav?.textContent).toContain('2');
+    expect(container.textContent).toContain('Auxiliary models');
+    expect(container.textContent).toContain('Fast Model');
+    const advanced = container.querySelector<HTMLButtonElement>(
+      '[data-slot="collapsible-trigger"]',
+    );
+    expect(advanced?.textContent).toContain('Advanced settings');
+    expect(container.textContent).not.toContain('Model Fallbacks');
+    act(() => advanced?.click());
+    expect(container.textContent).toContain('Model Fallbacks');
   });
 
   it('confines the model-management block to the Model category', () => {

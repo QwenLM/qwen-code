@@ -6491,6 +6491,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.localControl.openConnections': '遠端訪問與連線',
   'settings.localControl.openInSettings': '在設定中開啟本地控制',
   'settings.models.title': '模型',
+  'settings.models.auxiliary': '輔助模型',
+  'settings.models.advanced': '進階設定',
   'settings.models.count': (v) => `${v?.count ?? 0} 個模型`,
   'settings.models.currentSummary': (v) => `當前：${v?.model ?? ''}`,
   'settings.models.filter': '篩選模型',
