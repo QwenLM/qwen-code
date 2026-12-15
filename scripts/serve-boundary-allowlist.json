@@ -21,7 +21,6 @@
     "packages/cli/src/config/daemon-trust-policy-monitor.ts",
     "packages/cli/src/config/daemon-trust-policy.ts",
     "packages/cli/src/config/environment.ts",
-    "packages/cli/src/config/execution-sandbox-settings.ts",
     "packages/cli/src/config/hook-approvals.ts",
     "packages/cli/src/config/loadedSettingsAdapter.ts",
     "packages/cli/src/config/managed-compatibility.ts",
