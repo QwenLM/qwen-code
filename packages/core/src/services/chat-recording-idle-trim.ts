@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Content } from '@google/genai';
 import type {
   ChatCompressionRecordPayload,
   ChatRecord,
@@ -21,10 +22,12 @@ import { getSessionTurnRecordHint } from './session-turn-state.js';
 interface TrackedCompressionEntry {
   uuid: string;
   turnCount: number;
-  // Only the newest compression keeps its payload: it is the sole `previous`
-  // any later compression can chain from, and dropping older ones lets an idle
-  // session release every compressedHistory array it has already superseded.
-  payload?: ChatCompressionRecordPayload;
+  // Chain metadata is all `buildChatCompressionRecordPayload` reads from a
+  // prior compression. Keeping just the summary prefix lets an idle session
+  // release every superseded compressedHistory tail while a rewind that prunes
+  // the newest compression can still chain from the surviving one.
+  summaryPrefixLength?: number;
+  compressedPrefix: Content[];
   trimmedBeforeBase: boolean;
 }
 
@@ -153,19 +156,36 @@ export class ChatRecordingIdleTrimState {
   private compressions: TrackedCompressionEntry[] = [];
   private hookLifecycleExecutions: TrackedHookLifecycleEntry[] = [];
 
-  get lastChatCompressionPayload(): ChatCompressionRecordPayload | undefined {
-    return this.compressions.at(-1)?.payload;
+  get lastChatCompressionChain():
+    | Pick<
+        ChatCompressionRecordPayload,
+        'summaryPrefixLength' | 'compressedHistory'
+      >
+    | undefined {
+    const entry = this.compressions.at(-1);
+    if (!entry) return undefined;
+    return {
+      ...(entry.summaryPrefixLength !== undefined
+        ? { summaryPrefixLength: entry.summaryPrefixLength }
+        : {}),
+      compressedHistory: [...entry.compressedPrefix],
+    };
   }
 
   recordAppended(record: ChatRecord, currentTurnCount: number): void {
     if (record.subtype === 'chat_compression' && record.systemPayload) {
-      for (const entry of this.compressions) {
-        entry.payload = undefined;
-      }
+      const payload = record.systemPayload as ChatCompressionRecordPayload;
+      const compressedHistory = Array.isArray(payload.compressedHistory)
+        ? payload.compressedHistory
+        : [];
+      const summaryPrefixLength = payload.summaryPrefixLength ?? 0;
       this.compressions.push({
         uuid: record.uuid,
         turnCount: currentTurnCount,
-        payload: record.systemPayload as ChatCompressionRecordPayload,
+        ...(payload.summaryPrefixLength !== undefined
+          ? { summaryPrefixLength: payload.summaryPrefixLength }
+          : {}),
+        compressedPrefix: compressedHistory.slice(0, summaryPrefixLength),
         trimmedBeforeBase: false,
       });
     } else if (record.subtype === 'ui_telemetry') {

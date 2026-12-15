@@ -78,7 +78,7 @@
 
 ### 5. `ChatRecordingService` 安全空闲分支镜像释放（`packages/core/src/services/chatRecordingService.ts`、`packages/core/src/services/chat-recording-idle-trim.ts`）
 
-- 在 `ChatRecordingIdleTrimState` 中增量维护两项极轻量元数据：`lastChatCompressionPayload` 与 `hookLifecycleExecutions`（`{ promptId, executionId }` 列表），确保在释放 `activeBranchRecords` 后 `recordChatCompression()` 与 `rewindRecording()` 语义 100% 等价。
+- 在 `ChatRecordingIdleTrimState` 中增量维护两项极轻量元数据：每条压缩记录的链式锚点（仅保留 `summaryPrefixLength` 与 `compressedHistory` 的摘要前缀切片）以及 `hookLifecycleExecutions`（`{ promptId, executionId }` 列表）；既确保在释放 `activeBranchRecords` 后（包括释放后由 rewind 剪掉最新压缩再由更早压缩续链）`recordChatCompression()` 与 `rewindRecording()` 语义 100% 等价，又让被取代的历史尾部仍可被回收。
 - 新增 `getIdleHibernationInfo()` 与 `releaseIdleBranchRecords()`：
   - 凡存在 `writeFailure`、`state !== 'active'`、`topologyFence`、`managedSink`、未决 `pendingBranchToolCalls`、`lastRecordUuid === null` 或无落盘会话文件（`binding?.lease.transcriptPath ?? cachedConversationFile`）时返回 `canHibernate: false` 并拒绝释放。
   - 释放时置 `activeBranchRecords = []`、锚定 `activeBranchBaseUuid = this.lastRecordUuid`、标记已有压缩记录在 base 之前并重置 `externalRecordIndex`（与既有 `restoreProjectedState()` 不变量一致）。

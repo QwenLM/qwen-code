@@ -78,7 +78,7 @@ Two bounded, process-scoped LRU caches with **racy-mtime protection** (`MIN_RACY
 
 ### 5. Safe Idle Branch-Record Release (`packages/core/src/services/chatRecordingService.ts`, `packages/core/src/services/chat-recording-idle-trim.ts`)
 
-- Maintain two tiny incremental fields (`lastChatCompressionPayload` and lightweight `hookLifecycleExecutions` pairs `{ promptId, executionId }`) inside `ChatRecordingIdleTrimState` alongside `activeBranchRecords` so `recordChatCompression()` and `rewindRecording()` retain exact behavior even after `activeBranchRecords` is trimmed.
+- Maintain two tiny incremental fields (per-compression chain anchors holding only `summaryPrefixLength` plus the summary-prefix slice of `compressedHistory`, and lightweight `hookLifecycleExecutions` pairs `{ promptId, executionId }`) inside `ChatRecordingIdleTrimState` alongside `activeBranchRecords` so `recordChatCompression()` and `rewindRecording()` retain exact behavior — including a rewind that prunes the newest compression after a release — while superseded history tails remain collectable.
 - Add `getIdleHibernationInfo()` and `releaseIdleBranchRecords()`:
   - Report `canHibernate: false` (and refuse release) if `writeFailure` is latched, `state !== 'active'`, `topologyFence` is open, `managedSink` is active, `pendingBranchToolCalls.length > 0`, `lastRecordUuid === null`, or no persisted conversation file (`binding?.lease.transcriptPath ?? cachedConversationFile`) exists.
   - Clear `activeBranchRecords = []`, anchor `activeBranchBaseUuid = this.lastRecordUuid`, mark prior compression entries as trimmed before base, and reset `externalRecordIndex` (matching the existing `restoreProjectedState()` invariant).

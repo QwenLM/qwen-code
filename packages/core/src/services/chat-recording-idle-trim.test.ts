@@ -362,14 +362,76 @@ describe('ChatRecordingService idle branch trim', () => {
     ];
     const state = new ChatRecordingIdleTrimState();
     state.resetFromRestoredRecords(records as never, 2, sid);
-    expect(state.lastChatCompressionPayload?.summaryPrefixLength).toBe(2);
+    expect(state.lastChatCompressionChain?.summaryPrefixLength).toBe(2);
 
     // Rewinding to turn index 1 drops turn two but keeps turn one's compression.
     state.collectAndPruneRewoundHooks(1, new Set());
-    expect(state.lastChatCompressionPayload?.summaryPrefixLength).toBe(2);
+    expect(state.lastChatCompressionChain?.summaryPrefixLength).toBe(2);
   });
 
-  it('releases superseded compression payloads so the heap can reclaim them', async () => {
+  it('chains identically when a rewind after an idle release prunes the newest compression', async () => {
+    const makeRecorder = (sid: string) => {
+      const fixture = createRecorderFixture(sid);
+      tempDirs.push(fixture.dir);
+      return fixture.recorder;
+    };
+    const compressedHistory = [
+      { role: 'user' as const, parts: [{ text: 'stable summary' }] },
+      { role: 'model' as const, parts: [{ text: 'stable ack' }] },
+      { role: 'user' as const, parts: [{ text: 'live turn' }] },
+    ];
+    const compress = (
+      recorder: ChatRecordingService,
+      originalTokenCount: number,
+    ) =>
+      recorder.recordChatCompression({
+        info: {
+          originalTokenCount,
+          newTokenCount: originalTokenCount / 10,
+          compressionStatus: 1,
+        },
+        compressedHistory,
+      });
+
+    const control = makeRecorder('77777777-7777-4777-8777-777777777777');
+    const released = makeRecorder('88888888-8888-4888-8888-888888888888');
+    for (const recorder of [control, released]) {
+      recorder.recordUserMessage('turn one');
+      recorder.recordChatCompression({
+        info: {
+          originalTokenCount: 9_000,
+          newTokenCount: 900,
+          compressionStatus: 1,
+        },
+        compressedHistory,
+        summaryPrefixLength: 2,
+      });
+      recorder.recordUserMessage('turn two');
+      compress(recorder, 8_000);
+    }
+    await control.flush();
+    await released.flush();
+    expect(released.releaseIdleBranchRecords()).toBeGreaterThan(0);
+
+    for (const recorder of [control, released]) {
+      recorder.rewindRecording(1, { truncatedCount: 1 });
+      recorder.recordUserMessage('turn three');
+      compress(recorder, 7_000);
+    }
+    await control.flush();
+    await released.flush();
+
+    const prefixOf = async (recorder: ChatRecordingService) => {
+      const chain = await recorder.readActiveTranscriptChain();
+      const last = chain.findLast((r) => r.subtype === 'chat_compression');
+      return (last?.systemPayload as { summaryPrefixLength?: number })
+        .summaryPrefixLength;
+    };
+    expect(await prefixOf(control)).toBe(2);
+    expect(await prefixOf(released)).toBe(2);
+  });
+
+  it('retains only compression chain prefixes so superseded history tails can be reclaimed', async () => {
     v8.setFlagsFromString('--expose_gc');
     const gc = vm.runInNewContext('gc') as () => void;
     const makePayload = (turn: number) => ({
@@ -378,7 +440,9 @@ describe('ChatRecordingService idle branch trim', () => {
         newTokenCount: 1_000,
         compressionStatus: 1,
       },
+      summaryPrefixLength: 1,
       compressedHistory: [
+        { role: 'user' as const, parts: [{ text: `summary-${turn}` }] },
         {
           role: 'user' as const,
           parts: [{ text: `payload-${turn}-` + 'z'.repeat(64 * 1024) }],
@@ -397,19 +461,21 @@ describe('ChatRecordingService idle branch trim', () => {
     const state = new ChatRecordingIdleTrimState();
     const recordFirst = (): WeakRef<object> => {
       const first = makePayload(1);
-      const ref = new WeakRef(first.compressedHistory[0]!);
+      const ref = new WeakRef(first.compressedHistory[1]!);
       state.recordAppended(base('c1', first) as never, 1);
       return ref;
     };
-    const firstRef = recordFirst();
-    const second = makePayload(2);
-    state.recordAppended(base('c2', second) as never, 2);
+    const firstTailRef = recordFirst();
+    state.recordAppended(base('c2', makePayload(2)) as never, 2);
 
-    expect(state.lastChatCompressionPayload).toBe(second);
+    expect(state.lastChatCompressionChain).toEqual({
+      summaryPrefixLength: 1,
+      compressedHistory: [{ role: 'user', parts: [{ text: 'summary-2' }] }],
+    });
     for (let i = 0; i < 4; i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
       gc();
     }
-    expect(firstRef.deref()).toBeUndefined();
+    expect(firstTailRef.deref()).toBeUndefined();
   });
 });

@@ -4861,12 +4861,12 @@ export class ChatRecordingService {
     try {
       // The in-memory branch stays authoritative: callers borrow this method on
       // recorder-shaped objects that carry no idle-trim state. The tracked
-      // payload only bridges a branch whose records were released while idle.
+      // chain only bridges a branch whose records were released while idle.
       const previous =
         (this.activeBranchRecords.findLast(
           (record) => record.subtype === 'chat_compression',
         )?.systemPayload as ChatCompressionRecordPayload | undefined) ??
-        this.idleTrimState?.lastChatCompressionPayload;
+        this.idleTrimState?.lastChatCompressionChain;
       const systemPayload = buildChatCompressionRecordPayload(
         payload,
         previous,
