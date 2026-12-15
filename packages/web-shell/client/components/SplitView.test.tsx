@@ -29,6 +29,12 @@ let workspaceClient: {
 // Stable across renders (assigned once per test) so SplitView's reload effects,
 // which depend on `reload`'s identity, don't re-fire on every render.
 let reloadMock: ReturnType<typeof vi.fn>;
+let scopedSessionOptionLog: any[];
+let otherWorkspaceOptionLog: Array<{
+  enabled: boolean;
+  pollIntervalMs?: number;
+  sortBy?: string;
+}>;
 let waitingSessions: Set<string>;
 // Session ids whose pane provider is parked on the terminal session_archived
 // answer (409) — drives the mocked `useSession` per pane.
@@ -58,6 +64,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     client: workspaceClient,
     capabilities: connectionState.capabilities,
     workspaceCwd: connectionState.workspaceCwd,
+    baseUrl: connectionState.baseUrl,
   }),
   // Per-pane connection state (each pane's DaemonSessionProvider). A test can
   // park a pane on the daemon's terminal session_archived answer (409): add
@@ -109,7 +116,8 @@ let primaryPageMeta: {
 } = {};
 
 vi.mock('../hooks/useScopedSessions', () => ({
-  useScopedSessions: (workspaceCwd: string | undefined) => {
+  useScopedSessions: (workspaceCwd: string | undefined, options?: any) => {
+    scopedSessionOptionLog.push(options);
     const [settled, setSettled] = React.useState(false);
     const [sessions, setSessions] = React.useState<any[]>(() =>
       workspaceCwd ? [] : sessionsState,
@@ -178,7 +186,12 @@ let forceOtherWorkspace: (() => void) | undefined;
 let reloadOtherMock: ReturnType<typeof vi.fn>;
 
 vi.mock('../hooks/useOtherWorkspaceSessions', () => ({
-  useOtherWorkspaceSessions: (enabled = true) => {
+  useOtherWorkspaceSessions: (
+    enabled = true,
+    pollIntervalMs?: number,
+    sortBy?: string,
+  ) => {
+    otherWorkspaceOptionLog.push({ enabled, pollIntervalMs, sortBy });
     const [, force] = React.useReducer((n: number) => n + 1, 0);
     forceOtherWorkspace = force;
     const reload = React.useCallback(async () => {
@@ -342,6 +355,8 @@ beforeEach(() => {
   pushSettledPrimarySessions = undefined;
   reloadMock = vi.fn();
   reloadOtherMock = vi.fn();
+  scopedSessionOptionLog = [];
+  otherWorkspaceOptionLog = [];
 });
 
 // Flush the other-workspace hook's async fan-out (Promise.allSettled + the
@@ -1362,6 +1377,9 @@ describe('SplitView', () => {
   it('orders the picker by the sidebar sort mode', async () => {
     const sortKey = `web-shell:session-sort:${window.location.origin}`;
     localStorage.setItem(sortKey, 'lastUserPromptAt');
+    connectionState.capabilities = {
+      features: ['session_last_user_prompt_sort'],
+    };
     sessionsState = [
       {
         sessionId: 's1',
@@ -1396,6 +1414,8 @@ describe('SplitView', () => {
       render({ sessionIds: ['s1'] });
       await flushAsync();
       openPicker();
+      expect(scopedSessionOptionLog.at(-1)?.sortBy).toBe('lastUserPromptAt');
+      expect(otherWorkspaceOptionLog.at(-1)?.sortBy).toBe('lastUserPromptAt');
       // Last question wins over the daemon's update-time order.
       expect(pickerOptions()).toEqual(['Three', 'Four', 'Two']);
 
@@ -1406,12 +1426,173 @@ describe('SplitView', () => {
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         ),
       );
+      reloadMock.mockClear();
       localStorage.setItem(sortKey, 'updatedAt');
       openPicker();
       await flushAsync();
+      expect(scopedSessionOptionLog.at(-1)?.sortBy).toBe('updatedAt');
+      expect(otherWorkspaceOptionLog.at(-1)?.sortBy).toBe('updatedAt');
       expect(pickerOptions()).toEqual(['Two', 'Four', 'Three']);
+      // Resolving the mode before opening avoids a second fetch round.
+      expect(reloadMock).toHaveBeenCalledTimes(1);
     } finally {
       localStorage.removeItem(sortKey);
+    }
+  });
+
+  it('omits sortBy when the daemon lacks session_last_user_prompt_sort', async () => {
+    const sortKey = `web-shell:session-sort:${window.location.origin}`;
+    localStorage.setItem(sortKey, 'lastUserPromptAt');
+    sessionsState = [
+      {
+        sessionId: 's0',
+        workspaceCwd: '/w',
+        displayName: 'Seed',
+      },
+      {
+        sessionId: 's1',
+        workspaceCwd: '/w',
+        displayName: 'One',
+        updatedAt: '2026-01-04T00:00:00Z',
+        lastUserPromptAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        sessionId: 's2',
+        workspaceCwd: '/w',
+        displayName: 'Two',
+        updatedAt: '2026-01-01T00:00:00Z',
+        lastUserPromptAt: '2026-01-04T00:00:00Z',
+      },
+    ];
+    try {
+      render({ sessionIds: ['s0'] });
+      await flushAsync();
+      openPicker();
+      expect(scopedSessionOptionLog.at(-1)).not.toHaveProperty('sortBy');
+      expect(otherWorkspaceOptionLog.at(-1)?.sortBy).toBeUndefined();
+      expect(pickerOptions()).toEqual(['One', 'Two']);
+    } finally {
+      localStorage.removeItem(sortKey);
+    }
+  });
+
+  it('reads the sort preference for the focused workspace host', async () => {
+    const host = 'https://host-b.example';
+    const sortKey = `web-shell:session-sort:${host}`;
+    localStorage.setItem(sortKey, 'lastUserPromptAt');
+    connectionState.baseUrl = `${host}//`;
+    connectionState.capabilities = {
+      features: ['session_last_user_prompt_sort'],
+    };
+    sessionsState = [
+      {
+        sessionId: 's0',
+        workspaceCwd: '/w',
+        displayName: 'Seed',
+      },
+      {
+        sessionId: 's1',
+        workspaceCwd: '/w',
+        displayName: 'One',
+        updatedAt: '2026-01-04T00:00:00Z',
+        lastUserPromptAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        sessionId: 's2',
+        workspaceCwd: '/w',
+        displayName: 'Two',
+        updatedAt: '2026-01-01T00:00:00Z',
+        lastUserPromptAt: '2026-01-04T00:00:00Z',
+      },
+    ];
+    try {
+      render({ sessionIds: ['s0'] });
+      await flushAsync();
+      openPicker();
+      expect(scopedSessionOptionLog.at(-1)?.sortBy).toBe('lastUserPromptAt');
+      expect(pickerOptions()).toEqual(['Two', 'One']);
+    } finally {
+      localStorage.removeItem(sortKey);
+    }
+  });
+
+  it('keeps pinned sessions first in organized views', async () => {
+    const sortKey = `web-shell:session-sort:${window.location.origin}`;
+    localStorage.setItem(sortKey, 'lastUserPromptAt');
+    connectionState.capabilities = {
+      features: ['session_last_user_prompt_sort', 'session_organization'],
+    };
+    sessionsState = [
+      {
+        sessionId: 's0',
+        workspaceCwd: '/w',
+        displayName: 'Seed',
+      },
+      {
+        sessionId: 's1',
+        workspaceCwd: '/w',
+        displayName: 'Pinned',
+        isPinned: true,
+        updatedAt: '2026-01-01T00:00:00Z',
+        lastUserPromptAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        sessionId: 's2',
+        workspaceCwd: '/w',
+        displayName: 'Recent',
+        updatedAt: '2026-01-04T00:00:00Z',
+        lastUserPromptAt: '2026-01-04T00:00:00Z',
+      },
+    ];
+    try {
+      render({ sessionIds: ['s0'] });
+      await flushAsync();
+      openPicker();
+      expect(pickerOptions()).toEqual(['Pinned', 'Recent']);
+    } finally {
+      localStorage.removeItem(sortKey);
+    }
+  });
+
+  it('sorts rows without timestamps last and merges other-workspace sessions', async () => {
+    const sortKey = `web-shell:session-sort:${window.location.origin}`;
+    localStorage.setItem(sortKey, 'lastUserPromptAt');
+    connectionState.capabilities = {
+      features: ['session_last_user_prompt_sort'],
+    };
+    sessionsState = [
+      {
+        sessionId: 'missing',
+        workspaceCwd: '/w',
+        displayName: 'Missing',
+      },
+      {
+        sessionId: 'dated',
+        workspaceCwd: '/w',
+        displayName: 'Dated',
+        updatedAt: '2026-01-02T00:00:00Z',
+        lastUserPromptAt: '2026-01-02T00:00:00Z',
+      },
+    ];
+    otherWorkspaceState.sessions = {
+      '/wsB': [
+        {
+          sessionId: 'b1',
+          workspaceCwd: '/wsB',
+          displayName: 'Beta',
+          updatedAt: '2026-01-03T00:00:00Z',
+          lastUserPromptAt: '2026-01-03T00:00:00Z',
+        },
+      ],
+    };
+    try {
+      render({ sessionIds: ['dated'] });
+      await flushAsync();
+      openPicker();
+      expect(pickerOptions()).toEqual(['Beta', 'Missing']);
+    } finally {
+      localStorage.removeItem(sortKey);
+      otherWorkspaceState.sessions = {};
     }
   });
 

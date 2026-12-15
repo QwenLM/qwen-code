@@ -46,15 +46,18 @@ function Probe({
   cwd,
   sourceType,
   liveOnly,
+  sortBy,
 }: {
   cwd?: string;
   sourceType?: string | null;
   liveOnly?: boolean;
+  sortBy?: 'updatedAt' | 'lastUserPromptAt';
 }) {
   const result = useScopedSessions(cwd, {
     autoLoad: true,
     ...(sourceType !== undefined ? { sourceType } : {}),
     ...(liveOnly === true ? { liveOnly: true } : {}),
+    ...(sortBy !== undefined ? { sortBy } : {}),
   });
   scopedResult = result;
   const { sessions, deleteSessions, releaseSession } = result;
@@ -79,10 +82,20 @@ function Probe({
   );
 }
 
-function render(cwd?: string, sourceType?: string | null, liveOnly?: boolean) {
+function render(
+  cwd?: string,
+  sourceType?: string | null,
+  liveOnly?: boolean,
+  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+) {
   act(() =>
     root!.render(
-      <Probe cwd={cwd} sourceType={sourceType} liveOnly={liveOnly} />,
+      <Probe
+        cwd={cwd}
+        sourceType={sourceType}
+        liveOnly={liveOnly}
+        sortBy={sortBy}
+      />,
     ),
   );
 }
@@ -226,6 +239,31 @@ describe('useScopedSessions', () => {
     expect(workspaceClient.listWorkspaceSessionsPage).toHaveBeenCalledWith(
       '/primary',
       { liveOnly: true },
+    );
+  });
+
+  it('forwards sortBy only when supplied', async () => {
+    listWorkspaceSessionsPage.mockResolvedValue({ sessions: [] });
+    workspaceClient.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [],
+    });
+
+    render('/scoped-sort', undefined, undefined, 'lastUserPromptAt');
+    await act(async () => {
+      await listWorkspaceSessionsPage.mock.results[0]?.value;
+    });
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith({
+      sourceType: 'default',
+      sortBy: 'lastUserPromptAt',
+    });
+
+    render(undefined, undefined, undefined, 'lastUserPromptAt');
+    await act(async () => {
+      await workspaceClient.listWorkspaceSessionsPage.mock.results[0]?.value;
+    });
+    expect(workspaceClient.listWorkspaceSessionsPage).toHaveBeenCalledWith(
+      '/primary',
+      { sourceType: 'default', sortBy: 'lastUserPromptAt' },
     );
   });
 

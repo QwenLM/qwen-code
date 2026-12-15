@@ -66,14 +66,19 @@ import styles from './SplitView.module.css';
 
 const MAX_PANES = MAX_SPLIT_PANES;
 
-// Stable newest-first order for the picker. A missing timestamp keeps its
-// place instead of being pushed to the end, so the daemon's order survives
-// when the catalog predates the sort field.
+// Stable newest-first order for the picker. A row without a usable timestamp
+// sorts after dated rows (matching the daemon's "unknown times sort last");
+// when every row lacks the field, the stable sort keeps the daemon's order.
 function compareAvailableSessions(
   a: DaemonSessionSummary,
   b: DaemonSessionSummary,
   sort: SessionSort,
+  organizationEnabled: boolean,
 ): number {
+  if (organizationEnabled) {
+    const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
+    if (byPinned !== 0) return byPinned;
+  }
   const aMs = Date.parse(
     (sort === 'lastUserPromptAt'
       ? a.lastUserPromptAt
@@ -263,9 +268,20 @@ export function SplitView({
     connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE) ??
     false;
   const workspace = useWorkspace();
-  const [sessionSort, setSessionSort] = useState<SessionSort>(() =>
-    readSessionSort(window.location.origin),
+  const questionSortSupported =
+    connection.capabilities?.features?.includes(
+      'session_last_user_prompt_sort',
+    ) === true;
+  const sortHost = (workspace.baseUrl || window.location.origin).replace(
+    /\/+$/,
+    '',
   );
+  const [sessionSort, setSessionSort] = useState<SessionSort>(() =>
+    readSessionSort(sortHost),
+  );
+  const effectiveSessionSort = questionSortSupported
+    ? sessionSort
+    : 'updatedAt';
   const {
     sessions,
     reload,
@@ -287,7 +303,7 @@ export function SplitView({
     autoLoad: true,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
-    sortBy: sessionSort,
+    ...(questionSortSupported ? { sortBy: effectiveSessionSort } : {}),
     ...(organizationEnabled
       ? { view: 'organized' as const, group: 'all' }
       : {}),
@@ -310,7 +326,7 @@ export function SplitView({
   } = useOtherWorkspaceSessions(
     includeOtherWorkspaces && !workspaceCwd,
     undefined,
-    sessionSort,
+    questionSortSupported ? effectiveSessionSort : undefined,
   );
   const allSessions = useMemo(
     () => mergeSessionsById(sessions, otherSessions),
@@ -521,9 +537,6 @@ export function SplitView({
   // created since the split was first entered.
   useEffect(() => {
     if (pickerOpen) {
-      // The mode can change while the picker is closed; re-read it so the
-      // request and the rows both match what the sidebar currently shows.
-      setSessionSort(readSessionSort(window.location.origin));
       void reload().catch(() => undefined);
       void reloadOther().catch(() => undefined);
     }
@@ -874,8 +887,15 @@ export function SplitView({
     () =>
       allSessions
         .filter((session) => !paneIds.includes(session.sessionId))
-        .sort((a, b) => compareAvailableSessions(a, b, sessionSort)),
-    [allSessions, paneIds, sessionSort],
+        .sort((a, b) =>
+          compareAvailableSessions(
+            a,
+            b,
+            effectiveSessionSort,
+            organizationEnabled,
+          ),
+        ),
+    [allSessions, paneIds, effectiveSessionSort, organizationEnabled],
   );
   // The cached catalog may lag behind sessions created elsewhere, so the button
   // must stay clickable whenever another pane fits. The picker reloads on open
@@ -937,7 +957,14 @@ export function SplitView({
             disabled={!canAdd}
             aria-haspopup="listbox"
             aria-expanded={pickerOpen}
-            onClick={() => setPickerOpen((open) => !open)}
+            onClick={() => {
+              if (!pickerOpen) {
+                // The mode can change while the picker is closed; resolve it
+                // before opening so the request and rows match the sidebar.
+                setSessionSort(readSessionSort(sortHost));
+              }
+              setPickerOpen(!pickerOpen);
+            }}
           >
             + {t('splitView.addPane')}
           </button>

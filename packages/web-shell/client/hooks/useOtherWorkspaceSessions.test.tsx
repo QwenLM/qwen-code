@@ -37,9 +37,10 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let latest: ReturnType<typeof useOtherWorkspaceSessions>;
 let enabled = true;
+let sortBy: 'updatedAt' | 'lastUserPromptAt' | undefined;
 
 function Harness() {
-  latest = useOtherWorkspaceSessions(enabled);
+  latest = useOtherWorkspaceSessions(enabled, undefined, sortBy);
   return null;
 }
 
@@ -73,6 +74,7 @@ function session(id: string, cwd: string): DaemonSessionSummary {
 
 beforeEach(() => {
   enabled = true;
+  sortBy = undefined;
   capabilities = {};
   listWorkspaceSessionsPage = vi.fn(async () => ({ sessions: [] }));
   client = { listWorkspaceSessionsPage };
@@ -131,6 +133,21 @@ describe('useOtherWorkspaceSessions', () => {
       sourceType: 'default',
     });
     expect(latest.sessions.map((s) => s.sessionId)).toEqual(['b1']);
+  });
+
+  it('forwards sortBy only when supplied', async () => {
+    capabilities = {
+      workspaces: [ws('/w', true, true), ws('/b', false, true)],
+    };
+    sortBy = 'lastUserPromptAt';
+    render();
+    await flush();
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith('/b', {
+      pageSize: SESSION_LIST_PAGE_SIZE,
+      archiveState: 'active',
+      sourceType: 'default',
+      sortBy: 'lastUserPromptAt',
+    });
   });
 
   it('merges workspaces and keeps the ones that respond when another fails', async () => {
