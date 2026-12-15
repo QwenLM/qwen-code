@@ -596,7 +596,7 @@ it('keeps first-text naming available after an image-only user prompt', () => {
   );
 });
 
-it('truncates the first-prompt title by code point, not code unit', async () => {
+it('truncates the first-prompt title on the code-point boundary of the unit cap', async () => {
   connection.sessionId = 'side-session-1';
   connection.displayName = 'Side task';
   connection.status = 'connected';
@@ -609,7 +609,9 @@ it('truncates the first-prompt title by code point, not code unit', async () => 
     renderSideTask({ onTitleChange });
   });
 
-  const longPrompt = `${'a'.repeat(199)}\u{1F600} trailing`;
+  // 198 a (198 units) plus the emoji (2 units) exactly fill the 200-unit
+  // cap: the cut lands on the code-point boundary and keeps the whole emoji.
+  const longPrompt = `${'a'.repeat(198)}\u{1F600} trailing`;
   await act(async () => {
     (
       latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
@@ -619,13 +621,138 @@ it('truncates the first-prompt title by code point, not code unit', async () => 
     await Promise.resolve();
   });
 
-  const expected = `${'a'.repeat(199)}\u{1F600}`;
+  const expected = `${'a'.repeat(198)}\u{1F600}`;
   expect(renameSession).toHaveBeenCalledWith(expected);
   expect(onTitleChange).toHaveBeenCalledWith(
     'side-task:side-session-1',
     expected,
     true,
   );
+});
+
+it('propagates the daemon-stored title when the rename reports it', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.displayName = 'Side task';
+  connection.status = 'connected';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  renameSession.mockResolvedValue({
+    displayName: 'Clamped by the daemon',
+  });
+  const onTitleChange = vi.fn();
+  act(() => {
+    renderSideTask({ onTitleChange });
+  });
+
+  await act(async () => {
+    (
+      latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
+        text: string,
+      ) => void
+    )('Investigate the restored task');
+    await Promise.resolve();
+  });
+
+  expect(renameSession).toHaveBeenCalledWith('Investigate the restored task');
+  expect(catalogController.renamed).toHaveBeenCalledWith(
+    '/work/project',
+    'side-session-1',
+    'Clamped by the daemon',
+  );
+  expect(onTitleChange).toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    'Clamped by the daemon',
+    true,
+  );
+});
+
+it('folds line breaks so the tab title and the daemon rename stay in sync', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.displayName = 'Side task';
+  connection.status = 'connected';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  const onTitleChange = vi.fn();
+  act(() => {
+    renderSideTask({ onTitleChange });
+  });
+
+  const expected = 'Investigate the restored task with the failing test';
+  await act(async () => {
+    (
+      latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
+        text: string,
+      ) => void
+    )('Investigate the restored task\nwith the failing test');
+    await Promise.resolve();
+  });
+
+  expect(renameSession).toHaveBeenCalledWith(expected);
+  expect(onTitleChange).toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    expected,
+    true,
+  );
+});
+
+it('names the side task when the first prompt carries C1 controls the daemon accepts', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.displayName = 'Side task';
+  connection.status = 'connected';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  const onTitleChange = vi.fn();
+  act(() => {
+    renderSideTask({ onTitleChange });
+  });
+
+  const expected = 'Fix login on mobile';
+  await act(async () => {
+    (
+      latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
+        text: string,
+      ) => void
+    )('Fix login\u0085on mobile');
+    await Promise.resolve();
+  });
+
+  expect(renameSession).toHaveBeenCalledWith(expected);
+  expect(onTitleChange).toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    expected,
+    true,
+  );
+});
+
+it('does not name the side task from a blank first prompt', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  const onTitleChange = vi.fn();
+  act(() => {
+    renderSideTask({ onTitleChange });
+  });
+
+  await act(async () => {
+    (
+      latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
+        text: string,
+      ) => void
+    )('\n\n  \n');
+    await Promise.resolve();
+  });
+
+  expect(renameSession).not.toHaveBeenCalled();
+  expect(onTitleChange).not.toHaveBeenCalled();
 });
 
 it('sends the /btw question as the first side-task prompt', async () => {
@@ -938,6 +1065,52 @@ it('names a newly created side task from its first prompt', async () => {
   expect(
     latestChatPaneProps.current?.['onFirstPromptAdmitted'],
   ).toBeUndefined();
+});
+
+it('names a side task from a quote chip plus a typed question without the fence markers', async () => {
+  connection.sessionId = 'side-session-1';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  const onTitleChange = vi.fn();
+  act(() => {
+    root!.render(
+      <I18nProvider language="en">
+        <SideTaskPanel
+          tabId="side-task:draft:1"
+          sessionId="side-session-1"
+          parentSessionId="parent-session"
+          workspaceCwd="/work/project"
+          title="Side task"
+          shouldNameFromFirstPrompt
+          createSession={vi.fn()}
+          onCreated={vi.fn()}
+          onTitleChange={onTitleChange}
+        />
+      </I18nProvider>,
+    );
+  });
+
+  await act(async () => {
+    (
+      latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
+        text: string,
+      ) => void
+    )('<quoted-message>\nFix mobile login\n</quoted-message>\nWhat broke?');
+    await Promise.resolve();
+  });
+
+  expect(onTitleChange).toHaveBeenCalledWith(
+    'side-task:draft:1',
+    'Fix mobile login What broke',
+    true,
+  );
+  expect(renameSession).toHaveBeenCalledWith('Fix mobile login What broke');
+
+  act(() => {
+    root!.render(null);
+  });
 });
 
 it('retries the first-prompt title before marking it complete', async () => {

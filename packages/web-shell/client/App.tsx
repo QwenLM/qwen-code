@@ -14678,7 +14678,9 @@ export function App({
           },
           opts?.suppressSessionTitle
             ? undefined
-            : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
+            : titleFromPrompt(preparedPrompt, {
+                inputAnnotations: preparedInputAnnotations,
+              }),
           { retainAttachedSession: true },
         );
         allocatedSessionId = allocation?.sessionId;
