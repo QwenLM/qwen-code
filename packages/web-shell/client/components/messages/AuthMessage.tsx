@@ -44,6 +44,7 @@ import { QwenSubscriptionEntry } from './QwenSubscriptionEntry';
 
 const TOS_PRIVACY_URL =
   'https://qwenlm.github.io/qwen-code-docs/en/users/support/tos-privacy/';
+const CUSTOM_FORM_PHASES = ['type', 'configure', 'review'] as const;
 
 type AuthView = 'groups' | 'providers' | 'step' | 'review';
 type AuthGroup = DaemonAuthProviderCatalog['groups'][number];
@@ -957,7 +958,11 @@ export function AuthMessage({
             value={baseUrl}
             aria-label={t('auth.step.baseUrl')}
             disabled={saving}
-            placeholder={defaultBaseUrl(protocol, wireApi)}
+            placeholder={
+              customForm
+                ? 'https://api.example.com/v1'
+                : defaultBaseUrl(protocol, wireApi)
+            }
             onChange={(event) => {
               setBaseUrl(event.target.value);
               setError(null);
@@ -971,7 +976,7 @@ export function AuthMessage({
             }}
             autoFocus={!customForm}
           />
-          {provider.documentationUrl && (
+          {!customForm && provider.documentationUrl && (
             <a
               className={styles.link}
               href={provider.documentationUrl}
@@ -990,7 +995,7 @@ export function AuthMessage({
     if (step === 'apiKey') {
       return (
         <>
-          {provider.documentationUrl && (
+          {!customForm && provider.documentationUrl && (
             <a
               className={styles.link}
               href={provider.documentationUrl}
@@ -1311,6 +1316,7 @@ export function AuthMessage({
     : [];
 
   const stepItems = useMemo(() => {
+    if (customForm) return [];
     const items = [t('auth.step.group'), t('auth.step.provider')];
     if (provider) {
       items.push(
@@ -1319,14 +1325,20 @@ export function AuthMessage({
       if (shouldReview) items.push(t('auth.review'));
     }
     return items;
-  }, [provider, shouldReview, steps, t]);
+  }, [customForm, provider, shouldReview, steps, t]);
 
   const activeStep = useMemo(() => {
+    if (customForm) return 0;
     if (view === 'groups') return 1;
     if (view === 'providers') return 2;
     if (view === 'step') return Math.min(3 + stepIndex, stepItems.length);
     return stepItems.length;
-  }, [stepIndex, stepItems.length, view]);
+  }, [customForm, stepIndex, stepItems.length, view]);
+
+  const customFormPhase =
+    view === 'review'
+      ? CUSTOM_FORM_PHASES.length
+      : CUSTOM_FORM_PHASES.indexOf('configure') + 1;
 
   const body = (() => {
     if (loading)
@@ -1421,6 +1433,19 @@ export function AuthMessage({
               {renderStep(step)}
             </div>
           ))}
+          {provider.documentationUrl && (
+            <a
+              className={styles.link}
+              href={provider.documentationUrl}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(event) =>
+                openExternalLink(event, provider.documentationUrl)
+              }
+            >
+              {t('auth.documentation')}
+            </a>
+          )}
           {steps.includes('advancedConfig') && (
             <>
               <button
@@ -1654,7 +1679,7 @@ export function AuthMessage({
               {view === 'review' ? t('auth.reviewConfig') : t(provider.label)}
             </strong>
             <span className="text-muted-foreground" dir="ltr">
-              {view === 'review' ? 3 : 2} / 3
+              {customFormPhase} / {CUSTOM_FORM_PHASES.length}
             </span>
           </div>
         ) : (

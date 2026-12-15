@@ -471,28 +471,36 @@ function fillInput(label: string, value: string) {
 }
 
 async function toggleAdvanced() {
-  const toggle = container!.querySelector<HTMLButtonElement>(
-    'button[aria-expanded]:not([role])',
-  )!;
+  const toggle = Array.from(
+    container!.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+  ).find((button) =>
+    button.textContent?.includes('Advanced Config (optional)'),
+  );
+  if (!toggle) throw new Error('Missing Advanced Config toggle');
+  const wasExpanded = toggle.getAttribute('aria-expanded') === 'true';
   await act(async () => toggle.click());
+  expect(toggle.getAttribute('aria-expanded')).toBe(String(!wasExpanded));
+}
+
+function pressEnter(target: Element) {
+  return act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+}
+
+async function openFormatOptions() {
+  const trigger = container!.querySelector('[aria-label="API format"]')!;
+  await pressEnter(trigger);
+  return Array.from(document.querySelectorAll('[role="option"]'));
 }
 
 async function chooseFormat(name: string) {
-  const trigger = container!.querySelector('[aria-label="API format"]')!;
-  const enter = (target: Element) =>
-    act(async () => {
-      target.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-      );
-    });
-  await enter(trigger);
-  const options = Array.from(document.querySelectorAll('[role="option"]'));
-  expect(options.map((option) => option.textContent)).toEqual([
-    'OpenAI-compatible · Chat Completions',
-    'OpenAI-compatible · Responses',
-    'Anthropic-compatible',
-  ]);
-  await enter(options.find((option) => option.textContent?.includes(name))!);
+  const options = await openFormatOptions();
+  await pressEnter(
+    options.find((option) => option.textContent?.includes(name))!,
+  );
 }
 
 async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
@@ -506,6 +514,7 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
         description: '',
         protocol: 'openai',
         showAdvancedConfig: true,
+        documentationUrl: 'https://docs.example.test',
         protocolOptions: ['openai', 'anthropic'],
         steps: [
           'protocol',
@@ -562,7 +571,16 @@ async function openAdvanced(wireApi?: 'responses' | 'chat-completions') {
 describe('AuthMessage model configuration', () => {
   it('limits formats to the catalog and removes the OpenAI API after switching', async () => {
     await openAdvanced('responses');
-    await chooseFormat('Anthropic');
+    expect(container!.textContent).toContain('2 / 3');
+    const options = await openFormatOptions();
+    expect(options.map((option) => option.textContent)).toEqual([
+      'OpenAI-compatible · Chat Completions',
+      'OpenAI-compatible · Responses',
+      'Anthropic-compatible',
+    ]);
+    await pressEnter(
+      options.find((option) => option.textContent?.includes('Anthropic'))!,
+    );
     await clickButton('Review configuration');
     expect(actions.installAuthProvider).not.toHaveBeenCalled();
     expect(container!.textContent).toContain('3 / 3');
@@ -578,6 +596,38 @@ describe('AuthMessage model configuration', () => {
       baseUrl: 'https://models.example/v1',
     });
     expect(request).not.toHaveProperty('wireApi');
+  });
+
+  it('shows one documentation link in the combined form', async () => {
+    await openAdvanced();
+    expect(
+      container!.querySelectorAll('a[href="https://docs.example.test"]'),
+    ).toHaveLength(1);
+  });
+
+  it('requires a base URL instead of installing the protocol default', async () => {
+    await openAdvanced();
+    const input = fillInput('Base URL', '');
+    expect(input.getAttribute('placeholder')).toBe(
+      'https://api.example.com/v1',
+    );
+    await clickButton('Review configuration');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Base URL cannot be empty.',
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Base URL');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
+  });
+
+  it('rejects base URLs containing credentials without installing', async () => {
+    await openAdvanced();
+    fillInput('Base URL', 'https://user:token@gw.example/v1');
+    await clickButton('Review configuration');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Enter a valid HTTP or HTTPS URL without credentials.',
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Base URL');
+    expect(actions.installAuthProvider).not.toHaveBeenCalled();
   });
 
   it('focuses missing fields and reopens invalid advanced settings', async () => {
