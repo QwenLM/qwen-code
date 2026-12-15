@@ -32,6 +32,7 @@ import { formatContextTokens } from '../../utils/formatTokenCount';
 import {
   getAgentCurrentToolHint,
   getTaskExecutionRecord,
+  sanitizeControlChars,
   toolContainsCallId,
 } from '../messages/toolFormatting';
 import { useI18n } from '../../i18n';
@@ -327,12 +328,14 @@ export function extractSubagentMetrics(options: {
   if (isRunning) {
     const latestActivity = agentTask?.recentActivities?.at(-1);
     if (latestActivity) {
-      activityHint = latestActivity.description?.trim()
-        ? `${latestActivity.name}: ${latestActivity.description.trim()}`
-        : latestActivity.name;
+      activityHint = sanitizeControlChars(
+        latestActivity.description?.trim()
+          ? `${latestActivity.name}: ${latestActivity.description.trim()}`
+          : latestActivity.name,
+      );
     } else {
       const hint = getAgentCurrentToolHint(rootTool, t);
-      if (hint) activityHint = hint;
+      if (hint) activityHint = sanitizeControlChars(hint);
     }
   }
 
@@ -419,7 +422,7 @@ export function SubagentOverviewBar({
     ? metrics.parentName
       ? t('tasks.detail.nestingValue', {
           level: (metrics.depth ?? 0) + 1,
-          parent: metrics.parentName,
+          parent: sanitizeControlChars(metrics.parentName),
         })
       : t('tasks.detail.nestingLevel', { level: (metrics.depth ?? 0) + 1 })
     : undefined;
@@ -465,7 +468,7 @@ export function SubagentOverviewBar({
         setAbandoning(false);
         setAbandonError(
           error instanceof Error && error.message
-            ? error.message
+            ? sanitizeControlChars(error.message)
             : t('bgStatus.subagent.abandonFailed'),
         );
       },
@@ -579,8 +582,9 @@ export function SubagentOverviewBar({
                 {t('tasks.detail.resumeBlocked')}:
               </span>{' '}
               <span dir="auto">
-                {agentTask?.resumeBlockedReason?.trim() ||
-                  t('bgStatus.subagent.pausedFallback')}
+                {agentTask?.resumeBlockedReason?.trim()
+                  ? sanitizeControlChars(agentTask.resumeBlockedReason.trim())
+                  : t('bgStatus.subagent.pausedFallback')}
               </span>
             </div>
           </div>

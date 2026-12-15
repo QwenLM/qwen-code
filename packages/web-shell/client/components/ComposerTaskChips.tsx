@@ -45,6 +45,7 @@ import {
   requiresStopConfirmation,
 } from './composer/composerTaskHelpers';
 import { formatRuntime } from '../utils/formatRuntime';
+import { sanitizeControlChars } from './messages/toolFormatting';
 import styles from './ComposerTaskChips.module.css';
 
 export interface ComposerTaskChipsHandle {
@@ -112,7 +113,7 @@ function kindIcon(kind: ComposerTaskChipKind): ReactNode | undefined {
 }
 
 function taskLabel(task: ComposerChipTask): string {
-  return getComposerTaskTitle(task);
+  return sanitizeControlChars(getComposerTaskTitle(task));
 }
 
 /** Only the session's own background tasks can be explained. */
@@ -496,7 +497,7 @@ export const ComposerTaskChips = forwardRef<
           message: knownRefusal
             ? t('bgStatus.composer.stopFailed')
             : error instanceof Error && error.message
-              ? error.message
+              ? sanitizeControlChars(error.message)
               : t('bgStatus.composer.stopFailed'),
         });
       })
@@ -877,7 +878,7 @@ export const ComposerTaskChips = forwardRef<
               aria-describedby={descId}
               title={
                 single?.kind === 'remote-run'
-                  ? `${single.label} · ${t(REMOTE_STATUS_KEYS[single.status])}`
+                  ? `${sanitizeControlChars(single.label)} · ${t(REMOTE_STATUS_KEYS[single.status])}`
                   : single && (singleSummary || undefined)
               }
               onMouseDown={(event) => {

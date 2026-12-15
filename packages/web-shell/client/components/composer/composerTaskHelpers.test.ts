@@ -111,6 +111,13 @@ describe('composerTaskHelpers', () => {
     );
   });
 
+  it('skips bare parameter-toggling lines without arguments', () => {
+    expect(formatShellTaskSummary('set -\nnode watch.mjs')).toBe(
+      'node watch.mjs',
+    );
+    expect(formatShellTaskSummary('shopt +\n./run.sh')).toBe('./run.sh');
+  });
+
   it('falls back to original text when a command contains only boilerplate', () => {
     expect(formatShellTaskSummary('export FOO=bar')).toBe('export FOO=bar');
   });

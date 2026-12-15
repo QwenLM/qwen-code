@@ -364,4 +364,63 @@ describe('SubagentOverviewBar', () => {
     ).toBe(false);
     expect(cancel).toHaveBeenCalledWith('call-9');
   });
+
+  it('escapes control and bidi characters in activity, nesting, paused reason, and abandon errors', async () => {
+    const hostile = 'Inspect \x1b[31m \u202efile';
+    const escaped = 'Inspect \\u001b[31m \\u202efile';
+
+    mount(
+      <SubagentOverviewBar
+        rootTool={makeRootTool()}
+        agentTask={makeAgentTask({
+          parentName: hostile,
+          recentActivities: [
+            { name: 'tool', description: hostile, at: 20_000 },
+          ],
+        })}
+        effectiveStatus="running"
+      />,
+    );
+    const hint = container!.querySelector(
+      '[data-testid="subagent-activity-hint"]',
+    );
+    expect(hint?.textContent).toContain(`tool: ${escaped}`);
+    expect(hint?.getAttribute('title')).toContain(`tool: ${escaped}`);
+    expect(
+      container!.querySelector('[data-testid="subagent-metric-nesting"]')
+        ?.textContent,
+    ).toContain(escaped);
+    expect(container!.innerHTML).not.toContain('\x1b');
+    expect(container!.innerHTML).not.toContain('\u202e');
+
+    mount(
+      <SubagentOverviewBar
+        rootTool={makeRootTool({ status: 'completed' })}
+        agentTask={makeAgentTask({
+          status: 'paused',
+          resumeBlockedReason: hostile,
+        })}
+        effectiveStatus="paused"
+        onAbandon={vi.fn().mockRejectedValueOnce(new Error(hostile))}
+      />,
+    );
+    const callout = container!.querySelector(
+      '[data-testid="subagent-paused-callout"]',
+    );
+    expect(callout?.textContent).toContain(escaped);
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="subagent-abandon-button"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(
+      container!.querySelector('[data-testid="subagent-abandon-error"]')
+        ?.textContent,
+    ).toContain(escaped);
+    expect(container!.innerHTML).not.toContain('\x1b');
+    expect(container!.innerHTML).not.toContain('\u202e');
+  });
 });

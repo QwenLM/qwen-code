@@ -792,4 +792,80 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
         ?.getAttribute('class'),
     ).toContain('circle-pause');
   });
+
+  it('escapes control and bidi characters in single-chip and list-row task labels', () => {
+    const hostile = 'Watch \x1b[31mCI\x1b[0m \u202egnp.exe';
+    const sanitized = 'Watch \\u001b[31mCI\\u001b[0m \\u202egnp.exe';
+
+    mount(
+      <ComposerTaskChips
+        tasks={[makeShell({ description: hostile })]}
+        includeAgents
+        onSelectTask={vi.fn()}
+      />,
+    );
+    const chip = container!.querySelector<HTMLButtonElement>(
+      '[data-kind="shell"]',
+    )!;
+    expect(chip.textContent).toContain(sanitized);
+    expect(chip.getAttribute('title')).toContain(sanitized);
+    expect(chip.getAttribute('aria-label')).toContain(sanitized);
+    expect(container!.innerHTML).not.toContain('\x1b');
+    expect(container!.innerHTML).not.toContain('\u202e');
+
+    mount(
+      <ComposerTaskChips
+        tasks={[
+          makeShell({ id: 'bg_a', description: hostile }),
+          makeShell({ id: 'bg_b', description: hostile }),
+        ]}
+        includeAgents
+        onSelectTask={vi.fn()}
+      />,
+    );
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-kind="shell"]')!
+        .click();
+    });
+    const row = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    expect(row.textContent).toContain(sanitized);
+    expect(row.querySelector('span[title]')?.getAttribute('title')).toContain(
+      sanitized,
+    );
+    expect(
+      container!.querySelector('[data-testid="composer-task-list"]')!.innerHTML,
+    ).not.toContain('\x1b');
+    expect(
+      container!.querySelector('[data-testid="composer-task-list"]')!.innerHTML,
+    ).not.toContain('\u202e');
+  });
+
+  it('escapes control and bidi characters in unknown stop failure messages', async () => {
+    mount(
+      <ComposerTaskChips
+        tasks={[makeShell()]}
+        includeAgents
+        onSelectTask={vi.fn()}
+        onCancelTask={vi
+          .fn()
+          .mockRejectedValueOnce(new Error('failed \x1b[31m \u202e'))}
+      />,
+    );
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-testid="composer-task-stop"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-stop-error"]')
+        ?.textContent,
+    ).toBe('failed \\u001b[31m \\u202e');
+    expect(container!.innerHTML).not.toContain('\x1b');
+    expect(container!.innerHTML).not.toContain('\u202e');
+  });
 });
