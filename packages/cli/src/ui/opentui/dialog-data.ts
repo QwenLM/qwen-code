@@ -50,7 +50,7 @@ import {
 } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import {
   isGatedMcpScope,
-  isMcpServerExcluded,
+  matchesAnyServerPattern,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { isImageCapable } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
 import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
@@ -72,10 +72,7 @@ import type {
   MCPServerConfig,
   ResolvedModelId,
 } from '@qwen-code/qwen-code-core';
-import {
-  resolveMcpDisableSettingScope,
-  SettingScope,
-} from '../../config/settings.js';
+import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
 import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
@@ -1200,15 +1197,14 @@ export async function applyMcpServerAction(
           removeMCPServerStatus(server.name);
           return { message: `Disabled '${server.name}'.`, changed: true };
         }
-        const targetScope = resolveMcpDisableSettingScope(
-          settings,
-          config,
-          server.name,
-          config.getMcpServers?.()?.[server.name]?.scope ?? server.source,
-        );
+        // Scope by config location (ink parity): project → workspace.
+        const targetScope =
+          server.source === 'project'
+            ? SettingScope.Workspace
+            : SettingScope.User;
         const scopeSettings = settings.forScope(targetScope).settings;
         const currentExcluded = scopeSettings.mcp?.excluded ?? [];
-        if (!isMcpServerExcluded(server.name, currentExcluded)) {
+        if (!matchesAnyServerPattern(server.name, currentExcluded)) {
           settings.setValue(targetScope, 'mcp.excluded', [
             ...currentExcluded,
             server.name,

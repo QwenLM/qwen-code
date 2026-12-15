@@ -342,12 +342,10 @@ import type {
 } from './mcp-server-config.js';
 import { matchesAnyServerPattern } from './mcp-server-config.js';
 import {
-  hasFirstPartyRuntimeMcpBinding as hasBinding,
-  hasNonFirstPartyMcpServerConfig as hasNonFirstPartyConfig,
+  getMcpServerUnavailableReason,
   isFirstPartyRuntimeMcpServer,
-  isMcpServerDisabled,
   isMcpServerExcludedByConfig,
-  syncFirstPartyRuntimeMcpServer as syncBinding,
+  syncFirstPartyRuntimeMcpServer,
 } from './config-first-party-mcp.js';
 import {
   registerSessionModel,
@@ -910,8 +908,6 @@ export {
   isGatedMcpScope,
   matchesServerPattern,
   matchesAnyServerPattern,
-  isWildcardExemptFirstPartyMcpServer,
-  isMcpServerExcluded,
   MCPServerConfig,
   isSdkMcpServerConfig,
   AuthProviderType,
@@ -2857,8 +2853,8 @@ export class Config {
   private readonly topTierMcpServers:
     | Record<string, MCPServerConfig>
     | undefined;
+  private readonly firstPartyMcp = new Map<string, MCPServerConfig>();
   private readonly runtimeMcpServers = new Map<string, MCPServerConfig>();
-  private readonly firstPartyMcp = new Set<string>();
   private readonly lspEnabled: boolean;
   private lspClient?: LspClient;
   private lspInitializationError?: string;
@@ -9218,31 +9214,30 @@ export class Config {
     return this.mcpToolIdleTimeoutMs;
   }
 
-  hasFirstPartyRuntimeMcpBinding(serverName: string): boolean {
-    return hasBinding(serverName, this.runtimeMcpServers, this.firstPartyMcp);
-  }
-
-  isFirstPartyRuntimeMcpServer(serverName: string): boolean {
-    return isFirstPartyRuntimeMcpServer(this, serverName);
-  }
-
-  hasNonFirstPartyMcpServerConfig(
-    serverName: string,
-    activeExtensions = () => this.getActiveExtensions(),
-  ): boolean {
-    const runtime = this.runtimeMcpServers;
-    return hasNonFirstPartyConfig(this, serverName, runtime, activeExtensions);
-  }
-
-  private isMcpServerExcludedByConfig(
-    serverName: string,
-    activeExtensions?: () => Extension[],
-  ): boolean {
-    return isMcpServerExcludedByConfig(this, serverName, activeExtensions);
+  isFirstPartyRuntimeMcpServer(name: string): boolean {
+    return isFirstPartyRuntimeMcpServer(this, name, this.firstPartyMcp);
   }
 
   isMcpServerDisabled(serverName: string): boolean {
-    return isMcpServerDisabled(this, serverName);
+    if (isMcpServerExcludedByConfig(this, serverName)) return true;
+    // Extension-bundled servers can be disabled individually via extension
+    // preferences. Only the extension that actually contributed the server is
+    // consulted, so a same-named server from another source (e.g. a shadowing
+    // user config) is never affected. The owner lookup mirrors the
+    // getMcpServers() merge (user/project config wins, then first active
+    // extension) without rebuilding the merged map — this predicate runs per
+    // server in discovery loops and on every resource read.
+    if (this.mcpServers?.[serverName]) return false;
+    for (const extension of this.getActiveExtensions()) {
+      if (extension.config.mcpServers?.[serverName]) {
+        return (
+          this.extensionManager
+            ?.getDisabledMcpServers(extension.config.name)
+            .includes(serverName) ?? false
+        );
+      }
+    }
+    return false;
   }
 
   /**
@@ -9442,15 +9437,7 @@ export class Config {
   ): McpServerUnavailableReason | undefined {
     if (this.recentlyRemovedMcpServers.has(serverName)) return 'removed';
     if (!(serverName in this.getMergedMcpServers())) return undefined;
-    if (
-      this.allowedMcpServers &&
-      !matchesAnyServerPattern(serverName, this.allowedMcpServers)
-    ) {
-      return 'not_allowed';
-    }
-    if (this.isMcpServerExcludedByConfig(serverName)) return 'excluded';
-    if (this.isMcpServerPendingApproval(serverName)) return 'pending_approval';
-    return undefined;
+    return getMcpServerUnavailableReason(this, serverName);
   }
 
   /**
@@ -9580,7 +9567,7 @@ export class Config {
     if (this.shellExecutionSandbox)
       throw new Error('Tool execution sandbox does not support MCP servers.');
     this.runtimeMcpServers.set(name, config);
-    syncBinding(this.firstPartyMcp, name, config, options);
+    syncFirstPartyRuntimeMcpServer(this.firstPartyMcp, name, config, options);
   }
 
   /**

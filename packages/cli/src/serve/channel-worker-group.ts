@@ -265,6 +265,9 @@ export function createChannelWorkerGroup(
           sessionId,
           sendMessage,
           ownerId,
+          undefined,
+          undefined,
+          { firstParty: true },
         );
         try {
           const config: ClientMcpOverWsRuntimeConfig = {
@@ -281,9 +284,7 @@ export function createChannelWorkerGroup(
           if ('skipped' in result) {
             throw new Error(`runtime MCP add skipped: ${result.reason}`);
           }
-          if (
-            (result.shadowedLiveSettings ?? result.shadowedSettings) === true
-          ) {
+          if (result.shadowedSettings) {
             throw new Error(
               `channel loop MCP server conflicts with a configured MCP server`,
             );

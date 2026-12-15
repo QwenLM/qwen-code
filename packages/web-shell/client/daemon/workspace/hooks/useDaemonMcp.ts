@@ -92,25 +92,17 @@ export function useDaemonMcp(options: DaemonMcpOptions = {}) {
                   : ('workspace' as const),
               ];
         let changed: boolean | undefined;
-        let firstError: unknown;
-        let hasError = false;
         for (const scope of scopes) {
-          try {
-            const result = await (scope === 'user'
-              ? client.setUserMcpServerEnabled(serverName, action === 'enable')
-              : workspaceClient.setMcpServerEnabled(
-                  serverName,
-                  action === 'enable',
-                ));
-            if (result.changed !== undefined) {
-              changed = (changed ?? false) || result.changed;
-            }
-          } catch (error) {
-            if (!hasError) firstError = error;
-            hasError = true;
+          const result = await (scope === 'user'
+            ? client.setUserMcpServerEnabled(serverName, action === 'enable')
+            : workspaceClient.setMcpServerEnabled(
+                serverName,
+                action === 'enable',
+              ));
+          if (result.changed !== undefined) {
+            changed = (changed ?? false) || result.changed;
           }
         }
-        if (hasError) throw firstError;
         return {
           serverName,
           action,

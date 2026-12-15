@@ -3437,15 +3437,10 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // but `McpClient.connect()`'s catch block could still fire afterwards
       // and call `updateStatus(DISCONNECTED)`. The `isDisconnecting` guard
       // inside `McpClient.updateStatus` must prevent that resurrection.
-      let resume!: () => void;
-      const pause = new Promise<void>((resolve) => {
-        resume = resolve;
-      });
-      const connect = vi.fn(async () => {
-        await pause;
-        throw new Error('connect failed');
-      });
-      closableClient({ close: vi.fn() }, { connect });
+      closableClient(
+        { close: vi.fn() },
+        { connect: vi.fn().mockRejectedValue(new Error('connect failed')) },
+      );
       const client = newClient('racy-server');
 
       // Kick off connect() but don't await it; it will reject and run its
@@ -3453,10 +3448,8 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       const connectPromise = client.connect();
 
       // Simulate the disable path running before connect's catch fires.
-      await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
       await client.disconnect();
       removeMCPServerStatus('racy-server');
-      resume();
 
       // Now let the rejected connect propagate.
       await expect(connectPromise).rejects.toThrow('connect failed');

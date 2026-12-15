@@ -348,6 +348,12 @@ describe('createChannelWorkerGroup', () => {
       'worker-old',
       { firstParty: true },
     );
+    expect(
+      clientMcpSenderRegistry.hasFirstPartySession(
+        CHANNEL_LOOP_MCP_SERVER_NAME,
+        'session-1',
+      ),
+    ).toBe(true);
     const reverseSender = clientMcpSenderRegistry.lookup(
       CHANNEL_LOOP_MCP_SERVER_NAME,
     );
@@ -365,6 +371,9 @@ describe('createChannelWorkerGroup', () => {
       'session-1',
       newSender,
       'worker-new',
+      undefined,
+      undefined,
+      { firstParty: true },
     );
     await recorded[0]!.opts.unregisterChannelLoopMcp?.(
       'session-1',
@@ -407,6 +416,39 @@ describe('createChannelWorkerGroup', () => {
       'worker-rollback',
       { firstParty: true },
     );
+    expect(
+      clientMcpSenderRegistry.lookup(CHANNEL_LOOP_MCP_SERVER_NAME),
+    ).toBeUndefined();
+
+    removeSessionRuntimeMcpServer.mockClear();
+    addSessionRuntimeMcpServer.mockResolvedValueOnce({
+      shadowedSettings: true,
+    });
+    const stale = recorded[0]!.opts.registerChannelLoopMcp?.({
+      sessionId: 'session-1',
+      ownerId: 'worker-old',
+      sendMessage: oldSender,
+    });
+    clientMcpSenderRegistry.setSession(
+      CHANNEL_LOOP_MCP_SERVER_NAME,
+      'session-1',
+      newSender,
+      'worker-new',
+      undefined,
+      undefined,
+      { firstParty: true },
+    );
+    await expect(stale).rejects.toThrow(
+      'conflicts with a configured MCP server',
+    );
+    expect(removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+    expect(
+      clientMcpSenderRegistry.ownsSession(
+        CHANNEL_LOOP_MCP_SERVER_NAME,
+        'session-1',
+        'worker-new',
+      ),
+    ).toBe(true);
   });
 
   it('routes delivery to the exact workspace owner', async () => {

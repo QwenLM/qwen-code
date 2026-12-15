@@ -2319,14 +2319,13 @@ export type RuntimeMcpServerAddResult =
       transport: string;
       replaced: boolean;
       shadowedSettings: boolean;
-      shadowedLiveSettings?: boolean;
       toolCount: number;
       originatorClientId: string;
     }
   | {
       name: string;
       skipped: true;
-      reason: 'budget_warning_only' | 'runtime_name_conflict' | 'not_present';
+      reason: 'budget_warning_only' | 'runtime_name_conflict';
     };
 
 export type RuntimeMcpServerRemoveResult =

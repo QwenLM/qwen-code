@@ -1961,6 +1961,13 @@ describe('ToolRegistry', () => {
       ).mockResolvedValue(undefined);
 
       await toolRegistry.disableMcpServer('channel_loop');
+      expect(setExcluded).not.toHaveBeenCalled();
+      config.addRuntimeMcpServer(
+        'channel_loop',
+        { type: 'sdk' },
+        { firstParty: true },
+      );
+      await toolRegistry.disableMcpServer('channel_loop');
       expect(config.setExcludedMcpServers).toHaveBeenLastCalledWith([
         '*',
         'channel_loop',

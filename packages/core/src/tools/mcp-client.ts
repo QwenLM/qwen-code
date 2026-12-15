@@ -618,15 +618,8 @@ export class McpClient {
     // decorate a fresh configuration error with an old crash's stderr tail.
     let attemptTransport: Transport | undefined;
     try {
-      const transport = await this.createTransport();
-      attemptTransport = transport;
-      if (this.isDisconnecting) {
-        await transport.close().catch(() => {});
-        throw new Error(
-          `MCP server '${this.serverName}' disconnected before transport connected`,
-        );
-      }
-      this.transport = transport;
+      attemptTransport = await this.createTransport();
+      this.transport = attemptTransport;
 
       this.client.onerror = (error) => {
         // Legacy Streamable HTTP can wrap a JSON-RPC -32601 response in a
@@ -666,17 +659,11 @@ export class McpClient {
         this.workspaceContext,
       );
 
-      await this.client.connect(transport, {
+      await this.client.connect(this.transport, {
         timeout: this.serverConfig.timeout,
       });
-      if (this.isDisconnecting) {
-        await transport.close().catch(() => {});
-        throw new Error(
-          `MCP server '${this.serverName}' disconnected before transport connected`,
-        );
-      }
       this.instructions = this.client.getInstructions();
-      bindInvocationContextPolicy(this.client, transport);
+      bindInvocationContextPolicy(this.client, this.transport);
 
       this.updateStatus(MCPServerStatus.CONNECTED);
     } catch (error) {
@@ -684,7 +671,6 @@ export class McpClient {
       this.unlistenDirectories = undefined;
       this.instructions = undefined;
       if (
-        !this.isDisconnecting &&
         hasNetworkTransport(this.serverConfig) &&
         supportsMcpOAuth(this.serverConfig)
       ) {
@@ -749,7 +735,7 @@ export class McpClient {
    */
   async discover(
     cliConfig: Config,
-    opts?: { preserveStatusOnFailure?: boolean; shouldCommit?: () => boolean },
+    opts?: { preserveStatusOnFailure?: boolean },
   ): Promise<void> {
     // legacy
     // `discover()` path (used by non-pool sessions and any direct
@@ -769,7 +755,6 @@ export class McpClient {
       cliConfig,
       { preserveStatusOnFailure: opts?.preserveStatusOnFailure },
     );
-    if (opts?.shouldCommit?.() === false) return;
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
     }
@@ -909,9 +894,6 @@ export class McpClient {
   /**
    * Disconnects from the MCP server.
    *
-   * Use `opts?.publishStatus === false` only when a superseding client for
-   * the same server name has already published its status.
-   *
    * For a session-scoped client the intentional DISCONNECTED status update
    * must reach the global registry — `getFailedMcpServerNames()` filters on
    * `status !== CONNECTED` and the Footer's MCP health pill subscribes to the
@@ -922,12 +904,12 @@ export class McpClient {
    * shut down propagation from any in-flight `connect()` / `discover()`
    * whose catch will fire after the transport has been torn down.
    */
-  async disconnect(opts?: { publishStatus?: boolean }): Promise<void> {
+  async disconnect(): Promise<void> {
     // Set the local status BEFORE flipping `isDisconnecting`. A concurrent
     // `discover()` reading `this.status` would otherwise see the stale
     // CONNECTED value and try to register tools that we're about to drop.
     this.status = MCPServerStatus.DISCONNECTED;
-    if (this.publishesMcpStatus && opts?.publishStatus !== false) {
+    if (this.publishesMcpStatus) {
       updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
     }
     this.isDisconnecting = true;

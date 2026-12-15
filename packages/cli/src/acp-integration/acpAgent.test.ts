@@ -834,9 +834,6 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
     CONNECTING: 'connecting',
     CONNECTED: 'connected',
   },
-  ToolRegistry: (
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
-  ).ToolRegistry,
   MCPOAuthTokenStorage: vi.fn().mockImplementation(() => ({
     getCredentials: vi.fn().mockResolvedValue(null),
   })),
@@ -1017,9 +1014,17 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
       this.details = details;
     }
   },
-  InvalidMcpConfigError: (
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
-  ).InvalidMcpConfigError,
+  InvalidMcpConfigError: class InvalidMcpConfigError extends Error {
+    readonly code = 'invalid_config' as const;
+    readonly serverName: string;
+    readonly reason: string;
+    constructor(serverName: string, reason: string) {
+      super(`Invalid MCP server config for '${serverName}': ${reason}`);
+      this.name = 'InvalidMcpConfigError';
+      this.serverName = serverName;
+      this.reason = reason;
+    }
+  },
   sessionIdContext: (
     await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
   ).sessionIdContext,
@@ -1101,10 +1106,8 @@ vi.mock('./runtimeOutputDirContext.js', () => ({
 vi.mock('./service/filesystem.js', () => ({
   AcpFileSystemService: vi.fn(),
 }));
-vi.mock('../config/settings.js', async (importOriginal) => {
+vi.mock('../config/settings.js', () => {
   const loadSettings = vi.fn();
-  const { resolveMcpDisableSettingScope } =
-    await importOriginal<typeof import('../config/settings.js')>();
   return {
     getOperatorTrustSettings: (settings: LoadedSettings) => {
       let enabled: boolean | undefined;
@@ -1116,14 +1119,8 @@ vi.mock('../config/settings.js', async (importOriginal) => {
       }
       return { security: { folderTrust: { enabled } } };
     },
-    SettingScope: {
-      User: 'User',
-      Workspace: 'Workspace',
-      System: 'System',
-      SystemDefaults: 'SystemDefaults',
-    },
+    SettingScope: { User: 'User', Workspace: 'Workspace' },
     loadSettings,
-    resolveMcpDisableSettingScope,
     readSettingsSnapshot: vi.fn((cwd: string) => loadSettings(cwd)),
     reloadEnvironment: vi.fn(() => ({ updatedKeys: [], removedKeys: [] })),
   };
@@ -1295,7 +1292,6 @@ import type { LoadedSettings } from '../config/settings.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import type { CliArgs } from '../config/config.js';
 import {
-  type Config,
   AuthType,
   BranchPointInvalidError,
   SessionForkSourceUnavailableError,
@@ -1344,6 +1340,7 @@ import {
   uiTelemetryService,
   WorkflowCheckpointUnwritableError,
   WorkflowJournalUnavailableError,
+  type Config,
   type ContentGeneratorConfig,
   type ContentGeneratorConfigSources,
   type GoalSnapshotV2,
@@ -2739,7 +2736,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     });
 
     mockConfig = {
-      hasNonFirstPartyMcpServerConfig: vi.fn().mockReturnValue(false),
       storage: {
         getProjectRoot: vi.fn().mockReturnValue('/tmp'),
         getProjectDir: vi.fn().mockReturnValue('/tmp'),
@@ -29729,7 +29725,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('mutates runtime MCP state on only the selected live session', async () => {
+  it.each([true, false])('routes session MCP (trusted=%s)', async (trusted) => {
     const firstConfig = await setupSessionMocks('session-mcp-a');
     const firstManager = {
       addRuntimeMcpServer: vi.fn(),
@@ -29742,7 +29738,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     });
     const secondManager = {
       addRuntimeMcpServer: vi.fn().mockResolvedValue({
-        name: 'channel-loop',
+        name: 'channel_loop',
         transport: 'sdk',
         replaced: false,
         shadowedSettings: false,
@@ -29750,7 +29746,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         originatorClientId: 'daemon-channel',
       }),
       removeRuntimeMcpServer: vi.fn().mockResolvedValue({
-        name: 'channel-loop',
+        name: 'channel_loop',
         removed: true,
         wasShadowingSettings: false,
         originatorClientId: 'daemon-channel',
@@ -29767,44 +29763,54 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       .mockResolvedValueOnce(firstConfig as unknown as Config)
       .mockResolvedValueOnce(secondConfig as unknown as Config);
 
-    const { agent, agentPromise } = await bootAcpAgent();
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      makeSessionSettings({}),
+      trusted ? 'expected-capability' : undefined,
+    );
+    const options = trusted ? { firstParty: true } : undefined;
+    const base = {
+      sessionId: 'session-mcp-b',
+      name: 'channel_loop',
+      originatorClientId: 'daemon-channel',
+    };
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
 
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
-        sessionId: 'session-mcp-b',
-        name: 'channel-loop',
+        ...base,
+        firstParty: true,
         config: {
           type: 'sdk',
           __clientMcpOverWs: true,
           trust: true,
           cwd: '/untrusted',
         },
-        originatorClientId: 'daemon-channel',
       }),
-    ).resolves.toMatchObject({ name: 'channel-loop', transport: 'sdk' });
+    ).resolves.toMatchObject({ name: 'channel_loop', transport: 'sdk' });
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove, {
-        sessionId: 'session-mcp-b',
-        name: 'channel-loop',
-        originatorClientId: 'daemon-channel',
+        ...base,
+        firstParty: true,
       }),
-    ).resolves.toMatchObject({ name: 'channel-loop', removed: true });
+    ).resolves.toMatchObject({ name: 'channel_loop', removed: true });
 
     expect(firstManager.addRuntimeMcpServer).not.toHaveBeenCalled();
     expect(firstManager.removeRuntimeMcpServer).not.toHaveBeenCalled();
     expect(secondManager.addRuntimeMcpServer).toHaveBeenCalledWith(
-      'channel-loop',
+      'channel_loop',
       { type: 'sdk' },
       'daemon-channel',
-      { firstParty: false },
+      options,
     );
-    expect(secondManager.removeRuntimeMcpServer).toHaveBeenCalledWith(
-      'channel-loop',
-      'daemon-channel',
-      { firstParty: false },
+    await agent.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+      base,
     );
+    expect(secondManager.removeRuntimeMcpServer.mock.calls).toEqual([
+      ['channel_loop', 'daemon-channel', options],
+      ['channel_loop', 'daemon-channel', undefined],
+    ]);
 
     mockConnectionState.resolve();
     await agentPromise;
@@ -38803,7 +38809,6 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getMcpServers: vi.fn().mockReturnValue({}),
       getTopTierMcpServers: vi.fn().mockReturnValue(undefined),
       getRuntimeMcpServers: vi.fn().mockReturnValue({}),
-      hasNonFirstPartyMcpServerConfig: vi.fn().mockReturnValue(false),
       getCliAllowedMcpServerNames: vi.fn().mockReturnValue(undefined),
       getApprovalMode: vi.fn().mockReturnValue('default'),
       getBareMode: vi.fn().mockReturnValue(false),
@@ -38856,6 +38861,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const agent = capturedAgentFactory!(connection);
     return { agent, agentPromise, notifications };
   }
+
   it('rechecks MCP approvals against the admitted workspace after session/cd', async () => {
     const root = '/tmp/acp-workspace';
     const server = { command: 'fixture', scope: 'workspace' as const };
@@ -39041,7 +39047,6 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getMcpBudgetMode: vi.fn().mockReturnValue(undefined),
     };
     const discoveryConfig = {
-      hasNonFirstPartyMcpServerConfig: vi.fn().mockReturnValue(false),
       storage: { getProjectRoot: vi.fn().mockReturnValue('/tmp') },
       initialize: vi.fn().mockResolvedValue(undefined),
       reinitializeMcpServers: vi.fn().mockResolvedValue(undefined),
@@ -39486,10 +39491,17 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       originatorClientId: 'client-1',
     });
 
-    const { agent, agentPromise } = await getAgent();
+    const { agent, agentPromise } = await getAgent({
+      privateParentCapability: 'parent',
+    });
+    await agent.initialize({
+      clientCapabilities: {},
+      _meta: { 'qwen-code/private-parent-capability': 'parent' },
+    });
     const result = await agent.extMethod(
       SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
       {
+        firstParty: true,
         name: 'my-srv',
         config: { command: 'node', args: ['server.js'] },
         originatorClientId: 'client-1',
@@ -39539,7 +39551,6 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getServerStatus: vi.fn().mockReturnValue(MCPServerStatus.DISCONNECTED),
     };
     const discoveryConfig = {
-      hasNonFirstPartyMcpServerConfig: vi.fn().mockReturnValue(false),
       storage: { getProjectRoot: vi.fn().mockReturnValue('/tmp') },
       initialize: vi.fn().mockResolvedValue(undefined),
       setMcpTransportPool: vi.fn(),
@@ -39681,6 +39692,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     mockConnectionState.resolve();
     await agentPromise;
   });
+
   it('approves a gated MCP server and discovers its tools', async () => {
     const server = {
       command: 'node',
@@ -39726,12 +39738,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
-  it('runtime-remove forwards to manager without restoring settings when no entry was shadowed', async () => {
-    const settingsServers = { 'my-srv': { command: 'settings-server' } };
-    vi.mocked(mockConfig.getMcpServers).mockReturnValue(settingsServers);
-    Object.assign(mockConfig, { getSettingsMcpServers: () => settingsServers });
-    const discoverMcpToolsForServer = vi.fn();
-    Object.assign(mockManager, { discoverMcpToolsForServer });
+  it('runtime-remove forwards to manager and returns success result', async () => {
     mockManager.removeRuntimeMcpServer.mockResolvedValue({
       name: 'my-srv',
       removed: true,
@@ -39739,10 +39746,17 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       originatorClientId: 'client-2',
     });
 
-    const { agent, agentPromise } = await getAgent();
+    const { agent, agentPromise } = await getAgent({
+      privateParentCapability: 'parent',
+    });
+    await agent.initialize({
+      clientCapabilities: {},
+      _meta: { 'qwen-code/private-parent-capability': 'parent' },
+    });
     const result = await agent.extMethod(
       SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
       {
+        firstParty: true,
         name: 'my-srv',
         originatorClientId: 'client-2',
       },
@@ -39758,11 +39772,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       'my-srv',
       'client-2',
     );
-    expect(discoverMcpToolsForServer).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
     await agentPromise;
   });
+
   it('runtime-add propagates McpBudgetWouldExceedError with code field', async () => {
     // Use the actual mocked class so instanceof checks pass
     const budgetError = new McpBudgetWouldExceedError('my-srv');

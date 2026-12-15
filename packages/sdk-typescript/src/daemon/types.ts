@@ -2678,8 +2678,6 @@ export interface DaemonWorkspaceMcpStatus {
   source?: 'live' | 'cache';
   discoveryState?: DaemonMcpDiscoveryState;
   servers: DaemonWorkspaceMcpServerStatus[];
-  /** Wildcard-exempt names with non-first-party definitions in live workspace or session configs. */
-  nonFirstPartyWildcardExemptServers?: string[];
   errors?: DaemonStatusCell[];
   /** Live MCP client count, all transports. Absent on older daemons. */
   clientCount?: number;
@@ -5820,10 +5818,7 @@ export type DaemonRuntimeMcpAddResult =
   | {
       readonly name: string;
       readonly skipped: true;
-      readonly reason:
-        | 'budget_warning_only'
-        | 'runtime_name_conflict'
-        | 'not_present';
+      readonly reason: 'budget_warning_only' | 'runtime_name_conflict';
     };
 
 /**

@@ -97,16 +97,11 @@ export function matchesAnyServerPattern(
   return patterns.some((p) => matchesServerPattern(name, p));
 }
 
-/**
- * First-party runtime servers registered by internal subsystems. Wildcard rules
- * in `mcp.excluded` (such as `*`) target third-party MCP servers and must not
- * silently disable these built-in servers unless named explicitly.
- */
-export const WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS: ReadonlySet<string> =
-  new Set([
-    // Keep in sync with CHANNEL_LOOP_MCP_SERVER_NAME in packages/channels/base/src/ChannelLoopTools.ts.
-    'channel_loop',
-  ]);
+// Keep in sync with packages/channels/base/src/ChannelLoopTools.ts.
+export const CHANNEL_LOOP_MCP_SERVER_NAME = 'channel_loop';
+const WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS = new Set([
+  CHANNEL_LOOP_MCP_SERVER_NAME,
+]);
 
 /** Return whether `name` is a built-in server exempt from wildcard exclusions. */
 export function isWildcardExemptFirstPartyMcpServer(name: string): boolean {
@@ -199,33 +194,6 @@ export class MCPServerConfig {
  */
 export function isSdkMcpServerConfig(config: MCPServerConfig): boolean {
   return config.type === 'sdk';
-}
-
-export function findBlockingMcpExcludedPatterns(
-  name: string,
-  excludedPatterns: readonly string[] | undefined,
-  options?: { hasNonFirstPartyDefinition?: boolean },
-): string[] {
-  if (!excludedPatterns || excludedPatterns.length === 0) return [];
-  if (
-    isWildcardExemptFirstPartyMcpServer(name) &&
-    options?.hasNonFirstPartyDefinition !== true
-  ) {
-    return excludedPatterns.filter((pattern) => pattern === name);
-  }
-  return excludedPatterns.filter((pattern) =>
-    matchesServerPattern(name, pattern),
-  );
-}
-
-export function isMcpServerExcludedForConfig(
-  name: string,
-  excludedPatterns: readonly string[] | undefined,
-  options?: { hasNonFirstPartyDefinition?: boolean },
-): boolean {
-  return (
-    findBlockingMcpExcludedPatterns(name, excludedPatterns, options).length > 0
-  );
 }
 
 export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';

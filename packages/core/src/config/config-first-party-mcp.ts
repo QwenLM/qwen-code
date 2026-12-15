@@ -4,101 +4,50 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Extension } from '../extension/extensionManager.js';
 import type { Config } from './config.js';
 import {
   type MCPServerConfig,
-  isMcpServerExcludedForConfig,
+  type McpServerUnavailableReason,
+  isMcpServerExcluded,
   isSdkMcpServerConfig,
   isWildcardExemptFirstPartyMcpServer,
   matchesAnyServerPattern,
 } from './mcp-server-config.js';
 
-export function hasFirstPartyRuntimeMcpBinding(
-  name: string,
-  runtime: ReadonlyMap<string, MCPServerConfig>,
-  bindings: ReadonlySet<string>,
-): boolean {
-  const server = runtime.get(name);
-  return (
-    isWildcardExemptFirstPartyMcpServer(name) &&
-    bindings.has(name) &&
-    Boolean(server && isSdkMcpServerConfig(server))
-  );
-}
-
 export function isFirstPartyRuntimeMcpServer(
   config: Config,
   name: string,
+  bindings: ReadonlyMap<string, MCPServerConfig>,
 ): boolean {
-  return !config.isSafeMode() && config.hasFirstPartyRuntimeMcpBinding(name);
-}
-
-export function hasNonFirstPartyMcpServerConfig(
-  config: Config,
-  name: string,
-  runtime: ReadonlyMap<string, MCPServerConfig>,
-  activeExtensions: () => Extension[],
-): boolean {
-  if (config.isFirstPartyRuntimeMcpServer(name)) return false;
-  return Boolean(
-    runtime.has(name) ||
-      config.getSettingsMcpServers()?.[name] ||
-      config.getTopTierMcpServers()?.[name] ||
-      activeExtensions().some((ext) => Boolean(ext.config.mcpServers?.[name])),
-  );
+  if (config.isSafeMode()) return false;
+  const boundConfig = bindings.get(name);
+  if (!boundConfig) return false;
+  return config.getMcpServers()?.[name] === boundConfig;
 }
 
 export function isMcpServerExcludedByConfig(
   config: Config,
   name: string,
-  activeExtensions?: () => Extension[],
 ): boolean {
   const excluded = config.getExcludedMcpServers();
-  if (!isWildcardExemptFirstPartyMcpServer(name)) {
-    return matchesAnyServerPattern(name, excluded);
-  }
-  return isMcpServerExcludedForConfig(name, excluded, {
-    hasNonFirstPartyDefinition: config.hasNonFirstPartyMcpServerConfig(
-      name,
-      activeExtensions,
-    ),
-  });
+  return config.isFirstPartyRuntimeMcpServer(name)
+    ? isMcpServerExcluded(name, excluded)
+    : matchesAnyServerPattern(name, excluded);
 }
 
-export function isMcpServerDisabled(
+export function getMcpServerUnavailableReason(
   config: Config,
-  serverName: string,
-): boolean {
-  let activeExtensions: Extension[] | undefined;
-  const getActiveExtensions = () =>
-    (activeExtensions ??= config.getActiveExtensions());
-  if (isMcpServerExcludedByConfig(config, serverName, getActiveExtensions)) {
-    return true;
-  }
-  // Extension-bundled servers can be disabled individually via extension
-  // preferences. Only the extension that actually contributed the server is
-  // consulted, so a same-named server from another source (e.g. a shadowing
-  // user config) is never affected. The owner lookup mirrors the
-  // getMcpServers() merge (user/project config wins, then first active
-  // extension) without rebuilding the merged map — this predicate runs per
-  // server in discovery loops and on every resource read.
-  if (config.getSettingsMcpServers()?.[serverName]) return false;
-  for (const extension of getActiveExtensions()) {
-    if (extension.config.mcpServers?.[serverName]) {
-      return (
-        config
-          .getExtensionManager()
-          ?.getDisabledMcpServers(extension.config.name)
-          .includes(serverName) ?? false
-      );
-    }
-  }
-  return false;
+  name: string,
+): McpServerUnavailableReason | undefined {
+  const allowed = config.getAllowedMcpServers();
+  if (allowed && !matchesAnyServerPattern(name, allowed)) return 'not_allowed';
+  if (isMcpServerExcludedByConfig(config, name)) return 'excluded';
+  if (config.isMcpServerPendingApproval(name)) return 'pending_approval';
+  return undefined;
 }
 
 export function syncFirstPartyRuntimeMcpServer(
-  bindings: Set<string>,
+  bindings: Map<string, MCPServerConfig>,
   name: string,
   config: MCPServerConfig,
   options?: { firstParty?: boolean },
@@ -108,7 +57,7 @@ export function syncFirstPartyRuntimeMcpServer(
     isWildcardExemptFirstPartyMcpServer(name) &&
     isSdkMcpServerConfig(config)
   ) {
-    bindings.add(name);
+    bindings.set(name, config);
   } else {
     bindings.delete(name);
   }

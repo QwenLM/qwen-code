@@ -172,11 +172,8 @@ export class ChannelLoopMcpWorkerHost implements DaemonChannelLoopMcpHost {
   }
 
   async unregister(sessionId: string): Promise<void> {
-    const previous = this.handlers.get(sessionId);
+    this.handlers.delete(sessionId);
     await this.sendControl('channel_loop_mcp_unregister', sessionId);
-    if (this.handlers.get(sessionId) === previous) {
-      this.handlers.delete(sessionId);
-    }
   }
 
   handleMessage(value: unknown): boolean {
