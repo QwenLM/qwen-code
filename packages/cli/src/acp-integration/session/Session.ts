@@ -5194,6 +5194,7 @@ export class Session implements SessionContext {
       );
     }
     this.closing = true;
+    this.followupAbort?.abort();
     void this.messageEmitter.flushBestEffort();
     this.closeAbortReason =
       cancelReason === 'user'
@@ -5313,6 +5314,7 @@ export class Session implements SessionContext {
   dispose(): void {
     this.disposed = true;
     this.closing = true;
+    this.followupAbort?.abort();
     this.messageEmitter.dispose();
     this.modsClosed ??= this.mods?.close();
     this.#dropDeferredExternalRecords();
@@ -6582,7 +6584,8 @@ export class Session implements SessionContext {
         : undefined;
       this.#maybeEmitFollowupSuggestion(
         completedResult,
-        channelPromptTurn,
+        pendingSend.signal,
+        channelPromptTurn || scheduledGoalTurn !== undefined,
         invocationContext?.promptId,
         followupCount === 0 ||
           followupCount === 1 ||
@@ -6876,11 +6879,9 @@ export class Session implements SessionContext {
    *   - Triggers only on `stopReason === 'end_turn'` (the daemon
    *     equivalent of "the assistant finished cleanly"). Cancelled /
    *     errored turns don't get a suggestion.
-   *   - Skips a channel's turn; the interactive CLI never runs one.
-   *   - Aborted via `this.followupAbort`, which is reset on the next
-   *     `prompt()` and on `cancelPendingPrompt()`.
-   *   - Filter-reason logging only — accept / dismiss telemetry stays
-   *     client-side (the CLI hook owns it).
+   *   - Skips channel and scheduled Goal turns.
+   *   - Aborted on close, cancellation or a superseding turn.
+   *   - Reports generation and suppression, not client acceptance.
    *
    * Fire-and-forget by design: an unawaited IIFE that swallows its own
    * errors. A failed suggestion is invisible to the user; a thrown
@@ -6889,39 +6890,57 @@ export class Session implements SessionContext {
    */
   #maybeEmitFollowupSuggestion(
     result: PromptResponse,
-    channelTurn: boolean,
+    turnSignal: AbortSignal,
+    automaticTurn: boolean,
     daemonPromptId?: string,
     followupCount?: 0 | 1 | 2 | 3,
   ): void {
-    if (result.stopReason !== 'end_turn' || followupCount === 0) return;
-    // The turn answered a relayed message, not the person's prompt: a
-    // suggestion after every relayed event would add a model call to each.
-    if (channelTurn) return;
-    if (
-      this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-      this.todoStopGuardQueuedPromptPriority
-    ) {
-      return;
-    }
-    if (this.config.getApprovalMode() === ApprovalMode.PLAN) return;
-
-    const chat = this.config.getLlmClient()?.getChat();
-    if (!chat) return;
-
+    if (result.stopReason !== 'end_turn') return;
     const ac = new AbortController();
-    this.followupAbort = ac;
     const promptId =
       this.config.getSessionId() + '########' + String(this.turn);
-
     void (async () => {
+      let started: number | undefined;
+      const report = (reason: string | undefined, count = 0) => {
+        try {
+          logPromptSuggestion(
+            this.config,
+            new PromptSuggestionEvent({
+              outcome: count ? 'generated' : 'suppressed',
+              reason,
+              generated_count: count,
+              generation_ms:
+                started === undefined
+                  ? undefined
+                  : Math.round(performance.now() - started),
+            }),
+          );
+        } catch {
+          debugLogger.debug('Follow-up telemetry unavailable');
+        }
+      };
       try {
+        if (turnSignal.aborted) return report('aborted');
+        if (this.closing) return report('closing');
+        if (automaticTurn) return report('automatic');
+        if (followupCount === 0) return report('disabled');
+        if (
+          this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
+          this.todoStopGuardQueuedPromptPriority
+        )
+          return report('todo_guard');
+        if (this.config.getApprovalMode() === ApprovalMode.PLAN)
+          return report('plan');
+        const chat = this.config.getLlmClient()?.getChat();
+        if (!chat) return report('no_chat');
+        this.followupAbort = ac;
         // Yield once so live settings I/O stays off the synchronous `prompt()`
         // completion path. Re-read the live settings snapshot so Web Shell UI
         // changes (toggling enableFollowupSuggestions or deleting
         // followupSuggestionCount back to default) take effect on the next
         // turn without restarting the session.
         await Promise.resolve();
-        if (ac.signal.aborted) return;
+        if (ac.signal.aborted) return report('aborted');
         let liveUiSettings = this.settings.merged.ui;
         try {
           const projectRoot = this.config.storage?.getProjectRoot?.();
@@ -6941,16 +6960,13 @@ export class Session implements SessionContext {
           followupCount === undefined &&
           liveUiSettings?.enableFollowupSuggestions === false
         ) {
-          return;
+          return report('disabled');
         }
 
         const conversationHistory = chat.getHistoryTail(40, true);
         const lastEntry = conversationHistory[conversationHistory.length - 1];
         if (!lastEntry || lastEntry.role !== 'model') {
-          debugLogger.debug(
-            'Skipping followup suggestion: last history entry is not model',
-          );
-          return;
+          return report('stale_history');
         }
 
         // Only an explicit false opts out. Merged settings omit schema defaults.
@@ -6965,24 +6981,20 @@ export class Session implements SessionContext {
         // Both faces are alternatives for the same answer, so a turn produces
         // exactly one of them. Counts above one select a list, keeping
         // the model cost at one call.
-        const r =
+        started = performance.now();
+        const r = await generatePromptSuggestion(
+          this.config,
+          conversationHistory,
+          ac.signal,
           suggestionCount > 1
-            ? await generatePromptSuggestion(
-                this.config,
-                conversationHistory,
-                ac.signal,
-                { count: suggestionCount, enableCacheSharing },
-              )
-            : await generatePromptSuggestion(
-                this.config,
-                conversationHistory,
-                ac.signal,
-                { enableCacheSharing },
-              );
-        if (ac.signal.aborted) return;
+            ? { count: suggestionCount, enableCacheSharing }
+            : { enableCacheSharing },
+        );
+        if (ac.signal.aborted) return report('aborted');
         const followupSuggestions =
           suggestionCount > 1 ? (r.suggestions ?? []) : [];
         if (r.suggestion || followupSuggestions.length > 0) {
+          report(undefined, r.suggestion ? 1 : followupSuggestions.length);
           await this.client.extNotification(
             'qwen/notify/session/prompt-suggestion',
             {
@@ -6994,24 +7006,11 @@ export class Session implements SessionContext {
               ...(daemonPromptId ? { daemonPromptId } : {}),
             },
           );
-        } else if (r.filterReason) {
-          // Mirror the CLI's suppression analytics path so server-side
-          // generations are observable in the same telemetry stream — for
-          // both faces, since only one of them ran.
-          logPromptSuggestion(
-            this.config,
-            new PromptSuggestionEvent({
-              outcome: 'suppressed',
-              reason: r.filterReason,
-            }),
-          );
-        }
-      } catch (error) {
-        if (ac.signal.aborted) {
-          debugLogger.debug('Follow-up suggestion generation aborted');
         } else {
-          debugLogger.warn('Follow-up suggestion generation failed', error);
+          report(r.filterReason ?? 'empty');
         }
+      } catch {
+        debugLogger.warn('Follow-up suggestion processing failed');
       } finally {
         if (this.followupAbort === ac) {
           this.followupAbort = null;
@@ -13270,6 +13269,7 @@ export class Session implements SessionContext {
       return;
     }
     if (this.#deferAutomaticQueueDrainUntilTurnsSettle()) return;
+    this.followupAbort?.abort();
     this.cronProcessing = true;
     this.#activeWorkChanged();
 
@@ -15035,7 +15035,10 @@ export class Session implements SessionContext {
             }
           }
           admitted = true;
-          if (!channelTask) this.backgroundTurn = turn;
+          if (!channelTask) {
+            this.followupAbort?.abort();
+            this.backgroundTurn = turn;
+          }
           if (ac.signal.aborted) {
             delete item.turn;
             if (!this.disposed) this.notificationQueue.unshift(item);
