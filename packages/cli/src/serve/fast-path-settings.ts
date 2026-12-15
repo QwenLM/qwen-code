@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as dotenv from 'dotenv';
 import stripJsonComments from 'strip-json-comments';
-import { V1_INDICATOR_KEYS } from '../config/migration/versions/v1-to-v2-shared.js';
+import { V1_INDICATOR_KEYS } from '@qwen-code/settings/config/migration/versions/v1-to-v2-shared.js';
 import {
   DEFAULT_EXCLUDED_ENV_VARS,
   HOME_ENV_BOOTSTRAP_KEYS,
@@ -28,15 +28,15 @@ import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { getPathComparisonVariants } from '../config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
   resolveTrustDecision,
   type TrustPrecedenceRule,
 } from '../config/trust-precedence.js';
-import { publishPendingCompileCache } from '../config/compile-cache.js';
-import { captureEnvironmentBeforeLoad } from '../config/environment-snapshot.js';
+import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
+import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
 import type { Settings } from '../config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 
@@ -51,13 +51,17 @@ export type ServeFastPathSettings = Pick<
   Settings,
   'advanced' | 'context' | 'env' | 'security' | 'tools'
 > & {
-  general?: Pick<NonNullable<Settings['general']>, 'chatRecording'>;
+  general?: Pick<
+    NonNullable<Settings['general']>,
+    'chatRecording' | 'language'
+  >;
   policy?: ServeFastPathPolicyInput;
   serve?: {
     channels?: unknown;
     tokenQr?: unknown;
     maxSessions?: unknown;
     sessionPrWatch?: unknown;
+    oauth?: unknown;
   };
   /**
    * Report-only: keys a workspace settings file set that only
@@ -490,6 +494,9 @@ function readSettingsSummary(
     if (serveSection['sessionPrWatch'] !== undefined) {
       ignoredKeys.push('serve.sessionPrWatch');
     }
+    if (serveSection['oauth'] !== undefined) {
+      ignoredKeys.push('serve.oauth');
+    }
   }
   return pickFastPathSettings(parsed, includeServe, includeOperatorServe);
 }
@@ -526,8 +533,16 @@ function pickFastPathSettings(
         'Serve fast path settings general.chatRecording must be a boolean.',
       );
     }
-    if (chatRecording !== undefined) {
-      out.general = { chatRecording };
+    // Tolerated, not thrown: resolveChannelLocale already reads a non-string
+    // as English, and throwing here would discard the whole summary — taking
+    // the PR-watch subscription and the permission policy with it.
+    const language =
+      typeof general['language'] === 'string' ? general['language'] : undefined;
+    if (chatRecording !== undefined || language !== undefined) {
+      out.general = {
+        ...(chatRecording !== undefined ? { chatRecording } : {}),
+        ...(language !== undefined ? { language } : {}),
+      };
     }
   }
 
@@ -726,17 +741,20 @@ function pickFastPathSettings(
     const sessionPrWatch = includeOperatorServe
       ? serve['sessionPrWatch']
       : undefined;
+    const oauth = includeOperatorServe ? serve['oauth'] : undefined;
     if (
       channels !== undefined ||
       tokenQr !== undefined ||
       maxSessions !== undefined ||
-      sessionPrWatch !== undefined
+      sessionPrWatch !== undefined ||
+      oauth !== undefined
     ) {
       out.serve = {
         ...(channels !== undefined ? { channels } : {}),
         ...(tokenQr !== undefined ? { tokenQr } : {}),
         ...(maxSessions !== undefined ? { maxSessions } : {}),
         ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+        ...(oauth !== undefined ? { oauth } : {}),
       };
     }
   }
@@ -800,17 +818,19 @@ function mergeFastPathSettings(
       merged.policy = { ...(merged.policy ?? {}), ...source.policy };
     }
     if (source.serve) {
-      const { tokenQr, maxSessions, sessionPrWatch } = source.serve;
+      const { tokenQr, maxSessions, sessionPrWatch, oauth } = source.serve;
       if (
         tokenQr !== undefined ||
         maxSessions !== undefined ||
-        sessionPrWatch !== undefined
+        sessionPrWatch !== undefined ||
+        oauth !== undefined
       ) {
         merged.serve = {
           ...(merged.serve ?? {}),
           ...(tokenQr !== undefined ? { tokenQr } : {}),
           ...(maxSessions !== undefined ? { maxSessions } : {}),
           ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+          ...(oauth !== undefined ? { oauth } : {}),
         };
       }
     }

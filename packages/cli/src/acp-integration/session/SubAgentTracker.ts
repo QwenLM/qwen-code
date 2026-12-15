@@ -18,12 +18,10 @@ import type {
   AnyToolInvocation,
 } from '@qwen-code/qwen-code-core';
 
-import {
-  TOOL_LIFECYCLE_DRAIN_MS,
-  AgentEventType,
-  ToolConfirmationOutcome,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+import { TOOL_LIFECYCLE_DRAIN_MS } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
+import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 import type { AgentIdentity, SessionContext, SubagentMeta } from './types.js';
 import { ROOT_AGENT_IDENTITY, deriveSubagentIdentity } from './types.js';
@@ -88,7 +86,15 @@ export class SubAgentTracker {
     private readonly parentAgent: AgentIdentity = ROOT_AGENT_IDENTITY,
   ) {
     this.toolCallEmitter = new ToolCallEmitter(ctx);
-    this.messageEmitter = new MessageEmitter(ctx);
+    // Subagent text is sent per-chunk (coalesce: false). Each chunk still goes
+    // through `ctx.sendUpdate` (the session ordering barrier), which keeps it
+    // ordered against tool cards but resets the parent's coalescing segment, so
+    // parent text interleaved with a streaming subagent degenerates to one frame
+    // per chunk. Coalescing subagent text behind that barrier is left as a
+    // deliberate tradeoff rather than done here.
+    this.messageEmitter = new MessageEmitter(ctx, undefined, {
+      coalesce: false,
+    });
     this.subagentMeta = {
       parentToolCallId,
       subagentType,
@@ -345,7 +351,7 @@ export class SubAgentTracker {
         },
       } as unknown as ToolCallConfirmationDetails;
 
-      const { title, locations, kind } =
+      const { title, titleIsMachine, locations, kind } =
         this.toolCallEmitter.resolveToolMetadata(event.name, state?.args);
 
       const permissionOptions = toPermissionOptions(
@@ -374,6 +380,7 @@ export class SubAgentTracker {
           // path.
           _meta: {
             toolName: event.name,
+            ...(titleIsMachine !== undefined ? { titleIsMachine } : {}),
             ...interactionMetaFields(fullConfirmationDetails),
           },
         },

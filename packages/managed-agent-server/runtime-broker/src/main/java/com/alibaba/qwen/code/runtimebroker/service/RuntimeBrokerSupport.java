@@ -1,18 +1,29 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
+import com.alibaba.qwen.code.runtimebroker.RuntimeExecutionStatus;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.StoreFailureException;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -23,15 +34,15 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 final class RuntimeBrokerSupport {
     private RuntimeBrokerSupport() { }
 
-    static final Set<String> RUNTIME_STATUS_STATES = Set.of(
-            "prepared", "executing", "cancel_requested", "settled",
-            "unknown");
     static final int MAX_CAS_ATTEMPTS = 16;
 
     /** Tool v3 publication dispatch: a payload digest and publication grant. */
@@ -47,6 +58,15 @@ final class RuntimeBrokerSupport {
     /** Either v3 encoding; a reference carries at most one of the two. */
     static boolean isV3Family(Map<String, Object> reference) {
         return isProtocolV3(reference) || isPublicationV3(reference);
+    }
+
+    static void requireConfinedExecutionReference(RuntimeScope scope, Map<String, Object> reference, boolean dispatch) {
+        if (WorkspaceExecutionProfile.isConfined(scope.getCapabilityDigest())
+                && (dispatch || !"deferred".equals(reference.get("dispatchMode"))
+                    || reference.containsKey("publicationId") || reference.containsKey("runtimeProtocol")
+                    || ProviderRuntimeProtocol.isReference(reference))) {
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
     }
 
     static void requireSameSession(RuntimeSession actual,
@@ -263,7 +283,7 @@ final class RuntimeBrokerSupport {
 
     static Map<String, Object> projectV3Status(Map<String, Object> response) {
         Object state = response.get("state");
-        if (!(state instanceof String name) || !RUNTIME_STATUS_STATES.contains(name)
+        if (!(state instanceof String name) || !RuntimeExecutionStatus.State.supports(name)
                 || "settled".equals(name) != (response.get("result") instanceof Map)) {
             throw conflict("runtime_execution_conflict", "Tool v3 returned an invalid status");
         }
@@ -274,7 +294,7 @@ final class RuntimeBrokerSupport {
 
     static CompletionStage<HarnessSessionResolver.Capabilities> resolveCapabilities(
             HarnessSessionResolver sessionResolver, String harnessSessionId, RuntimeLifecycleAuthority authority) {
-        String id = BrokerValues.requirePathSafe(BrokerValues.requireId(harnessSessionId, "harnessSessionId"), "harnessSessionId");
+        String id = BrokerValues.requirePathSafe(BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"), "harnessSessionId");
         return mapFailure(safeStage(() -> sessionResolver.resolveCapabilities(id, authority)),
                 "runtime_scope_resolution_failed", "Runtime scope resolution failed").thenApply(value -> {
                     if (value == null || value.scope() == null) {
@@ -300,6 +320,23 @@ final class RuntimeBrokerSupport {
                     }
                     return scope;
                 });
+    }
+
+    static ScheduledExecutorService newScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable,
+                    "qwen-runtime-broker-coordination");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    static Duration requireDuration(Duration duration,
+            String name) {
+        if (duration == null || duration.isZero() || duration.isNegative()) {
+            throw new IllegalArgumentException(name + " must be positive");
+        }
+        return duration;
     }
 
     static void requireOpen(AtomicBoolean closed) {
@@ -373,5 +410,129 @@ final class RuntimeBrokerSupport {
 
     static long renewalDelayMillis(Duration duration) {
         return Math.max(1, duration.toMillis() / 3);
+    }
+
+    static boolean validAttestation(RuntimeAttestation attestation, RuntimeLease lease,
+            RuntimeProvisionSeed seed, RuntimeProvisionRequest request) {
+        return attestation != null
+                && lease.getRuntimeInstanceId().equals(attestation.getRuntimeInstanceId())
+                && seed.getGatewayIncarnation().equals(attestation.getRuntimeIncarnation())
+                && lease.getLeaseId().equals(attestation.getLeaseId())
+                && lease.getEpoch() == attestation.getEpoch()
+                && request.getScope().equals(attestation.getScope())
+                && Objects.equals(request.getStorageId(), attestation.getStorageId())
+                && seed.getProvisionRequestId().equals(attestation.getProvisionRequestId());
+    }
+
+    /**
+     * Close owns retirement after journal settlement. Observing its retired
+     * registration as journal loss would erase the clean-stop boundary.
+     */
+    static boolean retirementOwns(RuntimeBindingRepository repository, RuntimeBindingRecord binding) {
+        RuntimeProvisionRequest request = binding.getRequest();
+        String tenantId = request.getScope().getTenantId();
+        if (HarnessOwnership.sharesRuntimeSessions(request)) {
+            return request.getStorageId() != null && repository.isStorageFenced(tenantId, request.getStorageId(), null);
+        }
+        return "session".equals(request.getScope().getIsolationClass())
+                && (repository.isHarnessAdmissionClosed(tenantId, request.getIsolationKey())
+                        || request.getStorageId() != null && repository.isStorageFenced(tenantId, request.getStorageId(), null));
+    }
+
+    /**
+     * A retryable external-workspace provision failure keeps the binding
+     * recoverable instead of blocking it: the provider may answer on retry.
+     */
+    static boolean retryableExternalWorkspaceProvision(
+            RuntimeProvisionRequest request, Throwable cause) {
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)) {
+            return false;
+        }
+        if (cause instanceof RuntimeBrokerException failure) {
+            return failure.isRetryable()
+                    && ("runtime_external_provider_failed".equals(failure.getCode())
+                            || failure.getStatusCode() == 503 && (RuntimeProvisionFailureHandler.externalRetryable(request, failure)
+                                    || "runtime_broker_provision_timeout".equals(failure.getCode())
+                                    || "managed_runtime_unavailable".equals(failure.getCode())));
+        }
+        return cause instanceof IOException || cause instanceof TimeoutException;
+    }
+
+    /**
+     * An external-workspace binding that already carries a lease and
+     * attestation adopts the worker through reconciliation rather than
+     * re-provisioning.
+     */
+    static boolean shouldReconcileExternalWorkspace(
+            RuntimeProvisionRequest request,
+            RuntimeBindingRecord record) {
+        return WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                && record.getResourceHandle() != null && record.getLease() != null
+                && record.getAttestationGeneration() > 0;
+    }
+
+    /**
+     * A drain claim stays valid while its binding is DRAINING, or while a
+     * LOST binding still belongs to the claim that captured it.
+     */
+    static boolean isDrainClaimStateValid(RuntimeBindingRecord binding, boolean stoppedRecovery, boolean lostClaim) {
+        return binding.getState() == RuntimeBindingRecord.State.DRAINING
+                || (stoppedRecovery || lostClaim) && binding.getState() == RuntimeBindingRecord.State.LOST;
+    }
+
+    /**
+     * A restart-fenced external-workspace binding may still own a live worker
+     * with one stale Session row. The drain marks it drain-requested, stops
+     * that worker for the persisted receipt and re-checks for unsettled rows
+     * before RELEASED, so refusing here would only fence the storage holder
+     * with no exit. Executions in flight still refuse: nothing can settle
+     * them without their worker.
+     */
+    static boolean isLiveWorkerStopRecoverable(RuntimeBindingRecord claimed, boolean lost,
+            RuntimeRecoveryEvidence absence, boolean activeExecutions) {
+        return lost && absence == null && claimed.getDrainReceipt() == null && !activeExecutions
+                && WorkspaceExecutionProfile.isExternalWorkspaceRequest(claimed.getRequest());
+    }
+
+    /**
+     * The external foreground-Shell lane retires only on the worker's own drain
+     * proof. A vanished sandbox or a crashed worker proves the process is gone,
+     * not that its captured bytes reached the control plane, so an absence or
+     * LOST observation must never release this placement's storage: recovery of
+     * the original worker is the only exit.
+     */
+    static boolean requiresExternalShellDrainProof(RuntimeBindingRecord claimed) {
+        return WorkspaceExecutionProfile.isExternalShellRequest(claimed.getRequest());
+    }
+
+    /**
+     * The one answer on the external Shell lane that owes no drain proof: the
+     * worker proved no process ever started, so no channel holds bytes and no
+     * publication will ever finish. Fencing it would strand the record with no
+     * exit — the dispatch refuses an already-UNKNOWN row, and the close keeps
+     * refusing an unsettled one — while there is nothing left to move.
+     *
+     * <p>A started call is never exempt, whatever its capture status: only the
+     * drain's own finished publication proves those bytes arrived.
+     */
+    static boolean externalShellNoStartAnswer(Map<?, ?> result) {
+        return result != null && "not_started".equals(result.get("executionStatus"))
+                && result.get("capture") == null;
+    }
+
+    /**
+     * Verifies that a drain receipt matches the claimed binding's identity,
+     * including the external-workspace seed/lease/handle chain.
+     */
+    static void verifyDrainReceiptIdentity(RuntimeBindingRecord expected, RuntimeDrainReceipt receipt) {
+        if (receipt == null || !receipt.matches(expected)
+                || expected.getDrainReceipt() != null && !expected.getDrainReceipt().equals(receipt)
+                || RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(expected.getRequest().getProvisionerKind())
+                        && (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(expected.getRequest())
+                                || expected.getResourceHandle() == null || expected.getProvisionSeed() == null
+                                || expected.getLease() == null || !expected.getProvisionSeed().matches(expected.getLease())
+                                || !expected.getResourceHandle().equals(receipt.resourceHandle()))) {
+            throw conflict("workspace_close_identity_unverified", "Original stop receipt differs");
+        }
     }
 }

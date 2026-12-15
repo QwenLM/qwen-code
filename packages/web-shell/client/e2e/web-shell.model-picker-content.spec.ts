@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 
 const alpha = 'model-alpha(openai)';
 const beta = 'model-beta(anthropic)';
@@ -9,23 +9,16 @@ async function openDemo(page: Page, query = '') {
   await expect(page.locator('[data-demo-composer="left"]')).toBeVisible();
 }
 
-async function openPicker(page: Page, pane = 'left', reasoning = false) {
+async function openPicker(page: Page, pane = 'left') {
   await page
     .locator(`[data-demo-composer="${pane}"] [data-web-shell-model-button]`)
     .click();
-  if (reasoning) {
-    await expect(page.locator('[data-demo-header]')).toHaveCount(0);
-    await page.locator('[data-web-shell-model-submenu-trigger]').click();
-    await expect(
-      page.locator('[data-web-shell-model-submenu] [data-demo-header]'),
-    ).toBeVisible();
-  }
   await expect(page.locator(`[data-demo-header="${pane}"]`)).toBeVisible();
 }
 
 function row(page: Page, id: string) {
   return page.locator(
-    `[data-web-shell-toolbar-popover][data-state="open"] [data-model-id="${id}"]`,
+    `[data-web-shell-toolbar-popover][data-state="open"] [data-model-id="${id}"], [data-web-shell-model-sheet] [data-model-id="${id}"]`,
   );
 }
 
@@ -54,7 +47,9 @@ test('mounts host content and follows each composer current model', async ({
   );
   const leftComposerId = await leftHeader.getAttribute('data-composer-id');
   await expect(row(page, alpha)).toContainText('Example Alpha');
-  await expect(row(page, alpha)).toContainText('Special rate');
+  await expect(
+    row(page, alpha).locator('[data-web-shell-model-new]'),
+  ).toHaveText('New');
   await expect(row(page, alpha)).toContainText('0.5×');
   await expect(row(page, gamma)).toHaveAttribute('aria-disabled', 'true');
   const mounted = (await stats(page)).mounts;
@@ -91,7 +86,7 @@ for (const query of ['', '?reasoning=1', '?reasoning=1&shadow=1&theme=light']) {
     page,
   }, testInfo) => {
     await openDemo(page, query);
-    await openPicker(page, 'left', query.includes('reasoning=1'));
+    await openPicker(page);
     await row(page, alpha).focus();
     const overlay = page.locator(
       `[data-demo-overlay="${alpha}"][data-demo-pane="left"]`,
@@ -129,7 +124,7 @@ for (const query of ['', '?reasoning=1', '?reasoning=1&shadow=1&theme=light']) {
 test('disposes filtered rows and mounts fresh content on reopening', async ({
   page,
 }) => {
-  await openDemo(page);
+  await openDemo(page, '?manyModels=1');
   await openPicker(page);
   const before = await stats(page);
   await page.getByRole('searchbox').fill('Beta');
@@ -167,6 +162,87 @@ for (const failure of ['decline', 'throw']) {
   });
 }
 
+test('keeps search and effort fixed while scrolling the desktop list @smoke', async ({
+  page,
+}) => {
+  await openDemo(page, '?reasoning=1&manyModels=1');
+  await openPicker(page);
+  const search = page.getByRole('searchbox', { name: 'Search models' });
+  const effort = page.locator('[data-web-shell-model-submenu-trigger]');
+  await expect(search).toBeFocused();
+  await expect(effort).toBeVisible();
+  const last = row(page, gamma);
+  await expect(last).not.toBeInViewport();
+  await expect(page.locator('[data-web-shell-model-picker]')).toHaveCSS(
+    'transform',
+    'none',
+  );
+  const top = await search.boundingBox();
+  const bottom = await effort.boundingBox();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(row(page, alpha)).not.toBeInViewport();
+  expect(await search.boundingBox()).toEqual(top);
+  expect(await effort.boundingBox()).toEqual(bottom);
+  await search.fill('Beta');
+  await expect(search).toBeVisible();
+  await expect(row(page, beta)).toBeInViewport();
+  await expect(effort).toBeVisible();
+});
+
+for (const { height, tallHeader, withoutReasoning } of [
+  { height: 813 },
+  { height: 420 },
+  { height: 420, tallHeader: true },
+  { height: 420, tallHeader: true, withoutReasoning: true },
+]) {
+  test(`scrolls inside the 506 × ${height} model sheet${withoutReasoning ? ' without reasoning' : ''}${tallHeader ? ' with a tall host header' : ''}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 506, height });
+    await openDemo(
+      page,
+      `?reasoning=${withoutReasoning ? '0' : '1'}&manyModels=1${tallHeader ? '&tallHeader=1' : ''}`,
+    );
+    await openPicker(page);
+
+    const panel = page.locator('[data-web-shell-model-sheet-list]');
+    const last = row(page, gamma);
+    await expect(row(page, beta)).toHaveAccessibleDescription(
+      'Special rate of 0.5×.',
+    );
+    expect(
+      await panel.evaluate(
+        (element) => element.scrollHeight - element.clientHeight,
+      ),
+    ).toBe(0);
+    await expect(last).not.toBeInViewport();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(panel.getByRole('searchbox')).toBeInViewport({ ratio: 1 });
+    await expect(panel.locator('[data-demo-header]')).not.toBeInViewport();
+  });
+}
+
+test.describe('short touch viewport', () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 506, height: 420 },
+  });
+
+  test('keeps the model search touch target at least 44 px', async ({
+    page,
+  }) => {
+    await openDemo(page, '?reasoning=1&manyModels=1');
+    await openPicker(page);
+
+    expect(
+      (await page.getByRole('searchbox').boundingBox())!.height,
+    ).toBeGreaterThanOrEqual(44);
+  });
+});
+
 test('lets a touch host consume a row click before selection', async ({
   browser,
   baseURL,
@@ -185,7 +261,9 @@ test('lets a touch host consume a row click before selection', async ({
   await expect(overlay).toBeVisible();
   await expect(page.locator('[data-demo-header="left"]')).toBeVisible();
   expect((await stats(page)).leftSelections).toBe(0);
-  await overlay.getByRole('button', { name: 'Read model details' }).tap();
+  // The modal sheet hides host overlays from the accessibility tree; this
+  // touch case intentionally verifies their pointer interaction only.
+  await overlay.locator('button').tap();
   await expect.poll(async () => (await stats(page)).actions).toBe(1);
   expect((await stats(page)).leftSelections).toBe(0);
   await expect(page.locator('[data-demo-header="left"]')).toBeVisible();

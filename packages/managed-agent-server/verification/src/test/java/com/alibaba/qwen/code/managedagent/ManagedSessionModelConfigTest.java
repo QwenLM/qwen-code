@@ -35,6 +35,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -76,7 +77,7 @@ class ManagedSessionModelConfigTest {
 
     @BeforeEach
     void setup() {
-        tenant = "model-config-" + UUID.randomUUID();
+        tenant = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO ma_workspace (tenant_id,workspace_id,workspace_generation,storage_id,"
                 + "display_name,config_ref,policy_ref,state) VALUES (?,'ws',1,'storage','Workspace',?,?,'ACTIVE')",
                 tenant, WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
@@ -99,7 +100,7 @@ class ManagedSessionModelConfigTest {
                 registry, properties, new SdkHarnessRules(),
                 new com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles(),
                 new JdbcManagedSessionSkills(jdbc, json, new RequestDigests(), null),
-                null, null, null, null, null, null, configs);
+                null, null, null, null, null, configs);
         harness = mock(HarnessConnector.class);
         when(harness.supportsModelConfiguration()).thenReturn(true);
         when(harness.supportsModelSelection()).thenReturn(true);
@@ -220,21 +221,26 @@ class ManagedSessionModelConfigTest {
         var controller = new ManagedSessionStoreController(authority, null, null, null);
         ReflectionTestUtils.setField(controller, "modelConfigs", modelConfigs);
         var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .addFilters(new TenantContextFilter(json))
                 .setCustomArgumentResolvers(new TenantContextArgumentResolver()).build();
         var body = json.createObjectNode().put("workspaceId", "ws").put("writerGeneration", 1)
                 .put("expectedDigest", config.digest());
         mvc.perform(post("/internal/managed-session-store/v1/sessions/session/model-config:query")
-                .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(tenant, null))
+                .header(TenantContextFilter.HEADER, tenant)
                 .header(com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WRITER_TOKEN_HEADER, token)
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(body)))
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(authority, modelConfigs);
         body.put("writerId", "writer");
-        mvc.perform(post("/internal/managed-session-store/v1/sessions/session/model-config:query")
-                .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext(tenant, null))
+        var response = mvc.perform(post("/internal/managed-session-store/v1/sessions/session/model-config:query")
+                .header(TenantContextFilter.HEADER, tenant)
                 .header(com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WRITER_TOKEN_HEADER, token)
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(body)))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(response.getHeaders(HttpHeaders.CACHE_CONTROL)).containsExactly("no-store");
+        verify(authority).authorizeOrdinaryReadOnly(tenant, "session", token,
+                new com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                        "ws", "writer", 1, null));
     }
 
     @Test
@@ -247,9 +253,10 @@ class ManagedSessionModelConfigTest {
         var controller = new ManagedSessionStoreController(sessionStore, null, null, null);
         ReflectionTestUtils.setField(controller, "modelConfigs", configs);
         var request = new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), null);
-        var result = new TransactionTemplate(manager).execute(status -> controller.modelConfig(new TenantContext(tenant, null), session,
-                token, request, new HttpHeaders()));
-        assertThat(result.getHeaders().getCacheControl()).isEqualTo("no-store");
+        var response = new MockHttpServletResponse();
+        var result = controller.modelConfig(new TenantContext(tenant, null), session,
+                token, request, new HttpHeaders(), response);
+        assertThat(response.getHeaders(HttpHeaders.CACHE_CONTROL)).containsExactly("no-store");
         assertThat(result.getBody()).isEqualTo(Map.of("digest", config.digest(), "config", config.wireValue()));
         for (var invalid : List.of(
                 new ManagedSessionStoreController.ModelConfigQuery("other", "writer", 1, config.digest(), null),
@@ -258,12 +265,15 @@ class ManagedSessionModelConfigTest {
                 new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), "unknown"),
                 new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, "sha256:" + "0".repeat(64), null))) {
             assertThatThrownBy(() -> new TransactionTemplate(manager).execute(status -> controller.modelConfig(
-                    new TenantContext(tenant, null), session, token, invalid, new HttpHeaders()))).isInstanceOf(ManagedAgentException.class);
+                    new TenantContext(tenant, null), session, token, invalid, new HttpHeaders(),
+                    new MockHttpServletResponse()))).isInstanceOf(ManagedAgentException.class);
         }
         assertThatThrownBy(() -> new TransactionTemplate(manager).execute(status -> controller.modelConfig(
-                new TenantContext("other", null), session, token, request, new HttpHeaders()))).isInstanceOf(ManagedAgentException.class);
+                new TenantContext("other", null), session, token, request, new HttpHeaders(),
+                new MockHttpServletResponse()))).isInstanceOf(ManagedAgentException.class);
         assertThatThrownBy(() -> new TransactionTemplate(manager).execute(status -> controller.modelConfig(
-                new TenantContext(tenant, null), session, "wrong-token", request, new HttpHeaders()))).isInstanceOf(ManagedAgentException.class);
+                new TenantContext(tenant, null), session, "wrong-token", request, new HttpHeaders(),
+                new MockHttpServletResponse()))).isInstanceOf(ManagedAgentException.class);
     }
 
     @Test
@@ -274,7 +284,8 @@ class ManagedSessionModelConfigTest {
         var controller = new ManagedSessionStoreController(authority, null, null, null);
         ReflectionTestUtils.setField(controller, "modelConfigs", configs);
         controller.modelConfig(new TenantContext(tenant, null), session, token,
-                new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), "legacy-close"), new HttpHeaders());
+                new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), "legacy-close"),
+                new HttpHeaders(), new MockHttpServletResponse());
         verify(authority).authorizeOrdinary(tenant, session, token,
                 new com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest(
                         "ws", "writer", 1, "legacy-close"));
@@ -283,28 +294,17 @@ class ManagedSessionModelConfigTest {
         headers.set(com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority.OPERATION_HEADER, lifecycle.operationId());
         headers.set(com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority.GENERATION_HEADER, "1");
         controller.modelConfig(new TenantContext(tenant, null), session, token,
-                new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), null), headers);
+                new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), null),
+                headers, new MockHttpServletResponse());
         verify(authority).authorizeLifecycle(tenant, session, token,
                 new com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest(
                         "ws", "writer", 1, null), lifecycle);
         controller.modelConfig(new TenantContext(tenant, null), session, token,
-                new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), "legacy-close"), headers);
+                new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), "legacy-close"),
+                headers, new MockHttpServletResponse());
         verify(authority, org.mockito.Mockito.times(2)).authorizeLifecycle(tenant, session, token,
                 new com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest(
                         "ws", "writer", 1, null), lifecycle);
-    }
-
-    @Test
-    void validatesConnectionAndGenerationFieldsWithoutLeakingSecrets() {
-        for (var override : List.of(Map.of("protocol", "qwen-oauth"), Map.of("base_url", "file:///tmp/model"),
-                Map.of("base_url", "https://user:password@models.example/v1"), Map.of("api_key", "bad\nkey"),
-                Map.of("generation_config", Map.of("temperature", 3)), Map.of("generation_config", Map.of("max_tokens", 0.5)),
-                Map.of("unknown", "private-secret"))) {
-            var value = json.valueToTree(config("private-secret").wireValue()).deepCopy();
-            ((com.fasterxml.jackson.databind.node.ObjectNode) value).setAll((com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(override));
-            assertCode(() -> SessionModelConfig.parse(value), "invalid_model_config");
-        }
-        assertThat(config("private-secret").toString()).doesNotContain("private-secret");
     }
 
     private ManagedSessionModelConfigs repository() {

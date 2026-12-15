@@ -14,6 +14,7 @@ import { WEB_SHELL_MAX_TRANSCRIPT_BLOCKS } from '../../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../../hooks/useAnimationFrameTranscriptBlocks';
 import { useMessagesFromBlocks } from '../../hooks/useMessages';
 import { useSessionArtifacts } from '../../hooks/useSessionArtifacts';
+import { ReportedArtifactRegistration } from '../ReportedArtifactRegistration';
 import { useI18n } from '../../i18n';
 import {
   SubagentDetailsProvider,
@@ -21,7 +22,10 @@ import {
 } from '../../subagentDetailsContext';
 import { MessageList } from '../MessageList';
 import { getAgentDescription } from '../messages/toolFormatting';
-import { Badge } from '../ui/badge';
+import { TaskStatusActions } from '../../tasks-core/TaskStatusActions';
+import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
+import { TaskStopButton } from '../../tasks-core/TaskStopButton';
+import { normalizeTaskStatus } from '../../tasks-core/task-status';
 import type { TurnOutputOpenRequest } from './TurnOutputs';
 import {
   getArtifactsByTurn,
@@ -101,15 +105,12 @@ export function findSubagentRootTool(
 }
 
 function statusLabel(status: string, t: ReturnType<typeof useI18n>['t']) {
-  switch (status) {
+  switch (normalizeTaskStatus(status)) {
     case 'completed':
-    case 'success':
       return t('subagent.completed');
     case 'failed':
-    case 'error':
       return t('subagent.failed');
     case 'cancelled':
-    case 'canceled':
       return t('subagent.cancelled');
     case 'paused':
       return t('subagent.paused');
@@ -142,7 +143,7 @@ function SubagentDetailContent({
   const connection = useConnection();
   const { blocks, blockChangeSummary } = useAnimationFrameTranscriptSnapshot();
   const messages = useMessagesFromBlocks(t, blocks, blockChangeSummary);
-  const { artifacts } = useSessionArtifacts();
+  const { artifacts, hydrated, refresh } = useSessionArtifacts();
   const artifactsByTurn = useMemo(
     () =>
       getArtifactsByTurn(messages, artifacts, connection.workspaceCwd || ''),
@@ -164,8 +165,7 @@ function SubagentDetailContent({
     () => getSubagentMetrics(rootTool, resolution),
     [resolution, rootTool],
   );
-  const isRunning =
-    metrics.status === 'running' || metrics.status === 'in_progress';
+  const isRunning = normalizeTaskStatus(metrics.status) === 'running';
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
 
@@ -251,30 +251,31 @@ function SubagentDetailContent({
 
   return (
     <div className={styles.detail}>
+      {/* The detail view runs under its own DaemonSessionProvider for the
+          subagent session; App's registration mount only covers the main
+          session, so register this session's reported artifacts here. */}
+      <ReportedArtifactRegistration
+        registered={artifacts}
+        hydrated={hydrated}
+        refresh={refresh}
+      />
       <div className={styles.overview}>
         <div className={styles.descriptionRow}>
           {description && (
             <div className={styles.description}>{description}</div>
           )}
-          <div className={styles.statusActions}>
-            <Badge
-              variant="outline"
-              className={styles.statusTag}
-              data-status={metrics.status}
-            >
-              {statusLabel(metrics.status, t)}
-            </Badge>
+          <TaskStatusActions>
+            <TaskStatusBadge
+              status={metrics.status}
+              label={statusLabel(metrics.status, t)}
+            />
             {isRunning && onStop && (
-              <button
-                type="button"
-                className={styles.stopButton}
-                disabled={stopping}
+              <TaskStopButton
+                busy={stopping}
                 onClick={() => void handleStop()}
-              >
-                {stopping ? t('common.loading') : t('tasks.action.stop')}
-              </button>
+              />
             )}
-          </div>
+          </TaskStatusActions>
         </div>
         {stopError && <div className={styles.stopError}>{stopError}</div>}
       </div>

@@ -24,6 +24,7 @@ export interface HostedActionQuestion {
     readonly id: string;
     readonly label: string;
     readonly description: string;
+    readonly recommended?: boolean;
   }>;
 }
 
@@ -36,7 +37,7 @@ export interface HostedQuestionAnswer {
 export const HOSTED_USER_QUESTION_TOOL: FunctionDeclaration = {
   name: 'ask_user_question',
   description:
-    'Ask the user to clarify requirements or choose an approach. Use this tool as the only call in its batch and wait for the answer. Users can always enter custom text. Put a recommended choice first with "(Recommended)" in its label. In Plan mode, use exit_plan_mode for approval of the finished plan.',
+    'Ask the user to clarify requirements or choose an approach. Use this tool as the only call in its batch and wait for the answer. Users can always enter custom text. Put a recommended choice first with recommended: true (do not append "(Recommended)" to its label; the UI localizes it). Write questions, headers, option labels, and descriptions in the user\'s language. In Plan mode, use exit_plan_mode for approval of the finished plan.',
   parametersJsonSchema: {
     type: 'object',
     properties: {
@@ -62,6 +63,7 @@ export const HOSTED_USER_QUESTION_TOOL: FunctionDeclaration = {
                     minLength: 1,
                     maxLength: 1024,
                   },
+                  recommended: { type: 'boolean' },
                 },
                 required: ['label', 'description'],
                 additionalProperties: false,
@@ -153,11 +155,17 @@ export function hostedQuestions(input: unknown): HostedActionQuestion[] {
       multiple: question['multiSelect'] === true,
       allowText: true,
       options: options.map((value, optionIndex) => {
-        const option = object(value, ['label', 'description']);
+        const option = object(value, ['label', 'description'], ['recommended']);
+        if (
+          Object.hasOwn(option, 'recommended') &&
+          typeof option['recommended'] !== 'boolean'
+        )
+          throw new HostedQuestionInputError('recommended must be a boolean.');
         return {
           id: `q${index + 1}o${optionIndex + 1}`,
           label: text(option['label'], 256),
           description: text(option['description'], 1024),
+          ...(option['recommended'] === true ? { recommended: true } : {}),
         };
       }),
     };
@@ -191,9 +199,20 @@ export function assertHostedQuestions(
     )
       throw new HostedQuestionInputError('Invalid saved question shape.');
     for (const [optionIndex, value] of options.entries()) {
-      const option = object(value, ['id', 'label', 'description']);
+      const option = object(
+        value,
+        ['id', 'label', 'description'],
+        ['recommended'],
+      );
       if (option['id'] !== `q${index + 1}o${optionIndex + 1}`)
         throw new HostedQuestionInputError('Invalid saved option ID.');
+      if (
+        Object.hasOwn(option, 'recommended') &&
+        option['recommended'] !== true
+      )
+        throw new HostedQuestionInputError(
+          'Invalid saved option recommended flag.',
+        );
       text(option['label'], 256);
       text(option['description'], 1024);
     }

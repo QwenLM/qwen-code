@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.artifact;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ManagedArtifactPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactAccess;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
@@ -11,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
 import com.alibaba.qwen.code.managedagent.repository.ManagedToolResultStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedToolResultStore.Artifact;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,6 +21,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpRange;
 import org.springframework.stereotype.Service;
 
@@ -26,8 +29,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.regex.Pattern;
 
@@ -42,21 +47,30 @@ public class ManagedArtifactService {
     private final ManagedToolResultStore results;
     private final ManagedArtifactReader reader;
     private final ManagedArtifactPolicy policy;
+    private final ManagedWorkspaceRegistry workspaces;
     private final ManagedAgentSettings.Artifacts settings;
     private final Semaphore readers;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public ManagedArtifactService(ManagedAgentService sessions, ManagedToolResultStore results,
-            ManagedArtifactReader reader, ManagedArtifactPolicy policy, ManagedAgentSettings properties) {
+            ManagedArtifactReader reader, ManagedArtifactPolicy policy, ManagedAgentSettings properties,
+            ManagedWorkspaceRegistry workspaces) {
         this.sessions = sessions;
         this.results = results;
         this.reader = reader;
         this.policy = policy;
+        this.workspaces = workspaces;
         this.settings = properties.getArtifacts();
         if (settings.getMaxConcurrentReads() < 1 || settings.getReadTimeout() == null
                 || settings.getReadTimeout().isNegative() || settings.getReadTimeout().isZero()) {
             throw new IllegalArgumentException("Artifact reader limits must be positive");
         }
         readers = new Semaphore(settings.getMaxConcurrentReads());
+    }
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     public ToolResultResponse result(TenantContext tenant, String sessionId, String itemId) {
@@ -137,6 +151,69 @@ public class ManagedArtifactService {
         }
         return new WebShellPage<>(page.artifacts().stream().map(a -> view(a,
                 availability.get(a.descriptor().path("id").asText()), sessionRead)).toList(), next, page.hasMore());
+    }
+
+    public WebShellPage<ArtifactResponse> workspacePage(TenantContext tenant, String workspaceId,
+            String cursor, int limit) {
+        String actor = tenant.requireActorId();
+        if (!workspaces.canRead(tenant.tenantId(), actor, workspaceId)) {
+            throw workspaceNotFound();
+        }
+        if (!settings.isEnabled() || !reader.supported()) {
+            throw notFound();
+        }
+        if (limit < 1 || limit > 100) {
+            throw badRequest("invalid_limit", "Limit must be between 1 and 100.");
+        }
+        Long watermark = null;
+        Long before = null;
+        if (StringUtils.isNotBlank(cursor)) {
+            try {
+                if (cursor.length() > 2048) {
+                    throw new IllegalArgumentException();
+                }
+                var decoded = JSON.readTree(Base64.getUrlDecoder().decode(cursor));
+                if (decoded.size() != 6 || decoded.path("v").asInt() != 1
+                        || !tenant.tenantId().equals(decoded.path("tenant").asText())
+                        || !actor.equals(decoded.path("actor").asText())
+                        || !workspaceId.equals(decoded.path("workspace").asText())
+                        || !decoded.path("watermark").canConvertToLong()
+                        || !decoded.path("before").canConvertToLong()) {
+                    throw new IllegalArgumentException();
+                }
+                watermark = decoded.path("watermark").longValue();
+                before = decoded.path("before").longValue();
+                if (watermark < 0 || before < 0 || before > watermark) {
+                    throw new IllegalArgumentException();
+                }
+            } catch (IOException | IllegalArgumentException error) {
+                throw badRequest("invalid_cursor", "Workspace artifact cursor is invalid.");
+            }
+        }
+        var page = results.listWorkspaceArtifacts(tenant.tenantId(),
+                ManagedWorkspaceRegistry.actorKey(tenant.tenantId(), actor), workspaceId,
+                watermark, before, limit);
+        String next = null;
+        if (page.hasMore()) {
+            var position = JSON.createObjectNode().put("v", 1).put("tenant", tenant.tenantId())
+                    .put("actor", actor).put("workspace", workspaceId)
+                    .put("watermark", page.watermark()).put("before", page.lastId());
+            next = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    position.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        Map<String, Boolean> sessionRead = new HashMap<>();
+        for (Artifact artifact : page.artifacts()) {
+            sessionRead.computeIfAbsent(artifact.source().sessionId(),
+                    session -> policy.readOriginal(tenant.tenantId(), actor, workspaceId, session));
+        }
+        var availability = reader.availability(page.artifacts());
+        if (availability.containsValue(false)
+                && !workspaces.canRead(tenant.tenantId(), actor, workspaceId)) {
+            throw workspaceNotFound();
+        }
+        return new WebShellPage<>(page.artifacts().stream().map(a -> view(a,
+                availability.get(a.descriptor().path("id").asText()),
+                sessionRead.get(a.source().sessionId()))).toList(), next, page.hasMore());
     }
 
     private ArtifactResponse view(TenantContext tenant, SessionRecord session, Artifact artifact) {
@@ -235,59 +312,76 @@ public class ManagedArtifactService {
             long timeout = settings.getReadTimeout().toNanos();
             long revalidation = settings.getReadRevalidationInterval()
                     .toNanos();
-            try (var lease = reader.lease(artifact)) {
-                // Access was verified before streaming; re-verify at most once
-                // per revalidation window instead of on every chunk. MIN_VALUE,
-                // not 0: nanoTime may be negative, and the first guard call must
-                // always re-verify.
-                long[] nextAccessCheck = {Long.MIN_VALUE};
-                Runnable guard = () -> {
-                    long now = System.nanoTime();
-                    if (now - started > timeout) {
-                        throw unavailable();
-                    }
-                    if (now >= nextAccessCheck[0]) {
-                        requireContentAccess(tenant, artifact);
-                        nextAccessCheck[0] = now + revalidation;
-                    }
-                };
-                if (selection.partial()) {
-                    byte[] bytes = reader.readRange(artifact, selection.offset(), (int) selection.length(), lease, guard);
-                    lease.check();
-                    guard.run();
-                    headers(response, artifact, etag, selection, size);
-                    response.getOutputStream().write(bytes);
-                    sent = bytes.length;
-                } else {
-                    try (var input = reader.open(artifact, lease, guard)) {
-                        byte[] buffer = new byte[64 * 1024];
-                        int count = input.read(buffer);
+            try (var span = tracer.spanBuilder("managed_agent.artifact.read")
+                    .kind(ManagedTracer.SpanKind.INTERNAL)
+                    .attribute("managed_agent.artifact_id", artifactId)
+                    .attribute("managed_agent.publication_id", StringUtils.trimToNull(artifact.publicationId()))
+                    .attribute("managed_agent.tenant_id", tenant.tenantId())
+                    .attribute("session.id", sessionId)
+                    .start()) {
+                try (var lease = reader.lease(artifact)) {
+                    // Access was verified before streaming; re-verify at most once
+                    // per revalidation window instead of on every chunk. MIN_VALUE,
+                    // not 0: nanoTime may be negative, and the first guard call must
+                    // always re-verify.
+                    long[] nextAccessCheck = {Long.MIN_VALUE};
+                    Runnable guard = () -> {
+                        long now = System.nanoTime();
+                        if (now - started > timeout) {
+                            throw unavailable();
+                        }
+                        if (now >= nextAccessCheck[0]) {
+                            requireContentAccess(tenant, artifact);
+                            nextAccessCheck[0] = now + revalidation;
+                        }
+                    };
+                    if (selection.partial()) {
+                        byte[] bytes = reader.readRange(artifact, selection.offset(), (int) selection.length(), lease, guard);
                         lease.check();
                         guard.run();
                         headers(response, artifact, etag, selection, size);
-                        response.flushBuffer();
-                        while (count != -1) {
+                        response.getOutputStream().write(bytes);
+                        sent = bytes.length;
+                    } else {
+                        try (var input = reader.open(artifact, lease, guard)) {
+                            byte[] buffer = new byte[64 * 1024];
+                            int count = input.read(buffer);
                             lease.check();
                             guard.run();
-                            response.getOutputStream().write(buffer, 0, count);
-                            sent += count;
-                            count = input.read(buffer);
+                            headers(response, artifact, etag, selection, size);
+                            response.flushBuffer();
+                            while (count != -1) {
+                                lease.check();
+                                guard.run();
+                                response.getOutputStream().write(buffer, 0, count);
+                                sent += count;
+                                count = input.read(buffer);
+                            }
                         }
                     }
-                }
-            } catch (RuntimeException error) {
-                if (response.isCommitted()) {
-                    throw new IOException("Artifact stream interrupted", error);
-                }
-                if (error instanceof ManagedAgentException api) {
-                    if ("tool_output_session_retired".equals(api.getCode())
-                            || "tool_output_read_expired".equals(api.getCode())) {
-                        session(tenant, sessionId);
-                        throw unavailable();
+                } catch (IOException error) {
+                    span.setError(error.getClass().getSimpleName(), null);
+                    throw error;
+                } catch (RuntimeException error) {
+                    span.setError(error.getClass().getSimpleName(), null);
+                    if (response.isCommitted()) {
+                        throw new IOException("Artifact stream interrupted", error);
                     }
-                    throw api;
+                    if (error instanceof ManagedAgentException api) {
+                        if ("tool_output_session_retired".equals(api.getCode())
+                                || "tool_output_read_expired".equals(api.getCode())) {
+                            session(tenant, sessionId);
+                            throw unavailable();
+                        }
+                        throw api;
+                    }
+                    throw unavailable();
+                } catch (Error error) {
+                    span.setError(error.getClass().getSimpleName(), null);
+                    throw error;
+                } finally {
+                    span.setAttribute("managed_agent.byte_length", sent);
                 }
-                throw unavailable();
             }
             outcome = "completed";
         } finally {
@@ -371,6 +465,10 @@ public class ManagedArtifactService {
 
     private static ManagedAgentException notFound() {
         return new ManagedAgentException(404, "artifact_not_found", "The resource was not found.");
+    }
+
+    private static ManagedAgentException workspaceNotFound() {
+        return new ManagedAgentException(404, "workspace_not_found", "Workspace not found.");
     }
 
     private static ManagedAgentException unavailable() {

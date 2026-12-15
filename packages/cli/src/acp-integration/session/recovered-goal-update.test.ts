@@ -5,12 +5,12 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import {
-  GoalPersistenceUnavailableError,
-  type ChatRecord,
-  type GoalRuntime,
-  type GoalSnapshotV2,
+import type {
+  ChatRecord,
+  GoalRuntime,
+  GoalSnapshotV2,
 } from '@qwen-code/qwen-code-core';
+import { GoalPersistenceUnavailableError } from '@qwen-code/qwen-code-core/goals/goal-runtime.js';
 import {
   LEGACY_GOAL_REASON,
   renderPreparedGoalUpdate,
