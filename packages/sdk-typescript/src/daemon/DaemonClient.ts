@@ -744,6 +744,8 @@ export interface CreateSessionRequest {
   approvalMode?: string;
   /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
   planMode?: boolean;
+  /** Per-session automatic memory policy ('default' or 'off'). */
+  automaticMemory?: 'default' | 'off';
   /** Immutable creator attribution stored with a newly created session. */
   sourceType?: string;
   /** Optional source-specific identifier. Requires `sourceType`. */
@@ -3677,6 +3679,9 @@ export class DaemonClient {
     if (req.sourceType !== undefined || req.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
+    if (req.automaticMemory !== undefined) {
+      await this.requireCapability('session_automatic_memory_opt_out');
+    }
     // Omitting `cwd` lets the daemon fall back to its
     // primary workspace. JSON.stringify strips `undefined` values, so
     // `cwd: undefined` becomes "no `cwd` key" on the wire — and the
@@ -3714,6 +3719,9 @@ export class DaemonClient {
             ? { approvalMode: req.approvalMode }
             : {}),
           ...(req.planMode !== undefined ? { planMode: req.planMode } : {}),
+          ...(req.automaticMemory !== undefined
+            ? { automaticMemory: req.automaticMemory }
+            : {}),
           ...(req.sourceType !== undefined
             ? { sourceType: req.sourceType }
             : {}),
