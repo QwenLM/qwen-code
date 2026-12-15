@@ -1724,8 +1724,8 @@ describe('SettingsMessage user-scope editing', () => {
       container.querySelectorAll<HTMLButtonElement>(
         '[data-slot="collapsible-trigger"]',
       ),
-    ).find((button) => button.textContent?.includes('Advanced settings'));
-    expect(advanced?.textContent).toContain('Advanced settings');
+    ).find((button) => button.textContent?.trim() === 'Advanced settings');
+    expect(advanced).toBeDefined();
     expect(container.textContent).not.toContain('Model Fallbacks');
     act(() => advanced?.click());
     expect(container.textContent).toContain('Model Fallbacks');

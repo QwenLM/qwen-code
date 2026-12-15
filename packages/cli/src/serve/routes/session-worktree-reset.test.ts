@@ -692,7 +692,10 @@ describe('POST /session/:id/worktree-reset', () => {
 
     expect(archiveMocks.deleteDaemonSessionIfOrphan).toHaveBeenCalledTimes(1);
     expect(archiveMocks.deleteDaemonSessionIfOrphan).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: crashedId }),
+      expect.objectContaining({
+        sessionId: crashedId,
+        runtimeWorkspaceCwd: fixture.workspaceDir,
+      }),
     );
     expect(await fixture.readSidecar(crashedId)).toEqual({
       state: 'missing',
@@ -764,7 +767,10 @@ describe('POST /session/:id/worktree-reset', () => {
 
     expect(archiveMocks.deleteDaemonSessionIfOrphan).toHaveBeenCalledTimes(1);
     expect(archiveMocks.deleteDaemonSessionIfOrphan).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: crashedId }),
+      expect.objectContaining({
+        sessionId: crashedId,
+        runtimeWorkspaceCwd: fixture.workspaceDir,
+      }),
     );
     expect(await fixture.readSidecar(crashedId)).toEqual({ state: 'missing' });
     await expectMarkerOwner(fixture, newId);

@@ -335,7 +335,23 @@ import {
   isTaskInProgress,
   type EnvironmentAgentTask,
 } from './components/panels/EnvironmentPanel';
-import { LiveMonitorGrid } from './components/monitor/LiveMonitorGrid';
+import {
+  AgentsManagerPage,
+  ChannelEventsPage,
+  ChannelsManagerPage,
+  DaemonConnectionsSettings,
+  DaemonStatusDialog,
+  ExtensionsManagerPage,
+  LiveMonitorGrid,
+  ManagedMcpManagerPage,
+  ManagedSessionsPage,
+  McpManagerPage,
+  PluginManagerPage,
+  SessionOverviewPanel,
+  SkillsManagerPage,
+  SplitView,
+  WorkspacesOverviewPanel,
+} from './components/LazyPages';
 import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
@@ -371,7 +387,6 @@ import {
 } from './components/dialogs/ModelDialog';
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
-import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
 import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
 import type {
   ManagedSidebarHostFilters,
@@ -389,7 +404,6 @@ import {
   managedSelectionFromUrl,
   saveManagedSelection,
 } from './components/managed/managed-session-storage';
-import { AgentsManagerPage } from './components/agents/AgentsManagerPage';
 import {
   createRecordedMentionTextsKeySelector,
   useAgentChatEntry,
@@ -409,19 +423,12 @@ import {
   BranchSessionDialog,
   type BranchSessionIsolation,
 } from './components/dialogs/BranchSessionDialog';
-import { SkillsManagerPage } from './components/skills/SkillsManagerPage';
-import {
-  DaemonConnectionsSettings,
-  DaemonStatusDialog,
-} from './components/dialogs/DaemonStatusDialog';
-import { SessionOverviewPanel } from './components/SessionOverviewPanel';
 import { EventInboxPanel } from './components/event-inbox/EventInboxPanel';
 import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
 import { trajectoryTabId } from './trajectory/trajectory-navigation';
 import { useAppTrajectoryNavigation } from './trajectory/useAppTrajectoryNavigation';
 import { resolveHeaderCompactActions } from './sidebar-core/compact-actions';
-import { WorkspacesOverviewPanel } from './components/workspaces/WorkspacesOverviewPanel';
 import { WorkspaceLocation } from './components/workspaces/WorkspaceLocation';
 import {
   useDaemonTargetOptional,
@@ -432,7 +439,6 @@ import {
   useFanoutOrigins,
   useHostFanout,
 } from './config/host-fanout';
-import { SplitView } from './components/SplitView';
 import { AutoRecapHint } from './components/composer/AutoRecapHint';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import {
@@ -535,10 +541,6 @@ import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
 } from './utils/pr-command';
-import { ExtensionsManagerPage } from './components/extensions/ExtensionsManagerPage';
-import { PluginManagerPage } from './components/plugins/PluginManagerPage';
-import { ChannelsManagerPage } from './components/channels/ChannelsManagerPage';
-import { ChannelEventsPage } from './components/channels/ChannelEventsPage';
 import { ShadowDomBoundary } from './components/ShadowDomBoundary';
 import {
   McpAppHostContext,
@@ -778,8 +780,6 @@ import {
   type StatusInfo,
 } from './components/messages/StatusMessage';
 import type { SerializedMcpStatusMessage } from './components/messages/McpStatusMessage';
-import { McpManagerPage } from './components/mcp/McpManagerPage';
-import { ManagedMcpManagerPage } from './components/managed/ManagedMcpManagerPage';
 import { BtwMessage } from './components/messages/BtwMessage';
 import {
   createAndAttachSessionForPrompt,
@@ -13033,6 +13033,27 @@ export function App({
   const panelBackRef = useRef<HTMLButtonElement | null>(null);
   const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const pluginTabRef = useRef<HTMLButtonElement | null>(null);
+  const panelHasOwnHeader =
+    activePanel === 'extensions' ||
+    activePanel === 'mcp' ||
+    activePanel === 'skills' ||
+    activePanel === 'agents' ||
+    activePanel === 'plugins' ||
+    activePanel === 'channels' ||
+    activePanel === 'event-inbox' ||
+    activePanel === 'live' ||
+    activePanel === 'workspaces' ||
+    isCustomSidebarPageKey(activePanel);
+  const panelInitialFocusRef =
+    activePanel === 'plugins'
+      ? pluginTabRef
+      : activePanel === 'extensions' ||
+          activePanel === 'channels' ||
+          activePanel === 'event-inbox' ||
+          activePanel === 'live' ||
+          activePanel === 'workspaces'
+        ? panelHeadingRef
+        : undefined;
   const customPanelRef = useRef<HTMLDivElement | null>(null);
   const prevActivePanelRef = useRef(activePanel);
   const prevApprovalOverlayRef = useRef(approvalOverlayActive);
@@ -13046,22 +13067,8 @@ export function App({
         customPanelRef.current?.focus();
         return;
       }
-      if (
-        activePanel === 'extensions' ||
-        activePanel === 'channels' ||
-        activePanel === 'live' ||
-        // The Workspaces panel renders its own header; the generic Back
-        // button (panelBackRef) is excluded for it, so the fallback below
-        // would focus nothing.
-        activePanel === 'workspaces'
-      ) {
-        panelHeadingRef.current?.focus();
-        return;
-      }
-      if (activePanel === 'plugins') {
-        pluginTabRef.current?.focus();
-        return;
-      }
+      // Panels with their own header take focus when their content mounts.
+      if (panelInitialFocusRef) return;
       // Covers null→panel and panel→panel: the Back button lives outside the
       // keyed panel body so it survives a switch, but refocus explicitly rather
       // than depending on that DOM coincidence.
@@ -13083,7 +13090,12 @@ export function App({
       // panel focus effect self-contained instead of relying on that.)
       focusChatAfterNavigation();
     }
-  }, [activePanel, approvalOverlayActive, focusChatAfterNavigation]);
+  }, [
+    activePanel,
+    approvalOverlayActive,
+    focusChatAfterNavigation,
+    panelInitialFocusRef,
+  ]);
   // A pending approval (a gated tool call or an AskUserQuestion) renders its
   // overlay in the chat footer, which is hidden (display:none) while a panel is
   // shown. Left alone, the turn would hang behind Settings/Status with no
@@ -28546,6 +28558,8 @@ export function App({
                             session={activeHeaderPrSession}
                             label={headerPrLabel}
                             compact={false}
+                            standalone={connection.sessionContext?.kind === 'standalone'}
+                            capabilityFeatures={connection.capabilities?.features}
                             hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
                             onRefreshPr={headerPrRefreshAction}
@@ -28655,6 +28669,8 @@ export function App({
                                     session={headerPrSession}
                                     label={headerPrLabel}
                                     compact
+                                    standalone={connection.sessionContext?.kind === 'standalone'}
+                                    capabilityFeatures={connection.capabilities?.features}
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
                                     onRefreshPr={headerPrRefreshAction}
@@ -28801,16 +28817,7 @@ export function App({
                                       : t('sessionsOverview.title')
                   }
                 >
-                  {activePanel !== 'extensions' &&
-                    activePanel !== 'mcp' &&
-                    activePanel !== 'skills' &&
-                    activePanel !== 'agents' &&
-                    activePanel !== 'plugins' &&
-                    activePanel !== 'channels' &&
-                    activePanel !== 'event-inbox' &&
-                    activePanel !== 'live' &&
-                    activePanel !== 'workspaces' &&
-                    !isCustomSidebarPageKey(activePanel) && (
+                  {!panelHasOwnHeader && (
                     <div className={styles.panelHeader}>
                     <button
                       ref={panelBackRef}
@@ -28932,17 +28939,8 @@ export function App({
                         .filter(Boolean)
                         .join(' ')}
                       styles={shadowDomOptions.styles}
-                      initialFocusRef={
-                        activePanel === 'plugins'
-                          ? pluginTabRef
-                          : activePanel === 'extensions' ||
-                              activePanel === 'channels' ||
-                              activePanel === 'event-inbox' ||
-                              activePanel === 'live' ||
-                              activePanel === 'workspaces'
-                            ? panelHeadingRef
-                            : undefined
-                      }
+                      initialFocusRef={panelInitialFocusRef}
+                      onBack={panelHasOwnHeader ? returnToChat : undefined}
                     >
                       {activePanel === 'settings' ? (
                       (() => {
