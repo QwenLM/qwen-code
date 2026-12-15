@@ -687,13 +687,13 @@ describe('GitHubPrsContent', () => {
     expect(document.body.textContent).toContain('Fix the flaky test');
   });
 
-  it('hides refresh and omits the refresh flag when workspace_github_prs_refresh is absent', async () => {
+  it('hides the toolbar and omits the refresh flag on a legacy daemon', async () => {
     mockCapabilities.features = [];
     workspaceGitHubPullRequests
       .mockRejectedValueOnce({
         body: { code: 'github_prs_failed', error: 'boom' },
       })
-      .mockResolvedValueOnce(listPayload([pr()], true, Date.now()));
+      .mockResolvedValueOnce(listPayload([pr()], true));
 
     mount();
     await flush();
@@ -710,6 +710,9 @@ describe('GitHubPrsContent', () => {
     });
     expect(
       document.body.querySelector('[data-testid="github-prs-refresh"]'),
+    ).toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="github-prs-toolbar"]'),
     ).toBeNull();
     expect(document.body.textContent).toContain('Fix the flaky test');
   });

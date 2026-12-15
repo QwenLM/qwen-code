@@ -34,7 +34,7 @@ Web Shell already provides a Pull Requests tab inside `GitDialog` backed by `GET
 - Extend SDK `DaemonGitHubPullRequestList` with `fetchedAt?: number` and `workspaceGitHubPullRequests(options?: { refresh?: boolean; signal?: AbortSignal })`.
 - Add a focused `GitHubPrsToolbar` helper providing relative last-updated timestamp, manual refresh button (non-destructive refresh that keeps existing PRs visible), non-blocking refresh error banner with sanitized diagnostic text and retry, and initial error recovery with sanitized `error.body.error` diagnostics and retry.
 - Improve mobile narrow-screen (`max-width: 640px`) wrapping with 2-line PR title clamping and coarse-pointer (`pointer: coarse`) >= 44px touch targets.
-- Add an isolated, transcript-stubbed 5-locale i18n module (`workspace-prs-s1-messages.ts`) covering `en`, `zh-CN`, `zh-TW`, `ru`, and `ar` with zero byte impact on exported HTML transcript bundles.
+- Add an isolated, transcript-stubbed 5-locale i18n module (`workspace-prs-s1-messages.ts`) covering `en`, `zh-CN`, `zh-TW`, `ru`, and `ar` so locale copy stays out of exported HTML transcript bundles while keeping the document renderer within its size budget.
 
 ### Non-Goals & Orthogonal Boundaries
 
@@ -51,7 +51,7 @@ Web Shell already provides a Pull Requests tab inside `GitDialog` backed by `GET
 - Thin prop pass-through:
   - `WorkspaceDetailsTooltip`: add optional `onOpenPrs` to `gitActions` and pass to `BranchPickerPopover`.
   - `WorkspaceSection`: add optional `onOpenGitPrs?: (workspaceCwd: string) => void` and wire `gitActions.onOpenPrs`.
-  - `WebShellSidebar`: add optional `onOpenGitPrs?: (workspaceCwd: string) => void`, gate by `projectFeaturesEnabled && workspaceFeatures?.includes('workspace_github_prs')`, pass to `WorkspaceSection`, and wire `menuActions.openPullRequests` when `ws.trusted && realPath && !ws.ssh` (calling `onMobileClose?.()` when invoked from mobile drawer so the dialog opens cleanly).
+  - `WebShellSidebar`: add optional `onOpenGitPrs?: (workspaceCwd: string) => void`, gate by `projectFeaturesEnabled` plus `workspace_github_prs` on the workspace or connection capabilities, pass to `WorkspaceSection`, and wire `menuActions.openPullRequests` when `ws.trusted && realPath && !ws.ssh` (calling `onMobileClose?.()` when invoked from mobile drawer so the dialog opens cleanly).
   - `EnvironmentPanel` and `ChatEditor`: add optional `onOpenGitPrs` / `onOpenPrs` and pass straight to `BranchPickerPopover`.
   - `App`: define a memoized `handleOpenPrs` for the current workspace (preserving `gitCwd: sessionWorktree?.path` so switching to Changes/History tabs remains worktree-accurate), pass `onOpenGitPrs` to `WebShellSidebar`, `EnvironmentPanel`, and `ChatEditor`, and reuse `handleOpenPrs()` from the local `/prs` command so all entries share the same worktree-aware `gitCwd`.
 - `GitDialog`: build collision-safe labels with `disambiguateWorkspaceLabels` over non-live `capabilities.workspaces` (matching the sidebar, with `workspaceBasename(workspaceCwd)` fallback) and pass `subtitle={subtitle ? `${workspaceLabelText} · ${subtitle}` : workspaceLabelText}` to `DialogShell`.
@@ -71,6 +71,7 @@ Inside `packages/cli/src/serve/routes/workspace-github-prs.ts`:
 
   interface PrsCacheEntry {
     promise: Promise<CachedPrsOutcome>;
+    settled: boolean;
     settledAt: number | null;
     abortController: AbortController;
     activeSubscribers: number;
@@ -79,7 +80,7 @@ Inside `packages/cli/src/serve/routes/workspace-github-prs.ts`:
 
 - **Refresh & single-flight semantics**:
   - `refresh = req.query.refresh === '1' || req.query.refresh === 'true'`.
-  - If `existing` exists and `existing.settledAt === null` (already in flight), both normal and `refresh=1` requests coalesce onto `existing`.
+  - If `existing` exists and `!existing.settled` (already in flight), both normal and `refresh=1` requests coalesce onto `existing`.
   - If `existing` exists and `existing.settledAt !== null`:
     - When `!refresh` and `now - existing.settledAt < ttlMs`, return cached `existing` directly without subscribing to cancellation.
     - When `refresh` is true or TTL expired, start a new in-flight `PrsCacheEntry` and store it in `cache.set(cacheKey, entry)`.
@@ -89,11 +90,11 @@ Inside `packages/cli/src/serve/routes/workspace-github-prs.ts`:
     - Otherwise, if `cache.get(cacheKey) === entry`, delete it from `cache` so failures and `not_a_repo` results are never cached.
     - Return `{ result, fetchedAt }`.
 - **Ref-counted subscriber cancellation**:
-  - When a request attaches to an in-flight entry (`entry.settledAt === null`), increment `entry.activeSubscribers` and attach a `res.on('close', onClose)` listener.
+  - When a request attaches to an in-flight entry (`!entry.settled`), increment `entry.activeSubscribers` and attach a `res.on('close', onClose)` listener.
   - Use a single-shot `releaseSubscriber(disconnected: boolean)` guard to prevent double-decrementing:
     - On `res.on('close')` when `!res.writableEnded`, call `releaseSubscriber(true)`.
     - In `finally`, call `releaseSubscriber(false)`.
-    - Only when `disconnected && entry.settledAt === null && entry.activeSubscribers === 0`: remove `entry` from `cache` synchronously (if still current) and call `entry.abortController.abort()`.
+    - Only when `disconnected && !entry.settled && entry.activeSubscribers === 0`: remove `entry` from `cache` synchronously (if still current) and call `entry.abortController.abort()`.
   - Because cache deletion happens synchronously before `abort()`, any new request arriving immediately after the last subscriber disconnects creates a fresh entry rather than joining an aborted load.
   - If subscriber A disconnects while subscriber B is still waiting, `activeSubscribers` decrements from `2` to `1`, so `abort()` is not called and B receives the `200 OK` result normally.
 - **Generation guard & response safety**:
@@ -113,7 +114,7 @@ Inside `packages/cli/src/serve/routes/workspace-github-prs.ts`:
 ### 3.4 Frontend PR Toolbar, Non-Destructive Refresh, Error Diagnostics, and Mobile Layout
 
 - Extract `packages/web-shell/client/components/dialogs/GitHubPrsToolbar.tsx` containing:
-  - `GitHubPrsToolbar`: renders relative last-updated time (`timeAgo(fetchedAt / 1000, nowSec, language)`, updated every 30s and synced immediately when `fetchedAt` changes) and a `Refresh` button (only when the workspace advertises `workspace_github_prs_refresh`; `aria-busy={refreshing || undefined}`, spinning icon while refreshing), plus an optional non-blocking `role="alert"` refresh-error banner with sanitized diagnostic text and `Retry` button.
+  - `GitHubPrsToolbar`: renders relative last-updated time (`timeAgo(fetchedAt / 1000, nowSec, language)`, updated every 30s and synced immediately when `fetchedAt` changes) and a `Refresh` button (only when the workspace advertises `workspace_github_prs_refresh`; `aria-busy={refreshing || undefined}`, spinning icon while refreshing), plus an optional non-blocking `role="alert"` refresh-error banner with sanitized diagnostic text and `Retry` button. When a legacy daemon provides neither the capability nor `fetchedAt`, the empty toolbar strip is omitted.
   - `GitHubPrsErrorState`: renders initial load error (differentiating `github_cli_unavailable` guidance vs `github_prs_failed` heading), displays backend-sanitized `error.body.error` plain text when present (suppressing the legacy canned `github_cli_unavailable` sentence so the guidance appears only once), and offers a `Retry` button.
 - Update `GitHubPrsContent` in `GitHubPrsDialog.tsx`:
   - Track `list`, `loading` (initial only), `refreshing`, `error` (initial only), and `refreshError` (non-blocking).
@@ -140,7 +141,7 @@ Inside `packages/cli/src/serve/routes/workspace-github-prs.ts`:
 - **No accidental abort of shared subscribers**: Reference counting guarantees abort fires only when `activeSubscribers` reaches `0` while `settledAt === null`.
 - **No host path leakage in UI errors**: The UI only surfaces `error.body.error`, which `GET /workspaces/:workspace/github/prs` builds inline by redacting the known `gh` binary (`redactKnownValue`), sanitizing the workspace cwd and git root with `sanitizeMessage`, sweeping remaining absolute paths via `sweepAbsolutePaths`, and truncating to `GITHUB_PR_ERROR_MESSAGE_MAX` before sending over HTTP; the UI renders it as plain React text.
 - **File size ratchets**: Production changes in `App.tsx`, `WebShellSidebar.tsx`, and `DaemonClient.ts` stay well under the hard budget; new backend tests are placed in a focused sibling test file if needed to stay under `.github/scripts/check-test-file-size.mjs` limits.
-- **Document export bundle budget**: Stubbing `workspace-prs-s1-messages.ts` in `vite.lib.config.ts` ensures zero growth in `packages/web-templates` document export renderer size.
+- **Document export bundle budget**: Stubbing `workspace-prs-s1-messages.ts` in `vite.lib.config.ts` keeps its locale catalog text out of the `packages/web-templates` document export renderer and keeps that size gate green (the empty transcript stub adds only negligible module overhead within the budgeted limit).
 
 ## 5. Validation Plan & Acceptance Criteria
 

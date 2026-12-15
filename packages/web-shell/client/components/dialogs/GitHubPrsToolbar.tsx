@@ -62,6 +62,7 @@ export function GitHubPrsToolbar({
   const { t, language } = useI18n();
   const hasTimestamp =
     typeof fetchedAt === 'number' && Number.isFinite(fetchedAt);
+  const showToolbar = canRefresh || hasTimestamp;
   const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
 
   useEffect(() => {
@@ -75,37 +76,41 @@ export function GitHubPrsToolbar({
 
   return (
     <>
-      <div className={styles.toolbar} data-testid="github-prs-toolbar">
-        <span
-          className={styles.toolbarMeta}
-          data-testid="github-prs-updated-at"
-        >
-          {hasTimestamp
-            ? t('githubPrs.updatedAt', {
-                time: timeAgo(fetchedAt / 1000, nowSec, language),
-              })
-            : null}
-        </span>
-        {canRefresh && (
-          <button
-            type="button"
-            className={styles.toolbarButton}
-            onClick={onRefresh}
-            disabled={refreshing}
-            aria-busy={refreshing || undefined}
-            data-testid="github-prs-refresh"
+      {showToolbar && (
+        <div className={styles.toolbar} data-testid="github-prs-toolbar">
+          <span
+            className={styles.toolbarMeta}
+            data-testid="github-prs-updated-at"
           >
-            <RefreshCwIcon
-              size={13}
-              className={refreshing ? styles.spinIcon : undefined}
-              aria-hidden="true"
-            />
-            <span>
-              {refreshing ? t('githubPrs.refreshing') : t('githubPrs.refresh')}
-            </span>
-          </button>
-        )}
-      </div>
+            {hasTimestamp
+              ? t('githubPrs.updatedAt', {
+                  time: timeAgo(fetchedAt / 1000, nowSec, language),
+                })
+              : null}
+          </span>
+          {canRefresh && (
+            <button
+              type="button"
+              className={styles.toolbarButton}
+              onClick={onRefresh}
+              disabled={refreshing}
+              aria-busy={refreshing || undefined}
+              data-testid="github-prs-refresh"
+            >
+              <RefreshCwIcon
+                size={13}
+                className={refreshing ? styles.spinIcon : undefined}
+                aria-hidden="true"
+              />
+              <span>
+                {refreshing
+                  ? t('githubPrs.refreshing')
+                  : t('githubPrs.refresh')}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
       {refreshError && (
         <div
           className={styles.refreshErrorBanner}

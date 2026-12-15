@@ -368,6 +368,14 @@ async function openWorkspaceActions(
     workspaceCwd: workspaces?.[0]?.cwd ?? '/work/repo',
     features,
   } as typeof workspace.capabilities;
+  workspace.client.workspaceByCwd.mockImplementation(() => ({
+    workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+    listWorkspaceSessions: vi.fn().mockResolvedValue([]),
+    listSessionGroups: workspaceActions.listSessionGroups,
+    updateSessionMetadata: updateSessionMetadataMock,
+    updateSessionOrganization: workspaceActions.updateSessionOrganization,
+    gitStatus: vi.fn().mockResolvedValue({ branch: 'main' }),
+  }));
   renderSidebar({ workspaces, ...props });
   await flushSidebar();
   const trigger = container.querySelector<HTMLButtonElement>(

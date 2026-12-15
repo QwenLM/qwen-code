@@ -34,7 +34,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 - 扩展 SDK：`DaemonGitHubPullRequestList` 增加 `fetchedAt?: number`，`workspaceGitHubPullRequests(options?: { refresh?: boolean; signal?: AbortSignal })` 支持透传 `?refresh=1` 与 `signal`。
 - 新建轻量辅助模块 `GitHubPrsToolbar`：提供相对更新时间与定时刷新、手动刷新按钮（刷新期间保留已有列表不白屏）、刷新失败顶部非阻断式提示条（含脱敏错误与重试），以及首次加载失败的脱敏错误诊断（透传 `error.body.error`）与重试按钮。
 - 适配移动端窄屏（`max-width: 640px`）换行与 2 行标题截断，确保粗指针（`pointer: coarse`）下标签页、刷新/重试按钮与 PR 行操作热区渲染高度 ≥ 44px。
-- 新增独立且配置 transcript stub 的 5 语种 i18n 模块（`workspace-prs-s1-messages.ts`，覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar`），保证对导出 HTML 文档渲染器体积零增长。
+- 新增独立且配置 transcript stub 的 5 语种 i18n 模块（`workspace-prs-s1-messages.ts`，覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar`），使文案目录不进入导出 HTML 文档渲染器，同时保持文档渲染器体积在门禁预算内。
 
 ### 非目标与正交边界
 
@@ -51,7 +51,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 - 极薄透传链：
   - `WorkspaceDetailsTooltip`：`gitActions` 增加可选 `onOpenPrs`，透传给 `BranchPickerPopover`。
   - `WorkspaceSection`：增加可选 `onOpenGitPrs?: (workspaceCwd: string) => void`，接入 `gitActions.onOpenPrs`。
-  - `WebShellSidebar`：增加可选 `onOpenGitPrs?: (workspaceCwd: string) => void`，按 `projectFeaturesEnabled && workspaceFeatures?.includes('workspace_github_prs')` 门控，传给 `WorkspaceSection`，并在 `ws.trusted && realPath && !ws.ssh` 时挂入 `menuActions.openPullRequests`（移动端打开时同时收起抽屉 `onMobileClose?.()`）。
+  - `WebShellSidebar`：增加可选 `onOpenGitPrs?: (workspaceCwd: string) => void`，按 `projectFeaturesEnabled` 且 workspace 或 connection capability 含 `workspace_github_prs` 门控，传给 `WorkspaceSection`，并在 `ws.trusted && realPath && !ws.ssh` 时挂入 `menuActions.openPullRequests`（移动端打开时同时收起抽屉 `onMobileClose?.()`）。
   - `EnvironmentPanel` 与 `ChatEditor`：增加可选 `onOpenGitPrs` / `onOpenPrs`，透传至 `BranchPickerPopover`。
   - `App`：提供引用稳定的 `handleOpenPrs`（保留 `gitCwd: sessionWorktree?.path`，以便切换到 Changes/History 标签页时维持 worktree 上下文），分别接线到 `WebShellSidebar`、`EnvironmentPanel` 与 `ChatEditor`，并让本地 `/prs` 命令复用 `handleOpenPrs()`，使所有入口共享同一 worktree 感知的 `gitCwd`。
 - `GitDialog`：基于非 live 的 `capabilities.workspaces` 用 `disambiguateWorkspaceLabels` 计算消歧后的工作区标签（与侧边栏一致，未命中时回退到 `workspaceBasename(workspaceCwd)`），向 `DialogShell` 传入 `subtitle={subtitle ? `${workspaceLabelText} · ${subtitle}` : workspaceLabelText}`。
@@ -71,6 +71,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 
   interface PrsCacheEntry {
     promise: Promise<CachedPrsOutcome>;
+    settled: boolean;
     settledAt: number | null;
     abortController: AbortController;
     activeSubscribers: number;
@@ -79,7 +80,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 
 - **强制刷新与单飞去重语义**：
   - `refresh = req.query.refresh === '1' || req.query.refresh === 'true'`。
-  - 若 `existing` 存在且 `existing.settledAt === null`（已有请求在途），无论是普通请求还是 `?refresh=1` 均复用 `existing` 实现单飞去重。
+  - 若 `existing` 存在且 `!existing.settled`（已有请求在途），无论是普通请求还是 `?refresh=1` 均复用 `existing` 实现单飞去重。
   - 若 `existing` 存在且 `existing.settledAt !== null`：
     - 非强制刷新且 `now - existing.settledAt < ttlMs` 时直接命中缓存返回，无需注册取消订阅。
     - 强制刷新或缓存过期时创建新的在途 `PrsCacheEntry` 并写入 `cache.set(cacheKey, entry)`。
@@ -89,11 +90,11 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
     - 否则若仍是当前条目则立即 `cache.delete(cacheKey)`，不缓存失败或 `not_a_repo` 结果。
     - 返回 `{ result, fetchedAt }`。
 - **引用计数订阅取消**：
-  - 当 HTTP 请求挂载到在途条目（`entry.settledAt === null`）时，递增 `entry.activeSubscribers` 并注册 `res.on('close', onClose)`。
+  - 当 HTTP 请求挂载到在途条目（`!entry.settled`）时，递增 `entry.activeSubscribers` 并注册 `res.on('close', onClose)`。
   - 通过幂等的一次性 `releaseSubscriber(disconnected: boolean)` 防止重复递减：
     - `res.on('close')` 触发且 `!res.writableEnded` 时调用 `releaseSubscriber(true)`。
     - `finally` 中调用 `releaseSubscriber(false)`。
-    - 仅当 `disconnected && entry.settledAt === null && entry.activeSubscribers === 0` 时，同步从 `cache` 移除该条目并调用 `entry.abortController.abort()`。
+    - 仅当 `disconnected && !entry.settled && entry.activeSubscribers === 0` 时，同步从 `cache` 移除该条目并调用 `entry.abortController.abort()`。
   - 先同步删缓存再 `abort()`，保证随后立刻到达的新请求不会误挂到已中止的旧条目上。
   - 若订阅者 A 断开时订阅者 B 仍在等待，`activeSubscribers` 从 `2` 降至 `1`，不会触发 `abort()`，订阅者 B 正常收到 `200 OK`。
 - **Generation 守卫与响应写入安全**：
@@ -112,7 +113,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 ### 3.4 前端顶部工具栏、无白屏刷新、错误诊断与移动端排版
 
 - 新建 `packages/web-shell/client/components/dialogs/GitHubPrsToolbar.tsx`：
-  - `GitHubPrsToolbar`：展示基于 `fetchedAt` 的相对更新时间（`timeAgo(fetchedAt / 1000, nowSec, language)`，每 30 秒刷新并在 `fetchedAt` 变化时立即同步）和手动「刷新」按钮（仅在 workspace 声明 `workspace_github_prs_refresh` 时显示；`aria-busy={refreshing || undefined}`，刷新中图标旋转），并在存在 `refreshError` 时于列表顶部展示非阻断式 `role="alert"` 错误条（含脱敏详情与「重试」按钮）。
+  - `GitHubPrsToolbar`：展示基于 `fetchedAt` 的相对更新时间（`timeAgo(fetchedAt / 1000, nowSec, language)`，每 30 秒刷新并在 `fetchedAt` 变化时立即同步）和手动「刷新」按钮（仅在 workspace 声明 `workspace_github_prs_refresh` 时显示；`aria-busy={refreshing || undefined}`，刷新中图标旋转），并在存在 `refreshError` 时于列表顶部展示非阻断式 `role="alert"` 错误条（含脱敏详情与「重试」按钮）。旧版 daemon 既无该能力也无 `fetchedAt` 时省略空的工具栏条。
   - `GitHubPrsErrorState`：用于首次加载失败态，区分 `github_cli_unavailable` 引导文案与 `github_prs_failed` 标题，透传展示后端已脱敏的 `error.body.error` 纯文本（若旧版后端附带与本地化引导重复的固定英文句则予以抑制，避免同一提示出现两次），并提供「重试」按钮。
 - 更新 `GitHubPrsDialog.tsx` 中的 `GitHubPrsContent`：
   - 区分首次 `loading` 与增量 `refreshing`、首次 `error` 与刷新 `refreshError`，保证刷新期间保留已有列表不白屏。
@@ -139,7 +140,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 - **防止误杀共享订阅者**：引用计数确保仅在 `activeSubscribers === 0` 且请求未落定时触发 `abort()`。
 - **错误信息安全脱敏**：前端仅展示后端 `GET /workspaces/:workspace/github/prs` 内联构造的脱敏 `error.body.error`——依次经 `redactKnownValue`（脱敏已知 `gh` 二进制）、`sanitizeMessage`（脱敏 workspaceCwd 与 gitRoot）、`sweepAbsolutePaths`（清扫残余绝对路径）并按 `GITHUB_PR_ERROR_MESSAGE_MAX` 截断后再经 HTTP 返回，前端以纯文本节点渲染。
 - **文件体积棘轮约束**：`App.tsx`、`WebShellSidebar.tsx`、`DaemonClient.ts` 严格控制在预算内；后端新增测试按主题拆分至独立兄弟测试文件，避免触发 `.github/scripts/check-test-file-size.mjs`。
-- **文档导出体积门禁**：通过 `vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 对新文案模块进行 stub，确保 `packages/web-templates` 文档渲染器体积零增长。
+- **文档导出体积门禁**：通过 `vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 对新文案模块进行 stub，使其文案目录不进入 `packages/web-templates` 文档导出渲染器并保持体积门禁通过（空的 transcript stub 仅带来可忽略的模块开销，处于预算余量内）。
 
 ## 5. 验证计划与验收标准
 
