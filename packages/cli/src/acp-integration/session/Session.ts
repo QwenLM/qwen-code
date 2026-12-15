@@ -2706,8 +2706,11 @@ export class Session implements SessionContext {
       isWaitingForManagedConversationBinding: () =>
         this.requiresManagedConversationBinding &&
         !this.managedConversationBinding,
+      // An in-flight external record write blocks hibernation too: its pending
+      // context is registered only after the persist and live update settle.
       hasPendingExternalAgentContext: () =>
-        this.pendingExternalAgentContext.size > 0,
+        this.pendingExternalAgentContext.size > 0 ||
+        this.#externalRecordWrites.size > 0,
       hasPendingRecovery: () => this.getRecoveryStatus().canContinue,
     });
     this.unsubscribeTerminalSequence = setHookTerminalSequenceSink(

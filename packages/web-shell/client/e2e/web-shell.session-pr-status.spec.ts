@@ -397,3 +397,117 @@ test('mock status answers allocated and listed sessions with their own identity'
   expect(result.listedStatus.workspaceCwd).toBe(secondaryCwd);
   expect(result.listedStatus.displayName).toBe('Listed secondary');
 });
+
+test('offers on-demand PR refresh from the conversation header details @smoke', async ({
+  page,
+}, testInfo) => {
+  const observedAt = new Date().toISOString();
+  const pr: DaemonSessionPrInfo = {
+    number: 200,
+    url: 'https://github.com/example/repo/pull/200',
+    state: 'open',
+    activity: {
+      observedAt,
+      commentsObservedAt: observedAt,
+      headSha: 'b'.repeat(40),
+      mergeable: 'conflicting',
+      checks: 'failing',
+      failingChecks: ['CI / unit'],
+      reviewDecision: 'changes_requested',
+    },
+  };
+  const sessionId = 'session-pr-header-refresh';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId,
+    displayName: 'Header PR refresh',
+    sessions: [
+      {
+        sessionId,
+        displayName: 'Header PR refresh',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: observedAt,
+        prs: [pr],
+      },
+    ],
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+        'session_pr_refresh',
+      ],
+    },
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  let refreshCalls = 0;
+  await page.route(
+    `**/workspaces/*/session/${sessionId}/prs/200/refresh`,
+    async (route) => {
+      refreshCalls += 1;
+      expect(route.request().method()).toBe('POST');
+      const refreshedAt = new Date(Date.now() + 60_000).toISOString();
+      const refreshedPr: DaemonSessionPrInfo = {
+        ...pr,
+        activity: {
+          observedAt: refreshedAt,
+          commentsObservedAt: refreshedAt,
+          headSha: 'c'.repeat(40),
+          mergeable: 'mergeable',
+          mergeStateStatus: 'clean',
+          checks: 'passing',
+          reviewDecision: 'approved',
+        },
+      };
+      scenario.sessions[0]!.prs = [refreshedPr];
+      await route.fulfill({ json: { pr: refreshedPr } });
+    },
+  );
+  await page.goto(`/session/${sessionId}?lang=en`);
+  await daemon.sse.waitForConnection(sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  await expect(page.getByTestId('chat-context-header')).toContainText(
+    'Header PR refresh',
+  );
+
+  // The header pill only appears once the sidebar stops showing the badge.
+  await page.locator('[data-web-shell-sidebar-collapse]').click();
+  const summary = page.locator('[data-web-shell-session-pr-summary]');
+  await expect(summary).toBeVisible();
+  await summary.click();
+  const details = page.locator('[data-web-shell-session-details-content]');
+  await expect(details).toBeVisible();
+  await expect(details).toContainText('Merge conflict');
+
+  const refreshButton = details.locator(
+    '[data-web-shell-session-pr-refresh="https://github.com/example/repo/pull/200"]',
+  );
+  await expect(refreshButton).toBeVisible();
+  const refreshResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes(`/session/${sessionId}/prs/200/refresh`) &&
+      response.status() === 200,
+  );
+  await refreshButton.click();
+  await refreshResponse;
+  expect(refreshCalls).toBe(1);
+  await expect(details).toContainText('Ready to merge');
+  await expect(details).not.toContainText('Merge conflict');
+  const screenshot = testInfo.outputPath('header-pr-refresh.png');
+  await page.screenshot({ path: screenshot });
+  await testInfo.attach('header-pr-refresh', {
+    path: screenshot,
+    contentType: 'image/png',
+  });
+});
