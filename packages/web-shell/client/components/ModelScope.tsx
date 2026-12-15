@@ -23,7 +23,7 @@ function buildModelScopeProps(
   disabled: boolean,
 ): { modelScope?: ModelScopeState; modelControlsDisabled?: boolean } {
   return {
-    modelControlsDisabled: disabled || (busy && !boundary),
+    modelControlsDisabled: disabled,
     modelScope: {
       busy,
       defaultScope:

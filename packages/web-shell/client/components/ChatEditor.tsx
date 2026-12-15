@@ -3233,6 +3233,9 @@ export const ChatEditor = memo(
     }, [showWorkflowChip, handOffChipFocus]);
     const showModelAction = showToolbarAction('model');
     const showCommandAction = showToolbarAction('commands');
+    const modelSelectionDisabled = Boolean(
+      modelScope?.busy && !modelScope.pending,
+    );
     const modelItems = useMemo<DropdownItem[]>(
       () =>
         appendUnavailableComposerModels(availableModels, unavailableModels).map(
@@ -3240,11 +3243,11 @@ export const ChatEditor = memo(
             id: m.id,
             label: getModelDisplayName(m.label || m.id),
             searchText: `${m.label ?? ''}\n${m.id}`,
-            disabled: m.disabled,
+            disabled: m.disabled || modelSelectionDisabled,
             tooltip: m.tooltip,
           }),
         ),
-      [availableModels, unavailableModels],
+      [availableModels, unavailableModels, modelSelectionDisabled],
     );
 
     const handleModeSelect = useCallback(
@@ -3276,7 +3279,7 @@ export const ChatEditor = memo(
     );
     const handleModelSelect = useCallback(
       (modelId: string, source?: 'sheet') => {
-        if (modelControlsDisabled) return;
+        if (modelControlsDisabled || modelSelectionDisabled) return;
         if (modelItems.some((item) => item.id === modelId && item.disabled)) {
           return;
         }
@@ -3285,7 +3288,13 @@ export const ChatEditor = memo(
         setModelDropdownOpen(false);
         core.focus();
       },
-      [selectModel, core, modelControlsDisabled, modelItems],
+      [
+        selectModel,
+        core,
+        modelControlsDisabled,
+        modelSelectionDisabled,
+        modelItems,
+      ],
     );
     const showCancelButton = isRunning && !core.hasContent;
     // While a dictation is active the send intent wins over the stop role:

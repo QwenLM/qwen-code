@@ -132,7 +132,10 @@ describe('model selection scope', () => {
       sessionId: 'a',
       workspaceCwd: '/w',
     };
-    expect(modelScopeProps(connection, true).modelControlsDisabled).toBe(true);
+    expect(modelScopeProps(connection, true).modelControlsDisabled).toBeFalsy();
+    expect(modelScopeProps(connection, true, true).modelControlsDisabled).toBe(
+      true,
+    );
     expect(
       modelScopeProps({ ...connection, modelBoundary: cleared }, false)
         .modelScope?.defaultScope,
