@@ -6,10 +6,8 @@
 
 import fs from 'fs/promises';
 import path from 'path';
-import {
-  read as readJsonlFile,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { read as readJsonlFile } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 import pLimit from 'p-limit';
 import type {
   InsightData,
@@ -29,14 +27,14 @@ import type {
   InsightInteractionStyle,
   InsightAtAGlance,
 } from '../types/QualitativeInsightTypes.js';
+import type { Config, ChatRecord } from '@qwen-code/qwen-code-core';
+import { getInsightPrompt } from '@qwen-code/qwen-code-core/core/prompts.js';
+import { runSideQuery } from '@qwen-code/qwen-code-core/utils/sideQuery.js';
 import {
-  getInsightPrompt,
-  runSideQuery,
+  isInternalCodeModeToolResult,
   projectUserTranscriptForDisplay,
-  type Config,
-  type ChatRecord,
-} from '@qwen-code/qwen-code-core';
-import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
+} from '@qwen-code/qwen-code-core/transcriptRecords';
+import { restoreToolResultDisplayEnvelope } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
 import type { SlashCommandRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { dayKey, hourOfDay, parseDayKey, todayKey } from '../dates.js';
 
@@ -1068,7 +1066,9 @@ None captured`;
       // Process batch sequentially to minimize memory usage
       for (const fileInfo of batch) {
         try {
-          const records = await readJsonlFile<ChatRecord>(fileInfo.path);
+          const records = (await readJsonlFile<ChatRecord>(fileInfo.path)).map(
+            (record) => restoreToolResultDisplayEnvelope(record),
+          );
           const userPromptIds = new Set<string>();
           for (const record of records) {
             if (

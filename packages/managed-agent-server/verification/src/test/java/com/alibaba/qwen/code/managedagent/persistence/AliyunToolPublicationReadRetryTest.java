@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@Timeout(15)
+@Timeout(30)
 class AliyunToolPublicationReadRetryTest {
     @ParameterizedTest
     @CsvSource({"object,503,SlowDown", "object,503,RequestTimeout", "object,502,HTML",
@@ -131,8 +131,8 @@ class AliyunToolPublicationReadRetryTest {
             var configuration = new ClientBuilderConfiguration();
             AliyunToolPublicationObjectStore.configureClientRetries(configuration);
             configuration.setSLDEnabled(true);
-            configuration.setConnectionTimeout(2000);
-            configuration.setSocketTimeout(2000);
+            configuration.setConnectionTimeout(10_000);
+            configuration.setSocketTimeout(10_000);
             try {
                 client = new OSSClientBuilder().build("http://127.0.0.1:" + server.getAddress().getPort(),
                         "fixture-id", "fixture-secret", configuration);

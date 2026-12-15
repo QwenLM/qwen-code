@@ -18,6 +18,10 @@ import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
+import {
+  toManagedWorkspaceFilterValue,
+  type ManagedSidebarWorkspaceOption,
+} from '../managed/managed-sidebar-bridge';
 import { restoreSessionDisplayDefaults } from './session-display-options';
 import type {
   SessionGroupBy,
@@ -40,6 +44,7 @@ export interface SessionSortSheetProps {
   onGroupChange: (value: SessionGroupBy) => void;
   groupEnabled: boolean;
   workspaces: readonly DaemonWorkspaceCapability[];
+  managedWorkspaces?: readonly ManagedSidebarWorkspaceOption[];
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
   questionEnabled?: boolean;
@@ -59,6 +64,7 @@ export function SessionSortSheet({
   onGroupChange,
   groupEnabled,
   workspaces,
+  managedWorkspaces = [],
   sortEnabled = true,
   recencyEnabled = false,
   questionEnabled = true,
@@ -459,6 +465,39 @@ export function SessionSortSheet({
                   return (
                     <button
                       key={workspace.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={checked}
+                      className={OPTION_ROW_CLASS}
+                      onClick={() => {
+                        onWorkspaceChange(filterValue);
+                        handleOpenChange(false);
+                      }}
+                    >
+                      <span className="min-w-0 flex-1 truncate" title={label}>
+                        {label}
+                      </span>
+                      {checked && (
+                        <CheckIcon
+                          className="size-4 shrink-0 text-primary"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+                {managedWorkspaces.length > 0 && (
+                  <div className="my-1 border-t border-border/60" />
+                )}
+                {managedWorkspaces.map((workspace) => {
+                  const filterValue = toManagedWorkspaceFilterValue(
+                    workspace.workspaceId,
+                  ) as WorkspaceFilter;
+                  const checked = workspaceValue === filterValue;
+                  const label = workspace.label;
+                  return (
+                    <button
+                      key={`managed:${workspace.workspaceId}`}
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}

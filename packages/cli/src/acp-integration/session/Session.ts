@@ -85,8 +85,6 @@ import { getCronTaskDeliveries } from '@qwen-code/qwen-code-core/services/cronTa
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import {
-  buildSessionHistoryFromConversation,
-  cloneApiHistory,
   findApiHistoryPromptIndex,
   getApiHistoryPromptId,
   getLastApiHistoryPromptId,
@@ -119,7 +117,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   getStartupContextLength,
   isWrappedSystemReminderPart,
-  markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import lockfile from 'proper-lockfile';
@@ -594,6 +591,7 @@ import {
   storedTextAttachmentReferences,
   type DrainedMidTurnMessage,
 } from './mid-turn-message-recording.js';
+import { waitForUserInput, withTimeoutSignal } from './mid-turn-wait.js';
 import {
   keepsUnsentMessageWhole,
   unsentMessageToKeep,
@@ -637,6 +635,11 @@ import {
   toPermissionOptions,
 } from './permissionUtils.js';
 import { SessionPermissionQueue } from './session-permission-queue.js';
+import {
+  prepareRestoredApiHistory,
+  rehydrateSessionHistoryFromTranscript,
+  SessionHibernationController,
+} from './idle-session-hibernation.js';
 import {
   DaemonTodoStopGuard,
   type TodoStopGuardContinuation,
@@ -1405,37 +1408,6 @@ function buildVoiceUnavailableBlock(reason: string): string {
   );
 }
 
-async function withTimeoutSignal<T>(
-  parentSignal: AbortSignal,
-  timeoutMs: number,
-  fn: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  const signal = AbortSignal.any([
-    parentSignal,
-    AbortSignal.timeout(timeoutMs),
-  ]);
-
-  const toAbortError = () =>
-    signal.reason instanceof Error
-      ? signal.reason
-      : new Error('Mid-turn message resolution aborted');
-
-  if (signal.aborted) throw toAbortError();
-
-  let rejectOnAbort: (() => void) | undefined;
-  const abortPromise = new Promise<never>((_, reject) => {
-    rejectOnAbort = () => reject(toAbortError());
-    signal.addEventListener('abort', rejectOnAbort, { once: true });
-    if (signal.aborted) rejectOnAbort();
-  });
-
-  try {
-    return await Promise.race([fn(signal), abortPromise]);
-  } finally {
-    if (rejectOnAbort) signal.removeEventListener('abort', rejectOnAbort);
-  }
-}
-
 function isEmbeddedResourceResource(
   value: unknown,
 ): value is EmbeddedResourceResource {
@@ -1795,6 +1767,7 @@ interface ChannelTaskResponseCapture {
 
 interface AgentResponseCapture {
   turnId?: string;
+  asyncUserQuestions?: boolean;
   channelTask?: ChannelTaskResponseCapture;
   backgroundResponse?: (text: string) => Promise<void>;
   goalProposalTurn?: {
@@ -2625,6 +2598,7 @@ export class Session implements SessionContext {
    * is going to answer. Mirrors `promptQueue`, which is per session bridge-side.
    */
   private permissionQueue = new SessionPermissionQueue();
+  readonly hibernation: SessionHibernationController;
 
   constructor(
     id: string,
@@ -2718,6 +2692,24 @@ export class Session implements SessionContext {
     this.planEmitter = new PlanEmitter(this);
     this.historyReplayer = new HistoryReplayer(this);
     this.messageEmitter = new MessageEmitter(this, (u) => this.#deliver(u));
+    this.hibernation = new SessionHibernationController({
+      getSessionId: () => this.sessionId,
+      getConfig: () => this.config,
+      isDisposedOrClosing: () => this.disposed || this.closing,
+      isIdle: () => this.isIdle(),
+      hasScheduledOrBackgroundWork: () =>
+        SessionHibernationController.hasBlockingSessionWork(this),
+      hasPendingPermission: () => this.permissionQueue.hasPending(),
+      hasPendingDeletedMessages: () => Boolean(this.pendingDeletedApiPromptIds),
+      shouldHintAskUserQuestionRestore: () =>
+        this.shouldHintAskUserQuestionRestore(),
+      isWaitingForManagedConversationBinding: () =>
+        this.requiresManagedConversationBinding &&
+        !this.managedConversationBinding,
+      hasPendingExternalAgentContext: () =>
+        this.pendingExternalAgentContext.size > 0,
+      hasPendingRecovery: () => this.getRecoveryStatus().canContinue,
+    });
     this.unsubscribeTerminalSequence = setHookTerminalSequenceSink(
       this.config,
       (terminalSequence) => this.#sendTerminalSequence(terminalSequence),
@@ -3074,6 +3066,20 @@ export class Session implements SessionContext {
       next?.permit.goalId === this.heldGoalProposal.goalId &&
       next.permit.revision === this.heldGoalProposal.revision
     ) {
+      return;
+    }
+    if (this.goalQueue.length === 0) return;
+    try {
+      await this.hibernation.ensureHydrated();
+    } catch (error) {
+      // Hydrate before dequeuing so a failure leaves the turn and its permit
+      // untouched, and swallow the rejection so `void this.#drainGoalQueue()`
+      // callers do not see it as unhandled.
+      debugLogger.warn(
+        `ACP Goal continuation hydration failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
       return;
     }
     const turn = this.goalQueue.shift();
@@ -4447,6 +4453,7 @@ export class Session implements SessionContext {
         'Live conversation is not active for this session.',
       );
     }
+    await this.hibernation.ensureHydrated();
     const recording = this.config.getChatRecordingService();
     if (!recording) {
       throw RequestError.internalError(
@@ -4932,6 +4939,7 @@ export class Session implements SessionContext {
 
   async assertCanStartTurn(): Promise<void> {
     this.assertHistoryContextAvailable();
+    await this.hibernation.ensureHydrated();
     if (this.cwdRestorePending) {
       throw new RequestError(-32602, 'Session working directory is restoring', {
         errorKind: 'session_busy',
@@ -5163,6 +5171,7 @@ export class Session implements SessionContext {
   }
 
   #activeWorkChanged(): void {
+    this.hibernation.touchActivity();
     this.onActiveWorkChanged?.();
   }
 
@@ -5444,6 +5453,7 @@ export class Session implements SessionContext {
     this.config.getChatRecordingService()?.setTitleRecordedCallback(undefined);
     this.config.getSessionService().setSessionPrBoundCallback(undefined);
     this.config.getSessionService().setSessionGoalChangedCallback(undefined);
+    this.hibernation.dispose();
     this.unsubscribeChatRecordingFailure?.();
     this.unsubscribeChatRecordingFailure = undefined;
     this.config.setSubSessionSpawner(undefined);
@@ -5715,21 +5725,16 @@ export class Session implements SessionContext {
 
   private async installDeletedMessageHistory(): Promise<void> {
     const removed = this.pendingDeletedApiPromptIds!;
-    const records = await this.config
-      .getChatRecordingService()!
-      .readActiveTranscriptChain();
-    const restored = buildSessionHistoryFromConversation({ messages: records });
     const current = this.captureHistorySnapshot();
     const prelude = current.slice(0, getStartupContextLength(current));
-    const llmClient = this.config.getLlmClient()!;
-    llmClient.setHistory([...prelude, ...restored.apiHistory]);
+    await rehydrateSessionHistoryFromTranscript(this.config, prelude);
     resetAcpToolRetryCounts(this);
-    llmClient.getChat().setCompletedToolCallIds(restored.completedToolCallIds);
     const fileHistory = this.config.getFileHistoryService();
     fileHistory.restoreFromSnapshots(
       removeFileHistorySnapshots(fileHistory.getSnapshots(), removed),
     );
     this.pendingDeletedApiPromptIds = undefined;
+    this.hibernation.markExternallyHydrated();
   }
 
   captureHistorySnapshot(): Content[] {
@@ -5771,30 +5776,12 @@ export class Session implements SessionContext {
       );
     }
 
-    const restored = cloneApiHistory(history);
-    history.forEach((content, index) => {
-      const { rewindId } = content as Content & { rewindId?: unknown };
-      if (rewindId === undefined) return;
-      const copy = restored[index] as
-        | (Content & { rewindId?: unknown })
-        | undefined;
-      if (!copy) return;
-      delete copy.rewindId;
-      markApiHistoryPrompt(copy, getApiHistoryPromptId(content) ?? rewindId);
-    });
-    // Hash `restored`, not `history`: the wire echo carries a string
-    // `rewindId` the captured boundary never had, and `restored` is the
-    // transport-stripped form that gets installed.
-    if (
-      this.historySnapshotBoundary?.hash ===
-      createHash('sha256').update(JSON.stringify(restored)).digest('hex')
-    ) {
-      markCompressedHistory(
-        restored,
-        this.historySnapshotBoundary.prefixLength,
-      );
-    }
+    const restored = prepareRestoredApiHistory(
+      history,
+      this.historySnapshotBoundary,
+    );
     this.config.getLlmClient()!.setHistory(restored);
+    this.hibernation.markExternallyHydrated();
     resetAcpToolRetryCounts(this);
     this.clearActiveTodoPlanRevision();
     // Restoring history discards the timeline the active-todo reminder
@@ -5993,6 +5980,7 @@ export class Session implements SessionContext {
     if (managedSessionBlock) {
       throw managedOutcomeUnknownError(managedSessionBlock);
     }
+    await this.hibernation.ensureHydrated();
     if (params._meta?.[DAEMON_CONTINUE_META_KEY] === true) {
       if (
         (await this.#isContinueBlocked(
@@ -6673,20 +6661,22 @@ export class Session implements SessionContext {
           this.activeGoalProposalTurn = undefined;
         }
       }
-      if (
+      const removeQuestions =
+        responseCapture.asyncUserQuestions &&
+        this.config.setAsyncUserQuestionWaiter(undefined);
+      const removeProposal =
         this.config.getGoalProposalHostSupported() &&
-        this.config.setGoalProposalTurnKey(undefined)
-      ) {
+        this.config.setGoalProposalTurnKey(undefined);
+      if (removeProposal) {
         this.config
           .getToolRegistry()
           .unrevealDeferredTool(ToolNames.PROPOSE_GOAL);
+      }
+      if (removeProposal || removeQuestions) {
         try {
           await this.config.getLlmClient().setTools();
         } catch (error) {
-          debugLogger.warn(
-            'Failed to refresh Goal proposal availability',
-            error,
-          );
+          debugLogger.warn('Failed to refresh turn tool availability', error);
         }
       }
       const stillOwnsPendingPrompt = this.pendingPrompt === pendingSend;
@@ -6728,6 +6718,7 @@ export class Session implements SessionContext {
       void this.#startCronSchedulerInRuntime();
       resolveCompletion();
       this.pendingPromptCompletion = null;
+      this.hibernation.touchActivity();
       void this.#drainGoalQueue();
       await this.#consumeLiveEndInstruction();
     }
@@ -7249,21 +7240,42 @@ export class Session implements SessionContext {
           };
           this.activeGoalProposalTurn = responseCapture.goalProposalTurn;
         }
+        const daemonPromptId = getInvocationContext()?.promptId;
         if (
+          daemonPromptId &&
+          !goalTurn &&
+          !channelTurn &&
+          !this.midTurnDrainUnavailable &&
+          params._meta?.['qwen.asyncUserQuestions'] === true &&
+          this.config.getAsyncUserQuestionHostSupported()
+        ) {
+          responseCapture.asyncUserQuestions = true;
+          this.config.setAsyncUserQuestionWaiter(async (signal) => {
+            if (this.midTurnDrainUnavailable) return false;
+            return waitForUserInput(
+              this.client,
+              this.sessionId,
+              daemonPromptId,
+              signal,
+            );
+          });
+        }
+        const revealProposal =
           this.config.getGoalProposalHostSupported() &&
           this.config.setGoalProposalTurnKey(
             responseCapture.goalProposalTurn?.turnKey,
-          )
-        ) {
+          );
+        if (revealProposal) {
           // propose_goal is natively deferred: the key arms only inside a
           // prompt, so without the reveal it would be filtered out of every
           // announcement and never be discoverable in ACP/daemon sessions.
           this.config
             .getToolRegistry()
             .revealDeferredTool(ToolNames.PROPOSE_GOAL);
+        }
+        if (revealProposal || responseCapture.asyncUserQuestions) {
           await this.config.getLlmClient().setTools();
         }
-        const daemonPromptId = getInvocationContext()?.promptId;
         const promptMetadata = (params as { _meta?: Record<string, unknown> })
           ._meta;
         const continuesCurrentWorkChain =
@@ -14406,6 +14418,10 @@ export class Session implements SessionContext {
       this.#deferExternalRecord(request);
       return { recordId: '', created: true, deferred: true };
     }
+    // Wake before persisting: a hibernated session must not stay frozen while
+    // this record both enters the transcript and registers its live pending
+    // context, or the next wake would replay the transcript half on top of it.
+    await this.hibernation.ensureHydrated();
     const written = await this.#persistExternalRecord(request);
     if (!written.created) {
       return { recordId: written.uuid, created: false };

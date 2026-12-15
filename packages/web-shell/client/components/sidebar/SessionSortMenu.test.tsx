@@ -7,6 +7,7 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import type { ManagedSidebarWorkspaceOption } from '../managed/managed-sidebar-bridge';
 import { SIDEBAR_NESTED_OVERLAY_SELECTOR } from './sidebar-drawer-overlays';
 import {
   SessionSortMenu,
@@ -34,6 +35,10 @@ if (!Element.prototype.releasePointerCapture)
   Element.prototype.releasePointerCapture = () => {};
 if (!Element.prototype.scrollIntoView)
   Element.prototype.scrollIntoView = () => {};
+
+const managedWorkspaces: ManagedSidebarWorkspaceOption[] = [
+  { workspaceId: 'ws-cloud', label: 'Cloud Alpha' },
+];
 
 const workspaces: DaemonWorkspaceCapability[] = [
   {
@@ -87,6 +92,7 @@ async function renderMenu({
   groupEnabled = true,
   touchFriendly = false,
   detailed = false,
+  managedWorkspaces = [],
   onDetailedChange = vi.fn(),
 }: {
   value?: SessionSort;
@@ -101,6 +107,7 @@ async function renderMenu({
   groupEnabled?: boolean;
   touchFriendly?: boolean;
   detailed?: boolean;
+  managedWorkspaces?: readonly ManagedSidebarWorkspaceOption[];
   onDetailedChange?: (next: boolean) => void;
 } = {}) {
   await act(async () =>
@@ -117,6 +124,7 @@ async function renderMenu({
           onGroupChange={onGroupChange}
           groupEnabled={groupEnabled}
           workspaces={workspaces}
+          managedWorkspaces={managedWorkspaces}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
           touchFriendly={touchFriendly}
@@ -310,6 +318,33 @@ describe('SessionSortMenu', () => {
     expect(radioItems()[4]!.getAttribute('aria-checked')).toBe('true');
   });
 
+  it('lists managed workspaces and resolves their selected label', async () => {
+    const onWorkspaceChange = vi.fn();
+    await renderMenu({ managedWorkspaces, onWorkspaceChange });
+    await openMenu();
+    await openSubmenu('Workspace');
+    const managed = radioItems().find(
+      (item) => item.textContent === 'Cloud Alpha',
+    );
+    expect(managed).toBeDefined();
+    expect(managed!.getAttribute('aria-checked')).toBe('false');
+    await act(async () => click(managed!));
+    expect(onWorkspaceChange).toHaveBeenCalledWith('managed:ws-cloud');
+
+    await renderMenu({
+      managedWorkspaces,
+      workspaceValue: 'managed:ws-cloud',
+    });
+    await openMenu();
+    expect(menuItem('Workspace')?.textContent).toContain('Cloud Alpha');
+    await openSubmenu('Workspace');
+    expect(
+      radioItems()
+        .find((item) => item.textContent === 'Cloud Alpha')
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+  });
+
   it('persists workspace filtering per host and ignores invalid values', () => {
     expect(readWorkspaceFilter('a')).toBe('all');
     writeWorkspaceFilter('a', 'standalone');
@@ -430,6 +465,80 @@ describe('recency sorting compatibility', () => {
 });
 
 describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
+  it('lists and selects managed workspaces in the touch sheet', async () => {
+    const onWorkspaceChange = vi.fn();
+    await renderMenu({
+      touchFriendly: true,
+      managedWorkspaces,
+      onWorkspaceChange,
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Display options"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    const sheet = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-session-sort-sheet]',
+    )!;
+    await act(async () => {
+      sheet
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-session-sort-workspace-trigger]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    const managed = Array.from(
+      sheet.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+    ).find((btn) => btn.textContent?.includes('Cloud Alpha'));
+    expect(managed).toBeDefined();
+    await act(async () => {
+      managed!.click();
+      await Promise.resolve();
+    });
+    expect(onWorkspaceChange).toHaveBeenCalledWith('managed:ws-cloud');
+
+    await renderMenu({
+      touchFriendly: true,
+      managedWorkspaces,
+      workspaceValue: 'managed:ws-cloud',
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Display options"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    const reopened = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-session-sort-sheet]',
+    )!;
+    expect(
+      reopened.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-sort-workspace-trigger]',
+      )?.textContent,
+    ).toContain('Cloud Alpha');
+    await act(async () => {
+      reopened
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-session-sort-workspace-trigger]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(
+      Array.from(
+        reopened.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+      )
+        .find((btn) => btn.textContent?.includes('Cloud Alpha'))
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+  });
+
   it('renders a scrollable Bottom Sheet with inline Group/Sort radios, an in-sheet Workspace picker, and Restore defaults', async () => {
     const onChange = vi.fn();
     const onWorkspaceChange = vi.fn();
