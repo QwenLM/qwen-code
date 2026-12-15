@@ -674,4 +674,60 @@ describe('StreamingStatus response speed', () => {
     expect(metaText(container)).toContain('1000 t/s');
     expect(metaText(container)).not.toContain('167 t/s');
   });
+
+  it('seeds once from the first defined startedAt when mounting during a silent gap', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    mocks.streamingState = 'idle';
+    mocks.blocks = [
+      {
+        kind: 'user',
+        id: 'u1',
+        text: 'turn 1',
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+      {
+        kind: 'assistant',
+        id: 'a1',
+        text: 'x'.repeat(6400), // 1600 tok
+        streaming: false,
+        createdAt: 2,
+        updatedAt: 2,
+        clientReceivedAt: 2,
+      },
+    ];
+    // Mount during a silent tool gap: hasActivePrompt keeps the turn active
+    // while the host has no startedAt yet.
+    const { container, rerender } = renderLive({
+      hasActivePrompt: true,
+      startedAt: undefined,
+    });
+    act(() => {
+      vi.advanceTimersByTime(20_000);
+    });
+
+    mocks.streamingState = 'responding';
+    mocks.blocks = [
+      ...mocks.blocks,
+      {
+        kind: 'assistant',
+        id: 'a2',
+        text: 'x'.repeat(3200), // +800 tok => 2400 total
+        streaming: true,
+        createdAt: 3,
+        updatedAt: 3,
+        clientReceivedAt: 3,
+      },
+    ];
+    // Resume with the turn anchor: 22s since turn start at resume + 2s of
+    // receiving = 24s, so 2400 tok / 24s = 100 t/s (not tokens / 2s = 1200).
+    rerender({ hasActivePrompt: true, startedAt: 98_000 });
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(metaText(container)).toContain('100 t/s');
+    expect(metaText(container)).not.toContain('1200 t/s');
+  });
 });

@@ -176,6 +176,7 @@ export function useStreamingLoadingMetrics(
   const receivingSegmentStartRef = useRef<number | null>(null);
   const wasActiveRef = useRef(false);
   const prevSeededAnchorRef = useRef<string | null | undefined>(undefined);
+  const prevSeededStartedAtRef = useRef<number | undefined>(undefined);
   const cacheRef = useRef<ScanCache>({
     anchorId: null,
     texts: new Map(),
@@ -295,20 +296,24 @@ export function useStreamingLoadingMetrics(
   // mid-turn mount keeps the turn average instead of inflating the rate.
   // Within one active turn a silent tool gap drops the host's startedAt to
   // undefined and restores it on resume (or a retry swaps its anchor); the
-  // accumulated receiving time must survive those changes.
+  // accumulated receiving time must survive those changes, except a mount
+  // that became active before startedAt was available seeds once when the
+  // first defined startedAt arrives.
   useEffect(() => {
     if (!active) {
       wasActiveRef.current = false;
       return;
     }
+    const hasStartedAt = startedAt !== undefined && Number.isFinite(startedAt);
     const anchorChanged = scan.turnAnchorId !== prevSeededAnchorRef.current;
-    if (!wasActiveRef.current || anchorChanged) {
+    const firstStartedAt =
+      hasStartedAt && prevSeededStartedAtRef.current === undefined;
+    if (!wasActiveRef.current || anchorChanged || firstStartedAt) {
       wasActiveRef.current = true;
       prevSeededAnchorRef.current = scan.turnAnchorId;
+      prevSeededStartedAtRef.current = hasStartedAt ? startedAt : undefined;
       accumulatedReceivingMsRef.current =
-        scanRef.current.assistantWeightedChars > 0 &&
-        startedAt !== undefined &&
-        Number.isFinite(startedAt)
+        scanRef.current.assistantWeightedChars > 0 && hasStartedAt
           ? Math.max(0, Date.now() - startedAt)
           : 0;
       receivingSegmentStartRef.current = null;
