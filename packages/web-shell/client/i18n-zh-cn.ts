@@ -33,6 +33,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markd
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
+import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
@@ -3063,7 +3064,7 @@ export const ZH: Messages = {
     '不支持该主题。请使用 /theme light 或 /theme dark。',
   'queue.delete': '删除',
   'queue.edit': '编辑',
-  'queue.insert': '插入',
+  'queue.insert': '插队',
   'queue.cleared': '队列已清空。',
   'queue.deleteTip': '移出队列',
   'queue.editTip': '移出队列并将内容放回输入框',
@@ -5558,5 +5559,6 @@ export const ZH: Messages = {
   ...OVERVIEW_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
+  ...WORKTREE_LOCK_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
 };
