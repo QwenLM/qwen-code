@@ -294,6 +294,36 @@ it('refuses a worktree session whose sidecar is missing instead of falling back 
   }
 });
 
+it('refuses a missing sidecar when the recorded cwd is under another repository worktree root', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    const recordedCwd = path.join(
+      fixture.root,
+      'sibling-repo',
+      '.qwen',
+      'worktrees',
+      'task',
+    );
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        recordedCwd,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).rejects.toThrow(
+      /destination worktree state is missing or invalid.*not sent to the main workspace/s,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 it('refuses a missing ownership marker without healing it', async () => {
   const fixture = await worktreeFixture();
   try {
