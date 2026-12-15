@@ -3886,6 +3886,7 @@ export function App({
     contextUsage: supportsContextUsage,
     plan: supportsPlan,
     approval: supportsApproval,
+    compressContext: backendCompressContext,
   } = resolvedBackendCaps;
   const primaryContextControlsRef = useRef<ContextUsageControls | undefined>(
     undefined,
@@ -23282,11 +23283,13 @@ export function App({
             }
           }
           if (cmd === 'compress') {
-            runBackendCompressSlashCommand(
-              primaryContextControlsRef.current,
-              (key) => pushToast('info', t(key)),
-            );
-            return true;
+            const controls = primaryContextControlsRef.current;
+            if (backendCompressContext || controls?.canCompress) {
+              runBackendCompressSlashCommand(controls, (key) =>
+                pushToast('info', t(key)),
+              );
+              return true;
+            }
           }
           if (cmd === 'memory') {
             const memoryArg = text.slice(match[0].length).trim().toLowerCase();
@@ -23996,6 +23999,7 @@ export function App({
       reloadQualifiedWorkspaceSettings,
       showContextUsage,
       resolvedBackendCaps,
+      backendCompressContext,
       t,
       workspaceActions,
       workspace.capabilities,
@@ -26927,7 +26931,6 @@ export function App({
     observedContextUsageAvailable ? (connection.tokenCount ?? 0) : 0,
     observedContextUsageAvailable ? (connection.contextWindow ?? 0) : 0,
     connection.sessionId,
-    handleCancel,
     contextUsageAvailable ? openCurrentContextUsagePanel : undefined,
     () => (isCoarsePointerDevice() ? undefined : editorRef.current?.focus()),
   );

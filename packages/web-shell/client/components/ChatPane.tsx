@@ -444,6 +444,7 @@ export function ChatPane({
     contextUsage: supportsContextUsage,
     plan: supportsPlan,
     approval: supportsApproval,
+    compressContext: backendCompressContext,
   } = backendCaps;
   // The submit callback is built before the pane's own controls exist, so it
   // reads them through a ref — the same shape App uses for the primary composer.
@@ -1269,10 +1270,13 @@ export function ChatPane({
         return true;
       }
       if (slashCommand === 'compress') {
-        runBackendCompressSlashCommand(contextUsageControlsRef.current, (key) =>
-          reportError(new Error(t(key)), t('messageDelete.commandFailed')),
-        );
-        return true;
+        const controls = contextUsageControlsRef.current;
+        if (backendCompressContext || controls?.canCompress) {
+          runBackendCompressSlashCommand(controls, (key) =>
+            reportError(new Error(t(key)), t('messageDelete.commandFailed')),
+          );
+          return true;
+        }
       }
       const planOperation = planCommand
         ? parsePlanCommand(planCommand[1] ?? '', planMode)
@@ -1629,6 +1633,7 @@ export function ChatPane({
     [
       actions,
       backendCaps,
+      backendCompressContext,
       executionMode,
       planMode,
       setComposerMode,
@@ -2429,7 +2434,6 @@ export function ChatPane({
     observedContextUsageAvailable ? (connection.tokenCount ?? 0) : 0,
     observedContextUsageAvailable ? (connection.contextWindow ?? 0) : 0,
     connection.sessionId,
-    handleStatusLineCancel,
     contextUsageAvailable && onOpenContextUsage
       ? handleOpenContextUsage
       : undefined,

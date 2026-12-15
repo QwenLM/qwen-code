@@ -113,11 +113,15 @@ S1. For a `completed` result with valid daemon usage, the after reading comes
 from the result's usage and must match the session; otherwise the component
 falls back to the current props reading when known. Released tokens are
 formatted with the existing context-token formatter (lowercase `k` / `M` with
-one decimal). Cancel prefers the controls' optional `cancelCompress()` abort
-hook when a host supplies a `compressContext` capability, and otherwise falls
-back to the host turn-cancel handler so the daemon `/compress` prompt path
-continues to settle through its prompt cancellation. Typed `/compress` input
-routes through the same compression controls as the strip and popover.
+one decimal). The controls' `cancelCompress()` hook owns cancellation for both
+paths: the capability path aborts the in-flight `compressContext` request, and
+the daemon prompt path calls the session action `cancel()` scoped to the active
+compression prompt without the host turn-cancel side effects on queued shell
+commands or prompt take-back. Typed `/compress` input routes through the same
+compression controls when the backend supplies a `compressContext` capability
+or the controls can compress right now; otherwise it keeps the existing
+fall-through to prompt dispatch or mid-turn queueing so backends configured
+with `contextUsage: false` and busy sessions retain the base behavior.
 
 ### High-watermark memory
 
@@ -132,24 +136,25 @@ to 80% or above can guide again.
 ### Visibility helper and host wiring
 
 A dependency-free policy module provides
-`shouldShowComposerCompressionStrip(...)`, `buildComposerCompressionStripProps(...)`,
-percentage/urgency helpers, and the 80/90/100 thresholds. The helper returns
-true when controls exist and either compression is running, a result exists,
-or the high-watermark preconditions hold (controls can compress, usage is
-known, and percentage is at least 80%).
+`buildComposerCompressionStripProps(...)`, percentage/high-watermark helpers,
+and the 80/90/100 thresholds. Hosts mount the strip whenever controls exist and
+the component gates visibility itself: running or result state takes
+precedence, and high-watermark requires `controls.canCompress`, known usage,
+and at least 80%.
 
 `ComposerStatusStack` accepts an optional `compression` slot and renders the
 strip after the queued and goal strips. Its shared child reset and divider rules
 include the new strip, and `.root:empty` hides the stack when the compression
 strip is the only candidate and currently returns null. The main App surface
 and split ChatPane panes build the props from their existing
-`contextUsageControls`, token counts, context window, session ID, cancel
-handler, optional open-context-usage callback, and focus-return callback, and
-keep the stack mounted whenever context usage controls exist so per-session
-ignore/dismissal memory survives ordinary turns that temporarily disable
-compression. Existing token/window/controls expressions in the composer props
-and the ring click wiring were replaced with the same normalized values so App
-and ChatPane stay within the 15-line slice growth budget.
+`contextUsageControls`, token counts, context window, session ID, optional
+open-context-usage callback, and focus-return callback, and keep the stack
+mounted whenever context usage controls exist so per-session ignore/dismissal
+memory survives ordinary turns that temporarily disable compression. Cancel is
+taken from `controls.cancelCompress` so the strip never falls back to the
+host's full turn cancel. Existing token/window/controls expressions in the
+composer props and the ring click wiring were replaced with the same normalized
+values so App and ChatPane stay within the 15-line slice growth budget.
 
 ### Mobile and accessibility
 
@@ -174,9 +179,10 @@ transcript bundle does not carry interactive composer copy.
 
 - The slice leaves `ContextUsagePopover.tsx`,
   `ContextCompressionFeedback.tsx`, `ContextUsagePanel.tsx`, and
-  `localCommands.ts` untouched; the compression hook only gains abortable
-  `compressContext` cancellation so capability-based compression can leave the
-  running state promptly.
+  `localCommands.ts` untouched; the compression hook gains scoped cancellation
+  for both the abortable `compressContext` capability and the daemon prompt
+  path through the session cancel action so compression can leave the running
+  state promptly without host turn-cancel side effects.
 - `ChatEditor.tsx` shrinks below its previous size; App and ChatPane stay
   within the +15 line slice budget and far below the 5000-line file growth
   gate.
@@ -201,8 +207,11 @@ transcript bundle does not carry interactive composer copy.
   post-compression reset, five-locale translation/zh-TW glyph parity, transcript
   stub wiring, and AST-level coarse-pointer 44px and reduced-motion CSS rules.
 - Host tests cover typed `/compress` routing through compression controls,
-  capability `AbortSignal` cancellation, and composer focus restoration after
-  strip actions; the status stack tests cover slot ordering and CSS selectors.
+  fallback forwarding when context usage is disabled and mid-turn queueing when
+  controls cannot compress, capability `AbortSignal` cancellation, prompt-path
+  `actions.cancel()` cancellation including post-race abort, and composer focus
+  restoration after strip actions; the status stack tests cover slot ordering
+  and CSS selectors.
 - Existing `i18n.test.ts`, `build-artifact.test.ts`, related ChatEditor,
   ChatPane, and ContextUsagePopover tests, ESLint on changed files, the
   TypeScript file-size ratchet, web-shell/root typecheck, and the package build

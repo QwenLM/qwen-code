@@ -91,6 +91,7 @@ export function useContextUsageControls({
   }, []);
   const pending = useRef<typeof scope | undefined>(undefined);
   const activeBackendAbort = useRef<AbortController | undefined>(undefined);
+  const activePromptCompression = useRef<typeof scope | undefined>(undefined);
   const [operation, setOperation] = useState<{
     scope: typeof scope;
     result?: CompressionResult;
@@ -163,17 +164,24 @@ export function useContextUsageControls({
           return;
         }
       } else {
-        const result = await actions.sendPrompt('/compress', {
-          suppressInputHistory: true,
-        });
-        if (!isCurrent()) return;
-        if (!owner.isCurrent()) {
-          settle({ kind: 'interrupted' });
-          return;
-        }
-        if (result.stopReason === 'cancelled') {
-          settle({ kind: 'cancelled' });
-          return;
+        activePromptCompression.current = scope;
+        try {
+          const result = await actions.sendPrompt('/compress', {
+            suppressInputHistory: true,
+          });
+          if (!isCurrent()) return;
+          if (!owner.isCurrent()) {
+            settle({ kind: 'interrupted' });
+            return;
+          }
+          if (result.stopReason === 'cancelled') {
+            settle({ kind: 'cancelled' });
+            return;
+          }
+        } finally {
+          if (activePromptCompression.current === scope) {
+            activePromptCompression.current = undefined;
+          }
         }
       }
       try {
@@ -207,10 +215,31 @@ export function useContextUsageControls({
 
   const cancelCompress = useCallback(() => {
     const abort = activeBackendAbort.current;
-    if (!abort || abort.signal.aborted) return false;
-    abort.abort();
+    if (abort) {
+      if (abort.signal.aborted) return false;
+      abort.abort();
+      return true;
+    }
+    const activeScope = activePromptCompression.current;
+    if (
+      !mounted.current ||
+      !activeScope ||
+      latest.current.scope !== activeScope
+    ) {
+      return false;
+    }
+    activePromptCompression.current = undefined;
+    void actions.cancel().catch(() => {
+      if (
+        mounted.current &&
+        pending.current === activeScope &&
+        latest.current.scope === activeScope
+      ) {
+        activePromptCompression.current = activeScope;
+      }
+    });
     return true;
-  }, []);
+  }, [actions]);
 
   const compressing = Boolean(currentOperation && !currentOperation.result);
   const result = currentOperation?.result;
@@ -223,7 +252,7 @@ export function useContextUsageControls({
             compressing,
             result,
             compress,
-            ...(backendCompressContext ? { cancelCompress } : {}),
+            cancelCompress,
             getContextUsage: actions.getContextUsage,
             captureOwner: () => ownerGuard.capture({ includeRecovery: true }),
           }
@@ -236,7 +265,6 @@ export function useContextUsageControls({
       result,
       compress,
       cancelCompress,
-      backendCompressContext,
       actions,
       ownerGuard,
     ],

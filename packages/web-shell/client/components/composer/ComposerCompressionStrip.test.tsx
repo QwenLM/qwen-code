@@ -27,7 +27,6 @@ import {
 import {
   buildComposerCompressionStripProps,
   composerCompressionHighWatermarkLevel,
-  shouldShowComposerCompressionStrip,
 } from './composer-compression-strip-policy';
 import * as messagesReal from './composer-compression-strip-messages';
 import * as messagesStub from './composer-compression-strip-messages.transcript-stub';
@@ -326,6 +325,20 @@ describe('ComposerCompressionStrip', () => {
         .querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!,
     );
     expect(onReturnFocus).toHaveBeenCalledTimes(4);
+
+    await h.render({
+      controls: controls({
+        canCompress: true,
+        result: { kind: 'failed' },
+        compress,
+      }),
+      tokenCount: 84_200,
+      contextWindow: 100_000,
+      sessionId: 's1',
+      onReturnFocus,
+    });
+    await click(buttonByText(h.strip()!, 'Retry'));
+    expect(onReturnFocus).toHaveBeenCalledTimes(5);
   });
 
   it('dismisses completed feedback immediately with the close button', async () => {
@@ -594,20 +607,6 @@ describe('ComposerCompressionStrip', () => {
 
   it('pins exact high-watermark thresholds at 80, 90, and 100 percent', async () => {
     const compress = vi.fn().mockResolvedValue(undefined);
-    expect(
-      shouldShowComposerCompressionStrip({
-        controls: controls(),
-        tokenCount: 80_000,
-        contextWindow: 100_000,
-      }),
-    ).toBe(true);
-    expect(
-      shouldShowComposerCompressionStrip({
-        controls: controls(),
-        tokenCount: 79_999,
-        contextWindow: 100_000,
-      }),
-    ).toBe(false);
     expect(composerCompressionHighWatermarkLevel(80)).toBe(80);
     expect(composerCompressionHighWatermarkLevel(89.999)).toBe(80);
     expect(composerCompressionHighWatermarkLevel(90)).toBe(90);
@@ -615,6 +614,20 @@ describe('ComposerCompressionStrip', () => {
     expect(composerCompressionHighWatermarkLevel(100)).toBe(100);
 
     const h = await mount({
+      controls: controls({ compress }),
+      tokenCount: 80_000,
+      contextWindow: 100_000,
+      sessionId: 's1',
+    });
+    expect(h.strip()?.dataset['state']).toBe('high-watermark');
+    await h.render({
+      controls: controls({ compress }),
+      tokenCount: 79_999,
+      contextWindow: 100_000,
+      sessionId: 's1',
+    });
+    expect(h.strip()).toBeNull();
+    await h.render({
       controls: controls({ compress }),
       tokenCount: 84_200,
       contextWindow: 100_000,
@@ -820,72 +833,75 @@ describe('ComposerCompressionStrip', () => {
 });
 
 describe('composer compression strip policy', () => {
-  it('mirrors the component visibility gates', () => {
-    expect(
-      shouldShowComposerCompressionStrip({
-        controls: controls(),
-        tokenCount: 84_000,
-        contextWindow: 100_000,
-      }),
-    ).toBe(true);
-    expect(
-      shouldShowComposerCompressionStrip({
-        controls: controls(),
-        tokenCount: 79_000,
-        contextWindow: 100_000,
-      }),
-    ).toBe(false);
-    expect(
-      shouldShowComposerCompressionStrip({
-        controls: controls({ compressing: true }),
-        tokenCount: 0,
-        contextWindow: 0,
-      }),
-    ).toBe(true);
-    expect(
-      shouldShowComposerCompressionStrip({
-        controls: controls({ result: { kind: 'failed' } }),
-        tokenCount: 0,
-        contextWindow: 0,
-      }),
-    ).toBe(true);
-    expect(
-      shouldShowComposerCompressionStrip({
-        controls: controls(),
-        tokenCount: 90_000,
-        contextWindow: 100_000,
-        known: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldShowComposerCompressionStrip({
-        controls: undefined,
-        tokenCount: 100_000,
-        contextWindow: 100_000,
-      }),
-    ).toBe(false);
+  it('gates visibility from rendered controls and usage readings', async () => {
+    const missingControls = await mount({
+      controls: undefined,
+      tokenCount: 100_000,
+      contextWindow: 100_000,
+      sessionId: 's1',
+    });
+    expect(missingControls.strip()).toBeNull();
+
+    const unknownUsage = await mount({
+      controls: controls(),
+      tokenCount: 0,
+      contextWindow: 0,
+      sessionId: 's1',
+    });
+    expect(unknownUsage.strip()).toBeNull();
+
+    const compressing = await mount({
+      controls: controls({ compressing: true }),
+      tokenCount: 0,
+      contextWindow: 0,
+      sessionId: 's1',
+    });
+    expect(compressing.strip()?.dataset['state']).toBe('compressing');
+
+    const failed = await mount({
+      controls: controls({ result: { kind: 'failed' } }),
+      tokenCount: 0,
+      contextWindow: 0,
+      sessionId: 's1',
+    });
+    expect(failed.strip()?.dataset['state']).toBe('result');
+
+    const below = await mount({
+      controls: controls(),
+      tokenCount: 79_000,
+      contextWindow: 100_000,
+      sessionId: 's1',
+    });
+    expect(below.strip()).toBeNull();
+
+    const high = await mount({
+      controls: controls(),
+      tokenCount: 84_000,
+      contextWindow: 100_000,
+      sessionId: 's1',
+    });
+    expect(high.strip()?.dataset['state']).toBe('high-watermark');
   });
 
   it('builds normalized props from host inputs', () => {
     const compress = vi.fn().mockResolvedValue(undefined);
-    const onCancelCompress = vi.fn();
+    const cancelCompress = vi.fn();
     const onOpenContextUsage = vi.fn();
     const onReturnFocus = vi.fn();
     const built = buildComposerCompressionStripProps(
-      controls({ compress }),
+      controls({ compress, cancelCompress }),
       84_200,
       undefined,
       'session-42',
-      onCancelCompress,
       onOpenContextUsage,
       onReturnFocus,
     );
     expect(built).toEqual({
-      controls: expect.objectContaining({ compress }),
+      controls: expect.objectContaining({ compress, cancelCompress }),
       tokenCount: 84_200,
       contextWindow: 0,
       sessionId: 'session-42',
-      onCancelCompress,
+      onCancelCompress: cancelCompress,
       onOpenContextUsage,
       onReturnFocus,
     });
@@ -896,5 +912,6 @@ describe('composer compression strip policy', () => {
       undefined,
     );
     expect(missingSession.sessionId).toBeUndefined();
+    expect(missingSession.onCancelCompress).toBeUndefined();
   });
 });

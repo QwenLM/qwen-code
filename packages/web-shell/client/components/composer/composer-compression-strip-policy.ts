@@ -18,18 +18,16 @@ export interface ComposerCompressionStripVisibilityInput {
   >;
   tokenCount?: number;
   contextWindow?: number;
-  known?: boolean;
 }
 
 export function isComposerCompressionUsageKnown({
   tokenCount = 0,
   contextWindow = 0,
-  known,
 }: Pick<
   ComposerCompressionStripVisibilityInput,
-  'tokenCount' | 'contextWindow' | 'known'
+  'tokenCount' | 'contextWindow'
 >): boolean {
-  return known ?? (contextWindow > 0 && tokenCount > 0);
+  return contextWindow > 0 && tokenCount > 0;
 }
 
 export function composerCompressionPercentage(
@@ -53,10 +51,9 @@ export function isComposerCompressionHighWatermarkCandidate({
   controls,
   tokenCount = 0,
   contextWindow = 0,
-  known,
 }: ComposerCompressionStripVisibilityInput): boolean {
   if (!controls?.canCompress) return false;
-  if (!isComposerCompressionUsageKnown({ tokenCount, contextWindow, known })) {
+  if (!isComposerCompressionUsageKnown({ tokenCount, contextWindow })) {
     return false;
   }
   return (
@@ -65,31 +62,20 @@ export function isComposerCompressionHighWatermarkCandidate({
   );
 }
 
-export function shouldShowComposerCompressionStrip(
-  input: ComposerCompressionStripVisibilityInput,
-): boolean {
-  const { controls } = input;
-  if (!controls) return false;
-  if (controls.compressing || controls.result) return true;
-  return isComposerCompressionHighWatermarkCandidate(input);
-}
-
 export function buildComposerCompressionStripProps(
   controls: ContextCompressionControls | undefined,
   tokenCount: number | undefined,
   contextWindow: number | undefined,
   sessionId: string | undefined,
-  onCancelCompress?: () => void,
   onOpenContextUsage?: () => void,
   onReturnFocus?: () => void,
 ): ComposerCompressionStripProps {
-  const cancelCompression = controls?.cancelCompress ?? onCancelCompress;
   return {
     controls,
     tokenCount: tokenCount ?? 0,
     contextWindow: contextWindow ?? 0,
     sessionId: sessionId ?? undefined,
-    onCancelCompress: cancelCompression,
+    onCancelCompress: controls?.cancelCompress,
     onOpenContextUsage,
     onReturnFocus,
   };

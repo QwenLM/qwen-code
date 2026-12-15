@@ -5498,36 +5498,6 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     expect(document.activeElement).toBe(editor);
   });
 
-  it('routes typed /compress through compression controls and returns focus after Cancel', async () => {
-    connectionState.commands = [
-      { name: 'compress', source: 'builtin-command' },
-    ];
-    const command = deferred<{ stopReason: 'end_turn' }>();
-    sendPrompt.mockReturnValueOnce(command.promise);
-    render({ onOpenContextUsage: vi.fn() });
-    await act(async () => {
-      expect(latestOnSubmit!('/compress')).toBe(true);
-      await Promise.resolve();
-    });
-    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress', {
-      suppressInputHistory: true,
-    });
-    const strip = container!.querySelector<HTMLElement>(
-      '[data-web-shell-composer-compression]',
-    );
-    expect(strip?.dataset['state']).toBe('compressing');
-    const cancelButton = Array.from(strip!.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Cancel',
-    )!;
-    const editor = testid('pane-editor-focus-target');
-    await act(async () => {
-      cancelButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      await Promise.resolve();
-    });
-    expect(editorFocus).toHaveBeenCalled();
-    expect(document.activeElement).toBe(editor);
-  });
-
   it('does not offer the status-line stop in a read-only pane', () => {
     streamingStateValue = 'idle';
     sessionHasActivePromptValue = true;

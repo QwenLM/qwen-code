@@ -11,6 +11,24 @@ import {
   type ContextUsageRingButtonProps,
 } from './ContextUsageRingButton';
 
+function declarationsFor(
+  sheet: postcss.Root,
+  mediaQuery: string,
+  selector: string,
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  sheet.walkAtRules('media', (atRule) => {
+    if (!atRule.params.includes(mediaQuery)) return;
+    atRule.walkRules((rule) => {
+      if (!rule.selectors.includes(selector)) return;
+      rule.walkDecls((decl) => {
+        merged[decl.prop] = decl.value;
+      });
+    });
+  });
+  return merged;
+}
+
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
 
@@ -148,16 +166,20 @@ describe('ContextUsageRingButton', () => {
       'utf8',
     );
     const sheet = postcss.parse(css);
-    const reduceMotion = sheet.nodes?.find(
-      (node) =>
-        node.type === 'atrule' &&
-        node.name === 'media' &&
-        node.params.includes('prefers-reduced-motion'),
-    );
-    expect(reduceMotion).toBeDefined();
-    const reduceText = reduceMotion?.toString() ?? '';
-    expect(reduceText).toContain('animation: none');
-    expect(reduceText).toContain('transition: none');
+    const reduceMotion = 'prefers-reduced-motion: reduce';
+    expect(
+      declarationsFor(sheet, reduceMotion, '.contextRingSpinner')['animation'],
+    ).toBe('none');
+    expect(
+      declarationsFor(sheet, reduceMotion, '.contextRingValue')['transition'],
+    ).toBe('none');
+    expect(
+      declarationsFor(
+        sheet,
+        reduceMotion,
+        ".contextUsageBtn[data-just-compressed='true'] .contextRingValue",
+      )['transition'],
+    ).toBe('none');
     expect(css).toContain('@keyframes contextRingSpin');
     expect(css).toContain(
       ':global([data-web-shell-mobile-composer]) .contextUsageBtn',
