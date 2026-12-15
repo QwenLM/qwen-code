@@ -51,12 +51,28 @@ export function modelChannelKeyForRequest(
     registryBaseUrl?: string | null;
     runtime?: { baseUrl?: string; apiKeyEnvKey?: string };
   } = {},
-): string {
+): string | undefined {
   const candidates = routes.filter(
     (route) =>
       route.authType === request.authType &&
       (route.id === model || route.runtimeSnapshotId === model),
   );
+  const selectedRoute =
+    options.registryBaseUrl !== undefined
+      ? candidates.find(
+          (route) =>
+            route.isRuntimeModel !== true &&
+            (route.registryBaseUrl ?? null) === options.registryBaseUrl,
+        )
+      : undefined;
+  if (selectedRoute) {
+    return modelChannelKey(
+      request.authType,
+      selectedRoute.id,
+      selectedRoute.baseUrl,
+      selectedRoute.envKey,
+    );
+  }
   const runtime = candidates.find((route) => route.isRuntimeModel === true);
   if (runtime) {
     const runtimeBaseUrl = options.runtime
@@ -82,28 +98,17 @@ export function modelChannelKeyForRequest(
   const sameEndpoint = candidates.find(
     (route) => (route.baseUrl ?? undefined) === requestBaseUrl,
   );
-  const exactRoute =
-    options.registryBaseUrl !== undefined
-      ? candidates.find(
-          (route) =>
-            (route.registryBaseUrl ?? null) === options.registryBaseUrl,
-        )
-      : undefined;
   const sameEnv = candidates.filter(
     (route) => (route.envKey ?? undefined) === requestEnvKey,
   );
   const route =
-    exactRoute ??
     exact ??
     sameEndpoint ??
     (sameEnv.length === 1 ? sameEnv[0] : undefined) ??
     (candidates.length === 1 ? candidates[0] : undefined);
-  return modelChannelKey(
-    request.authType,
-    route?.id ?? model,
-    route ? route.baseUrl : requestBaseUrl,
-    route ? route.envKey : requestEnvKey,
-  );
+  return route
+    ? modelChannelKey(request.authType, route.id, route.baseUrl, route.envKey)
+    : undefined;
 }
 
 export type ChannelSample = {
@@ -127,6 +132,13 @@ export function createModelChannelAttempt(
 ): ChannelAttempt {
   let pending: ChannelSample | undefined;
   let settled = false;
+  const emitSample = (sample: ChannelSample) => {
+    try {
+      emit(sample);
+    } catch {
+      // Observation must never fail the model request.
+    }
+  };
   return {
     observe({ source, executionId, at, outcome, ttftMs }) {
       if (
@@ -147,14 +159,14 @@ export function createModelChannelAttempt(
         pending = sample;
         return;
       }
-      emit(sample);
+      emitSample(sample);
     },
     confirm() {
       if (settled) return;
       settled = true;
       const sample = pending;
       pending = undefined;
-      if (sample) emit(sample);
+      if (sample) emitSample(sample);
     },
     fail() {
       if (settled) return;
@@ -162,7 +174,7 @@ export function createModelChannelAttempt(
       const sample = pending;
       pending = undefined;
       if (sample) {
-        emit({
+        emitSample({
           channelKey: sample.channelKey,
           executionId: sample.executionId,
           at: sample.at,

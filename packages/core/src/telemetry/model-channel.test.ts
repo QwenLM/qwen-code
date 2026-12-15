@@ -94,6 +94,94 @@ it('separates same-name routes and downgrades pending success when validation fa
   expect(cancelledEmit).not.toHaveBeenCalled();
 });
 
+it('prefers the selected route over a same-id runtime row and withholds ambiguous requests', () => {
+  const routes = [
+    {
+      authType: 'openai',
+      id: 'shared',
+      baseUrl: 'https://default.example/v1',
+      envKey: 'KEY',
+    },
+    {
+      authType: 'openai',
+      id: 'shared',
+      baseUrl: 'https://selected.example/v1',
+      envKey: 'KEY',
+      registryBaseUrl: 'https://selected.example/v1',
+    },
+    {
+      authType: 'openai',
+      id: 'shared',
+      runtimeSnapshotId: 'runtime-shared',
+      isRuntimeModel: true,
+    },
+  ];
+  const selectedKey = modelChannelKey(
+    'openai',
+    'shared',
+    'https://selected.example/v1',
+    'KEY',
+  );
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      {
+        authType: 'openai',
+        baseUrl: 'https://selected.example/v1',
+        apiKeyEnvKey: 'KEY',
+      },
+      routes,
+      {
+        registryBaseUrl: 'https://selected.example/v1',
+        runtime: {
+          baseUrl: 'https://runtime.example/v1',
+          apiKeyEnvKey: 'KEY',
+        },
+      },
+    ),
+  ).toBe(selectedKey);
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      {
+        authType: 'openai',
+        baseUrl: 'https://override.example/v1',
+        apiKeyEnvKey: 'KEY',
+      },
+      routes.slice(0, 2),
+    ),
+  ).toBeUndefined();
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      {
+        authType: 'openai',
+        baseUrl: 'https://override.example/v1',
+        apiKeyEnvKey: 'KEY',
+      },
+      [routes[0]],
+    ),
+  ).toBe(
+    modelChannelKey('openai', 'shared', 'https://default.example/v1', 'KEY'),
+  );
+});
+
+it('swallows observation callback errors', () => {
+  const emit = vi.fn(() => {
+    throw new Error('observer failed');
+  });
+  const attempt = createModelChannelAttempt('key', emit);
+  expect(() => {
+    const stream = observeModelChannel('s', attempt, () => {
+      observation('failed')?.finish('error');
+      return observation('success');
+    });
+    stream?.finish('success');
+    attempt.confirm();
+  }).not.toThrow();
+  expect(emit).toHaveBeenCalledTimes(2);
+});
+
 it('resolves stable catalog keys across endpoint overrides and runtime routes', () => {
   const routes = [
     {

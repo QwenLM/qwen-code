@@ -897,6 +897,7 @@ export class Turn {
             this.prompt_id,
             signal,
             this.onPreparedRequest,
+            this.isSessionTurn ? this.onChannelSample : undefined,
           )
         : await this.chat.sendMessageStream(
             model,

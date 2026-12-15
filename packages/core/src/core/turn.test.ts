@@ -314,6 +314,33 @@ describe('Turn', () => {
         onChannelSample,
       });
     });
+    it('suppresses onChannelSample outside session turns', async () => {
+      const isolated = new Turn(
+        { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
+        'background-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        vi.fn(),
+      );
+      for await (const event of isolated.run(
+        'test-model',
+        [{ text: 'hello' }],
+        new AbortController().signal,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({});
+    });
     it('forwards deliveredNotificationTurn to the chat send options (#12042)', async () => {
       const isolated = new Turn(
         { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,

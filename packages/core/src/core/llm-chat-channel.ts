@@ -3,7 +3,6 @@ import {
   type ChannelAttempt,
   type ChannelSample,
   createModelChannelAttempt,
-  modelChannelKey,
   modelChannelKeyForRequest,
   observeModelChannel,
 } from '../telemetry/model-channel.js';
@@ -17,13 +16,7 @@ export function createChatChannelAttempt(
   onChannelSample: ((sample: ChannelSample) => void) | undefined,
 ): ChannelAttempt | undefined {
   if (!onChannelSample || !actualConfig?.authType) return undefined;
-  const fallbackChannelKey = modelChannelKey(
-    actualConfig.authType,
-    model,
-    actualConfig.baseUrl,
-    actualConfig.apiKeyEnvKey,
-  );
-  let channelKey = fallbackChannelKey;
+  let channelKey: string | undefined;
   try {
     channelKey = modelChannelKeyForRequest(
       model,
@@ -34,13 +27,17 @@ export function createChatChannelAttempt(
       },
       config.getAllConfiguredModels?.() ?? [],
       {
-        registryBaseUrl: config.getCurrentModelRegistryBaseUrl?.(),
+        registryBaseUrl:
+          actualConfig.reasoningRouteBaseUrl !== undefined
+            ? actualConfig.reasoningRouteBaseUrl
+            : config.getCurrentModelRegistryBaseUrl?.(),
         runtime: config.getActiveRuntimeModelSnapshot?.(),
       },
     );
   } catch {
-    channelKey = fallbackChannelKey;
+    return undefined;
   }
+  if (!channelKey) return undefined;
   return createModelChannelAttempt(channelKey, onChannelSample);
 }
 

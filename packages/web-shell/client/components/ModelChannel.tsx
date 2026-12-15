@@ -130,7 +130,12 @@ export function ChannelAlias({
             onBlur={save}
             onKeyDown={(event) => {
               event.stopPropagation();
-              if (event.nativeEvent.isComposing) return;
+              if (
+                event.nativeEvent.isComposing ||
+                event.nativeEvent.keyCode === 229
+              ) {
+                return;
+              }
               if (event.key === 'Enter') {
                 event.preventDefault();
                 save();

@@ -163,6 +163,52 @@ it('commits a typed alias when the picker unmounts without a blur event', () => 
   }
 });
 
+it('ignores WebKit IME keyCode 229 confirmation keys while editing', () => {
+  const key = 'b'.repeat(64);
+  localStorage.clear();
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const keydown = (k: string, keyCode: number) => {
+    const event = new KeyboardEvent('keydown', { key: k, bubbles: true });
+    Object.defineProperty(event, 'keyCode', { value: keyCode });
+    return event;
+  };
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    const input = host.querySelector('input')!;
+    act(() => typeValue(input, 'ni'));
+    act(() => {
+      input.dispatchEvent(keydown('Enter', 229));
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(host.querySelector('input')).toBe(input);
+    act(() => {
+      input.dispatchEvent(keydown('Escape', 229));
+    });
+    expect(host.querySelector('input')).toBe(input);
+    act(() => {
+      input.dispatchEvent(keydown('Enter', 13));
+    });
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('ni');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+  }
+});
+
 it('matches a local alias in the model search', () => {
   const key = 'd'.repeat(64);
   localStorage.setItem(`qwen.modelAlias.v1.${key}`, 'Blue');

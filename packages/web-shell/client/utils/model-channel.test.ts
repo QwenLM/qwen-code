@@ -2,6 +2,7 @@ import { it, expect, vi, afterEach } from 'vitest';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import {
   updateConnectionFromDaemonEvent,
+  mapProviderStatus,
   mapSessionContextModels,
 } from '../daemon/session/mappers';
 import { channelHealth, recordChannelSample } from './model-channel';
@@ -99,5 +100,23 @@ it('caps both dimensions and rejects raw channel metadata', () => {
     undefined,
     undefined,
     channelKey,
+  ]);
+  const providers = mapProviderStatus({
+    approvalMode: 'default',
+    providers: [
+      {
+        authType: 'openai',
+        models: [
+          { modelId: 'a', name: 'A', channelKey },
+          { modelId: 'b', name: 'B', channelKey: 'https://private' },
+          { modelId: 'c', name: 'C' },
+        ],
+      },
+    ],
+  } as never);
+  expect(providers.models.map((m) => m.channelKey)).toEqual([
+    channelKey,
+    undefined,
+    undefined,
   ]);
 });
