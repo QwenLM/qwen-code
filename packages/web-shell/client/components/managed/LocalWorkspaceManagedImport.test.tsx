@@ -255,7 +255,7 @@ describe('LocalWorkspaceManagedImport', () => {
       },
     } as unknown as ManagedAgentProvider;
 
-    const ws = makeLocalWorkspace({ cwd: '/srv/projects/service-x' });
+    const ws = makeLocalWorkspace({ cwd: '/work/alias-service' });
     const onSelectManagedWorkspace = vi.fn();
 
     const { result } = renderHook(() =>
@@ -279,7 +279,7 @@ describe('LocalWorkspaceManagedImport', () => {
     });
 
     expect(checkDirectory).toHaveBeenCalledWith(
-      { nodeId: 'node-1', path: '/srv/projects/service-x' },
+      { nodeId: 'node-1', path: '/work/alias-service' },
       expect.any(Object),
     );
     expect(registerCreate).toHaveBeenCalledWith(

@@ -52,9 +52,10 @@
 1. **严格的 `worker-home` 隔离**：
    - `worker-home` 始终保持为 `<managedDataDir>` 下的 `0700` 私有目录。
    - 桥接层**绝不**将 Runtime Worker 的 `QWEN_HOME` 指回宿主 `~/.qwen/`，**绝不**创建指向宿主 `~/.qwen/` 的符号链接，也**绝不**向宿主 `~/.qwen/` 写入任何文件。
+   - Skill 目标根路径在复制前通过 `lstat`/`realpath` 包含校验；工作区 `.qwen` 软链或 `worker-home` 软链等目标父路径软链一律以 `400 asset_symlink_rejected` 拒绝，确保 workspace 级同步无法逃逸写入宿主 `~/.qwen/`。
 2. **宿主只读安全（禁止软链穿越 / 敏感信息脱敏）**：
    - Skills 扫描与复制全程禁止符号链接（`O_NOFOLLOW` + 逐段 `lstat` 校验），限制文件数与总字节预算，跳过私密文件（`.git`、`.env`、`.env.*`、`.qwen-extension-*.json`、`.qwen-managed-skill-origin.json`）。
-   - MCP servers 与 hooks 发现接口对 `env` 值与 `headers` 执行脱敏（复用 `redactMcpServersSetting` 及 header 脱敏逻辑），并剥离返回配置中的 URL userinfo、query、fragment 与非 http/https 的不透明协议，API 响应绝不回显明文凭据。
+   - MCP servers 与 hooks 发现接口对 `env` 值与 `headers` 执行脱敏（复用 `redactMcpServersSetting` 及 header 脱敏逻辑），并剥离返回配置中的 URL userinfo、query、fragment 与非 http/https 的不透明协议（含嵌套 OAuth 的 `authorizationUrl` / `tokenUrl` / `registrationUrl` / `redirectUri`），API 响应绝不回显明文凭据。
 3. **显式二次确认与防 TOCTOU 摘要绑定**：
    - 同步请求必须逐项指定条目标识与预览时读取到的精确 SHA-256 `digest`；若宿主文件在预览与提交之间发生变动，接口返回 `409 asset_digest_mismatch` 拒绝同步。
    - 请求中只要包含任意 MCP server 或 hook，就必须显式携带 `confirmExecutable: true`，否则返回 `400 executable_confirmation_required`。
@@ -77,7 +78,7 @@
   - 路径规范化、确定性幂等键派生（`local-import-v1-<channel>-<hash>`）、按 `provider.storageKey` 隔离的 `localStorage` 路径→`workspaceId` 映射（并与实时 `managedWorkspaces` 列表交叉校验存活状态），以及轻量的目录刷新事件总线（`notifyManagedWorkspaceRefresh` / `subscribeManagedWorkspaceRefresh`），使 `ManagedWorkspaceNavigation` 无需修改 `ManagedSessionsPage.tsx` 即可自动刷新。
 - `packages/web-shell/client/components/managed/useLocalWorkspaceManagedImport.ts`：
   - 按 provider 探测可用导入通道，透明适配两条后端链路：
-    1. **共享外部目录注册链路**（`check-directory` + `register` + `query` 轮询）：当 `registration.listNodes()` 返回覆盖该目录的活跃 runtime node 时，先调 `checkDirectory` 校验目录，再通过 `registration.create` 携带确定性幂等键发起注册并等待落定。
+    1. **共享外部目录注册链路**（`check-directory` + `register` + `query` 轮询）：当 `registration.listNodes()` 返回覆盖该目录的活跃 runtime node 时，先调 `checkDirectory` 校验目录，再通过 `registration.create` 携带基于规范化路径派生的确定性幂等键与同样基于规范化路径的稳定展示名发起注册并等待落定，使同一目录的不同别名命中同一注册摘要而非冲突或重复创建。
     2. **本地目录导入链路**（`createWorkspace({ displayName, localPath })`）：在 `qwen serve --managed` 下启用 `canImportLocalDirectory` 时，以确定性幂等键配合稳定默认名称调用 `createWorkspace`，借助 Java `WorkspaceCreationStore` 回执机制在跨标签页或清空缓存后仍幂等返回原 `workspaceId`，不产生重复工作区。
   - 若该本地工作区已映射到活跃的 Managed 工作区，点击后直接切换进入，零重复请求。
 - `packages/web-shell/client/components/managed/LocalWorkspaceManagedImportDialog.tsx`：
@@ -134,7 +135,7 @@
   - 返回 `{ v: 1, workspaceId, targetWorkspaceCwd?, skills, mcpServers, hooks, manifestPaths, workerRestartNote }`，响应头带 `Cache-Control: no-store`。
   - MCP 与 hook 条目仅返回脱敏摘要与精确 SHA-256 `digest`，不含明文密钥。
 - `POST /managed/local-assets/sync`：
-  - 校验 `workspaceId`；若包含任何 MCP server 或 hook 而 `confirmExecutable !== true`，返回 `400 executable_confirmation_required`；若同次请求内存在冲突摘要的重复项，返回 `400 duplicate_asset_in_request`；现场重扫宿主源校验每项 `digest`（不匹配返回 `409 asset_digest_mismatch`）；按 `dataDirectory` 串行化并发同步、幂等写入隔离目标、保留清单历史 revision 兼容在途会话、写入前通过 `loadManagedMcpManifest` / `loadManagedHookManifest` 校验并原子落盘。
+  - 校验 `workspaceId`；若包含任何 MCP server 或 hook 而 `confirmExecutable !== true`，返回 `400 executable_confirmation_required`；若同次请求内存在冲突摘要的重复项，返回 `400 duplicate_asset_in_request`；现场重扫宿主源校验每项 `digest`（不匹配返回 `409 asset_digest_mismatch`）；按 `dataDirectory` 串行化并发同步、幂等写入隔离目标、保留清单历史 revision 兼容在途会话；在写入任何 skill 或 manifest 之前先预校验目标根路径与两份生成的 manifest（含 128 条 hook 目录合并上限及 `loadManagedMcpManifest` / `loadManagedHookManifest` 校验），确保 hook 上限与 manifest 校验失败不会留下部分写入副作用，随后再原子落盘。
 
 ## 5. 验证计划
 

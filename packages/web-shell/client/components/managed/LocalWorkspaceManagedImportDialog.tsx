@@ -346,6 +346,7 @@ export function LocalWorkspaceManagedImportDialog({
     selectedMcps.size > 0 || selectedHooks.size > 0;
   const canSyncAssets =
     !syncingAssets &&
+    !assetsLoading &&
     selectedAssetCount > 0 &&
     (!hasExecutableSelection || confirmExecutable);
 

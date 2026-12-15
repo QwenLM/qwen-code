@@ -122,21 +122,40 @@ function safeUrlHostSummary(rawUrl: string): string {
   }
 }
 
+function sanitizeInspectionUrl(value: string): string {
+  try {
+    const parsed = new URL(value);
+    return ['http:', 'https:'].includes(parsed.protocol)
+      ? `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+      : '[redacted-url]';
+  } catch {
+    return '[invalid-url]';
+  }
+}
+
 function sanitizeMcpConfigForInspection(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...config };
   for (const key of ['url', 'httpUrl']) {
     const value = out[key];
-    if (typeof value !== 'string') continue;
-    try {
-      const parsed = new URL(value);
-      out[key] = ['http:', 'https:'].includes(parsed.protocol)
-        ? `${parsed.protocol}//${parsed.host}${parsed.pathname}`
-        : '[redacted-url]';
-    } catch {
-      out[key] = '[invalid-url]';
+    if (typeof value === 'string') out[key] = sanitizeInspectionUrl(value);
+  }
+  const oauth = out['oauth'];
+  if (isPlainObject(oauth)) {
+    const nextOauth: Record<string, unknown> = { ...oauth };
+    for (const key of [
+      'authorizationUrl',
+      'tokenUrl',
+      'registrationUrl',
+      'redirectUri',
+    ]) {
+      const value = nextOauth[key];
+      if (typeof value === 'string') {
+        nextOauth[key] = sanitizeInspectionUrl(value);
+      }
     }
+    out['oauth'] = nextOauth;
   }
   return out;
 }

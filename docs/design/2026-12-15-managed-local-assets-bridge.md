@@ -52,9 +52,10 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
 1. **Strict `worker-home` Isolation**:
    - `worker-home` remains a private `0700` directory inside `<managedDataDir>`.
    - The bridge **never** redirects `QWEN_HOME` for Runtime Workers to host `~/.qwen/`, **never** creates symlinks pointing into host `~/.qwen/`, and **never** writes to host `~/.qwen/`.
+   - Skill destination roots are validated with `lstat`/`realpath` containment before copying; symlinked destination parents such as a workspace `.qwen` symlink or `worker-home` symlink are rejected with `400 asset_symlink_rejected`, so workspace-scoped sync cannot escape into host `~/.qwen/`.
 2. **Host Read Safety (No Symlink Traversal / No Secret Leakage)**:
    - Skill discovery and copying reject symbolic links (`O_NOFOLLOW`, `lstat` verification on every path segment), enforce file/byte/entry bounds, and skip private names (`.git`, `.env`, `.env.*`, `.qwen-extension-*.json`, `.qwen-managed-skill-origin.json`).
-   - MCP server and hook inspection redacts sensitive `env` values and `headers` (via `redactMcpServersSetting` and header redaction) and strips URL userinfo, query strings, fragments, and opaque schemes from returned MCP configs so API inspection responses never echo plaintext secrets.
+   - MCP server and hook inspection redacts sensitive `env` values and `headers` (via `redactMcpServersSetting` and header redaction) and strips URL userinfo, query strings, fragments, and opaque schemes from returned MCP configs — including nested OAuth `authorizationUrl` / `tokenUrl` / `registrationUrl` / `redirectUri` — so API inspection responses never echo plaintext secrets.
 3. **Explicit Approval & Anti-TOCTOU Digest Pinning**:
    - Sync requests must name every item explicitly together with the exact SHA-256 `digest` observed during inspection. If the host file changes between preview and sync, the bridge rejects with `409 asset_digest_mismatch`.
    - Syncing any MCP server or hook requires `confirmExecutable: true`; omitting it returns `400 executable_confirmation_required`.
@@ -78,7 +79,7 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
 - `packages/web-shell/client/components/managed/useLocalWorkspaceManagedImport.ts`:
   - Probes Managed directory capabilities once per provider (`registration.listNodes()` and `workspaceBinding.list()`).
   - Supports two backend paths transparently:
-    1. **Registration path** (`check-directory` + `register` + `query` poll): used when `registration` exposes an active runtime node admitting the workspace's directory root. Calls `checkDirectory` first, surfaces invalid-directory errors clearly, and registers via `registration.create` with a deterministic idempotency key.
+    1. **Registration path** (`check-directory` + `register` + `query` poll): used when `registration` exposes an active runtime node admitting the workspace's directory root. Calls `checkDirectory` first, surfaces invalid-directory errors clearly, and registers via `registration.create` with a deterministic idempotency key derived from the canonical path and a stable display name also derived from that canonical path, so aliases of the same directory replay the same registration digest instead of conflicting or duplicating.
     2. **Local directory import path** (`createWorkspace({ displayName, localPath })`): used in `qwen serve --managed` where `canImportLocalDirectory` is true. Uses a deterministic idempotency key paired with a stable base display name so repeated imports across tabs or cleared storage replay the exact existing `workspaceId` via `WorkspaceCreationStore` receipts instead of creating duplicate Managed workspaces.
   - When a local workspace is already mapped to a live Managed workspace, clicking the action switches directly to that Managed workspace with zero redundant writes.
 - `packages/web-shell/client/components/managed/LocalWorkspaceManagedImportDialog.tsx`:
@@ -151,7 +152,7 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
       "hooks": [{ "hookId": "PreToolUse:0:0", "digest": "<64-hex>" }]
     }
     ```
-  - Validates `workspaceId`, rejects executable items without `confirmExecutable: true` (`400 executable_confirmation_required`), rejects duplicate entries with conflicting digests (`400 duplicate_asset_in_request`), verifies fresh digests (`409 asset_digest_mismatch`), serializes concurrent sync operations per `dataDirectory`, applies idempotent updates, preserves historical manifest revisions for in-flight sessions, validates generated manifests with `loadManagedMcpManifest` / `loadManagedHookManifest` before atomic rename, and returns per-category sync counts and conflict details.
+  - Validates `workspaceId`, rejects executable items without `confirmExecutable: true` (`400 executable_confirmation_required`), rejects duplicate entries with conflicting digests (`400 duplicate_asset_in_request`), verifies fresh digests (`409 asset_digest_mismatch`), serializes concurrent sync operations per `dataDirectory`, applies idempotent updates, preserves historical manifest revisions for in-flight sessions, pre-validates destination roots and both generated manifests (including the combined 128-hook catalog limit and `loadManagedMcpManifest` / `loadManagedHookManifest` validation) before writing skills or manifests so hook-limit and manifest validation failures leave no partial side effects, then atomically renames the validated manifests and returns per-category sync counts and conflict details.
 
 ## 5. Verification Plan
 

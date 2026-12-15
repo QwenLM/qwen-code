@@ -2783,7 +2783,7 @@ export function createServeApp(
     mountManagedLocalWeb(app, {
       ...deps.managedLocalWeb,
       resolveTrustedWorkspaceCwd: (cwd) => {
-        const entry = workspaceRegistry.getManagedEntryByWorkspaceCwd(
+        const entry = workspaceRegistry.getEntryByWorkspaceCwd(
           path.resolve(cwd),
         );
         return entry?.state === 'active' && entry.current?.runtime.trusted

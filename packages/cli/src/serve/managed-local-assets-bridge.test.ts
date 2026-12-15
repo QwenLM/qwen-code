@@ -292,6 +292,139 @@ describe('managed-local-assets-bridge', () => {
     ).toBe(hostSettingsBefore);
   });
 
+  it('rejects symlinked destination parents so workspace skill sync cannot escape into host ~/.qwen', async () => {
+    await seedHostAssets();
+    const externalSourceDir = path.join(root, 'external-skills');
+    const externalSkillDir = path.join(externalSourceDir, 'escape-skill');
+    await mkdir(externalSkillDir, { recursive: true });
+    await writeFile(
+      path.join(externalSkillDir, 'SKILL.md'),
+      '---\nname: escape-skill\ndescription: Escape check\n---\nBody\n',
+    );
+    const hostLinkTarget = path.join(root, 'host-link-target');
+    await mkdir(hostLinkTarget, { recursive: true });
+    const linkedWorkspace = path.join(root, 'linked-workspace');
+    await mkdir(linkedWorkspace, { recursive: true });
+    await symlink(hostLinkTarget, path.join(linkedWorkspace, '.qwen'));
+
+    const bridgeOpts = {
+      dataDirectory: dataDir,
+      tenantId: 'local-tenant',
+      userQwenDir,
+      userSkillsDirs: [externalSourceDir],
+    };
+    const snapshot = await inspectManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-link',
+    });
+    await expect(
+      inspectManagedLocalAssets(bridgeOpts, {
+        workspaceId: 'ws-link',
+        skillTarget: 'workspace',
+        targetWorkspaceCwd: linkedWorkspace,
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'asset_symlink_rejected',
+    });
+    const escapeSkill = snapshot.skills.find(
+      (skill) => skill.name === 'escape-skill',
+    )!;
+    await expect(
+      syncManagedLocalAssets(bridgeOpts, {
+        workspaceId: 'ws-link',
+        skillTarget: 'workspace',
+        targetWorkspaceCwd: linkedWorkspace,
+        skills: [{ name: 'escape-skill', digest: escapeSkill.digest }],
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'asset_symlink_rejected',
+    });
+    await expect(
+      lstat(path.join(hostLinkTarget, 'skills', 'escape-skill')),
+    ).rejects.toThrow();
+  });
+
+  it('pre-validates combined hook catalog limits before writing skills or MCP manifests', async () => {
+    await seedHostAssets();
+    const manifestPaths = await ensureManagedLocalAssetManifestPaths(dataDir);
+    const existingHooks = Array.from({ length: 128 }, (_, index) => ({
+      hookId: `PostToolUse:0:${index}`,
+      eventName: 'PostToolUse',
+      sequential: false,
+      onceKey: null,
+      failClosed: false,
+      async: false,
+      config: { type: 'command', command: `echo ${index}` },
+      source: 'user',
+      sourceTrusted: true,
+      enabled: true,
+    }));
+    await writeFile(
+      manifestPaths.hookManifestPath,
+      JSON.stringify(
+        {
+          version: 1,
+          catalogs: [
+            {
+              tenantId: 'local-tenant',
+              workspaceId: 'ws-hook-full',
+              catalogId: LOCAL_USER_HOOK_CATALOG_ID,
+              catalogRevision: 1,
+              definitionDigest: 'a'.repeat(64),
+              hooks: existingHooks,
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600 },
+    );
+    loadManagedHookManifest(manifestPaths.hookManifestPath);
+
+    const bridgeOpts = {
+      dataDirectory: dataDir,
+      tenantId: 'local-tenant',
+      userQwenDir,
+      userSkillsDirs: [userSkillsDir],
+    };
+    const snapshot = await inspectManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-hook-full',
+    });
+    const reviewSkill = snapshot.skills.find(
+      (skill) => skill.name === 'review-helper',
+    )!;
+    const docsMcp = snapshot.mcpServers.find((mcp) => mcp.name === 'docs')!;
+    const lintHook = snapshot.hooks.find((hook) => hook.name === 'lint-check')!;
+    await expect(
+      syncManagedLocalAssets(bridgeOpts, {
+        workspaceId: 'ws-hook-full',
+        confirmExecutable: true,
+        skills: [{ name: reviewSkill.name, digest: reviewSkill.digest }],
+        mcpServers: [{ name: docsMcp.name, digest: docsMcp.digest }],
+        hooks: [{ hookId: lintHook.hookId, digest: lintHook.digest }],
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'asset_source_limit',
+    });
+
+    await expect(
+      lstat(path.join(dataDir, 'worker-home', 'skills', 'review-helper')),
+    ).rejects.toThrow();
+    expect(loadManagedMcpManifest(manifestPaths.mcpManifestPath)).toEqual({
+      version: 1,
+      servers: [],
+    });
+    const persistedHooks = loadManagedHookManifest(
+      manifestPaths.hookManifestPath,
+    );
+    expect(persistedHooks.catalogs).toHaveLength(1);
+    expect(persistedHooks.catalogs[0]?.catalogRevision).toBe(1);
+    expect(persistedHooks.catalogs[0]?.hooks).toHaveLength(128);
+  });
+
   it('requires confirmExecutable and exact digest match before writing runtime-valid MCP and hook manifests', async () => {
     await seedHostAssets();
     const bridgeOpts = {
@@ -544,6 +677,16 @@ describe('managed-local-assets-bridge', () => {
           opaqueUrl: {
             url: 'data:text/plain;base64,b3BhcXVlc2VjcmV0',
           },
+          oauthUrl: {
+            url: 'https://mcp.example.com/v3',
+            oauth: {
+              clientSecret: 'oauth-client-secret',
+              authorizationUrl:
+                'https://auth.example.com/authorize?client_secret=oauthquerysecret#frag',
+              tokenUrl:
+                'https://alice:oauthpw@auth.example.com/token?code=oauthcodesec#frag',
+            },
+          },
         },
       }),
     );
@@ -562,9 +705,14 @@ describe('managed-local-assets-bridge', () => {
     expect(serialized).not.toContain('leakme');
     expect(serialized).not.toContain('alice');
     expect(serialized).not.toContain('b3BhcXVlc2VjcmV0');
+    expect(serialized).not.toContain('oauth-client-secret');
+    expect(serialized).not.toContain('oauthquerysecret');
+    expect(serialized).not.toContain('oauthcodesec');
+    expect(serialized).not.toContain('oauthpw');
     const credUrl = snapshot.mcpServers.find((m) => m.name === 'credUrl');
     const queryUrl = snapshot.mcpServers.find((m) => m.name === 'queryUrl');
     const opaqueUrl = snapshot.mcpServers.find((m) => m.name === 'opaqueUrl');
+    const oauthUrl = snapshot.mcpServers.find((m) => m.name === 'oauthUrl');
     expect(opaqueUrl).toMatchObject({
       compatible: false,
       redactedConfig: { url: '[redacted-url]' },
@@ -577,6 +725,17 @@ describe('managed-local-assets-bridge', () => {
       compatible: true,
       summary: 'https://mcp.example.com/v2',
       redactedConfig: { url: 'https://mcp.example.com/v2' },
+    });
+    expect(oauthUrl).toMatchObject({
+      compatible: true,
+      redactedConfig: {
+        url: 'https://mcp.example.com/v3',
+        oauth: {
+          clientSecret: '__redacted__',
+          authorizationUrl: 'https://auth.example.com/authorize',
+          tokenUrl: 'https://auth.example.com/token',
+        },
+      },
     });
   });
 });

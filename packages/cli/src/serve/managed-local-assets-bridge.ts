@@ -483,26 +483,78 @@ async function scanAndOptionallyCopySkillDir(
   return { digest: hash.digest('hex'), files };
 }
 
-function resolveSkillDestinationRoot(
+interface SkillDestinationRoot {
+  destRoot: string;
+  baseReal: string;
+}
+
+async function resolveSafeSkillDestinationRoot(
   options: ManagedLocalAssetsBridgeOptions,
   skillTarget: ManagedLocalSkillTarget,
   targetWorkspaceCwd?: string,
-): string {
-  if (skillTarget === 'workspace') {
-    if (!targetWorkspaceCwd) {
+): Promise<SkillDestinationRoot> {
+  if (skillTarget === 'workspace' && !targetWorkspaceCwd) {
+    throw new ManagedLocalAssetsBridgeError(
+      400,
+      'target_workspace_required',
+      'targetWorkspaceCwd is required when skillTarget is "workspace".',
+    );
+  }
+  const baseRoot = path.resolve(
+    skillTarget === 'workspace' ? targetWorkspaceCwd! : options.dataDirectory,
+  );
+  const destRoot =
+    skillTarget === 'workspace'
+      ? path.join(baseRoot, QWEN_DIR, 'skills')
+      : path.join(baseRoot, 'worker-home', 'skills');
+  let baseStat;
+  try {
+    baseStat = await fs.lstat(baseRoot);
+  } catch {
+    throw new ManagedLocalAssetsBridgeError(
+      400,
+      'asset_target_invalid',
+      'Skill destination root does not exist.',
+    );
+  }
+  if (!baseStat.isDirectory() || baseStat.isSymbolicLink()) {
+    throw new ManagedLocalAssetsBridgeError(
+      400,
+      'asset_symlink_rejected',
+      'Symbolic links are not allowed in skill destination roots.',
+    );
+  }
+  const baseReal = await fs.realpath(baseRoot);
+  let cursor = baseRoot;
+  for (const segment of path
+    .relative(baseRoot, destRoot)
+    .split(path.sep)
+    .filter(Boolean)) {
+    cursor = path.join(cursor, segment);
+    let cursorStat;
+    try {
+      cursorStat = await fs.lstat(cursor);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
+      throw error;
+    }
+    if (cursorStat.isSymbolicLink() || !cursorStat.isDirectory()) {
       throw new ManagedLocalAssetsBridgeError(
         400,
-        'target_workspace_required',
-        'targetWorkspaceCwd is required when skillTarget is "workspace".',
+        'asset_symlink_rejected',
+        'Symbolic links are not allowed in skill destination paths.',
       );
     }
-    return path.join(path.resolve(targetWorkspaceCwd), '.qwen', 'skills');
+    const cursorReal = await fs.realpath(cursor);
+    if (!containsPath(baseReal, cursorReal)) {
+      throw new ManagedLocalAssetsBridgeError(
+        400,
+        'asset_path_escape',
+        'Skill destination escapes its target directory.',
+      );
+    }
   }
-  return path.join(
-    path.resolve(options.dataDirectory),
-    'worker-home',
-    'skills',
-  );
+  return { destRoot, baseReal };
 }
 
 async function inspectSkillDestinationStatus(
@@ -547,15 +599,9 @@ async function inspectSkillDestinationStatus(
 
 async function discoverUserSkills(
   options: ManagedLocalAssetsBridgeOptions,
-  skillTarget: ManagedLocalSkillTarget,
-  targetWorkspaceCwd?: string,
+  destRoot: string,
 ): Promise<InternalSkillCandidate[]> {
   const roots = resolveUserSkillsDirs(options);
-  const destRoot = resolveSkillDestinationRoot(
-    options,
-    skillTarget,
-    targetWorkspaceCwd,
-  );
   const results: InternalSkillCandidate[] = [];
   const seenNames = new Set<string>();
 
@@ -572,6 +618,8 @@ async function discoverUserSkills(
       if (results.length >= MAX_SKILLS_PER_SCAN) break;
       const skillDir = path.join(root, entry.name);
       if (entry.isSymbolicLink()) {
+        if (seenNames.has(entry.name)) continue;
+        seenNames.add(entry.name);
         results.push({
           asset: {
             name: entry.name,
@@ -690,9 +738,14 @@ export async function inspectManagedLocalAssets(
     query.skillTarget === 'workspace' ? 'workspace' : 'worker-home';
   const manifestPaths = managedLocalAssetManifestPaths(options.dataDirectory);
   const userQwenDir = resolveUserQwenDir(options);
+  const destination = await resolveSafeSkillDestinationRoot(
+    options,
+    skillTarget,
+    query.targetWorkspaceCwd,
+  );
   const [settings, skillCandidates] = await Promise.all([
     readHostUserSettings(userQwenDir),
-    discoverUserSkills(options, skillTarget, query.targetWorkspaceCwd),
+    discoverUserSkills(options, destination.destRoot),
   ]);
   const existingMcp = readExistingMcpManifest(manifestPaths.mcpManifestPath);
   const existingHooks = readExistingHookManifest(
@@ -755,6 +808,28 @@ async function atomicWritePrivateJson(
   }
 }
 
+async function validateManifestPayloadForWrite(
+  filePath: string,
+  payload: unknown,
+  validate: (tempFilePath: string) => void,
+): Promise<void> {
+  const directory = path.dirname(filePath);
+  await ensurePrivateDirectory(directory);
+  const tempPath = path.join(
+    directory,
+    `.${path.basename(filePath)}.${randomUUID()}.validate.tmp`,
+  );
+  try {
+    await fs.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    validate(tempPath);
+  } finally {
+    await fs.rm(tempPath, { force: true }).catch(() => undefined);
+  }
+}
+
 const syncLocksByDataDir = new Map<string, Promise<void>>();
 
 async function withDataDirSyncLock<T>(
@@ -806,7 +881,7 @@ function deduplicateItems<T extends { digest: string }>(
 
 async function copySkillAtomically(
   candidate: InternalSkillCandidate,
-  destRoot: string,
+  destination: SkillDestinationRoot,
   overwrite: boolean,
 ): Promise<'synced' | 'unchanged' | 'conflict'> {
   if (
@@ -822,6 +897,7 @@ async function copySkillAtomically(
       'Invalid skill directory name.',
     );
   }
+  const destRoot = destination.destRoot;
   const destDir = path.join(destRoot, candidate.dirName);
   if (!containsPath(destRoot, destDir)) {
     throw new ManagedLocalAssetsBridgeError(
@@ -842,6 +918,22 @@ async function copySkillAtomically(
   }
 
   await fs.mkdir(destRoot, { recursive: true, mode: 0o700 });
+  const destRootStat = await fs.lstat(destRoot);
+  if (!destRootStat.isDirectory() || destRootStat.isSymbolicLink()) {
+    throw new ManagedLocalAssetsBridgeError(
+      400,
+      'asset_symlink_rejected',
+      'Skill destination root must be a real directory.',
+    );
+  }
+  const destRootReal = await fs.realpath(destRoot);
+  if (!containsPath(destination.baseReal, destRootReal)) {
+    throw new ManagedLocalAssetsBridgeError(
+      400,
+      'asset_path_escape',
+      'Skill destination escapes its target directory.',
+    );
+  }
   const stagingDir = await fs.mkdtemp(
     path.join(destRoot, `.bridge-skill-${randomUUID().slice(0, 8)}-`),
   );
@@ -949,9 +1041,14 @@ async function runSyncManagedLocalAssets(
     options.dataDirectory,
   );
   const userQwenDir = resolveUserQwenDir(options);
+  const destination = await resolveSafeSkillDestinationRoot(
+    options,
+    skillTarget,
+    request.targetWorkspaceCwd,
+  );
   const [settings, skillCandidates] = await Promise.all([
     readHostUserSettings(userQwenDir),
-    discoverUserSkills(options, skillTarget, request.targetWorkspaceCwd),
+    discoverUserSkills(options, destination.destRoot),
   ]);
   const existingMcp = readExistingMcpManifest(manifestPaths.mcpManifestPath);
   const existingHooks = readExistingHookManifest(
@@ -1076,27 +1173,12 @@ async function runSyncManagedLocalAssets(
     );
   }
 
-  // 1. Sync Skills
-  const destRoot = resolveSkillDestinationRoot(
-    options,
-    skillTarget,
-    request.targetWorkspaceCwd,
-  );
-  const skillSynced: string[] = [];
-  const skillUnchanged: string[] = [];
-  const skillConflicts: string[] = [];
-  for (const { candidate, overwrite } of validatedSkills) {
-    const outcome = await copySkillAtomically(candidate, destRoot, overwrite);
-    if (outcome === 'synced') skillSynced.push(candidate.asset.name);
-    else if (outcome === 'unchanged') skillUnchanged.push(candidate.asset.name);
-    else skillConflicts.push(candidate.asset.name);
-  }
-
-  // 2. Sync MCP servers to controlled runtime manifest
+  // Plan and validate both manifests before writing anything, so a hook
+  // catalog limit or manifest validation failure cannot leave partial side effects.
   const mcpSynced: Array<{ name: string; serverId: string; revision: number }> =
     [];
   const mcpUnchanged: string[] = [];
-  let wroteMcpManifest = false;
+  let nextMcpManifest: ManagedMcpManifest | undefined;
   if (validatedMcp.length > 0) {
     const nextServers: ManagedMcpDefinition[] = [...existingMcp.servers];
     for (const candidate of validatedMcp) {
@@ -1128,26 +1210,21 @@ async function runSyncManagedLocalAssets(
       });
     }
     if (mcpSynced.length > 0) {
-      const nextManifest: ManagedMcpManifest = {
-        version: 1,
-        servers: nextServers,
-      };
-      await atomicWritePrivateJson(
+      nextMcpManifest = { version: 1, servers: nextServers };
+      await validateManifestPayloadForWrite(
         manifestPaths.mcpManifestPath,
-        nextManifest,
+        nextMcpManifest,
         (tempFile) => {
           loadManagedMcpManifest(tempFile);
         },
       );
-      wroteMcpManifest = true;
     }
   }
 
-  // 3. Sync Hooks to controlled runtime manifest
   const hooksSynced: string[] = [];
   const hooksUnchanged: string[] = [];
   let hookCatalogRevision: number | undefined;
-  let wroteHookManifest = false;
+  let nextHookManifest: ManagedHookManifest | undefined;
   if (validatedHooks.length > 0) {
     const latestCatalog = existingHooks.catalogs
       .filter(
@@ -1190,22 +1267,62 @@ async function runSyncManagedLocalAssets(
         definitionDigest: sha256Json(hooksList),
         hooks: hooksList,
       };
-      const nextManifest: ManagedHookManifest = {
+      nextHookManifest = {
         version: 1,
         catalogs: [...existingHooks.catalogs, nextCatalog],
       };
-      await atomicWritePrivateJson(
+      hookCatalogRevision = nextRevision;
+      await validateManifestPayloadForWrite(
         manifestPaths.hookManifestPath,
-        nextManifest,
+        nextHookManifest,
         (tempFile) => {
           loadManagedHookManifest(tempFile);
         },
       );
-      hookCatalogRevision = nextRevision;
-      wroteHookManifest = true;
     } else if (latestCatalog) {
       hookCatalogRevision = latestCatalog.catalogRevision;
     }
+  }
+
+  // 1. Sync Skills
+  const skillSynced: string[] = [];
+  const skillUnchanged: string[] = [];
+  const skillConflicts: string[] = [];
+  for (const { candidate, overwrite } of validatedSkills) {
+    const outcome = await copySkillAtomically(
+      candidate,
+      destination,
+      overwrite,
+    );
+    if (outcome === 'synced') skillSynced.push(candidate.asset.name);
+    else if (outcome === 'unchanged') skillUnchanged.push(candidate.asset.name);
+    else skillConflicts.push(candidate.asset.name);
+  }
+
+  // 2. Commit MCP manifest
+  let wroteMcpManifest = false;
+  if (nextMcpManifest) {
+    await atomicWritePrivateJson(
+      manifestPaths.mcpManifestPath,
+      nextMcpManifest,
+      (tempFile) => {
+        loadManagedMcpManifest(tempFile);
+      },
+    );
+    wroteMcpManifest = true;
+  }
+
+  // 3. Commit hook manifest
+  let wroteHookManifest = false;
+  if (nextHookManifest) {
+    await atomicWritePrivateJson(
+      manifestPaths.hookManifestPath,
+      nextHookManifest,
+      (tempFile) => {
+        loadManagedHookManifest(tempFile);
+      },
+    );
+    wroteHookManifest = true;
   }
 
   return {

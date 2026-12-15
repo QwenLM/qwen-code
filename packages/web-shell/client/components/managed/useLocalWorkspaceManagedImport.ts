@@ -396,7 +396,7 @@ export function useLocalWorkspaceManagedImport({
             {
               nodeId: registrationNode.nodeId,
               path: canonical,
-              displayName: stableName,
+              displayName: stableDisplayNameForLocalPath(canonical),
             },
             { clientId, idempotencyKey, signal: abort.signal },
           );
