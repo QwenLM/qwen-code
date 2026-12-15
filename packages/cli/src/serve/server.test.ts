@@ -910,6 +910,7 @@ const WORK_A = path.resolve(path.sep, 'work', 'a');
 const EXPECTED_STAGE1_FEATURES = [
   'health',
   'daemon_status',
+  'daemon_status_lightweight',
   'daemon_update',
   'capabilities',
   'session_create',
@@ -12400,7 +12401,7 @@ describe('createServeApp', () => {
       expect(commandsRes.status).toBe(200);
       expect(commandsRes.body).toEqual(commands);
       expect(statsRes.status).toBe(200);
-      expect(statsRes.headers['cache-control']).toBe('no-store');
+      expect(statsRes.headers['cache-control']).toBe('private, no-cache');
       expect(statsRes.body).toEqual(stats);
       expect(tasksRes.status).toBe(200);
       expect(tasksRes.body).toEqual(tasks);
