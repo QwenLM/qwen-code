@@ -12320,7 +12320,9 @@ export function registerSessionRoutes(
     const bridge = runtime.bridge;
     assertRuntimeOpen?.();
     const catalogVersion = bridge.getSessionCatalogVersion();
-    const liveSessions = bridge.listWorkspaceSessions(runtime.workspaceCwd);
+    const liveSessions = bridge.listWorkspaceSessions(runtime.workspaceCwd, {
+      includeRunningCommands: true,
+    });
     const commitLiveState = prepareLiveStateCatalogReconcile(
       runtime,
       catalogVersion,
@@ -12338,6 +12340,9 @@ export function registerSessionRoutes(
           ? { activeWorkState: session.activeWorkState }
           : {}),
         hasRunningBackgroundTasks: session.hasRunningBackgroundTasks,
+        ...(session.runningCommands
+          ? { runningCommands: session.runningCommands }
+          : {}),
         ...(session.backgroundTurn
           ? { backgroundTurn: session.backgroundTurn }
           : {}),

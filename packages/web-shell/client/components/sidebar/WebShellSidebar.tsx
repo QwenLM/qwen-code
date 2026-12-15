@@ -223,6 +223,7 @@ import { SessionGroupSection } from './SessionGroupSection';
 import { SessionList } from './SessionList';
 import { SelectableSessionRow } from './SelectableSessionRow';
 import { SessionRenameEditor } from './SessionRenameEditor';
+import { CommandMarker } from '../overview/RunningCommandFleet';
 import { SessionRowMeta, hasMobileSecondaryMeta } from './SessionRowMeta';
 import { useSidebarSessionTitleSuggester } from './sessionTitleSuggestion';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
@@ -7578,6 +7579,9 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
+              {!standalone && session.runningCommands?.length ? (
+                <CommandMarker commands={session.runningCommands} />
+              ) : null}
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}

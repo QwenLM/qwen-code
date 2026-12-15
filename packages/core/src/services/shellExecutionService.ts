@@ -438,6 +438,8 @@ export interface ShellPostPromoteSettleInfo {
  * land without breaking signatures.
  */
 export interface ShellExecuteOptions {
+  /** Track receipt before buffering or binary suppression, without copying output. */
+  outputClock?: { lastOutput?: number };
   streamStdout?: boolean;
   /** Stream byte-exact child output without text decoding or binary sniffing. */
   streamRawOutput?: boolean;
@@ -959,6 +961,7 @@ export class ShellExecutionService {
             ptyInfo,
             Terminal,
             options.postPromote,
+            options.outputClock,
           );
         } catch (_e) {
           // Fallback to child_process
@@ -979,6 +982,7 @@ export class ShellExecutionService {
       options.postPromote,
       shellExecutionConfig.streamBufferedOutput,
       options.rawCapture,
+      options.outputClock,
     );
   }
 
@@ -994,6 +998,7 @@ export class ShellExecutionService {
     postPromote?: ShellPostPromoteHandlers,
     streamBufferedOutput = false,
     rawCapture?: ShellRawCaptureSink,
+    outputClock?: ShellExecuteOptions['outputClock'],
   ): ShellExecutionHandle {
     try {
       const isWindows = os.platform() === 'win32';
@@ -1199,6 +1204,7 @@ export class ShellExecutionService {
         };
 
         const handleOutput = (data: Buffer, stream: 'stdout' | 'stderr') => {
+          if (outputClock) outputClock.lastOutput = Date.now();
           totalOutputBytes += data.length;
           if (stream === 'stderr' && stderrTailBytes > 0 && !stderrTail) {
             const previous = retainedTail();
@@ -2017,6 +2023,7 @@ export class ShellExecutionService {
     ptyInfo: PtyImplementation,
     Terminal: XtermHeadlessModule['Terminal'],
     postPromote?: ShellPostPromoteHandlers,
+    outputClock?: ShellExecuteOptions['outputClock'],
   ): ShellExecutionHandle {
     if (!ptyInfo) {
       // This should not happen, but as a safeguard...
@@ -2294,6 +2301,7 @@ export class ShellExecutionService {
         };
 
         const handleOutput = (data: Buffer) => {
+          if (outputClock) outputClock.lastOutput = Date.now();
           // Capture raw output immediately. Rendering the headless terminal is
           // slower than appending a Buffer, and rapid PTY output can otherwise
           // overrun the render queue before finalize() races on exit.

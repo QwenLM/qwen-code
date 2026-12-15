@@ -146,6 +146,36 @@ const MAX_SCHEDULED_TASK_PROMPT_CHARS = 100_000;
  */
 const SCHEDULED_TASK_RUN_CONTEXT_HEADROOM_CHARS = 1024;
 
+function parseRunningCommands(value: unknown) {
+  if (!Array.isArray(value) || !value.length || value.length > 16)
+    return undefined;
+  const commands: NonNullable<
+    ActiveWorkSnapshotV1['sessions'][number]['runningCommands']
+  > = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const { kind, runtimeMs, silentMs } = raw as Record<string, unknown>;
+    if (
+      (kind !== 'foreground' && kind !== 'background' && kind !== 'monitor') ||
+      typeof runtimeMs !== 'number' ||
+      !Number.isSafeInteger(runtimeMs) ||
+      runtimeMs < 0 ||
+      (silentMs !== undefined &&
+        (typeof silentMs !== 'number' ||
+          !Number.isSafeInteger(silentMs) ||
+          silentMs < 0 ||
+          silentMs > runtimeMs))
+    )
+      return undefined;
+    commands.push({
+      kind,
+      runtimeMs,
+      ...(silentMs !== undefined ? { silentMs } : {}),
+    });
+  }
+  return commands;
+}
+
 /**
  * Validate a channel-wide active-work snapshot off the wire.
  *
@@ -211,9 +241,11 @@ function parseActiveWorkSnapshot(
         id,
       });
     }
+    const runningCommands = parseRunningCommands(entry['runningCommands']);
     parsed.push({
       sessionId,
       holds: parsedHolds,
+      ...(runningCommands ? { runningCommands } : {}),
       ...(finishedBackgroundTurnId ? { finishedBackgroundTurnId } : {}),
       ...(typeof entry['hasRunningBackgroundTasks'] === 'boolean'
         ? { hasRunningBackgroundTasks: entry['hasRunningBackgroundTasks'] }

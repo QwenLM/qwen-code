@@ -27,6 +27,7 @@ export interface ActiveWorkSource {
   readonly sessionId: string;
   collectActiveWorkHolds(): ActiveWorkHoldV1[];
   hasRunningBackgroundTasks?(): boolean;
+  sampleRunningCommands?(): ActiveWorkSnapshotV1['sessions'][number]['runningCommands'];
   getFinishedBackgroundTurnId?(): string | undefined;
 }
 
@@ -124,8 +125,15 @@ export class ActiveWorkReporter {
       sessions = [];
       for (const source of this.listSources()) {
         const finishedBackgroundTurnId = source.getFinishedBackgroundTurnId?.();
+        let runningCommands;
+        try {
+          runningCommands = source.sampleRunningCommands?.();
+        } catch {
+          // Optional telemetry must never suppress a hold report.
+        }
         sessions.push({
           sessionId: source.sessionId,
+          ...(runningCommands ? { runningCommands } : {}),
           ...(finishedBackgroundTurnId ? { finishedBackgroundTurnId } : {}),
           ...(source.hasRunningBackgroundTasks
             ? { hasRunningBackgroundTasks: source.hasRunningBackgroundTasks() }

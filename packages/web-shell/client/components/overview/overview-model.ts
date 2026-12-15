@@ -79,6 +79,7 @@ export interface SessionCard {
   parentSessionId?: string;
   hasActivePrompt: boolean;
   hasRunningBackgroundTasks: boolean;
+  runningCommands?: DaemonSessionSummary['runningCommands'];
   pendingPromptCount: number;
   /** True when the session is loaded in daemon memory (holds RAM / ACP slot). */
   isLive: boolean;
@@ -425,6 +426,7 @@ export function deriveSessionCards(
         : {}),
       hasActivePrompt,
       hasRunningBackgroundTasks: session.hasRunningBackgroundTasks === true,
+      runningCommands: session.runningCommands,
       pendingPromptCount,
       isLive: isSessionLive(session, statusSession),
       ...prDerived,

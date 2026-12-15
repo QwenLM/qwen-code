@@ -8670,6 +8670,27 @@ describe('batch workspace session live-state route', () => {
       .set('Host', host())
       .send({ workspaces });
 
+  it('requests command samples from the selected workspace only', async () => {
+    const runningCommands = [{ kind: 'monitor' as const, runtimeMs: 500 }];
+    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const summary = {
+      ...makeSummary('secondary', SECONDARY_CWD),
+      runningCommands,
+    };
+    const list = vi
+      .spyOn(secondaryBridge, 'listWorkspaceSessions')
+      .mockReturnValue([summary]);
+    const res = await batch(app, ['secondary-id']).expect(200);
+    expect(list).toHaveBeenCalledWith(SECONDARY_CWD, {
+      includeRunningCommands: true,
+    });
+    expect(res.body.workspaces[0].sessions[0].runningCommands).toEqual(
+      runningCommands,
+    );
+    expect(primaryBridge.listCalls).toEqual([]);
+    expect(secondaryBridge.spawnCalls).toEqual([]);
+  });
+
   it('returns ordered, complete primary and secondary memory snapshots', async () => {
     const { app, primaryBridge, secondaryBridge } = makeHarness({
       primarySummaries: [

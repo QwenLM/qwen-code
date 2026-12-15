@@ -163,6 +163,7 @@ import {
   ManagedFleetSection,
   ManagedFleetSectionHeader,
 } from './managed/ManagedFleetSection';
+import { RunningCommandFleet } from './overview/RunningCommandFleet';
 import styles from './SessionOverviewPanel.module.css';
 
 export { deriveSessionCards, type SessionCard, type SessionCardStatus };
@@ -2743,6 +2744,9 @@ function SessionOverviewPanelInner({
           role="group"
           aria-label={t('sessionsOverview.statusFilter')}
         >
+          {managed.providerFilter !== 'managed' && (
+            <RunningCommandFleet cards={searchedCards} onOpen={openSession} />
+          )}
           {STATUS_FILTERS.map((filter) => (
             <Button
               key={filter}

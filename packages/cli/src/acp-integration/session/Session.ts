@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sampleRunningCommands } from '@qwen-code/qwen-code-core/services/running-command-clock.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
@@ -4979,6 +4980,10 @@ export class Session implements SessionContext {
         'Session history mutation is in progress',
       );
     }
+  }
+
+  sampleRunningCommands() {
+    return this.disposed ? undefined : sampleRunningCommands(this.config);
   }
 
   hasRunningBackgroundTasks(): boolean {

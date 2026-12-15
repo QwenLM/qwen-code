@@ -870,6 +870,11 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       revision: number;
     }>();
     expectTypeOf<DaemonSessionLiveState>().toEqualTypeOf<{
+      runningCommands?: Array<{
+        kind: 'foreground' | 'background' | 'monitor';
+        runtimeMs: number;
+        silentMs?: number;
+      }>;
       sessionId: string;
       clientCount: number;
       hasActivePrompt: boolean;

@@ -85,6 +85,39 @@ describe('ActiveWorkReporter', () => {
     }
   });
 
+  it('reports command samples without letting sampling failure drop holds', async () => {
+    const reporter = new ActiveWorkReporter(
+      send,
+      () => [
+        {
+          ...source('a', () => []),
+          sampleRunningCommands: () => [{ kind: 'monitor', runtimeMs: 123 }],
+        },
+        {
+          ...source('b', () => [{ category: 'shell', id: 'job' }]),
+          sampleRunningCommands: () => {
+            throw Error('unavailable');
+          },
+        },
+      ],
+      INTERVAL_MS,
+      ACTIVE_WORK_HOLD_CATEGORIES,
+    );
+    try {
+      await reporter.flush();
+      expect(snapshots().at(-1)?.sessions).toEqual([
+        {
+          sessionId: 'a',
+          holds: [],
+          runningCommands: [{ kind: 'monitor', runtimeMs: 123 }],
+        },
+        { sessionId: 'b', holds: [{ category: 'shell', id: 'job' }] },
+      ]);
+    } finally {
+      reporter.dispose();
+    }
+  });
+
   it('publishes running state transitions independently of retained holds', async () => {
     let running = true;
     const reporter = new ActiveWorkReporter(

@@ -10,6 +10,10 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
+import {
+  backgroundClocks,
+  trackForeground,
+} from '../services/running-command-clock.js';
 import { ApprovalMode, type Config } from '../config/config.js';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
@@ -2330,6 +2334,7 @@ function endStreamThenSettle(
  * and `handlePromotedForeground` for the drain logic.
  */
 interface PromoteArtifacts {
+  clock: { started: number; lastOutput?: number };
   /**
    * Chunks observed by `postPromote.onData` BEFORE the stream is
    * open. Drained into the stream once `handlePromotedForeground`
@@ -3831,6 +3836,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }, warningDelay);
     };
 
+    const clock: PromoteArtifacts['clock'] = { started: Date.now() };
     const onShellOutputEvent = (event: ShellOutputEvent) => {
       let shouldUpdate = false;
 
@@ -3910,6 +3916,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // service forwarded BEFORE handlePromotedForeground caught up land
     // in `postPromoteBuffer` and drain to the stream once it opens.
     const promoteArtifacts: PromoteArtifacts = {
+      clock,
       buffer: [],
       stream: null,
       streamClosed: false,
@@ -3919,6 +3926,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const postPromote: ShellPostPromoteHandlers = {
       onData: (event) => {
         if (event.type !== 'data') return;
+        clock.lastOutput = Date.now();
         // ANSI structured chunks have no append semantics — coerce to
         // string. The output file is plain text; live ANSI updates are
         // owned by the foreground stream, which by promote-time has
@@ -3986,7 +3994,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
           ...shellExecutionConfig,
           ...(rawCapture ? { maxBufferedOutputBytes: 64 * 1024 } : {}),
         },
-        { postPromote, ...(rawCapture ? { rawCapture } : {}) },
+        {
+          postPromote,
+          outputClock: clock,
+          ...(rawCapture ? { rawCapture } : {}),
+        },
       );
     } catch (err) {
       // ShellExecutionService.execute() can throw before resolving (e.g.
@@ -4062,11 +4074,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }, heartbeatIntervalMs);
     }
 
+    const stopTracking = trackForeground(this.config, clock);
     let result;
     try {
       result = await resultPromise;
       rawCapture?.setProcessResult(result);
     } finally {
+      stopTracking();
       // Cancel any pending trailing flush — the command has settled (or
       // threw) and either the final ToolResult carries the complete output
       // or the caller will surface an error. Either way the timer must not
@@ -5151,6 +5165,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // child and re-throw so the scheduler surfaces the failure instead
     // of pretending promote succeeded.
     try {
+      backgroundClocks.set(entry, promoteArtifacts.clock);
       registry.register(entry);
     } catch (e) {
       debugLogger.warn(
@@ -5580,6 +5595,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       abortController: entryAc,
     };
 
+    const clock: PromoteArtifacts['clock'] = { started: startTime };
+    backgroundClocks.set(registration, clock);
     let executionHandle;
     try {
       executionHandle = await executeRuntimeShell(
@@ -5607,7 +5624,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         // Stream stdout/stderr through to the output file as chunks arrive.
         // Default child_process mode buffers until exit, which would leave
         // dev-server / watcher output files empty until the process dies.
-        { streamStdout: true },
+        { streamStdout: true, outputClock: clock },
       );
     } catch (error) {
       outputStream.destroy();

@@ -833,7 +833,18 @@ export interface ActiveWorkHoldV1 {
   id: string;
 }
 
+export interface RunningCommandSample {
+  kind: 'foreground' | 'background' | 'monitor';
+  runtimeMs: number;
+  silentMs?: number;
+}
+
+export interface BridgeLiveSessionSummary extends BridgeSessionSummary {
+  runningCommands?: RunningCommandSample[];
+}
+
 export interface ActiveWorkSessionSnapshotV1 {
+  runningCommands?: RunningCommandSample[];
   sessionId: string;
   holds: ActiveWorkHoldV1[];
   hasRunningBackgroundTasks?: boolean;
@@ -2851,7 +2862,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * List all live sessions whose canonical workspace path matches the
    * supplied cwd. Empty array (not throw) when no sessions exist.
    */
-  listWorkspaceSessions(workspaceCwd: string): BridgeSessionSummary[];
+  listWorkspaceSessions(
+    workspaceCwd: string,
+    options?: { includeRunningCommands: boolean },
+  ): BridgeLiveSessionSummary[];
 
   /**
    * Read the current in-memory session-catalog version. The returned value
