@@ -608,29 +608,23 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
       archiveState: 'archived',
       activity: '2026-01-01T00:00:00.000Z',
     });
-    const second = await makeRetainedSession(target, {
-      slug: 'second-archived-mid-cycle',
-      activity: '2026-01-02T00:00:00.000Z',
-    });
+    let secondWorktreePath: string | undefined;
 
     const registry = createWorkspaceRegistry([target.runtime]);
     const realCapture = snapshotService.captureWorktreeSnapshot;
-    let archivedMidCapture = false;
+    let followUpRequested = false;
     vi.spyOn(snapshotService, 'captureWorktreeSnapshot').mockImplementation(
       async (...args) => {
         const captured = await realCapture(...args);
-        if (!archivedMidCapture) {
-          archivedMidCapture = true;
-          // Archive `second` to completion while cycle 1 is still in flight
-          // capturing `first`, guaranteeing the trigger hits `rerunRequested`.
-          const res = await archiveDaemonSessions({
-            sessionIds: [second.id],
-            service: target.service,
-            bridge: { closeSession: async () => {} },
-            coordinator,
-            workspaceRegistry: registry,
+        if (!followUpRequested) {
+          followUpRequested = true;
+          const second = await makeRetainedSession(target, {
+            slug: 'second-archived-mid-cycle',
+            archiveState: 'archived',
+            activity: '2026-01-02T00:00:00.000Z',
           });
-          expect(res.archived).toEqual([second.id]);
+          secondWorktreePath = second.worktreePath;
+          expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
         }
         return captured;
       },
@@ -645,9 +639,10 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
     try {
       await vi.waitFor(
         () => {
-          expect(archivedMidCapture).toBe(true);
+          expect(followUpRequested).toBe(true);
+          expect(secondWorktreePath).toBeDefined();
           expect(fs.existsSync(first.worktreePath)).toBe(false);
-          expect(fs.existsSync(second.worktreePath)).toBe(false);
+          expect(fs.existsSync(secondWorktreePath!)).toBe(false);
           expect(controller.activeWork).toBe(false);
         },
         { timeout: 15_000 },

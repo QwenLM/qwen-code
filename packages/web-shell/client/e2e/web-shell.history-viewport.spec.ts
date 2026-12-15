@@ -169,6 +169,40 @@ async function historyScenario(
   };
 }
 
+test('transcript keeps native arrow scrolling and text selection when the host focuses its root @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const { count } = await historyScenario(page, baseURL, 16);
+  const list = page.locator('[data-web-shell-message-list]');
+  const text = list.getByText(`LIVE ${count + 37}`, { exact: true });
+  await text.evaluate(() => {
+    // Mirror the VS Code companion's selection-preserving copy workaround.
+    const root = document.getElementById('root')!;
+    root.tabIndex = -1;
+    document.addEventListener(
+      'pointerdown',
+      () => root.focus({ preventScroll: true }),
+      true,
+    );
+  });
+  await text.click();
+  await expect(list).toBeFocused();
+  const scrollTop = () => list.evaluate((el) => el.scrollTop);
+  const start = await scrollTop();
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(scrollTop).toBeLessThan(start);
+  const above = await scrollTop();
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(scrollTop).toBeGreaterThan(above);
+
+  await text.dblclick({ position: { x: 5, y: 5 } });
+  await expect(list).toBeFocused();
+  expect(
+    await page.evaluate(() => window.getSelection()?.toString()),
+  ).toContain('LIVE');
+});
+
 test('continuous history prefetches one page at a time without displaying it @smoke', async ({
   page,
   baseURL,

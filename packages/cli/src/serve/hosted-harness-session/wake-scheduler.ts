@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { context as otelContext } from '@opentelemetry/api';
 import {
   ManagedSessionStoreHttpError,
   ManagedSessionStoreTransportError,
@@ -11,6 +12,7 @@ import {
 import { AUTOMATION_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-automation-operations.js';
 import { CHANNEL_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-channel-operations.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
 import { hostedApprovalResumeShapeRefusal } from '../hosted-action-parking.js';
 import {
@@ -345,14 +347,35 @@ export function installHostedWakeScheduler({
           sessionId,
           cwd,
           executeHostedTurn: (promptId, text, abort) =>
-            executeHostedTurn(
-              session,
-              sessionId,
-              cwd,
-              promptId,
-              text,
-              abort,
-              brokerOptions,
+            withInteractionSpan(
+              {
+                getSessionId: () => sessionId,
+                getApprovalMode: () => session.approval?.mode ?? 'default',
+              },
+              {
+                promptId,
+                model: 'hosted-harness',
+                messageType: 'userQuery',
+                parentContext: otelContext.active(),
+              },
+              () =>
+                executeHostedTurn(
+                  session,
+                  sessionId,
+                  cwd,
+                  promptId,
+                  text,
+                  abort,
+                  brokerOptions,
+                ),
+              (result) => {
+                const state = (
+                  result?.systemPayload as { state?: unknown } | undefined
+                )?.['state'];
+                if (state === 'cancelled') return 'cancelled';
+                if (state === 'error') return 'error';
+                return 'ok';
+              },
             ),
           markLoopDelivered: () => session.loops?.markLoopDelivered(),
           expandLoopFire: (turnId, text) =>
@@ -425,18 +448,39 @@ export function installHostedWakeScheduler({
             );
             if (text === undefined) return undefined;
             return (abort) =>
-              executeHostedTurn(
-                session,
-                sessionId,
-                cwd,
-                turn.turnId,
-                text,
-                abort,
-                brokerOptions,
-                undefined,
-                undefined,
-                undefined,
-                continuation,
+              withInteractionSpan(
+                {
+                  getSessionId: () => sessionId,
+                  getApprovalMode: () => session.approval?.mode ?? 'default',
+                },
+                {
+                  promptId: turn.turnId,
+                  model: 'hosted-harness',
+                  messageType: 'userQuery',
+                  parentContext: otelContext.active(),
+                },
+                () =>
+                  executeHostedTurn(
+                    session,
+                    sessionId,
+                    cwd,
+                    turn.turnId,
+                    text,
+                    abort,
+                    brokerOptions,
+                    undefined,
+                    undefined,
+                    undefined,
+                    continuation,
+                  ),
+                (result) => {
+                  const state = (
+                    result?.systemPayload as { state?: unknown } | undefined
+                  )?.['state'];
+                  if (state === 'cancelled') return 'cancelled';
+                  if (state === 'error') return 'error';
+                  return 'ok';
+                },
               );
           },
           writeStderr: writeStderrLineSafe,
