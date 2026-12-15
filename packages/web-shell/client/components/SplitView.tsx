@@ -318,7 +318,7 @@ export function SplitView({
   toolbarActions,
   onOpenSessionInChat,
   includeOtherWorkspaces = true,
-  workspaceCwd,
+  workspaceCwd: workspaceCwdProp,
   restartSseOnPrompt,
   historyPageSize = WEB_SHELL_HISTORY_PAGE_SIZE,
   voiceUserRevision = 0,
@@ -331,6 +331,7 @@ export function SplitView({
   overloadPaused = false,
   focusPaneRequest = null,
 }: SplitViewProps) {
+  const workspaceCwd = workspaceCwdProp || undefined;
   const { t } = useI18n();
   const connection = useConnection();
   const hasSessionAdapter =

@@ -179,6 +179,7 @@ describe('SplitView catalog and capability stability', () => {
     const firstS4 = provider('s4');
     expect(firstS2).not.toBeNull();
     expect(firstS4).not.toBeNull();
+    expect(firstS2?.getAttribute('data-workspace')).toBeNull();
 
     connectionState = {
       ...connectionState,
@@ -205,6 +206,7 @@ describe('SplitView catalog and capability stability', () => {
 
     expect(provider('s2')).toBe(firstS2);
     expect(provider('s4')).toBe(firstS4);
+    expect(firstS2?.getAttribute('data-workspace')).toBe('/repo/primary');
   });
 
   it('prunes a provider-terminal pane while the catalog page is still loading', async () => {

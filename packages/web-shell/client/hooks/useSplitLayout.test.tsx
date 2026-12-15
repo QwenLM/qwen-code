@@ -242,26 +242,50 @@ describe('useSplitLayout hook', () => {
     isMaximized = false,
   ): {
     latest: () => UseSplitLayoutResult;
-    rerender: (next: string[], nextWidths?: readonly number[]) => void;
+    rerender: (
+      next: string[],
+      nextWidths?: readonly number[],
+      nextMaximized?: boolean,
+    ) => void;
   } {
     let latest!: UseSplitLayoutResult;
     function Harness({
       ids,
       widths,
+      maximized,
     }: {
       ids: string[];
       widths?: readonly number[];
+      maximized: boolean;
     }) {
-      latest = useSplitLayout(ids, readWidth, widths, isMaximized);
+      latest = useSplitLayout(ids, readWidth, widths, maximized);
       return null;
     }
     act(() =>
-      root.render(<Harness ids={paneIds} widths={renderedPaneWidths} />),
+      root.render(
+        <Harness
+          ids={paneIds}
+          widths={renderedPaneWidths}
+          maximized={isMaximized}
+        />,
+      ),
     );
     return {
       latest: () => latest,
-      rerender: (next, nextWidths = renderedPaneWidths) =>
-        act(() => root.render(<Harness ids={next} widths={nextWidths} />)),
+      rerender: (
+        next,
+        nextWidths = renderedPaneWidths,
+        nextMaximized = isMaximized,
+      ) =>
+        act(() =>
+          root.render(
+            <Harness
+              ids={next}
+              widths={nextWidths}
+              maximized={nextMaximized}
+            />,
+          ),
+        ),
     };
   }
 
@@ -521,6 +545,33 @@ describe('useSplitLayout hook', () => {
 
     width = 610;
     hook.rerender(['s1', 's2']);
+    const after = hook.latest().weights;
+    expect(after.s1! / after.s2!).toBeCloseTo(tuned.s1! / tuned.s2!, 6);
+  });
+
+  it('applies the column floor after adding a pane while maximized then restoring', () => {
+    const width = 1200;
+    const hook = mountHook(['s1', 's2'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    hook.rerender(['s1', 's2'], undefined, true);
+    hook.rerender(['s1', 's2', 's3'], undefined, true);
+    hook.rerender(['s1', 's2', 's3'], undefined, false);
+    const after = hook.latest().weights;
+    const effectiveWidth = width - 2 * SPLIT_DIVIDER_WIDTH_PX;
+    expect((after.s2! / 3) * effectiveWidth).toBeGreaterThanOrEqual(
+      SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
+    );
+  });
+
+  it('does not re-floor when switching preference to columns at two panes', () => {
+    let width = 1200;
+    const hook = mountHook(['s1', 's2'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    const tuned = hook.latest().weights;
+    act(() => hook.latest().setLayoutMode('grid'));
+    width = 610;
+    hook.rerender(['s1', 's2']);
+    act(() => hook.latest().setLayoutMode('columns'));
     const after = hook.latest().weights;
     expect(after.s1! / after.s2!).toBeCloseTo(tuned.s1! / tuned.s2!, 6);
   });

@@ -329,6 +329,8 @@ export function useSplitLayout(
   const lastContainerWidthRef = useRef<number | null>(null);
   const previousPaneIdsRef = useRef<readonly string[]>(paneIds);
   const previousLayoutModeRef = useRef(layoutMode);
+  const previousEffectiveLayoutRef = useRef(effectiveLayout);
+  const pendingColumnFloorRef = useRef(false);
 
   const weights = useMemo(
     () => reconcilePaneWeights(paneIds, rawWeights),
@@ -340,18 +342,32 @@ export function useSplitLayout(
     previousPaneIdsRef.current = paneIds;
     const previousLayoutMode = previousLayoutModeRef.current;
     previousLayoutModeRef.current = layoutMode;
+    const previousEffectiveLayout = previousEffectiveLayoutRef.current;
+    previousEffectiveLayoutRef.current = effectiveLayout;
+    const addedPane = paneIds.some((id) => !previous.includes(id));
+    const removedPane = previous.some((id) => !paneIds.includes(id));
     // Every membership change persists the visible survivor proportions.
-    // Only an addition, or explicitly returning to column mode, may re-apply
-    // the pixel floor.
+    // Only an addition, or returning to column layout from another layout,
+    // may re-apply the pixel floor.
     setRawWeights((current) => reconcilePaneWeights(paneIds, current));
-    if (effectiveLayout !== 'columns') return;
+    if (effectiveLayout !== 'columns') {
+      if (addedPane) pendingColumnFloorRef.current = true;
+      else if (removedPane) pendingColumnFloorRef.current = false;
+      return;
+    }
     const returnedToColumns =
       layoutMode === 'columns' &&
       previousLayoutMode !== 'columns' &&
+      previousEffectiveLayout !== 'columns' &&
       paneIds.length > 1;
-    if (!returnedToColumns && !paneIds.some((id) => !previous.includes(id))) {
+    if (removedPane && !addedPane && !returnedToColumns) {
+      pendingColumnFloorRef.current = false;
       return;
     }
+    const shouldFloor =
+      addedPane || returnedToColumns || pendingColumnFloorRef.current;
+    if (!shouldFloor) return;
+    pendingColumnFloorRef.current = false;
     // Measure at the moment the pane set changes: ref updates only happen in
     // gestures, so a viewport/sidebar shrink must not divide with old geometry.
     const measuredWidth = getContainerWidth?.();

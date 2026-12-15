@@ -1182,6 +1182,44 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     );
   });
 
+  it('treats an empty workspaceCwd prop as unlocked and creates in the advertised workspace', async () => {
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '/repo/primary',
+      capabilities: {
+        features: [],
+        workspaces: [
+          { id: 'w1', cwd: '/repo/primary', primary: true, trusted: true },
+        ],
+      },
+    };
+    workspaceClient.createOrAttachSession.mockImplementation(
+      async (_req: unknown, clientId: string) => ({
+        sessionId: 's-empty-prop',
+        clientId,
+        workspaceCwd: '/repo/primary',
+      }),
+    );
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      workspaceCwd: '',
+      onPanesChange: vi.fn(),
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledWith(
+      { sessionScope: 'thread', workspaceCwd: '/repo/primary' },
+      expect.any(String),
+    );
+  });
+
   it('allows a locked trusted workspace from the merged list before the capability snapshot includes it', async () => {
     connectionState.capabilities.workspaces = [
       {
