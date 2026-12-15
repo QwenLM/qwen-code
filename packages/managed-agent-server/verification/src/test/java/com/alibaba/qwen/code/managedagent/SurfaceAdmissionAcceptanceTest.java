@@ -1708,6 +1708,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case STORE_MEMORY_QUERY, STORE_USER_MESSAGE_CLAIM, STORE_DELIVERABLE_RECORD, STORE_DELIVERABLE_UPLOAD,
                     STORE_WRITER_ACQUIRE, STORE_WRITER_RENEW, STORE_WRITER_SEAL,
                     STORE_RECOVERY_BLOCK, STORE_EVENT_INGEST, STORE_TRANSACTION_COMMIT,
+                    STORE_RECOVERY_IMAGE_GET, STORE_RECOVERY_IMAGE_PUBLISH,
                     STORE_RESTORE, STORE_TOOL_RESULT_PUBLISH,
                     STORE_TRANSACTION_LIST, STORE_RESOURCE_GET, STORE_SNAPSHOT_PUBLISH,
                     STORE_SNAPSHOT_GET, STORE_SNAPSHOT_PAGES, PUB_FINISHED,
@@ -1867,6 +1868,7 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("artifactId", artifactId);
         variables.put("deliverableId", "dlv_00000000000000000000000000000000");
         variables.put("resourceId", "resource-0000000000000000");
+        variables.put("imageId", "image-probe");
         variables.put("snapshotId", "snapshot-probe");
         variables.put("publicationId", "publication-0000000000000000");
         variables.put("streamId", "stdout");
@@ -2228,6 +2230,13 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\",\"activationEpoch\":0,\"recordCount\":1,"
                     + "\"recordBytesBase64\":\"eA==\",\"recordDigest\":\""
                     + digest() + "\"}";
+            case STORE_RECOVERY_IMAGE_PUBLISH -> "{\"workspaceId\":\"ws\","
+                    + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
+                    + "\"imageId\":\"image-probe\",\"expectedJournalRevision\":1,"
+                    + "\"expectedLastCommitDigest\":\"" + digest() + "\","
+                    + "\"format\":\"qwen-managed-recovery-image\",\"schemaVersion\":1,"
+                    + "\"byteLength\":1,\"sha256\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\","
+                    + "\"bytesBase64\":\"eA==\"}";
             case STORE_TOOL_RESULT_PUBLISH -> "{\"workspaceId\":\"ws\","
                     + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
                     + "\"resourceId\":\"resource-probe\",\"kind\":\"k\","
