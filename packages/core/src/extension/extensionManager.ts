@@ -158,7 +158,9 @@ import {
 } from './extension-version-key.js';
 import {
   AGENT_PLUGIN_MANIFEST,
+  type AgentPluginVersion,
   getAgentPluginSchemaStatus,
+  loadAgentPluginHooks,
   loadAgentPluginManifest,
   loadAgentPluginMcpServers,
   loadAgentPluginSkills,
@@ -196,6 +198,7 @@ export type ExtensionPackageFormat = 'qwen' | 'agent-plugins-v1';
 
 interface LoadedExtensionManifest {
   format: ExtensionPackageFormat;
+  schemaVersion?: AgentPluginVersion;
   config: ExtensionConfig;
 }
 
@@ -2682,6 +2685,7 @@ export class ExtensionManager {
           effectiveExtensionPath,
           this.extensionStore.agentPluginDataRoot(extensionId),
           {
+            schemaVersion: loadedManifest.schemaVersion,
             createDataDir:
               options.createDataDir !== false &&
               (options.names?.has(config.name.toLowerCase()) ?? true),
@@ -2821,6 +2825,13 @@ export class ExtensionManager {
         head.extension.skillsDiscoveryHasErrors = true;
       };
       if (loadedManifest.format === 'agent-plugins-v1') {
+        if (loadedManifest.schemaVersion === '1.1.0') {
+          extension.hooks = loadAgentPluginHooks(
+            effectiveExtensionPath,
+            this.extensionStore.agentPluginDataRoot(extension.id),
+            extension.name,
+          );
+        }
         extension.commands = [];
         extension.skills = await loadAgentPluginSkills(
           effectiveExtensionPath,
@@ -2976,9 +2987,12 @@ export class ExtensionManager {
     const agentPluginStatus = getAgentPluginSchemaStatus(extensionDir);
     if (agentPluginStatus !== 'unrelated') {
       try {
+        const { schemaVersion, ...config } =
+          loadAgentPluginManifest(extensionDir);
         return {
           format: 'agent-plugins-v1',
-          config: loadAgentPluginManifest(extensionDir),
+          schemaVersion,
+          config,
         };
       } catch (error) {
         throw new Error(
@@ -3493,10 +3507,11 @@ export class ExtensionManager {
           };
         }
 
-        newExtensionConfig = this.loadExtensionConfig({
+        const manifest = this.loadExtensionManifest({
           extensionDir: localSourcePath,
           workspaceDir: currentDir,
         });
+        newExtensionConfig = manifest.config;
         const isAgentPlugin = originSource === 'AgentPlugins';
         if (
           archiveSymlinksValidated &&
@@ -3551,12 +3566,19 @@ export class ExtensionManager {
         }
         const extensionId = getExtensionId(newExtensionConfig, installMetadata);
         if (isAgentPlugin) {
+          const data = this.extensionStore.agentPluginDataRoot(extensionId);
           newExtensionConfig = {
             ...newExtensionConfig,
-            mcpServers: await loadAgentPluginMcpServers(
-              localSourcePath,
-              this.extensionStore.agentPluginDataRoot(extensionId),
-            ),
+            ...(manifest.schemaVersion === '1.1.0' && {
+              hooks: loadAgentPluginHooks(
+                localSourcePath,
+                data,
+                newExtensionConfig.name,
+              ),
+            }),
+            mcpServers: await loadAgentPluginMcpServers(localSourcePath, data, {
+              schemaVersion: manifest.schemaVersion,
+            }),
           };
         }
 
