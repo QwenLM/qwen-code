@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-DRIVER_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+DRIVER_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 REPO_ROOT=$(git -C "$DRIVER_DIR" rev-parse --show-toplevel)
 GALLERY_DIR="$DRIVER_DIR/tools/cursor-gallery"
 TARGET_DIR="$REPO_ROOT/target/cursor-gallery"

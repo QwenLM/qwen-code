@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 
@@ -50,7 +51,7 @@ public interface AutomationLedgerStore {
             String trigger, String outcome, String reason,
             long definitionRevision, long fence, int attempts,
             long nextRetryAt, String lastError, long createdAt,
-            long updatedAt) {
+            long updatedAt, TraceContext traceContext) {
         /** A fresh decision of one occurrence of the definition as held. */
         public static OccurrenceRow decision(ScheduleRow definition,
                 String occurrenceKey, Long slot, String trigger,
@@ -60,7 +61,7 @@ public interface AutomationLedgerStore {
                     automationRunId(definition.scheduleId(), occurrenceKey),
                     definition.sessionId(), slot, trigger, outcome, reason,
                     definition.definitionRevision(), fence, 0, 0L, null, now,
-                    now);
+                    now, null);
         }
     }
 
