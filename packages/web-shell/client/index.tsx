@@ -56,10 +56,8 @@ export type {
   ManagedSideQueryPage,
   ManagedSideQueriesProvider,
 } from './components/managed/managed-side-query-types';
-export {
-  ManagedAgentWebShell,
-  type ManagedAgentWebShellProps,
-} from './ManagedAgentWebShell';
+export { ManagedAgentWebShell } from './components/LazyPages';
+export type { ManagedAgentWebShellProps } from './ManagedAgentWebShell';
 export type {
   ManagedArtifact,
   ManagedArtifactPage,
