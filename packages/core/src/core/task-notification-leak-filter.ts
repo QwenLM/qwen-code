@@ -122,17 +122,34 @@ function isAllowedTagPrefix(
   );
 }
 
+// `needle` must already be lowercase ASCII. Matching one character at a time
+// keeps offsets in `text`; `text.toLowerCase()` would not, because lowercasing
+// can change length (`'İ'.toLowerCase()` is two code units).
+function indexOfLowerCase(text: string, needle: string, from: number): number {
+  const last = text.length - needle.length;
+  for (let i = from; i <= last; i++) {
+    let matched = true;
+    for (let j = 0; j < needle.length; j++) {
+      if (text[i + j]!.toLowerCase() !== needle[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return i;
+  }
+  return -1;
+}
+
 function findClosingTag(
   body: string,
   fromIndex: number,
   tagName: string,
   singleLine: boolean,
 ): { endIndex: number } | 'prefix' | 'invalid' {
-  const lower = body.toLowerCase();
   const prefix = `</${tagName}`;
   let searchFrom = fromIndex;
-  while (searchFrom < lower.length) {
-    const closeStart = lower.indexOf(prefix, searchFrom);
+  while (searchFrom < body.length) {
+    const closeStart = indexOfLowerCase(body, prefix, searchFrom);
     if (closeStart === -1) {
       if (singleLine && /[\r\n]/.test(body.slice(fromIndex))) {
         return 'invalid';
@@ -287,7 +304,10 @@ export class TaskNotificationLeakFilter {
   private inlineCodeTicks = 0;
   private pendingTicks = 0;
   private inIndentedCodeBlock = false;
-  private previousLineBlank = true;
+  private currentLineIsHeading = false;
+  // CommonMark lets an indented code block follow a blank line or an ATX
+  // heading, but never a paragraph line.
+  private previousLineAllowsIndentedCode = true;
   private atLineStart = true;
   private currentLineBlank = true;
   private lineIndent = 0;
@@ -299,7 +319,7 @@ export class TaskNotificationLeakFilter {
   private holding = true;
   private pending = '';
   private pendingIsPostStrip = false;
-  private pendingPrevLineBlank = true;
+  private pendingPrevAllowsIndentedCode = true;
   private pendingWasInIndentedCode = false;
   private suppressUntilEnvelopeClose = false;
   private envelopeCloseTail = '';
@@ -333,7 +353,8 @@ export class TaskNotificationLeakFilter {
           this.holding = true;
           this.pending = '';
           this.pendingIsPostStrip = false;
-          this.pendingPrevLineBlank = this.previousLineBlank;
+          this.pendingPrevAllowsIndentedCode =
+            this.previousLineAllowsIndentedCode;
           this.pendingWasInIndentedCode = this.inIndentedCodeBlock;
           continue;
         }
@@ -353,7 +374,8 @@ export class TaskNotificationLeakFilter {
           this.holding = true;
           this.pending = '';
           this.pendingIsPostStrip = false;
-          this.pendingPrevLineBlank = this.currentLineBlank;
+          this.pendingPrevAllowsIndentedCode =
+            this.currentLineBlank || this.currentLineIsHeading;
           this.pendingWasInIndentedCode = this.inIndentedCodeBlock;
           continue;
         }
@@ -427,7 +449,7 @@ export class TaskNotificationLeakFilter {
         this.pending = '';
         this.holding = true;
         this.pendingIsPostStrip = true;
-        this.pendingPrevLineBlank = false;
+        this.pendingPrevAllowsIndentedCode = false;
         this.pendingWasInIndentedCode = false;
         return { emitted: '', reprocess: remainder };
       }
@@ -517,7 +539,7 @@ export class TaskNotificationLeakFilter {
 
   private isLeadingGapEligible(gap: string, hasBody: boolean): boolean {
     let sawLineBreak = false;
-    let prevBlank = this.pendingPrevLineBlank;
+    let prevAllowsIndentedCode = this.pendingPrevAllowsIndentedCode;
     const wasInIndentedCode = this.pendingWasInIndentedCode;
     let curBlank = true;
     let indent = 0;
@@ -531,7 +553,7 @@ export class TaskNotificationLeakFilter {
       } else if (ch === '\n') {
         sawCR = false;
         if (sawLineBreak) {
-          prevBlank = curBlank;
+          prevAllowsIndentedCode = curBlank;
         } else {
           sawLineBreak = true;
         }
@@ -540,7 +562,7 @@ export class TaskNotificationLeakFilter {
       } else {
         if (sawCR) return false;
         indent = Math.min(4, indent + (ch === '\t' ? 4 - (indent % 4) : 1));
-        if (indent >= 4 && (prevBlank || wasInIndentedCode)) {
+        if (indent >= 4 && (prevAllowsIndentedCode || wasInIndentedCode)) {
           return false;
         }
       }
@@ -561,7 +583,7 @@ export class TaskNotificationLeakFilter {
   private canStartHoldAtLineStart(): boolean {
     if (
       this.lineIndent >= 4 &&
-      (this.previousLineBlank || this.inIndentedCodeBlock)
+      (this.previousLineAllowsIndentedCode || this.inIndentedCodeBlock)
     ) {
       return false;
     }
@@ -667,9 +689,11 @@ export class TaskNotificationLeakFilter {
           }
         }
 
-        this.previousLineBlank = this.currentLineBlank;
+        this.previousLineAllowsIndentedCode =
+          this.currentLineBlank || this.currentLineIsHeading;
         this.atLineStart = true;
         this.currentLineBlank = true;
+        this.currentLineIsHeading = false;
         this.lineIndent = 0;
         this.fenceLineState = 'none';
         this.fenceRunChar = null;
@@ -692,13 +716,14 @@ export class TaskNotificationLeakFilter {
         if (this.fence === null) {
           if (
             this.lineIndent >= 4 &&
-            (this.previousLineBlank || this.inIndentedCodeBlock)
+            (this.previousLineAllowsIndentedCode || this.inIndentedCodeBlock)
           ) {
             this.inIndentedCodeBlock = true;
             this.fenceLineState = 'invalid';
             continue;
           }
           this.inIndentedCodeBlock = false;
+          this.currentLineIsHeading = ch === '#';
           if (this.inlineCodeTicks === 0 && (ch === '`' || ch === '~')) {
             this.fenceLineState = 'run';
             this.fenceRunChar = ch;

@@ -161,6 +161,64 @@ describe('TaskNotificationLeakFilter', () => {
       output: inlineSpan,
       stripped: false,
     });
+
+    // CommonMark also allows an indented code block to follow an ATX heading,
+    // which is not a paragraph and so does not absorb the indented line.
+    const afterHeading =
+      '# Example\n' +
+      '    <task-notification>\n' +
+      '    <status>completed</status>\n' +
+      '    </task-notification>';
+    expect(run([afterHeading])).toEqual({
+      output: afterHeading,
+      stripped: false,
+    });
+    expect(run(byChar(afterHeading))).toEqual({
+      output: afterHeading,
+      stripped: false,
+    });
+
+    // The heading exception is scoped to indented code only: an envelope at
+    // column 0 after a heading is still a leak.
+    const unindentedAfterHeading =
+      '# Example\n<task-notification>\n<status>completed</status>\n</task-notification>';
+    expect(run([unindentedAfterHeading])).toEqual({
+      output: '# Example',
+      stripped: true,
+    });
+    expect(run(byChar(unindentedAfterHeading))).toEqual({
+      output: '# Example',
+      stripped: true,
+    });
+  });
+
+  it('matches closing tags case-insensitively without shifting offsets', () => {
+    const upperCase =
+      'Done.\n' +
+      '<task-notification>\n<SUMMARY>Mixed</SUMMARY>\n</TASK-NOTIFICATION>';
+    expect(run([upperCase])).toEqual({ output: 'Done.', stripped: true });
+    expect(run(byChar(upperCase))).toEqual({
+      output: 'Done.',
+      stripped: true,
+    });
+
+    // 'İ'.toLowerCase() is two code units, so offsets taken from a lowercased
+    // copy of the body would not line up with the original.
+    const expanding =
+      'Done.\n<task-notification>\n<summary>İ</summary>\n</task-notification>';
+    expect(run([expanding])).toEqual({ output: 'Done.', stripped: true });
+    expect(run(byChar(expanding))).toEqual({
+      output: 'Done.',
+      stripped: true,
+    });
+
+    const expandingTail =
+      'Done.\n</summary>\n<task-id>İ</task-id>\n</task-notification>';
+    expect(run([expandingTail])).toEqual({ output: 'Done.', stripped: true });
+    expect(run(byChar(expandingTail))).toEqual({
+      output: 'Done.',
+      stripped: true,
+    });
   });
 
   it('preserves literal HTML, inline tag mentions, and unclosed notification tags', () => {
