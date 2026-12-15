@@ -705,8 +705,10 @@ export class HostedHookSession {
             throw new HostedHookRecoveryRequiredError();
           await this.broker.acquire(expected);
         } else {
+          // The warm has just confirmed this binding; pinning the acquire to
+          // it spares the Broker a second confirmation (#20699).
           await this.broker.warm();
-          await this.broker.acquire();
+          await this.broker.acquire(this.broker.warmedRuntime);
         }
         if (!this.broker.runtime) throw new HostedHookRecoveryRequiredError();
         this.acquired = true;

@@ -390,9 +390,18 @@ export class HostedWorkspaceBroker {
     }) as DeliverableFileChunkResult;
   }
 
+  /** The binding the latest warm selected; each warm replaces it. */
+  warmedRuntime?: { initialBindingId: string; initialGeneration: string };
+
   async warm(): Promise<void> {
+    this.warmedRuntime = undefined;
     const response = await this.harnessRequest('/runtimes:warm', {});
-    if (response['runtime'] !== undefined) this.readRuntime(response);
+    if (response['runtime'] === undefined) return;
+    this.readRuntime(response);
+    this.warmedRuntime = {
+      initialBindingId: this.runtime!.bindingId,
+      initialGeneration: this.runtime!.generation,
+    };
   }
 
   async recordChildDispatch(promptId: string): Promise<void> {
@@ -508,7 +517,10 @@ export class HostedWorkspaceBroker {
       | { runtimeBindingId: string; generation: string }
       | { initialBindingId: string; initialGeneration: string },
   ): Promise<void> {
-    expected ??= this.dispatchRuntime;
+    // A child must run on the generation it acknowledged, even when a later
+    // warm selected another.
+    if (!expected || 'initialBindingId' in expected)
+      expected = this.dispatchRuntime ?? expected;
     this.claim = randomUUID();
     const response = await this.request('/tool-sessions:acquire', {
       turnKind: 'bootstrap',

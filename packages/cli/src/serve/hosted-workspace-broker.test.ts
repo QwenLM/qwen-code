@@ -1799,3 +1799,52 @@ it('refuses a replayable reservation the Broker answers mid-flight', async () =>
     broker.prepareReplayable('run:gate', 'sha256:digest'),
   ).rejects.toThrow(/neither fresh nor settled/);
 });
+
+it('records only the latest warm selection and lets a child dispatch pin outrank it', async () => {
+  const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+  let generation = '7';
+  let withRuntime = true;
+  const broker = await fixture((path, body) => {
+    requests.push({ path, body });
+    const response = runtimeResponse('external-workspace');
+    const runtime = { ...response.runtime, generation };
+    return {
+      body: {
+        ...response,
+        ...(withRuntime ? { runtime } : { runtime: undefined }),
+        childPromptId: body['childPromptId'],
+        bindingId: 'binding',
+        generation,
+        scope: { ...response.scope, isolationClass: 'workspace' },
+      },
+    };
+  });
+  await broker.warm();
+  expect(broker.warmedRuntime).toEqual({
+    initialBindingId: 'binding',
+    initialGeneration: '7',
+  });
+  await broker.acquire(broker.warmedRuntime);
+  expect(requests.at(-1)?.body).toMatchObject({
+    expectedBindingId: 'binding',
+    expectedGeneration: '7',
+  });
+  expect(requests.at(-1)?.body).not.toHaveProperty('recoveryBindingId');
+
+  withRuntime = false;
+  await broker.warm();
+  expect(broker.runtime?.generation).toBe('7');
+  expect(broker.warmedRuntime).toBeUndefined();
+
+  withRuntime = true;
+  await broker.warm();
+  await broker.recordChildDispatch('turn');
+  generation = '8';
+  await broker.warm();
+  expect(broker.warmedRuntime?.initialGeneration).toBe('8');
+  await broker.acquire(broker.warmedRuntime);
+  expect(requests.at(-1)?.body).toMatchObject({ expectedGeneration: '7' });
+  await broker.acquire({ runtimeBindingId: 'binding', generation: '8' });
+  expect(requests.at(-1)?.body).toMatchObject({ recoveryGeneration: '8' });
+  expect(requests.at(-1)?.body).not.toHaveProperty('expectedBindingId');
+});
