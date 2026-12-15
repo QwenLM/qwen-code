@@ -148,6 +148,22 @@ function makeProbe(
 }
 
 describe('useEnvironmentSubSessions fleet wiring', () => {
+  it('withdraws recommendations but keeps panel rows after a failed refresh', async () => {
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    harness.getTasksMock
+      .mockResolvedValueOnce({
+        sessionId: 'parent-1',
+        subSessions: [localTask],
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    await act(async () => root!.render(<Probe />));
+    expect(ref.current?.currentTasks).toEqual([localTask]);
+    await act(async () => root!.render(<Probe refreshKey={1} />));
+    expect(ref.current?.currentTasks).toBeUndefined();
+    expect(ref.current?.tasks).toEqual([localTask]);
+    expect(harness.getTasksMock).toHaveBeenCalledTimes(2);
+  });
   it('peeks and subscribes only local workspaces, preserves catalog identity, and wires banner panel opener', async () => {
     harness.getTasksMock.mockImplementation(async () => ({
       sessionId: 'parent-1',
