@@ -163,9 +163,19 @@ export function useSessionTree(
         setExpandedParentIds(next);
         return;
       }
-      if (dismissedAutoExpand?.parentIds.has(parentId)) {
+      if (
+        dismissedAutoExpand !== null &&
+        dismissedAutoExpand.sessionId === activeSessionId &&
+        dismissedAutoExpand.parentIds.has(parentId)
+      ) {
         setDismissedAutoExpand((current) => {
-          if (!current?.parentIds.has(parentId)) return current;
+          if (
+            current === null ||
+            current.sessionId !== activeSessionId ||
+            !current.parentIds.has(parentId)
+          ) {
+            return current;
+          }
           const parentIds = new Set(current.parentIds);
           parentIds.delete(parentId);
           return parentIds.size > 0

@@ -462,7 +462,10 @@ describe('SessionCatalogStore.subscribeCatalog', () => {
     store.subscribeCatalog(listener);
     store.dispose();
 
+    const afterDispose = vi.fn();
+    store.subscribeCatalog(afterDispose);
     await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(afterDispose).toHaveBeenCalledTimes(1);
     expect(listener).not.toHaveBeenCalled();
   });
 });

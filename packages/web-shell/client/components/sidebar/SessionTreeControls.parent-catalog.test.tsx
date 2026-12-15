@@ -146,3 +146,34 @@ it('refreshes header lineage and parent owner when a catalog page arrives', asyn
   expect(onOpen).toHaveBeenCalledWith('parent-a', '/parent-ws', undefined);
   unmount();
 });
+
+it('releases the catalog page listener when the header unmounts', () => {
+  const client = parentCatalogClient();
+  const store = getSessionCatalogStore(client);
+  const listeners = Reflect.get(store, 'catalogPageListeners') as Set<
+    () => void
+  >;
+  const { unmount } = renderHook(
+    () =>
+      useHeaderParentSession({
+        enabled: true,
+        connection: {
+          sessionId: child.sessionId,
+          workspaceCwd: child.workspaceCwd,
+        },
+        currentSessionSummary: child,
+        client,
+        ...workspaceFacts,
+        lockedWorkspaceCwd: undefined,
+        onOpen: vi.fn(),
+      }),
+    {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <I18nProvider language="en">{children}</I18nProvider>
+      ),
+    },
+  );
+  expect(listeners.size).toBe(1);
+  unmount();
+  expect(listeners.size).toBe(0);
+});
