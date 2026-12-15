@@ -18,6 +18,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/ma
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
+import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 
 type MessageValue =
   | string
@@ -7229,4 +7230,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
+  ...MONITOR_MESSAGES_ZH_TW,
 };

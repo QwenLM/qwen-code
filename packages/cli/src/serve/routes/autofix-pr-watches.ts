@@ -581,6 +581,9 @@ export interface AutofixPrWatchesView {
   /** False when no git repository is found for the workspace (or git
    * cannot be run there): it holds no watch. */
   available: boolean;
+  /** Present only when filesystem discovery confirmed no Git repository
+   * covers the workspace, distinct from a real enumeration failure. */
+  reason?: 'not-a-repository';
   /** The clone's main worktree: two workspaces of one clone list the same
    * watches. */
   root?: string;
@@ -902,7 +905,12 @@ export async function listAutofixPrWatches(
     isConfirmedNonGitWorkspace(resolved.realCwd)
   ) {
     assertGenerationOpen?.();
-    return { v: 1, available: false, watches: [] };
+    return {
+      v: 1,
+      available: false,
+      watches: [],
+      reason: 'not-a-repository',
+    };
   }
   const commonDir = resolved?.commonDir;
   if (commonDir && resolved.realCwd) {
@@ -921,6 +929,12 @@ export async function listAutofixPrWatches(
   if (worktrees.length === 0) {
     if (resolved?.definitelyNotRepo) {
       recordConfirmedNonGitWorkspace(resolved.realCwd);
+      return {
+        v: 1,
+        available: false,
+        watches: [],
+        reason: 'not-a-repository',
+      };
     }
     return { v: 1, available: false, watches: [] };
   }
