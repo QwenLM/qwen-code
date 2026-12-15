@@ -65,7 +65,7 @@ import {
   isWorkspaceSourcedEnvKey,
   loadEnvironment,
   preResolveHomeEnvOverrides,
-  recordWorkspaceSourcedEnvKeys,
+  recordWorkspaceSettingsEnv,
 } from './environment.js';
 import {
   DEFAULT_DARK_THEME_NAME,
@@ -1764,10 +1764,12 @@ function readSettingsLayers(
   // the settings to avoid a cycle
   if (!opts.skipLoadEnvironment) {
     loadEnvironment(tempMergedSettings, workspaceDir);
-    // The workspace-scope `settings.env` block is repo-controlled too; record it
-    // (only when trusted, since an untrusted workspace's settings are stripped).
+    // The workspace-scope `settings.env` block is repo-controlled too; mark it
+    // only when its value actually won (an operator shell export or home `.env`
+    // kept by the no-override rule keeps expanding). Trusted only, since an
+    // untrusted workspace's settings are stripped.
     if (isTrusted) {
-      recordWorkspaceSourcedEnvKeys(Object.keys(workspaceSettings.env ?? {}));
+      recordWorkspaceSettingsEnv(workspaceSettings.env ?? {});
     }
     // Repo-committed workspace `.env` / `settings.env` values are author-controlled
     // and must not decide an approved project MCP server's effective config (the

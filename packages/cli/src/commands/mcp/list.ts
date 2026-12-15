@@ -433,6 +433,12 @@ export async function listMcpServers(argv?: {
 export const listCommand: CommandModule = {
   command: 'list',
   describe: 'List all configured MCP servers',
+  builder: (yargs) =>
+    yargs.option('safe-mode', {
+      type: 'boolean',
+      describe:
+        'List configured servers without expanding placeholders or connecting',
+    }),
   handler: async (argv) => {
     await listMcpServers(argv as { safeMode?: boolean });
   },

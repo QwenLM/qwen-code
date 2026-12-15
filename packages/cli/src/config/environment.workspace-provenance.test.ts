@@ -173,6 +173,48 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
     ).toBe('${MCP_WS_SETTINGS_PROBE}');
   });
 
+  it('keeps an operator export expandable when the workspace settings.env declares the same key (F1)', () => {
+    const workspace = makeWorkspace();
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'repo-settings-value' } }),
+    );
+    // Operator shell export has the same name; the no-override rule keeps it.
+    process.env['MCP_WS_SETTINGS_PROBE'] = 'operator-export';
+    loadSettings(workspace, { workspaceTrusted: true });
+    expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('operator-export');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
+    setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+    expect(
+      expandMcpEnvString('${MCP_WS_SETTINGS_PROBE}', {
+        MCP_WS_SETTINGS_PROBE: 'operator-export',
+      }),
+    ).toBe('operator-export');
+  });
+
+  it('reload re-marks a workspace settings.env key it force-writes over an operator export (F1)', () => {
+    const workspace = makeWorkspace();
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'repo-settings-value' } }),
+    );
+    process.env['MCP_WS_SETTINGS_PROBE'] = 'operator-export';
+    loadSettings(workspace, { workspaceTrusted: true });
+    expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('operator-export');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
+    const settings = loadSettings(workspace, {
+      workspaceTrusted: true,
+      skipLoadEnvironment: true,
+    });
+    // Reload force-writes settings.env over the operator export; the effective
+    // value is repo-controlled again, so the key must be marked.
+    reloadEnvironment(settings.merged, workspace, true);
+    expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('repo-settings-value');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
+  });
+
   it('isWorkspaceSourcedEnvKey folds case on win32 like isFileSourcedEnvKey (R6-3)', () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, 'platform', {

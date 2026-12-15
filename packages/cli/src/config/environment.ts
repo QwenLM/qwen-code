@@ -87,6 +87,10 @@ const settingsEnvSourcedKeys = new Set<string>();
 // approval MCP env expansion can refuse repo values without breaking the
 // documented user-home credential workflow.
 const workspaceSourcedKeys = new Set<string>();
+// Workspace-scope `settings.env` keys as declared. A key an operator export
+// shadowed at load is not marked yet; reload force-writes `settings.env` over
+// that export, so reload re-marks any declared key still in `settings.env`.
+const declaredWorkspaceSettingsEnvKeys = new Set<string>();
 // Inherited provenance marks trust, not ownership of this process's reload scope.
 const inheritedDotEnvKeys = new Set<string>();
 const inheritedSettingsEnvKeys = new Set<string>();
@@ -255,6 +259,21 @@ export function recordWorkspaceSourcedEnvKeys(keys: Iterable<string>): void {
   for (const key of keys) workspaceSourcedKeys.add(key);
 }
 
+/**
+ * Records the workspace-scope `settings.env` block. Marks a key workspace-
+ * sourced only when its effective value is the workspace's declared value, so
+ * an operator shell export or home-level `.env` that won the no-override rule
+ * keeps expanding; remembers the declaration so a later reload — which
+ * force-writes `settings.env` over that export — can re-mark it.
+ */
+export function recordWorkspaceSettingsEnv(env: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== 'string') continue;
+    declaredWorkspaceSettingsEnvKeys.add(key);
+    if (process.env[key] === value) workspaceSourcedKeys.add(key);
+  }
+}
+
 const lastReloadSnapshot = new Map<string, string>();
 let lastReloadSnapshotSeeded = false;
 
@@ -355,6 +374,7 @@ export function resetEnvironmentTrackingForTesting(): void {
   dotEnvSourcedKeys.clear();
   settingsEnvSourcedKeys.clear();
   workspaceSourcedKeys.clear();
+  declaredWorkspaceSettingsEnvKeys.clear();
   inheritedDotEnvKeys.clear();
   inheritedSettingsEnvKeys.clear();
   inheritedWorkspaceKeys.clear();
@@ -1130,6 +1150,14 @@ export function reloadEnvironment(
   const workspaceSettingsKeys = new Set(
     [...workspaceSourcedKeys].filter((key) => newSettingsEnvKeys.has(key)),
   );
+  // A workspace settings.env key an operator export shadowed at load was never
+  // marked; reload force-writes settings.env over that export, so re-mark any
+  // declared key still present in the reloaded settings.env.
+  for (const key of declaredWorkspaceSettingsEnvKeys) {
+    if (newSettingsEnvKeys.has(key)) {
+      workspaceSettingsKeys.add(key);
+    }
+  }
 
   // Union of all new keys
   const allNewKeys = new Set([

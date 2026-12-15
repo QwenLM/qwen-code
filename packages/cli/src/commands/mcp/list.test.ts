@@ -153,10 +153,15 @@ describe('mcp list command', () => {
     getLoadedExtensions: Mock;
     getRuntimeMcpServers: Mock;
   };
+  let previousSafeMode: string | undefined;
 
   beforeEach(() => {
     vi.resetAllMocks();
     mockWriteStdoutLine.mockClear();
+    // Hermetic against an ambient QWEN_CODE_SAFE_MODE: the command honours the
+    // env form, so a developer shell with it set would redden every probe case.
+    previousSafeMode = process.env['QWEN_CODE_SAFE_MODE'];
+    delete process.env['QWEN_CODE_SAFE_MODE'];
 
     mockTransport = { close: vi.fn() };
     mockClient = {
@@ -193,6 +198,11 @@ describe('mcp list command', () => {
   afterEach(() => {
     for (const name of SEEDED_SERVER_NAMES) {
       removeMCPServerStatus(name);
+    }
+    if (previousSafeMode === undefined) {
+      delete process.env['QWEN_CODE_SAFE_MODE'];
+    } else {
+      process.env['QWEN_CODE_SAFE_MODE'] = previousSafeMode;
     }
   });
 
