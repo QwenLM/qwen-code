@@ -164,7 +164,9 @@ export function ShellHistory({
 }) {
   const { t } = useI18n();
   const { counts, firstFailure } = history;
-  if (!Object.values(counts).some(Boolean)) return null;
+  const total =
+    counts.succeeded + counts.failed + counts.cancelled + counts.unknown;
+  if (total < 2) return null;
   const failed = t('runningCommands.history.failed', { count: counts.failed });
   return (
     <div className={styles.summary}>

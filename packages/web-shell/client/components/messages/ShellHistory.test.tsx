@@ -5,6 +5,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import {
+  createToolRevealStore,
+  ToolRevealProvider,
+} from '../../toolRevealContext';
 import { projectShellHistory } from './ShellHistory';
 import { ToolGroup } from './ToolGroup';
 
@@ -241,6 +245,51 @@ it('keeps a one-off check and the row bearing a thought visible', () => {
     'd',
     expect.any(Object),
   ]);
+});
+
+it('keeps a lone shell turn and a one-shell mixed group free of counters', () => {
+  const single = mount(
+    <I18nProvider language="en">
+      <ToolGroup tools={[shell('only')]} />
+    </I18nProvider>,
+  );
+  expect(single.textContent).not.toContain('1 succeeded');
+  const mixed = mount(
+    <I18nProvider language="en">
+      <ToolGroup
+        tools={[
+          shell('only'),
+          shell('read', '', {
+            toolName: 'ReadFile',
+            rawOutput: 'file contents',
+          }),
+        ]}
+      />
+    </I18nProvider>,
+  );
+  expect(mixed.textContent).not.toContain('1 succeeded');
+});
+
+it('opens a folded poll run when a reveal request targets one of its rows', () => {
+  const tools = [
+    shell('w1', 'sleep 10'),
+    shell('c1', 'tail -n 5 build.log'),
+    shell('w2', 'sleep 10'),
+    shell('c2', 'tail -n 5 build.log'),
+  ];
+  const store = createToolRevealStore();
+  store.request('w2');
+  const div = mount(
+    <ToolRevealProvider store={store}>
+      <ToolGroup tools={tools} />
+    </ToolRevealProvider>,
+  );
+  expect(
+    Array.from(
+      div.querySelectorAll<HTMLElement>('[data-transcript-tool-call-id]'),
+      (row) => row.dataset.transcriptToolCallId,
+    ),
+  ).toEqual(['w1', 'c1', 'w2', 'c2']);
 });
 
 it('leaves active, approval and document presentations alone', () => {
