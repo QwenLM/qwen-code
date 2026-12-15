@@ -74,7 +74,18 @@ function makeFakeBridge(overrides: Partial<AcpSessionBridge> = {}) {
       }
       return { sessionId };
     },
-    appendExternalRecord,
+    appendExternalRecord: async (
+      sessionId: string,
+      req: Parameters<AcpSessionBridge['appendExternalRecord']>[1],
+    ) => {
+      const result = await appendExternalRecord(sessionId, req);
+      // Mirror the real control plane, which owns catalog invalidation for a
+      // created non-deferred record so the route must not repeat it.
+      if (result.created && !result.deferred) {
+        markSessionCatalogChanged();
+      }
+      return result;
+    },
     resumeSession,
     markSessionCatalogChanged,
     ...overrides,
@@ -146,7 +157,7 @@ describe('POST /session/:id/external-records', () => {
     expect(res.body.features).not.toContain('agent_collaboration_v1');
   });
 
-  it('accepts idempotent agent_mention and agent_message writes, formats modelText server-side, sanitizes payloads, and invalidates catalog', async () => {
+  it('accepts idempotent agent_mention and agent_message writes, formats modelText server-side, sanitizes payloads, and invalidates the catalog once per created record', async () => {
     const dir = await makeTempDir();
     const sessionId = '11111111-1111-4111-8111-111111111111';
     const seen = new Map<string, string>();

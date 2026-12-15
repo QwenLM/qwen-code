@@ -827,9 +827,8 @@ export function registerSessionExternalRecordsRoute(
           }
         }
 
-        if (result.created && !result.deferred) {
-          runtime.bridge.markSessionCatalogChanged?.();
-        }
+        // Catalog invalidation for a created record is owned by the bridge
+        // control plane, which covers every `appendExternalRecord` caller.
         const status = result.deferred ? 202 : result.created ? 201 : 200;
         res.status(status).json({
           sessionId: result.sessionId,
