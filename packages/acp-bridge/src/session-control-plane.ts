@@ -1593,6 +1593,9 @@ function broadcastTurnComplete(
         ? {
             cancelledAt: rawPromptCancelled['cancelledAt'],
             elapsedMs: rawPromptCancelled['elapsedMs'],
+            ...(rawPromptCancelled['reason'] === 'user'
+              ? { reason: 'user' }
+              : {}),
           }
         : undefined;
     const published = entry.events.publish({

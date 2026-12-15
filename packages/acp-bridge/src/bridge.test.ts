@@ -17630,6 +17630,11 @@ describe('createAcpSessionBridge', () => {
 
   describe('turn_complete promptCancelled', () => {
     it.each([
+      [
+        'cancelled',
+        { cancelledAt: 4_500, elapsedMs: 3_500, reason: 'user' },
+        true,
+      ],
       ['cancelled', { cancelledAt: 4_500, elapsedMs: 3_500 }, true],
       ['end_turn', { cancelledAt: 4_500, elapsedMs: 3_500 }, false],
       ['cancelled', { cancelledAt: NaN, elapsedMs: 3_500 }, false],
