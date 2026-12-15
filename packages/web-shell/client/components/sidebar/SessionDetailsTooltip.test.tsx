@@ -1703,7 +1703,8 @@ describe('SessionDetailsTooltip', () => {
                   url: 'https://github.com/o/r/pull/9517',
                   state: 'open',
                   issues: [
-                    // The older PR's copy of #7 carries a stale state.
+                    // The open PR's copy of #7 is the refreshed observation;
+                    // it outranks the merged PR's frozen copy below.
                     {
                       number: 7,
                       url: 'https://github.com/o/r/issues/7',
@@ -1745,7 +1746,8 @@ describe('SessionDetailsTooltip', () => {
                   url: 'https://github.com/o/r/pull/9500',
                   state: 'merged',
                   issues: [
-                    // Newest PR: its copy of #7 wins the dedupe.
+                    // Merged binding: its issue snapshot froze at the merge,
+                    // so its copy of #7 loses to the refreshed open PR's.
                     {
                       number: 7,
                       url: 'https://github.com/o/r/issues/7',
@@ -1775,17 +1777,17 @@ describe('SessionDetailsTooltip', () => {
 
     const details = document.querySelector('[role="dialog"]');
     const issueLinks = details?.querySelectorAll('a[href*="/issues/"]');
-    // Newest PR's issues first (binding order, not number order), then the
-    // older PR's, minus the url-deduped copy of #7.
+    // Refreshing (non-merged) PRs' issues first, newest binding first within
+    // the group, then the merged PR's, minus the url-deduped copy of #7.
     expect(
       [...(issueLinks ?? [])].map((link) => link.getAttribute('href')),
     ).toEqual([
       'https://github.com/o/r/issues/7',
-      'https://github.com/o/r/issues/11',
       'https://github.com/other-org/other-repo/issues/7',
       'https://github.com/o/r/issues/8',
       'https://github.com/o/r/issues/9',
       'https://github.com/o/r/issues/10',
+      'https://github.com/o/r/issues/11',
     ]);
     expect(details?.querySelector('a[href^="javascript:"]')).toBeNull();
     expect(details?.textContent).not.toContain('Issue #99');
@@ -1796,10 +1798,10 @@ describe('SessionDetailsTooltip', () => {
       );
     const rowIcon = (number: number) =>
       byNumber(number)?.parentElement?.querySelector('svg');
-    expect(rowIcon(7)?.classList.contains('lucide-circle-check')).toBe(true);
-    expect(
-      rowIcon(7)?.classList.contains(styles.sessionIssueStateCompleted),
-    ).toBe(true);
+    expect(rowIcon(7)?.classList.contains('lucide-circle-dot')).toBe(true);
+    expect(rowIcon(7)?.classList.contains(styles.sessionIssueStateOpen)).toBe(
+      true,
+    );
     expect(rowIcon(8)?.classList.contains('lucide-circle-slash')).toBe(true);
     expect(
       rowIcon(8)?.classList.contains(styles.sessionIssueStateNotPlanned),
@@ -1819,23 +1821,23 @@ describe('SessionDetailsTooltip', () => {
     expect(rowIcon(10)?.classList.contains(styles.sessionIssueStateOpen)).toBe(
       true,
     );
-    expect(byNumber(7)?.textContent).toBe('Issue #7 · Completed');
+    expect(byNumber(7)?.textContent).toBe('Issue #7');
     expect(byNumber(8)?.textContent).toBe('Issue #8 · Not planned');
     expect(byNumber(9)?.textContent).toBe('Issue #9');
     expect(byNumber(10)?.textContent).toBe('Issue #10');
     expect(byNumber(11)?.textContent).toBe('Issue #11 · Completed');
-    // Active PRs precede terminal PRs, while issue deduplication still takes
-    // the newest bound PR's state (#9500 completed wins over #9517 open).
+    // Active PRs precede terminal PRs; issue deduplication takes the
+    // refreshed copy (#9517 open wins over merged #9500's frozen completed).
     const links = [...(details?.querySelectorAll('a[href^="https://"]') ?? [])];
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       'https://github.com/o/r/pull/9517',
       'https://github.com/o/r/pull/9500',
       'https://github.com/o/r/issues/7',
-      'https://github.com/o/r/issues/11',
       'https://github.com/other-org/other-repo/issues/7',
       'https://github.com/o/r/issues/8',
       'https://github.com/o/r/issues/9',
       'https://github.com/o/r/issues/10',
+      'https://github.com/o/r/issues/11',
     ]);
 
     act(() => root.unmount());

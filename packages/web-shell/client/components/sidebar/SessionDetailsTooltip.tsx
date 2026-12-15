@@ -326,11 +326,18 @@ export function SessionDetailsContent({
       ensurePrAttentionBaseline(session.sessionId, pr);
     }
   }, [session.sessionId, newestFirstEntries]);
-  // Stacked PRs can close the same issue; list it once, under its newest PR
-  // regardless of active-first display grouping so a newer terminal PR's
-  // completed issue state is not shadowed by an older active PR's stale copy.
+  // Stacked PRs can close the same issue; list it once. The refresh sweep
+  // keeps fetching closing issues for every non-merged binding but freezes a
+  // merged binding's snapshot after one lookup, so a non-merged binding's copy
+  // is the live observation and a merged binding's copy only gets a say when
+  // no refreshing binding carries the issue (e.g. the issue reopened after the
+  // merge: the frozen `completed` must not shadow the refreshed `open`).
+  // Within each group the newest binding still wins.
   const seenIssueUrls = new Set<string>();
-  const issues = newestFirstEntries
+  const issues = [
+    ...newestFirstEntries.filter(({ pr }) => pr.state !== 'merged'),
+    ...newestFirstEntries.filter(({ pr }) => pr.state === 'merged'),
+  ]
     .flatMap(({ pr }) => pr.issues ?? [])
     .filter(
       (issue) =>
