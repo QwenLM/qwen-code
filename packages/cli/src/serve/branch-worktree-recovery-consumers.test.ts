@@ -423,6 +423,27 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
     expect(report.skipped).toContain('runtime is not active');
   });
 
+  it('skips retention sweep when canContinue is true but the runtime generation guard is closed', async () => {
+    const gate = createDeferred<void>();
+    const waitSpy = vi.fn(() => gate.promise);
+    const { runtime, registry, generationGuard } = makeRouteFixture(waitSpy);
+    const canContinue = vi.fn(() => true);
+
+    const sweepPromise = sweepWorktreeRetentionOnce(
+      runtime,
+      registry,
+      new SessionArchiveCoordinator(),
+      canContinue,
+    );
+    await vi.waitFor(() => expect(waitSpy).toHaveBeenCalledTimes(1));
+    generationGuard.close();
+    gate.resolve();
+    const report = await sweepPromise;
+
+    expect(canContinue).toHaveBeenCalledTimes(1);
+    expect(report.skipped).toContain('runtime is not active');
+  });
+
   it.each([false, true])(
     'waits for branch-worktree recovery before relocating a primary session (closed=%s)',
     async (closed) => {

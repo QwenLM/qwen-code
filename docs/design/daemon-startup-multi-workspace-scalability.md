@@ -13,7 +13,7 @@ When `qwen serve` starts with `N` persisted registered workspaces (for example,
 post-boot CPU/IO pressure scale linearly — and in some layers super-linearly —
 with `N`:
 
-1. **Global settings layers are read and parsed up to `3N` times during boot:**
+1. **Global settings layers are read and parsed up to `4N` times during boot:**
    - Pre-listen `resolveStartupChannelSelection` loops over `N` workspaces and
      calls `loadServeFastPathSettings(cwd)`, which re-reads and re-parses
      `systemDefaults`, `user`, `system`, operator sandbox settings, home `.env`
@@ -301,8 +301,9 @@ constant-time. Avoiding startup sweeps must not bypass those ownership checks.
   these explicitly supplied startup snapshots retains fresh reads.
   `agent-collaboration-settings.ts` retains a stat-fingerprint-validated
   `cachedGlobal` matching its existing per-workspace stat cache (covering
-  `system`, `systemDefaults`, `user`, both home `.env` paths, and the operator
-  policy paths from `getOperatorSettingsPaths()`, with duplicate path aliases
+  `system`, `systemDefaults`, `user`, the user-level `.env` paths actually read
+  under the current `QWEN_HOME` setting, and the operator policy paths from
+  `getOperatorSettingsPaths()`, with duplicate path aliases
   deduplicated), invalidating immediately on any stat change and clearing on
   error. The operator paths cover the operator view of the three global
   settings files; the workspace's own settings file is not a fourth global
@@ -582,7 +583,7 @@ before the matrix was re-run:
   already removes the participant on every path the tests exercised. A
   participant that goes idle **without** any notify call now pins the tick.
 
-**Follow-up round (restore decision ordering + the two review deferral lists).**
+**Follow-up round (restore decision ordering and convergence fixes).**
 The follow-up matrix caught **22/22 mutants** across the initial run and
 focused reruns. Seven cases came from the previous round. The added follow-up
 cases cover: draining recovery before reading restore busy state, lazy wrappers

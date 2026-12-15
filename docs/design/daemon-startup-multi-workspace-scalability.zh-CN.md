@@ -10,7 +10,7 @@
 
 当 `qwen serve` 启动并加载 `N` 个持久化注册工作区（例如生产 Daemon 中常见的 23 个工作区）时，启动延迟与启动后瞬间的 CPU/IO 尖峰随 `N` 线性甚至超线性放大：
 
-1. **全局设置层在启动期最多被重复读盘并解析 `3N` 遍：**
+1. **全局设置层在启动期最多被重复读盘并解析 `4N` 遍：**
    - 监听前 `resolveStartupChannelSelection` 循环 `N` 个工作区调用 `loadServeFastPathSettings(cwd)`，但每次都重复读取并解析 `systemDefaults`、`user`、`system`、operator sandbox 配置、home `.env` 回退变量与 `realpathSync(homedir)`。
    - 当存在 `serve.channels` 时，`resolveChannelWorkspaceGroupsAtListen` 在监听时刻对全部 `N` 个非 SSH 工作区循环（任意 `N > 1` 均会触发，含 N=6 与 N=23），并在工作区数超过 `MAX_CHANNEL_CONTROL_WORKSPACES`（`25`）时额外在监听前再执行一次容量校验循环，每次循环为每个工作区调用完整 `loadSettings()` 与 `buildRuntimeEnvironment()`。未配置 `serve.channels` 时只运行 fast-path 扫描与 `buildRuntime()` 两轮循环（`2N`）。
    - `buildRuntime()` 串行循环 `workspaceInputs.slice(1)`，为每个工作区重复调用 `readOperatorSandboxSettings()` 与完整 `loadSettings()`。
@@ -93,8 +93,6 @@
 
 **discovery 仍是安全边界。** 动态新增注册本身才有资格参与那次提前扫描；为证明共享根、信任与 containment 归属，仍可能遍历整个 registry 做 scope discovery（包括非激活条目），这部分并不承诺 O(1)。避免启动扫描绝不能绕过这些归属检查。
 
-这里也不会把 N=1 新增两次 home `.env` 读取硬归因于另一层快照消费者；汇总 IO 计数不足以定位到该具体调用点，只能作为这些输入仍非 O(1)、并不保证单调节省的明确边界。
-
 ### 4. `recoverBranchWorktreePreparations` 后台化与 In-Flight 守卫
 
 - **新增 `packages/cli/src/serve/branch-worktree-recovery-tracker.ts`：**
@@ -112,7 +110,7 @@
 
 ## 风险与缓解
 
-- **全局快照过期风险：** `loadSettings()` 本身绝不做跨调用缓存；启动批量循环（`resolveStartupChannelSelection`、`resolveChannelWorkspaceGroupsAtListen`、`buildRuntime`、运行期 channel 分组）在单次同步循环结束后即丢弃快照；`agent-collaboration-settings.ts` 持有与其既有 per-workspace stat 缓存同构的 stat 指纹校验缓存 `cachedGlobal`（覆盖 `system`、`systemDefaults`、`user`、`~/.env` 与 `<qwenHome>/.env`，以及 `getOperatorSettingsPaths()` 的 operator 配置路径），任一 stat 变更立即失效、出错清空不锁死。所有热重载与持久化路径仍不传快照、实时读盘。
+- **全局快照过期风险：** `loadSettings()` 本身绝不做跨调用缓存；启动批量循环（`resolveStartupChannelSelection`、`resolveChannelWorkspaceGroupsAtListen`、`buildRuntime`、运行期 channel 分组）在单次同步循环结束后即丢弃快照；`agent-collaboration-settings.ts` 持有与其既有 per-workspace stat 缓存同构的 stat 指纹校验缓存 `cachedGlobal`（覆盖 `system`、`systemDefaults`、`user`、当前 `QWEN_HOME` 配置下实际读取的用户级 `.env` 路径，以及 `getOperatorSettingsPaths()` 的 operator 配置路径），任一 stat 变更立即失效、出错清空不锁死。所有热重载与持久化路径仍不传快照、实时读盘。
 - **`LoadedSettings` 跨工作区可变对象串扰：** `readSettingsLayers` 为每个工作区通过 `structuredClone` 克隆预解析全局对象，彻底隔离修改。
 - **后台恢复与并发请求竞态：** 消费 preparation 的创建、重置、恢复与 retention 入口在操作前均等待 `runtime.waitForBranchWorktreeRecovery?.()`；若请求早于 `startPending()` 到达，屏障会立即惰性触发恢复并等待结清。worktree handoff 则在现有 session 的 ownership operation 内生成新的 auto slug，不消费 prepared journal，不能笼统说这条独立路径也需要同一恢复屏障。
 - **文件行数棘轮回归：** 新建内聚小模块（`shared-session-reaper.ts`、`lazy-workspace-providers.ts`、`branch-worktree-recovery-tracker.ts`、`retention-stop-tracker.ts`），确保 `run-qwen-serve.ts`、`server.ts` 与 `session-control-plane.ts` 均满足棘轮上限。
@@ -232,7 +230,7 @@ serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同�
 - 启动读盘断言取的是 1 工作区与 6 工作区两臂的**差值**。在单个 boot 期调用点丢弃快照会给两臂各加一次读盘、差值不变，变异因此溜过。现改用绝对启动预算钉住。
 - 共享 reaper 的 tick 侧淘汰被 `notifyIdle` 掩盖——用例走过的每条路径都已由它移除 participant。现在用「不调用任何 notify 就转为空载」的 participant 钉住 tick 本身。
 
-**跟进轮（restore 决策顺序 + 两份评审延后清单）。** 本轮首跑与定向复跑合计检出 **22/22 条变异**，其中 7 条来自上一轮。新增用例覆盖：先等待恢复结清、再读取 restore 忙碌状态、懒 wrapper 返回内层结果、reaper tick 越过抛异常的 participant 继续、注销后为幸存 participant 保留共享定时器、`stop()` 重新同步退避定时器、退避回调尾部的重新武装、占用判定查询 runtime 自己的工作区、复用时实时重读 home `.env` 兜底、复用时克隆 `originalSettings`、collaboration reader 复用其缓存的全局捕获、副工作区 daemon-status 调用点保持懒构造、hosted profile 跳过本地恢复、primary 屏障赋值、以及复用时重新施加主题别名归一化。
+**跟进轮（restore 决策顺序与收敛修复）。** 本轮首跑与定向复跑合计检出 **22/22 条变异**，其中 7 条来自上一轮。新增用例覆盖：先等待恢复结清、再读取 restore 忙碌状态、懒 wrapper 返回内层结果、reaper tick 越过抛异常的 participant 继续、注销后为幸存 participant 保留共享定时器、`stop()` 重新同步退避定时器、退避回调尾部的重新武装、占用判定查询 runtime 自己的工作区、复用时实时重读 home `.env` 兜底、复用时克隆 `originalSettings`、collaboration reader 复用其缓存的全局捕获、副工作区 daemon-status 调用点保持懒构造、hosted profile 跳过本地恢复、primary 屏障赋值、以及复用时重新施加主题别名归一化。
 
 删除运行时处置时按代排空的用例原可能延后验证。原关闭测试中，末尾的全局排空掩盖了这处遗漏。现在测试保持恢复任务运行，检查处置逻辑在全局关闭清理之前，使用调度时的同一个 generation guard 排空对应工作区。
 

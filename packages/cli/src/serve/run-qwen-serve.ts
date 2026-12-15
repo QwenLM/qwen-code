@@ -270,7 +270,7 @@ import {
 import {
   createLazyDaemonStatusProvider,
   createLazyWorkspaceProvidersStatusProvider,
-  createLazyWorkspaceSkillsStatusProvider,
+  createDeferredWorkspaceSkillsStatusProvider,
 } from './lazy-workspace-providers.js';
 import type { ChannelManagementService } from './channel-management-service.js';
 import {
@@ -7141,12 +7141,12 @@ async function runQwenServeImpl(
               workspaceModelPreferences,
             }),
           ),
-        workspaceSkillsStatusProvider: createLazyWorkspaceSkillsStatusProvider(
-          () =>
+        workspaceSkillsStatusProvider:
+          createDeferredWorkspaceSkillsStatusProvider(() =>
             runtime.createWorkspaceSkillsStatusProvider({
               workspaceTrusted: secondaryTrusted,
             }),
-        ),
+          ),
         skillInstallEnv: secondaryEnv.effectiveEnv,
         voiceEnv: secondaryEnv.effectiveEnv,
         voiceSettingsScope: WORKSPACE_SETTING_SCOPE,

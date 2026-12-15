@@ -387,6 +387,46 @@ describe('createSharedSessionReaper', () => {
     }
   });
 
+  it.each(['closeSession', 'killSession', 'channelCrash'] as const)(
+    'stops the shared idle reaper after the last session is removed via %s',
+    async (removal) => {
+      vi.useFakeTimers();
+      const shared = createSharedSessionReaper({ writeLine: () => {} });
+      const handle = makeChannel();
+      const channelFactory = async () => handle.channel;
+      attestChannelFactoryForwardsChildEnv(channelFactory);
+      const bridge = createAcpSessionBridge({
+        boundWorkspace: '/tmp/reaper-delete-site',
+        channelFactory,
+        sessionReapIntervalMs: 1_000,
+        sessionIdleTimeoutMs: 3_000,
+        sharedSessionReaper: shared,
+      });
+      try {
+        const session = await bridge.spawnOrAttach({
+          workspaceCwd: '/tmp/reaper-delete-site',
+        });
+        expect(shared.activeCount).toBe(1);
+        expect(shared.timerActive).toBe(true);
+        if (removal === 'closeSession') {
+          await bridge.closeSession(session.sessionId);
+        } else if (removal === 'killSession') {
+          await bridge.killSession(session.sessionId);
+        } else {
+          handle.crash();
+          await vi.waitFor(() => expect(bridge.sessionCount).toBe(0));
+        }
+        expect(bridge.sessionCount).toBe(0);
+        expect(shared.activeCount).toBe(0);
+        expect(shared.timerActive).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        await bridge.shutdown();
+        shared.dispose();
+      }
+    },
+  );
+
   it('does not reap queued local prompts while a child response is pending', async () => {
     vi.useFakeTimers();
     const sharedSessionReaper = createSharedSessionReaper({

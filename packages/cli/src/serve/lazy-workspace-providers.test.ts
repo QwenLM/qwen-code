@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createLazyDaemonStatusProvider,
   createLazyWorkspaceProvidersStatusProvider,
-  createLazyWorkspaceSkillsStatusProvider,
+  createDeferredWorkspaceSkillsStatusProvider,
 } from './lazy-workspace-providers.js';
 
 describe('lazy workspace providers', () => {
@@ -54,16 +54,21 @@ describe('lazy workspace providers', () => {
     const invalidate = vi.fn();
     const dispose = vi.fn(async () => {});
     const status = { skills: [] };
+    const snapshot = vi.fn(async () => ({
+      workspaceCwd: '/ws/a',
+      skills: [],
+    }));
     const inner = Object.assign(
       vi.fn(async () => status as never),
       {
         invalidate,
         dispose,
+        snapshot,
       },
     );
     const factory = vi.fn(() => inner);
 
-    const lazy = createLazyWorkspaceSkillsStatusProvider(factory);
+    const lazy = createDeferredWorkspaceSkillsStatusProvider(factory);
     lazy.invalidate?.('/ws/a');
     await lazy.dispose?.();
     expect(factory).not.toHaveBeenCalled();
@@ -72,6 +77,12 @@ describe('lazy workspace providers', () => {
 
     expect(await lazy('/ws/a')).toBe(status);
     expect(factory).toHaveBeenCalledTimes(1);
+    expect(await lazy.snapshot('/ws/a')).toEqual({
+      workspaceCwd: '/ws/a',
+      skills: [],
+    });
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(snapshot).toHaveBeenCalledWith('/ws/a');
     lazy.invalidate?.('/ws/a');
     await lazy.dispose?.();
     expect(invalidate).toHaveBeenCalledWith('/ws/a');

@@ -6,7 +6,11 @@
 
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { WorkspaceProvidersStatusProvider } from './workspace-providers-status.js';
-import type { WorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
+import type { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
+
+type RealWorkspaceSkillsStatusProvider = ReturnType<
+  typeof createWorkspaceSkillsStatusProvider
+>;
 
 export function createLazyDaemonStatusProvider(
   factory: () => DaemonStatusProvider,
@@ -33,19 +37,31 @@ export function createLazyWorkspaceProvidersStatusProvider(
   };
 }
 
-export function createLazyWorkspaceSkillsStatusProvider(
-  factory: () => WorkspaceSkillsStatusProvider,
-): WorkspaceSkillsStatusProvider {
-  let instance: WorkspaceSkillsStatusProvider | undefined;
-  const provider = ((workspaceCwd: string) => {
-    instance ??= factory();
-    return instance(workspaceCwd);
-  }) as WorkspaceSkillsStatusProvider;
+export function createDeferredWorkspaceSkillsStatusProvider(
+  factory: () => RealWorkspaceSkillsStatusProvider,
+): RealWorkspaceSkillsStatusProvider {
+  let instance: RealWorkspaceSkillsStatusProvider | undefined;
+  let closed = false;
+  let disposed = false;
+  const get = (): RealWorkspaceSkillsStatusProvider => {
+    if (!instance) {
+      instance = factory();
+      if (closed) {
+        disposed = true;
+        void instance.dispose?.().catch(() => {});
+      }
+    }
+    return instance;
+  };
+  const provider = ((workspaceCwd: string) => get()(workspaceCwd)) as RealWorkspaceSkillsStatusProvider;
+  provider.snapshot = async (workspaceCwd: string) => get().snapshot(workspaceCwd);
   provider.invalidate = (workspaceCwd: string) => {
     instance?.invalidate?.(workspaceCwd);
   };
   provider.dispose = async () => {
-    if (!instance) return;
+    closed = true;
+    if (!instance || disposed) return;
+    disposed = true;
     await instance.dispose?.();
   };
   return provider;

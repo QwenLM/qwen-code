@@ -385,6 +385,9 @@ describe('running recovery drain with an open generation guard', () => {
         path.join(os.tmpdir(), `pr19900-aborted-${drainMethod}-`),
       );
       try {
+        vi.stubEnv('GIT_CONFIG_GLOBAL', os.devNull);
+        vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+        vi.stubEnv('GIT_CONFIG_SYSTEM', os.devNull);
         execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
         execFileSync('git', ['config', 'user.name', 'Qwen Test'], {
           cwd: repo,
@@ -539,6 +542,7 @@ describe('running recovery drain with an open generation guard', () => {
           onErrorCount: 0,
         });
       } finally {
+        vi.unstubAllEnvs();
         await fs.rm(repo, { recursive: true, force: true });
       }
     },
@@ -756,6 +760,7 @@ describe('runBranchWorktreeRecoveryPass', () => {
     const generationGuard = createWorkspaceGenerationGuard();
     const tracker = createBranchWorktreeRecoveryTracker();
     const schedule = vi.spyOn(tracker, 'schedule');
+    const warn = vi.fn();
     const runtime: {
       workspaceCwd: string;
       sessionRuntimeBaseDir: string;
@@ -772,7 +777,7 @@ describe('runBranchWorktreeRecoveryPass', () => {
     };
 
     try {
-      createBranchWorktreeRecoveryScheduler(tracker, vi.fn())(
+      createBranchWorktreeRecoveryScheduler(tracker, warn)(
         runtime.workspaceCwd,
         runtime as never,
         {} as never,
@@ -797,8 +802,10 @@ describe('runBranchWorktreeRecoveryPass', () => {
           sessionService: recoveredService,
           workspaceCwd: runtime.workspaceCwd,
           worktreeRoot: expectedRoot,
+          warn,
         }),
       );
+      expect(warn).not.toHaveBeenCalled();
     } finally {
       recover.mockRestore();
       resolver.mockRestore();

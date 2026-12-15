@@ -53,7 +53,7 @@ function globalSettingsFingerprint(): string | null {
         getSystemSettingsPath(),
         getSystemDefaultsPath(),
         userSettingsPath,
-        path.join(homeDir, '.env'),
+        ...(process.env['QWEN_HOME'] ? [] : [path.join(homeDir, '.env')]),
         path.join(path.dirname(userSettingsPath), '.env'),
         ...getOperatorSettingsPaths(),
       ]),

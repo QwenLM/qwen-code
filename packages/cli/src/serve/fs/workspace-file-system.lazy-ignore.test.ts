@@ -42,8 +42,8 @@ describe('workspace filesystem lazy ignore rules', () => {
       expect(hits1).toContain(path.join(ws, 'keep.ts'));
       expect(hits1).not.toContain(path.join(ws, 'skip.ignored'));
 
-      // Once loaded and frozen on first forRequest(), modifying .gitignore
-      // does not alter the cached frozen ignore rules for subsequent requests.
+      // Once loaded on first forRequest(), modifying .gitignore does not alter
+      // the cached ignore rules for subsequent requests.
       await fsp.writeFile(path.join(ws, '.gitignore'), '');
       const reqFs2 = factory.forRequest({ route: 'TEST /glob-2' });
       const hits2 = await reqFs2.glob('*');

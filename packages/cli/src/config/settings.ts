@@ -1365,13 +1365,7 @@ function loadAndMigrateSettingsFile(params: {
   filePath: string;
   scope: SettingScope;
   snapshot: boolean;
-  operatorSandbox: ReturnType<
-    typeof readOperatorSandboxSettings
-  >['tools'] extends infer T
-    ? T extends { executionSandbox?: infer S }
-      ? S
-      : undefined
-    : undefined;
+  operatorSandbox: unknown;
   opts: LoadSettingsOptions;
   realWorkspaceDir: string;
   settingsErrors: SettingsError[];

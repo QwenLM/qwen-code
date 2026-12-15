@@ -29,6 +29,7 @@ import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runt
 const globalLayersCapture = vi.hoisted(() => ({
   calls: 0,
   failures: 0,
+  inCapture: 0,
   snapshots: [] as unknown[],
 }));
 
@@ -47,9 +48,14 @@ vi.mock('../../config/settings.js', async (importOriginal) => {
         globalLayersCapture.failures -= 1;
         throw new Error('synthetic global settings read failure');
       }
-      const snapshot = actual.readGlobalSettingsLayersSnapshot();
-      globalLayersCapture.snapshots.push(snapshot);
-      return snapshot;
+      globalLayersCapture.inCapture += 1;
+      try {
+        const snapshot = actual.readGlobalSettingsLayersSnapshot();
+        globalLayersCapture.snapshots.push(snapshot);
+        return snapshot;
+      } finally {
+        globalLayersCapture.inCapture -= 1;
+      }
     },
   };
 });
@@ -696,10 +702,8 @@ describe('GET /capabilities caching and ETag / 304', () => {
       expect(countStat(trustedPath)).toBe(1);
       expect(countRealpath(os.homedir())).toBe(1);
       expect(
-        statSpy.mock.calls.every(
-          ([p]) => p !== `${trustedPath}=cached-folder-signature`,
-        ),
-      ).toBe(true);
+        statSpy.mock.calls.some(([p]) => p === path.join(os.homedir(), '.env')),
+      ).toBe(false);
       for (const dir of wsDirs) {
         expect(countStat(path.join(dir, '.qwen', 'settings.json'))).toBe(1);
       }
@@ -714,11 +718,6 @@ describe('GET /capabilities caching and ETag / 304', () => {
       expect(countStat(userSettings)).toBe(1);
       expect(countStat(trustedPath)).toBe(1);
       expect(countRealpath(os.homedir())).toBe(1);
-      expect(
-        statSpy.mock.calls.every(
-          ([p]) => p !== `${trustedPath}=cached-folder-signature`,
-        ),
-      ).toBe(true);
       expect(globalLayersCapture.calls).toBe(1);
       expect(vi.mocked(loadSettings)).not.toHaveBeenCalled();
 
@@ -1010,20 +1009,24 @@ describe('GET /capabilities caching and ETag / 304', () => {
     const prevQwenHome = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = home;
     resetHomeEnvBootstrapForTesting();
-    let userReads = 0;
+    let injectedReadFailure = false;
+    const operatorSpy = vi
+      .spyOn(operatorSettings, 'readOperatorSandboxSettings')
+      .mockReturnValue({});
     const actualReadFileSync = fs.readFileSync;
     const readFileSpy = vi
       .spyOn(fs, 'readFileSync')
       .mockImplementation((target, options) => {
-        if (String(target) === userSettingsFile) {
-          userReads += 1;
-          // Operator preflight reads this file before the global layer capture.
-          if (userReads === 2) {
-            throw Object.assign(
-              new Error('transient second global read failure'),
-              { code: 'EIO' },
-            );
-          }
+        if (
+          String(target) === userSettingsFile &&
+          globalLayersCapture.inCapture > 0 &&
+          !injectedReadFailure
+        ) {
+          injectedReadFailure = true;
+          throw Object.assign(
+            new Error('transient capture-time global read failure'),
+            { code: 'EIO' },
+          );
         }
         return actualReadFileSync(target, options);
       });
@@ -1034,18 +1037,19 @@ describe('GET /capabilities caching and ETag / 304', () => {
       globalLayersCapture.calls = 0;
       globalLayersCapture.snapshots.length = 0;
       const first = readCollab(workspace);
+      expect(injectedReadFailure).toBe(true);
       expect(globalLayersCapture.snapshots.at(-1)).toMatchObject({
-        errors: [{ message: 'transient second global read failure' }],
+        errors: [{ message: 'transient capture-time global read failure' }],
       });
       expect(first).toBe(false);
       expect(globalLayersCapture.calls).toBe(1);
-      expect(userReads).toBe(2);
 
       expect(readCollab(workspace)).toBe(true);
       expect(globalLayersCapture.calls).toBe(2);
       expect(readCollab(workspace)).toBe(true);
       expect(globalLayersCapture.calls).toBe(2);
     } finally {
+      operatorSpy.mockRestore();
       readFileSpy.mockRestore();
       syncBuiltinESMExports();
       if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
