@@ -139,6 +139,7 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
 - Hook fields honored by the host but absent from `ManagedHookDefinition` are rejected as incompatible instead of dropped: command `args` (exec form), command/prompt `if`, and `onFailure` on command/prompt/HTTP hooks. HTTP `if` is representable and preserved.
 - MCP discovery rejects configurations carrying manifest-unrepresentable host fields (`excludeTools`, `cwd`, `oauth`, `tcp`, `headersHelper`, `authProviderType`, `targetAudience`, `targetServiceAccount`, `trust`, etc.), as well as invalid `includeTools`, `timeout`, `discoveryTimeoutMs`, `description`, or transport `type` values.
 - Inspection never echoes stdio `args` values: `summary` is `<command> (+N args)` and `redactedConfig.args` entries are replaced with `__redacted__`; the runtime manifest still stores the exact args needed for execution.
+- Host settings environment placeholders (`$VAR` / `${VAR}`) are resolved for hooks and MCP definitions with the same `resolveEnvVarsInObject` + `getHomeEnvFallbackVars` semantics the host settings loader uses, so synced manifests execute with the same expanded values. Inspection summaries keep the unexpanded display text (e.g., hook command/URL and stdio `<command>`), and redacted configs never echo the expanded secret values; digests cover the resolved definitions.
 
 #### HTTP Contract (Authenticated, Primary Listener Only)
 

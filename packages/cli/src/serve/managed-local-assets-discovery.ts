@@ -15,6 +15,7 @@ import {
   collectDisabledHookEntries,
   isHookDisabledByList,
 } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
+import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 import {
   HookEventName,
   HooksConfigSource,
@@ -22,6 +23,7 @@ import {
   type HookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
+import { getHomeEnvFallbackVars } from '../config/environment.js';
 import type {
   ManagedHookDefinition,
   ManagedHookManifest,
@@ -302,6 +304,7 @@ export function discoverUserMcpServers(
   const redactedAll = isPlainObject(redactMcpServersSetting(rawMap))
     ? (redactMcpServersSetting(rawMap) as Record<string, unknown>)
     : {};
+  const envFallback = getHomeEnvFallbackVars();
 
   const candidates: InternalMcpCandidate[] = [];
   for (const name of Object.keys(rawMap).sort()) {
@@ -332,8 +335,12 @@ export function discoverUserMcpServers(
       continue;
     }
 
-    const envRecord = toStringRecord(raw['env']);
-    const headersRecord = toStringRecord(raw['headers']);
+    const resolvedRaw = resolveEnvVarsInObject(raw, envFallback) as Record<
+      string,
+      unknown
+    >;
+    const envRecord = toStringRecord(resolvedRaw['env']);
+    const headersRecord = toStringRecord(resolvedRaw['headers']);
     const envKeys = envRecord ? Object.keys(envRecord).sort() : [];
     const headerKeys = headersRecord ? Object.keys(headersRecord).sort() : [];
     const serverId = name;
@@ -368,12 +375,12 @@ export function discoverUserMcpServers(
         'Server name contains characters unsupported by Managed MCP IDs.';
     } else if (
       !error &&
-      typeof raw['command'] === 'string' &&
-      raw['command'].trim()
+      typeof resolvedRaw['command'] === 'string' &&
+      resolvedRaw['command'].trim()
     ) {
       transport = 'stdio';
-      const command = raw['command'];
-      const args = raw['args'];
+      const command = resolvedRaw['command'];
+      const args = resolvedRaw['args'];
       if (command.includes('\0')) {
         error = 'Command contains NUL byte.';
       } else if (
@@ -388,15 +395,17 @@ export function discoverUserMcpServers(
         error = 'env must be a string map without NUL bytes.';
       } else {
         const argList = args as string[] | undefined;
+        const displayCommand =
+          typeof raw['command'] === 'string' ? raw['command'] : command;
         summary = argList?.length
-          ? `${command} (+${argList.length} args)`
-          : command;
+          ? `${displayCommand} (+${argList.length} args)`
+          : displayCommand;
         const fieldsError = unsupportedMcpFieldError(
-          raw,
+          resolvedRaw,
           MCP_STDIO_SUPPORTED_FIELDS,
           'stdio',
         );
-        const extrasResult = extractMcpExtras(raw);
+        const extrasResult = extractMcpExtras(resolvedRaw);
         const combinedError = fieldsError ?? extrasResult.error;
         if (combinedError) {
           error = combinedError;
@@ -417,13 +426,16 @@ export function discoverUserMcpServers(
       }
     } else if (
       !error &&
-      typeof (raw['httpUrl'] ?? raw['url']) === 'string' &&
-      String(raw['httpUrl'] ?? raw['url']).trim()
+      typeof (resolvedRaw['httpUrl'] ?? resolvedRaw['url']) === 'string' &&
+      String(resolvedRaw['httpUrl'] ?? resolvedRaw['url']).trim()
     ) {
-      const rawUrl = String(raw['httpUrl'] ?? raw['url']).trim();
-      transport = raw['type'] === 'sse' ? 'sse' : 'streamable-http';
+      const resolvedUrl = String(
+        resolvedRaw['httpUrl'] ?? resolvedRaw['url'],
+      ).trim();
+      const rawUrlValue = raw['httpUrl'] ?? raw['url'];
+      transport = resolvedRaw['type'] === 'sse' ? 'sse' : 'streamable-http';
       try {
-        const parsedUrl = new URL(rawUrl);
+        const parsedUrl = new URL(resolvedUrl);
         if (
           !['http:', 'https:'].includes(parsedUrl.protocol) ||
           parsedUrl.username ||
@@ -434,13 +446,16 @@ export function discoverUserMcpServers(
         } else if (headersRecord === null) {
           error = 'headers must be a string map without NUL bytes.';
         } else {
-          summary = safeUrlHostSummary(rawUrl);
+          summary =
+            typeof rawUrlValue === 'string'
+              ? sanitizeInspectionUrl(rawUrlValue.trim())
+              : safeUrlHostSummary(resolvedUrl);
           const fieldsError = unsupportedMcpFieldError(
-            raw,
+            resolvedRaw,
             MCP_HTTP_SUPPORTED_FIELDS,
             transport,
           );
-          const extrasResult = extractMcpExtras(raw);
+          const extrasResult = extractMcpExtras(resolvedRaw);
           const combinedError = fieldsError ?? extrasResult.error;
           if (combinedError) {
             error = combinedError;
@@ -448,7 +463,7 @@ export function discoverUserMcpServers(
             const baseFields = {
               serverId,
               transport,
-              url: rawUrl,
+              url: resolvedUrl,
               ...(headersRecord ? { headers: headersRecord } : {}),
               ...extrasResult.extras,
             };
@@ -509,7 +524,11 @@ export function discoverUserHooks(
   existingManifest: ManagedHookManifest,
 ): InternalHookCandidate[] {
   const rawHooks = isPlainObject(settings['hooks']) ? settings['hooks'] : {};
-  const disabledHookEntries = collectDisabledHookEntries([rawHooks]);
+  const envFallback = getHomeEnvFallbackVars();
+  const disabledSource = Array.isArray(rawHooks['disabled'])
+    ? { disabled: resolveEnvVarsInObject(rawHooks['disabled'], envFallback) }
+    : rawHooks;
+  const disabledHookEntries = collectDisabledHookEntries([disabledSource]);
   const latestCatalog = existingManifest.catalogs
     .filter(
       (entry) =>
@@ -530,8 +549,12 @@ export function discoverUserHooks(
     for (let groupIndex = 0; groupIndex < rawGroups.length; groupIndex += 1) {
       const group = rawGroups[groupIndex];
       if (!isPlainObject(group) || !Array.isArray(group['hooks'])) continue;
-      const matcher =
+      const displayMatcher =
         typeof group['matcher'] === 'string' ? group['matcher'] : undefined;
+      const matcher =
+        displayMatcher === undefined
+          ? undefined
+          : (resolveEnvVarsInObject(displayMatcher, envFallback) as string);
       const sequential = group['sequential'] === true;
 
       for (
@@ -546,7 +569,9 @@ export function discoverUserHooks(
             asset: {
               hookId,
               eventName,
-              ...(matcher !== undefined ? { matcher } : {}),
+              ...(displayMatcher !== undefined
+                ? { matcher: displayMatcher }
+                : {}),
               hookType: 'unknown',
               summary: 'Invalid hook entry',
               envKeys: [],
@@ -562,21 +587,48 @@ export function discoverUserHooks(
           continue;
         }
 
+        const resolvedHook = resolveEnvVarsInObject(
+          rawHook,
+          envFallback,
+        ) as Record<string, unknown>;
         const hookType =
-          typeof rawHook['type'] === 'string' ? rawHook['type'] : 'unknown';
+          typeof resolvedHook['type'] === 'string'
+            ? resolvedHook['type']
+            : 'unknown';
+        if (
+          hookType === 'command' &&
+          typeof rawHook['command'] === 'string' &&
+          typeof resolvedHook['command'] === 'string' &&
+          resolvedHook['command'] !== rawHook['command']
+        ) {
+          resolvedHook['commandForDisplay'] = rawHook['command'];
+        }
+        if (
+          hookType === 'command' &&
+          Array.isArray(rawHook['args']) &&
+          rawHook['args'].every((item) => typeof item === 'string') &&
+          Array.isArray(resolvedHook['args'])
+        ) {
+          resolvedHook['argsForDisplay'] = [...rawHook['args']];
+        }
         const name =
+          typeof resolvedHook['name'] === 'string' &&
+          resolvedHook['name'].trim()
+            ? resolvedHook['name']
+            : undefined;
+        const displayName =
           typeof rawHook['name'] === 'string' && rawHook['name'].trim()
             ? rawHook['name']
-            : undefined;
+            : name;
         const description =
-          typeof rawHook['description'] === 'string'
-            ? rawHook['description']
+          typeof resolvedHook['description'] === 'string'
+            ? resolvedHook['description']
             : undefined;
         const statusMessage =
-          typeof rawHook['statusMessage'] === 'string'
-            ? rawHook['statusMessage']
+          typeof resolvedHook['statusMessage'] === 'string'
+            ? resolvedHook['statusMessage']
             : undefined;
-        const rawTimeout = rawHook['timeout'];
+        const rawTimeout = resolvedHook['timeout'];
         const timeout =
           typeof rawTimeout === 'number' &&
           Number.isSafeInteger(rawTimeout) &&
@@ -584,10 +636,10 @@ export function discoverUserHooks(
           rawTimeout <= MAX_REQUEST_TIMEOUT_MS
             ? rawTimeout
             : undefined;
-        const isAsync = rawHook['async'] === true;
-        const failClosed = rawHook['failClosed'] === true;
-        const envRecord = toStringRecord(rawHook['env']);
-        const headersRecord = toStringRecord(rawHook['headers']);
+        const isAsync = resolvedHook['async'] === true;
+        const failClosed = resolvedHook['failClosed'] === true;
+        const envRecord = toStringRecord(resolvedHook['env']);
+        const headersRecord = toStringRecord(resolvedHook['headers']);
         const envKeys = envRecord ? Object.keys(envRecord).sort() : [];
         const headerKeys = headersRecord
           ? Object.keys(headersRecord).sort()
@@ -598,9 +650,9 @@ export function discoverUserHooks(
         let config: ManagedHookDefinition['config'] | undefined;
 
         const disabledByHost =
-          rawHook['enabled'] === false ||
+          resolvedHook['enabled'] === false ||
           isHookDisabledByList(
-            rawHook as unknown as HookConfig,
+            resolvedHook as unknown as HookConfig,
             eventName,
             matcher,
             disabledHookEntries,
@@ -618,7 +670,7 @@ export function discoverUserHooks(
                   ? ['onFailure']
                   : [];
           const unsupportedFields = unsupportedByType.filter(
-            (field) => rawHook[field] !== undefined,
+            (field) => resolvedHook[field] !== undefined,
           );
           if (unsupportedFields.length > 0) {
             error = `Hook uses host settings not supported by Managed Runtime: ${unsupportedFields.join(', ')}.`;
@@ -626,8 +678,8 @@ export function discoverUserHooks(
         }
 
         if (hookType === 'command') {
-          const command = rawHook['command'];
-          const shell = rawHook['shell'];
+          const command = resolvedHook['command'];
+          const shell = resolvedHook['shell'];
           if (
             typeof command !== 'string' ||
             !command.trim() ||
@@ -643,7 +695,10 @@ export function discoverUserHooks(
           } else if (envRecord === null) {
             error = 'Command hook env must be a string map without NUL bytes.';
           } else {
-            summary = command;
+            summary =
+              typeof rawHook['command'] === 'string'
+                ? rawHook['command']
+                : command;
             config = {
               type: HookType.Command,
               command,
@@ -656,7 +711,7 @@ export function discoverUserHooks(
             };
           }
         } else if (hookType === 'http') {
-          const rawUrl = rawHook['url'];
+          const rawUrl = resolvedHook['url'];
           if (isAsync) {
             error = 'Async execution is only supported for command hooks.';
           } else if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
@@ -664,9 +719,9 @@ export function discoverUserHooks(
           } else if (headersRecord === null) {
             error = 'HTTP hook headers must be a string map without NUL bytes.';
           } else if (
-            rawHook['allowedEnvVars'] !== undefined &&
-            (!Array.isArray(rawHook['allowedEnvVars']) ||
-              !rawHook['allowedEnvVars'].every(
+            resolvedHook['allowedEnvVars'] !== undefined &&
+            (!Array.isArray(resolvedHook['allowedEnvVars']) ||
+              !resolvedHook['allowedEnvVars'].every(
                 (item) =>
                   typeof item === 'string' &&
                   item.length > 0 &&
@@ -676,8 +731,8 @@ export function discoverUserHooks(
             error =
               'HTTP hook allowedEnvVars must be an array of non-empty strings without NUL bytes.';
           } else if (
-            rawHook['if'] !== undefined &&
-            typeof rawHook['if'] !== 'string'
+            resolvedHook['if'] !== undefined &&
+            typeof resolvedHook['if'] !== 'string'
           ) {
             error = 'HTTP hook if must be a string.';
           } else {
@@ -691,12 +746,16 @@ export function discoverUserHooks(
                 error =
                   'HTTP hook URL must use http/https without embedded credentials.';
               } else {
-                const allowedEnvVars = rawHook['allowedEnvVars'] as
+                const allowedEnvVars = resolvedHook['allowedEnvVars'] as
                   | string[]
                   | undefined;
                 const condition =
-                  typeof rawHook['if'] === 'string' ? rawHook['if'] : undefined;
-                summary = safeUrlHostSummary(rawUrl);
+                  typeof resolvedHook['if'] === 'string'
+                    ? resolvedHook['if']
+                    : undefined;
+                const displayUrl =
+                  typeof rawHook['url'] === 'string' ? rawHook['url'] : rawUrl;
+                summary = sanitizeInspectionUrl(displayUrl);
                 config = {
                   type: HookType.Http,
                   url: rawUrl,
@@ -714,16 +773,24 @@ export function discoverUserHooks(
             }
           }
         } else if (hookType === 'prompt') {
-          const prompt = rawHook['prompt'];
+          const prompt = resolvedHook['prompt'];
           const model =
-            typeof rawHook['model'] === 'string' ? rawHook['model'] : undefined;
+            typeof resolvedHook['model'] === 'string'
+              ? resolvedHook['model']
+              : undefined;
           if (isAsync) {
             error = 'Async execution is only supported for command hooks.';
           } else if (typeof prompt !== 'string' || !prompt.trim()) {
             error = 'Prompt hook requires a non-empty prompt string.';
           } else {
+            const displayPrompt =
+              typeof rawHook['prompt'] === 'string'
+                ? rawHook['prompt']
+                : prompt;
             summary =
-              prompt.length > 120 ? `${prompt.slice(0, 117)}...` : prompt;
+              displayPrompt.length > 120
+                ? `${displayPrompt.slice(0, 117)}...`
+                : displayPrompt;
             config = {
               type: HookType.Prompt,
               prompt,
@@ -772,9 +839,11 @@ export function discoverUserHooks(
           asset: {
             hookId,
             eventName,
-            ...(matcher !== undefined ? { matcher } : {}),
+            ...(displayMatcher !== undefined
+              ? { matcher: displayMatcher }
+              : {}),
             hookType,
-            ...(name ? { name } : {}),
+            ...(displayName ? { name: displayName } : {}),
             summary: summary || error || hookId,
             envKeys,
             headerKeys,

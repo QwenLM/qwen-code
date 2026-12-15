@@ -136,6 +136,7 @@
 - 宿主支持但 `ManagedHookDefinition` 无法表达的 hook 字段一律判为不兼容而非丢弃：command 的 exec-form `args`、command/prompt 的 `if`、command/prompt/HTTP 的 `onFailure`；HTTP 的 `if` 可表达并原样保留。
 - 发现 MCP 时拒绝携带清单不可表达宿主字段的配置（`excludeTools`、`cwd`、`oauth`、`tcp`、`headersHelper`、`authProviderType`、`targetAudience`、`targetServiceAccount`、`trust` 等），并拒绝无效的 `includeTools`、`timeout`、`discoveryTimeoutMs`、`description` 或传输 `type`。
 - 发现响应绝不回显 stdio `args`：摘要为 `<command> (+N args)`，`redactedConfig.args` 每项替换为 `__redacted__`；私有运行清单仍保存执行所需的精确参数。
+- 宿主 `settings.json` 中的环境变量占位符（`$VAR` / `${VAR}`）按宿主设置加载器一致的 `resolveEnvVarsInObject` + `getHomeEnvFallbackVars` 语义解析后写入 hook/MCP 执行定义，使同步后的运行清单与宿主执行值一致；检查摘要仍展示未展开的展示文本（hook 命令/URL 与 stdio `<command>`），脱敏配置绝不回显展开后的密钥值；digest 基于解析后的执行定义计算。
 
 #### HTTP 契约（受鉴权、仅限主监听器）
 
