@@ -37,6 +37,7 @@ export interface UseSidebarSecondaryCatalogsOptions {
   activeWorkspaceCwds: ReadonlyArray<string | undefined>;
   workspaceSessionLiveStateEnabled: boolean;
   workspaceSessionLiveStateBatchSupported: boolean;
+  maxBatchWorkspaces?: number;
   sessionLiveStatePollIntervalMs: number | undefined;
   organizationEnabled: boolean;
   channelGroupingEnabled: boolean;
@@ -61,6 +62,7 @@ export function useSidebarSecondaryCatalogs({
   activeWorkspaceCwds,
   workspaceSessionLiveStateEnabled,
   workspaceSessionLiveStateBatchSupported,
+  maxBatchWorkspaces,
   sessionLiveStatePollIntervalMs,
   organizationEnabled,
   channelGroupingEnabled,
@@ -95,6 +97,7 @@ export function useSidebarSecondaryCatalogs({
   const liveStateGroupCatalogs = useWorkspaceSessionLiveState(client, {
     enabled: workspaceSessionLiveStateEnabled,
     batchEnabled: workspaceSessionLiveStateBatchSupported,
+    maxBatchWorkspaces,
     pollIntervalMs: sessionLiveStatePollIntervalMs,
     workspaceCwds: prioritizedLiveState.workspaceCwds,
     groupWorkspaceCwds:
