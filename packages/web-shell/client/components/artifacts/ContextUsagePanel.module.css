@@ -1,5 +1,10 @@
 .panel {
   min-width: 0;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .toolbar {
