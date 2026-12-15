@@ -2926,7 +2926,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   });
 
   it('passes trusted invocation context out of band and strips reserved metadata', async () => {
-    await setupSessionMocks('trusted-session');
+    const innerConfig = await setupSessionMocks('trusted-session');
     const agentPromise = runAcpAgent(
       mockConfig,
       makeSessionSettings(),
@@ -2940,12 +2940,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       },
     }) as AgentLike;
     await agent.initialize({
-      clientCapabilities: {},
+      clientCapabilities: { _meta: { 'qwen.asyncUserQuestions': true } },
       _meta: {
         'qwen-code/private-parent-capability': 'expected-capability',
       },
     });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    expect(innerConfig.setAsyncUserQuestionHostSupported).toHaveBeenCalledWith(
+      true,
+    );
     const invocation = {
       version: 1,
       sessionId: 'trusted-session',
@@ -3135,6 +3138,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           userInitiated: true,
         },
         'qwen.goalProposalApproval': true,
+        'qwen.asyncUserQuestions': true,
         'qwen.daemon.channelDelivery': {
           deliveryId: 'delivery-forged',
           target: { channelName: 'dingtalk', type: 'user', id: 'user-1' },
@@ -4457,7 +4461,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       requestId: 'request-cancel',
       cancelled: true,
     });
-    await expect(generation).rejects.toThrow();
+    await expect(generation).resolves.toEqual({
+      requestId: 'request-cancel',
+      cancelled: true,
+    });
     expect(generationSignal?.aborted).toBe(true);
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel, {
@@ -6428,6 +6435,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       setSessionSource: vi.fn(),
       setArtifactSnapshotsEnabled: vi.fn(),
       setGoalProposalHostSupported: vi.fn(),
+      setAsyncUserQuestionHostSupported: vi.fn(),
       setMcpAppHostSupported: vi.fn(),
       setSessionSourceServiceFactory: vi.fn(),
       setGeneratedUiStateServiceFactory: vi.fn(),
@@ -14589,7 +14597,11 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       ],
     });
-    expect(vi.mocked(tokenLimit)).toHaveBeenCalledWith('runtime-qwen-plus');
+    expect(vi.mocked(tokenLimit)).toHaveBeenCalledWith(
+      'runtime-qwen-plus',
+      'input',
+      { baseUrl: undefined },
+    );
     expect(mockConfig.getCurrentModelRegistryBaseUrl).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
@@ -20519,8 +20531,16 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const get = vi.fn((id: string) =>
       id === 'bg_test' ? { status: 'completed', outputFile } : undefined,
     );
+    const evs = [{ at: 1, line: 'ev1' }];
+    const mon = {
+      ...{ id: 'm1', kind: 'monitor', command: 'c', description: 'm' },
+      ...{ status: 'completed', startTime: 1, endTime: 2, eventCount: 1 },
+      ...{ lastEventTime: 1, droppedLines: 0, recentEvents: evs },
+    };
     Object.assign(innerConfig, {
-      getBackgroundShellRegistry: vi.fn().mockReturnValue({ get }),
+      getBackgroundShellRegistry: () => ({ get, getAll: () => [] }),
+      getBackgroundTaskRegistry: () => ({ getAll: () => [] }),
+      getMonitorRegistry: () => ({ getAll: () => [mon] }),
     });
     const agentPromise = runAcpAgent(
       mockConfig,
@@ -20551,6 +20571,18 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       });
       expect(detail['runtime']).not.toHaveProperty('memoryBytes');
+      const rt = (tailBytes: number) =>
+        agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionTaskRuntime, {
+          sessionId,
+          taskId: 'bg_test',
+          tailBytes,
+        }) as Promise<{
+          runtime: { outputTail?: string; outputTailTruncated?: boolean };
+        }>;
+      const small = (await rt(64)).runtime;
+      expect(small.outputTailTruncated).toBe(true);
+      expect(Buffer.byteLength(small.outputTail ?? '', 'utf8')).toBe(64);
+      await expect(rt(0)).rejects.toThrow('tailBytes');
       await expect(
         agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionTaskRuntime, {
           sessionId,
@@ -20565,6 +20597,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ).rejects.toThrow('Invalid or missing sessionId/taskId');
       expect(get).toHaveBeenCalledWith('bg_test');
       expect(get).toHaveBeenCalledWith('other');
+      const mTasks = (inc?: boolean) =>
+        agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionTasks, {
+          sessionId,
+          ...(inc ? { includeMonitorEvents: true } : {}),
+        }) as Promise<{ tasks: Array<{ recentEvents?: unknown[] }> }>;
+      expect((await mTasks()).tasks[0]?.recentEvents).toBeUndefined();
+      expect((await mTasks(true)).tasks[0]?.recentEvents).toEqual(evs);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -31410,7 +31449,7 @@ describe('QwenAgent sessionIdContext binding', () => {
     await agentPromise;
   });
 
-  it('binds sessionIdContext for direct unstable_setSessionModel', async () => {
+  it('binds sessionIdContext and defaults unstable_setSessionModel to session-scoped unless opted in', async () => {
     const setModel = vi.fn().mockResolvedValue(undefined);
     const { agent, agentPromise } = await bootAgent();
     await agent.initialize({ clientCapabilities: {} });
@@ -31421,12 +31460,25 @@ describe('QwenAgent sessionIdContext binding', () => {
     const runSpy = vi.spyOn(sessionIdContext, 'run');
 
     await agent.unstable_setSessionModel({ sessionId, modelId: 'claude-opus' });
-
     expect(runSpy).toHaveBeenCalledWith(sessionId, expect.any(Function));
-    expect(setModel).toHaveBeenCalledWith({
+    expect(setModel).toHaveBeenCalledWith(
+      { sessionId, modelId: 'claude-opus' },
+      { persistDefault: false },
+    );
+
+    await agent.unstable_setSessionModel({
       sessionId,
-      modelId: 'claude-opus',
+      modelId: 'qwen-max(openai)',
+      _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true },
     });
+    expect(setModel).toHaveBeenLastCalledWith(
+      {
+        sessionId,
+        modelId: 'qwen-max(openai)',
+        _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true },
+      },
+      { persistDefault: true },
+    );
 
     runSpy.mockRestore();
     mockConnectionState.resolve();
@@ -33918,6 +33970,7 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       setSessionSource: vi.fn(),
       setArtifactSnapshotsEnabled: vi.fn(),
       setGoalProposalHostSupported: vi.fn(),
+      setAsyncUserQuestionHostSupported: vi.fn(),
       setMcpAppHostSupported: vi.fn(),
       setSessionSourceServiceFactory: vi.fn(),
       setGeneratedUiStateServiceFactory: vi.fn(),

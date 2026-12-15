@@ -104,6 +104,10 @@ import {
 } from './ask-user-question-restore.js';
 import { getRecentGitStatus } from '../utils/gitUtils.js';
 import {
+  buildWorkingDirectoryChangedContent,
+  ClientGitStatusState,
+} from '../utils/git-status-cache.js';
+import {
   assembleSystemPrompt,
   getArenaSystemReminder,
   getCoreSystemPrompt,
@@ -570,6 +574,8 @@ interface IssuedUserPromptAdmission extends UserPromptSubmitDecision {
 
 export interface SteerInput {
   parts: Part[];
+  /** Runs after history accepts the input, before the model stream starts. */
+  onAdmitted?: () => void;
   /** Commits UI/recording side effects after the request accepts the input. */
   accept: () => void;
   /** Restores the input when the next model request never accepts it. */
@@ -762,7 +768,7 @@ export class LlmClient {
   private readonly stopHookChains = new Map<string, StopHookChain>();
   private toolCallCount = 0;
   private skillsModifiedInSession = false;
-  private cachedGitStatus: string | null | undefined;
+  private readonly gitStatusState = new ClientGitStatusState();
   private readonly surfacedRelevantAutoMemoryPaths = new Set<string>();
   private shutdownRequested = false;
   private readonly settledSteerInputs = new WeakSet<SteerInput>();
@@ -2288,7 +2294,7 @@ export class LlmClient {
 
     this.initializedSessionId = undefined;
     this.surfacedRelevantAutoMemoryPaths.clear();
-    this.cachedGitStatus = undefined;
+    this.gitStatusState.invalidate();
     this.lastApiCompletionTimestamp = null;
     this.lastHookMicrocompactionTimestamp = null;
     this.recentCompletedToolNames = [];
@@ -2359,20 +2365,15 @@ export class LlmClient {
     this.surfacedRelevantAutoMemoryPaths.clear();
     this.lastDeliveredMemoryTreeRevision = undefined;
     this.config.getMemoryManager().resetMemoryBodyStateForSession();
-    this.cachedGitStatus = undefined;
+    this.gitStatusState.invalidate();
     await this.refreshSystemInstruction();
-    const gitStatus = this.getCachedGitStatus();
-    const context: Content = {
-      role: 'user',
-      parts: [
-        {
-          text:
-            `The session's working directory has changed from ${oldDir} to ${newDir} via /cd. ` +
-            `The startup directory context above is stale. All tool calls and relative paths now resolve from ${newDir}.`,
-        },
-        ...(gitStatus ? [{ text: wrapSystemReminder(gitStatus) }] : []),
-      ],
-    };
+    const gitStatus = await this.gitStatusState.getAsync(this.config, true);
+    const context: Content = buildWorkingDirectoryChangedContent(
+      oldDir,
+      newDir,
+      gitStatus,
+      wrapSystemReminder,
+    );
     const chat = this.getChat();
     const pendingQuestion = chat.peekLastHistoryEntry();
     if (findRestorableAskUserQuestion(pendingQuestion)) {
@@ -2401,21 +2402,13 @@ export class LlmClient {
   }
 
   private getCachedGitStatus(): string | null {
-    if (
-      this.config.getExecutionEnvironment?.() ||
-      this.config.getShellExecutionSandbox?.()
-    ) {
-      // Even git status can execute repository-configured filters on the host.
-      return null;
-    }
-    if (this.cachedGitStatus === undefined) {
-      // Git status (branch + recent commits) for the main agent's startup
-      // prelude, so it treats version history as authoritative context.
-      // Only injected when cwd is a git repo.
-      this.cachedGitStatus = getRecentGitStatus(this.config.getCwd());
-    }
-    return this.cachedGitStatus;
+    return this.gitStatusState.getSync(this.config, getRecentGitStatus);
   }
+
+  // Bound outside startChat() so its V8 Context never pins local `history`.
+  private readonly resolveMainSessionSystemInstruction = (
+    model?: string,
+  ): string => this.getMainSessionSystemInstruction(model);
 
   private getMainSessionSystemInstruction(
     model = getSystemPromptModel(
@@ -2610,7 +2603,9 @@ export class LlmClient {
     const boundedPercent = Math.min(thresholdPercent, 100);
     const contextWindow =
       this.config.getContentGeneratorConfig()?.contextWindowSize ??
-      tokenLimit(this.config.getModel(), 'input');
+      tokenLimit(this.config.getModel(), 'input', {
+        baseUrl: this.config.getContentGeneratorConfig()?.baseUrl,
+      });
     if (!contextWindow || contextWindow <= 0) {
       return;
     }
@@ -3237,9 +3232,9 @@ export class LlmClient {
       );
       [history, snapshotEntries] = await profiler.time(
         'initial_chat_history',
-        () =>
+        async () =>
           getInitialChatHistory(this.config, extraHistory, {
-            gitStatus: this.getCachedGitStatus(),
+            gitStatus: await this.gitStatusState.getAsync(this.config),
           }),
       );
       this.config
@@ -3271,8 +3266,8 @@ export class LlmClient {
             uiTelemetryService,
           ),
       );
-      chat.setSystemInstructionResolver((model) =>
-        this.getMainSessionSystemInstruction(model),
+      chat.setSystemInstructionResolver(
+        this.resolveMainSessionSystemInstruction,
       );
       chat.enableManualPlanExitNotices();
       chat.enableCodeModeSessionOwnership();
@@ -5802,7 +5797,11 @@ export class LlmClient {
       pushInitiated = true;
       agentOutput.beginResponse();
       model = options?.modelOverride ?? this.config.getModel();
-      const resultStream = turn.run(model, requestToSend, signal);
+      const resultStream = attachedSteerInput?.onAdmitted
+        ? turn.run(model, requestToSend, signal, undefined, {
+            onStreamReady: attachedSteerInput.onAdmitted,
+          })
+        : turn.run(model, requestToSend, signal);
       let didUpdateIdeContextState = false;
       let steerInputSettled = false;
       // Call ids already counted toward the tool-call cap this attempt: a

@@ -294,6 +294,20 @@ export function sessionTabId(
   return `remote-session:${bytesToHex(sha256(identity))}`;
 }
 
+/** The tabs a view locked to one workspace shows. */
+export function lockedWorkspaceTabs(
+  tabs: ArtifactPanelTab[],
+  lockedWorkspaceCwd: string | undefined,
+): ArtifactPanelTab[] {
+  if (!lockedWorkspaceCwd) return tabs;
+  return tabs.filter(
+    (tab) =>
+      tab.kind !== 'session' ||
+      tab.repliedHere ||
+      tab.workspaceCwd === lockedWorkspaceCwd,
+  );
+}
+
 export function findComposerTaskTab(
   tabs: readonly ArtifactPanelTab[],
   task: ComposerChipTask,

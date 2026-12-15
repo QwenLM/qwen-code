@@ -96,24 +96,19 @@ import {
   getActiveInteractionSpan,
   buildGoalContinuationParts,
 } from '@qwen-code/qwen-code-core';
-import {
-  FinishReason,
-  type Content,
-  type Part,
-  type PartListUnion,
-} from '@google/genai';
+import type { Content, Part, PartListUnion } from '@google/genai';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
 import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
 
-import { handleSlashCommand } from './nonInteractiveCliCommands.js';
 import { ModSession, type ModTurn } from './services/mod-session.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-import { handleAtCommand } from './ui/hooks/atCommandProcessor.js';
+import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
   handleError,
@@ -789,6 +784,11 @@ export async function runNonInteractive(
 
     const llmClient = config.getLlmClient();
     const abortController = options.abortController ?? new AbortController();
+    const references = new SessionReferenceScope(
+      config,
+      prompt_id,
+      () => !abortController.signal.aborted,
+    );
     const queuedGoalTurns: HeadlessGoalTurn[] = [];
     let activeGoalTurn: HeadlessGoalTurn | undefined;
     let goalRuntimeUnsubscribe: (() => void) | undefined;
@@ -1427,6 +1427,9 @@ export async function runNonInteractive(
           modSession?.notePersonPrompt();
         let slashHandled = false;
         if (isSlashCommand(input)) {
+          const { handleSlashCommand } = await import(
+            './nonInteractiveCliCommands.js'
+          );
           const slashCommandResult = await handleSlashCommand(
             input,
             abortController,
@@ -1648,22 +1651,34 @@ export async function runNonInteractive(
             }
             promptContext = submitted.context;
           }
-          const { processedQuery, shouldProceed } = await handleAtCommand({
-            query: prompt,
-            config,
-            onDebugMessage: () => {},
-            messageId: Date.now(),
-            signal: abortController.signal,
-          });
-
-          if (!shouldProceed || !processedQuery) {
-            // An error occurred during @include processing (e.g., file not found).
-            // The error message is already logged by handleAtCommand.
-            throw new FatalInputError(
-              'Exiting due to an error processing the @ command.',
+          if (prompt.includes('@')) {
+            const { handleAtCommand } = await import(
+              './ui/hooks/atCommandProcessor.js'
             );
+            const { processedQuery, shouldProceed } = await handleAtCommand({
+              query: prompt,
+              config,
+              onDebugMessage: () => {},
+              messageId: Date.now(),
+              signal: abortController.signal,
+              ...(options.fromTool ||
+              (options.sendMessageType !== undefined &&
+                options.sendMessageType !== SendMessageType.UserQuery)
+                ? { skipSessionReferences: true }
+                : {}),
+            });
+
+            if (!shouldProceed || !processedQuery) {
+              // An error occurred during @include processing (e.g., file not found).
+              // The error message is already logged by handleAtCommand.
+              throw new FatalInputError(
+                'Exiting due to an error processing the @ command.',
+              );
+            }
+            initialPartList = processedQuery as PartListUnion;
+          } else {
+            initialPartList = [{ text: prompt }];
           }
-          initialPartList = processedQuery as PartListUnion;
         }
       }
 
@@ -1750,7 +1765,10 @@ export async function runNonInteractive(
         initialPartList = withReminder(initialPartList, recoveredAgentsNotice);
       }
 
-      let initialParts = normalizePartList(initialPartList);
+      const preparedReferences = await references.prepare(initialPartList);
+      let initialParts = normalizePartList(
+        preparedReferences?.parts ?? initialPartList,
+      );
       let fullTurnModelOverride: string | undefined;
       let fullTurnRuntimeView: RuntimeContentGeneratorView | undefined;
       const emitVisionNotice = (subtype: string, notice: string) => {
@@ -2389,6 +2407,11 @@ export async function runNonInteractive(
               );
               adapter.processEvent(event);
               scope.onEvent?.(event);
+              if (event.type === LlmEventType.UserPromptSubmitBlocked) {
+                process.stderr.write(
+                  `${sanitizeTerminalText(event.value.reason)}\n`,
+                );
+              }
               if (
                 event.type === LlmEventType.HookSystemMessage &&
                 outputFormat === OutputFormat.TEXT
@@ -2643,12 +2666,13 @@ export async function runNonInteractive(
             !isSlashCommand(input),
           // The prompt, or the interrupted turn it continues, is a turn the
           // Mods hear once UserPromptSubmit admits it.
-          ...(modSession &&
+          ...((modSession || preparedReferences) &&
             isFirstTurn &&
             (sendType === SendMessageType.UserQuery ||
               options.continueInterrupted) && {
               onPromptAdmitted: () => {
-                modTurn = modSession.startTurn(
+                preparedReferences?.accept();
+                modTurn = modSession?.startTurn(
                   options.continueInterrupted
                     ? ''
                     : (rewrittenText ?? options.humanInput?.text ?? input),
@@ -2794,6 +2818,7 @@ export async function runNonInteractive(
             case 'tool_ended_turn': {
               shouldFinalizeTurn = true;
               if (!activeGoalTurn) break;
+              await references.close();
               await modTurn?.complete();
               llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
               await config.getChatRecordingService?.()?.flush();
@@ -2826,6 +2851,7 @@ export async function runNonInteractive(
           }
         }
         if (shouldFinalizeTurn) {
+          await references.close();
           // The turn ended; a subsequent foreground turn must not inherit a
           // teammate turn's registered prompt id (R8-F2).
           teammateTurnActive = false;
@@ -3492,6 +3518,7 @@ export async function runNonInteractive(
         outputFormat === OutputFormat.TEXT ? t : undefined,
       );
     } finally {
+      await references.close();
       // A prompt a Mod submitted that this run did not start does not wait
       // for the next one, which a stream-json session runs on the same Mods.
       modSession?.discardSubmittedPrompts();

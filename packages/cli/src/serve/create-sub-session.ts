@@ -101,7 +101,7 @@ import {
   SUB_SESSION_SOURCE_TYPE,
   WORKSPACE_SEND_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import {
@@ -2935,6 +2935,18 @@ export function createSubSessionLauncher(
   const waiters = new Map<string, Set<() => void>>();
   const activeOutgoing = new Map<string, number>();
   const activeFirstTurn = new Map<string, number>();
+  // Records a parked wait still has to read, refcounted across concurrent
+  // waits. Evicting one would report a task that completed during the wait as
+  // unavailable, so trimming skips them until that wait settles.
+  const pinned = new Map<OutgoingSubSessionTask, number>();
+  // One rule for both the snapshot and the rows a parked wait pins, so an
+  // untrusted bridge cannot pin rows its wait can never read.
+  const isVisibleOutgoing = (
+    task: OutgoingSubSessionTask,
+    trusted: boolean | undefined,
+  ): boolean =>
+    !task.byPerson &&
+    (trusted || (!task.daemonLink && task.workspaceCwd === boundWorkspace));
   const trimOutgoing = (
     list: OutgoingSubSessionTask[],
     keep?: OutgoingSubSessionTask,
@@ -2946,7 +2958,8 @@ export function createSubSessionLauncher(
       // only trimmable one. Evicting it here would drop the result before any
       // waiter re-snapshots, reporting a completed task as unavailable.
       const settled = list.findIndex(
-        (entry) => entry.status !== 'running' && entry !== keep,
+        (entry) =>
+          entry.status !== 'running' && entry !== keep && !pinned.has(entry),
       );
       if (settled === -1) break;
       results.delete(list[settled]!);
@@ -2978,11 +2991,8 @@ export function createSubSessionLauncher(
     const snapshot = () => {
       const bridge = getBridge();
       const trusted = bridge && isTrusted?.(bridge);
-      const visible = (outgoing.get(key) ?? []).filter(
-        (task) =>
-          !task.byPerson &&
-          (trusted ||
-            (!task.daemonLink && task.workspaceCwd === boundWorkspace)),
+      const visible = (outgoing.get(key) ?? []).filter((task) =>
+        isVisibleOutgoing(task, trusted),
       );
       const ids = taskIds ?? [...new Set(visible.map((task) => task.id))];
       const tasks = ids.map((taskId) => {
@@ -3017,6 +3027,19 @@ export function createSubSessionLauncher(
     const initial = snapshot();
     if (!initial.timedOut || timeoutMs === 0) return initial;
 
+    const heldBridge = getBridge();
+    const heldTrusted = heldBridge && isTrusted?.(heldBridge);
+    const heldVisible = (outgoing.get(key) ?? []).filter((task) =>
+      isVisibleOutgoing(task, heldTrusted),
+    );
+    // A duplicated id reads as `unavailable`, so pinning both records would
+    // hold rows no wait can read for the whole park.
+    const held = heldVisible.filter(
+      (task) =>
+        taskIds?.includes(task.id) &&
+        heldVisible.filter((other) => other.id === task.id).length === 1,
+    );
+    for (const task of held) pinned.set(task, (pinned.get(task) ?? 0) + 1);
     return new Promise<typeof initial>((resolve, reject) => {
       const listeners = waiters.get(key) ?? new Set<() => void>();
       const cleanup = () => {
@@ -3024,6 +3047,18 @@ export function createSubSessionLauncher(
         cancellation.removeEventListener('abort', abort);
         listeners.delete(changed);
         if (!listeners.size) waiters.delete(key);
+        for (const task of held) {
+          const left = (pinned.get(task) ?? 1) - 1;
+          if (left > 0) pinned.set(task, left);
+          else pinned.delete(task);
+        }
+        // Run the trim the pins deferred, so the list does not stay over its
+        // cap until an unrelated launch or settlement. trimOutgoing skips
+        // pinned rows itself, so a sibling wait — here or in another caller —
+        // must not suppress the rows this one just released. Every caller
+        // snapshots before cleaning up, so no waiter loses a row it still has
+        // to read.
+        trimOutgoing(outgoing.get(key) ?? []);
       };
       const abort = () => {
         cleanup();
@@ -3037,8 +3072,9 @@ export function createSubSessionLauncher(
         }
       };
       const timer = setTimeout(() => {
+        const current = snapshot();
         cleanup();
-        resolve(snapshot());
+        resolve(current);
       }, timeoutMs);
       timer.unref();
       listeners.add(changed);

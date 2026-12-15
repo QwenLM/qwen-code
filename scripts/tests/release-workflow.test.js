@@ -5131,9 +5131,23 @@ esac`,
     if (process.env[SUITE_STAMP_PROBE]) {
       // Inside the spawned suite: scripts/tests/test-setup.ts has already run
       // in this worker, so its scrub is observable without reading its source.
+      // After the scrub the setup plants exactly one narrow flag, which can
+      // neither hijack the wrapper's --version fast path nor inject a preload.
+      // The setup deletes inherited NODE_OPTIONS before planting that flag, so
+      // today only that exact value is observable here. The tolerance is narrow
+      // on purpose: if a setup change kept a payload alongside the flag (the
+      // append form sibling lanes use), the filter would keep it and the
+      // assertion below would fail.
       writeFileSync(
         process.env[SUITE_STAMP_PROBE],
-        SESSION_STAMPS.filter((key) => key in process.env).join('\n'),
+        SESSION_STAMPS.filter(
+          (key) =>
+            key in process.env &&
+            !(
+              key === 'NODE_OPTIONS' &&
+              process.env[key] === '--disable-warning=UNDICI-EHPA'
+            ),
+        ).join('\n'),
       );
     } else {
       const dir = mkdtempSync(join(tmpdir(), 'suite-stamps-'));

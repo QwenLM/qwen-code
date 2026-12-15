@@ -56,10 +56,8 @@ export type {
   ManagedSideQueryPage,
   ManagedSideQueriesProvider,
 } from './components/managed/managed-side-query-types';
-export {
-  ManagedAgentWebShell,
-  type ManagedAgentWebShellProps,
-} from './ManagedAgentWebShell';
+export { ManagedAgentWebShell } from './components/LazyPages';
+export type { ManagedAgentWebShellProps } from './ManagedAgentWebShell';
 export type {
   ManagedArtifact,
   ManagedArtifactPage,
@@ -156,7 +154,7 @@ export interface WebShellWithProvidersProps extends WebShellProps {
    * prompt admission, regardless of this flag.
    */
   restartSseOnPrompt?: boolean;
-  /** Persisted transcript records requested per page. Defaults to 100; valid range is 1–500. */
+  /** Target records per chat history page. Defaults to 40 (range 1–500). */
   historyPageSize?: number;
 }
 

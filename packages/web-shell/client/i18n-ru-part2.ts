@@ -140,6 +140,9 @@ export const RU_PART2: Record<
   'artifact.previewFailed': (v) =>
     `Не удалось загрузить предпросмотр: ${v?.message ?? ''}`,
   'artifact.showSource': 'Показать исходник',
+  'artifact.field.turn': 'Ход',
+  'artifact.field.revision': 'Версия',
+  'artifact.field.content': 'Содержимое',
   'common.na': 'н/д',
   'common.server': 'Сервер',
   'common.agent': 'Агент',
@@ -260,6 +263,7 @@ export const RU_PART2: Record<
   'composerAdd.trigger': 'Добавить в сообщение',
   'composerMobile.expand': 'Развернуть редактор',
   'composerMobile.advancedMode': 'Перейти в расширенный режим',
+  'composerMobile.tapOrHold': 'Нажмите для ввода или удерживайте для диктовки',
   'composerMobile.simpleMode': 'Перейти в простой режим',
   'composerMobile.hideKeyboard': 'Скрыть клавиатуру',
   'composerMobile.collapseComposer': 'Скрыть поле ввода',

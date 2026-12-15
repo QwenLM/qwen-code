@@ -7,7 +7,7 @@
 import {
   assertExecutionSandboxSupported,
   InvalidExecutionSandboxConfigError,
-} from '../config/execution-sandbox-settings.js';
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import type { RunHandle } from './run-qwen-serve.js';
 import { MAX_COMPACTED_REPLAY_MAX_BYTES } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { normalizeMaxRingBytes } from '@qwen-code/acp-bridge/eventBus';
@@ -86,6 +86,7 @@ const STRING_OPTION_BY_FLAG = new Map<string, keyof ServeFastPathOptions>([
   ['openai-logging-dir', 'openaiLoggingDir'],
   ['tls-cert', 'tlsCert'],
   ['tls-key', 'tlsKey'],
+  ['oauth-config', 'oauthConfig'],
 ]);
 
 const BOOLEAN_OPTION_BY_FLAG = new Map<

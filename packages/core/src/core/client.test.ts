@@ -98,6 +98,7 @@ import {
   LlmEventType,
   Turn,
   type ServerLlmStreamEvent,
+  type TurnRunOptions,
 } from './turn.js';
 import { LoopReason, LoopType } from '../telemetry/types.js';
 import { logMemoryRecallDelivery } from '../telemetry/index.js';
@@ -273,6 +274,29 @@ vi.mock('../utils/gitUtils.js', async (importOriginal) => {
   return {
     ...actual,
     getRecentGitStatus: vi.fn().mockReturnValue(null),
+  };
+});
+vi.mock('../utils/git-status-cache.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/git-status-cache.js')>();
+  const gitUtils = await import('../utils/gitUtils.js');
+  class MockClientGitStatusState extends actual.ClientGitStatusState {
+    override async getAsync(
+      config: Parameters<
+        InstanceType<typeof actual.ClientGitStatusState>['getAsync']
+      >[0],
+      bypassCache = false,
+    ): Promise<string | null> {
+      if (bypassCache) this.invalidate();
+      return this.getSync(config, gitUtils.getRecentGitStatus);
+    }
+  }
+  return {
+    ...actual,
+    getRecentGitStatusAsync: vi.fn(async (cwd: string) =>
+      gitUtils.getRecentGitStatus(cwd),
+    ),
+    ClientGitStatusState: MockClientGitStatusState,
   };
 });
 vi.mock('../utils/nextSpeakerChecker', () => ({
@@ -15301,11 +15325,13 @@ Other open files:
           .mockImplementationOnce(() => {
             throw new Error('setup failed before history push');
           });
+        const onAdmitted = vi.fn();
         const restore = vi.fn();
         const getSteerInput = vi
           .fn<() => Promise<SteerInput | undefined>>()
           .mockResolvedValueOnce({
             parts: [{ text: 'do not lose this' }],
+            onAdmitted,
             accept: vi.fn(),
             restore,
           });
@@ -15318,6 +15344,7 @@ Other open files:
         ).rejects.toThrow('setup failed before history push');
 
         expect(restore).toHaveBeenCalledOnce();
+        expect(onAdmitted).not.toHaveBeenCalled();
       });
 
       /** The live chat's push counter, driven through `counter.n`. */
@@ -15342,14 +15369,23 @@ Other open files:
 
       it('settles an attached ToolResult steer only after history accepts it', async () => {
         const pushes = pushCounter();
-        mockTurnRunFn.mockImplementation((_model, request) => {
-          publishPushSnapshot(request, pushes.n);
-          pushes.n = 1;
-          return textTurn('response');
-        });
         const steer = steerCarrier();
+        const onAdmitted = vi.fn();
+        mockTurnRunFn.mockImplementation(
+          (_model, request, _signal, _prepared, runOptions: TurnRunOptions) => {
+            publishPushSnapshot(request, pushes.n);
+            pushes.n = 1;
+            runOptions?.onStreamReady?.();
+            expect(onAdmitted).toHaveBeenCalledOnce();
+            expect(steer.accept).not.toHaveBeenCalled();
+            return textTurn('response');
+          },
+        );
 
-        await steerRun('prompt-attached-steer-accept', steer.options);
+        await steerRun('prompt-attached-steer-accept', {
+          ...steer.options,
+          steerInput: { ...steer.options.steerInput, onAdmitted },
+        });
 
         expect(steer.accept).toHaveBeenCalledOnce();
         expect(steer.restore).not.toHaveBeenCalled();

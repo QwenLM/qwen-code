@@ -63,11 +63,11 @@ import {
   hasSlashCommandPathSeparator,
 } from '../utils/commandUtils.js';
 import {
-  ApprovalMode,
-  ToolConfirmationOutcome,
   getRuntimeContentGenerator,
   runWithRuntimeContentGenerator,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { LoadedSettings } from '../../config/settings.js';
 import type { SessionStatsState } from '../contexts/SessionContext.js';
@@ -5548,6 +5548,35 @@ describe('OpenTuiApp transcript scroll region', () => {
     expect(screen.getByText('dialog:theme')).toBeTruthy();
     expect(region?.textContent).not.toContain('dialog:theme');
     expect(chrome?.textContent).toContain('dialog:theme');
+  });
+
+  it('isolates an active tool confirmation in non-shrinking chrome below scrolled transcript turns', async () => {
+    const confirmationDetails = {
+      type: 'info' as const,
+      title: 'Save?',
+      prompt: 'p',
+      onConfirm: vi.fn(),
+    };
+    renderApp({
+      renderMain: () => <div>{'PRIOR-TURN-1\nPENDING-TOOL-CARD'}</div>,
+      waitingToolCalls: [
+        { callId: 'c1', name: 'mcp__m__r', confirmationDetails },
+      ],
+    });
+    await settle();
+    const { region, chrome } = readLayout();
+    expect(region?.textContent).toContain('PRIOR-TURN-1');
+    expect(region?.textContent).toContain('PENDING-TOOL-CARD');
+    expect(region?.textContent).not.toContain('tool-confirm');
+    expect(layoutOf(region)).toMatchObject({
+      flexGrow: 1,
+      flexShrink: 1,
+      minHeight: 0,
+      stickyStart: 'bottom',
+    });
+    expect(chrome?.textContent).toContain('tool-confirm');
+    expect(chrome?.textContent).toContain('loading-indicator');
+    expect(layoutOf(chrome)).toMatchObject({ flexShrink: 0 });
   });
 
   it("gives the dialog region ink's fixed, clipped row budget", async () => {
