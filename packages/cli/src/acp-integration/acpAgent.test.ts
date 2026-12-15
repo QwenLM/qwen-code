@@ -2926,7 +2926,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   });
 
   it('passes trusted invocation context out of band and strips reserved metadata', async () => {
-    await setupSessionMocks('trusted-session');
+    const innerConfig = await setupSessionMocks('trusted-session');
     const agentPromise = runAcpAgent(
       mockConfig,
       makeSessionSettings(),
@@ -2940,12 +2940,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       },
     }) as AgentLike;
     await agent.initialize({
-      clientCapabilities: {},
+      clientCapabilities: { _meta: { 'qwen.asyncUserQuestions': true } },
       _meta: {
         'qwen-code/private-parent-capability': 'expected-capability',
       },
     });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    expect(innerConfig.setAsyncUserQuestionHostSupported).toHaveBeenCalledWith(
+      true,
+    );
     const invocation = {
       version: 1,
       sessionId: 'trusted-session',
@@ -3135,6 +3138,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           userInitiated: true,
         },
         'qwen.goalProposalApproval': true,
+        'qwen.asyncUserQuestions': true,
         'qwen.daemon.channelDelivery': {
           deliveryId: 'delivery-forged',
           target: { channelName: 'dingtalk', type: 'user', id: 'user-1' },
@@ -6431,6 +6435,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       setSessionSource: vi.fn(),
       setArtifactSnapshotsEnabled: vi.fn(),
       setGoalProposalHostSupported: vi.fn(),
+      setAsyncUserQuestionHostSupported: vi.fn(),
       setMcpAppHostSupported: vi.fn(),
       setSessionSourceServiceFactory: vi.fn(),
       setGeneratedUiStateServiceFactory: vi.fn(),
@@ -33961,6 +33966,7 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       setSessionSource: vi.fn(),
       setArtifactSnapshotsEnabled: vi.fn(),
       setGoalProposalHostSupported: vi.fn(),
+      setAsyncUserQuestionHostSupported: vi.fn(),
       setMcpAppHostSupported: vi.fn(),
       setSessionSourceServiceFactory: vi.fn(),
       setGeneratedUiStateServiceFactory: vi.fn(),
