@@ -2342,7 +2342,11 @@ describe('DaemonSessionClient', () => {
       },
     });
     const ctrl = new AbortController();
-    const result = await session.recap({ signal: ctrl.signal });
+    const result = await session.recap({
+      signal: ctrl.signal,
+      trigger: 'automatic',
+    });
+    expect(calls[0]?.body).toBe('{"trigger":"automatic"}');
     expect(result).toEqual({
       sessionId: 's-1',
       recap: 'Refactoring the auth flow. Next: run the integration tests.',

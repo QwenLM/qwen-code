@@ -478,6 +478,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',
   },
+  session_recap_cached: NO_MANAGED_EQUIVALENT(
+    'Managed does not advertise content-versioned automatic recap reuse',
+  ),
   session_title_suggestion: NO_MANAGED_EQUIVALENT(
     'no Managed session title suggestion route',
   ),

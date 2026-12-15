@@ -465,6 +465,13 @@ describe('acpRouteTable – matchRoute', () => {
     const result = matchRoute('/session/s9/recap', 'POST');
     expect(result).not.toBeNull();
     expect(result!.mapping.method).toBe('_qwen/session/recap');
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        { trigger: 'automatic', sessionId: 'wrong' },
+        'POST',
+      ),
+    ).toEqual({ sessionId: 's9', trigger: 'automatic' });
   });
 
   it('POST /session/:id/btw maps to _qwen/session/btw', () => {

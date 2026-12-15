@@ -13322,15 +13322,18 @@ export function registerSessionRoutes(
     withOwnerMutableSession(
       'POST /session/:id/recap',
       async (req, res, sessionId, runtime) => {
-        // Wraps `generateSessionRecap` so daemon clients can fetch a
+        // Wraps `SessionRecapGenerator` so daemon clients can fetch a
         // one-sentence "where did I leave off" summary without a full
         // prompt turn. Best-effort — `recap: null` on short history or
         // transient model failure is a normal 200, not an error.
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        const context = clientId !== undefined ? { clientId } : undefined;
         const response = await runtime.bridge.generateSessionRecap(
           sessionId,
-          clientId !== undefined ? { clientId } : undefined,
+          req.body?.trigger === 'automatic'
+            ? { ...context, trigger: 'automatic' }
+            : context,
         );
         if (daemonLog) {
           const recap = response.recap;

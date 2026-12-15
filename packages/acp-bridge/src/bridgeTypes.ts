@@ -2091,6 +2091,18 @@ export interface BridgeSuggestSessionTitleOptions {
   signal?: AbortSignal;
 }
 
+export interface BridgeSessionRecapResult {
+  sessionId: string;
+  recap: string | null;
+  outcome?:
+    | 'success'
+    | 'insufficient_context'
+    | 'model_unavailable'
+    | 'generation_failed'
+    | 'cancelled';
+  contentVersion?: string;
+}
+
 export interface BridgeSessionTitleSuggestionResult {
   sessionId: string;
   title: string | null;
@@ -3346,7 +3358,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   /**
    * Generate a one-sentence "where did I leave off" recap of a live
    * session. Forwards through `qwen/control/session/recap`, which
-   * invokes `generateSessionRecap` (`core/services/sessionRecap.ts`) in
+   * invokes `SessionRecapGenerator` (`core/services/sessionRecap.ts`) in
    * the ACP child against the per-session chat history.
    *
    * Best-effort: the helper returns `null` when history is too short or
@@ -3356,8 +3368,8 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    */
   generateSessionRecap(
     sessionId: string,
-    context?: BridgeClientRequestContext,
-  ): Promise<{ sessionId: string; recap: string | null }>;
+    context?: BridgeClientRequestContext & { trigger?: 'automatic' },
+  ): Promise<BridgeSessionRecapResult>;
 
   generateSessionChapterTitle?(
     sessionId: string,

@@ -12,6 +12,7 @@ import {
   SessionNotFoundError,
 } from './bridgeErrors.js';
 import {
+  runGenerateSessionRecap,
   runSuggestSessionTitle,
   SESSION_TITLE_SUGGESTION_TIMEOUT_MS,
   type SessionTitleSuggestionDeps,
@@ -77,6 +78,44 @@ function createDeps(overrides?: {
     withEnsuredWorkspaceControl: withEnsuredWorkspaceControlSpy,
   };
 }
+
+describe('runGenerateSessionRecap', () => {
+  it('does not start workspace control for a sleeping session', async () => {
+    const { deps, withEnsuredWorkspaceControl, beginSideRequest } =
+      createDeps();
+    await expect(
+      runGenerateSessionRecap(deps, 'cold', 'automatic'),
+    ).rejects.toBeInstanceOf(SessionNotFoundError);
+    expect(withEnsuredWorkspaceControl).not.toHaveBeenCalled();
+    expect(beginSideRequest).not.toHaveBeenCalled();
+  });
+
+  it('forwards automatic and only projects recap fields from the live child', async () => {
+    const extMethod = vi.fn(async () => ({
+      sessionId: 'wrong',
+      recap: 'ok',
+      outcome: 'success',
+      contentVersion: 'v',
+      privateField: 'hidden',
+    }));
+    const connection = { extMethod } as unknown as ClientSideConnection;
+    const { deps, endSideRequest } = createDeps({
+      liveEntry: { sessionId: 'live', connection },
+      liveInfo: { connection, harness: { isDying: false } },
+    });
+    expect(await runGenerateSessionRecap(deps, 'live', 'automatic')).toEqual({
+      sessionId: 'live',
+      recap: 'ok',
+      outcome: 'success',
+      contentVersion: 'v',
+    });
+    expect(extMethod).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.sessionRecap,
+      { sessionId: 'live', trigger: 'automatic' },
+    );
+    expect(endSideRequest).toHaveBeenCalledOnce();
+  });
+});
 
 describe('runSuggestSessionTitle', () => {
   it('routes live sessions through the session channel with side-request accounting and trust check', async () => {

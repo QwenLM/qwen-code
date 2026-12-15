@@ -423,13 +423,14 @@ export const SERVE_CAPABILITY_REGISTRY = {
   workspace_mcp_restart: { since: 'v1' },
   // Daemon hosts `POST /session/:id/recap`, which
   // generates a one-sentence "where did I leave off" summary by
-  // running `generateSessionRecap` (`core/services/sessionRecap.ts`) as
+  // running `SessionRecapGenerator` (`core/services/sessionRecap.ts`) as
   // a side-query against the fast model. Non-strict mutation gate —
   // posture mirrors `/session/:id/prompt` (token cost, not state
   // mutation). The route returns `{sessionId, recap}` where `recap`
   // may be `null` for too-short histories or transient model failures
   // (best-effort, never throws). SDK helper: `DaemonClient.recapSession`.
   session_recap: { since: 'v1' },
+  session_recap_cached: { since: 'v1' },
   // Daemon hosts `POST /session/:id/title/suggest`,
   // `POST /workspaces/:workspace/session/:id/title/suggest`, and
   // `POST /standalone/sessions/:id/title/suggest` to generate a suggested

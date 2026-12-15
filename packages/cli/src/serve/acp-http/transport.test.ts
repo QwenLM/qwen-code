@@ -10142,6 +10142,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
 
   describe('session extension methods', () => {
     it('_qwen/session/recap returns recap', async () => {
+      const recap = vi.spyOn(bridge, 'generateSessionRecap');
       const connId = await initialize();
       const streamRes = openStream(connId);
       await new Promise((r) => setTimeout(r, 30));
@@ -10156,9 +10157,13 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 50,
         method: '_qwen/session/recap',
-        params: { sessionId: 'sess-1' },
+        params: { sessionId: 'sess-1', trigger: 'automatic' },
       });
       const frames = await takeFrames(await streamRes, 2);
+      expect(recap).toHaveBeenCalledWith(
+        'sess-1',
+        expect.objectContaining({ trigger: 'automatic' }),
+      );
       expect(frames[1]).toMatchObject({
         result: { sessionId: 'sess-1', recap: 'test recap' },
       });
