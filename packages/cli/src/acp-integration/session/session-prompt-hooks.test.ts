@@ -1230,9 +1230,12 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
               },
             },
           });
@@ -1245,6 +1248,7 @@ describe('Session', () => {
               output: {
                 decision: 'block',
                 reason: 'Continue after Stop hook',
+                systemMessage: 'Warning: bash: /gone/hook.sh: not found',
               },
             }),
           };
@@ -1278,9 +1282,24 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              },
+            },
+          });
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+            sessionId: 'test-session-id',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason: 'Warning: bash: /gone/hook.sh: not found',
               },
             },
           });

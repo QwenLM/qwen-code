@@ -23,7 +23,7 @@ import {
   mockToolRegistry,
   mockGoalRuntime,
   boundGoalHost,
-  agentMessageChunks,
+  stopHookNotices,
   pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -2436,7 +2436,7 @@ describe('Session', () => {
               reasons: ['block 2', 'block 3'],
             }),
           ]);
-          expect(agentMessageChunks()).not.toContain(
+          expect(stopHookNotices()).not.toContain(
             'Stop hook blocked continuation 3 consecutive times; overriding and ending the turn.',
           );
         });
