@@ -13,7 +13,7 @@
 Watch and Fix Slices 1–4 established the daemon-side central PR watch driver (`AutofixCentralDriver`), global repair concurrency gate (`AutofixConcurrencyGate`), post-merge closeout engine (`runAutofixPostMergeCloseout`), and Web Shell fleet bar (`AutofixPrFleetBar`). Live high-concurrency daemon operation (40–60 concurrent sessions and 20–60 open PRs across worktrees) exposed four remaining product gaps that still slow end-to-end delivery and require manual babysitting:
 
 1. **No automated post-fix open-ended + adversarial audit loop:** After a repair round pushes a new `headSha` to resolve CI failures, review comments, or merge conflicts, `AutofixCentralDriver` stops until external CI or reviewers fail the PR again. Defects that survive shallow fixes trigger expensive 10–26 round CI/review ping-pong instead of being caught immediately locally.
-2. **No per-stage model & reasoning-effort routing:** `AutofixCentralDriver` delivers every round to the owning development session using that session's existing model and effort. Running multi-round audits inside a bloated (often >4 MB JSONL) coding session on an expensive or rate-limited/quota-exhausted model channel is costly, pollutes coding context, suffers from self-confirmation bias, and stalls completely on channel HTTP 403/429 errors. Users want post-fix multi-round open-ended and adversarial audits to run in a clean, isolated read-only audit session pinned to a cost-effective, high-capability model with `reasoningEffort: "max"` (e.g., `deepseek-v4.1-flash-1217` + fallback channels).
+2. **No per-stage model & reasoning-effort routing:** `AutofixCentralDriver` delivers every round to the owning development session using that session's existing model and effort. Running multi-round audits inside a long-running coding session on an expensive or rate-limited/quota-exhausted model channel is costly, pollutes coding context, suffers from self-confirmation bias, and stalls completely on channel HTTP 403/429 errors. Users and teams need post-fix multi-round open-ended and adversarial audits to run in a clean, isolated read-only audit session pinned to a user-configured model with explicit reasoning effort (default `reasoningEffort: "max"`) and ordered fallback channels.
 3. **Timely signal blind spots and hotspot file collisions:**
    - `pr-watch-observation.ts` persists `unresolvedReviewThreads === 0` as `undefined`, so `hasActionableReviewDelta` cannot distinguish `0 -> 1` (first review thread on a clean PR) from `unknown -> 1` and silently drops it.
    - `AutofixCentralDriver` ignores substantive external PR issue comments (human comments and in-place edited trusted bot reports such as `/verify-pr` findings), leaving idle PRs unhandled until manual intervention.
@@ -28,10 +28,10 @@ Watch and Fix Slices 1–4 established the daemon-side central PR watch driver (
 ### Goals
 
 - **Slice 5 (Daemon Post-Fix Audit Pipeline & Model/Effort Routing):**
-  - Extend operator-only `serve.autofixPr` with an `audit` configuration block (`enabled`, `modelServiceId`, `fallbackModelServiceIds`, `reasoningEffort`, `openEndedCleanRounds`, `maxAuditRounds`, `adversarial`, `maxConcurrentAudits`, `auditTimeoutMs`).
+  - Extend `serve.autofixPr` (user/system settings scope; workspace overrides blocked for trust safety) with an `audit` configuration block (`enabled`, `modelServiceId`, `fallbackModelServiceIds`, `reasoningEffort`, `openEndedCleanRounds`, `maxAuditRounds`, `adversarial`, `maxConcurrentAudits`, `auditTimeoutMs`).
   - Automatically trigger an isolated read-only audit pipeline after an autofix-driven head push settles without active CI failure or conflict: run open-ended self-audit passes until `openEndedCleanRounds` consecutive clean passes (default `2`, bounded by `maxAuditRounds`, default `5`), followed by an adversarial red-team audit pass.
-  - Launch each audit turn in a clean isolated session using `startupConfig: { modelServiceId, reasoningEffort }` (defaulting to operator-configured model with `reasoningEffort: "max"`, e.g. `deepseek-v4.1-flash-1217`, with explicit fallback across `fallbackModelServiceIds` on HTTP 403/429/model-unavailable errors).
-  - Parse strict structured verdicts (`VERDICT: CLEAN` vs `VERDICT: FINDINGS`). On `FINDINGS`, automatically re-enqueue a bounded repair round on the owning PR session with the verified `file:line` findings and reset clean-round counters; on `CLEAN`, persist `auditedHeadSha` into `PrWatchState.audit` so the same head is never re-audited redundantly. On `maxAuditRounds` exhaustion without convergence, mark `needsHuman` and stop looping.
+  - Launch each audit turn in a clean isolated session using `startupConfig: { modelServiceId, reasoningEffort }` (defaulting to the user-configured model with `reasoningEffort: "max"` and explicit fallback across `fallbackModelServiceIds` on HTTP 403/429/model-unavailable errors).
+  - Parse strict structured verdicts (`VERDICT: CLEAN` vs `VERDICT: FINDINGS`). On `FINDINGS`, automatically re-enqueue a bounded repair round on the owning PR session with the verified `file:line` findings and reset clean-round counters; on `CLEAN`, persist `auditedHeadSha` into `PrWatchState.audit` so the same head is never re-audited redundantly. On `maxAuditRounds` exhaustion without convergence, mark `needs_human` and stop looping.
 - **Slice 6 (Timely Signal Coverage, CI Noise Filtering, and Hotspot Conflict Gate):**
   - Distinguish observed-zero unresolved review threads from unobserved/unknown state (using `commentsObservedAt` freshness without breaking wire omission semantics) so `0 -> 1` first review threads fire timely `review_change` transitions.
   - Reuse Slice 2's `bot-report-comments.ts` classifier to detect actionable in-place edited trusted bot reports (e.g., `/verify-pr` findings) and substantive external human issue comments while suppressing self-echoes, running placeholders, and lifecycle noise.
@@ -92,34 +92,32 @@ Watch and Fix Slices 1–4 established the daemon-side central PR watch driver (
  [Ready for Human Merge Decision in Web Shell]
 ```
 
-### 3.2 Operator-Only Configuration Contract (`serve.autofixPr.audit`)
+### 3.2 User/System Configuration Contract (`serve.autofixPr.audit`)
 
-All fields live under `serve.autofixPr.audit` in `packages/settings/src/config/serve-autofix-pr-schema.ts` (operator/user scope only; stripped by `WORKSPACE_RESTRICTED_SETTINGS` and `fast-path-settings.ts`).
+All fields live under `serve.autofixPr.audit` in `packages/settings/src/config/serve-autofix-pr-schema.ts` (user/system settings scope; repository workspace overrides are stripped by `WORKSPACE_RESTRICTED_SETTINGS` and `fast-path-settings.ts` to prevent untrusted PRs from tampering with audit rules).
 
-| Key                                             | Type     | Default  | Constraints                            | Meaning                                                                                                                                                                           |
-| ----------------------------------------------- | -------- | -------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serve.autofixPr.audit.enabled`                 | boolean  | `false`  | `true \| false`                        | Conservative default off. When `true` (and `centralDriver: true`), post-fix pushes enter the multi-round open-ended + adversarial audit pipeline.                                 |
-| `serve.autofixPr.audit.modelServiceId`          | string   | `""`     | `<= 256` chars, no control chars       | Preferred model service ID for isolated audit sessions (e.g. `deepseek-v4.1-flash-1217(openai)` or bare `deepseek-v4.1-flash-1217`). Empty falls back to workspace default model. |
-| `serve.autofixPr.audit.fallbackModelServiceIds` | string[] | `[]`     | max `8` entries, each `<= 256` chars   | Ordered fallback model/channel IDs tried on HTTP 403 quota exhaustion, HTTP 429 rate-limit exhaustion, or unregistered model error.                                               |
-| `serve.autofixPr.audit.reasoningEffort`         | enum     | `'max'`  | `'low' \| 'medium' \| 'high' \| 'max'` | Explicit `startupConfig.reasoningEffort` passed to every audit session.                                                                                                           |
-| `serve.autofixPr.audit.openEndedCleanRounds`    | integer  | `2`      | `1..5`                                 | Required consecutive clean open-ended audit passes before advancing to adversarial audit.                                                                                         |
-| `serve.autofixPr.audit.maxAuditRounds`          | integer  | `5`      | `1..10`                                | Hard round ceiling per PR fix cycle before escalating to `needs_human`.                                                                                                           |
-| `serve.autofixPr.audit.adversarial`             | boolean  | `true`   | `true \| false`                        | Whether to run the adversarial red-team audit pass after consecutive clean open-ended passes.                                                                                     |
-| `serve.autofixPr.audit.maxConcurrentAudits`     | integer  | `2`      | `1..8`                                 | Separate concurrency ceiling for read-only audit sessions so cheap audits do not starve heavy build/test repair slots.                                                            |
-| `serve.autofixPr.audit.auditTimeoutMs`          | integer  | `900000` | `60000..3600000`                       | Per-audit-pass deadline (default 15 minutes).                                                                                                                                     |
+| Key                                             | Type     | Default  | Constraints                                                              | Meaning                                                                                                                                            |
+| ----------------------------------------------- | -------- | -------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serve.autofixPr.audit.enabled`                 | boolean  | `false`  | `true \| false`                                                          | Conservative default off. When `true` (and `centralDriver: true`), post-fix pushes enter the multi-round open-ended + adversarial audit pipeline.  |
+| `serve.autofixPr.audit.modelServiceId`          | string   | `""`     | `<= 256` chars, no control chars                                         | Preferred model service ID for isolated audit sessions (e.g. `<model>(<provider>)` or bare `<model>`). Empty inherits the workspace default model. |
+| `serve.autofixPr.audit.fallbackModelServiceIds` | string[] | `[]`     | max `8` entries, each `<= 256` chars                                     | Ordered fallback model/channel IDs tried on HTTP 403 quota exhaustion, HTTP 429 rate-limit exhaustion, or unregistered model error.                |
+| `serve.autofixPr.audit.reasoningEffort`         | enum     | `'max'`  | `'low' \| 'medium' \| 'high' \| 'xhigh' \| 'max' \| 'default' \| 'none'` | Explicit `startupConfig.reasoningEffort` passed to every audit session (clamped/stepped down gracefully when a model supports narrower tiers).     |
+| `serve.autofixPr.audit.openEndedCleanRounds`    | integer  | `2`      | `1..5`                                                                   | Required consecutive clean open-ended audit passes before advancing to adversarial audit.                                                          |
+| `serve.autofixPr.audit.maxAuditRounds`          | integer  | `5`      | `1..10`                                                                  | Hard round ceiling per PR fix cycle before escalating to `needs_human`.                                                                            |
+| `serve.autofixPr.audit.adversarial`             | boolean  | `true`   | `true \| false`                                                          | Whether to run the adversarial red-team audit pass after consecutive clean open-ended passes.                                                      |
+| `serve.autofixPr.audit.maxConcurrentAudits`     | integer  | `2`      | `1..8`                                                                   | Separate concurrency ceiling for read-only audit sessions so audits do not starve heavy build/test repair slots.                                   |
+| `serve.autofixPr.audit.auditTimeoutMs`          | integer  | `900000` | `60000..3600000`                                                         | Per-audit-pass deadline (default 15 minutes).                                                                                                      |
 
 ### 3.3 Persisted Audit State Contract (`PrWatchState.audit` in `pr-watch-store.ts`)
 
 ```ts
 export type PrWatchAuditPhase =
   | 'idle'
-  | 'queued'
   | 'open_ended'
   | 'adversarial'
-  | 'findings_dispatched'
   | 'clean'
-  | 'needs_human'
-  | 'error';
+  | 'findings_queued'
+  | 'needs_human';
 
 export interface PrWatchAuditState {
   phase: PrWatchAuditPhase;
@@ -127,34 +125,36 @@ export interface PrWatchAuditState {
   auditedHeadSha?: string;
   openEndedCleanRounds: number;
   totalRounds: number;
-  adversarialPassed: boolean;
-  auditSessionId?: string;
-  modelServiceId?: string;
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'max';
   lastVerdict?: 'clean' | 'findings' | 'inconclusive';
-  lastFindingsSummary?: string;
-  updatedAt: string;
+  lastModelServiceId?: string;
+  lastReasoningEffort?: string;
+  lastSummary?: string;
+  updatedAt?: string;
 }
 ```
 
-- All fields are validated and size-bounded on read/write (`lastFindingsSummary` truncated to `<= 1000` chars).
+- All fields are validated and size-bounded on read/write (`lastSummary` sanitized and capped at `<= 512` chars; `lastModelServiceId` `<= 256` chars; SHAs `<= 128` chars; no control characters).
 - On daemon restart, an in-progress `open_ended` or `adversarial` state without a live runner is safely treated as recoverable on the next drain tick; a `clean` record matching the current `headSha` is strictly idempotent and never re-triggered.
-- Any new `headSha` invalidates `openEndedCleanRounds` (resets to `0`) and `adversarialPassed` (`false`) for that head while preserving `auditedHeadSha` for historical comparison.
+- Any new `headSha` invalidates `openEndedCleanRounds` (resets to `0`) for that head while preserving `auditedHeadSha` for historical comparison.
 
 ### 3.4 Structured Audit Verdict Protocol
 
-Every isolated audit session is read-only (instructed never to edit files, commit, or push; enforced by prompt contract and non-mutating inspection). Its terminal response must include a machine-parsed verdict block:
+Every isolated audit session is strictly read-only (`ApprovalMode.PLAN`, instructed never to edit files, commit, push, or post GitHub comments). Its terminal response must include exactly one machine-parsed verdict block:
 
 ```text
+AUDIT_RESULT_BEGIN
 VERDICT: CLEAN | FINDINGS
-PR: <number>
-HEAD: <40-hex-sha>
-STAGE: open_ended | adversarial
-FINDINGS_COUNT: <integer>
+PR: <owner/repo>#<number>
+HEAD: <full-head-sha>
+SEVERITY: NONE | LOW | MEDIUM | HIGH | CRITICAL
+SUMMARY: <single-line summary, <= 400 chars>
+FINDINGS:
+- [<file>:<line>] <concise actionable finding>
+AUDIT_RESULT_END
 ```
 
-- If `VERDICT` is missing, malformed, or `HEAD` does not match the audited `targetHeadSha`, the parser returns `inconclusive` (never silently treated as `CLEAN`). `inconclusive` retries up to once on a fallback model channel if the failure was a transient model/channel error, otherwise records `phase: 'error'` / `needs_human`.
-- When `VERDICT: FINDINGS` is parsed, the pipeline extracts the bounded findings excerpt (`<= 4000` chars, sanitized) and enqueues a high-priority repair round (`reason: 'audit_findings'`) on the owning PR session through `AutofixConcurrencyGate`, incrementing `totalRounds` and resetting `openEndedCleanRounds = 0`.
+- If markers are missing or duplicated, fields are malformed, `PR` mismatches, `HEAD` does not match the exact full `targetHeadSha`, or `CLEAN` contradicts `SEVERITY` / non-empty `FINDINGS`, the parser returns `inconclusive` (never silently treated as `CLEAN`).
+- When `VERDICT: FINDINGS` is parsed, the pipeline extracts a bounded sanitized findings summary (`<= 2048` chars) and enqueues a repair round (`reason: 'audit_findings'`) on the owning PR session through `AutofixConcurrencyGate`, incrementing `totalRounds` and resetting `openEndedCleanRounds = 0`.
 - When `open_ended` produces `CLEAN`, `openEndedCleanRounds` increments; once `openEndedCleanRounds >= config.openEndedCleanRounds`, the pipeline advances to `adversarial` (if enabled) or immediately transitions to `clean` with `auditedHeadSha = targetHeadSha`.
 
 ### 3.5 Signal Filtering & Timely Observation Contract (Slice 6)
@@ -224,7 +224,7 @@ export interface AutofixFleetCollisionGroupSummary {
   - **Request Body:** `{ workspaceCwd?: string; workspaceId?: string; sessionId: string; prKey: string; prUrl?: string; headSha?: string; force?: boolean }`.
   - **Response:** `202` `{ ok: true, status: 'started' | 'queued' | 'already_running' | 'already_clean', auditSessionId?: string, prKey }` (or `404`/`501` on older daemons, which Web Shell degrades gracefully).
 - **Web Shell Decision Triage Updates (`watch-fleet-model.ts` + `AutofixPrFleetBar.tsx` + `AutofixPrWatchesDialog.tsx`):**
-  - Add `auditing` filter bucket and semantic badges: `Auditing (Open-ended N/M)`, `Adversarial Audit`, `Audited ✓`, `Audit Findings`, plus compact model/effort pill (e.g., `deepseek-v4.1-flash-1217 · max`) and clickable audit session link.
+  - Add `auditing` filter bucket and semantic badges: `Auditing (Open-ended N/M)`, `Adversarial Audit`, `Audited ✓`, `Audit Findings`, plus compact model/effort pill (e.g., `<model> · max`) and clickable audit session link.
   - Provide a mobile-friendly (>= 44px touch target) **Re-audit** button when `POST /autofix-pr/fleet/audit` is supported; silently hide when unsupported (`404`/`405`/`501`).
   - Keep `ready_to_merge` conservative: if `audit.enabled` is active and the current `headSha` has an active `findings_dispatched` or `needs_human` audit state, classify into `fixing` / `needs_human` rather than `ready_to_merge`.
 
@@ -246,7 +246,7 @@ To enable parallel development of Slices 5, 6, and 7 with zero merge-conflict th
 
 ## 5. Security, Trust Boundaries, and Constraints
 
-1. **Operator-only settings:** `serve.autofixPr.audit.*` must be ignored at workspace scope; untrusted repositories cannot inject audit prompts, override models/channels, or raise `maxConcurrentAudits`.
+1. **User/system settings scope:** `serve.autofixPr.audit.*` must be ignored at repository workspace scope; untrusted repositories cannot inject audit prompts, override models/channels, or raise `maxConcurrentAudits`.
 2. **No ambient `process.env` reads in `packages/cli/src/serve/**`:** All new serve modules receive `env` via dependency injection (`process-env-guard.test.ts`).
 3. **Fail-closed workspace isolation:** Audit session creation and `POST /autofix-pr/fleet/audit` resolve the target runtime strictly by workspace ID/cwd and assert `runtime.trusted` and `runtime.generationGuard.assertOpen()`; unknown, untrusted, draining, or removed workspaces fail closed and never fall back to `registry.primary`.
 4. **Read-only audit isolation:** Audit sessions inspect diffs/files read-only and never run `git commit`, `git push`, `gh pr merge`, or mutate the owning PR's worktree; all code edits happen exclusively through the owning PR session's normal repair workflow.
@@ -261,7 +261,7 @@ To enable parallel development of Slices 5, 6, and 7 with zero merge-conflict th
 
 - **Slice 5:**
   1. Schema validation & config resolution cover all `serve.autofixPr.audit.*` defaults, clamping/warnings, and workspace-scope rejection.
-  2. Model router resolves exact `modelServiceId` (e.g. `deepseek-v4.1-flash-1217(openai)`) with `reasoningEffort: 'max'`, falls back cleanly across `fallbackModelServiceIds` on 403/429/unregistered errors, and surfaces explicit error/fallback telemetry when exhausted.
+  2. Model router resolves exact `modelServiceId` (provider-qualified `<model>(<provider>)` or bare `<model>`) with `reasoningEffort: 'max'`, falls back cleanly across `fallbackModelServiceIds` on 403/429/unregistered errors, and surfaces explicit error/fallback telemetry when exhausted.
   3. Post-fix audit state machine enforces: `open_ended` requires `openEndedCleanRounds` (default 2) consecutive `CLEAN` passes before `adversarial`; `FINDINGS` at either stage re-enqueues a repair round on the owning session and resets clean rounds; `maxAuditRounds` exhaustion escalates to `needs_human`; `CLEAN` persists `auditedHeadSha` and ignores duplicate triggers for the same head; malformed/missing verdict is treated as `inconclusive`, never `CLEAN`.
   4. Daemon restart recovers non-terminal audit state cleanly without losing `auditedHeadSha` or duplicating completed audits.
 - **Slice 6:**

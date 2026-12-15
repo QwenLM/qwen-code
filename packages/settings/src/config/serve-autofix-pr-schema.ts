@@ -73,7 +73,7 @@ export const SERVE_AUTOFIX_PR_SETTING = {
       requiresRestart: true,
       default: {},
       description:
-        'Operator-only post-fix multi-round open-ended and adversarial audit pipeline settings for daemon autofix PR rounds. Honored from operator scopes only.',
+        'Post-fix multi-round open-ended and adversarial code audit settings for Watch and Fix pull requests. Configured in user or system settings; repository workspace overrides are ignored for trust safety.',
       showInDialog: false,
       properties: {
         enabled: {
@@ -93,7 +93,7 @@ export const SERVE_AUTOFIX_PR_SETTING = {
           requiresRestart: true,
           default: '' as string,
           description:
-            'Preferred ACP modelServiceId for read-only audit sessions (for example "deepseek-v4.1-flash-1217(openai)" or "deepseek-v4.1-flash-1217"). Empty uses the workspace default model.',
+            'Preferred ACP modelServiceId for read-only audit sessions (for example "<model>(<provider>)" or a bare model ID). Leave empty to use the workspace default model.',
           showInDialog: false,
         },
         fallbackModelServiceIds: {

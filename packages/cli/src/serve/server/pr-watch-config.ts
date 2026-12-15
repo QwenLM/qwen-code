@@ -551,7 +551,8 @@ export interface AutofixPrConfig {
    */
   deleteMergedBranch: boolean;
   /**
-   * Optional operator-only post-fix multi-round audit pipeline configuration.
+   * Optional post-fix multi-round audit pipeline configuration (user/system
+   * scope only; repository workspace overrides are stripped for trust safety).
    * Always populated by `resolveAutofixPrConfig`; direct programmatic configs
    * may omit it (treated as disabled defaults).
    */

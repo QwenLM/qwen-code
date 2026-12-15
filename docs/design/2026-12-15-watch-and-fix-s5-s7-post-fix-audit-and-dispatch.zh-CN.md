@@ -13,7 +13,7 @@
 Watch and Fix Slices 1–4 已在 Daemon 侧落地了集中式 PR Watch 调度驱动（`AutofixCentralDriver`）、全局并发闸门（`AutofixConcurrencyGate`）、PR 合入后安全收尾引擎（`runAutofixPostMergeCloseout`），并在 Web Shell 侧提供了机群级操控栏（`AutofixPrFleetBar`）。在真实高并发本机 Daemon 运行（40–60 路并发会话、20–60 个跨 worktree OPEN PR）中，仍存在四类制约端到端交付速度的核心产品缺口：
 
 1. **缺少修复后的自动化「多轮无方向审计 + 对抗审计」闭环：** 修复轮次推送新 `headSha` 解决 CI 报错、评审评论或合并冲突后，`AutofixCentralDriver` 即停止推进，只能被动等待外部 CI 或人工评审再次打回。浅层修复残留的隐患往往诱发 10–26 轮高成本 CI/评审往复，而非在本地第一时间被审出拦截。
-2. **缺少分阶段模型与推理强度路由：** `AutofixCentralDriver` 当前所有轮次均直接投递给原开发会话，强制复用原会话的模型与 effort。在动辄超过 4 MB JSONL 的冗长编码会话里，用昂贵模型或已拥挤/额度耗尽渠道跑多轮审计，不仅成本高、污染编码上下文、存在“自己审自己”的确认偏差，还会在渠道 HTTP 403/429 时整片停摆。产品需要支持将修复后多轮无方向审计与对抗审计派发至**干净隔离的只读审计会话**，并锁定高性价比强模型与 `reasoningEffort: "max"`（如 `deepseek-v4.1-flash-1217` + 备用渠道降级链）。
+2. **缺少分阶段模型与推理强度路由：** `AutofixCentralDriver` 当前所有轮次均直接投递给原开发会话，强制复用原会话的模型与 effort。在较长的编码会话里复用昂贵模型或拥挤/额度耗尽渠道跑多轮审计，不仅成本高、污染编码上下文、存在“自己审自己”的确认偏差，还会在渠道 HTTP 403/429 时整片停摆。产品需要支持将修复后多轮无方向审计与对抗审计派发至**干净隔离的只读审计会话**，由用户自主指定首选模型与显式推理强度（默认 `reasoningEffort: "max"`）并配置有序备用模型降级链。
 3. **及时信号存在覆盖盲区且缺少热点文件防撞调度：**
    - `pr-watch-observation.ts` 将 `unresolvedReviewThreads === 0` 持久化为 `undefined`，导致 `hasActionableReviewDelta` 无法区分“从未查过”与“0→1 首次出现评审线程”，静默漏掉首条评审意见。
    - `AutofixCentralDriver` 忽略了普通外部 PR 评论（真人评论及 `/verify-pr` 等受信任 Bot 原地编辑报告），导致大量闲置 PR 无人及时接棒。
@@ -28,9 +28,9 @@ Watch and Fix Slices 1–4 已在 Daemon 侧落地了集中式 PR Watch 调度�
 ### 目标
 
 - **Slice 5（Daemon 修复后审计流水线与分阶段模型/Effort 路由）：**
-  - 在仅限运维/用户作用域的 `serve.autofixPr` 下新增 `audit` 配置块（`enabled`、`modelServiceId`、`fallbackModelServiceIds`、`reasoningEffort`、`openEndedCleanRounds`、`maxAuditRounds`、`adversarial`、`maxConcurrentAudits`、`auditTimeoutMs`）。
+  - 在用户/系统作用域的 `serve.autofixPr` 下新增 `audit` 配置块（工作区覆盖出于仓库信任安全被严格屏蔽，含 `enabled`、`modelServiceId`、`fallbackModelServiceIds`、`reasoningEffort`、`openEndedCleanRounds`、`maxAuditRounds`、`adversarial`、`maxConcurrentAudits`、`auditTimeoutMs`）。
   - 在自动修复推送产生新 `headSha` 且无活跃代码 CI 红灯或冲突后，自动驱动独立只读审计流水线：先执行无方向盲审，直到连续达到 `openEndedCleanRounds` 轮干净（默认 `2`，总轮次上限 `maxAuditRounds` 默认 `5`），随后执行对抗红队审计。
-  - 每次审计均通过 `startupConfig: { modelServiceId, reasoningEffort }` 拉起独立只读会话（默认锁 `reasoningEffort: "max"` 及运维配置模型，如 `deepseek-v4.1-flash-1217`），在 HTTP 403 额度耗尽、429 限流或模型未注册时沿 `fallbackModelServiceIds` 显式降级切换。
+  - 每次审计均通过 `startupConfig: { modelServiceId, reasoningEffort }` 拉起独立只读会话（默认显式设置 `reasoningEffort: "max"` 及用户配置的首选模型），在 HTTP 403 额度耗尽、429 限流或模型未注册时沿 `fallbackModelServiceIds` 显式降级切换。
   - 严格解析结构化结论块（`VERDICT: CLEAN` vs `VERDICT: FINDINGS`）：遇到 `FINDINGS` 自动将核实过的 `file:line` 发现回流原 PR 会话排入修复轮次并重置连续干净轮数；遇到 `CLEAN` 将 `auditedHeadSha` 持久化至 `PrWatchState.audit`，避免同一 head 重复审计；达到 `maxAuditRounds` 仍未收敛时标为 `needs_human` 并停止循环。
 - **Slice 6（及时信号覆盖、CI 噪声过滤与热点文件防撞闸门）：**
   - 在不破坏线协议省略语义的前提下，结合 `commentsObservedAt` 新鲜度区分“观测为 0”与“未知/未观测”，使 `0 -> 1` 首次评审线程稳定触发 `review_change`。
@@ -92,34 +92,32 @@ Watch and Fix Slices 1–4 已在 Daemon 侧落地了集中式 PR Watch 调度�
  [在 Web Shell 进入人工合并决策视图]
 ```
 
-### 3.2 仅限运维/用户层的配置契约（`serve.autofixPr.audit`）
+### 3.2 用户/系统配置契约（`serve.autofixPr.audit`）
 
-所有配置项定义在 `packages/settings/src/config/serve-autofix-pr-schema.ts` 的 `serve.autofixPr.audit` 块中（仅限运维/用户作用域，经 `WORKSPACE_RESTRICTED_SETTINGS` 与 `fast-path-settings.ts` 屏蔽工作区覆盖）。
+所有配置项定义在 `packages/settings/src/config/serve-autofix-pr-schema.ts` 的 `serve.autofixPr.audit` 块中（仅从用户/系统配置作用域读取，经 `WORKSPACE_RESTRICTED_SETTINGS` 与 `fast-path-settings.ts` 屏蔽仓库级工作区覆盖，防止不可信 PR 篡改审计策略）。
 
-| 配置键                                          | 类型     | 默认值   | 合法约束                               | 说明                                                                                                                             |
-| ----------------------------------------------- | -------- | -------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `serve.autofixPr.audit.enabled`                 | boolean  | `false`  | `true \| false`                        | 保守默认关闭。开启且 `centralDriver: true` 时，修复推送新 head 自动进入多轮无方向 + 对抗审计流水线。                             |
-| `serve.autofixPr.audit.modelServiceId`          | string   | `""`     | `<= 256` 字符，无控制字符              | 独立审计会话首选模型服务 ID（例如 `deepseek-v4.1-flash-1217(openai)` 或 `deepseek-v4.1-flash-1217`）。为空时沿用工作区默认模型。 |
-| `serve.autofixPr.audit.fallbackModelServiceIds` | string[] | `[]`     | 最多 `8` 项，每项 `<= 256` 字符        | 遇到 HTTP 403 额度耗尽、HTTP 429 限流或模型未注册时按序尝试的备用模型/渠道列表。                                                 |
-| `serve.autofixPr.audit.reasoningEffort`         | enum     | `'max'`  | `'low' \| 'medium' \| 'high' \| 'max'` | 传给每个独立审计会话的显式 `startupConfig.reasoningEffort`。                                                                     |
-| `serve.autofixPr.audit.openEndedCleanRounds`    | integer  | `2`      | `1..5`                                 | 进入对抗审计前必须连续通过的无方向审计干净轮数。                                                                                 |
-| `serve.autofixPr.audit.maxAuditRounds`          | integer  | `5`      | `1..10`                                | 单轮 PR 修复周期的审计总轮次硬上限，超限未收敛即升级为 `needs_human`。                                                           |
-| `serve.autofixPr.audit.adversarial`             | boolean  | `true`   | `true \| false`                        | 连续无方向审计干净后是否执行对抗红队审计。                                                                                       |
-| `serve.autofixPr.audit.maxConcurrentAudits`     | integer  | `2`      | `1..8`                                 | 只读审计会话的独立并发上限，避免廉价审计挤占重型构建/测试修复槽位。                                                              |
-| `serve.autofixPr.audit.auditTimeoutMs`          | integer  | `900000` | `60000..3600000`                       | 单轮审计超时上限（默认 15 分钟）。                                                                                               |
+| 配置键                                          | 类型     | 默认值   | 合法约束                                                                 | 说明                                                                                                  |
+| ----------------------------------------------- | -------- | -------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `serve.autofixPr.audit.enabled`                 | boolean  | `false`  | `true \| false`                                                          | 保守默认关闭。开启且 `centralDriver: true` 时，修复推送新 head 自动进入多轮无方向 + 对抗审计流水线。  |
+| `serve.autofixPr.audit.modelServiceId`          | string   | `""`     | `<= 256` 字符，无控制字符                                                | 独立审计会话首选模型服务 ID（如 `<model>(<provider>)` 或裸 `<model>`）。为空时沿用工作区默认模型。    |
+| `serve.autofixPr.audit.fallbackModelServiceIds` | string[] | `[]`     | 最多 `8` 项，每项 `<= 256` 字符                                          | 遇到 HTTP 403 额度耗尽、HTTP 429 限流或模型未注册时按序尝试的备用模型/渠道列表。                      |
+| `serve.autofixPr.audit.reasoningEffort`         | enum     | `'max'`  | `'low' \| 'medium' \| 'high' \| 'xhigh' \| 'max' \| 'default' \| 'none'` | 传给每个独立审计会话的显式 `startupConfig.reasoningEffort`（当模型支持档位更窄时自动平滑钳位/降级）。 |
+| `serve.autofixPr.audit.openEndedCleanRounds`    | integer  | `2`      | `1..5`                                                                   | 进入对抗审计前必须连续通过的无方向审计干净轮数。                                                      |
+| `serve.autofixPr.audit.maxAuditRounds`          | integer  | `5`      | `1..10`                                                                  | 单轮 PR 修复周期的审计总轮次硬上限，超限未收敛即升级为 `needs_human`。                                |
+| `serve.autofixPr.audit.adversarial`             | boolean  | `true`   | `true \| false`                                                          | 连续无方向审计干净后是否执行对抗红队审计。                                                            |
+| `serve.autofixPr.audit.maxConcurrentAudits`     | integer  | `2`      | `1..8`                                                                   | 只读审计会话的独立并发上限，避免审计挤占重型构建/测试修复槽位。                                       |
+| `serve.autofixPr.audit.auditTimeoutMs`          | integer  | `900000` | `60000..3600000`                                                         | 单轮审计超时上限（默认 15 分钟）。                                                                    |
 
 ### 3.3 持久化审计状态契约（`pr-watch-store.ts` 中的 `PrWatchState.audit`）
 
 ```ts
 export type PrWatchAuditPhase =
   | 'idle'
-  | 'queued'
   | 'open_ended'
   | 'adversarial'
-  | 'findings_dispatched'
   | 'clean'
-  | 'needs_human'
-  | 'error';
+  | 'findings_queued'
+  | 'needs_human';
 
 export interface PrWatchAuditState {
   phase: PrWatchAuditPhase;
@@ -127,34 +125,36 @@ export interface PrWatchAuditState {
   auditedHeadSha?: string;
   openEndedCleanRounds: number;
   totalRounds: number;
-  adversarialPassed: boolean;
-  auditSessionId?: string;
-  modelServiceId?: string;
-  reasoningEffort?: 'low' | 'medium' | 'high' | 'max';
   lastVerdict?: 'clean' | 'findings' | 'inconclusive';
-  lastFindingsSummary?: string;
-  updatedAt: string;
+  lastModelServiceId?: string;
+  lastReasoningEffort?: string;
+  lastSummary?: string;
+  updatedAt?: string;
 }
 ```
 
-- 读写时严格校验字段类型与长度上限（`lastFindingsSummary` 截断至 `<= 1000` 字符）。
+- 读写时严格校验字段类型与长度上限（`lastSummary` 净化并截断至 `<= 512` 字符、`lastModelServiceId` `<= 256` 字符、SHA `<= 128` 字符、禁止控制字符）。
 - Daemon 重启后，无活跃 runner 的非终态 `open_ended` / `adversarial` 记录在下一轮 drain tick 自动安全恢复；与当前 `headSha` 一致的 `clean` 记录严格幂等，绝不重复触发。
-- 任意新 `headSha` 都会重置该 head 的 `openEndedCleanRounds`（归 `0`）与 `adversarialPassed`（`false`），同时保留历史 `auditedHeadSha` 供比对。
+- 任意新 `headSha` 都会重置该 head 的 `openEndedCleanRounds`（归 `0`），同时保留历史 `auditedHeadSha` 供比对。
 
 ### 3.4 结构化审计结论协议
 
-每个独立审计会话均为只读审阅（提示词明确禁止改写源码、提交或推送）。其最终输出必须包含机器可解析的结论块：
+每个独立审计会话均运行在严格只读模式（`ApprovalMode.PLAN`，提示词同时禁止修改文件、提交、推送或发表 GitHub 评论）。其最终输出必须包含且仅包含一个机器可解析的结论块：
 
 ```text
+AUDIT_RESULT_BEGIN
 VERDICT: CLEAN | FINDINGS
-PR: <number>
-HEAD: <40-hex-sha>
-STAGE: open_ended | adversarial
-FINDINGS_COUNT: <integer>
+PR: <owner/repo>#<number>
+HEAD: <full-head-sha>
+SEVERITY: NONE | LOW | MEDIUM | HIGH | CRITICAL
+SUMMARY: <single-line summary, <= 400 chars>
+FINDINGS:
+- [<file>:<line>] <concise actionable finding>
+AUDIT_RESULT_END
 ```
 
-- 若 `VERDICT` 缺失、格式非法或 `HEAD` 与当前审计的 `targetHeadSha` 不一致，解析器返回 `inconclusive`（绝不静默当成 `CLEAN`）。若因瞬时模型/渠道异常导致 `inconclusive`，允许切备用渠道重试 1 次，否则记入 `phase: 'error'` / `needs_human`。
-- 解析为 `VERDICT: FINDINGS` 时，提取有界发现摘要（`<= 4000` 字符并净化），通过 `AutofixConcurrencyGate` 向归属 PR 会话排入高优先级修复轮次（`reason: 'audit_findings'`），递增 `totalRounds` 并将 `openEndedCleanRounds` 归 `0`。
+- 若起止标记缺失/重复、字段畸形、`PR` 不匹配、`HEAD` 与当前审计的完整 `targetHeadSha` 不一致，或 `CLEAN` 与 `SEVERITY`/非空 `FINDINGS` 自相矛盾，解析器一律返回 `inconclusive`（绝不误判 `CLEAN`）。
+- 解析为 `VERDICT: FINDINGS` 时，提取有界净化发现摘要（`<= 2048` 字符），通过 `AutofixConcurrencyGate` 向归属 PR 会话排入修复轮次（`reason: 'audit_findings'`），递增 `totalRounds` 并将 `openEndedCleanRounds` 归 `0`。
 - `open_ended` 输出 `CLEAN` 时递增 `openEndedCleanRounds`；达到 `config.openEndedCleanRounds` 后推进至 `adversarial`（开启时），或直接转入 `clean` 并落盘 `auditedHeadSha = targetHeadSha`。
 
 ### 3.5 信号过滤与及时观测契约（Slice 6）
@@ -224,7 +224,7 @@ export interface AutofixFleetCollisionGroupSummary {
   - **请求体：** `{ workspaceCwd?: string; workspaceId?: string; sessionId: string; prKey: string; prUrl?: string; headSha?: string; force?: boolean }`。
   - **响应：** `202` `{ ok: true, status: 'started' | 'queued' | 'already_running' | 'already_clean', auditSessionId?: string, prKey }`（旧版 Daemon 返回 `404`/`501` 时 Web Shell 静默降级）。
 - **Web Shell 决策视图升级（`watch-fleet-model.ts` + `AutofixPrFleetBar.tsx` + `AutofixPrWatchesDialog.tsx`）：**
-  - 新增 `auditing` 筛选桶与语义徽章：`Auditing (Open-ended N/M)`、`Adversarial Audit`、`Audited ✓`、`Audit Findings`，并展示紧凑的模型/effort 标签（如 `deepseek-v4.1-flash-1217 · max`）与审计会话直达链接。
+  - 新增 `auditing` 筛选桶与语义徽章：`Auditing (Open-ended N/M)`、`Adversarial Audit`、`Audited ✓`、`Audit Findings`，并展示紧凑的模型/effort 标签（如 `<model> · max`）与审计会话直达链接。
   - 当后端支持 `POST /autofix-pr/fleet/audit` 时提供移动端友好（渲染盒高度 >= 44px）的 **Re-audit** 按钮；不支持（`404`/`405`/`501`）时静默隐藏。
   - 保持 `ready_to_merge` 判定保守：若当前 `headSha` 的审计状态为 `findings_dispatched` 或 `needs_human`，归入 `fixing` / `needs_human` 而非 `ready_to_merge`。
 
@@ -246,7 +246,7 @@ export interface AutofixFleetCollisionGroupSummary {
 
 ## 5. 安全、信任边界与工程约束
 
-1. **仅限运维/用户层配置：** `serve.autofixPr.audit.*` 在工作区层严格屏蔽，不可信仓库绝不能注入审计提示词、篡改模型/渠道或抬高 `maxConcurrentAudits`。
+1. **用户/系统配置作用域：** `serve.autofixPr.audit.*` 在仓库级工作区层严格屏蔽，不可信仓库绝不能注入审计提示词、篡改模型/渠道或抬高 `maxConcurrentAudits`。
 2. **`packages/cli/src/serve/**`严禁裸读`process.env`：** 所有新建 serve 模块均通过依赖注入接收 `env`，满足 `process-env-guard.test.ts`。
 3. **Fail-closed 工作区隔离：** 独立审计会话创建与 `POST /autofix-pr/fleet/audit` 严格按工作区 ID/cwd 解析目标运行时并断言 `runtime.trusted` 与 `runtime.generationGuard.assertOpen()`；unknown、untrusted、draining、removed 状态一律拒绝，绝不回退 `registry.primary`。
 4. **只读审计隔离：** 审计会话只读审阅 diff 与源码，绝不执行 `git commit`、`git push`、`gh pr merge` 或修改归属 PR 的 worktree；所有代码修复统一通过归属 PR 会话的正常修复流程完成。
@@ -261,7 +261,7 @@ export interface AutofixFleetCollisionGroupSummary {
 
 - **Slice 5：**
   1. Schema 与配置解析完整覆盖 `serve.autofixPr.audit.*` 默认值、边界钳位/告警与工作区屏蔽。
-  2. 模型路由器能精确解析 `modelServiceId`（如 `deepseek-v4.1-flash-1217(openai)`）并注入 `reasoningEffort: 'max'`，在 403/429/模型未注册时沿 `fallbackModelServiceIds` 自动降级，耗尽时显式上报错误/降级遥测。
+  2. 模型路由器能精确解析 `modelServiceId`（带渠道后缀 `<model>(<provider>)` 或裸 `<model>`）并注入 `reasoningEffort: 'max'`，在 403/429/模型未注册时沿 `fallbackModelServiceIds` 自动降级，耗尽时显式上报错误/降级遥测。
   3. 审计状态机严格满足：`open_ended` 连续 `openEndedCleanRounds`（默认 2）轮 `CLEAN` 后才进入 `adversarial`；任一阶段 `FINDINGS` 自动将发现回流归属会话排入修复并重置干净轮数；超 `maxAuditRounds` 升级为 `needs_human`；`CLEAN` 落盘 `auditedHeadSha` 且对同一 head 幂等静默；缺失/畸形结论归类为 `inconclusive` 绝不误判 `CLEAN`。
   4. Daemon 重启后非终态审计可安全恢复，不丢失既有 `auditedHeadSha` 且不重复触发已完成审计。
 - **Slice 6：**

@@ -17,7 +17,7 @@ import type {
 import { AUTOFIX_PR_AUDIT_MAX_FALLBACK_MODELS } from './pr-watch-config.js';
 
 export interface AuditAvailableModel {
-  /** Canonical ACP modelServiceId, e.g. `deepseek-v4.1-flash-1217(openai)`. */
+  /** Canonical ACP modelServiceId, e.g. `<model>(<provider>)`. */
   readonly modelServiceId: string;
   /** Supported reasoning effort tiers when known from workspace discovery. */
   readonly reasoningEfforts?: readonly ReasoningEffort[];
@@ -156,9 +156,7 @@ export function extractBaseModelId(value: string): string {
 
 /**
  * Matches a configured audit model identifier (either exact ACP
- * `modelId(provider)` such as `deepseek-v4.1-flash-1217(openai)` or a bare
- * model ID such as `deepseek-v4.1-flash-1217`) against discovered available
- * models.
+ * `modelId(provider)` or a bare model ID) against discovered available models.
  *
  * When a provider qualifier `(provider)` is present, a mismatched provider is
  * treated as `model_not_registered` rather than silently rerouting to another
