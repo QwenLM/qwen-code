@@ -3459,10 +3459,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تغيير الوضع أو تأكيد الخطة معلق. حاول مرة أخرى عند انتهائه.',
   'mode.nextPromptShort': 'في الطلب التالي',
   'mode.nextPromptHint': 'يُطبّق في الطلب التالي',
-  'mode.autoApproved': (v) =>
-    v?.['tool']
-      ? `تمت الموافقة تلقائيًا: ${v['tool']}`
-      : 'تمت الموافقة تلقائيًا على استدعاء الأداة المعلق بتبديل الوضع.',
   'mode.auto-edit': 'قبول التعديلات تلقائيًا',
   'mode.auto-edit.desc': 'الموافقة التلقائية على عمليات قراءة/كتابة الملفات',
   'mode.default': 'الوضع الافتراضي',

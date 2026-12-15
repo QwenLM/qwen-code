@@ -3934,10 +3934,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mode.changePending': '模式切換或計劃確認尚未完成，請稍後重試。',
   'mode.nextPromptShort': '下次提問生效',
   'mode.nextPromptHint': '將在下次提問時生效',
-  'mode.autoApproved': ((v) =>
-    v?.tool
-      ? `已自動批准：${v.tool}`
-      : '切換模式後自動批准了待處理的工具呼叫。') as MessageValue,
   'mode.auto-edit': '自動編輯',
   'mode.auto-edit.desc': '自動批准檔案讀寫操作',
   'mode.default': '預設模式',

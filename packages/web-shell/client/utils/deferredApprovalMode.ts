@@ -20,10 +20,9 @@ export interface StagedApprovalMode {
 export function getApprovalModeStorageKey(
   sessionId: string | undefined,
   workspaceCwd: string | undefined,
-  draftScope?: string,
 ): string {
   if (sessionId) return `session:${workspaceCwd ?? ''}\0${sessionId}`;
-  return `draft:${draftScope ?? workspaceCwd ?? ''}`;
+  return `draft:${workspaceCwd ?? ''}`;
 }
 
 /**

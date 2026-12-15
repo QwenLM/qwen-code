@@ -43,7 +43,7 @@ import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-me
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
-import type { Messages, MessageValue } from './i18n.js';
+import type { Messages } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
 
 /**
@@ -3965,10 +3965,6 @@ export const ZH: Messages = {
   'mode.changePending': '模式切换或计划确认尚未完成，请稍后重试。',
   'mode.nextPromptShort': '下次提问生效',
   'mode.nextPromptHint': '将在下次提问时生效',
-  'mode.autoApproved': ((v) =>
-    v?.tool
-      ? `已自动批准：${v.tool}`
-      : '切换模式后自动批准了待处理的工具调用。') as MessageValue,
   'mode.auto-edit': '自动编辑',
   'mode.auto-edit.desc': '自动批准文件读写操作',
   'mode.default': '默认模式',
