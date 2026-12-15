@@ -12614,7 +12614,6 @@ export function App({
       const kept = result.kept;
       const reconciledIntents =
         splitIntentRef.current?.(requested, kept) ?? kept;
-      // Keep unclassified proposals for admission; mount only accepted panes.
       const accepted = new Set(requested);
       const paneSessionIds = reconciledIntents.filter((id) => accepted.has(id));
       setSplitSessionIds((previous) =>
@@ -27340,6 +27339,7 @@ export function App({
       workspace.capabilities?.workspaces || lockedWorkspaceCapability
         ? ordinaryWorkspaces
         : undefined,
+    sessionAdapter,
     sessionWorkflowEnabled,
   };
 
@@ -29876,7 +29876,6 @@ export function App({
                       <SplitView
                         {...embeddedChatPaneProps}
                         sessionIds={splitSessionIds}
-                        sessionAdapter={sessionAdapter}
                         showSessionDetails={
                           (sidebarOptions.sessionActions?.items ??
                             DEFAULT_SESSION_ACTION_ITEMS).includes('details')
@@ -29901,12 +29900,7 @@ export function App({
                           ) : undefined
                         }
                         renderPaneHeaderActions={resolvedPaneHeaderActions}
-                        workspaces={
-                          workspace.capabilities?.workspaces ||
-                          lockedWorkspaceCapability
-                            ? ordinaryWorkspaces
-                            : undefined
-                        }
+                        workspaces={embeddedChatPaneProps.voiceWorkspaces}
                         {...splitBridge.paneProps}
                       />
                     </McpAppVisibilityContext.Provider>
