@@ -162,7 +162,6 @@ jobs:
             qwen-managed-agent-runtime-static
             qwen-managed-agent-server
             qwen-managed-agent-verification
-            qwen-managed-agent-example
             qwen-managed-agent-spring-boot-starter
             acp-sdk
           )
