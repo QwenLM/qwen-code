@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  MAX_SLOW_CASES_PER_FILE,
+  SLOW_CASE_SECONDS,
+  SLOW_FILE_SECONDS,
+  discoverJunitFiles,
+  evaluateDurations,
+  fetchChangedFiles,
+  parseJunitXml,
+  renderAnnotations,
+  renderSummary,
+  resolveSuitePath,
+} from './check-test-duration.mjs';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+
+test('resolveSuitePath maps Vitest suite names to repo-relative POSIX paths', () => {
+  assert.equal(
+    resolveSuitePath('src/ide/ide-client.test.ts', 'packages/core/junit.xml'),
+    'packages/core/src/ide/ide-client.test.ts',
+  );
+  assert.equal(
+    resolveSuitePath(
+      'src/ChannelBase.test.ts',
+      'packages/channels/base/junit.xml',
+    ),
+    'packages/channels/base/src/ChannelBase.test.ts',
+  );
+  assert.equal(
+    resolveSuitePath(
+      'packages/cli/src/serve/server.test.ts',
+      'packages/cli/junit.xml',
+    ),
+    'packages/cli/src/serve/server.test.ts',
+  );
+});
+
+test('parseJunitXml parses suites, slow cases, skipped cases, and truncated tails safely', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="4" failures="0" errors="0" time="18.5">
+  <testsuite name="src/serve/slow.test.ts" tests="3" failures="0" errors="0" skipped="1" time="16.25">
+    <testcase classname="src/serve/slow.test.ts" name="fast case" time="0.12" />
+    <testcase classname="src/serve/slow.test.ts" name="slow &amp; heavy &gt; case" time="4.50"></testcase>
+    <testcase classname="src/serve/slow.test.ts" name="skipped slow" time="9.99"><skipped/></testcase>
+  </testsuite>
+  <testsuite name="src/serve/truncated.test.ts" tests="1" time="2.25">
+    <testcase classname="src/serve/truncated.test.ts" name="still intact" time="3.40"></testcase>
+    <testcase classname="src/serve/truncated.test.ts" name="cut off mid-ta`;
+
+  const suites = parseJunitXml(xml, 'packages/cli/junit.xml');
+  assert.equal(suites.length, 2);
+  assert.deepEqual(suites[0], {
+    path: 'packages/cli/src/serve/slow.test.ts',
+    timeSec: 16.25,
+    tests: 3,
+    skipped: 1,
+    slowCases: [{ name: 'slow & heavy > case', timeSec: 4.5 }],
+  });
+  assert.deepEqual(suites[1], {
+    path: 'packages/cli/src/serve/truncated.test.ts',
+    timeSec: 2.25,
+    tests: 1,
+    skipped: 0,
+    slowCases: [{ name: 'still intact', timeSec: 3.4 }],
+  });
+});
+
+test('evaluateDurations filters warnings to PR-touched files while keeping shard top slowest', () => {
+  const suites = [
+    {
+      path: 'packages/cli/src/serve/legacy-monolith.test.ts',
+      timeSec: 90.0,
+      tests: 500,
+      skipped: 0,
+      slowCases: [{ name: 'legacy slow', timeSec: 12.0 }],
+    },
+    {
+      path: 'packages/cli/src/serve/pr-slow.test.ts',
+      timeSec: SLOW_FILE_SECONDS + 1.5,
+      tests: 10,
+      skipped: 0,
+      slowCases: [
+        { name: 'case 1', timeSec: SLOW_CASE_SECONDS + 2.0 },
+        { name: 'case 2', timeSec: SLOW_CASE_SECONDS + 1.5 },
+        { name: 'case 3', timeSec: SLOW_CASE_SECONDS + 1.0 },
+        { name: 'case 4', timeSec: SLOW_CASE_SECONDS + 0.5 },
+      ],
+    },
+    {
+      path: 'packages/core/src/ide/pr-fast.test.ts',
+      timeSec: 0.42,
+      tests: 12,
+      skipped: 0,
+      slowCases: [],
+    },
+  ];
+
+  const report = evaluateDurations(suites, [
+    'packages/cli/src/serve/pr-slow.test.ts',
+    'packages/core/src/ide/pr-fast.test.ts',
+  ]);
+
+  assert.equal(report.totalSuites, 3);
+  assert.deepEqual(
+    report.prSuites.map((s) => s.path),
+    [
+      'packages/cli/src/serve/pr-slow.test.ts',
+      'packages/core/src/ide/pr-fast.test.ts',
+    ],
+  );
+  assert.equal(
+    report.topSlowest[0].path,
+    'packages/cli/src/serve/legacy-monolith.test.ts',
+  );
+
+  const annotations = renderAnnotations(report);
+  // 1 slow-file warning + capped MAX_SLOW_CASES_PER_FILE slow-case warnings;
+  // untouched legacy-monolith.test.ts must NOT produce annotations.
+  assert.equal(annotations.length, 1 + MAX_SLOW_CASES_PER_FILE);
+  assert.match(
+    annotations[0],
+    /^::warning file=packages\/cli\/src\/serve\/pr-slow\.test\.ts,line=1,title=Slow test file::/,
+  );
+  assert.ok(
+    annotations.every((a) => !a.includes('legacy-monolith.test.ts')),
+    'untouched files must not emit PR annotations',
+  );
+
+  const summary = renderSummary(report, { shard: '1' });
+  assert.match(summary, /### Test duration \(shard 1\)/);
+  assert.match(summary, /\| `packages\/cli\/src\/serve\/pr-slow\.test\.ts` \|/);
+  assert.match(summary, /Slowest 3 test files in this shard/);
+  assert.match(summary, /legacy-monolith\.test\.ts/);
+});
+
+test('discoverJunitFiles finds expected workspace junit.xml paths without traversing node_modules', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'check-test-duration-'));
+  try {
+    mkdirSync(join(dir, 'packages/core'), { recursive: true });
+    mkdirSync(join(dir, 'packages/channels/base'), { recursive: true });
+    mkdirSync(join(dir, 'packages/cua-driver/typescript'), { recursive: true });
+    mkdirSync(join(dir, 'packages/core/node_modules/nested'), {
+      recursive: true,
+    });
+    writeFileSync(join(dir, 'packages/core/junit.xml'), '<testsuites/>');
+    writeFileSync(
+      join(dir, 'packages/channels/base/junit.xml'),
+      '<testsuites/>',
+    );
+    writeFileSync(
+      join(dir, 'packages/cua-driver/typescript/junit.xml'),
+      '<testsuites/>',
+    );
+    writeFileSync(
+      join(dir, 'packages/core/node_modules/nested/junit.xml'),
+      '<testsuites/>',
+    );
+
+    assert.deepEqual(discoverJunitFiles(dir), [
+      'packages/channels/base/junit.xml',
+      'packages/core/junit.xml',
+      'packages/cua-driver/typescript/junit.xml',
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fetchChangedFiles paginates and skips removed files', async () => {
+  const pages = [];
+  const files = await fetchChangedFiles({
+    fetchJson: async (path) => {
+      pages.push(path);
+      return [
+        { filename: 'packages/core/src/a.test.ts', status: 'modified' },
+        { filename: 'packages/core/src/deleted.test.ts', status: 'removed' },
+      ];
+    },
+    repo: 'QwenLM/qwen-code',
+    prNumber: '123',
+  });
+  assert.deepEqual(pages, [
+    '/repos/QwenLM/qwen-code/pulls/123/files?per_page=100&page=1',
+  ]);
+  assert.deepEqual(files, ['packages/core/src/a.test.ts']);
+});
+
+test('ci.yml wires Report PR test durations in test job and registers test in HELPER_TESTS', () => {
+  const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+  const jobStart = ci.indexOf('\n  test:');
+  const jobEnd = ci.indexOf('\n  test_ubuntu:', jobStart);
+  assert.ok(jobStart > 0 && jobEnd > jobStart, 'test job not found');
+  const job = ci.slice(jobStart, jobEnd);
+
+  const stepIdx = job.indexOf("- name: 'Report PR test durations'");
+  const uploadIdx = job.indexOf("- name: 'Upload Test Results Artifact'");
+  assert.ok(stepIdx > 0 && stepIdx < uploadIdx);
+
+  const stepBlock = job.slice(
+    stepIdx,
+    job.indexOf('\n      - name:', stepIdx + 1),
+  );
+  assert.match(stepBlock, /^ {8}continue-on-error: true$/m);
+  assert.ok(stepBlock.includes('node .github/scripts/check-test-duration.mjs'));
+  assert.match(
+    stepBlock,
+    /^ {10}GITHUB_TOKEN: '\$\{\{ secrets\.GITHUB_TOKEN \}\}'$/m,
+  );
+  assert.match(
+    stepBlock,
+    /^ {10}PR_NUMBER: '\$\{\{ github\.event\.pull_request\.number \}\}'$/m,
+  );
+  assert.match(stepBlock, /^ {10}SHARD: '\$\{\{ matrix\.shard \}\}'$/m);
+
+  for (const list of ['HELPER_TESTS_DEP_FREE', 'HELPER_TESTS']) {
+    const line = ci.split('\n').find((l) => l.trim().startsWith(`${list}:`));
+    assert.ok(
+      line?.includes('.github/scripts/check-test-duration.test.mjs'),
+      `${list} must run this test`,
+    );
+  }
+});
