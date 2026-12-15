@@ -12,12 +12,12 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
+import type { SessionListItem } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  compareSessionStorageOrder,
   SessionService,
-  Storage,
-  type SessionListItem,
-} from '@qwen-code/qwen-code-core';
-import { compareSessionStorageOrder } from '@qwen-code/qwen-code-core/services/sessionService.js';
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   clearPersistedSessionListCacheForTest,
   invalidateWorkspaceSessionListCache,

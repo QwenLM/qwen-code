@@ -181,6 +181,10 @@ import {
 import { writeClipboardText } from '../../utils/clipboard';
 import { isDesktopShell, isExternalOpenUrl } from '../../utils/externalOpen';
 import {
+  resolveDefaultFooterItems,
+  type WebShellSidebarFooterItem,
+} from './footerDefaults';
+import {
   useSessionPrRefreshFactory,
   resolveSessionPrWorkspaceScope,
   type SessionPrWorkspaceScope,
@@ -471,18 +475,7 @@ interface OptimisticPinEntry {
   rpcSettled: boolean;
 }
 
-export type WebShellSidebarFooterItem =
-  | 'settings'
-  | 'update'
-  | 'version'
-  | 'theme'
-  | 'sessionsOverview'
-  | 'workspacesOverview'
-  | 'splitView'
-  | 'daemonStatus'
-  | 'localFiles'
-  | 'desktopRelay'
-  | 'collapse';
+export type { WebShellSidebarFooterItem } from './footerDefaults';
 
 export interface WebShellSidebarBranding {
   /** Replace the complete top branding row. */
@@ -501,6 +494,7 @@ export interface WebShellSidebarLockedWorkspace {
 
 export type WebShellSidebarPrimaryNavItem =
   | 'newTask'
+  | 'liveMonitor'
   | 'agents'
   | 'plugins'
   | 'channels'
@@ -604,31 +598,18 @@ export interface WebShellSidebarFooterOptions {
   render?: () => ReactNode;
 }
 
-export const DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] = [
-  'settings',
-  'update',
-  'version',
-  'theme',
-  'sessionsOverview',
-  'splitView',
-  'daemonStatus',
-  'localFiles',
-  'desktopRelay',
-  'collapse',
-];
-
-// The desktop shell always spawns its own loopback daemon, whose regular tools
-// already reach the local disk and desktop, so neither bridge has anything to
-// add there — and on WebKit webviews the local-files one could only ever render
-// a dead entry. An explicit `footer.items` still wins, so both stay reachable.
-export const DESKTOP_DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] =
-  DEFAULT_FOOTER_ITEMS.filter(
-    (item) => item !== 'localFiles' && item !== 'desktopRelay',
-  );
+// The footer defaults and their platform-aware resolver live in a helper module
+// so this file stays under its size-ratchet ceiling; re-exported for callers
+// that import them from the sidebar.
+export {
+  DEFAULT_FOOTER_ITEMS,
+  resolveDefaultFooterItems,
+} from './footerDefaults';
 
 export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[] =
   [
     'newTask',
+    'liveMonitor',
     'agents',
     'plugins',
     'channels',
@@ -719,6 +700,7 @@ interface WebShellSidebarProps {
    * not advertise `workspace_artifact_library`. */
   onOpenArtifacts?: () => void;
   onOpenSessions: () => void;
+  onOpenLiveMonitor?: () => void;
   /**
    * Whether to offer the Session Overview entry point. The table handles
    * narrow widths, so the entry point can be offered at every viewport size.
@@ -1266,6 +1248,7 @@ export function WebShellSidebar({
   onOpenGoals,
   onOpenArtifacts,
   onOpenSessions,
+  onOpenLiveMonitor,
   canOpenSessionsOverview,
   onOpenWorkspacesOverview,
   onOpenSplitView,
@@ -1405,12 +1388,7 @@ export function WebShellSidebar({
   const footerItems = useMemo(
     () =>
       new Set(
-        footer === false
-          ? []
-          : (footer?.items ??
-            (isDesktopShell()
-              ? DESKTOP_DEFAULT_FOOTER_ITEMS
-              : DEFAULT_FOOTER_ITEMS)),
+        footer === false ? [] : (footer?.items ?? resolveDefaultFooterItems()),
       ),
     [footer],
   );
@@ -1443,7 +1421,8 @@ export function WebShellSidebar({
     connection.capabilities?.features?.includes('daemon_update');
   const hasScrollingPrimaryNav =
     (projectFeaturesEnabled &&
-      (primaryNavItems.has('plugins') ||
+      ((primaryNavItems.has('liveMonitor') && Boolean(onOpenLiveMonitor)) ||
+        primaryNavItems.has('plugins') ||
         (primaryNavItems.has('agents') && Boolean(onOpenAgents)) ||
         primaryNavItems.has('channels') ||
         (primaryNavItems.has('channelEvents') &&
@@ -2753,15 +2732,29 @@ export function WebShellSidebar({
     pendingRecentCreation,
   ]);
   const [catalogChangeToken, setCatalogChangeToken] = useState(0);
+  const dirtyCatalogWorkspacesRef = useRef<Set<string>>(new Set());
+  const consumeLiveStateDirtyWorkspaces = useCallback(() => {
+    if (dirtyCatalogWorkspacesRef.current.size === 0) return undefined;
+    const dirty = new Set(dirtyCatalogWorkspacesRef.current);
+    dirtyCatalogWorkspacesRef.current.clear();
+    return dirty;
+  }, []);
   const liveStateGroupCatalogs = useWorkspaceSessionLiveState(
     workspace.client,
     {
       enabled: workspaceSessionLiveStateEnabled,
       batchEnabled: workspaceSessionLiveStateBatchSupported,
+      maxBatchWorkspaces:
+        workspace.capabilities?.limits?.maxSessionLiveStateBatchWorkspaces,
       pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
       workspaceCwds: liveStateWorkspaceCwds,
       groupWorkspaceCwds: liveStateGroupWorkspaceCwds,
-      onCatalogVersionChange: () => setCatalogChangeToken((count) => count + 1),
+      onCatalogVersionChange: (workspaceCwd) => {
+        if (workspaceCwd) {
+          dirtyCatalogWorkspacesRef.current.add(workspaceCwd);
+        }
+        setCatalogChangeToken((count) => count + 1);
+      },
     },
   );
   const primaryLiveStateGroupCatalog = primaryWorkspaceCwd
@@ -7042,15 +7035,6 @@ export function WebShellSidebar({
         hasGoalMarker && session.goal ? (
           <SessionGoalMarker goal={session.goal} />
         ) : null;
-      // The badge is a click target of its own right before the meta slot, so
-      // its row keeps the slot at the hover actions' width instead of growing
-      // it on hover — growing slid `#N` left and put Pin where it had been.
-      // The stack marker sits in the same position, so it reserves too.
-      const reserveActionsWidth =
-        hasPrBadge ||
-        hasGoalMarker ||
-        Boolean(stackInfo) ||
-        Boolean(tree && tree.childCount > 0);
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
       const detailsReadOnly =
@@ -7433,6 +7417,17 @@ export function WebShellSidebar({
               branch: session.branch?.name,
             }
           : undefined;
+      // Interactive controls and structural pills right before the meta slot
+      // need the slot held at the hover actions' width at rest so hover reveal
+      // never slides them under the pointer. In detailed rows PR, goal, and
+      // stack badges move to the second line, leaving only the tree toggle
+      // adjacent to the slot.
+      const reserveActionsWidth = details
+        ? Boolean(tree && tree.childCount > 0)
+        : hasPrBadge ||
+          hasGoalMarker ||
+          Boolean(stackInfo) ||
+          Boolean(tree && tree.childCount > 0);
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({
@@ -8170,6 +8165,7 @@ export function WebShellSidebar({
           workspaceSessionsReloadToken
         }
         liveStateChangeToken={catalogChangeToken}
+        consumeLiveStateDirtyWorkspaces={consumeLiveStateDirtyWorkspaces}
         renderSession={(entry, ambiguousId) => {
           if (entry.workspaceCwd === undefined) {
             return adapter
@@ -8786,6 +8782,16 @@ export function WebShellSidebar({
       icon: <PanelsTopLeftIcon size={16} />,
       onClick: () => openNavigation(onOpenSessions),
     });
+  }
+  if (projectFeaturesEnabled && onOpenLiveMonitor) {
+    if (primaryNavItems.has('liveMonitor'))
+      primaryNavEntries.push({
+        key: 'monitor',
+        label: t('sidebar.liveMonitor'),
+        active: activePage === 'monitor',
+        icon: <LayoutGridIcon size={16} strokeWidth={1.2} />,
+        onClick: () => openNavigation(onOpenLiveMonitor),
+      });
   }
   if (projectFeaturesEnabled && onOpenAgents && primaryNavItems.has('agents')) {
     primaryNavEntries.push({

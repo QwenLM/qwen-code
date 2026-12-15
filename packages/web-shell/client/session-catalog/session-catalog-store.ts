@@ -2140,6 +2140,114 @@ export class SessionCatalogStore {
     }
   }
 
+  private isCompatibleWorkspaceEntry(
+    entry: CatalogEntry,
+    workspaceCwd: string,
+    options: DaemonSessionListPageOptions,
+  ): boolean {
+    if (entry.query.workspaceCwd !== workspaceCwd) return false;
+    const candidate = entry.query.options;
+    if (candidate.cursor !== undefined) return false;
+    if (
+      (candidate.archiveState ?? 'active') !==
+      (options.archiveState ?? 'active')
+    ) {
+      return false;
+    }
+    if ((candidate.group ?? null) !== (options.group ?? null)) return false;
+    if ((candidate.view ?? null) !== (options.view ?? null)) return false;
+    if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
+    if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
+      return false;
+    }
+    if ((candidate.sourceId ?? null) !== (options.sourceId ?? null)) {
+      return false;
+    }
+    if (
+      (candidate.parentSessionId ?? null) !== (options.parentSessionId ?? null)
+    ) {
+      return false;
+    }
+    if ((candidate.liveOnly ?? false) !== (options.liveOnly ?? false)) {
+      return false;
+    }
+    return (candidate.pageSize ?? 0) >= (options.pageSize ?? 0);
+  }
+
+  /**
+   * Returns a freshly committed page from a compatible workspace query when
+   * still within `maxAgeMs` and not invalidated, allowing multi-workspace
+   * surfaces like RecentSessions to avoid redundant same-second fetches.
+   */
+  getFreshWorkspacePage(
+    workspaceCwd: string,
+    options: DaemonSessionListPageOptions,
+    maxAgeMs: number,
+  ): DaemonSessionListPage | undefined {
+    const now = Date.now();
+    let bestPage: DaemonSessionListPage | undefined;
+    let bestUpdatedAt = -1;
+    for (const entry of this.entries.values()) {
+      if (!this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options)) {
+        continue;
+      }
+      const { snapshot } = entry;
+      if (
+        entry.invalidated ||
+        snapshot.stale ||
+        snapshot.error !== undefined ||
+        snapshot.page === undefined ||
+        snapshot.page.liveMergeFailed ||
+        snapshot.updatedAt === undefined ||
+        entry.acceptedRevision < entry.desiredRevision
+      ) {
+        continue;
+      }
+      const ageMs = now - snapshot.updatedAt;
+      if (ageMs < 0 || ageMs > maxAgeMs) continue;
+      if (snapshot.updatedAt > bestUpdatedAt) {
+        bestUpdatedAt = snapshot.updatedAt;
+        bestPage = snapshot.page;
+      }
+    }
+    return bestPage;
+  }
+
+  async getFreshOrInFlightWorkspacePage(
+    workspaceCwd: string,
+    options: DaemonSessionListPageOptions,
+    maxAgeMs: number,
+    signal?: AbortSignal,
+  ): Promise<DaemonSessionListPage | undefined> {
+    const fresh = this.getFreshWorkspacePage(workspaceCwd, options, maxAgeMs);
+    if (fresh !== undefined) return fresh;
+    let pending: Promise<void> | undefined;
+    for (const entry of this.entries.values()) {
+      if (!this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options)) {
+        continue;
+      }
+      if (entry.runningPromise !== undefined) {
+        pending = entry.runningPromise;
+        break;
+      }
+    }
+    if (!pending || signal?.aborted) return undefined;
+    await new Promise<void>((resolve) => {
+      if (!signal) {
+        void pending.finally(resolve);
+        return;
+      }
+      const onAbort = () => resolve();
+      signal.addEventListener('abort', onAbort, { once: true });
+      void pending.finally(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      });
+    });
+    if (signal?.aborted) return undefined;
+    return this.getFreshWorkspacePage(workspaceCwd, options, maxAgeMs);
+  }
+
   private removeVisibilityListener(): void {
     if (!this.visibilityListening || typeof document === 'undefined') return;
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
