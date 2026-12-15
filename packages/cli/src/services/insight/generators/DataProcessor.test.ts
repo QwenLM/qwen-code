@@ -22,17 +22,15 @@ const mockLogger = vi.hoisted(() => ({
 const mockRunSideQuery = vi.hoisted(() => vi.fn());
 
 // Mock dependencies
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual<
-    typeof import('@qwen-code/qwen-code-core')
-  >('@qwen-code/qwen-code-core');
-  return {
-    ...actual,
-    read: vi.fn(),
-    createDebugLogger: vi.fn(() => mockLogger),
-    runSideQuery: mockRunSideQuery,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/jsonl-utils.js', () => ({
+  read: vi.fn(),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: vi.fn(() => mockLogger),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/sideQuery.js', () => ({
+  runSideQuery: mockRunSideQuery,
+}));
 
 vi.mock('fs/promises', () => ({
   default: {
@@ -44,7 +42,7 @@ vi.mock('fs/promises', () => ({
 }));
 
 import fs from 'fs/promises';
-import { read as readJsonlFile } from '@qwen-code/qwen-code-core';
+import { read as readJsonlFile } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 
 const mockedFs = vi.mocked(fs);
 const mockedReadJsonlFile = vi.mocked(readJsonlFile);
