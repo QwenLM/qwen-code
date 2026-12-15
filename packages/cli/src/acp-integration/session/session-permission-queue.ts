@@ -17,6 +17,11 @@ import { requestPermissionWithAbort } from './permissionUtils.js';
  */
 export class SessionPermissionQueue {
   #tail: Promise<void> = Promise.resolve();
+  #pendingCount = 0;
+
+  hasPending(): boolean {
+    return this.#pendingCount > 0;
+  }
 
   run(
     client: Pick<AgentSideConnection, 'requestPermission'>,
@@ -24,6 +29,13 @@ export class SessionPermissionQueue {
     signal: AbortSignal,
     onSettled: () => void,
   ): Promise<RequestPermissionResponse> {
+    this.#pendingCount += 1;
+    let decremented = false;
+    const decrementPending = (): void => {
+      if (decremented) return;
+      decremented = true;
+      this.#pendingCount = Math.max(0, this.#pendingCount - 1);
+    };
     const prior = this.#tail;
     const transportRequest = prior.then(() =>
       signal.aborted
@@ -44,6 +56,7 @@ export class SessionPermissionQueue {
         signal.addEventListener('abort', abortListener, { once: true });
       }),
     ]).finally(() => {
+      decrementPending();
       onSettled();
       if (abortListener) signal.removeEventListener('abort', abortListener);
     });
@@ -52,6 +65,6 @@ export class SessionPermissionQueue {
       { requestPermission: () => transportRequest },
       params,
       signal,
-    );
+    ).finally(decrementPending);
   }
 }
