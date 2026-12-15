@@ -38,6 +38,8 @@ import type {
 } from './unavailableModels';
 import type { WebShellModelPickerOptions } from './model-picker';
 import './styles/globals.css';
+import './care-mode/care-mode.css';
+import { CareModeQuickToggle, useCareMode } from './care-mode';
 import {
   useMessageNavigation,
   type WebShellMessageNavigationRequest,
@@ -7665,13 +7667,38 @@ export function App({
           if (task?.kind === 'monitor' || task?.kind === 'shell') {
             const crossSessionActions: DaemonSessionActions = {
               ...sessionActions,
-              getTasks: () =>
-                workspace.client.sessionTasks(tab.sourceSessionId),
-              getTaskRuntime: (taskId) =>
-                workspace.client.sessionTaskRuntime(
-                  tab.sourceSessionId,
-                  taskId,
-                ),
+              getTasks: (opts) => {
+                const queryOpts = {
+                  ...(opts?.includeSubSessions
+                    ? { includeSubSessions: true }
+                    : {}),
+                  ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+                    ? { includeRemoteSubSessions: true }
+                    : {}),
+                  ...(opts?.includeMonitorEvents
+                    ? { includeMonitorEvents: true }
+                    : {}),
+                };
+                return Object.keys(queryOpts).length > 0
+                  ? workspace.client.sessionTasks(
+                      tab.sourceSessionId,
+                      undefined,
+                      queryOpts,
+                    )
+                  : workspace.client.sessionTasks(tab.sourceSessionId);
+              },
+              getTaskRuntime: (taskId, options) =>
+                options !== undefined
+                  ? workspace.client.sessionTaskRuntime(
+                      tab.sourceSessionId,
+                      taskId,
+                      undefined,
+                      options,
+                    )
+                  : workspace.client.sessionTaskRuntime(
+                      tab.sourceSessionId,
+                      taskId,
+                    ),
               cancelTask: (taskId, kind) =>
                 workspace.client.sessionTaskCancel(
                   tab.sourceSessionId,
@@ -16005,11 +16032,7 @@ export function App({
     };
     const sessionId = connection.sessionId;
     const workspaceCwd = connection.workspaceCwd;
-    showRecapMessage(
-      requestId,
-      `※ ${t('recap.label')}: ${t('recap.loading')}`,
-      anchor,
-    );
+    showRecapMessage(requestId, t('recap.loading'), anchor);
     sessionActions.recapSession().then(
       (result) => {
         if (
@@ -16017,13 +16040,7 @@ export function App({
           connectionRef.current.workspaceCwd !== workspaceCwd
         )
           return;
-        showRecapMessage(
-          requestId,
-          result.recap
-            ? `※ ${t('recap.label')}: ${result.recap}`
-            : t('recap.empty'),
-          anchor,
-        );
+        showRecapMessage(requestId, result.recap || t('recap.empty'), anchor);
       },
       (error: unknown) => {
         if (
@@ -26787,6 +26804,7 @@ export function App({
     setChatWidthMode(mode);
     writeChatWidthMode(mode);
   }, []);
+  const { enabled: careMode, applyTo: syncCareMode } = useCareMode();
 
   useLayoutEffect(() => {
     const footer = footerRef.current;
@@ -26878,6 +26896,7 @@ export function App({
         nextVariables.set(name, computedStyle.getPropertyValue(name));
       }
       portalRoot.dataset.webShellShadcn = '';
+      syncCareMode([portalRoot]);
       portalRoot.classList.toggle(
         'dark',
         selectedTheme === WebShellThemeId.Dark,
@@ -26915,7 +26934,14 @@ export function App({
       window.removeEventListener('resize', scheduleSync);
       if (frameId !== null) cancelAnimationFrame(frameId);
     };
-  }, [appClassName, appStyle, portalRoot, selectedLanguage, selectedTheme]);
+  }, [
+    appClassName,
+    appStyle,
+    portalRoot,
+    selectedLanguage,
+    selectedTheme,
+    syncCareMode,
+  ]);
 
   const prepareContextCompression = useCallback(() => {
     disarmSubmittedPromptRetry();
@@ -27242,6 +27268,7 @@ export function App({
           style={appStyle}
           data-web-shell-root
           data-web-shell-shadcn
+          data-web-shell-care-mode={careMode ? 'true' : undefined}
           data-compact-sidebar={compactShell ? '' : undefined}
           lang={selectedLanguage}
           dir={languageDirection(selectedLanguage)}
@@ -28525,6 +28552,9 @@ export function App({
                         {t('workflow.title')}
                       </Button>
                     )}
+                  {!renderChatHeader && (
+                    <CareModeQuickToggle showWhenOff={false} className="me-3" />
+                  )}
                 </div>
               )}
               {!artifactPanelFullscreen &&

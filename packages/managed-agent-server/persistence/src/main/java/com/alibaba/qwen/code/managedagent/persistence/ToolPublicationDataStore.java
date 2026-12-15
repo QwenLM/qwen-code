@@ -357,7 +357,7 @@ public final class ToolPublicationDataStore {
                             operationId, task.queueMillis(),
                             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
                 } catch (RuntimeException | Error error) {
-                    span.setError(error.getClass().getSimpleName(), null);
+                    span.recordSafeError(error);
                     if (error instanceof Error fatal) {
                         throw fatal;
                     }

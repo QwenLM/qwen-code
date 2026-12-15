@@ -122,6 +122,27 @@ describe('event-adapter (ServerGeminiStreamEvent -> neutral)', () => {
     ).toEqual([{ type: 'tool-end', id: 'c1', success: true, summary: 'ok' }]);
   });
 
+  it('maps tool_call_confirmation with confirmType when present', () => {
+    const map = createEventMapper();
+    expect(
+      map({
+        type: 'tool_call_confirmation',
+        value: {
+          request: { callId: 'c3', name: 'mcp__fs__write_file' },
+          details: { title: 'Confirm MCP', type: 'mcp' },
+        },
+      } as unknown as AnyEv),
+    ).toEqual([
+      {
+        type: 'confirm',
+        id: 'c3',
+        tool: 'mcp__fs__write_file',
+        title: 'Confirm MCP',
+        confirmType: 'mcp',
+      },
+    ]);
+  });
+
   it('carries FileDiff resultDisplay as a structured diff payload', () => {
     const map = createEventMapper();
     const fileDiff = '@@ -1,1 +1,1 @@\n-old\n+new';
