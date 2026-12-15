@@ -38,7 +38,10 @@ describe('SessionDetailsContent archivedAt display', () => {
       );
       expect(archivedRow).not.toBeNull();
       expect(archivedRow?.textContent).toContain('Archived');
-      expect(container.textContent).toContain('Oct 1, 2026');
+      // The desktop header renders the update time right next to the Archived
+      // row, so it has to be labelled too — a bare timestamp there is
+      // ambiguous about which of the two moments it names.
+      expect(container.textContent).toContain('Updated Oct 1, 2026');
     } finally {
       act(() => root.unmount());
     }
@@ -69,6 +72,10 @@ describe('SessionDetailsContent archivedAt display', () => {
       expect(
         container.querySelector('[data-web-shell-session-details-archived-at]'),
       ).toBeNull();
+      // With no Archived row the header names a single moment, so it stays
+      // bare; the archived list row carries the Updated label instead.
+      expect(container.textContent).toContain('Oct 1, 2026');
+      expect(container.textContent).not.toContain('Updated');
     } finally {
       act(() => root.unmount());
     }

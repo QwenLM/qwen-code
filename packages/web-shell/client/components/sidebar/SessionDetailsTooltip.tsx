@@ -570,7 +570,11 @@ export function SessionDetailsContent({
           >
             {label}
           </span>
-          {time && <span className={styles.sessionDetailsTime}>{time}</span>}
+          {time && (
+            <span className={styles.sessionDetailsTime}>
+              {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
+            </span>
+          )}
         </div>
       )}
       {archivedAtText && (
