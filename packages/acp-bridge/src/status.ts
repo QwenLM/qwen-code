@@ -36,6 +36,7 @@ export interface ServeWorkspaceRuntimeStatus {
  * and (eventually) the MCP guardrails route share this taxonomy so SDK
  * consumers can branch on a known set rather than parsing free-form strings.
  */
+export * from './context-request-types.js';
 export const SERVE_ERROR_KINDS = [
   'missing_binary',
   'blocked_egress',
@@ -159,6 +160,7 @@ export const SERVE_STATUS_EXT_METHODS = {
   sessionTurnIndex: 'qwen/status/session/turn_index',
   sessionMessageGroups: 'qwen/status/session/message_groups',
   sessionRewindSnapshots: 'qwen/status/session/rewind_snapshots',
+  sessionContextRequests: 'qwen/status/session/context_requests',
   workspaceHooks: 'qwen/status/workspace/hooks',
   sessionHooks: 'qwen/status/session/hooks',
   workspaceExtensions: 'qwen/status/workspace/extensions',
@@ -237,6 +239,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
    */
   sessionExternalRecord: 'qwen/control/session/external_record',
   sessionArtifactsPersist: 'qwen/control/session/artifacts/persist',
+  sessionContextRequestsCapture:
+    'qwen/control/session/context_requests_capture',
   workspaceMcpRestart: 'qwen/control/workspace/mcp/restart',
   workspaceMcpManage: 'qwen/control/workspace/mcp/manage',
   workspaceMcpInitialize: 'qwen/control/workspace/mcp/initialize',

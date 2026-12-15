@@ -24,6 +24,7 @@ import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-l
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
+import { CONTEXT_REQUEST_MESSAGES_ZH_TW } from './components/artifacts/context-request-messages.js';
 
 type MessageValue =
   | string
@@ -7261,4 +7262,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
+  ...CONTEXT_REQUEST_MESSAGES_ZH_TW,
 };

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type * from './context-request-types.js';
 export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,

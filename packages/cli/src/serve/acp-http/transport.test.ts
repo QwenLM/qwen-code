@@ -5,6 +5,7 @@
  */
 
 import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
+import { makeStubContextRequestsStatus } from '../routes/session-context-requests.test-helpers.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import { promises as fs } from 'node:fs';
@@ -622,6 +623,15 @@ class FakeBridge {
   }
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };
+  }
+  async getSessionContextRequestsStatus(sessionId: string) {
+    return makeStubContextRequestsStatus(sessionId, false);
+  }
+  async setSessionContextRequestsCapture(
+    sessionId: string,
+    action: 'enable' | 'disable' | 'clear',
+  ) {
+    return makeStubContextRequestsStatus(sessionId, action === 'enable');
   }
   lastSessionTasksOptions:
     | { includeWorkflows?: boolean; includeMonitorEvents?: boolean }

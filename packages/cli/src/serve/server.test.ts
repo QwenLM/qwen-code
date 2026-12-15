@@ -11,6 +11,7 @@ import {
   promises as fsp,
 } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
+import { makeStubContextRequestsStatus } from './routes/session-context-requests.test-helpers.js';
 import { execFile } from 'node:child_process';
 import {
   Agent,
@@ -3112,6 +3113,12 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     async getSessionContextUsageStatus(sessionId, opts) {
       sessionContextUsageCalls.push(sessionId);
       return sessionContextUsageImpl(sessionId, opts);
+    },
+    async getSessionContextRequestsStatus(sessionId) {
+      return makeStubContextRequestsStatus(sessionId, false);
+    },
+    async setSessionContextRequestsCapture(sessionId, action) {
+      return makeStubContextRequestsStatus(sessionId, action === 'enable');
     },
     async getSessionSupportedCommandsStatus(sessionId) {
       sessionSupportedCommandsCalls.push(sessionId);

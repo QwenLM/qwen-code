@@ -359,6 +359,7 @@ import {
 } from './session-routing-errors.js';
 import { captureRuntimeGenerationAssertion as captureRuntimeGenerationAssertionShared } from './runtime-generation-assertion.js';
 import { registerSessionTitleSuggestionRoutes } from './session-title-suggestion.js';
+import { registerSessionContextRequestRoutes } from './session-context-requests.js';
 import {
   branchExists,
   isDirtyTree,
@@ -752,6 +753,13 @@ export function registerSessionRoutes(
   // Registered here (not in createServeApp) so server.ts stays within its
   // file-size ratchet ceiling; registerSessionRoutes already holds these deps.
   registerSessionTitleSuggestionRoutes(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+  });
+  registerSessionContextRequestRoutes(app, {
     workspaceRegistry,
     archiveCoordinator,
     mutate,

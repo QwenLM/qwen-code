@@ -8,6 +8,7 @@ import type {
 import { useI18n } from '../../i18n';
 import { isTransientSessionReadError } from '../../utils/sessionErrors';
 import { ContextUsageMessage } from '../messages/ContextUsageMessage';
+import { ContextRequestInspector } from './ContextRequestInspector';
 import { Button } from '../ui/button';
 import { ContextCompressionFeedback } from '../ContextCompressionFeedback';
 import type {
@@ -404,6 +405,11 @@ export function ContextUsagePanel({
       ) : (
         <div className={styles.state}>{t('contextUsage.unavailable')}</div>
       )}
+      <ContextRequestInspector
+        sessionId={sessionId}
+        getContextRequests={sessionActions?.getContextRequests}
+        setContextRequestsCapture={sessionActions?.setContextRequestsCapture}
+      />
     </div>
   );
 }

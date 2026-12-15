@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dispatchContextRequestsRpc } from './context-requests-dispatch.js';
 import {
   parseSessionStartupConfig,
   isSessionStartupConfigError,
@@ -331,6 +332,8 @@ const SSH_METHODS = new Set([
     'session/recap',
     'session/detach',
     'session/context_usage',
+    'session/context_requests',
+    'session/context_requests_capture',
     'session/tasks',
     'session/task_runtime',
     'session/agents',
@@ -401,6 +404,8 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
   SESSION_SHELL_METHOD,
   `${QWEN_METHOD_NS}session/detach`,
   `${QWEN_METHOD_NS}session/context_usage`,
+  `${QWEN_METHOD_NS}session/context_requests`,
+  `${QWEN_METHOD_NS}session/context_requests_capture`,
   `${QWEN_METHOD_NS}session/tasks`,
   `${QWEN_METHOD_NS}session/task_runtime`,
   `${QWEN_METHOD_NS}session/agents`,
@@ -454,6 +459,8 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
 
 const TRUSTED_WORKSPACE_METHODS = new Set<string>([
   `${QWEN_METHOD_NS}workspace/mcp`,
+  `${QWEN_METHOD_NS}session/context_requests`,
+  `${QWEN_METHOD_NS}session/context_requests_capture`,
   `${QWEN_METHOD_NS}workspace/skills`,
   `${QWEN_METHOD_NS}workspace/providers`,
   `${QWEN_METHOD_NS}workspace/env`,
@@ -4338,6 +4345,19 @@ export class AcpDispatcher {
           this.replyConn(conn, id, result as unknown);
           return;
         }
+
+        case `${QWEN_METHOD_NS}session/context_requests`:
+        case `${QWEN_METHOD_NS}session/context_requests_capture`:
+          await dispatchContextRequestsRpc({
+            method,
+            params,
+            id,
+            bridge: this.bridge,
+            requireOwned: (sid) => this.requireOwned(conn, sid, id),
+            sendError: (p) => conn.sendConn(p),
+            reply: (r) => this.replyConn(conn, id, r),
+          });
+          return;
 
         case `${QWEN_METHOD_NS}session/tasks`: {
           const sessionId = String(params['sessionId'] ?? '');

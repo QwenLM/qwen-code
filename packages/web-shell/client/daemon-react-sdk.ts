@@ -265,6 +265,11 @@ export type {
   DaemonContextToolDetail,
   DaemonSessionContextUsage,
   DaemonSessionContextUsageStatus,
+  DaemonSessionContextRequestsStatus,
+  DaemonContextRequestsCaptureAction,
+  DaemonSafeModelRequestSnapshot,
+  DaemonSafeRequestEntry,
+  DaemonSafeCompressionEvidenceRecord,
   DaemonSessionOwnerGuard,
   DaemonSessionOwnerSnapshot,
   /** Per-model API and token metrics within a stats response. */

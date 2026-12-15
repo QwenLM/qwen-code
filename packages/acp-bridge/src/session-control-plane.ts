@@ -14987,6 +14987,21 @@ export function createSessionControlPlane(
       );
     },
 
+    async getSessionContextRequestsStatus(sessionId) {
+      return requestSessionStatus(
+        sessionId,
+        SERVE_STATUS_EXT_METHODS.sessionContextRequests,
+      );
+    },
+
+    async setSessionContextRequestsCapture(sessionId, action) {
+      return requestSessionStatus(
+        sessionId,
+        SERVE_CONTROL_EXT_METHODS.sessionContextRequestsCapture,
+        { action },
+      );
+    },
+
     async getSessionSupportedCommandsStatus(sessionId) {
       return requestSessionStatus(
         sessionId,
