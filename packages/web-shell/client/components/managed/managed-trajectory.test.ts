@@ -1156,6 +1156,24 @@ describe('managedTrajectoryLiveFrames', () => {
     expect(frames[0]!.id).toBe(11);
   });
 
+  it('names a title-only live start from its title', () => {
+    const frames = managedTrajectoryLiveFrames(
+      event(17, 'tool_started', {
+        toolCallId: 'call-1',
+        title: 'Read spec.md',
+      }),
+    );
+    expect(frames).toHaveLength(1);
+    const update = (frames[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(extractToolLifecycle(update)).toMatchObject({
+      kind: 'tool',
+      callId: 'call-1',
+      toolName: 'Read spec.md',
+      phase: 'started',
+    });
+  });
+
   it('emits nothing for completions, requests, or unnamed tools', () => {
     expect(
       managedTrajectoryLiveFrames(
@@ -1174,6 +1192,11 @@ describe('managedTrajectoryLiveFrames', () => {
     expect(
       managedTrajectoryLiveFrames(
         event(15, 'tool_started', { toolCallId: 'call-1', toolName: '' }),
+      ),
+    ).toEqual([]);
+    expect(
+      managedTrajectoryLiveFrames(
+        event(15, 'tool_started', { toolCallId: 'call-1', title: '' }),
       ),
     ).toEqual([]);
   });
@@ -1277,6 +1300,46 @@ describe('createManagedTrajectoryLiveFeed', () => {
         entry.event.executionStatus !== 'not_started' &&
         entry.event.executionDurationMs,
     ).toBe(40);
+  });
+
+  it('settles a title-only live tool with its measured duration', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured('call-title', '777')]),
+    );
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+        event(13, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    const lifecycle = frames.flatMap((frame) => {
+      const update = (
+        frame.data as { update?: Record<string, unknown> } | undefined
+      )?.update;
+      return update ? [extractToolLifecycle(update)] : [];
+    });
+    expect(lifecycle).toMatchObject([
+      { callId: 'call-title', toolName: 'Read spec.md', phase: 'started' },
+      {
+        callId: 'call-title',
+        toolName: 'Read spec.md',
+        phase: 'ended',
+        executionDurationMs: 777,
+      },
+    ]);
   });
 
   it('leaves the overlay to the window refresh when no measurement exists', async () => {
