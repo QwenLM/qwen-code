@@ -313,6 +313,42 @@ it('refuses a Verify link while a malformed sibling Autofix state still claims t
   }
 });
 
+it('ignores a non-regular same-root Autofix state path for Verify while still refusing malformed regular state', async () => {
+  await setup('verify');
+  const statePath = autofixPrPaths(root, 7).statePath;
+  const outside = mkdtempSync(join(tmpdir(), 'pr-same-root-nonreg-'));
+  try {
+    // Directory at state path -> Verify can link and pause/resume (matches gate & sibling scan).
+    mkdirSync(statePath);
+    expect(await act('link')).toBe(true);
+    expect(await act('pause')).toBe(true);
+    rmSync(statePath, { recursive: true, force: true });
+
+    // Symlink at state path -> Verify can still resume and observe merged→disable.
+    const outsideFile = join(outside, 'state.json');
+    writeFileSync(outsideFile, '{"version":1}');
+    symlinkSync(outsideFile, statePath);
+    expect(await act('resume')).toBe(true);
+    expect(await observe('merged')).toBe(true);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+it('still refuses a Verify link on a malformed same-root regular state file', async () => {
+  await setup('verify');
+  writeFileSync(autofixPrPaths(root, 7).statePath, '{corrupt');
+  expect(await act('link')).toBe(false);
+});
+
+it('still refuses a fix link when its same-root state path is replaced by a directory', async () => {
+  await setup('fix');
+  const fixState = autofixPrPaths(root, 7).statePath;
+  rmSync(fixState, { force: true });
+  mkdirSync(fixState);
+  expect(await act('link')).toBe(false);
+});
+
 it.each(['fix', 'verify'] as const)(
   'controls only linked %s tasks',
   async (role) => {
@@ -840,6 +876,62 @@ it('filters untrusted/live-conversation runtimes and merged links in linkedTasks
     'https://github.com/o/r/pull/2',
     'https://github.com/o/r/pull/4',
   ]);
+});
+
+it('reads linkedTasks from runtime.sessionRuntimeBaseDir rather than the process-global base dir (R2-5)', async () => {
+  await setup('fix');
+  const baseTask = await current();
+  const pinnedBase = realpathSync(
+    mkdtempSync(join(tmpdir(), 'pr-lifecycle-pinned-')),
+  );
+  try {
+    // Process-global Storage.setRuntimeBaseDir(root) holds a decoy link; the
+    // secondary workspace's pinned runtime base dir holds the real one.
+    await writeCronTasks(root, [
+      {
+        ...baseTask,
+        id: 't-global-decoy',
+        prLink: {
+          url: 'https://github.com/o/r/pull/999',
+          owner: '9'.repeat(64),
+          changedAt: 1,
+          state: 'active',
+        },
+      },
+    ]);
+    await Storage.runWithResolvedRuntimeBaseDir(pinnedBase, () =>
+      writeCronTasks(root, [
+        {
+          ...baseTask,
+          id: 't-pinned',
+          prLink: {
+            url: 'https://github.com/o/r/pull/42',
+            owner: '4'.repeat(64),
+            changedAt: 1,
+            state: 'active',
+          },
+        },
+      ]),
+    );
+
+    const scoped = await linkedTasks({
+      ...runtime,
+      sessionRuntimeBaseDir: pinnedBase,
+    } as WorkspaceRuntime);
+    expect(scoped.map((l) => l.url)).toEqual([
+      'https://github.com/o/r/pull/42',
+    ]);
+
+    const global = await linkedTasks({
+      ...runtime,
+      sessionRuntimeBaseDir: root,
+    } as WorkspaceRuntime);
+    expect(global.map((l) => l.url)).toEqual([
+      'https://github.com/o/r/pull/999',
+    ]);
+  } finally {
+    rmSync(pinnedBase, { recursive: true, force: true });
+  }
 });
 
 it('recognizes Windows-style verify gate paths and normalizes pathKey across separators/case (R1-31)', () => {

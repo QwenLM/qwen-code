@@ -33,6 +33,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -57,7 +58,7 @@ const SCRIPT_CLONE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  * callers fail closed instead of treating a main-only list as authoritative.
  */
 function listCloneWorktrees(dir) {
-  if (!dir) return { roots: [], complete: false };
+  if (!dir) return { roots: [], complete: false, reason: 'git-failed' };
   const nul = spawnSync('git', ['worktree', 'list', '--porcelain', '-z'], {
     cwd: dir,
     encoding: 'utf8',
@@ -70,19 +71,22 @@ function listCloneWorktrees(dir) {
         .map((entry) => entry.slice('worktree '.length))
         .filter((entry) => entry !== ''),
       complete: true,
+      reason: null,
     };
   }
   const plain = spawnSync('git', ['worktree', 'list', '--porcelain'], {
     cwd: dir,
     encoding: 'utf8',
   });
-  if (plain.status !== 0) return { roots: [], complete: false };
+  if (plain.status !== 0)
+    return { roots: [], complete: false, reason: 'git-failed' };
   const first = plain.stdout
     .split('\n')
     .find((line) => line.startsWith('worktree '));
   return {
     roots: first ? [first.slice('worktree '.length).trim()] : [],
     complete: false,
+    reason: 'no-z',
   };
 }
 
@@ -90,11 +94,49 @@ function resolveMainWorktree(dir) {
   return listCloneWorktrees(dir).roots[0] ?? null;
 }
 
-/** A worktree root carries `.git` as a directory (main) or a gitfile (linked). */
-function hasGitMarker(dir) {
+/**
+ * Whether `dir` holds a real git worktree marker — either a `.git` directory
+ * containing a `HEAD` file or a `.git` gitfile whose `gitdir:` target contains
+ * `HEAD`. An empty `.git/` directory or a dangling `gitdir:` file is not a
+ * clone and must not trigger the broken-clone refusal.
+ */
+function hasValidGitMarker(dir) {
+  const dotGit = join(dir, '.git');
+  let st;
+  try {
+    st = statSync(dotGit, { throwIfNoEntry: false });
+  } catch {
+    return false;
+  }
+  if (!st) return false;
+  if (st.isDirectory()) {
+    try {
+      return (
+        lstatSync(join(dotGit, 'HEAD'), { throwIfNoEntry: false })?.isFile() ===
+        true
+      );
+    } catch {
+      return false;
+    }
+  }
+  if (!st.isFile()) return false;
+  let text;
+  try {
+    text = readFileSync(dotGit, 'utf8');
+  } catch {
+    return false;
+  }
+  if (!text.startsWith('gitdir: ')) return false;
+  const pointer = text
+    .slice('gitdir: '.length)
+    .replace(/[\r\n]+$/, '')
+    .trim();
+  if (pointer === '') return false;
+  const target = isAbsolute(pointer) ? pointer : resolve(dir, pointer);
   try {
     return (
-      lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined
+      lstatSync(join(target, 'HEAD'), { throwIfNoEntry: false })?.isFile() ===
+      true
     );
   } catch {
     return false;
@@ -111,15 +153,23 @@ function sameRealpath(a, b) {
 
 function checkProbeWorktree(dir) {
   if (!dir)
-    return { ok: false, mainRoot: null, worktrees: [], complete: false };
-  const { roots, complete } = listCloneWorktrees(dir);
+    return {
+      ok: false,
+      mainRoot: null,
+      worktrees: [],
+      complete: false,
+      reason: 'git-failed',
+    };
+  const { roots, complete, reason } = listCloneWorktrees(dir);
   const mainRoot = roots[0] ?? null;
-  if (!mainRoot) return { ok: false, mainRoot: null, worktrees: [], complete };
+  if (!mainRoot)
+    return { ok: false, mainRoot: null, worktrees: [], complete, reason };
   return {
     ok: sameRealpath(dir, mainRoot),
     mainRoot,
     worktrees: roots,
     complete,
+    reason,
   };
 }
 
@@ -253,14 +303,39 @@ export function ownedStateFiles(prNumber) {
 }
 
 /**
+ * Whether `candidate` is a regular Autofix state file whose watch has not
+ * ended. Directories and symlinks are not state the helpers write; an
+ * unreadable or malformed regular file still claims the cursor (fail closed).
+ */
+function isLiveAutofixStateFile(candidate) {
+  let stat;
+  try {
+    stat = lstatSync(candidate, { throwIfNoEntry: false });
+  } catch {
+    return false;
+  }
+  if (stat?.isFile() !== true) return false;
+  try {
+    if (JSON.parse(readFileSync(candidate, 'utf8'))?.ended) return false;
+  } catch {
+    // An unreadable or malformed state still claims the cursor: fail closed.
+  }
+  return true;
+}
+
+/**
  * Returns the files that show another consumer already watches this PR, under
  * `<stateRoot>/.qwen/tmp`. An empty array means the watch may install.
  */
 export function conflictingStateFiles(stateRoot, prNumber) {
   const tmp = join(stateRoot, '.qwen', 'tmp');
-  return ownedStateFiles(prNumber)
-    .map((name) => join(tmp, name))
-    .filter((path) => existsSync(path));
+  const [gateName, stateName] = ownedStateFiles(prNumber);
+  const found = [];
+  const gateFile = join(tmp, gateName);
+  if (existsSync(gateFile)) found.push(gateFile);
+  const stateFile = join(tmp, stateName);
+  if (isLiveAutofixStateFile(stateFile)) found.push(stateFile);
+  return found;
 }
 
 function pathIdentity(path) {
@@ -304,34 +379,92 @@ function filterNonNestedWorktrees(worktrees) {
   });
 }
 
+/** Whether `root`'s `.git` names this clone's own worktree entry, and back. */
+function vouchesForClone(root, genuineCommon, genuineWorktrees) {
+  const dotGit = join(root, '.git');
+  let st;
+  try {
+    st = lstatSync(dotGit);
+  } catch {
+    return false;
+  }
+  if (st.isDirectory()) {
+    try {
+      return realpathSync(dotGit) === genuineCommon;
+    } catch {
+      return false;
+    }
+  }
+  if (!st.isFile()) return false;
+  let text;
+  try {
+    text = readFileSync(dotGit, 'utf8');
+  } catch {
+    return false;
+  }
+  if (!text.startsWith('gitdir: ')) return false;
+  const pointer = text.slice('gitdir: '.length).replace(/[\r\n]+$/, '');
+  let entry;
+  try {
+    entry = realpathSync(isAbsolute(pointer) ? pointer : join(root, pointer));
+  } catch {
+    return false;
+  }
+  if (dirname(entry) !== genuineWorktrees) return false;
+  let back;
+  try {
+    back = readFileSync(join(entry, 'gitdir'), 'utf8').replace(/[\r\n]+$/, '');
+  } catch {
+    return false;
+  }
+  try {
+    return (
+      realpathSync(isAbsolute(back) ? back : join(entry, back)) ===
+      realpathSync(dotGit)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Returns every regular `autofix-pr-<pr>-state.json` across the clone's
- * non-nested worktrees, mirroring `vouchedScanRoots` / `isRegularFile` in
- * `autofix-pr/state.ts`. `autofix-pr snapshot --gate` resolves state
- * clone-wide by PR number, so a regular state file in any non-nested worktree
- * means Autofix owns this PR's shared cursor — unless that watch has ended.
- * Cleanup keeps the file of a finished watch, so blocking on mere existence
- * would silence Verify for that PR permanently; `authority()` already treats
- * `ended` as not active, and this mirrors it.
+ * Mirrors `vouchedScanRoots` in `autofix-pr/state.ts`: drops nested roots and
+ * rejects any registered linked worktree whose `.git` no longer vouches back
+ * to this clone (e.g. a deleted path re-initialised as an unrelated repo).
+ * When the primary's anchor cannot be established, trusts only the primary.
+ */
+function vouchWorktrees(worktrees) {
+  if (worktrees.length === 0) return [];
+  const main = worktrees[0];
+  const notNested = filterNonNestedWorktrees(worktrees);
+  let genuineCommon;
+  let genuineWorktrees;
+  try {
+    const dotGit = join(main, '.git');
+    genuineCommon = realpathSync(existsSync(dotGit) ? dotGit : main);
+    genuineWorktrees = realpathSync(join(genuineCommon, 'worktrees'));
+  } catch {
+    return notNested.slice(0, 1);
+  }
+  return notNested.filter(
+    (r) => r === main || vouchesForClone(r, genuineCommon, genuineWorktrees),
+  );
+}
+
+/**
+ * Returns every live, regular `autofix-pr-<pr>-state.json` across the clone's
+ * vouched non-nested worktrees, mirroring `vouchedScanRoots` / `isRegularFile`
+ * in `autofix-pr/state.ts` and `autofixOwnsCursor` in `pr-link-lifecycle.ts`.
+ * `autofix-pr snapshot --gate` resolves state clone-wide by PR number, so a
+ * live state file in any vouched worktree means Autofix owns this PR's shared
+ * cursor; an ended watch does not.
  */
 export function cloneAutofixStateFiles(worktrees, prNumber) {
   const [, stateName] = ownedStateFiles(prNumber);
   const found = [];
-  for (const root of filterNonNestedWorktrees(worktrees)) {
+  for (const root of vouchWorktrees(worktrees)) {
     const candidate = join(root, '.qwen', 'tmp', stateName);
-    let stat;
-    try {
-      stat = lstatSync(candidate, { throwIfNoEntry: false });
-    } catch {
-      continue;
-    }
-    if (stat?.isFile() !== true) continue;
-    try {
-      if (JSON.parse(readFileSync(candidate, 'utf8'))?.ended) continue;
-    } catch {
-      // An unreadable or malformed state still claims the cursor: fail closed.
-    }
-    found.push(candidate);
+    if (isLiveAutofixStateFile(candidate)) found.push(candidate);
   }
   return mergeConflictPaths([], found);
 }
@@ -608,12 +741,17 @@ function refuse(prNumber, conflicts) {
   process.exit(3);
 }
 
-function refuseIncompleteEnumeration(prNumber) {
+function refuseIncompleteEnumeration(prNumber, reason = 'no-z') {
+  const detail =
+    reason === 'no-z'
+      ? '(git worktree list --porcelain -z is unsupported here), so an Autofix watch ' +
+        'in a linked worktree could own the shared cursor unseen. Refusing rather ' +
+        'than guessing. Upgrade git to 2.36 or newer.'
+      : '(git worktree list failed here — git may be absent from PATH or blocked ' +
+        'by safe.directory), so an Autofix watch in a linked worktree could own ' +
+        'the shared cursor unseen. Refusing rather than guessing.';
   process.stderr.write(
-    `verify-pr watch: cannot enumerate this clone's worktrees for PR ${prNumber} ` +
-      '(git worktree list --porcelain -z is unsupported here), so an Autofix watch ' +
-      'in a linked worktree could own the shared cursor unseen. Refusing rather ' +
-      'than guessing. Upgrade git to 2.36 or newer.\n',
+    `verify-pr watch: cannot enumerate this clone's worktrees for PR ${prNumber} ${detail}\n`,
   );
   process.exit(3);
 }
@@ -687,14 +825,14 @@ function main() {
   }
 
   if (args.check) {
-    const { roots: worktrees, complete } = listCloneWorktrees(root);
-    // A root with no `.git` is simply not a clone, so there is nothing to
-    // scan clone-wide. A root that *is* a clone but whose worktrees could not
-    // be enumerated — git absent from the scheduled shell's PATH, or a
+    const { roots: worktrees, complete, reason } = listCloneWorktrees(root);
+    // A root without a valid `.git` marker is not a clone, so there is nothing
+    // to scan clone-wide. A root that *is* a clone but whose worktrees could
+    // not be enumerated — pre-2.36 git, git absent from PATH, or a
     // dubious-ownership refusal — must not read as "no clone": an Autofix
     // owner in a linked worktree would be invisible while the claim is written.
-    if (!complete && (worktrees.length > 0 || hasGitMarker(root)))
-      refuseIncompleteEnumeration(args.pr);
+    if (!complete && (worktrees.length > 0 || hasValidGitMarker(root)))
+      refuseIncompleteEnumeration(args.pr, reason);
     const cloneStates = worktrees.some((wt) => sameRealpath(wt, root))
       ? cloneAutofixStateFiles(worktrees, args.pr)
       : [];
@@ -740,7 +878,8 @@ function main() {
     );
     process.exit(2);
   }
-  if (!probeRoot.complete) refuseIncompleteEnumeration(args.pr);
+  if (!probeRoot.complete)
+    refuseIncompleteEnumeration(args.pr, probeRoot.reason);
   const autofixConflicts = cloneAutofixStateFiles(probeRoot.worktrees, args.pr);
   if (autofixConflicts.length > 0) refuseProbeTick(args.pr, autofixConflicts);
   const probe = spawnSync(
