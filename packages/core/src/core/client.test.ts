@@ -12979,6 +12979,33 @@ Other open files:
         expect(mockTurnConstructorFn.mock.calls[1]?.[12]).toBe(true);
       });
 
+      it('preserves goalContextForAttributionOnly across stop-policy continuations', async () => {
+        retryChat({
+          stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
+        });
+        const permit = { goalId: 'goal-1', revision: 1, turnId: 'turn-1' };
+        mockConfig.getGoalRuntimeReady = vi.fn().mockResolvedValue({
+          getSnapshot: () => ({ v: 2, activity: 'idle', goal: null }),
+          permitForTurn: () => permit,
+          subscribe: () => () => {},
+          finishTurn: vi.fn().mockResolvedValue(undefined),
+        } as unknown as GoalRuntime);
+        mockTurnRunFn.mockImplementation(() => textTurn('response'));
+        const continueAt = vi.fn().mockResolvedValueOnce([{ text: 'go on' }]);
+
+        await run([{ text: 'acp turn' }], 'session########8', {
+          type: SendMessageType.Goal,
+          goalPermit: permit,
+          goalContextForAttributionOnly: true,
+          stopPolicies: [{ continueAt }],
+        });
+
+        // Arg 13 is the marker; the continuation keeps the permit either way.
+        expect(mockTurnConstructorFn).toHaveBeenCalledTimes(2);
+        expect(mockTurnConstructorFn.mock.calls[0]?.[13]).toBe(true);
+        expect(mockTurnConstructorFn.mock.calls[1]?.[13]).toBe(true);
+      });
+
       it('excludes a concurrent side query and its unflagged continuation', async () => {
         retryChat({
           stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),

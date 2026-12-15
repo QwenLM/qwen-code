@@ -1707,6 +1707,7 @@ interface CronQueueItem {
   deliveryTargets?: Array<CronTaskDelivery['target']>;
   todoWorkChainId?: string;
   admissionRetries?: number;
+  admissionExhausted?: boolean;
 }
 
 interface PromptChannelDelivery {
@@ -5657,7 +5658,7 @@ export class Session implements SessionContext {
     userStop = false,
   ): Promise<void> {
     const hadPrompt = !!this.pendingPrompt;
-    const hadCron = !!this.cronAbortController;
+    const hadCron = !!this.cronAbortController || !!this.cronAdmissionRetry;
     const hadNotification =
       !!this.notificationAbortController ||
       this.notificationProcessing ||
@@ -5706,6 +5707,15 @@ export class Session implements SessionContext {
       this.#resetCronAdmissionDeferral();
       this.cronQueue = [];
       this.cronProcessing = false;
+    } else {
+      // A tick deferred for admission has no controller yet, so the branch
+      // above never disarms its retry. Left armed it fires after Stop and
+      // starts a model turn, because `todoStopGuard.suspend()` already cleared
+      // `blocksUnrelatedAutomaticTurns`. The retained tick keeps its flag —
+      // `releasePendingSend` clears it on the next send, which is what the
+      // "Send a message to retry" notice promises.
+      clearTimeout(this.cronAdmissionRetry);
+      this.cronAdmissionRetry = undefined;
     }
 
     if (this.notificationAbortController) {
@@ -6160,7 +6170,10 @@ export class Session implements SessionContext {
           delete item.turn;
         }
         this.#resetCronAdmissionDeferral();
-        for (const item of this.cronQueue) item.admissionRetries = 0;
+        for (const item of this.cronQueue) {
+          item.admissionRetries = 0;
+          item.admissionExhausted = false;
+        }
       }
     };
 
@@ -13158,9 +13171,11 @@ export class Session implements SessionContext {
     if (this.cronAdmissionDeferred) return -1;
     if (this.cronQueue.length === 0 || this.midTurnHandoff) return -1;
     if (this.todoStopGuardQueuedPromptPriority) return -1;
-    if (!this.todoStopGuard.blocksUnrelatedAutomaticTurns) return 0;
-    return this.cronQueue.findIndex((item) =>
-      this.#cronContinuesTodoStopGuardWorkChain(item),
+    return this.cronQueue.findIndex(
+      (item) =>
+        !item.admissionExhausted &&
+        (!this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
+          this.#cronContinuesTodoStopGuardWorkChain(item)),
     );
   }
 
@@ -13173,16 +13188,21 @@ export class Session implements SessionContext {
   #deferCronAdmission(item: CronQueueItem): void {
     if (this.disposed) return;
     this.cronQueue.unshift(item);
-    this.cronAdmissionDeferred = true;
     const attempt = item.admissionRetries ?? 0;
     item.admissionRetries = attempt + 1;
     if (attempt >= 3) {
+      // Park this tick alone, not the queue: the notification sibling's
+      // whole-queue terminal shape has no way back once the ladder is spent,
+      // and every reset here is user-driven, so a recovered writer would
+      // still leave later scheduled jobs blocked for the rest of the session.
+      item.admissionExhausted = true;
       void this.#emitAgentDiagnosticMessageSafely(
         'Cron prompt retained after repeated start failures. Send a message to retry.',
         'Failed to display deferred cron prompt',
       );
       return;
     }
+    this.cronAdmissionDeferred = true;
     clearTimeout(this.cronAdmissionRetry);
     this.cronAdmissionRetry = setTimeout(
       () => {

@@ -266,6 +266,9 @@ describe('Session automatic turns while a Goal is active on the shared loop', ()
       turnId: 'goal-turn-tool-notif',
     };
     mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
+    const execute = vi
+      .fn()
+      .mockResolvedValue({ llmContent: 'file content', returnDisplay: 'ok' });
     mockToolRegistry.getTool.mockImplementation((name: string) => ({
       name,
       displayName: name,
@@ -275,9 +278,23 @@ describe('Session automatic turns while a Goal is active on the shared loop', ()
       getDefaultPermission: vi.fn().mockResolvedValue('allow'),
       getDescription: vi.fn().mockReturnValue(name),
       toolLocations: vi.fn().mockReturnValue([]),
-      execute: vi
-        .fn()
-        .mockResolvedValue({ llmContent: 'file content', returnDisplay: 'ok' }),
+      // Both invocation builders call `tool.build(...)`, so without it the
+      // call throws and the follow-up round carries a build error instead of
+      // this tool's result — the retention this case names never happens.
+      build: vi.fn().mockReturnValue({
+        params: {},
+        getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'info',
+          title: name,
+          prompt: name,
+          onConfirm: vi.fn(),
+        }),
+        getDescription: vi.fn().mockReturnValue(name),
+        toolLocations: vi.fn().mockReturnValue([]),
+        execute,
+      }),
+      execute,
     }));
     mockGoalRuntime.getSnapshot.mockReturnValue(activeGoalSnapshot('running'));
     mockGoalRuntime.permitForTurn.mockImplementation((turnKey: string) =>
@@ -311,6 +328,7 @@ describe('Session automatic turns while a Goal is active on the shared loop', ()
       expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
     });
     expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(1);
     expect(mockChat.sendMessageStream).toHaveBeenNthCalledWith(
       1,
       currentModel,
@@ -695,6 +713,81 @@ describe('Session automatic turns while a Goal is active on the shared loop', ()
     });
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
     expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
+  });
+
+  it('disarms a deferred cron admission retry when the user presses Stop', async () => {
+    // No Goal: the deferral is Goal-independent, and an active Goal would hold
+    // the cron drain before it ever reached admission.
+    mockGoalRuntime.getSnapshot.mockReturnValue({
+      v: 2,
+      activity: 'idle',
+      goal: undefined,
+    });
+    mockConfig.assertCanStartTurn = vi
+      .fn()
+      .mockRejectedValue(new Error('chat recording write barrier latched'));
+    const fireCron = await setupCronScheduler();
+    // Only the backoff timer is faked: the drain itself settles on real
+    // immediates, which `advanceTimersByTimeAsync` would never run.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireCron({ prompt: 'blocked cron', cronExpr: '* * * * *' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      // Admission recovers inside the retry window, so a timer left armed by
+      // the Stop is now able to start a model turn on the retained tick.
+      mockConfig.assertCanStartTurn = vi.fn().mockResolvedValue(undefined);
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValue(createEmptyStream());
+
+      await expect(session.cancelPendingPrompt()).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2000);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps admitting later cron jobs after one job exhausts its retry ladder', async () => {
+    mockGoalRuntime.getSnapshot.mockReturnValue({
+      v: 2,
+      activity: 'idle',
+      goal: undefined,
+    });
+    mockConfig.assertCanStartTurn = vi
+      .fn()
+      .mockRejectedValue(new Error('chat recording write barrier latched'));
+    const fireCron = await setupCronScheduler();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireCron({ prompt: 'blocked cron', cronExpr: '* * * * *' });
+      // 1s + 2s + 4s: the fourth refusal exhausts the ladder.
+      for (const ms of [1000, 2000, 4000]) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(ms);
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(
+        emittedTexts().some((t) => t.includes('Cron prompt retained')),
+      ).toBe(true);
+
+      mockConfig.assertCanStartTurn = vi.fn().mockResolvedValue(undefined);
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValue(createEmptyStream());
+      fireCron({ prompt: 'later cron job', cronExpr: '* * * * *' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      // The drain only reaches admission when `#nextCronQueueIndex()` still
+      // finds an admissible item, so a whole-queue park shows up as zero.
+      expect(mockConfig.assertCanStartTurn).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('drops a cancelled cron tick still awaiting loop.md resolution instead of re-queueing it', async () => {
