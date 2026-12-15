@@ -241,7 +241,7 @@ describe('Native Memory', () => {
     expect(screen.getByText(/Auto-skill: on/)).toBeTruthy();
     expect(
       screen.getByText(
-        /Memories are advisory context, not enforced rules\. Use \/permissions or hooks/,
+        /Memories are advisory context, not enforced rules\. Use \/permissions/,
       ),
     ).toBeTruthy();
   });

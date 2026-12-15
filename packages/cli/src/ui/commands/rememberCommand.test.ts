@@ -10,7 +10,7 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 import { MessageType } from '../types.js';
 
 const EXPECTED_ADVISORY_NOTICE =
-  'Memories are advisory context, not enforced rules. Use /permissions or hooks for rules that must be enforced.';
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.';
 
 describe('rememberCommand', () => {
   it('returns error when no argument is given', () => {

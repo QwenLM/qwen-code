@@ -16,7 +16,7 @@ describe('MemorySavedMessage', () => {
     );
 
     const expected =
-      'Saved 1 memory (advisory context only; use /permissions or hooks for enforced rules)';
+      'Saved 1 memory (advisory context only; use /permissions for enforced rules)';
     expect(lastFrame()).toContain(expected);
     expect(projectMemorySaved(1)).toBe(expected);
   });
@@ -33,7 +33,7 @@ describe('MemorySavedMessage', () => {
     );
 
     const expected =
-      'Updated 3 memories (advisory context only; use /permissions or hooks for enforced rules)';
+      'Updated 3 memories (advisory context only; use /permissions for enforced rules)';
     expect(lastFrame()).toContain(expected);
     expect(projectMemorySaved(3, 'Updated')).toBe(expected);
   });

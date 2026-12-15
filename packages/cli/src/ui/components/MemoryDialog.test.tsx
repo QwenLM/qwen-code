@@ -170,7 +170,7 @@ describe('MemoryDialog', () => {
     expect(lastFrame()).toContain(
       'Memories are advisory context, not enforced rules.',
     );
-    expect(lastFrame()).toContain('/permissions or hooks');
+    expect(lastFrame()).toContain('/permissions');
     expect(lastFrame()).not.toContain('QWEN.md');
     expect(lastFrame()).not.toContain('Open auto-memory folder');
   });
