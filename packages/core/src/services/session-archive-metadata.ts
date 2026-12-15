@@ -97,10 +97,12 @@ export function parseArchiveMetadataContent(raw: string): {
   return { entries, totalLines };
 }
 
-async function readBoundedLedgerText(
+async function readLedgerText(
   filePath: string,
-  signal?: AbortSignal,
+  options: { signal?: AbortSignal; maxBytes?: number } = {},
 ): Promise<{ raw: string; byteLength: number } | undefined> {
+  const { signal } = options;
+  const maxBytes = options.maxBytes ?? ARCHIVE_METADATA_MAX_READ_BYTES;
   signal?.throwIfAborted();
   let handle: fs.FileHandle | undefined;
   try {
@@ -111,13 +113,9 @@ async function readBoundedLedgerText(
     if (!stats.isFile() || stats.size === 0) {
       return { raw: '', byteLength: 0 };
     }
-    const truncated = stats.size > ARCHIVE_METADATA_MAX_READ_BYTES;
-    const bytesToRead = truncated
-      ? ARCHIVE_METADATA_MAX_READ_BYTES
-      : stats.size;
-    const startOffset = truncated
-      ? stats.size - ARCHIVE_METADATA_MAX_READ_BYTES
-      : 0;
+    const truncated = stats.size > maxBytes;
+    const bytesToRead = truncated ? maxBytes : stats.size;
+    const startOffset = truncated ? stats.size - maxBytes : 0;
     const buffer = Buffer.allocUnsafe(bytesToRead);
     let totalRead = 0;
     while (totalRead < bytesToRead) {
@@ -160,7 +158,9 @@ export async function readArchiveMetadataMap(
   options.signal?.throwIfAborted();
   const filePath = archiveMetadataPath(archiveChatsDir);
   try {
-    const content = await readBoundedLedgerText(filePath, options.signal);
+    const content = await readLedgerText(filePath, {
+      signal: options.signal,
+    });
     if (!content) return new Map();
     return parseArchiveMetadataContent(content.raw).entries;
   } catch (error) {
@@ -225,6 +225,17 @@ async function tryRestrictPermissions(filePath: string): Promise<void> {
   }
 }
 
+function ledgerAppendPrefix(
+  content: { raw: string; byteLength: number } | undefined,
+): string {
+  // A crash mid-append can leave a final line without its newline. Appending
+  // straight onto it would merge the new record into that malformed line,
+  // where the parser skips both.
+  return content && content.byteLength > 0 && !content.raw.endsWith('\n')
+    ? '\n'
+    : '';
+}
+
 function shouldCompactLedger(
   totalLines: number,
   liveEntries: number,
@@ -240,9 +251,18 @@ function shouldCompactLedger(
 async function compactLedgerUnderLock(
   archiveChatsDir: string,
   filePath: string,
-  entries: Map<string, string>,
   assertCanCommit?: () => void,
 ): Promise<void> {
+  // A destructive rewrite must see every record. Callers read through the
+  // bounded tail window, which drops the oldest live entries of an oversized
+  // ledger, so compaction re-reads in full instead of trusting that map.
+  const full = await readLedgerText(filePath, {
+    maxBytes: Number.POSITIVE_INFINITY,
+  });
+  const entries = full
+    ? parseArchiveMetadataContent(full.raw).entries
+    : new Map<string, string>();
+
   const existingSessionIds = new Set<string>();
   try {
     const fileNames = await fs.readdir(archiveChatsDir);
@@ -302,7 +322,7 @@ export async function recordSessionArchived(
 
   await enqueueLedgerMutation(filePath, async () => {
     options.assertCanCommit?.();
-    const existingContent = await readBoundedLedgerText(filePath);
+    const existingContent = await readLedgerText(filePath);
     const parsed = existingContent
       ? parseArchiveMetadataContent(existingContent.raw)
       : { entries: new Map<string, string>(), totalLines: 0 };
@@ -310,7 +330,7 @@ export async function recordSessionArchived(
       return;
     }
     const existed = existingContent !== undefined;
-    const line = `${JSON.stringify({
+    const line = `${ledgerAppendPrefix(existingContent)}${JSON.stringify({
       v: 1,
       op: 'archive',
       sessionId: normalizedId,
@@ -332,7 +352,6 @@ export async function recordSessionArchived(
       await compactLedgerUnderLock(
         archiveChatsDir,
         filePath,
-        parsed.entries,
         options.assertCanCommit,
       );
     }
@@ -355,13 +374,13 @@ export async function clearSessionArchived(
 
   await enqueueLedgerMutation(filePath, async () => {
     options.assertCanCommit?.();
-    const existingContent = await readBoundedLedgerText(filePath);
+    const existingContent = await readLedgerText(filePath);
     if (!existingContent) return;
     const parsed = parseArchiveMetadataContent(existingContent.raw);
     if (!parsed.entries.has(normalizedId)) {
       return;
     }
-    const line = `${JSON.stringify({
+    const line = `${ledgerAppendPrefix(existingContent)}${JSON.stringify({
       v: 1,
       op: 'clear',
       sessionId: normalizedId,
@@ -379,7 +398,6 @@ export async function clearSessionArchived(
       await compactLedgerUnderLock(
         archiveChatsDir,
         filePath,
-        parsed.entries,
         options.assertCanCommit,
       );
     }

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ARCHIVE_METADATA_COMPACT_MIN_LINES,
   ARCHIVE_METADATA_FILENAME,
+  ARCHIVE_METADATA_MAX_READ_BYTES,
   archiveMetadataPath,
   clearSessionArchived,
   parseArchiveMetadataContent,
@@ -128,6 +129,85 @@ describe('session-archive-metadata', () => {
     expect(totalLines).toBe(6);
     expect(entries.get(id1)).toBe('2026-11-20T01:00:00.000Z');
     expect(entries.get(id2)).toBe('2026-11-22T01:00:00.000Z');
+  });
+
+  it('starts a fresh record boundary when appending after an unterminated line', async () => {
+    const archiveDir = path.join(tmpDir, 'archive');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const keptId = makeUuid('3');
+    const newId = makeUuid('4');
+    const ledgerPath = archiveMetadataPath(archiveDir);
+    fs.writeFileSync(
+      ledgerPath,
+      `${JSON.stringify({
+        v: 1,
+        op: 'archive',
+        sessionId: keptId,
+        archivedAt: '2026-11-20T01:00:00.000Z',
+      })}\n{"v":1,"op":"archive","sessionId":"trunc`,
+      'utf8',
+    );
+
+    await recordSessionArchived(archiveDir, newId, {
+      archivedAt: '2026-11-25T01:00:00.000Z',
+    });
+
+    const map = await readArchiveMetadataMap(archiveDir);
+    expect(map.get(newId)).toBe('2026-11-25T01:00:00.000Z');
+    expect(map.get(keptId)).toBe('2026-11-20T01:00:00.000Z');
+  });
+
+  it('keeps live records older than the read window when compacting an oversized ledger', async () => {
+    const archiveDir = path.join(tmpDir, 'archive');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const oldestId = makeUuid('5');
+    const newestId = makeUuid('6');
+    for (const id of [oldestId, newestId]) {
+      fs.writeFileSync(path.join(archiveDir, `${id}.jsonl`), '{}\n', 'utf8');
+    }
+    const oldestTs = '2026-01-01T00:00:00.000Z';
+    const lines = [
+      JSON.stringify({
+        v: 1,
+        op: 'archive',
+        sessionId: oldestId,
+        archivedAt: oldestTs,
+      }),
+    ];
+    // Tombstones for sessions whose transcripts are already gone grow the
+    // ledger past the bounded read window without adding live entries.
+    let bytes = Buffer.byteLength(`${lines[0]}\n`, 'utf8');
+    for (
+      let filler = 0;
+      bytes <= ARCHIVE_METADATA_MAX_READ_BYTES + 4096;
+      filler++
+    ) {
+      const line = `${JSON.stringify({
+        v: 1,
+        op: 'clear',
+        sessionId: `filler-${filler}`,
+      })}\n`;
+      bytes += Buffer.byteLength(line, 'utf8');
+      lines.push(line.slice(0, -1));
+    }
+    const ledgerPath = archiveMetadataPath(archiveDir);
+    fs.writeFileSync(ledgerPath, `${lines.join('\n')}\n`, 'utf8');
+    expect(fs.statSync(ledgerPath).size).toBeGreaterThan(
+      ARCHIVE_METADATA_MAX_READ_BYTES,
+    );
+
+    await recordSessionArchived(archiveDir, newestId, {
+      archivedAt: '2026-11-25T10:00:00.000Z',
+    });
+
+    // Compaction ran (the ledger shrank back inside the window) and was
+    // lossless: the record that fell outside the tail window survived.
+    expect(fs.statSync(ledgerPath).size).toBeLessThan(
+      ARCHIVE_METADATA_MAX_READ_BYTES,
+    );
+    const map = await readArchiveMetadataMap(archiveDir);
+    expect(map.get(newestId)).toBe('2026-11-25T10:00:00.000Z');
+    expect(map.get(oldestId)).toBe(oldestTs);
   });
 
   it('lazily compacts cleared and orphaned entries while keeping live archives', async () => {
