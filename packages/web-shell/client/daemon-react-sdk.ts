@@ -368,7 +368,9 @@ export type {
   DaemonCapabilities,
   /** Daemon status report envelope from `GET /daemon/status`. */
   DaemonStatusReport,
-  /** Status report detail level: `'summary' | 'full'`. */
+  /** Compact health envelope returned by `GET /daemon/status?detail=health`. */
+  DaemonStatusHealthReport,
+  /** Status report detail level: `'health' | 'summary' | 'full'`. */
   DaemonStatusReportDetail,
   /** Request options for `GET /daemon/status`. */
   DaemonStatusRequestOptions,
