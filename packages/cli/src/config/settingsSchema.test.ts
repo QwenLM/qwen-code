@@ -1029,6 +1029,24 @@ describe('SettingsSchema', () => {
       );
       expect(serve.autofixPr.properties.maxConcurrentRounds.minimum).toBe(1);
       expect(serve.autofixPr.properties.maxConcurrentRounds.maximum).toBe(16);
+      const audit = serve.autofixPr.properties.audit.properties;
+      expect(audit.enabled.default).toBe(false);
+      expect(audit.modelServiceId.default).toBe('');
+      expect(audit.fallbackModelServiceIds.jsonSchemaOverride.maxItems).toBe(8);
+      expect(audit.reasoningEffort.default).toBe('max');
+      expect(audit.openEndedCleanRounds.default).toBe(2);
+      expect(audit.openEndedCleanRounds.minimum).toBe(1);
+      expect(audit.openEndedCleanRounds.maximum).toBe(5);
+      expect(audit.maxAuditRounds.default).toBe(5);
+      expect(audit.maxAuditRounds.minimum).toBe(1);
+      expect(audit.maxAuditRounds.maximum).toBe(10);
+      expect(audit.adversarial.default).toBe(true);
+      expect(audit.maxConcurrentAudits.default).toBe(2);
+      expect(audit.maxConcurrentAudits.minimum).toBe(1);
+      expect(audit.maxConcurrentAudits.maximum).toBe(8);
+      expect(audit.auditTimeoutMs.default).toBe(900_000);
+      expect(audit.auditTimeoutMs.minimum).toBe(60_000);
+      expect(audit.auditTimeoutMs.maximum).toBe(3_600_000);
     });
 
     it('should infer Settings type correctly', () => {

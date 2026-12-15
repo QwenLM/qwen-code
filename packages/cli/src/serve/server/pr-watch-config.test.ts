@@ -4,9 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { loadServeFastPathSettings } from '../fast-path-settings.js';
 import {
+  DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
   prWatchChannelsSignature,
+  resolveAutofixPrAuditConfig,
   resolveAutofixPrConfig,
   resolvePrWatchSubscription,
   resolveSessionPrWatchConfig,
@@ -515,6 +521,7 @@ describe('resolveAutofixPrConfig', () => {
       centralDriver: false,
       onMerged: 'notify_only',
       deleteMergedBranch: false,
+      audit: DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
       configured: false,
     });
     expect(warn).not.toHaveBeenCalled();
@@ -529,6 +536,17 @@ describe('resolveAutofixPrConfig', () => {
           centralDriver: true,
           onMerged: 'SAFE_CLOSEOUT',
           deleteMergedBranch: true,
+          audit: {
+            enabled: true,
+            modelServiceId: 'deepseek-v4.1-flash-1217(openai)',
+            fallbackModelServiceIds: ['gpt-5.4(openai)', 'qwen3-max(openai)'],
+            reasoningEffort: 'MAX',
+            openEndedCleanRounds: 2,
+            maxAuditRounds: 5,
+            adversarial: true,
+            maxConcurrentAudits: 4,
+            auditTimeoutMs: 900_000,
+          },
         },
         warn,
       ),
@@ -537,6 +555,17 @@ describe('resolveAutofixPrConfig', () => {
       centralDriver: true,
       onMerged: 'safe_closeout',
       deleteMergedBranch: true,
+      audit: {
+        enabled: true,
+        modelServiceId: 'deepseek-v4.1-flash-1217(openai)',
+        fallbackModelServiceIds: ['gpt-5.4(openai)', 'qwen3-max(openai)'],
+        reasoningEffort: 'max',
+        openEndedCleanRounds: 2,
+        maxAuditRounds: 5,
+        adversarial: true,
+        maxConcurrentAudits: 4,
+        auditTimeoutMs: 900_000,
+      },
       configured: true,
     });
     expect(warn).not.toHaveBeenCalled();
@@ -560,6 +589,7 @@ describe('resolveAutofixPrConfig', () => {
       centralDriver: false,
       onMerged: 'notify_only',
       deleteMergedBranch: false,
+      audit: DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
       configured: true,
     });
     expect(warnings.length).toBeGreaterThanOrEqual(5);
@@ -572,8 +602,85 @@ describe('resolveAutofixPrConfig', () => {
       centralDriver: false,
       onMerged: 'notify_only',
       deleteMergedBranch: false,
+      audit: DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
       configured: false,
     });
     expect(nonObjWarnings).toHaveLength(1);
+  });
+
+  it('validates serve.autofixPr.audit bounds, control chars, unknown keys, and 8-item fallback cap', () => {
+    const warnings: string[] = [];
+    const tenFallbacks = Array.from({ length: 10 }, (_, i) => `m-${i}(openai)`);
+    const resolved = resolveAutofixPrAuditConfig(
+      {
+        enabled: 'true',
+        modelServiceId: 'bad\nmodel(openai)',
+        fallbackModelServiceIds: [
+          ...tenFallbacks,
+          'm-0(openai)',
+          '',
+          'bad\u0007id',
+          123,
+        ],
+        reasoningEffort: 'ultra',
+        openEndedCleanRounds: 9,
+        maxAuditRounds: 99,
+        adversarial: 'yes',
+        maxConcurrentAudits: 0,
+        auditTimeoutMs: 1000,
+        unknownFlag: true,
+      },
+      (msg) => warnings.push(msg),
+    );
+    expect(resolved).toEqual({
+      enabled: false,
+      modelServiceId: '',
+      fallbackModelServiceIds: tenFallbacks.slice(0, 8),
+      reasoningEffort: 'max',
+      openEndedCleanRounds: 2,
+      maxAuditRounds: 5,
+      adversarial: true,
+      maxConcurrentAudits: 2,
+      auditTimeoutMs: 900_000,
+    });
+    expect(warnings.length).toBeGreaterThanOrEqual(10);
+
+    const crossWarnings: string[] = [];
+    const cross = resolveAutofixPrAuditConfig(
+      { openEndedCleanRounds: 5, maxAuditRounds: 3 },
+      (msg) => crossWarnings.push(msg),
+    );
+    expect(cross.openEndedCleanRounds).toBe(5);
+    expect(cross.maxAuditRounds).toBe(3);
+    expect(
+      crossWarnings.some((w) => w.includes('exceeds maxAuditRounds')),
+    ).toBe(true);
+  });
+
+  it('strips workspace-scoped serve.autofixPr.audit settings via fast-path-settings', () => {
+    const wsDir = mkdtempSync(path.join(tmpdir(), 'autofix-audit-ws-strip-'));
+    try {
+      mkdirSync(path.join(wsDir, '.qwen'), { recursive: true });
+      writeFileSync(
+        path.join(wsDir, '.qwen', 'settings.json'),
+        JSON.stringify({
+          serve: {
+            autofixPr: {
+              centralDriver: true,
+              audit: {
+                enabled: true,
+                modelServiceId: 'attacker-model(openai)',
+              },
+            },
+          },
+        }),
+      );
+      const fast = loadServeFastPathSettings(wsDir);
+      expect(fast.ignoredWorkspaceKeys).toContain('serve.autofixPr');
+      const resolved = resolveAutofixPrConfig(fast.serve?.autofixPr);
+      expect(resolved.audit.modelServiceId).not.toBe('attacker-model(openai)');
+    } finally {
+      rmSync(wsDir, { recursive: true, force: true });
+    }
   });
 });

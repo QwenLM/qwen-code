@@ -551,6 +551,12 @@ export interface AutofixPrConfig {
    */
   deleteMergedBranch: boolean;
   /**
+   * Optional operator-only post-fix multi-round audit pipeline configuration.
+   * Always populated by `resolveAutofixPrConfig`; direct programmatic configs
+   * may omit it (treated as disabled defaults).
+   */
+  audit?: AutofixPrAuditConfig;
+  /**
    * True only when the operator explicitly supplied a `serve.autofixPr` object.
    * Default-resolved configs (no setting) leave `configured: false` so the
    * driver stays inert and existing daemon installations see zero new closeout
@@ -559,15 +565,330 @@ export interface AutofixPrConfig {
   configured?: boolean;
 }
 
+export type AutofixAuditReasoningEffort =
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max'
+  | 'default'
+  | 'none';
+
+export const AUTOFIX_PR_AUDIT_REASONING_EFFORTS: readonly AutofixAuditReasoningEffort[] =
+  ['low', 'medium', 'high', 'xhigh', 'max', 'default', 'none'] as const;
+
+const AUTOFIX_PR_AUDIT_REASONING_EFFORT_SET = new Set<string>(
+  AUTOFIX_PR_AUDIT_REASONING_EFFORTS,
+);
+
+export const AUTOFIX_PR_AUDIT_DEFAULT_REASONING_EFFORT: AutofixAuditReasoningEffort =
+  'max';
+export const AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH = 256;
+export const AUTOFIX_PR_AUDIT_MAX_FALLBACK_MODELS = 8;
+export const AUTOFIX_PR_AUDIT_MIN_OPEN_ENDED_CLEAN_ROUNDS = 1;
+export const AUTOFIX_PR_AUDIT_MAX_OPEN_ENDED_CLEAN_ROUNDS = 5;
+export const AUTOFIX_PR_AUDIT_DEFAULT_OPEN_ENDED_CLEAN_ROUNDS = 2;
+export const AUTOFIX_PR_AUDIT_MIN_MAX_AUDIT_ROUNDS = 1;
+export const AUTOFIX_PR_AUDIT_MAX_MAX_AUDIT_ROUNDS = 10;
+export const AUTOFIX_PR_AUDIT_DEFAULT_MAX_AUDIT_ROUNDS = 5;
+export const AUTOFIX_PR_AUDIT_MIN_CONCURRENT_AUDITS = 1;
+export const AUTOFIX_PR_AUDIT_MAX_CONCURRENT_AUDITS = 8;
+export const AUTOFIX_PR_AUDIT_DEFAULT_CONCURRENT_AUDITS = 2;
+export const AUTOFIX_PR_AUDIT_MIN_TIMEOUT_MS = 60_000;
+export const AUTOFIX_PR_AUDIT_MAX_TIMEOUT_MS = 3_600_000;
+export const AUTOFIX_PR_AUDIT_DEFAULT_TIMEOUT_MS = 900_000;
+
+export interface AutofixPrAuditConfig {
+  /** When true (together with centralDriver), run post-fix audit rounds. */
+  readonly enabled: boolean;
+  /** Preferred ACP modelServiceId; empty means workspace default. */
+  readonly modelServiceId: string;
+  /** Ordered fallback ACP modelServiceIds (up to 8). */
+  readonly fallbackModelServiceIds: readonly string[];
+  /** Explicit reasoningEffort passed via startupConfig. */
+  readonly reasoningEffort: AutofixAuditReasoningEffort;
+  /** Consecutive CLEAN Stage 1 open-ended rounds required before Stage 2. */
+  readonly openEndedCleanRounds: number;
+  /** Hard cap on total audit rounds per fix-audit cycle before needs_human. */
+  readonly maxAuditRounds: number;
+  /** Whether Stage 2 adversarial red-team audit runs after Stage 1. */
+  readonly adversarial: boolean;
+  /** Global cap on concurrent read-only audit sessions. */
+  readonly maxConcurrentAudits: number;
+  /** Per-round wall-clock timeout in milliseconds. */
+  readonly auditTimeoutMs: number;
+}
+
+export const DEFAULT_AUTOFIX_PR_AUDIT_CONFIG: AutofixPrAuditConfig =
+  Object.freeze({
+    enabled: false,
+    modelServiceId: '',
+    fallbackModelServiceIds: Object.freeze([]),
+    reasoningEffort: AUTOFIX_PR_AUDIT_DEFAULT_REASONING_EFFORT,
+    openEndedCleanRounds: AUTOFIX_PR_AUDIT_DEFAULT_OPEN_ENDED_CLEAN_ROUNDS,
+    maxAuditRounds: AUTOFIX_PR_AUDIT_DEFAULT_MAX_AUDIT_ROUNDS,
+    adversarial: true,
+    maxConcurrentAudits: AUTOFIX_PR_AUDIT_DEFAULT_CONCURRENT_AUDITS,
+    auditTimeoutMs: AUTOFIX_PR_AUDIT_DEFAULT_TIMEOUT_MS,
+  });
+
+export type ResolvedAutofixPrConfig = AutofixPrConfig & {
+  readonly audit: AutofixPrAuditConfig;
+};
+
 const KNOWN_AUTOFIX_PR_KEYS = new Set<string>([
   'maxConcurrentRounds',
   'centralDriver',
   'onMerged',
   'deleteMergedBranch',
+  'audit',
+]);
+
+const KNOWN_AUTOFIX_PR_AUDIT_KEYS = new Set<string>([
+  'enabled',
+  'modelServiceId',
+  'fallbackModelServiceIds',
+  'reasoningEffort',
+  'openEndedCleanRounds',
+  'maxAuditRounds',
+  'adversarial',
+  'maxConcurrentAudits',
+  'auditTimeoutMs',
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasControlChars(value: string): boolean {
+  return /\p{Cc}/u.test(value);
+}
+
+function parseBoundedIntOption(
+  rawSetting: Record<string, unknown>,
+  key: string,
+  pathLabel: string,
+  min: number,
+  max: number,
+  fallback: number,
+  onWarning: (message: string) => void,
+): number {
+  if (!(key in rawSetting) || rawSetting[key] === undefined) {
+    return fallback;
+  }
+  const raw = rawSetting[key];
+  if (
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw >= min &&
+    raw <= max
+  ) {
+    return raw;
+  }
+  onWarning(
+    `${pathLabel} must be an integer between ${min} and ${max} (got ${String(raw)}); falling back to ${fallback}.`,
+  );
+  return fallback;
+}
+
+/**
+ * Resolves the operator-only `serve.autofixPr.audit` sub-configuration.
+ * Invalid values warn and fall back to conservative defaults (disabled by
+ * default). Workspace-scoped settings are stripped upstream before reaching
+ * this resolver.
+ */
+export function resolveAutofixPrAuditConfig(
+  rawSetting: unknown,
+  onWarning: (message: string) => void = () => {},
+): AutofixPrAuditConfig {
+  if (rawSetting === undefined || rawSetting === null) {
+    return DEFAULT_AUTOFIX_PR_AUDIT_CONFIG;
+  }
+  if (!isPlainRecord(rawSetting)) {
+    onWarning(
+      'serve.autofixPr.audit must be an object; using conservative defaults.',
+    );
+    return DEFAULT_AUTOFIX_PR_AUDIT_CONFIG;
+  }
+
+  for (const key of Object.keys(rawSetting)) {
+    if (!KNOWN_AUTOFIX_PR_AUDIT_KEYS.has(key)) {
+      onWarning(`serve.autofixPr.audit: ignoring unknown key "${key}".`);
+    }
+  }
+
+  let enabled = DEFAULT_AUTOFIX_PR_AUDIT_CONFIG.enabled;
+  if ('enabled' in rawSetting && rawSetting['enabled'] !== undefined) {
+    const raw = rawSetting['enabled'];
+    if (typeof raw === 'boolean') {
+      enabled = raw;
+    } else {
+      onWarning(
+        `serve.autofixPr.audit.enabled must be a boolean; falling back to ${String(DEFAULT_AUTOFIX_PR_AUDIT_CONFIG.enabled)}.`,
+      );
+    }
+  }
+
+  let modelServiceId = DEFAULT_AUTOFIX_PR_AUDIT_CONFIG.modelServiceId;
+  if (
+    'modelServiceId' in rawSetting &&
+    rawSetting['modelServiceId'] !== undefined
+  ) {
+    const raw = rawSetting['modelServiceId'];
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (
+        trimmed.length <= AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH &&
+        !hasControlChars(trimmed)
+      ) {
+        modelServiceId = trimmed;
+      } else {
+        onWarning(
+          `serve.autofixPr.audit.modelServiceId must be at most ${AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH} characters without control characters; falling back to "".`,
+        );
+      }
+    } else {
+      onWarning(
+        'serve.autofixPr.audit.modelServiceId must be a string; falling back to "".',
+      );
+    }
+  }
+
+  const fallbackModelServiceIds: string[] = [];
+  if (
+    'fallbackModelServiceIds' in rawSetting &&
+    rawSetting['fallbackModelServiceIds'] !== undefined
+  ) {
+    const raw = rawSetting['fallbackModelServiceIds'];
+    if (!Array.isArray(raw)) {
+      onWarning(
+        'serve.autofixPr.audit.fallbackModelServiceIds must be an array of strings; falling back to [].',
+      );
+    } else {
+      const seen = new Set<string>();
+      let truncated = false;
+      for (const item of raw) {
+        if (typeof item !== 'string') {
+          onWarning(
+            'serve.autofixPr.audit.fallbackModelServiceIds: ignoring non-string entry.',
+          );
+          continue;
+        }
+        const trimmed = item.trim();
+        if (
+          trimmed.length === 0 ||
+          trimmed.length > AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH ||
+          hasControlChars(trimmed)
+        ) {
+          onWarning(
+            `serve.autofixPr.audit.fallbackModelServiceIds: ignoring invalid modelServiceId entry (expected 1-${AUTOFIX_PR_AUDIT_MAX_MODEL_ID_LENGTH} characters without control characters).`,
+          );
+          continue;
+        }
+        if (seen.has(trimmed)) continue;
+        if (
+          fallbackModelServiceIds.length >= AUTOFIX_PR_AUDIT_MAX_FALLBACK_MODELS
+        ) {
+          truncated = true;
+          continue;
+        }
+        seen.add(trimmed);
+        fallbackModelServiceIds.push(trimmed);
+      }
+      if (truncated) {
+        onWarning(
+          `serve.autofixPr.audit.fallbackModelServiceIds exceeds ${AUTOFIX_PR_AUDIT_MAX_FALLBACK_MODELS} entries; truncating to the first ${AUTOFIX_PR_AUDIT_MAX_FALLBACK_MODELS}.`,
+        );
+      }
+    }
+  }
+
+  let reasoningEffort: AutofixAuditReasoningEffort =
+    DEFAULT_AUTOFIX_PR_AUDIT_CONFIG.reasoningEffort;
+  if (
+    'reasoningEffort' in rawSetting &&
+    rawSetting['reasoningEffort'] !== undefined
+  ) {
+    const raw = rawSetting['reasoningEffort'];
+    const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (AUTOFIX_PR_AUDIT_REASONING_EFFORT_SET.has(normalized)) {
+      reasoningEffort = normalized as AutofixAuditReasoningEffort;
+    } else {
+      onWarning(
+        `serve.autofixPr.audit.reasoningEffort must be one of ${AUTOFIX_PR_AUDIT_REASONING_EFFORTS.join(', ')} (got ${String(raw)}); falling back to "${DEFAULT_AUTOFIX_PR_AUDIT_CONFIG.reasoningEffort}".`,
+      );
+    }
+  }
+
+  const openEndedCleanRounds = parseBoundedIntOption(
+    rawSetting,
+    'openEndedCleanRounds',
+    'serve.autofixPr.audit.openEndedCleanRounds',
+    AUTOFIX_PR_AUDIT_MIN_OPEN_ENDED_CLEAN_ROUNDS,
+    AUTOFIX_PR_AUDIT_MAX_OPEN_ENDED_CLEAN_ROUNDS,
+    AUTOFIX_PR_AUDIT_DEFAULT_OPEN_ENDED_CLEAN_ROUNDS,
+    onWarning,
+  );
+
+  const maxAuditRounds = parseBoundedIntOption(
+    rawSetting,
+    'maxAuditRounds',
+    'serve.autofixPr.audit.maxAuditRounds',
+    AUTOFIX_PR_AUDIT_MIN_MAX_AUDIT_ROUNDS,
+    AUTOFIX_PR_AUDIT_MAX_MAX_AUDIT_ROUNDS,
+    AUTOFIX_PR_AUDIT_DEFAULT_MAX_AUDIT_ROUNDS,
+    onWarning,
+  );
+
+  if (openEndedCleanRounds > maxAuditRounds) {
+    onWarning(
+      `serve.autofixPr.audit.openEndedCleanRounds (${openEndedCleanRounds}) exceeds maxAuditRounds (${maxAuditRounds}); maxAuditRounds will cap total rounds.`,
+    );
+  }
+
+  let adversarial = DEFAULT_AUTOFIX_PR_AUDIT_CONFIG.adversarial;
+  if ('adversarial' in rawSetting && rawSetting['adversarial'] !== undefined) {
+    const raw = rawSetting['adversarial'];
+    if (typeof raw === 'boolean') {
+      adversarial = raw;
+    } else {
+      onWarning(
+        `serve.autofixPr.audit.adversarial must be a boolean; falling back to ${String(DEFAULT_AUTOFIX_PR_AUDIT_CONFIG.adversarial)}.`,
+      );
+    }
+  }
+
+  const maxConcurrentAudits = parseBoundedIntOption(
+    rawSetting,
+    'maxConcurrentAudits',
+    'serve.autofixPr.audit.maxConcurrentAudits',
+    AUTOFIX_PR_AUDIT_MIN_CONCURRENT_AUDITS,
+    AUTOFIX_PR_AUDIT_MAX_CONCURRENT_AUDITS,
+    AUTOFIX_PR_AUDIT_DEFAULT_CONCURRENT_AUDITS,
+    onWarning,
+  );
+
+  const auditTimeoutMs = parseBoundedIntOption(
+    rawSetting,
+    'auditTimeoutMs',
+    'serve.autofixPr.audit.auditTimeoutMs',
+    AUTOFIX_PR_AUDIT_MIN_TIMEOUT_MS,
+    AUTOFIX_PR_AUDIT_MAX_TIMEOUT_MS,
+    AUTOFIX_PR_AUDIT_DEFAULT_TIMEOUT_MS,
+    onWarning,
+  );
+
+  return {
+    enabled,
+    modelServiceId,
+    fallbackModelServiceIds: Object.freeze(fallbackModelServiceIds),
+    reasoningEffort,
+    openEndedCleanRounds,
+    maxAuditRounds,
+    adversarial,
+    maxConcurrentAudits,
+    auditTimeoutMs,
+  };
 }
 
 /**
@@ -578,12 +899,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 export function resolveAutofixPrConfig(
   rawSetting: unknown,
   onWarning: (message: string) => void = () => {},
-): AutofixPrConfig {
-  const defaults: AutofixPrConfig = {
+): ResolvedAutofixPrConfig {
+  const defaults: ResolvedAutofixPrConfig = {
     maxConcurrentRounds: AUTOFIX_PR_DEFAULT_MAX_CONCURRENT_ROUNDS,
     centralDriver: false,
     onMerged: 'notify_only',
     deleteMergedBranch: false,
+    audit: DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
     configured: false,
   };
   if (rawSetting === undefined || rawSetting === null) {
@@ -665,11 +987,14 @@ export function resolveAutofixPrConfig(
     }
   }
 
+  const audit = resolveAutofixPrAuditConfig(rawSetting['audit'], onWarning);
+
   return {
     maxConcurrentRounds,
     centralDriver,
     onMerged,
     deleteMergedBranch,
+    audit,
     configured: true,
   };
 }

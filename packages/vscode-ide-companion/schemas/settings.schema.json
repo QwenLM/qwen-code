@@ -104,6 +104,78 @@
               "description": "In safe_closeout mode, delete the merged local branch via its pinned OID and any origin branch still at that same OID (--force-with-lease) after detaching a clean dedicated linked worktree.",
               "type": "boolean",
               "default": false
+            },
+            "audit": {
+              "description": "Operator-only post-fix multi-round open-ended and adversarial audit pipeline settings for daemon autofix PR rounds. Honored from operator scopes only.",
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "description": "When true (together with centralDriver), run isolated read-only multi-round open-ended and adversarial audits after a fix pushes a new head SHA. Defaults to false.",
+                  "type": "boolean",
+                  "default": false
+                },
+                "modelServiceId": {
+                  "description": "Preferred ACP modelServiceId for read-only audit sessions (for example \"deepseek-v4.1-flash-1217(openai)\" or \"deepseek-v4.1-flash-1217\"). Empty uses the workspace default model.",
+                  "type": "string",
+                  "default": ""
+                },
+                "fallbackModelServiceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 256
+                  },
+                  "maxItems": 8,
+                  "default": [],
+                  "description": "Ordered fallback ACP modelServiceIds (up to 8) tried when the primary audit model hits HTTP 403 quota exhaustion, HTTP 429 rate limiting, or is not registered."
+                },
+                "reasoningEffort": {
+                  "description": "Explicit reasoning effort applied to read-only audit sessions via startupConfig. Defaults to \"max\". Options: low, medium, high, xhigh, max, default, none",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "default",
+                    "none"
+                  ],
+                  "default": "max"
+                },
+                "openEndedCleanRounds": {
+                  "description": "Number of consecutive clean Stage 1 open-ended blind audit rounds required before entering Stage 2 adversarial audit (integer 1-5, default 2).",
+                  "type": "integer",
+                  "default": 2,
+                  "minimum": 1,
+                  "maximum": 5
+                },
+                "maxAuditRounds": {
+                  "description": "Maximum total audit rounds for one fix-audit cycle before escalating to needs_human (integer 1-10, default 5).",
+                  "type": "integer",
+                  "default": 5,
+                  "minimum": 1,
+                  "maximum": 10
+                },
+                "adversarial": {
+                  "description": "When true, run a Stage 2 adversarial red-team audit round after Stage 1 achieves the required consecutive clean rounds. Defaults to true.",
+                  "type": "boolean",
+                  "default": true
+                },
+                "maxConcurrentAudits": {
+                  "description": "Maximum number of concurrent read-only audit sessions running across all watched PRs (integer 1-8, default 2).",
+                  "type": "integer",
+                  "default": 2,
+                  "minimum": 1,
+                  "maximum": 8
+                },
+                "auditTimeoutMs": {
+                  "description": "Maximum wall-clock duration in milliseconds for a single audit session round (integer 60000-3600000, default 900000).",
+                  "type": "integer",
+                  "default": 900000,
+                  "minimum": 60000,
+                  "maximum": 3600000
+                }
+              }
             }
           }
         }

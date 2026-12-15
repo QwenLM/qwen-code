@@ -66,5 +66,136 @@ export const SERVE_AUTOFIX_PR_SETTING = {
         'In safe_closeout mode, delete the merged local branch via its pinned OID and any origin branch still at that same OID (--force-with-lease) after detaching a clean dedicated linked worktree.',
       showInDialog: false,
     },
+    audit: {
+      type: 'object',
+      label: 'Post-Fix Audit Pipeline',
+      category: 'Advanced',
+      requiresRestart: true,
+      default: {},
+      description:
+        'Operator-only post-fix multi-round open-ended and adversarial audit pipeline settings for daemon autofix PR rounds. Honored from operator scopes only.',
+      showInDialog: false,
+      properties: {
+        enabled: {
+          type: 'boolean',
+          label: 'Enable Post-Fix Audit Pipeline',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: false,
+          description:
+            'When true (together with centralDriver), run isolated read-only multi-round open-ended and adversarial audits after a fix pushes a new head SHA. Defaults to false.',
+          showInDialog: false,
+        },
+        modelServiceId: {
+          type: 'string',
+          label: 'Audit Model Service ID',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: '' as string,
+          description:
+            'Preferred ACP modelServiceId for read-only audit sessions (for example "deepseek-v4.1-flash-1217(openai)" or "deepseek-v4.1-flash-1217"). Empty uses the workspace default model.',
+          showInDialog: false,
+        },
+        fallbackModelServiceIds: {
+          type: 'array',
+          label: 'Fallback Audit Model Service IDs',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: [] as string[],
+          items: {
+            type: 'string',
+          },
+          jsonSchemaOverride: {
+            type: 'array',
+            items: {
+              type: 'string',
+              maxLength: 256,
+            },
+            maxItems: 8,
+            default: [],
+          },
+          description:
+            'Ordered fallback ACP modelServiceIds (up to 8) tried when the primary audit model hits HTTP 403 quota exhaustion, HTTP 429 rate limiting, or is not registered.',
+          showInDialog: false,
+        },
+        reasoningEffort: {
+          type: 'enum',
+          label: 'Audit Reasoning Effort',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: 'max',
+          description:
+            'Explicit reasoning effort applied to read-only audit sessions via startupConfig. Defaults to "max".',
+          showInDialog: false,
+          options: [
+            { value: 'low', label: 'Low' },
+            { value: 'medium', label: 'Medium' },
+            { value: 'high', label: 'High' },
+            { value: 'xhigh', label: 'Extra High' },
+            { value: 'max', label: 'Max' },
+            { value: 'default', label: 'Default' },
+            { value: 'none', label: 'None' },
+          ],
+        },
+        openEndedCleanRounds: {
+          type: 'integer',
+          label: 'Open-Ended Clean Rounds',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: 2 as number,
+          minimum: 1,
+          maximum: 5,
+          description:
+            'Number of consecutive clean Stage 1 open-ended blind audit rounds required before entering Stage 2 adversarial audit (integer 1-5, default 2).',
+          showInDialog: false,
+        },
+        maxAuditRounds: {
+          type: 'integer',
+          label: 'Max Audit Rounds',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: 5 as number,
+          minimum: 1,
+          maximum: 10,
+          description:
+            'Maximum total audit rounds for one fix-audit cycle before escalating to needs_human (integer 1-10, default 5).',
+          showInDialog: false,
+        },
+        adversarial: {
+          type: 'boolean',
+          label: 'Enable Stage 2 Adversarial Audit',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: true,
+          description:
+            'When true, run a Stage 2 adversarial red-team audit round after Stage 1 achieves the required consecutive clean rounds. Defaults to true.',
+          showInDialog: false,
+        },
+        maxConcurrentAudits: {
+          type: 'integer',
+          label: 'Max Concurrent Audits',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: 2 as number,
+          minimum: 1,
+          maximum: 8,
+          description:
+            'Maximum number of concurrent read-only audit sessions running across all watched PRs (integer 1-8, default 2).',
+          showInDialog: false,
+        },
+        auditTimeoutMs: {
+          type: 'integer',
+          label: 'Audit Round Timeout (ms)',
+          category: 'Advanced',
+          requiresRestart: true,
+          default: 900_000 as number,
+          minimum: 60_000,
+          maximum: 3_600_000,
+          description:
+            'Maximum wall-clock duration in milliseconds for a single audit session round (integer 60000-3600000, default 900000).',
+          showInDialog: false,
+        },
+      },
+    },
   },
 } as const satisfies SettingDefinition;
