@@ -6,6 +6,21 @@
 
 export type * from './context-request-types.js';
 export type {
+  DaemonContextPreviewAutoMemoryPayload,
+  DaemonContextPreviewEvidenceSource,
+  DaemonContextPreviewKind,
+  DaemonContextPreviewMemoryEntrySummary,
+  DaemonContextPreviewMemoryScope,
+  DaemonContextPreviewParameterField,
+  DaemonContextPreviewPayload,
+  DaemonContextPreviewSelectedMemoryEntry,
+  DaemonContextPreviewSkillPayload,
+  DaemonContextPreviewToolPayload,
+  DaemonContextPreviewUnavailableReason,
+  DaemonSessionContextPreviewRequest,
+  DaemonSessionContextPreviewStatus,
+} from './context-preview-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
@@ -690,11 +705,17 @@ export type {
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
+  DaemonSessionPrBlockingReview,
+  DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
+  DaemonSessionPrDismissReviewOptions,
+  DaemonSessionPrDismissReviewResult,
   DaemonSessionPrInfo,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
   DaemonSessionPrRole,
+  DaemonSessionPrUpdateBranchOptions,
+  DaemonSessionPrUpdateBranchResult,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -962,6 +983,8 @@ export type {
   ExtensionInstallRequest,
   ExtensionArchiveInstallRequest,
   ExtensionManagementInstallRequest,
+  ExtensionPruneRequest,
+  PrunedExtensionSlot,
   ExtensionInitialActivation,
   ExtensionActivationState,
   ExtensionWorkspaceActivation,
@@ -1124,6 +1147,7 @@ export type {
 export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
+  SESSION_PR_ACTIONS_CAPABILITY,
   SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
 } from './capabilities.js';
@@ -1141,3 +1165,15 @@ export type {
 } from './disk-space-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';
+
+export type {
+  DaemonContextCompositionAccuracy,
+  DaemonContextCompositionVisibility,
+  DaemonContextCompositionSourceKind,
+  DaemonContextCompositionPromptLayer,
+  DaemonContextCompositionStartupItem,
+  DaemonContextCompositionCompressionInfo,
+  DaemonContextCompositionTurnItem,
+  DaemonSessionContextComposition,
+  DaemonSessionContextCompositionStatus,
+} from './context-composition-types.js';

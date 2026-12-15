@@ -30,7 +30,10 @@ import type {
   DaemonRemovePendingPromptResult,
   DaemonSessionContextStatus,
   DaemonSessionSavedWorkflowDetail,
+  DaemonSessionContextPreviewRequest,
+  DaemonSessionContextPreviewStatus,
   DaemonSessionContextUsageStatus,
+  DaemonSessionContextCompositionStatus,
   DaemonSessionContextRequestsStatus,
   DaemonContextRequestsCaptureAction,
   DaemonSessionRecapResult,
@@ -120,6 +123,8 @@ export type DaemonWorkflowModeStatus =
 
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
+  /** Typed restore-integrity failure waiting for user intervention. */
+  worktreeRestoreCode?: string;
   runtimeStopped?: boolean;
   runtimeStopPersistenceUnconfirmed?: boolean;
   capacityRecovery?: {
@@ -412,6 +417,7 @@ export type DaemonNoticeOperation =
   | 'list_sessions'
   | 'load_context'
   | 'load_context_usage'
+  | 'load_context_composition'
   | 'load_tasks'
   | 'load_artifacts'
   | 'read_attachment'
@@ -810,6 +816,15 @@ export interface DaemonSessionActions {
      * surfaces that re-collect automatically and report failures inline. */
     silent?: boolean;
   }): Promise<DaemonSessionContextUsageStatus>;
+  /** Fetch one on-demand read-only context item preview for the current session. */
+  getContextPreview?(
+    request: DaemonSessionContextPreviewRequest,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DaemonSessionContextPreviewStatus>;
+  /** On-demand read of active context composition (system prompt layers, startup context, compression summary, per-turn usage). */
+  getContextComposition?(opts?: {
+    silent?: boolean;
+  }): Promise<DaemonSessionContextCompositionStatus>;
   getContextRequests?(id: string): Promise<DaemonSessionContextRequestsStatus>;
   setContextRequestsCapture?(
     action: DaemonContextRequestsCaptureAction,

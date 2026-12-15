@@ -368,6 +368,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
+  canUsePortableApproval,
   getToolApprovalMode,
   isAutoEditApproved,
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
@@ -2709,8 +2710,11 @@ export class Session implements SessionContext {
       isWaitingForManagedConversationBinding: () =>
         this.requiresManagedConversationBinding &&
         !this.managedConversationBinding,
+      // An in-flight external record write blocks hibernation too: its pending
+      // context is registered only after the persist and live update settle.
       hasPendingExternalAgentContext: () =>
-        this.pendingExternalAgentContext.size > 0,
+        this.pendingExternalAgentContext.size > 0 ||
+        this.#externalRecordWrites.size > 0,
       hasPendingRecovery: () => this.getRecoveryStatus().canContinue,
     });
     this.unsubscribeTerminalSequence = setHookTerminalSequenceSink(
@@ -18305,6 +18309,7 @@ export class Session implements SessionContext {
         const hooksEnabledForTool = !this.config.getDisableAllHooks?.();
         const messageBusForTool = this.config.getMessageBus?.();
         let preToolUseAsk: PreToolUseAsk | undefined;
+        let portableApproval: Record<string, unknown> | undefined;
         if (hooksEnabledForTool && messageBusForTool) {
           const preHookResult = await firePreToolUseHook(
             messageBusForTool,
@@ -18337,6 +18342,7 @@ export class Session implements SessionContext {
             });
           }
           preToolUseAsk = hookAsk;
+          portableApproval = preHookResult.portableApproval;
           if (preHookResult.updatedInput) args = preHookResult.updatedInput;
         }
         const originalPolicyRequestArgs =
@@ -19123,6 +19129,20 @@ export class Session implements SessionContext {
                 cancelBeforeExecutionIfAborted(toolName);
               if (permissionHookCancellation) {
                 return permissionHookCancellation;
+              }
+              if (
+                !hookResult.hasDecision &&
+                !preToolUseAsk &&
+                canUsePortableApproval(
+                  this.config,
+                  policyToolName,
+                  flowResult,
+                  portableApproval,
+                  toolParams,
+                )
+              ) {
+                hookResult.hasDecision = true;
+                hookResult.shouldAllow = true;
               }
 
               if (

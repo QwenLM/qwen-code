@@ -51,7 +51,10 @@ export { DaemonWorkspaceProvider } from './daemon/index.js';
 export { useDaemonActions as useActions } from './daemon/index.js';
 
 /** Connection status, capabilities, and model info. */
-export { useDaemonConnection as useConnection } from './daemon/index.js';
+export {
+  useDaemonConnection as useConnection,
+  useOptionalDaemonConnection as useOptionalConnection,
+} from './daemon/index.js';
 
 /** Current session metadata (id, model, approval mode). */
 export { useDaemonSession as useSession } from './daemon/index.js';
@@ -265,6 +268,15 @@ export type {
   DaemonContextToolDetail,
   DaemonSessionContextUsage,
   DaemonSessionContextUsageStatus,
+  DaemonContextCompositionAccuracy,
+  DaemonContextCompositionVisibility,
+  DaemonContextCompositionSourceKind,
+  DaemonContextCompositionPromptLayer,
+  DaemonContextCompositionStartupItem,
+  DaemonContextCompositionCompressionInfo,
+  DaemonContextCompositionTurnItem,
+  DaemonSessionContextComposition,
+  DaemonSessionContextCompositionStatus,
   DaemonSessionContextRequestsStatus,
   DaemonContextRequestsCaptureAction,
   DaemonSafeModelRequestSnapshot,
@@ -399,6 +411,19 @@ export type {
   DaemonDiskSpaceSnapshot,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
+  DaemonContextPreviewAutoMemoryPayload,
+  DaemonContextPreviewEvidenceSource,
+  DaemonContextPreviewKind,
+  DaemonContextPreviewMemoryEntrySummary,
+  DaemonContextPreviewMemoryScope,
+  DaemonContextPreviewParameterField,
+  DaemonContextPreviewPayload,
+  DaemonContextPreviewSelectedMemoryEntry,
+  DaemonContextPreviewSkillPayload,
+  DaemonContextPreviewToolPayload,
+  DaemonContextPreviewUnavailableReason,
+  DaemonSessionContextPreviewRequest,
+  DaemonSessionContextPreviewStatus,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */
   DaemonUsageDashboard,
   /** Flattened summary totals in the usage dashboard. */

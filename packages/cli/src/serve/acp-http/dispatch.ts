@@ -82,7 +82,10 @@ import {
   AGENT_SESSION_SOURCE_TYPE,
 } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
-import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
+import {
+  parseContextPreviewRequestParams,
+  readServeWorkflowActionInput,
+} from '@qwen-code/acp-bridge/status';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import {
   isReservedLiveSessionSource,
@@ -332,6 +335,7 @@ const SSH_METHODS = new Set([
     'session/recap',
     'session/detach',
     'session/context_usage',
+    'session/context_preview',
     'session/context_requests',
     'session/context_requests_capture',
     'session/tasks',
@@ -404,6 +408,7 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
   SESSION_SHELL_METHOD,
   `${QWEN_METHOD_NS}session/detach`,
   `${QWEN_METHOD_NS}session/context_usage`,
+  `${QWEN_METHOD_NS}session/context_preview`,
   `${QWEN_METHOD_NS}session/context_requests`,
   `${QWEN_METHOD_NS}session/context_requests_capture`,
   `${QWEN_METHOD_NS}session/tasks`,
@@ -1400,6 +1405,7 @@ export class AcpDispatcher {
           }),
           bridge: runtime.bridge,
           coordinator: this.archiveCoordinator,
+          runtimeWorkspaceCwd: this.boundWorkspace,
         })
       : runtime.bridge.killSession(sessionId, { requireZeroAttaches: true });
     return cleanup.catch((err) => {
@@ -4342,6 +4348,38 @@ export class AcpDispatcher {
             sessionId,
             { detail: params['detail'] === true },
           );
+          this.replyConn(conn, id, result as unknown);
+          return;
+        }
+
+        case `${QWEN_METHOD_NS}session/context_preview`: {
+          const sessionId = String(params['sessionId'] ?? '');
+          if (!this.requireOwned(conn, sessionId, id)) return;
+          const parsed = parseContextPreviewRequestParams(params);
+          if (!parsed.ok) {
+            if (id !== undefined && id !== null) {
+              conn.sendConn(
+                error(id, RPC.INVALID_PARAMS, parsed.error, {
+                  errorKind: 'invalid_context_preview_request',
+                }),
+              );
+            }
+            return;
+          }
+          const result = await this.bridge.getSessionContextPreviewStatus(
+            sessionId,
+            parsed.request,
+            { trusted: this.isWorkspaceTrusted() },
+          );
+          this.replyConn(conn, id, result as unknown);
+          return;
+        }
+
+        case `${QWEN_METHOD_NS}session/context_composition`: {
+          const sessionId = String(params['sessionId'] ?? '');
+          if (!this.requireOwned(conn, sessionId, id)) return;
+          const result =
+            await this.bridge.getSessionContextComposition(sessionId);
           this.replyConn(conn, id, result as unknown);
           return;
         }

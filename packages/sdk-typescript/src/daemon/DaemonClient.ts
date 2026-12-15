@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonSessionContextCompositionStatus } from './context-composition-types.js';
 import {
   buildContextRequestsCall,
   parseContextRequestsRes,
@@ -13,6 +14,11 @@ import type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
+import {
+  contextPreviewQuerySuffix,
+  type DaemonSessionContextPreviewRequest,
+  type DaemonSessionContextPreviewStatus,
+} from './context-preview-types.js';
 import {
   validateStartupConfigRequest,
   assertStartupConfigApplied,
@@ -34,9 +40,13 @@ import type {
   DaemonSessionTitleSuggestionResult,
 } from './titleSuggestionTypes.js';
 import {
+  dismissWorkspaceSessionPrReview as dismissPrReview,
   isDaemonSessionPrInfo,
+  listWorkspaceSessionPrBlockingReviews as listPrBlockingReviews,
   refreshWorkspaceSessionPr as refreshPr,
   updateWorkspaceSessionMetadata,
+  updateWorkspaceSessionPrBranch as updatePrBranch,
+  type DaemonSessionPrArgs,
 } from './session-pr.js';
 import {
   buildSessionArtifactsPath,
@@ -4585,6 +4595,42 @@ export class DaemonClient {
           throw await this.failOnError(res, 'GET /session/:id/context-usage');
         }
         return (await res.json()) as DaemonSessionContextUsageStatus;
+      },
+    );
+  }
+
+  async sessionContextPreview(
+    sessionId: string,
+    request: DaemonSessionContextPreviewRequest,
+    opts: { clientId?: string; signal?: AbortSignal } = {},
+  ): Promise<DaemonSessionContextPreviewStatus> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/context-preview${contextPreviewQuerySuffix(request)}`,
+      { headers: this.headers({}, opts.clientId), signal: opts.signal },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'GET /session/:id/context-preview');
+        }
+        return (await res.json()) as DaemonSessionContextPreviewStatus;
+      },
+    );
+  }
+
+  async sessionContextComposition(
+    sessionId: string,
+    clientId?: string,
+  ): Promise<DaemonSessionContextCompositionStatus> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/context-composition`,
+      { headers: this.headers({}, clientId) },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(
+            res,
+            'GET /session/:id/context-composition',
+          );
+        }
+        return (await res.json()) as DaemonSessionContextCompositionStatus;
       },
     );
   }
@@ -10287,6 +10333,20 @@ export class WorkspaceDaemonClient {
 
   refreshSessionPr(...args: [sessionId: string, prNumber: number]) {
     return refreshPr(this.client, this.workspaceSelector, ...args);
+  }
+
+  updateSessionPrBranch(...args: DaemonSessionPrArgs['updateBranch']) {
+    return updatePrBranch(this.client, this.workspaceSelector, ...args);
+  }
+
+  listSessionPrBlockingReviews(
+    ...args: DaemonSessionPrArgs['blockingReviews']
+  ) {
+    return listPrBlockingReviews(this.client, this.workspaceSelector, ...args);
+  }
+
+  dismissSessionPrReview(...args: DaemonSessionPrArgs['dismissReview']) {
+    return dismissPrReview(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {

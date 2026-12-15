@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RefreshCwIcon } from 'lucide-react';
 import type {
   DaemonContextMemoryDetail,
@@ -15,10 +15,17 @@ import type {
   ContextCompressionControls,
   ContextUsageControls,
 } from '../../hooks/useContextUsageControls';
+import { ContextInspectorPreviewDialog } from './ContextInspectorPreviewDialog';
+import type {
+  ContextInspectorReader,
+  ContextInspectorTarget,
+} from './contextInspectorTypes';
 import type {
   ContextUsageReading,
   ContextUsageSource,
 } from './contextUsageView';
+import { ContextComposition } from './ContextComposition';
+import type { ContextCompositionSource } from './context-composition-view';
 import styles from './ContextUsagePanel.module.css';
 
 interface InFlightRead {
@@ -84,6 +91,9 @@ export function ContextUsagePanel({
   controls,
   onOpenMemoryFile,
   source,
+  inspectorReader,
+  canInspectContextPreview,
+  compositionSource,
   notices,
 }: {
   sessionActions?: DaemonSessionActions;
@@ -96,6 +106,12 @@ export function ContextUsagePanel({
   ) => void;
   /** Backend-neutral reader; replaces the daemon transport when present. */
   source?: ContextUsageSource;
+  /** Optional backend-neutral preview reader for P0/P1/P2 inspection. */
+  inspectorReader?: ContextInspectorReader;
+  /** Whether the active host advertised `session_context_preview`. */
+  canInspectContextPreview?: boolean;
+  /** Optional backend-neutral composition reader for on-demand inspection. */
+  compositionSource?: ContextCompositionSource;
   /** Backend-specific honesty annotations rendered above the reading. */
   notices?: ReactNode;
 }) {
@@ -104,6 +120,26 @@ export function ContextUsagePanel({
   const [status, setStatus] = useState<ContextUsageReading | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<false | 'transient' | 'hard'>(false);
+  const [compositionRevision, setCompositionRevision] = useState(0);
+  const [activeInspectTarget, setActiveInspectTarget] =
+    useState<ContextInspectorTarget | null>(null);
+
+  const getContextPreview = sessionActions?.getContextPreview;
+  const activeInspectorReader = useMemo<
+    ContextInspectorReader | undefined
+  >(() => {
+    if (inspectorReader) return inspectorReader;
+    if (source || !canInspectContextPreview) return undefined;
+    if (!getContextPreview) return undefined;
+    return {
+      readPreview: (request, opts) => getContextPreview(request, opts),
+    };
+  }, [inspectorReader, source, canInspectContextPreview, getContextPreview]);
+  const hasInspectorReader = Boolean(activeInspectorReader);
+
+  useEffect(() => {
+    setActiveInspectTarget(null);
+  }, [sessionId, hasInspectorReader]);
   const compressionRevision = useRef(0);
   const refreshRef = useRef<(queue?: boolean) => void>(() => {});
   // Outlives the effect closure so a StrictMode-replayed mount reuses the
@@ -133,6 +169,7 @@ export function ContextUsagePanel({
       const completedHere = compressingSession.current === sessionId;
       if (compressionResult.usage.sessionId !== sessionId) return;
       compressionRevision.current++;
+      setCompositionRevision((n) => n + 1);
       setStatus(compressionResult.usage);
       // A retained result can restore the display, but has no collection time.
       setSamples(
@@ -145,6 +182,7 @@ export function ContextUsagePanel({
         compressionResult?.kind === 'noop')
     ) {
       // Managed compression results carry no usage payload; re-read instead.
+      setCompositionRevision((n) => n + 1);
       refreshRef.current(true);
     }
   }, [compressionResult, sessionId]);
@@ -281,6 +319,7 @@ export function ContextUsagePanel({
   const refreshDisabled = !hasReader || loading || liveControls?.compressing;
   const handleRefresh = () => {
     setDismissedResult(compressionResult);
+    setCompositionRevision((n) => n + 1);
     refreshRef.current();
   };
 
@@ -387,24 +426,45 @@ export function ContextUsagePanel({
           {t('common.loading')}
         </div>
       ) : status ? (
-        <ContextUsageMessage
-          status={status}
-          compact
-          onOpenMemoryFile={
-            onOpenMemoryFile
-              ? (file) => {
-                  // Resolve the owner from the stable admission root, not the
-                  // live cwd: a worktree/relocated session's cwd is under the
-                  // registered root and would not match it exactly.
-                  const root = status.workspaceRoot ?? status.workspaceCwd;
-                  if (root !== undefined) onOpenMemoryFile(file, root);
-                }
-              : undefined
-          }
-        />
+        <>
+          <ContextUsageMessage
+            status={status}
+            compact
+            onOpenMemoryFile={
+              onOpenMemoryFile
+                ? (file) => {
+                    // Resolve the owner from the stable admission root, not the
+                    // live cwd: a worktree/relocated session's cwd is under the
+                    // registered root and would not match it exactly.
+                    const root = status.workspaceRoot ?? status.workspaceCwd;
+                    if (root !== undefined) onOpenMemoryFile(file, root);
+                  }
+                : undefined
+            }
+            onInspectTarget={
+              activeInspectorReader ? setActiveInspectTarget : undefined
+            }
+          />
+          <ContextComposition
+            sessionId={sessionId}
+            sessionActions={sessionActions}
+            source={compositionSource}
+            refreshRevision={compositionRevision}
+          />
+        </>
       ) : (
         <div className={styles.state}>{t('contextUsage.unavailable')}</div>
       )}
+      {status?.sessionId === sessionId &&
+        activeInspectorReader &&
+        activeInspectTarget && (
+          <ContextInspectorPreviewDialog
+            sessionId={sessionId}
+            target={activeInspectTarget}
+            reader={activeInspectorReader}
+            onClose={() => setActiveInspectTarget(null)}
+          />
+        )}
       <ContextRequestInspector
         sessionId={sessionId}
         getContextRequests={sessionActions?.getContextRequests}

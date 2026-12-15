@@ -5,6 +5,7 @@
  */
 
 import type { ComponentProps } from 'react';
+import { useOptionalConnection } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { ArtifactPanelTab } from './ArtifactPanel';
 import { ContextUsagePanel } from './ContextUsagePanel';
 import { TokenUsagePanel } from './TokenUsagePanel';
@@ -28,6 +29,15 @@ export function SessionAnalyticsTabPanel({
   onOpenMemoryFile: ContextUsagePanelProps['onOpenMemoryFile'];
   navigation: TrajectoryNavigation | undefined;
 }) {
+  const daemonConnection = useOptionalConnection();
+  const canInspectContextPreview = daemonConnection
+    ? Boolean(
+        daemonConnection.capabilities?.features?.includes(
+          'session_context_preview',
+        ),
+      )
+    : undefined;
+
   if (tab.kind === 'token_usage')
     return (
       <TokenUsagePanel
@@ -55,6 +65,7 @@ export function SessionAnalyticsTabPanel({
       sessionActions={tab.sessionActions}
       sessionId={tab.sessionId}
       onOpenMemoryFile={onOpenMemoryFile}
+      canInspectContextPreview={canInspectContextPreview}
     />
   );
 }

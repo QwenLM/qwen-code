@@ -87,7 +87,10 @@ import type {
   ServeWorkspaceMcpToolsStatus,
   ServeWorkspaceMcpResourcesStatus,
   ServeWorkspaceToolsStatus,
+  ServeSessionContextPreviewRequest,
+  ServeSessionContextPreviewStatus,
   ServeSessionContextUsageStatus,
+  ServeSessionContextCompositionStatus,
   ServeSessionStatsStatus,
   SessionModelUsage,
 } from './status.js';
@@ -3019,6 +3022,18 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     opts?: { detail?: boolean },
   ): Promise<ServeSessionContextUsageStatus>;
+
+  /** Read one on-demand read-only context item preview for a live session. */
+  getSessionContextPreviewStatus(
+    sessionId: string,
+    request: ServeSessionContextPreviewRequest,
+    opts?: { trusted?: boolean },
+  ): Promise<ServeSessionContextPreviewStatus>;
+
+  /** Read structured context-window composition for a live session (on-demand, read-only). */
+  getSessionContextComposition(
+    sessionId: string,
+  ): Promise<ServeSessionContextCompositionStatus>;
 
   /** Read safe, whitelist-projected actual model requests for a live session. */
   getSessionContextRequestsStatus(
