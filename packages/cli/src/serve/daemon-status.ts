@@ -41,6 +41,7 @@ import {
   computeDaemonMemoryPressure,
   type DaemonMemoryPressure,
 } from './daemon-memory-pressure.js';
+import type { DaemonCleanupSnapshot } from './daemon-cleanup.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
 import type { ServeOptions } from './types.js';
@@ -221,6 +222,7 @@ export interface BuildDaemonStatusOptions {
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
   getNativeScannerHealth?: () => DaemonStatusNativeScanner;
+  getCleanupSnapshot?: () => DaemonCleanupSnapshot | undefined;
 }
 
 export interface DaemonStatusNativeScanner {
@@ -567,6 +569,7 @@ interface DaemonStatusRuntime {
    * Absent when no budget resolved.
    */
   memory?: DaemonStatusRuntimeMemory;
+  cleanup?: DaemonCleanupSnapshot;
   /**
    * Load-based fresh-session admission state. `enabled: false` when the
    * operator passed `--no-load-admission`; `overloaded` is the cached
@@ -1283,6 +1286,7 @@ export async function buildDaemonStatusResponse(
     // in sync with this code, so a summary poll clears it once healthy again.
     issues.push(nativeScannerStatus.issue);
   }
+  const runtimeCleanup = input.getCleanupSnapshot?.();
   const hostMemorySnapshot = applyHostMemoryToIssues(
     issues,
     input.getHostMemorySnapshot,
@@ -1546,6 +1550,7 @@ export async function buildDaemonStatusResponse(
       })(),
       activity,
       ...(runtimeMemory ? { memory: runtimeMemory } : {}),
+      ...(runtimeCleanup ? { cleanup: runtimeCleanup } : {}),
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
         : {}),

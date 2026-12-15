@@ -366,6 +366,8 @@ export {
   type DaemonHostMemoryScope,
   type DaemonHostMemorySnapshot,
   type DaemonHostMemorySource,
+  type DaemonCleanupSnapshot,
+  type DaemonCleanupLastRunSummary,
   type DaemonStatusQuarantinedChannel,
   type DaemonWorkspaceEnvStatus,
   type DaemonWorkspaceFile,

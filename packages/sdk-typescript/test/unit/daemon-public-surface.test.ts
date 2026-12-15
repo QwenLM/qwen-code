@@ -176,6 +176,8 @@ import type {
   DaemonHostMemoryScope,
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
+  DaemonCleanupSnapshot,
+  DaemonCleanupLastRunSummary,
   DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
@@ -1255,6 +1257,15 @@ it('mirrors runtime.hostMemory as an additive optional member', () => {
   expectTypeOf<
     DaemonHostMemorySnapshot['scope']
   >().toEqualTypeOf<DaemonHostMemoryScope>();
+});
+
+it('exports runtime.cleanup from the main SDK entry', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['cleanup']>().toEqualTypeOf<
+    DaemonCleanupSnapshot | undefined
+  >();
+  expectTypeOf<
+    NonNullable<DaemonCleanupSnapshot['lastRun']>
+  >().toEqualTypeOf<DaemonCleanupLastRunSummary>();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {
