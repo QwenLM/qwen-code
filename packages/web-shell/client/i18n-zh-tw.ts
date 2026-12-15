@@ -20,6 +20,7 @@ import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
@@ -3370,6 +3371,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.approvalMode': '切換審批模式',
   'local.auth': '連線模型供應商',
   'auth.title': '連線供應商',
+  'auth.connectModel': '連線模型',
+  'auth.required': '請先連線模型，再傳送訊息。',
+  'auth.saved': '已儲存模型設定。',
   'auth.step.group': '型別',
   'auth.step.authorization': '授權',
   'auth.step.provider': '供應商',
@@ -7255,6 +7259,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...READ_ALOUD_MESSAGES_ZH_TW,
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
