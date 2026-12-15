@@ -5559,6 +5559,7 @@ export const ZH: Messages = {
   'localControl.disabledHint':
     '本地控制未开启。请在设置中开启后，配对同一网络下的手机。',
   'localControl.openSettings': '打开设置',
+  'localControl.guide': '配置 HTTPS 和添加到主屏幕',
   'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.placeholder': '描述任务，或用 @ 引用文件',

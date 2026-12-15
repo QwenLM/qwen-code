@@ -5943,6 +5943,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.disabledHint':
     '本地控制未開啟。請在設定中開啟後，配對同一網路下的手機。',
   'localControl.openSettings': '開啟設定',
+  'localControl.guide': '設定 HTTPS 與加入主畫面',
   'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.placeholder': '描述任務，或用 @ 引用檔案',
