@@ -53,8 +53,10 @@ export function createDeferredWorkspaceSkillsStatusProvider(
     }
     return instance;
   };
-  const provider = ((workspaceCwd: string) => get()(workspaceCwd)) as RealWorkspaceSkillsStatusProvider;
-  provider.snapshot = async (workspaceCwd: string) => get().snapshot(workspaceCwd);
+  const provider = ((workspaceCwd: string) =>
+    get()(workspaceCwd)) as RealWorkspaceSkillsStatusProvider;
+  provider.snapshot = async (workspaceCwd: string) =>
+    get().snapshot(workspaceCwd);
   provider.invalidate = (workspaceCwd: string) => {
     instance?.invalidate?.(workspaceCwd);
   };
