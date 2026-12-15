@@ -134,6 +134,7 @@ import {
   parseManagedLocalJavaUrl,
   type ManagedLocalWebOptions,
 } from './managed-local-web.js';
+import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
 import {
   mountWorkspaceMemoryRoutes,
   mountWorkspaceQualifiedMemoryRoutes,
@@ -2773,7 +2774,13 @@ export function createServeApp(
 
   if (deps.managedLocalWeb) {
     app.use(
-      ['/managed/boot', '/managed/acp', '/api/agent', '/v1/agents'],
+      [
+        '/managed/boot',
+        '/managed/acp',
+        '/managed/local/ops',
+        '/api/agent',
+        '/v1/agents',
+      ],
       (req, res, next) => {
         if (listenerIdentityOf(req).kind !== 'primary') {
           res.status(403).json({ error: 'primary_listener_required' });
@@ -2783,6 +2790,7 @@ export function createServeApp(
       },
     );
     mountManagedLocalWeb(app, deps.managedLocalWeb);
+    mountManagedLocalDiagnostics(app, deps.managedLocalWeb);
   }
 
   installJsonBodyParser(app);
