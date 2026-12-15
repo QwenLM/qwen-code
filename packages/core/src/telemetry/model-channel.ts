@@ -59,11 +59,17 @@ export function modelChannelKeyForRequest(
   );
   const runtime = candidates.find((route) => route.isRuntimeModel === true);
   if (runtime) {
+    const runtimeBaseUrl = options.runtime
+      ? options.runtime.baseUrl
+      : (runtime.baseUrl ?? request.baseUrl);
+    const runtimeEnvKey = options.runtime
+      ? options.runtime.apiKeyEnvKey
+      : (runtime.envKey ?? request.apiKeyEnvKey);
     return modelChannelKey(
       request.authType,
       runtime.id,
-      options.runtime?.baseUrl ?? runtime.baseUrl ?? request.baseUrl,
-      options.runtime?.apiKeyEnvKey ?? runtime.envKey ?? request.apiKeyEnvKey,
+      runtimeBaseUrl,
+      runtimeEnvKey,
     );
   }
   const requestBaseUrl = request.baseUrl ?? undefined;
@@ -87,9 +93,9 @@ export function modelChannelKeyForRequest(
     (route) => (route.envKey ?? undefined) === requestEnvKey,
   );
   const route =
+    exactRoute ??
     exact ??
     sameEndpoint ??
-    exactRoute ??
     (sameEnv.length === 1 ? sameEnv[0] : undefined) ??
     (candidates.length === 1 ? candidates[0] : undefined);
   return modelChannelKey(

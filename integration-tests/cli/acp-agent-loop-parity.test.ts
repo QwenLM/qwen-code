@@ -1014,6 +1014,22 @@ const allowOnce = () => ({
           );
         }
         expect(kernel.permissions).toEqual(shared.permissions);
+        if (_name === 'plain text') {
+          const samples = (updates: unknown[]) =>
+            updates.flatMap((update) => {
+              const sample = (
+                (update as JsonObject)['_meta'] as JsonObject | undefined
+              )?.['modelChannel'];
+              return sample ? [sample] : [];
+            });
+          expect(samples(kernel.updates)).toHaveLength(1);
+          expect(samples(shared.updates)).toHaveLength(1);
+          expect(samples(shared.updates)[0]).toMatchObject({
+            success: true,
+            channelKey: expect.any(String),
+            ttftMs: expect.any(Number),
+          });
+        }
         for (const arm of [shared, kernel]) {
           if (scenario.cutByLoopGuard) {
             const lastEnd = arm.updates.findLast(isResponseEnd) as JsonObject;

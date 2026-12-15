@@ -44,6 +44,27 @@ it('accepts only model session info, tolerates clock skew, and keeps missing TTF
   vi.advanceTimersByTime(1800000);
   expect(channelHealth(key)).toEqual({ count: 0 });
 });
+it('keeps recent samples after a large daemon clock correction', () => {
+  vi.useFakeTimers();
+  const channelKey = 'f'.repeat(64);
+  const start = Date.now();
+  for (let i = 0; i < 20; i++) {
+    recordChannelSample({
+      ...sample(i),
+      channelKey,
+      at: start + 3_600_000,
+    });
+  }
+  vi.advanceTimersByTime(31 * 60_000);
+  for (let i = 0; i < 20; i++) {
+    recordChannelSample({
+      ...sample(i + 100),
+      channelKey,
+      at: Date.now(),
+    });
+  }
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 100 });
+});
 it('caps both dimensions and rejects raw channel metadata', () => {
   const channelKey = 'c'.repeat(64);
   for (let i = 0; i < 22; i++)

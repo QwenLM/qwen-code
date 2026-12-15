@@ -11,10 +11,10 @@ import {
   withModelObservationSource,
 } from './model-observation.js';
 
-const observation = () =>
+const observation = (executionId = 'attempt') =>
   startModelInvocationObservation({
     sessionId: 's',
-    executionId: 'attempt',
+    executionId,
     model: 'same',
     startedAt: Date.now(),
     retryAttempt: 1,
@@ -43,22 +43,23 @@ it('separates same-name routes and downgrades pending success when validation fa
     withModelObservationSource('hook', () => observation()?.finish('error'));
     observation()?.finish('cancelled');
     observation()?.finish('interrupted');
-    observation()?.finish('error', new Error(endpoint));
-    return observation();
+    observation('failed-attempt')?.finish('error', new Error(endpoint));
+    return observation('successful-attempt');
   });
   stream?.update(undefined, 'provider-alias', { ttftMs: 123 });
   stream?.finish('success');
   expect(emit).toHaveBeenCalledTimes(1);
   expect(emit).toHaveBeenLastCalledWith({
     channelKey: key,
-    executionId: 'attempt',
+    executionId: 'failed-attempt',
     at: expect.any(Number),
     success: false,
   });
   attempt.confirm();
+  expect(emit).toHaveBeenCalledTimes(2);
   expect(emit).toHaveBeenLastCalledWith({
     channelKey: key,
-    executionId: 'attempt',
+    executionId: 'successful-attempt',
     at: expect.any(Number),
     success: true,
     ttftMs: 123,
@@ -139,6 +140,18 @@ it('resolves stable catalog keys across endpoint overrides and runtime routes', 
         apiKeyEnvKey: 'KEY',
       },
       routes,
+      { registryBaseUrl: null },
+    ),
+  ).toBe(implicitKey);
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
+      {
+        authType: 'openai',
+        baseUrl: 'https://b.example/v1',
+        apiKeyEnvKey: 'KEY',
+      },
+      routes,
       { registryBaseUrl: 'https://b.example/v1' },
     ),
   ).toBe(explicitKey);
@@ -178,4 +191,27 @@ it('resolves stable catalog keys across endpoint overrides and runtime routes', 
       },
     ),
   ).toBe(runtimeKey);
+  expect(
+    modelChannelKeyForRequest(
+      'runtime-model',
+      {
+        authType: 'openai',
+        baseUrl: 'https://runtime.example/v1',
+        apiKeyEnvKey: 'STALE_KEY',
+      },
+      [runtimeRoute],
+      {
+        runtime: {
+          baseUrl: 'https://runtime.example/v1',
+        },
+      },
+    ),
+  ).toBe(
+    modelChannelKey(
+      'openai',
+      'runtime-model',
+      'https://runtime.example/v1',
+      undefined,
+    ),
+  );
 });

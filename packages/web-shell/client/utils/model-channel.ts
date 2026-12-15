@@ -64,6 +64,7 @@ export function writeChannelAlias(
     return false;
   }
   for (const listener of aliasListeners) listener();
+  for (const listener of listeners) listener();
   return true;
 }
 
@@ -102,7 +103,7 @@ export function recordChannelSample(raw: Record<string, unknown> | undefined) {
         ...(timing !== undefined ? { ttftMs: timing } : {}),
       },
     ]
-      .sort((a, b) => b.at - a.at || b.receivedAt - a.receivedAt)
+      .sort((a, b) => b.receivedAt - a.receivedAt || b.at - a.at)
       .slice(0, 20),
   );
   if (samples.size > 128) samples.delete(samples.keys().next().value!);

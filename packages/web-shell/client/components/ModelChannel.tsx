@@ -4,7 +4,6 @@ import { useI18n } from '../i18n';
 import {
   channelAliasFor,
   channelHealth,
-  notifyChannels,
   subscribeChannels,
   validChannelKey,
   writeChannelAlias,
@@ -67,22 +66,34 @@ export function ChannelAlias({
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<string>();
-  const skipBlurSaveRef = useRef(false);
+  const draftRef = useRef<string | undefined>(undefined);
+  const skipSaveRef = useRef(true);
   const key = validChannelKey(channelKey);
+  useEffect(
+    () => () => {
+      if (skipSaveRef.current || draftRef.current === undefined || !key) {
+        return;
+      }
+      writeChannelAlias(key, draftRef.current.trim() || undefined);
+    },
+    [key],
+  );
   if (!key) return <>{children}</>;
   const validKey: string = key;
   const label = `${t('model.alias')} #${validKey.slice(0, 8)}`;
   function startEdit() {
-    skipBlurSaveRef.current = false;
-    setDraft(channelAliasFor(validKey));
+    skipSaveRef.current = false;
+    const alias = channelAliasFor(validKey);
+    draftRef.current = alias;
+    setDraft(alias);
   }
   function save() {
-    if (skipBlurSaveRef.current) return;
-    const value = draft?.trim();
+    if (skipSaveRef.current) return;
+    const value = (draftRef.current ?? draft ?? '').trim();
     if (!writeChannelAlias(validKey, value || undefined)) return;
-    skipBlurSaveRef.current = true;
+    skipSaveRef.current = true;
+    draftRef.current = undefined;
     setDraft(undefined);
-    notifyChannels();
   }
   return (
     <div className="flex min-w-0 shrink-0 items-center">
@@ -106,13 +117,16 @@ export function ChannelAlias({
         <>
           <Input
             autoFocus
-            className="h-11 md:h-8"
+            className="h-11 min-h-11 text-base md:text-base"
             data-channel-input
             aria-label={label}
             placeholder={label}
             maxLength={32}
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              draftRef.current = event.target.value;
+              setDraft(event.target.value);
+            }}
             onBlur={save}
             onKeyDown={(event) => {
               event.stopPropagation();
@@ -123,7 +137,8 @@ export function ChannelAlias({
               }
               if (event.key === 'Escape') {
                 event.preventDefault();
-                skipBlurSaveRef.current = true;
+                skipSaveRef.current = true;
+                draftRef.current = undefined;
                 setDraft(undefined);
               }
             }}

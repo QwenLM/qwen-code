@@ -133,6 +133,36 @@ it('renders measured health and saves an alias on blur while Escape cancels', as
   }
 });
 
+it('commits a typed alias when the picker unmounts without a blur event', () => {
+  const key = 'e'.repeat(64);
+  localStorage.clear();
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelAlias channelKey={key}>
+            <ModelChannel channelKey={key} label="Demo" />
+          </ChannelAlias>
+        </I18nProvider>,
+      ),
+    );
+    act(() =>
+      host.querySelector<HTMLButtonElement>('[data-channel-alias]')!.click(),
+    );
+    act(() => typeValue(host.querySelector('input')!, 'Close draft'));
+    act(() => root.unmount());
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe(
+      'Close draft',
+    );
+  } finally {
+    host.remove();
+    localStorage.clear();
+  }
+});
+
 it('matches a local alias in the model search', () => {
   const key = 'd'.repeat(64);
   localStorage.setItem(`qwen.modelAlias.v1.${key}`, 'Blue');
