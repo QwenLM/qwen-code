@@ -15,6 +15,7 @@ import { ShellDetailsProvider } from '../../shellDetailsContext';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import {
   BackgroundShellCard,
+  BackgroundShellSummaryBadge,
   filterBackgroundShellOutput,
 } from './BackgroundShellCard';
 import { parseBackgroundShellMeta } from './backgroundShellMeta';
@@ -698,6 +699,22 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     expect(
       container.querySelectorAll('[data-testid="bg-shell-summary-badge"]'),
     ).toHaveLength(1);
+  });
+
+  it('keeps the summary badge on its plain document label in document mode', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <TranscriptRenderModeProvider value="document">
+            <BackgroundShellSummaryBadge tool={makeBgShellTool()} />
+          </TranscriptRenderModeProvider>
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toBe('Shell · bg_watch01');
   });
 
   it('renders the plain-text shell badge in the transcript stub', () => {
