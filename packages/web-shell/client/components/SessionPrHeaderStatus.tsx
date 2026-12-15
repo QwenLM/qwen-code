@@ -38,7 +38,10 @@ import {
   SessionActionSheet,
   type SessionActionSheetItem,
 } from './sidebar/SessionActionSheet';
-import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import {
+  SessionDetailsTooltip,
+  type SessionDetailsContentProps,
+} from './sidebar/SessionDetailsTooltip';
 import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
 import {
   useAutofixPrOptional,
@@ -211,6 +214,8 @@ interface SessionPrHeaderStatusProps {
   hidePrSummary?: boolean;
   actionClassName?: string;
   onOpen: () => void;
+  /** Absent on hosts that cannot force a daemon-side PR re-read. */
+  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
   onSendSyncFollowUp?: (
     targetSessionId: string,
@@ -225,6 +230,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   hidePrSummary = false,
   actionClassName,
   onOpen,
+  onRefreshPr,
   onSendSyncFollowUp,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
@@ -388,6 +394,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       openOnClick
       open={detailsOpen}
       onOpenChange={handleOpenChange}
+      onRefreshPr={onRefreshPr}
       side="bottom"
     >
       <button
@@ -446,6 +453,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
           completedUnread={false}
           showDetails
           actions={NO_SESSION_ACTIONS}
+          onRefreshPr={onRefreshPr}
           returnFocusEl={summaryElement}
         />
       )}
