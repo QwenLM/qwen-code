@@ -229,6 +229,91 @@ describe('the request sent after a compaction', () => {
 
   it.each([
     {
+      trigger: 'pre-send with no room for startup context',
+      reactive: false,
+      compactedTokens: 31_500,
+      sendsStartupContext: false,
+    },
+    {
+      trigger: 'pre-send with room for startup context',
+      reactive: false,
+      compactedTokens: 28_000,
+      sendsStartupContext: true,
+    },
+    {
+      trigger: 'context-overflow retry',
+      reactive: true,
+      compactedTokens: 27_500,
+      sendsStartupContext: true,
+    },
+  ])(
+    'fits the $trigger request into the provider window after restoring startup context',
+    async ({ reactive, compactedTokens, sendsStartupContext }) => {
+      const contextWindowSize = 32_768;
+      const startupContext = user(wrapSystemReminder('skills '.repeat(1_143)));
+      const message = 'go';
+      const newHistory = [user('x'.repeat(compactedTokens * 4)), model('ack')];
+      const compress = vi.spyOn(ChatCompressionService.prototype, 'compress');
+      if (reactive) {
+        compress.mockResolvedValueOnce(compression(null));
+        newHistory.push(user(message));
+      }
+      compress.mockImplementationOnce(async (_chat, options) => {
+        expect(options.repetitiveToolCalls).not.toBe(true);
+        return {
+          newHistory,
+          info: {
+            compressionStatus: CompressionStatus.COMPRESSED,
+            originalTokenCount: options.originalTokenCount,
+            newTokenCount: estimateContentTokens(newHistory),
+          },
+        };
+      });
+      const generateContentStream = vi.fn();
+      if (reactive) {
+        generateContentStream.mockRejectedValueOnce(
+          new Error('prompt is too long: 35000 tokens > 32768 maximum'),
+        );
+      }
+      generateContentStream.mockImplementationOnce(
+        async (request: {
+          contents: Content[];
+          config: { maxOutputTokens: number };
+        }) => {
+          const input = estimateContentTokens(request.contents);
+          const output = request.config.maxOutputTokens;
+          expect(input + output).toBeLessThanOrEqual(contextWindowSize);
+          return answer();
+        },
+      );
+      const config = makeConfig(generateContentStream, contextWindowSize);
+      vi.spyOn(config, 'getAutoCompactThreshold').mockReturnValue(0.94);
+      const chat = new LlmChat(config);
+      chat.setLastPromptTokenCount(reactive ? 26_000 : 32_000);
+      const stream = await chat.sendMessageStream(
+        'test-model',
+        { message },
+        'prompt-id',
+      );
+      for await (const event of stream) {
+        if (event.type === StreamEventType.COMPRESSED) {
+          chat.setHistory([startupContext, ...chat.getHistoryShallow()]);
+        }
+      }
+
+      const requestCount = reactive ? 2 : 1;
+      expect(generateContentStream).toHaveBeenCalledTimes(requestCount);
+      expect(
+        sentContents(generateContentStream, requestCount - 1).includes(
+          'skills ',
+        ),
+      ).toBe(sendsStartupContext);
+      expect(getStartupContextLength(chat.getHistoryShallow())).toBe(1);
+    },
+  );
+
+  it.each([
+    {
       name: 'restores startup context when there is room',
       restoreStartupContext: true,
       compactedTokens: 28_000,

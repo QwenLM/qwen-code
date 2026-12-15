@@ -3680,6 +3680,38 @@ export class LlmChat {
         true,
         startupContextLengthToSkip,
       );
+    const rebuildAfterCompaction = (
+      startupContextWasMissing: boolean,
+      promptEstimate: number,
+    ) => {
+      // The consumer can reinstall copies of the history at COMPRESSED.
+      currentUserContent = this.history.at(-1);
+      const startupContextLength = startupContextWasMissing
+        ? getStartupContextLength(this.history)
+        : 0;
+      if (!startupContextLength) return buildRequestContents();
+
+      const restoredStartupTokens = Math.ceil(
+        estimateContentTokens(this.history.slice(0, startupContextLength)) *
+          CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
+      );
+      const promptWithStartup = Math.max(
+        0,
+        promptEstimate + restoredStartupTokens,
+      );
+      if (promptWithStartup >= contextWindowForClamp) {
+        // Defer startup context on the wire while keeping it in live history.
+        return buildRequestContents(startupContextLength);
+      }
+      const maxOutputTokens = clampOutputTokensToWindow(
+        params.config?.maxOutputTokens ?? outputCeiling,
+        contextWindowForClamp,
+        promptWithStartup,
+      );
+      this.lastRequestMaxOutputTokens = maxOutputTokens;
+      params = { ...params, config: { ...params.config, maxOutputTokens } };
+      return buildRequestContents();
+    };
     const callerParams = params;
     try {
       if (options?.preparedRequest) {
@@ -4462,14 +4494,20 @@ export class LlmChat {
         if (
           compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
         ) {
+          const startupContextWasMissing =
+            getStartupContextLength(self.history) === 0;
+          // The existing output cap already includes the estimation pad.
+          const preSendPromptEstimate = self.promptCountIsEstimateDerived()
+            ? promptTokensForClamp - ESTIMATE_CLAMP_OVERHEAD_PAD
+            : promptTokensForClamp;
           yield {
             type: StreamEventType.COMPRESSED,
             info: compressionInfo,
           };
-          // The caller restores the startup context here by reinstalling
-          // copies; rebuild from the copy of the turn being sent.
-          currentUserContent = self.history.at(-1);
-          requestContents = buildRequestContents();
+          requestContents = rebuildAfterCompaction(
+            startupContextWasMissing,
+            preSendPromptEstimate,
+          );
         }
 
         let lastError: unknown = new Error('Request failed after all retries.');
@@ -5320,7 +5358,6 @@ export class LlmChat {
                       options?.suppressedHookContext,
                     );
                     const startupContextWasMissing =
-                      repetitiveToolCalls.isRepetitiveToolCalls &&
                       getStartupContextLength(self.history) === 0;
                     debugLogger.info(
                       `Reactive compression succeeded: ` +
@@ -5331,37 +5368,15 @@ export class LlmChat {
                       type: StreamEventType.COMPRESSED,
                       info: reactiveInfo,
                     };
-                    // As after the pre-send COMPRESSED event above.
-                    currentUserContent = self.history.at(-1);
-                    let startupContextLengthToSkip = 0;
+                    const compactedPromptEstimate =
+                      promptTokensForClamp -
+                      reactiveInfo.originalTokenCount +
+                      reactiveInfo.newTokenCount;
                     if (repetitiveToolCalls.isRepetitiveToolCalls) {
-                      // The compaction count predates startup context restoration.
-                      const startupContextLength = startupContextWasMissing
-                        ? getStartupContextLength(self.history)
-                        : 0;
-                      const restoredStartupTokens = Math.ceil(
-                        estimateContentTokens(
-                          self.history.slice(0, startupContextLength),
-                        ) * CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
-                      );
-                      if (
-                        startupContextLength > 0 &&
-                        promptTokensForClamp -
-                          reactiveInfo.originalTokenCount +
-                          reactiveInfo.newTokenCount +
-                          restoredStartupTokens >=
-                          contextWindowForClamp
-                      ) {
-                        // Keep the restored context in history for later turns.
-                        startupContextLengthToSkip = startupContextLength;
-                      }
                       const maxOutputTokens = rr.recompressedRetryOutputTokens(
                         outputCeiling,
                         contextWindowForClamp,
-                        promptTokensForClamp +
-                          (startupContextLengthToSkip
-                            ? 0
-                            : restoredStartupTokens),
+                        promptTokensForClamp,
                         reactiveInfo,
                       );
                       self.lastRequestMaxOutputTokens = maxOutputTokens;
@@ -5370,8 +5385,14 @@ export class LlmChat {
                         config: { ...params.config, maxOutputTokens },
                       };
                     }
-                    requestContents = buildRequestContents(
-                      startupContextLengthToSkip,
+                    requestContents = rebuildAfterCompaction(
+                      startupContextWasMissing,
+                      repetitiveToolCalls.isRepetitiveToolCalls
+                        ? compactedPromptEstimate
+                        : Math.max(
+                            compactedPromptEstimate,
+                            reactiveInfo.newTokenCount,
+                          ),
                     );
                     // Drop the stale continuation before telling the UI to
                     // clear it: the consumer may cancel at the RETRY yield.
