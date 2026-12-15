@@ -74,7 +74,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
 
 ## Constraints & Risks
 
-- **File-size guard:** the repo's TS guard is diff-scoped — a production file above 5,000 lines may grow by at most +30 net lines in one PR. Measured at this head, `run-qwen-serve.ts` is 11,901 lines and grows by +21 net, while `WebShellSidebar.tsx` is 11,281 lines and shrinks by 2, so the serve file is the tight one. New logic is placed in `daemon-discovery.ts`, `daemon-identity.ts`, `useWorkspaceRemoval.ts`, `workspaceOverviewModel.ts`, and `daemon-workspace.ts`.
+- **File-size guard:** the repo's TS guard is diff-scoped — a production file above 5,000 lines may grow by at most +30 net lines in one PR. Measured at this head, `run-qwen-serve.ts` is 11,967 lines and grows by +21 net, while `WebShellSidebar.tsx` is 11,341 lines and grows by 2 net, so the serve file is the tight one. New logic is placed in `daemon-discovery.ts`, `daemon-identity.ts`, `useWorkspaceRemoval.ts`, `workspaceOverviewModel.ts`, and `daemon-workspace.ts`.
 - **External supervisor restart:** If an operator runs `qwen serve` under systemd or a wrapper script that still passes `--workspace <removed>`, restarting via that supervisor will re-register the workspace. Both the Web Shell confirmation dialog and CLI stderr output explicitly call this out.
 
 ## Validation Plan & Acceptance Criteria
@@ -86,6 +86,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
   - Dynamic workspace addition updates `workspaces` in `daemon-<port>.json` without adding to `startupWorkspaces`.
   - Trust hot-reload preserves `startup: true`.
   - A discovery-record write that still fails after one retry past the commit point adds `discoveryRecordWarning: true` to the removal response; a successful write omits the field.
+  - A retried convergence of an already-committed removal (for example after a snapshot-history write failure and a 500 response) still reports `discoveryRecordWarning: true` when the first drain reported the record write failed.
   - A registration that syncs the record while another workspace is `draining` keeps that workspace in `workspaces`, and it is still present after the removal fails before the persistence commit point and rolls back.
 - **Web Shell unit tests:**
   - Sidebar `WorkspaceMenu` renders a disabled Remove item with reason for `primary` (and non-removable) workspaces when `workspace_runtime_removal` is enabled, and hides it when the feature is absent.

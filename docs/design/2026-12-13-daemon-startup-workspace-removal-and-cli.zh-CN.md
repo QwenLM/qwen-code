@@ -74,7 +74,7 @@
 
 ## 约束与风险
 
-- **文件体积门禁：** 仓库的 TS 门禁已改为 diff 级——超过 5,000 行的生产文件在单个 PR 内最多净增 +30 行。本 head 实测 `run-qwen-serve.ts` 为 11,901 行、净增 +21，`WebShellSidebar.tsx` 为 11,281 行、净减 2，前者才是紧张的一侧。新增逻辑拆分到 `daemon-discovery.ts`、`daemon-identity.ts`、`useWorkspaceRemoval.ts`、`workspaceOverviewModel.ts` 与 `daemon-workspace.ts`。
+- **文件体积门禁：** 仓库的 TS 门禁已改为 diff 级——超过 5,000 行的生产文件在单个 PR 内最多净增 +30 行。本 head 实测 `run-qwen-serve.ts` 为 11,967 行、净增 +21，`WebShellSidebar.tsx` 为 11,341 行、净增 2，前者才是紧张的一侧。新增逻辑拆分到 `daemon-discovery.ts`、`daemon-identity.ts`、`useWorkspaceRemoval.ts`、`workspaceOverviewModel.ts` 与 `daemon-workspace.ts`。
 - **外部进程管理器重启：** 若用户通过 systemd 或固定脚本持续传入 `--workspace <已移除路径>`，下次经外部管理器重启仍会重新注册该工作区；Web Shell 确认弹窗与 CLI stderr 均对此给出明确提示。
 
 ## 验证计划与验收标准
@@ -86,6 +86,7 @@
   - 动态新增工作区仅更新 `daemon-<port>.json` 的 `workspaces`，不加入 `startupWorkspaces`。
   - 信任热重载保留 `startup: true`。
   - 提交点之后发现记录写入失败（重试一次仍失败）时，移除响应带 `discoveryRecordWarning: true`；写入成功则不带该字段。
+  - 已提交移除的重试收敛（例如快照历史写入失败返回 500 后的重试）在首次 drain 报告发现记录写失败时仍返回 `discoveryRecordWarning: true`。
   - 另一工作区处于 `draining` 时新增工作区触发同步，该工作区仍保留在 `workspaces` 中；且当移除在持久化提交点之前失败并回滚后，它依然存在于记录中。
 - **Web Shell 单元测试：**
   - 启用 `workspace_runtime_removal` 时，侧边栏 `WorkspaceMenu` 对 `primary`（及不可移除项）渲染带原因的禁用态移除项；未启用该能力时隐藏。
