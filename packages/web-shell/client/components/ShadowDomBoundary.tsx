@@ -6,6 +6,8 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { applyCareModeAttribute } from '../care-mode/care-mode.js';
+import { useCareMode } from '../care-mode/useCareMode.js';
 import { installWebShellShadowStyles } from '../shadowDom';
 
 interface ShadowDomBoundaryProps {
@@ -15,6 +17,7 @@ interface ShadowDomBoundaryProps {
   themeClassName: string;
   styles?: string;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  careMode?: boolean;
 }
 
 export function ShadowDomBoundary({
@@ -24,9 +27,12 @@ export function ShadowDomBoundary({
   themeClassName,
   styles,
   initialFocusRef,
+  careMode: careModeOverride,
 }: ShadowDomBoundaryProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [mount, setMount] = useState<HTMLDivElement | null>(null);
+  const { enabled: storedCareMode } = useCareMode();
+  const careMode = careModeOverride ?? storedCareMode;
 
   useLayoutEffect(() => {
     if (!enabled || !hostRef.current) return;
@@ -56,6 +62,11 @@ export function ShadowDomBoundary({
     mount.className = themeClassName;
     mount.lang = language;
   }, [language, mount, themeClassName]);
+
+  useLayoutEffect(() => {
+    if (!mount) return;
+    applyCareModeAttribute([mount], careMode);
+  }, [careMode, mount]);
 
   useLayoutEffect(() => {
     if (mount) initialFocusRef?.current?.focus();
