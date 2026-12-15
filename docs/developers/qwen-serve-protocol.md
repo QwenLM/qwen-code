@@ -222,6 +222,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'unstable_session_resume',
  'session_list', 'session_last_user_prompt_sort', 'session_recency_sort', 'session_created_at_sort', 'session_catalog_batch', 'session_info', 'session_prompt', 'session_mid_turn_message_mutation',
  'session_mid_turn_send_now',
+ 'session_async_user_questions',
  'session_cancel', 'session_events', 'session_events_multiplex',
  'slow_client_warning', 'typed_event_schema',
  'session_set_model', 'client_identity', 'client_heartbeat',
@@ -4347,6 +4348,24 @@ If a crash during a move left both transcripts, session deletion can reclaim res
 When `multi_workspace_sessions` is advertised, live-session operations identify their workspace from the `sessionId`; clients do not add a workspace selector to the URL. In addition to the existing owner-routed lifecycle operations, this applies to `PATCH /session/:id/metadata`, `POST /session/:id/recap`, `POST /session/:id/mod-row`, `POST /session/:id/generate`, `POST /session/:id/btw`, `POST /session/:id/btw/stream`, `DELETE /session/:id/btw/stream/:requestId`, `POST /session/:id/mid-turn-message`, `GET /session/:id/mid-turn-messages`, `POST /session/:id/mid-turn-messages/send-now`, `DELETE /session/:id/mid-turn-messages/:messageId`, `POST /session/:id/tasks/:taskId/cancel`, `POST /session/:id/goal/clear`, `POST /session/:id/continue`, `POST /session/:id/language`, `POST /session/:id/artifacts`, `DELETE /session/:id/artifacts/:artifactId`, `GET /session/:id/sources`, `POST /session/:id/sources`, `DELETE /session/:id/sources/:sourceId`, `GET /session/:id/generated-ui/state/:cardId`, and `PUT /session/:id/generated-ui/state/:cardId`. The daemon routes each request to the trusted runtime that owns the live session. An untrusted non-primary owner returns `403 untrusted_workspace`, a missing live owner returns `404 session_not_found`, and an ambiguous owner fails closed with `500 ambiguous_session_owner`.
 
 This rule is live-session-only and does not make every workspace-less session route multi-workspace-aware. Persisted or archived operations use their documented workspace-qualified routes. `POST /session/:id/branch`, `POST /session/:id/fork`, and `POST /session/:id/cd` intentionally remain primary-only and return `non_primary_session_route_not_supported` for non-primary owners.
+
+### Asynchronous user questions
+
+With `session_async_user_questions`, an attached interactive client can send
+`_meta["qwen.asyncUserQuestions"] = true` on a prompt. Render the questions
+in the completed `ask_user_question_async` tool call's input. The tool result
+acknowledges publication only. Use the normal mid-turn message queue for a
+reply during execution, or a regular prompt after the session becomes idle.
+Send the following user text with the original tool call ID and zero-based
+question index. Escape `<` as `\u003c` inside the JSON so answer text cannot
+close the envelope. A reply never approves a tool or a plan.
+
+```text
+<ask_user_reply>{"toolUseId":"call_1","answers":[{"questionIndex":0,"answer":"Customers"}]}</ask_user_reply>
+```
+
+`wait_for_user_input` waits up to 30 seconds for user input. The ordinary
+tool boundary delivers it. A timeout supplies no answer.
 
 ### Mid-turn messages
 
