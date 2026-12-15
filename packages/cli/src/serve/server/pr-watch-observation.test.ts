@@ -28,6 +28,7 @@ import {
   observeWorkspacePrBindings,
   prWatchIdentityFromUrl,
   runPrWatchObservationTick,
+  summarizePrWatchCommentSignal,
   PR_WATCH_RATE_LIMIT_BACKOFF_MS,
   PR_WATCH_TERMINAL_BACKOFF_MS,
   PR_WATCH_TRANSIENT_BACKOFF_BASE_MS,
@@ -760,6 +761,34 @@ describe('detectPrTransitions', () => {
     );
     expect(state.lastBoundAt).toBe(T0);
     expect(state.delivered).toEqual(previous.delivered);
+  });
+
+  it('filters CI noise and distinguishes known 0->1 from unknown->2', () => {
+    const step = (
+      p: PrWatchState | undefined,
+      o: Partial<PrWatchObservation>,
+      t: string,
+    ) => detectPrTransitions(identity, p, obs(o), t);
+    const s0 = step(undefined, {}, T0).state;
+    const n1 = step(s0, { checks: 'failing', failingChecks: ['route'] }, T1);
+    expect(n1.transitions).toEqual([]);
+    expect(n1.state.ciFired).toBeUndefined();
+    const n2 = step(
+      n1.state,
+      { checks: 'failing', failingChecks: ['route', 'CI / t'] },
+      T2,
+    );
+    expect(types(n2.transitions)).toEqual(['ci_failure']);
+    expect(n2.transitions[0]?.summary).toBe('CI failing: CI / t');
+    const z = step(undefined, { unresolvedReviewThreads: 0 }, T0).state;
+    const o = step(z, { unresolvedReviewThreads: 1 }, T1).state;
+    const u = step(undefined, { unresolvedReviewThreads: 2 }, T1).state;
+    expect(summarizePrWatchCommentSignal(z, o).zeroToPositiveTransition).toBe(
+      true,
+    );
+    expect(
+      summarizePrWatchCommentSignal(undefined, u).zeroToPositiveTransition,
+    ).toBe(false);
   });
 });
 

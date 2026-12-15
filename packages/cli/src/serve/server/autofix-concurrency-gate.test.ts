@@ -568,4 +568,351 @@ describe('AutofixConcurrencyGate', () => {
     );
     expect(afterDispose.status).toBe('disposed');
   });
+
+  it('serializes PRs sharing a collisionGroupKey while dispatching disjoint PRs past a blocked queue head', async () => {
+    gate = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });
+    const d1 = deferred();
+    const d2 = deferred();
+    const d3 = deferred();
+    const d4 = deferred();
+    const started: string[] = [];
+    let groupAActive = 0;
+    let groupAPeak = 0;
+
+    const r1 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#1',
+        sessionId: 's1',
+        workspaceCwd: '/w1',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:aaa',
+      },
+      async () => {
+        started.push('#1');
+        groupAActive += 1;
+        groupAPeak = Math.max(groupAPeak, groupAActive);
+        try {
+          await d1.promise;
+        } finally {
+          groupAActive -= 1;
+        }
+      },
+    );
+    expect(r1.status).toBe('started');
+
+    // Same collisionGroupKey must queue even though a global slot is free (1/2).
+    const r2 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#2',
+        sessionId: 's2',
+        workspaceCwd: '/w2',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:aaa',
+      },
+      async () => {
+        started.push('#2');
+        groupAActive += 1;
+        groupAPeak = Math.max(groupAPeak, groupAActive);
+        try {
+          await d2.promise;
+        } finally {
+          groupAActive -= 1;
+        }
+      },
+    );
+    expect(r2.status).toBe('queued');
+
+    // Disjoint collision group starts immediately in the remaining global slot.
+    const r3 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#3',
+        sessionId: 's3',
+        workspaceCwd: '/w3',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:bbb',
+      },
+      async () => {
+        started.push('#3');
+        await d3.promise;
+      },
+    );
+    expect(r3.status).toBe('started');
+
+    // #4 has no collision group and queues behind blocked head #2.
+    const r4 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#4',
+        sessionId: 's4',
+        workspaceCwd: '/w4',
+        reason: 'ci_failure',
+      },
+      async () => {
+        started.push('#4');
+        await d4.promise;
+      },
+    );
+    expect(r4.status).toBe('queued');
+    expect(gate.getSnapshot().queued.map((q) => q.prKey)).toEqual([
+      'github.com/o/r#2',
+      'github.com/o/r#4',
+    ]);
+
+    // When #3 finishes while #1 still holds hotspot:aaa, pump() scans past #2
+    // and dispatches #4 immediately (no head-of-line blocking).
+    d3.resolve();
+    await r3.done;
+    expect(gate.getSnapshot().running.map((r) => r.prKey)).toEqual([
+      'github.com/o/r#1',
+      'github.com/o/r#4',
+    ]);
+    expect(gate.getSnapshot().queued.map((q) => q.prKey)).toEqual([
+      'github.com/o/r#2',
+    ]);
+
+    // Releasing #1 frees hotspot:aaa and dispatches #2.
+    d1.resolve();
+    await r1.done;
+    expect(gate.getSnapshot().running.map((r) => r.prKey)).toEqual([
+      'github.com/o/r#4',
+      'github.com/o/r#2',
+    ]);
+
+    d4.resolve();
+    d2.resolve();
+    await Promise.all([r2.done, r4.done]);
+    expect(groupAPeak).toBe(1);
+    expect(started).toEqual(['#1', '#3', '#4', '#2']);
+  });
+
+  it('fills disjoint slots on resume while preserving per-cluster FIFO serialization', async () => {
+    gate = new AutofixConcurrencyGate({ maxConcurrentRounds: 3 });
+    gate.pause();
+    const defs = new Map<string, ReturnType<typeof deferred>>();
+    const started: string[] = [];
+
+    const specs = [
+      { key: '#1', group: 'hotspot:a' },
+      { key: '#2', group: 'hotspot:a' },
+      { key: '#3', group: 'hotspot:a' },
+      { key: '#4', group: 'hotspot:b' },
+      { key: '#5', group: undefined },
+    ];
+    const results = specs.map((spec) => {
+      const d = deferred();
+      defs.set(spec.key, d);
+      return gate!.enqueue(
+        {
+          prKey: `github.com/o/r${spec.key}`,
+          sessionId: `s-${spec.key}`,
+          workspaceCwd: `/w/${spec.key}`,
+          reason: 'ci_failure',
+          ...(spec.group !== undefined
+            ? { collisionGroupKey: spec.group }
+            : {}),
+        },
+        async () => {
+          started.push(spec.key);
+          await d.promise;
+        },
+      );
+    });
+
+    gate.resume();
+    expect(gate.getSnapshot().running.map((r) => r.prKey)).toEqual([
+      'github.com/o/r#1',
+      'github.com/o/r#4',
+      'github.com/o/r#5',
+    ]);
+    expect(gate.getSnapshot().queued.map((q) => q.prKey)).toEqual([
+      'github.com/o/r#2',
+      'github.com/o/r#3',
+    ]);
+
+    defs.get('#1')!.resolve();
+    await results[0]!.done;
+    expect(gate.getSnapshot().running.map((r) => r.prKey)).toEqual([
+      'github.com/o/r#4',
+      'github.com/o/r#5',
+      'github.com/o/r#2',
+    ]);
+
+    defs.get('#2')!.resolve();
+    defs.get('#3')!.resolve();
+    defs.get('#4')!.resolve();
+    defs.get('#5')!.resolve();
+    await Promise.all(results.map((r) => r.done));
+    expect(started).toEqual(['#1', '#4', '#5', '#2', '#3']);
+  });
+
+  it('releases collisionGroupKey on runner error and lease timeout without stale release clearing successor', async () => {
+    vi.useFakeTimers();
+    const runnerErrors: string[] = [];
+    gate = new AutofixConcurrencyGate({
+      maxConcurrentRounds: 2,
+      leaseTimeoutMs: 5_000,
+      onRunnerError: (entry) => {
+        runnerErrors.push(entry.prKey);
+      },
+    });
+    const hung = deferred();
+    const successor = deferred();
+    let staleRelease: (() => void) | undefined;
+    let successorStarted = false;
+    let thirdStarted = false;
+
+    const r1 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#1',
+        sessionId: 's1',
+        workspaceCwd: '/w1',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:x',
+      },
+      async (lease) => {
+        staleRelease = lease.release;
+        await hung.promise;
+      },
+    );
+    const r2 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#2',
+        sessionId: 's2',
+        workspaceCwd: '/w2',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:x',
+      },
+      async () => {
+        successorStarted = true;
+        await successor.promise;
+        throw new Error('repair round crashed');
+      },
+    );
+    const r3 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#3',
+        sessionId: 's3',
+        workspaceCwd: '/w3',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:x',
+      },
+      async () => {
+        thirdStarted = true;
+      },
+    );
+
+    expect(r1.status).toBe('started');
+    expect(r2.status).toBe('queued');
+    expect(r3.status).toBe('queued');
+
+    // Lease timeout frees hotspot:x so #2 starts, while #3 stays queued.
+    await vi.advanceTimersByTimeAsync(5_000);
+    await r1.done;
+    expect(successorStarted).toBe(true);
+    expect(gate.getSnapshot().running.map((r) => r.prKey)).toEqual([
+      'github.com/o/r#2',
+    ]);
+    expect(gate.getSnapshot().queued.map((q) => q.prKey)).toEqual([
+      'github.com/o/r#3',
+    ]);
+
+    // Late release from expired #1 must not clear #2's active hotspot:x lock.
+    staleRelease?.();
+    hung.resolve();
+    await Promise.resolve();
+    expect(gate.getSnapshot().running.map((r) => r.prKey)).toEqual([
+      'github.com/o/r#2',
+    ]);
+    expect(gate.getSnapshot().queued.map((q) => q.prKey)).toEqual([
+      'github.com/o/r#3',
+    ]);
+
+    // Crashing #2 must still release hotspot:x so #3 runs and completes.
+    successor.resolve();
+    await Promise.all([r2.done, r3.done]);
+    expect(runnerErrors).toEqual(['github.com/o/r#2']);
+    expect(thirdStarted).toBe(true);
+    expect(gate.getSnapshot().running).toEqual([]);
+    expect(gate.getSnapshot().queued).toEqual([]);
+  });
+
+  it('surfaces optional collisionGroups in snapshots only when present and keeps snapshots immutable', async () => {
+    gate = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });
+    expect('collisionGroups' in gate.getSnapshot()).toBe(false);
+
+    gate.setCollisionGroups([
+      {
+        groupKey: 'hotspot:abc',
+        prKeys: ['github.com/o/r#1', 'github.com/o/r#2'],
+        sharedFiles: ['packages/web-shell/client/App.tsx'],
+        activePrKey: null,
+      },
+    ]);
+    const idleSnap = gate.getSnapshot();
+    expect(idleSnap.collisionGroups).toEqual([
+      {
+        groupKey: 'hotspot:abc',
+        prKeys: ['github.com/o/r#1', 'github.com/o/r#2'],
+        sharedFiles: ['packages/web-shell/client/App.tsx'],
+        activePrKey: null,
+      },
+    ]);
+    // Mutating returned snapshot must not mutate internal collision group state.
+    idleSnap.collisionGroups![0]!.sharedFiles.push('mutated.ts');
+    expect(gate.getSnapshot().collisionGroups![0]!.sharedFiles).toEqual([
+      'packages/web-shell/client/App.tsx',
+    ]);
+
+    const d1 = deferred();
+    const r1 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#1',
+        sessionId: 's1',
+        workspaceCwd: '/w1',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:abc',
+      },
+      async () => {
+        await d1.promise;
+      },
+    );
+    expect(gate.getSnapshot().collisionGroups![0]!.activePrKey).toBe(
+      'github.com/o/r#1',
+    );
+
+    // Clearing collision group on a queued duplicate unblocks it when a slot is free.
+    let unblockedRan = false;
+    const r2 = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#2',
+        sessionId: 's2',
+        workspaceCwd: '/w2',
+        reason: 'ci_failure',
+        collisionGroupKey: 'hotspot:abc',
+      },
+      async () => {},
+    );
+    expect(r2.status).toBe('queued');
+    const unblocked = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#2',
+        sessionId: 's2',
+        workspaceCwd: '/w2',
+        reason: 'ci_failure',
+        collisionGroupKey: undefined,
+      },
+      async () => {
+        unblockedRan = true;
+      },
+    );
+    expect(unblocked.status).toBe('deduplicated');
+    if (unblocked.status === 'deduplicated') {
+      expect(unblocked.location).toBe('running');
+    }
+    await r2.done;
+    expect(unblockedRan).toBe(true);
+
+    d1.resolve();
+    await r1.done;
+    expect(gate.getSnapshot().collisionGroups![0]!.activePrKey).toBeNull();
+  });
 });
