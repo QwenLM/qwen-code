@@ -1888,7 +1888,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ...meta,
           extra: {
             qwenDiscreteMessage: true,
-            promptCancelled: { promptId, cancelledAt, elapsedMs },
+            promptCancelled: {
+              promptId,
+              cancelledAt,
+              elapsedMs,
+              ...(payload['cancelReason'] === 'user' ? { reason: 'user' } : {}),
+            },
           },
         }),
       );

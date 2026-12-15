@@ -1500,7 +1500,7 @@ function broadcastPromptCancelled(
   sessionId: string,
   promptId: string | undefined,
   originatorClientId: string | undefined,
-  reason?: 'forward_failed',
+  reason?: 'forward_failed' | 'user',
 ): void {
   try {
     entry.events.publish({
@@ -1525,7 +1525,7 @@ function broadcastPromptCancelledOnce(
   sessionId: string,
   promptId: string | undefined,
   originatorClientId: string | undefined,
-  reason?: 'forward_failed',
+  reason?: 'forward_failed' | 'user',
 ): void {
   if (
     (promptId !== undefined && entry.cancelBroadcastPromptId === promptId) ||
@@ -12708,6 +12708,9 @@ export function createSessionControlPlane(
           entry.backgroundTurn?.turnId ??
           runningPrompt?.promptId,
         cancelOriginatorClientId,
+        req?._meta?.[PROMPT_CANCEL_REASON_META_KEY] === 'user'
+          ? 'user'
+          : undefined,
       );
       // ACP spec: cancelling a prompt MUST resolve outstanding
       // requestPermission calls with outcome.cancelled. Do this *before*
