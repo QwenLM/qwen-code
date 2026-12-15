@@ -12974,6 +12974,21 @@ Other open files:
         );
       });
 
+      it('marks only a Notification or Teammate send as a delivered notification turn', async () => {
+        retryChat({
+          stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
+        });
+        mockTurnRunFn.mockImplementation(() => textTurn('response'));
+        for (const [type, expected] of [
+          [SendMessageType.Notification, true],
+          [SendMessageType.Teammate, true],
+          [SendMessageType.UserQuery, false],
+        ] as const) {
+          await run([{ text: 'my prompt' }], 'session########8', { type });
+          expect(mockTurnConstructorFn.mock.calls.at(-1)?.[13]).toBe(expected);
+        }
+      });
+
       it('passes retractToolCallsOnRetry to the Turn constructor and preserves it across stop-policy continuations', async () => {
         retryChat({
           stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
@@ -13002,8 +13017,8 @@ Other open files:
         expect(mockTurnConstructorFn).toHaveBeenCalledTimes(2);
         expect(mockTurnConstructorFn.mock.calls[0]?.[12]).toBe(true);
         expect(mockTurnConstructorFn.mock.calls[1]?.[12]).toBe(true);
-        expect(mockTurnConstructorFn.mock.calls[0]?.[13]).toBe(onChannelSample);
-        expect(mockTurnConstructorFn.mock.calls[1]?.[13]).toBe(onChannelSample);
+        expect(mockTurnConstructorFn.mock.calls[0]?.[14]).toBe(onChannelSample);
+        expect(mockTurnConstructorFn.mock.calls[1]?.[14]).toBe(onChannelSample);
       });
 
       it('excludes a concurrent side query and its unflagged continuation', async () => {

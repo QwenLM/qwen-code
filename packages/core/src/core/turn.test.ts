@@ -298,6 +298,7 @@ describe('Turn', () => {
         true,
         'goal-prompt/goal/goal-runtime:t1',
         undefined,
+        undefined,
         onChannelSample,
       );
       for await (const event of isolated.run(
@@ -311,6 +312,34 @@ describe('Turn', () => {
         isSessionTurn: true,
         ledgerTurnKey: 'goal-prompt/goal/goal-runtime:t1',
         onChannelSample,
+      });
+    });
+    it('forwards deliveredNotificationTurn to the chat send options (#12042)', async () => {
+      const isolated = new Turn(
+        { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
+        'notif-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        true,
+      );
+      for await (const event of isolated.run(
+        'test-model',
+        [{ text: '<task-notification>done</task-notification>' }],
+        new AbortController().signal,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
+        deliveredNotificationTurn: true,
       });
     });
     it('should yield content events for text parts', async () => {
