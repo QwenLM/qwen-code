@@ -620,7 +620,7 @@ describe('tool timing join', () => {
     return client.getSessionTranscriptPage(SESSION_ID, { limit: 100 });
   }
 
-  it('attaches a measured duration to the tool row, never a start', async () => {
+  it('attaches a measured duration and recorded start timestamp to the tool row', async () => {
     const listActivity = vi.fn(async () =>
       toolsPage([measured('call-1', '1234')]),
     );
@@ -629,6 +629,7 @@ describe('tool timing join', () => {
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.timing).toEqual({
       durationMs: 1234,
+      startedAt: 900,
     });
     expect(tool?.kind === 'tool' && tool.toolStatus).toBe('success');
     expect(listActivity).toHaveBeenCalledWith(SESSION_ID, {
@@ -641,7 +642,7 @@ describe('tool timing join', () => {
         frame.type === 'session_update' &&
         JSON.stringify(frame.data).includes('"timing"'),
     );
-    expect(JSON.stringify(timingFrame?.data)).not.toContain('startedAt');
+    expect(JSON.stringify(timingFrame?.data)).toContain('"startedAt":900');
   });
 
   it.each([

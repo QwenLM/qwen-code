@@ -348,7 +348,7 @@ public class ManagedSessionStoreController {
                 span.setAttribute("managed_agent.journal_revision", receipt.journalRevision());
                 return receipt;
             } catch (RuntimeException error) {
-                span.recordError(error);
+                span.recordSafeError(error);
                 throw error;
             }
         }
