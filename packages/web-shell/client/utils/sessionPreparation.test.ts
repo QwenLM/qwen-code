@@ -181,7 +181,7 @@ describe('createAndAttachSessionForPrompt', () => {
     });
     expect(actions.setModel).not.toHaveBeenCalled();
     expect(actions.setReasoningEffort).toHaveBeenCalledWith('high', {
-      persistIfUnset: false,
+      persistModelPreference: false,
     });
   });
 
@@ -259,7 +259,7 @@ describe('createAndAttachSessionForPrompt', () => {
 
     expect(order).toEqual(['create', 'attach', 'model', 'reasoning']);
     expect(actions.setReasoningEffort).toHaveBeenCalledWith('medium', {
-      persistIfUnset: true,
+      persistModelPreference: true,
     });
   });
 
@@ -835,9 +835,42 @@ describe('createAndAttachSessionForPrompt', () => {
           startupConfig: { modelServiceId: modelId, reasoningEffort: 'none' },
         }),
       );
+      expect(
+        vi.mocked(actions.createSession).mock.calls[0]?.[0],
+      ).not.toHaveProperty('persistReasoningPreference');
       expect(result.detachedSession).toBe(client);
       expect(client.setConfigOption).not.toHaveBeenCalled();
       expect(actions.setReasoningEffort).not.toHaveBeenCalled();
+    });
+
+    it('requests persistReasoningPreference on workspace startupConfig for Welcome effort selection but not explicit draft startupConfig', async () => {
+      const actions = createActions();
+      await prepareSession({
+        sessionActions: actions,
+        modelId: 'qwen3.8-max(USE_OPENAI)',
+        reasoningEffort: 'high',
+        supportsSessionStartupConfig: true,
+      });
+      expect(actions.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startupConfig: {
+            modelServiceId: 'qwen3.8-max(USE_OPENAI)',
+            reasoningEffort: 'high',
+          },
+          persistReasoningPreference: true,
+        }),
+      );
+
+      const draftActions = createActions();
+      await prepareSession({
+        sessionActions: draftActions,
+        startupConfig: { modelServiceId: 'qwen3.8-max(qwen-subscription)' },
+        reasoningEffort: 'high',
+        supportsSessionStartupConfig: true,
+      });
+      expect(
+        vi.mocked(draftActions.createSession).mock.calls[0]?.[0],
+      ).not.toHaveProperty('persistReasoningPreference');
     });
 
     it('applies Plan and reasoning through the created client', async () => {
@@ -864,7 +897,7 @@ describe('createAndAttachSessionForPrompt', () => {
       expect(client.setConfigOption).toHaveBeenCalledWith(
         'reasoning_effort',
         'medium',
-        { persistIfUnset: true },
+        { persistModelPreference: true },
       );
       expect(setApprovalMode).not.toHaveBeenCalled();
       expect(actions.setReasoningEffort).not.toHaveBeenCalled();

@@ -1,0 +1,410 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Config } from '@qwen-code/qwen-code-core';
+import {
+  LoadedSettings,
+  SettingScope,
+  type SettingsFile,
+} from '../../config/settings.js';
+import {
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+} from '../model-configuration.js';
+import {
+  commitSessionReasoningPersistence,
+  persistModelReasoningPreference,
+} from './reasoning-preference-persistence.js';
+
+const tempDirs: string[] = [];
+
+function createTempSettings(options?: {
+  user?: Record<string, unknown>;
+  workspace?: Record<string, unknown>;
+  system?: Record<string, unknown>;
+  systemDefaults?: Record<string, unknown>;
+  trusted?: boolean;
+}) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-reasoning-pref-'));
+  tempDirs.push(dir);
+  const userPath = path.join(dir, 'user-settings.json');
+  const workspacePath = path.join(dir, 'workspace-settings.json');
+  const userData = options?.user ?? {};
+  const workspaceData = options?.workspace ?? {};
+  writeFileSync(userPath, JSON.stringify(userData, null, 2));
+  writeFileSync(workspacePath, JSON.stringify(workspaceData, null, 2));
+  const makeFile = (
+    filePath: string,
+    data: Record<string, unknown>,
+  ): SettingsFile => ({
+    path: filePath,
+    settings: structuredClone(data),
+    originalSettings: structuredClone(data),
+  });
+  const settings = new LoadedSettings(
+    makeFile(path.join(dir, 'system.json'), options?.system ?? {}),
+    makeFile(
+      path.join(dir, 'system-defaults.json'),
+      options?.systemDefaults ?? {},
+    ),
+    makeFile(userPath, userData),
+    makeFile(workspacePath, workspaceData),
+    options?.trusted ?? true,
+    new Set(),
+  );
+  return {
+    settings,
+    readUser: () => JSON.parse(readFileSync(userPath, 'utf8')),
+    readWorkspace: () => JSON.parse(readFileSync(workspacePath, 'utf8')),
+  };
+}
+
+function createMockConfig(modelKey?: string) {
+  const setWorkspaceModelPreferences = vi.fn();
+  const setModelPreferences = vi.fn();
+  const config = {
+    getModelPreferenceKey: vi.fn(() => modelKey),
+    usesWorkspaceModelPreferences: vi.fn(() => true),
+    setWorkspaceModelPreferences,
+    setModelPreferences,
+  } as unknown as Config;
+  return { config, setWorkspaceModelPreferences, setModelPreferences };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('persistModelReasoningPreference', () => {
+  const MODEL_A = 'openai/qwen3.8-max#route-a';
+  const MODEL_B = 'openai/gpt-5.4#route-b';
+
+  it('remembers each model effort independently without touching other models or legacy global effort', () => {
+    const { settings, readUser } = createTempSettings({
+      user: {
+        model: {
+          reasoningEffort: 'low',
+          preferences: {
+            [MODEL_B]: { reasoning: { effort: 'xhigh' } },
+          },
+        },
+      },
+    });
+    const { config, setWorkspaceModelPreferences } = createMockConfig(MODEL_A);
+
+    const result = persistModelReasoningPreference({
+      config,
+      settings,
+      selection: 'high',
+      bestEffort: true,
+    });
+
+    expect(result).toEqual({ persisted: true, scope: 'user' });
+    expect(readUser()).toEqual({
+      model: {
+        reasoningEffort: 'low',
+        preferences: {
+          [MODEL_A]: { reasoning: { effort: 'high' } },
+          [MODEL_B]: { reasoning: { effort: 'xhigh' } },
+        },
+      },
+    });
+    expect(setWorkspaceModelPreferences).toHaveBeenCalledWith(
+      {
+        [MODEL_A]: { reasoning: { effort: 'high' } },
+        [MODEL_B]: { reasoning: { effort: 'xhigh' } },
+      },
+      'low',
+      true,
+    );
+  });
+
+  it('persists disabled state (none) while preserving the model effort for later re-enable', () => {
+    const { settings, readUser } = createTempSettings({
+      user: {
+        model: {
+          preferences: {
+            [MODEL_A]: { reasoning: { effort: 'high' } },
+          },
+        },
+      },
+    });
+    const { config } = createMockConfig(MODEL_A);
+
+    const disabled = persistModelReasoningPreference({
+      config,
+      settings,
+      selection: 'none',
+      bestEffort: true,
+    });
+    expect(disabled).toEqual({ persisted: true, scope: 'user' });
+    expect(readUser()).toEqual({
+      model: {
+        preferences: {
+          [MODEL_A]: { reasoning: { enabled: false, effort: 'high' } },
+        },
+      },
+    });
+
+    const reEnabled = persistModelReasoningPreference({
+      config,
+      settings,
+      selection: 'medium',
+      bestEffort: true,
+    });
+    expect(reEnabled).toEqual({ persisted: true, scope: 'user' });
+    expect(readUser()).toEqual({
+      model: {
+        preferences: {
+          [MODEL_A]: { reasoning: { effort: 'medium' } },
+        },
+      },
+    });
+  });
+
+  it('sets enabled: true when selecting a tier on a default-disabled model', () => {
+    const { settings, readUser } = createTempSettings();
+    const { config } = createMockConfig(MODEL_A);
+
+    const result = persistModelReasoningPreference({
+      config,
+      settings,
+      selection: 'high',
+      bestEffort: true,
+      defaultReasoning: false,
+    });
+
+    expect(result).toEqual({ persisted: true, scope: 'user' });
+    expect(readUser()).toEqual({
+      model: {
+        preferences: {
+          [MODEL_A]: { reasoning: { enabled: true, effort: 'high' } },
+        },
+      },
+    });
+  });
+
+  it('re-enables toggle-only models on default by clearing enabled: false or writing enabled: true when fallback disables thinking', () => {
+    const toggleModel = 'openai/qwen3.7-plus';
+    const first = createTempSettings({
+      user: {
+        model: {
+          preferences: { [toggleModel]: { reasoning: { enabled: false } } },
+        },
+      },
+    });
+    const { config } = createMockConfig(toggleModel);
+
+    expect(
+      persistModelReasoningPreference({
+        config,
+        settings: first.settings,
+        selection: 'default',
+        bestEffort: true,
+        toggleOnly: true,
+      }),
+    ).toEqual({ persisted: true, scope: 'user' });
+    expect(first.readUser()).toEqual({});
+
+    const second = createTempSettings({
+      user: {
+        model: {
+          reasoningEffort: 'none',
+          preferences: { [toggleModel]: { reasoning: { enabled: false } } },
+        },
+      },
+    });
+    expect(
+      persistModelReasoningPreference({
+        config,
+        settings: second.settings,
+        selection: 'default',
+        bestEffort: true,
+        toggleOnly: true,
+      }),
+    ).toEqual({ persisted: true, scope: 'user' });
+    expect(second.readUser()).toEqual({
+      model: {
+        reasoningEffort: 'none',
+        preferences: { [toggleModel]: { reasoning: { enabled: true } } },
+      },
+    });
+  });
+
+  it('clears reasoning preference on default for tiered models while preserving contextWindow', () => {
+    const { settings, readUser } = createTempSettings({
+      user: {
+        model: {
+          preferences: {
+            [MODEL_A]: {
+              contextWindow: 128000,
+              reasoning: { enabled: false, effort: 'high' },
+            },
+          },
+        },
+      },
+    });
+    const { config } = createMockConfig(MODEL_A);
+
+    expect(
+      persistModelReasoningPreference({
+        config,
+        settings,
+        selection: 'default',
+        bestEffort: true,
+      }),
+    ).toEqual({ persisted: true, scope: 'user' });
+    expect(readUser()).toEqual({
+      model: {
+        preferences: {
+          [MODEL_A]: { contextWindow: 128000 },
+        },
+      },
+    });
+  });
+
+  it('updates workspace scope when workspace already defines effort for the model', () => {
+    const { settings, readUser, readWorkspace } = createTempSettings({
+      user: {
+        model: { preferences: { [MODEL_A]: { reasoning: { effort: 'low' } } } },
+      },
+      workspace: {
+        model: {
+          preferences: { [MODEL_A]: { reasoning: { effort: 'medium' } } },
+        },
+      },
+      trusted: true,
+    });
+    const { config } = createMockConfig(MODEL_A);
+
+    const result = persistModelReasoningPreference({
+      config,
+      settings,
+      selection: 'xhigh',
+      bestEffort: true,
+    });
+
+    expect(result).toEqual({ persisted: true, scope: 'workspace' });
+    expect(readWorkspace().model.preferences[MODEL_A].reasoning.effort).toBe(
+      'xhigh',
+    );
+    expect(readUser().model.preferences[MODEL_A].reasoning.effort).toBe('low');
+  });
+
+  it('respects system policy locks without throwing in best-effort mode and throws in strict mode', () => {
+    const { settings, readUser } = createTempSettings({
+      system: {
+        model: {
+          preferences: { [MODEL_A]: { reasoning: { effort: 'high' } } },
+        },
+      },
+    });
+    const { config } = createMockConfig(MODEL_A);
+
+    expect(
+      persistModelReasoningPreference({
+        config,
+        settings,
+        selection: 'low',
+        bestEffort: true,
+      }),
+    ).toEqual({ persisted: false });
+    expect(readUser()).toEqual({});
+
+    expect(() =>
+      persistModelReasoningPreference({
+        config,
+        settings,
+        selection: 'low',
+        bestEffort: false,
+      }),
+    ).toThrow(/managed by policy/i);
+  });
+
+  it('rolls back earlier scope writes if a later scope write fails', () => {
+    const { settings, readUser, readWorkspace } = createTempSettings({
+      user: {
+        model: {
+          preferences: {
+            [MODEL_A]: { reasoning: { enabled: false, effort: 'low' } },
+          },
+        },
+      },
+      workspace: {
+        model: {
+          preferences: { [MODEL_A]: { reasoning: { effort: 'medium' } } },
+        },
+      },
+      trusted: true,
+    });
+    const { config } = createMockConfig(MODEL_A);
+    const originalSetValue = settings.setValue.bind(settings);
+    const spy = vi
+      .spyOn(settings, 'setValue')
+      .mockImplementation((scope, key, value, assertCanCommit, opts) => {
+        if (scope === SettingScope.User) {
+          throw new Error('user settings read-only');
+        }
+        return originalSetValue(scope, key, value, assertCanCommit, opts);
+      });
+
+    expect(() =>
+      persistModelReasoningPreference({
+        config,
+        settings,
+        selection: 'high',
+        bestEffort: false,
+      }),
+    ).toThrow('user settings read-only');
+    spy.mockRestore();
+
+    expect(readWorkspace().model.preferences[MODEL_A].reasoning).toEqual({
+      effort: 'medium',
+    });
+    expect(readUser().model.preferences[MODEL_A].reasoning).toEqual({
+      enabled: false,
+      effort: 'low',
+    });
+  });
+
+  it('commitSessionReasoningPersistence persists per-model preference and reports scope metadata', () => {
+    const session = {
+      persistReasoningSelection: vi.fn(),
+      persistModelReasoningPreference: vi.fn(() => ({
+        persisted: true,
+        scope: 'workspace' as const,
+      })),
+      seedReasoningDefault: vi.fn(() => false),
+      setSessionReasoningSelection: vi.fn(),
+    };
+
+    const result = commitSessionReasoningPersistence({
+      session,
+      selected: 'none',
+      meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
+      tierSelected: false,
+    });
+
+    expect(session.setSessionReasoningSelection).toHaveBeenCalledWith('none');
+    expect(session.persistModelReasoningPreference).toHaveBeenCalledWith(
+      'none',
+    );
+    expect(result).toEqual({
+      persisted: true,
+      _meta: {
+        [REASONING_SELECTION_PERSISTED_META_KEY]: true,
+        [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'workspace',
+      },
+    });
+  });
+});

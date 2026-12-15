@@ -5702,7 +5702,12 @@ export function createSessionControlPlane(
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown, planMode } = worktreeInit ?? {};
+    const {
+      initialCwd,
+      onFailedSpawnTeardown,
+      planMode,
+      persistReasoningPreference,
+    } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -6156,6 +6161,22 @@ export function createSessionControlPlane(
             bridgeApi,
             entry.sessionId,
             startupConfig,
+            persistReasoningPreference === true
+              ? {
+                  persistReasoningPreference: true,
+                  onReasoningPersisted: (scope) => {
+                    bridgeApi.publishWorkspaceEvent({
+                      type: 'settings_changed',
+                      data: {
+                        key: 'model.preferences',
+                        value: undefined,
+                        scope: scope ?? 'user',
+                      },
+                      ...(clientId ? { originatorClientId: clientId } : {}),
+                    });
+                  },
+                }
+              : undefined,
           );
           modelApplied = true;
         } catch (error) {

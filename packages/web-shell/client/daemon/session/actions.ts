@@ -2869,7 +2869,9 @@ export function createDaemonSessionActions({
       );
       let completePersistedAction: (() => void) | undefined;
       const canPersist =
-        opts?.persist === true || opts?.persistIfUnset === true;
+        opts?.persist === true ||
+        opts?.persistIfUnset === true ||
+        opts?.persistModelPreference === true;
       const persistedAction = canPersist
         ? new Promise<void>((resolve) => {
             completePersistedAction = resolve;

@@ -2237,7 +2237,8 @@ export function ChatPane({
     (value: ReasoningSelection) =>
       actions
         .setReasoningEffort(value, {
-          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
+          persistModelPreference:
+            connection.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),

@@ -130,10 +130,23 @@ function rejectInvalidSelection(error: unknown, sessionId: string): never {
   throw error;
 }
 
+const PERSIST_MODEL_REASONING_PREFERENCE_META_KEY =
+  'qwenCode/persistModelReasoningPreference';
+const REASONING_SELECTION_PERSISTED_META_KEY =
+  'qwenCode/reasoningSelectionPersisted';
+const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
+  'qwenCode/reasoningSelectionPersistedScope';
+
+export interface ApplySessionStartupConfigOptions {
+  persistReasoningPreference?: boolean;
+  onReasoningPersisted?: (scope?: 'user' | 'workspace') => void;
+}
+
 export async function applySessionStartupConfig(
   bridge: Pick<AcpSessionBridge, 'setSessionConfigOption'>,
   sessionId: string,
   config: SessionStartupConfig,
+  options?: ApplySessionStartupConfigOptions,
 ): Promise<SessionStartupConfigApplied> {
   const model = await bridge
     .setSessionConfigOption(sessionId, {
@@ -158,6 +171,9 @@ export async function applySessionStartupConfig(
       sessionId,
       configId: 'reasoning_effort',
       value: config.reasoningEffort,
+      ...(options?.persistReasoningPreference === true
+        ? { _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true } }
+        : {}),
     })
     .catch((error: unknown) => rejectInvalidSelection(error, sessionId));
   const reasoning = result.configOptions?.find(
@@ -178,6 +194,16 @@ export async function applySessionStartupConfig(
       'The session did not confirm its model and reasoning selection.',
       sessionId,
     );
+  }
+  if (
+    options?.persistReasoningPreference === true &&
+    result._meta?.[REASONING_SELECTION_PERSISTED_META_KEY] === true
+  ) {
+    const rawScope =
+      result._meta?.[REASONING_SELECTION_PERSISTED_SCOPE_META_KEY];
+    const scope =
+      rawScope === 'workspace' || rawScope === 'user' ? rawScope : undefined;
+    options.onReasoningPersisted?.(scope);
   }
   const meta = reasoning?._meta?.['qwenCode/reasoning'];
   const toggleOnly =

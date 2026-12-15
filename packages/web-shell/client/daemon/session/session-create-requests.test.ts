@@ -19,12 +19,14 @@ describe('session-create-requests', () => {
         approvalMode: 'yolo',
         planMode: true,
         sourceType: 'default',
+        persistReasoningPreference: true,
       }),
     ).toEqual({
       modelServiceId: 'qwen4-max',
       approvalMode: 'yolo',
       planMode: true,
       sourceType: 'default',
+      persistReasoningPreference: true,
     });
     expect(buildCreateSessionOverrides()).toEqual({});
     expect(buildCreateSessionOverrides({ planMode: false })).toEqual({
@@ -55,6 +57,7 @@ describe('session-create-requests', () => {
       approvalMode: 'yolo' as const,
       sourceType: 'default',
       planMode: true,
+      persistReasoningPreference: true,
       worktree: { slug: 'wt' },
       branch: { name: 'feature' },
     };

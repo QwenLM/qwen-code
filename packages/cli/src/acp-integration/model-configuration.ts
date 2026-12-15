@@ -132,9 +132,13 @@ export type ReasoningSelection =
 
 export const PERSIST_REASONING_SELECTION_META_KEY =
   'qwenCode/persistReasoningSelection';
+export const PERSIST_MODEL_REASONING_PREFERENCE_META_KEY =
+  'qwenCode/persistModelReasoningPreference';
 export const SEED_REASONING_DEFAULT_META_KEY = 'qwenCode/seedReasoningDefault';
 export const REASONING_SELECTION_PERSISTED_META_KEY =
   'qwenCode/reasoningSelectionPersisted';
+export const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
+  'qwenCode/reasoningSelectionPersistedScope';
 
 export const REASONING_EFFORT_NAMES: Record<ReasoningEffort, string> = {
   low: 'Low',

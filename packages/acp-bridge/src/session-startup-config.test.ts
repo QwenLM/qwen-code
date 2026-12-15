@@ -370,6 +370,80 @@ describe('session startup configuration', () => {
     }
   });
 
+  it('persists startup reasoning preference and broadcasts settings_changed when requested', async () => {
+    const handle = makeChannel();
+    let count = 0;
+    vi.spyOn(handle.agent, 'newSession').mockImplementation(async () => ({
+      sessionId: ++count === 1 ? 'ordinary' : 'configured',
+    }));
+    const setter = vi
+      .spyOn(handle.agent, 'setSessionConfigOption')
+      .mockImplementation(async (request) => ({
+        configOptions: options(),
+        ...(request.configId === 'reasoning_effort' &&
+        request._meta?.['qwenCode/persistModelReasoningPreference'] === true
+          ? {
+              _meta: {
+                'qwenCode/reasoningSelectionPersisted': true,
+                'qwenCode/reasoningSelectionPersistedScope': 'workspace',
+              },
+            }
+          : {}),
+      }));
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionScope: 'single',
+    });
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const session = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        startupConfig,
+        persistReasoningPreference: true,
+      });
+      expect(session.startupConfigApplied).toEqual({
+        ...startupConfig,
+        effectiveReasoning: { state: 'enabled', effort: 'high' },
+      });
+      expect(setter.mock.calls.map(([request]) => request)).toEqual([
+        {
+          sessionId: 'configured',
+          configId: 'model',
+          value: startupConfig.modelServiceId,
+        },
+        {
+          sessionId: 'configured',
+          configId: 'reasoning_effort',
+          value: 'high',
+          _meta: { 'qwenCode/persistModelReasoningPreference': true },
+        },
+      ]);
+      const abort = new AbortController();
+      const events = bridge.subscribeEvents('ordinary', {
+        signal: abort.signal,
+        lastEventId: 0,
+      });
+      const replay: Array<{ type: string; data?: unknown }> = [];
+      const reading = (async () => {
+        for await (const event of events)
+          replay.push({ type: event.type, data: event.data });
+      })();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      abort.abort();
+      await reading;
+      expect(replay).toContainEqual({
+        type: 'settings_changed',
+        data: {
+          key: 'model.preferences',
+          value: undefined,
+          scope: 'workspace',
+        },
+      });
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('removes only the failed new session and leaves its sibling usable', async () => {
     const handle = makeChannel();
     vi.spyOn(handle.agent, 'newSession')

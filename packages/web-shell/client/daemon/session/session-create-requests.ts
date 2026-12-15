@@ -15,6 +15,7 @@ export type DetachedCreateSessionOverrides = Pick<
   | 'worktree'
   | 'branch'
   | 'startupConfig'
+  | 'persistReasoningPreference'
 >;
 
 export type StandaloneCreateSessionOverrides = Pick<
@@ -39,6 +40,9 @@ export function buildCreateSessionOverrides(
     ...(options?.worktree !== undefined ? { worktree: options.worktree } : {}),
     ...(options?.branch !== undefined ? { branch: options.branch } : {}),
     ...(options?.startupConfig ? { startupConfig: options.startupConfig } : {}),
+    ...(options?.persistReasoningPreference === true
+      ? { persistReasoningPreference: true }
+      : {}),
   };
 }
 

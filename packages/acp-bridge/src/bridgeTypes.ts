@@ -374,6 +374,8 @@ export interface RewindResponse {
 
 export interface BridgeSpawnRequest {
   startupConfig?: SessionStartupConfig;
+  /** Persist `startupConfig.reasoningEffort` as the model's preference (best-effort). */
+  persistReasoningPreference?: boolean;
   /** Absolute path to the workspace root the child inherits as cwd. */
   workspaceCwd: string;
   /** Optional explicit model service id; falls back to settings default. */

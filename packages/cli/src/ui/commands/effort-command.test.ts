@@ -171,6 +171,48 @@ describe('effortCommand', () => {
     expect(setReasoningEffort).not.toHaveBeenCalled();
   });
 
+  it('clears a prior disabled reasoning flag when persisting an effort tier', async () => {
+    const route = 'openai/model.v2';
+    const settings = context.services.settings!;
+    const setModelPreferences = vi.fn();
+    Object.assign(settings, {
+      forScope: () => ({
+        settings: {
+          model: {
+            preferences: {
+              [route]: { reasoning: { enabled: false, effort: 'low' } },
+            },
+          },
+        },
+      }),
+      merged: {
+        model: { preferences: { [route]: { reasoning: { effort: 'high' } } } },
+      },
+    });
+    Object.assign(context.services.config!, {
+      getModelPreferenceKey: () => route,
+      setModelPreferences,
+    });
+
+    await effortCommand.action!(context, 'high');
+
+    expect(setValue).toHaveBeenCalledWith(
+      expect.anything(),
+      ['model', 'preferences', route, 'reasoning', 'effort'],
+      'high',
+      undefined,
+      { throwOnWriteFailure: true },
+    );
+    expect(setValue).toHaveBeenCalledWith(
+      expect.anything(),
+      ['model', 'preferences', route, 'reasoning', 'enabled'],
+      undefined,
+      undefined,
+      { throwOnWriteFailure: true },
+    );
+    expect(setModelPreferences).toHaveBeenCalled();
+  });
+
   it('keeps a valid tier session-local when persistence is disabled', async () => {
     const res = await effortCommand.action!(
       {

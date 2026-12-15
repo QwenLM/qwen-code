@@ -3551,7 +3551,7 @@ describe('ChatPane', () => {
         await latestChatEditorProps.onSelectReasoningEffort('medium');
       });
       expect(setReasoningEffort).toHaveBeenCalledWith('medium', {
-        persistIfUnset: !standalone,
+        persistModelPreference: !standalone,
       });
     },
   );

@@ -2654,6 +2654,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         getRecoveryStatusForClient: ReturnType<typeof vi.fn>;
         reloadReasoningSelection: ReturnType<typeof vi.fn>;
         persistReasoningSelection: ReturnType<typeof vi.fn>;
+        persistModelReasoningPreference: ReturnType<typeof vi.fn>;
         setSessionReasoningSelection: ReturnType<typeof vi.fn>;
         getSessionReasoningSelection: ReturnType<typeof vi.fn>;
         hardSuspendTodoStopGuard: ReturnType<typeof vi.fn>;
@@ -6893,6 +6894,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           ),
           reloadReasoningSelection: vi.fn(),
           persistReasoningSelection: vi.fn(),
+          persistModelReasoningPreference: vi.fn(() => ({
+            persisted: true,
+            scope: 'user',
+          })),
           setSessionReasoningSelection: vi.fn(),
           getSessionReasoningSelection: vi.fn(),
           hardSuspendTodoStopGuard: vi.fn(),
@@ -16736,6 +16741,21 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         'Unknown reasoning effort: high. Choose one of: none, low, medium, xhigh',
       );
       expect(generation.reasoning).toBeUndefined();
+
+      const remembered = (await agent.setSessionConfigOption({
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'none',
+        _meta: { 'qwenCode/persistModelReasoningPreference': true },
+      })) as SetSessionConfigOptionResponse;
+      expect(
+        lastSessionMock?.persistModelReasoningPreference,
+      ).toHaveBeenCalledWith('none');
+      expect(remembered._meta).toEqual({
+        'qwenCode/reasoningSelectionPersisted': true,
+        'qwenCode/reasoningSelectionPersistedScope': 'user',
+      });
+      expect(generation.reasoning).toBe(false);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

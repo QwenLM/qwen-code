@@ -768,6 +768,7 @@ export interface DaemonSessionActions {
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
     startupConfig?: CreateSessionRequest['startupConfig'];
+    persistReasoningPreference?: boolean;
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;

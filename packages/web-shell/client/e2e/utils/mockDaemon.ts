@@ -3078,6 +3078,10 @@ async function handleDaemonRoute(
       const value = readStringField(body, 'value');
       const persist = getRecordValue(body, 'persist');
       const persistIfUnset = getRecordValue(body, 'persistIfUnset');
+      const persistModelPreference = getRecordValue(
+        body,
+        'persistModelPreference',
+      );
       if (configId === 'workflow_mode') {
         const currentConfigOptions = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions
@@ -3093,6 +3097,7 @@ async function handleDaemonRoute(
           (value !== 'on' && value !== 'off') ||
           persist !== undefined ||
           persistIfUnset !== undefined ||
+          persistModelPreference !== undefined ||
           !isRecord(metadata) ||
           typeof metadata['available'] !== 'boolean' ||
           (value === 'on' && !metadata['available'])
@@ -3124,7 +3129,16 @@ async function handleDaemonRoute(
         !value ||
         (persist !== undefined && typeof persist !== 'boolean') ||
         (persistIfUnset !== undefined && typeof persistIfUnset !== 'boolean') ||
-        (persistIfUnset === true && persist !== undefined)
+        (persistModelPreference !== undefined &&
+          typeof persistModelPreference !== 'boolean') ||
+        [
+          persist === true,
+          persistIfUnset === true,
+          persistModelPreference === true,
+        ].filter(Boolean).length > 1 ||
+        (persistIfUnset === true && persist !== undefined) ||
+        (persistModelPreference === true &&
+          (persist !== undefined || persistIfUnset !== undefined))
       ) {
         await badRequest(route, 'Invalid config-option request.');
         return;
@@ -3170,6 +3184,7 @@ async function handleDaemonRoute(
       scenario.state.configOptions = configOptions;
       const persisted =
         persist === true ||
+        persistModelPreference === true ||
         (persistIfUnset === true &&
           scenario.savedReasoningDefault === undefined &&
           value !== 'none' &&
