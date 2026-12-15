@@ -4,15 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonSessionStatsModelMetrics } from '@qwen-code/web-shell/daemon-react-sdk';
-import { tokensPerSecond } from './tokenUsageTotals';
+import {
+  tokensPerSecond,
+  type SessionUsageFailures,
+  type SessionUsageTimingSample,
+} from './tokenUsageTotals';
 
-type TimingSample = NonNullable<
-  DaemonSessionStatsModelMetrics['timingSamples']
->[number];
-type Failure = NonNullable<
-  DaemonSessionStatsModelMetrics['failures']
->['recent'][number];
+type TimingSample = SessionUsageTimingSample;
+type Failure = SessionUsageFailures['recent'][number];
 export interface TrendSeries {
   key: string;
   label: string;

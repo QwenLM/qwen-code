@@ -1269,6 +1269,7 @@ export class McpClientManager {
         if (!result?.restarted) {
           throw new Error(`Failed to reconnect MCP server '${serverName}'`);
         }
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
       return;
     }
@@ -1705,34 +1706,6 @@ export class McpClientManager {
               promptRegistry,
               resourceRegistry,
             );
-            //
-            // subscribe to entry-level events so a `'failed'` event
-            // (entry's restart hit reconnect-budget exhaustion →
-            // terminal failure → entry removed from `pool.entries`)
-            // evicts our stale handle.
-            //
-            // Keep a NAMED listener and unregister it on
-            // 'failed' BEFORE deleting from `pooledConnections`. Pre-
-            // fix the anonymous arrow stayed attached to the entry's
-            // EventEmitter even after we deleted from
-            // `pooledConnections` — the listener's closure pinned
-            // `this` (manager) and `conn` (PooledConnection wrapper),
-            // making cleanup depend on whole-object GC. With named +
-            // self-unregister, the listener detaches as soon as the
-            // 'failed' event fires.
-            //
-            // Idempotent — a second 'failed' event on the same id
-            // is a no-op via `get(name) === conn` guard;
-            // `releaseAllPooledConnections` / `stop` also call
-            // `conn.release()` independently.
-            const onFailed = (e: import('./mcp-pool-events.js').PoolEvent) => {
-              if (e.kind !== 'failed') return;
-              if (this.pooledConnections.get(name) === conn) {
-                this.pooledConnections.delete(name);
-              }
-              conn.off('event', onFailed);
-            };
-            conn.on('event', onFailed);
             // skip
             // the set if shutdown already passed its 5s grace cap and
             // released pool connections. A late-resolving pool.acquire
@@ -1751,6 +1724,7 @@ export class McpClientManager {
               }
               return;
             }
+            this.attachPooledConnectionLifecycle(name, conn);
             this.pooledConnections.set(name, conn);
           } catch (err) {
             // Pool acquire failure for one server is non-fatal for
@@ -1795,6 +1769,30 @@ export class McpClientManager {
     // Same settled-registry report as the per-session bulk pass (#12435).
     warnOnUnmatchedEagerToolEntries(cliConfig);
     warnOnUnmatchedDisabledToolEntries(cliConfig);
+  }
+
+  private attachPooledConnectionLifecycle(
+    name: string,
+    conn: import('./mcp-pool-entry.js').PooledConnection,
+  ): void {
+    // Keep a named listener so terminal 'failed' detaches immediately rather
+    // than pinning `this` and `conn` on the entry emitter until GC.
+    const onPoolEvent = (e: import('./mcp-pool-events.js').PoolEvent) => {
+      if (e.kind === 'failed') {
+        if (this.pooledConnections.get(name) === conn) {
+          this.pooledConnections.delete(name);
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+        }
+        conn.off?.('event', onPoolEvent);
+        return;
+      }
+      if (e.kind === 'reconnected') {
+        if (this.pooledConnections.get(name) === conn) {
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+        }
+      }
+    };
+    conn.on('event', onPoolEvent);
   }
 
   private releaseAllPooledConnections(): void {
@@ -1969,6 +1967,8 @@ export class McpClientManager {
         this.serverDiscoveryPromises.delete(serverName);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
+    } else if (pooled) {
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
     // explicit operator-driven disconnect releases the budget
     // slot AND drops the entry from the per-pass refusal log. Outside
@@ -1988,12 +1988,34 @@ export class McpClientManager {
   }
 
   getServerInstructions(): Map<string, string> {
+    // Deliberately NOT filtered on CONNECTED: a transient transport blip
+    // (`onerror`, or a discovery list failure) flips status to DISCONNECTED
+    // while keeping the negotiated text. Dropping it here would make
+    // `queueMcpServerInstructionsReminder` forget the announcement and
+    // re-inject identical instructions as a fresh reminder on every reconnect.
+    // Genuinely gone servers are already absent: disconnect and failed connect
+    // clear `instructions`, terminal pool failure evicts the entry, and
+    // operator disable is filtered below.
     const instructions = new Map<string, string>();
-    for (const [serverName, client] of this.clients) {
+    // One rule for both seating modes so a future change cannot apply to only
+    // one of them.
+    const collect = (
+      serverName: string,
+      client: { getInstructions(): string | undefined },
+    ) => {
+      if (this.cliConfig.isMcpServerDisabled?.(serverName)) {
+        return;
+      }
       const serverInstructions = client.getInstructions();
       if (serverInstructions) {
         instructions.set(serverName, serverInstructions);
       }
+    };
+    for (const [serverName, client] of this.clients) {
+      collect(serverName, client);
+    }
+    for (const [serverName, conn] of this.pooledConnections) {
+      collect(serverName, conn.client);
     }
     return instructions;
   }
@@ -3190,7 +3212,9 @@ export class McpClientManager {
           promptRegistry,
           resourceRegistry,
         );
+        this.attachPooledConnectionLifecycle(name, conn);
         this.pooledConnections.set(name, conn);
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
         toolCount = conn.toolsSnapshot.length;
       } else {
         // Standalone mode: create a per-session McpClient
@@ -3313,6 +3337,8 @@ export class McpClientManager {
         /* best effort */
       }
       this.clients.delete(name);
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
+    } else if (poolConn) {
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
 

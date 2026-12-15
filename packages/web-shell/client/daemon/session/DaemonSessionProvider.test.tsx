@@ -46,6 +46,7 @@ import type {
   DaemonModRow,
   DaemonModRowAnswer,
   DaemonSessionContextStatus,
+  DaemonSessionTranscriptPage,
   NonBlockingPromptAccepted,
   DaemonSseConnectReason,
   DaemonTranscriptBlock,
@@ -127,6 +128,9 @@ interface MockSession {
   askModRow?: (row: DaemonModRow) => Promise<DaemonModRowAnswer>;
   session?: Record<string, unknown>;
   client?: MockClient;
+  hydrateTranscriptPage?: (
+    page: DaemonSessionTranscriptPage,
+  ) => Promise<DaemonSessionTranscriptPage>;
   lastEventId?: number;
   setLastEventId: (lastEventId: number | undefined) => void;
   prompt: (
@@ -1186,7 +1190,10 @@ describe('DaemonSessionProvider', () => {
       await vi.waitFor(() => expect(navigation?.mode).toBe('ready'));
     });
 
-    expect(getTurnIndexPage).toHaveBeenCalledWith({ limit: 200 });
+    expect(getTurnIndexPage).toHaveBeenCalledWith({
+      limit: 200,
+      chapterTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
     expect(navigation).toMatchObject({
       sessionId: 'session-navigation',
       totalTurns: 300,
@@ -1220,6 +1227,7 @@ describe('DaemonSessionProvider', () => {
     expect(navigation?.sessionId).toBe(session.sessionId);
     expect(session.getTurnIndexPage).toHaveBeenCalledExactlyOnceWith({
       limit: 200,
+      chapterTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
   });
 
@@ -9743,10 +9751,12 @@ describe('DaemonSessionProvider', () => {
       workspaceCwd: '/mock-workspace',
       features: ['session_transcript_pagination'],
     });
+    const disconnect = createDeferred<void>();
     const events = vi.fn(async function* endOnceThenIdle(
       opts: { signal?: AbortSignal } = {},
     ) {
       if (events.mock.calls.length === 1) {
+        await disconnect.promise;
         return;
       }
       await new Promise<void>((resolve) => {
@@ -9795,6 +9805,7 @@ describe('DaemonSessionProvider', () => {
       },
       events,
     });
+    session.hydrateTranscriptPage = vi.fn(async (page) => page);
     sdkMocks.sessions.push(session);
     sdkMocks.getSessionTranscriptPage.mockResolvedValue({
       v: 1,
@@ -9813,7 +9824,13 @@ describe('DaemonSessionProvider', () => {
       autoConnect: true,
       reconnectDelayMs: 1,
       maxReconnectDelayMs: 1,
-      historyPageSize: 25,
+      historyPageSize: 40,
+    });
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    expect(session.getTranscriptPage).not.toHaveBeenCalled();
+    expect(session.hydrateTranscriptPage).not.toHaveBeenCalled();
+    await act(async () => {
+      disconnect.resolve();
     });
     await act(async () => {
       await wait(5);
@@ -9829,11 +9846,13 @@ describe('DaemonSessionProvider', () => {
     // survives the reconnect even though the snapshot was consumed.
     expect(history?.hasMore).toBe(true);
     await act(async () => history?.loadMore());
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    expect(session.hydrateTranscriptPage).toHaveBeenCalledTimes(1);
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledWith(
       session.sessionId,
       {
         beforeRecordId: 'record-retained',
-        limit: 25,
+        limit: 40,
         clientId: session.clientId,
       },
     );
@@ -18209,8 +18228,10 @@ describe('DaemonSessionProvider', () => {
         workspaceCwd: '/mock-workspace',
         state: {
           models: {
-            currentModelId: readOnly ? modelId : 'catalog-a0',
-            availableModels: [{ modelId }],
+            currentModelId: modelId,
+            availableModels: [
+              { modelId, contextLimit: modelId === 'catalog-a' ? 4096 : 8192 },
+            ],
           },
         },
       });
@@ -18247,10 +18268,18 @@ describe('DaemonSessionProvider', () => {
       const reloadModelProviders = vi.fn(async () => ({
         status: 'applied' as const,
       }));
+      const refreshedProviders = {
+        v: 1,
+        workspaceCwd: '/mock-workspace',
+        initialized: true,
+        current: { modelId: 'catalog-b' },
+        providers: [],
+      };
+      sdkMocks.workspaceProviders.mockClear();
       sdkMocks.workspaceByCwd.mockImplementation((cwd) => ({
         ...originalWorkspace(cwd),
         reloadModelProviders,
-        workspaceProviders: sdkMocks.workspaceProviders,
+        workspaceProviders: vi.fn(async () => refreshedProviders),
       }));
       let reload: Promise<void> | undefined;
       act(() => {
@@ -18262,6 +18291,7 @@ describe('DaemonSessionProvider', () => {
         await flushPromises();
       });
       expect(context).toHaveBeenCalledOnce();
+      expect(sdkMocks.workspaceProviders).toHaveBeenCalledOnce();
       await act(async () => {
         await requireActions(actions).refreshModels(
           undefined,
@@ -18269,6 +18299,7 @@ describe('DaemonSessionProvider', () => {
         );
       });
       expect(connection?.models?.map((m) => m.id)).toEqual(['catalog-b']);
+      expect(connection?.providers).toBe(refreshedProviders);
       await act(async () => {
         goal.resolve({ snapshot: { v: 2, goal: null, activity: 'idle' } });
         await reload;
@@ -18279,6 +18310,8 @@ describe('DaemonSessionProvider', () => {
       expect(connection?.currentModel).toBe(
         readOnly ? 'catalog-b' : 'catalog-a0',
       );
+      expect(connection?.contextWindow).toBe(8192);
+      expect(connection?.providers).toBe(refreshedProviders);
       expect(reloadModelProviders).toHaveBeenCalledTimes(readOnly ? 0 : 1);
     },
   );

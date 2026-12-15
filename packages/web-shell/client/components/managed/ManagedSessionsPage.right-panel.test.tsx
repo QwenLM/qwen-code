@@ -9,11 +9,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import type {
-  ManagedAgentProvider,
-  ManagedAgentSessionSummary,
-  ManagedAgentSessionTranscript,
-} from './managed-agent-provider';
+import type { ManagedAgentProvider } from './managed-agent-provider';
 import { artifact, result } from './managed-tool-result.test-fixtures';
 import { task } from './managed-task.test-fixtures';
 
@@ -63,37 +59,12 @@ vi.mock('../ChatEditor', async () => {
 
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { ManagedGatewayContext } from './ManagedStandaloneSidebar';
-
-function makeSummary(
-  sessionId = 's1',
-  extra: Partial<ManagedAgentSessionSummary> = {},
-): ManagedAgentSessionSummary {
-  return {
-    sessionId,
-    activeTurnId: 'p1',
-    title: `Task ${sessionId}`,
-    createdAt: 10,
-    updatedAt: 20,
-    admittedAt: 10,
-    phase: 'completed',
-    runtimeReady: true,
-    runtimeState: 'ready',
-    capabilities: {
-      canSend: true,
-      canCancel: false,
-      artifacts: true,
-      tasks: true,
-    },
-    ...extra,
-  };
-}
-
-function makeTranscript(): ManagedAgentSessionTranscript {
-  return {
-    events: [],
-    lastEventId: 0,
-  };
-}
+import {
+  emptyManagedEventStream,
+  makeManagedSessionSummary as makeSummary,
+  makeManagedSessionTranscript as makeTranscript,
+} from './managed-sessions-page.test-helpers';
+import { stubMatchMedia } from './managed-right-panel.test-helpers';
 
 function makeProvider(): ManagedAgentProvider {
   const session = makeSummary('s1');
@@ -127,7 +98,7 @@ function makeProvider(): ManagedAgentProvider {
     }),
     getSession: vi.fn().mockResolvedValue(session),
     getTranscript: vi.fn().mockResolvedValue(makeTranscript()),
-    subscribeEvents: vi.fn().mockReturnValue(() => {}),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
     createSession: vi.fn(),
     submitPrompt: vi.fn(),
     cancel: vi.fn(),
@@ -144,20 +115,9 @@ describe('ManagedSessionsPage right-panel wiring', () => {
   let container: HTMLDivElement;
 
   beforeEach(() => {
+    window.localStorage.clear();
     mocks.onToolResultOpen = undefined;
-    vi.stubGlobal(
-      'matchMedia',
-      vi.fn().mockImplementation((query: string) => ({
-        matches: query.includes('1001'),
-        media: query,
-        onchange: null,
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
-    );
+    stubMatchMedia(true);
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -223,7 +183,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(dockedAside).toBeTruthy();
     expect(dockedAside?.className).not.toContain('panelDrawer');
     const grid = dockedAside!.parentElement as HTMLElement;
-    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,420px)');
+    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,500px)');
 
     // Open the wide task panel: it owns the 360px dock column, so the right
     // panel must float as a drawer instead of double-docking.
@@ -240,7 +200,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(floatingAside?.className).toContain('panelDrawer');
     expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
     expect(grid.style.gridTemplateColumns).toContain('360px');
-    expect(grid.style.gridTemplateColumns).not.toContain('minmax(320px,420px)');
+    expect(grid.style.gridTemplateColumns).not.toContain('minmax(320px,500px)');
 
     // Closing the task panel hands the dock column back to the right panel
     // without stealing focus from the tasks button back to the sessions nav.
@@ -254,7 +214,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     );
     expect(restoredAside).toBeTruthy();
     expect(restoredAside?.className).not.toContain('panelDrawer');
-    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,420px)');
+    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,500px)');
     expect(document.activeElement).toBe(tasksButton);
   });
 
@@ -290,7 +250,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     // Gateway renders no sidebar grid child, so the docked template must carry
     // only two tracks; a three-track template crushes the chat to 180-240px.
     expect(grid.style.gridTemplateColumns).toBe(
-      'minmax(0,1fr) minmax(320px,420px)',
+      'minmax(0,1fr) minmax(320px,500px)',
     );
     expect(grid.children.length).toBe(2);
   });
@@ -334,7 +294,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(aside).toBeTruthy();
     expect(aside?.className).not.toContain('panelDrawer');
     const grid = aside!.parentElement as HTMLElement;
-    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,420px)');
+    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,500px)');
   });
 
   it('omits inline dock grid columns below the 1001px dock breakpoint and restores drawer focus to the opener', async () => {

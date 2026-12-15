@@ -220,6 +220,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   ask_user_question: 'ask_user_question',
   AskUserQuestion: 'ask_user_question',
   AskUserQuestionTool: 'ask_user_question',
+  ask_user_question_async: 'ask_user_question_async',
+  AskUserQuestionAsync: 'ask_user_question_async',
+  AskUserQuestionAsyncTool: 'ask_user_question_async',
+  wait_for_user_input: 'wait_for_user_input',
+  WaitForUserInput: 'wait_for_user_input',
+  WaitForUserInputTool: 'wait_for_user_input',
 
   // Cron tools
   cron_create: 'cron_create',
@@ -349,6 +355,10 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Display image tool
   display_image: 'display_image',
   DisplayImage: 'display_image',
+
+  // Model-initiated tool-result pruning
+  prune_tool_result: 'prune_tool_result',
+  PruneToolResult: 'prune_tool_result',
 
   // Legacy edit tool name
   replace: 'edit',

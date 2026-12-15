@@ -12,6 +12,10 @@ import { AdvisorTool } from './advisor.js';
 import { ArtifactTool } from './artifact/artifact-tool.js';
 import type { ArtifactPublisher } from './artifact/publisher.js';
 import { AskUserQuestionTool } from './askUserQuestion.js';
+import {
+  AskUserQuestionAsyncTool,
+  WaitForUserInputTool,
+} from './async-user-question.js';
 import { AutofixPrTool } from './autofix-pr.js';
 import { CreateSubSessionTool } from './create-sub-session.js';
 import {
@@ -37,6 +41,7 @@ import { LspTool } from './lsp.js';
 import { ManageMemoryTool } from './manage-memory.js';
 import { MonitorTool } from './monitor.js';
 import { NotebookEditTool } from './notebook-edit.js';
+import { PruneToolResultTool } from './prune-tool-result.js';
 import { ReadFileTool } from './read-file.js';
 import { ReadMcpResourceTool } from './read-mcp-resource.js';
 import { RecordArtifactTool } from './record-artifact.js';
@@ -145,6 +150,7 @@ type Build = (config: Config) => AnyDeclarativeTool;
 const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ['team_create', (c) => new TeamCreateTool(c), 7_800],
   ['ask_user_question', (c) => new AskUserQuestionTool(c), 3_100],
+  ['ask_user_question_async', (c) => new AskUserQuestionAsyncTool(c), 2_750],
   ['read_file', (c) => new ReadFileTool(c), 2_650],
   ['search_memory', (c) => new SearchMemoryTool(c), 2_600],
   ['exit_plan_mode', (c) => new ExitPlanModeTool(c), 2_450],
@@ -171,6 +177,7 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ['manage_memory', (c) => new ManageMemoryTool(c), 600],
   ['display_image', (c) => new DisplayImageTool(c), 550],
   ['task_list', (c) => new TaskListTool(c), 500],
+  ['wait_for_user_input', (c) => new WaitForUserInputTool(c), 350],
   ['team_delete', (c) => new TeamDeleteTool(c), 300],
 ];
 
@@ -198,6 +205,7 @@ const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['read_mcp_resource', (c) => new ReadMcpResourceTool(c)],
   ['record_artifact', (c) => new RecordArtifactTool(c)],
   ['record_source', (c) => new RecordSourceTool(c)],
+  ['prune_tool_result', (c) => new PruneToolResultTool(c)],
   ['report_findings', () => new ReportFindingsTool()],
   ['request_shutdown', (c) => new RequestShutdownTool(c)],
   ['send_message', (c) => new SendMessageTool(c)],

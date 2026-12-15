@@ -732,8 +732,44 @@ describe('detailed row branch badge truncation', () => {
   });
 
   it('keeps breathing room between a filled badge and the time', () => {
+    const badge = declsOf('.detailedRow .sessionWorktreeBadge');
+    expect(badge.get('margin-inline-end')).toBe('3px');
+    expect(badge.get('max-width')).toBe('none');
+  });
+
+  it('gives the filled stack pill the same ink breathing room as the badge', () => {
+    // Without a PR the next item is the branch badge, which has no padding, so
+    // the line's 3px gap plus this 3px is what reaches 6px of ink. Pin both
+    // terms: moving the gap alone would drift the ink gap silently.
+    expect(declsOf('.detailedRow .sessionSecondaryMeta').get('gap')).toBe(
+      '3px',
+    );
     expect(
-      declsOf('.detailedRow .sessionWorktreeBadge').get('margin-inline-end'),
+      declsOf('.detailedRow .sessionStackBadge').get('margin-inline-end'),
     ).toBe('3px');
+    expect(declsOf('.sessionStackBadge').get('margin-inline-end')).toBe(
+      undefined,
+    );
+  });
+
+  it('centers the touch status slot on the raised title and guards PR hover tint', () => {
+    expect(
+      declsOf(
+        '.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot',
+      ).get('top'),
+    ).toBe('12px');
+    const prHoverSelector =
+      '.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover';
+    const prHover = declsOf(prHoverSelector);
+    expect(prHover.get('padding-inline')).toBe('2px');
+    expect(prHover.get('background')!.replace(/\s+/g, ' ')).toContain(
+      'var(--muted-foreground, #6b7280) 16%',
+    );
+    expect(
+      withoutMedia(/\(hover:\s*hover\)\s+and\s+\(pointer:\s*fine\)/).replace(
+        /\s+/g,
+        ' ',
+      ),
+    ).not.toContain(prHoverSelector);
   });
 });
