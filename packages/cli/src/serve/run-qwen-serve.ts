@@ -45,7 +45,6 @@ import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from './hosted-harness-contract.
 import {
   TLS_SERVER_AUTH_OID,
   bootParsedLeaf,
-  bootValidateServingCert,
   certCoversHost,
   certValidAt,
   issuerRefusedForKeyUsage,
@@ -54,6 +53,13 @@ import {
   walkWorkerAnchorPath,
   workerDialHost,
 } from './worker-tls-cert-chain.js';
+import { loadServingTlsFiles } from './serving-tls-options.js';
+import {
+  assertServeHostnameNotPortSyntax,
+  normalizeServeListenHostname,
+  validateServeConnectionCaps,
+  validateServeTuningBounds,
+} from './serve-option-validation.js';
 import { isWithinRoot } from '../config/path-comparison.js';
 import { readSshWorkspace } from './ssh-workspace-store.js';
 import {
@@ -73,9 +79,6 @@ import {
   DEFAULT_MAX_JOURNAL_BYTES,
   DEFAULT_MAX_JOURNAL_EVENTS,
   JOURNAL_GROWTH_HARD_CAP_BYTES,
-  normalizeCompactedReplayMaxBytes,
-  normalizeMaxJournalBytes,
-  normalizeMaxJournalEvents,
   type JournalGrowthSessionLimit,
 } from '@qwen-code/acp-bridge/replayWindowLimits';
 import {
@@ -621,7 +624,6 @@ const PRE_TRANSPORT_UPGRADE_HOLD_MAX = 32;
 // the held socket is dropped instead of buffered without bound.
 const PRE_TRANSPORT_UPGRADE_HEAD_MAX = 64 * 1024;
 const RUNTIME_STARTUP_TIMEOUT_ENV = 'QWEN_SERVE_RUNTIME_STARTUP_TIMEOUT_MS';
-const MAX_EVENT_RING_SIZE = 1_000_000;
 const DEFAULT_MAX_SESSIONS = 128;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
@@ -654,15 +656,6 @@ function isNonNegativeIntegerOrInfinity(value: number): boolean {
   );
 }
 
-function assertSessionCap(name: string, value: number | undefined): void {
-  if (value !== undefined && !isNonNegativeIntegerOrInfinity(value)) {
-    throw new TypeError(
-      `Invalid ${name}: ${value}. Must be a non-negative integer ` +
-        `(0 / Infinity = unlimited).`,
-    );
-  }
-}
-
 function deriveDefaultMaxTotalSessions(
   maxSessionsPerWorkspace: number | undefined,
   workspaceCount: number,
@@ -678,23 +671,9 @@ function deriveDefaultMaxTotalSessions(
   return perWorkspace * workspaceCount;
 }
 
-function isNonNegativeIntegerMs(value: number): boolean {
-  return Number.isFinite(value) && Number.isInteger(value) && value >= 0;
-}
-
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 const MAX_PORT_ATTEMPTS = 10;
-
-function assertTimerDelayInRange(name: string, value: number): void {
-  if (value > MAX_TIMEOUT_MS) {
-    throw new TypeError(
-      `Invalid ${name}: ${value}. Exceeds maximum JS timer delay of ` +
-        `${MAX_TIMEOUT_MS} ms (~24.8 days); Node would silently ` +
-        `compress longer delays to 1ms.`,
-    );
-  }
-}
 
 /**
  * Resolve a positive-integer millisecond value from an env var.
@@ -3465,14 +3444,7 @@ async function runQwenServeImpl(
   // with exactly one `:` is the unambiguous host:port shape — raw
   // IPv6 literals always have two-or-more `:` (the shortest is `::`),
   // and bracketed IPv6 is handled by its own form check below.
-  if (!opts.hostname.startsWith('[') && opts.hostname.split(':').length === 2) {
-    const [host, port] = opts.hostname.split(':');
-    throw new Error(
-      `Invalid --hostname "${opts.hostname}": looks like a "host:port" ` +
-        `combination. Use --port for the port, e.g. ` +
-        `"--hostname ${host} --port ${port}".`,
-    );
-  }
+  assertServeHostnameNotPortSyntax(opts.hostname);
 
   // TLS is both-or-nothing: a cert without a key (or vice versa) can't
   // start an HTTPS listener, so fail loud at boot instead of silently
@@ -3481,37 +3453,13 @@ async function runQwenServeImpl(
   // believe is encrypted.
   let tlsOptions: { cert: Buffer; key: Buffer } | undefined;
   let tlsCertPath: string | undefined;
-  if ((opts.tlsCert && !opts.tlsKey) || (!opts.tlsCert && opts.tlsKey)) {
-    throw new Error(
-      `--tls-cert and --tls-key must be provided together (got only ` +
-        `--tls-${opts.tlsCert ? 'cert' : 'key'}).`,
-    );
-  }
-  if (opts.tlsCert && opts.tlsKey) {
-    let cert: Buffer;
-    let key: Buffer;
-    try {
-      cert = fs.readFileSync(opts.tlsCert);
-    } catch (err) {
-      throw new Error(
-        `Failed to read --tls-cert "${opts.tlsCert}": ` +
-          `${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    try {
-      key = fs.readFileSync(opts.tlsKey);
-    } catch (err) {
-      throw new Error(
-        `Failed to read --tls-key "${opts.tlsKey}": ` +
-          `${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    bootValidateServingCert(cert, opts.tlsCert);
-    tlsOptions = { cert, key };
+  const loadedServingTls = loadServingTlsFiles(opts.tlsCert, opts.tlsKey);
+  if (loadedServingTls) {
+    tlsOptions = { cert: loadedServingTls.cert, key: loadedServingTls.key };
     // Workers are forked with `cwd: opts.workspace`, so a relative --tls-cert
     // would resolve against the worker's cwd instead of the daemon's and load
     // nothing. Resolve once here, against the cwd the daemon just read it with.
-    tlsCertPath = path.resolve(opts.tlsCert);
+    tlsCertPath = loadedServingTls.certPath;
   }
 
   if (!isLoopbackBind(opts.hostname) && !token) {
@@ -4267,21 +4215,6 @@ async function runQwenServeImpl(
         'Pass mcpClientBudget=N, or set mcpBudgetMode to "warn" or "off".',
     );
   }
-  // Validate the deadline options on the explicit option path.
-  // The env path is already validated inside `parseDeadlineEnv`. Boot-
-  // loud so an embedded caller passing `{ promptDeadlineMs: -5 }`
-  // doesn't end up with a daemon that silently fails to enforce the
-  // cap, leaving the operator believing the timeout is active.
-  if (opts.promptDeadlineMs !== undefined) {
-    if (!isPositiveIntegerMs(opts.promptDeadlineMs)) {
-      throw new TypeError(
-        `Invalid promptDeadlineMs: ${opts.promptDeadlineMs}. Must be a positive integer (milliseconds).`,
-      );
-    }
-    assertTimerDelayInRange('promptDeadlineMs', opts.promptDeadlineMs);
-  }
-  assertSessionCap('maxSessions', opts.maxSessions);
-  assertSessionCap('maxTotalSessions', opts.maxTotalSessions);
   if (opts.maxPendingPromptsPerSession !== undefined) {
     if (!isNonNegativeIntegerOrInfinity(opts.maxPendingPromptsPerSession)) {
       throw new TypeError(
@@ -4289,95 +4222,9 @@ async function runQwenServeImpl(
       );
     }
   }
-  if (opts.eventRingSize !== undefined) {
-    if (
-      !Number.isInteger(opts.eventRingSize) ||
-      opts.eventRingSize < 1 ||
-      opts.eventRingSize > MAX_EVENT_RING_SIZE
-    ) {
-      throw new TypeError(
-        `Invalid eventRingSize: ${opts.eventRingSize}. ` +
-          `Must be a positive integer in [1, ${MAX_EVENT_RING_SIZE}].`,
-      );
-    }
-  }
-  if (opts.compactedReplayMaxBytes !== undefined) {
-    normalizeCompactedReplayMaxBytes(opts.compactedReplayMaxBytes);
-  }
-  if (opts.maxJournalEvents !== undefined) {
-    normalizeMaxJournalEvents(opts.maxJournalEvents);
-  }
-  if (opts.maxJournalBytes !== undefined) {
-    normalizeMaxJournalBytes(opts.maxJournalBytes);
-  }
-  if (opts.writerIdleTimeoutMs !== undefined) {
-    if (!isPositiveIntegerMs(opts.writerIdleTimeoutMs)) {
-      throw new TypeError(
-        `Invalid writerIdleTimeoutMs: ${opts.writerIdleTimeoutMs}. Must be a positive integer (milliseconds).`,
-      );
-    }
-  }
-  if (opts.channelIdleTimeoutMs !== undefined) {
-    if (
-      !Number.isFinite(opts.channelIdleTimeoutMs) ||
-      !Number.isInteger(opts.channelIdleTimeoutMs) ||
-      opts.channelIdleTimeoutMs < 0
-    ) {
-      throw new TypeError(
-        `Invalid channelIdleTimeoutMs: ${opts.channelIdleTimeoutMs}. Must be a non-negative integer (milliseconds, 0 = immediate kill).`,
-      );
-    }
-  }
-  if (opts.sessionReapIntervalMs !== undefined) {
-    if (!isNonNegativeIntegerMs(opts.sessionReapIntervalMs)) {
-      throw new TypeError(
-        `Invalid sessionReapIntervalMs: ${opts.sessionReapIntervalMs}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
-      );
-    }
-  }
-  if (opts.sessionIdleTimeoutMs !== undefined) {
-    if (!isNonNegativeIntegerMs(opts.sessionIdleTimeoutMs)) {
-      throw new TypeError(
-        `Invalid sessionIdleTimeoutMs: ${opts.sessionIdleTimeoutMs}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
-      );
-    }
-  }
-  if (opts.sessionPromptSettledCloseGraceMs !== undefined) {
-    if (!isNonNegativeIntegerMs(opts.sessionPromptSettledCloseGraceMs)) {
-      throw new TypeError(
-        `Invalid sessionPromptSettledCloseGraceMs: ${opts.sessionPromptSettledCloseGraceMs}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
-      );
-    }
-  }
-  if (opts.maxSessionsPerChild !== undefined) {
-    resolveMaxSessionsPerChild(opts.maxSessionsPerChild);
-  }
-  if (opts.initializeTimeoutMs !== undefined) {
-    if (!isPositiveIntegerMs(opts.initializeTimeoutMs)) {
-      throw new TypeError(
-        `Invalid initializeTimeoutMs: ${opts.initializeTimeoutMs}. Must be a positive integer (milliseconds).`,
-      );
-    }
-    assertTimerDelayInRange('initializeTimeoutMs', opts.initializeTimeoutMs);
-  }
+  validateServeTuningBounds(opts);
   const sessionRestoreTimeoutMs = resolveSessionRestoreTimeoutMs(opts);
   opts.sessionRestoreTimeoutMs = sessionRestoreTimeoutMs;
-  // Validate here (not just in the yargs handler) so embedded callers of
-  // `runQwenServe({ permissionResponseTimeoutMs })` also fail loud: the
-  // bridge treats a non-finite / negative value as the "disabled"
-  // sentinel, which would silently drop the permission deadline. Mirrors
-  // `channelIdleTimeoutMs`; out-of-range values are clamped by the bridge.
-  if (opts.permissionResponseTimeoutMs !== undefined) {
-    if (
-      !Number.isFinite(opts.permissionResponseTimeoutMs) ||
-      !Number.isInteger(opts.permissionResponseTimeoutMs) ||
-      opts.permissionResponseTimeoutMs < 0
-    ) {
-      throw new TypeError(
-        `Invalid permissionResponseTimeoutMs: ${opts.permissionResponseTimeoutMs}. Must be a non-negative integer (milliseconds, 0 = disabled / wait forever).`,
-      );
-    }
-  }
   const rawExternalToolGuard = (opts as { externalToolGuard?: unknown })
     .externalToolGuard;
   if (
@@ -9594,26 +9441,7 @@ async function runQwenServeImpl(
   // suffix. `[2001:db8::1]:8080` is operator-error (port goes through
   // `--port`, not the hostname) — fail loudly with a useful error
   // instead of silently stripping to a malformed `2001:db8::1]:8080`.
-  let listenHostname = opts.hostname;
-  if (opts.hostname.startsWith('[')) {
-    const inner = opts.hostname.slice(1, -1);
-    if (
-      !opts.hostname.endsWith(']') ||
-      inner.length === 0 ||
-      inner.includes(']')
-    ) {
-      throw new Error(
-        `Invalid --hostname "${opts.hostname}": brackets indicate an ` +
-          `IPv6 literal but the value isn't a clean [addr] form. Pass the ` +
-          `address without a trailing :port (use --port for that), e.g. ` +
-          `"--hostname [::1] --port 4170".`,
-      );
-    }
-    // Empty brackets `[]` would have stripped to `''`, which Node treats
-    // as "bind to all interfaces" — the operator's intent was specific,
-    // not wildcard. The check above (`inner.length === 0`) rejects.
-    listenHostname = inner;
-  }
+  const listenHostname = normalizeServeListenHostname(opts.hostname);
 
   // Validate maxConnections BEFORE binding so a typo fails the
   // promise instead of escaping as an uncaught exception inside the
@@ -9621,26 +9449,7 @@ async function runQwenServeImpl(
   // outer promise has already resolved). Silent fail-OPEN on NaN /
   // negative would weaken the DoS/FD-exhaustion guard the cap exists
   // for.
-  if (
-    opts.maxConnections !== undefined &&
-    (Number.isNaN(opts.maxConnections) || opts.maxConnections < 0)
-  ) {
-    throw new TypeError(
-      `Invalid maxConnections: ${opts.maxConnections}. Must be >= 0 ` +
-        `(0 / Infinity = unlimited).`,
-    );
-  }
-  // Same fail-loud contract as maxConnections: a typo must reject the
-  // boot promise, not silently disable the SSE admission cap.
-  if (
-    opts.maxSseConnections !== undefined &&
-    (Number.isNaN(opts.maxSseConnections) || opts.maxSseConnections < 0)
-  ) {
-    throw new TypeError(
-      `Invalid maxSseConnections: ${opts.maxSseConnections}. Must be >= 0 ` +
-        `(0 / Infinity = unlimited).`,
-    );
-  }
+  validateServeConnectionCaps(opts);
 
   let channelValidationSettingsRuntime:
     | Awaited<ReturnType<typeof loadSettingsRuntimeModules>>

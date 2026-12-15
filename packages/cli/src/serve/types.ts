@@ -50,6 +50,89 @@ export type ServeChannelSelection =
   | { mode: 'all' }
   | { mode: 'names'; names: string[] };
 
+export interface ServeArgs {
+  port: number;
+  hostname: string;
+  profile: 'default' | 'hosted-harness';
+  managed: boolean;
+  'managed-data-dir'?: string;
+  'managed-approval-mode'?: string;
+  'managed-web-config'?: string;
+  'hosted-harness-capability-digest'?: string;
+  token?: string;
+  'openai-logging-dir'?: string | string[];
+  'max-sessions'?: number;
+  'max-total-sessions'?: number;
+  'load-admission': boolean;
+  'max-pending-prompts-per-session': number;
+  'max-connections': number;
+  'max-sse-connections'?: number;
+  'event-ring-size': number;
+  'event-ring-max-bytes': number;
+  'compacted-replay-max-bytes': number;
+  'max-journal-events'?: number;
+  'max-journal-bytes'?: number;
+  workspace?: string | string[];
+  'conversations-dir'?: string;
+  'memory-project-scope'?: MemoryProjectScope;
+  'require-auth': boolean;
+  'enable-session-shell': boolean;
+  'tls-cert'?: string;
+  'tls-key'?: string;
+  'oauth-config'?: string;
+  web: boolean;
+  open: boolean;
+  'open-with-auth': boolean;
+  'token-qr'?: boolean;
+  'local-control': boolean;
+  'local-control-address'?: string;
+  'agent-host-server'?: string;
+  'agent-host-workspace-id'?: string;
+  join?: string;
+  'agent-host-name'?: string;
+  'agent-host-allow-http'?: boolean;
+  // Read from the kebab-case key only — the camelCase mirror that yargs
+  // synthesizes is convenient for handlers but type-confusing here. The
+  // handler reads `argv['http-bridge']` directly.
+  'http-bridge': boolean;
+  'mcp-client-budget'?: number;
+  'memory-budget-mb'?: number;
+  'memory-pressure-mode'?: 'off' | 'observe';
+  'child-heap-mode'?: ChildHeapMode;
+  'mcp-budget-mode'?: 'enforce' | 'warn' | 'off';
+  'allow-origin'?: string[];
+  'allow-private-auth-base-url': boolean;
+  'prompt-deadline-ms'?: number;
+  'experimental-paired-engines': boolean;
+  'experimental-managed-agents': boolean;
+  'experimental-managed-runtime-worker': boolean;
+  'experimental-managed-runtime-auto-local': boolean;
+  'experimental-managed-runtime-url'?: string;
+  'experimental-managed-runtime-token'?: string;
+  'managed-runtime-broker-url'?: string;
+  'managed-runtime-broker-token'?: string;
+  'writer-idle-timeout-ms'?: number;
+  'channel-idle-timeout-ms'?: number;
+  'initialize-timeout-ms'?: number;
+  'session-restore-timeout-ms'?: number;
+  'session-reap-interval-ms'?: number;
+  'session-idle-timeout-ms'?: number;
+  'session-prompt-settled-close-grace-ms'?: number;
+  'max-sessions-per-child'?: number;
+  'permission-response-timeout-ms'?: number;
+  'external-tool-guard-mode': 'off' | 'required';
+  'external-tool-guard-endpoint'?: string;
+  'external-tool-guard-timeout-ms'?: number;
+  'rate-limit'?: boolean;
+  'rate-limit-prompt'?: number;
+  'rate-limit-mutation'?: number;
+  'rate-limit-read'?: number;
+  'rate-limit-window-ms'?: number;
+  experimentalLsp?: boolean;
+  restoreAskUserQuestion?: boolean;
+  channel?: string[];
+}
+
 export interface ChannelWebhookConfigSource {
   workspaceCwd: string;
   channelNames?: readonly string[];

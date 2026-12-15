@@ -33,6 +33,7 @@ import {
 } from './managed-local-state.js';
 import { signedManagedHeaders } from './managed-local-web.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
+import { loadServingTlsFiles } from './serving-tls-options.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import {
   loadManagedLocalModels,
@@ -40,6 +41,12 @@ import {
 } from './managed-local-models.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
+
+const JVM_LAUNCH_ENV_KEYS = new Set([
+  'JAVA_TOOL_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  '_JAVA_OPTIONS',
+]);
 
 // Java TenantContextFilter, BrokerValues.requireTenantId, and ma_*.tenant_id
 // all enforce a 36-character tenant budget; bare UUID v4 installationId fits.
@@ -60,6 +67,7 @@ export function managedLocalJavaEnvironment(
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(
       ([name]) =>
+        !JVM_LAUNCH_ENV_KEYS.has(name) &&
         !name.startsWith('SPRING_') &&
         !name.startsWith('SERVER_') &&
         (!name.startsWith('QWEN_MANAGED_AGENT_') ||
@@ -71,6 +79,9 @@ export function managedLocalJavaEnvironment(
   return {
     ...environment,
     SPRING_APPLICATION_JSON: JSON.stringify({
+      'server.address': '127.0.0.1',
+      'server.port': String(state.javaPort),
+      'qwen.managed-agent.harness.approval-mode': resolvedApprovalMode,
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
@@ -171,10 +182,13 @@ export async function runManagedLocalServe(
   ) {
     throw new Error('--port must be an integer from 0 to 65535.');
   }
-  const { approvalMode } = validateManagedLocalFrontDoorConfig(options);
+  const fallbackCwd = process.cwd();
+  const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
+  const { approvalMode } = validated;
   if (options.allowOrigins && options.allowOrigins.length > 0) {
     parseAllowOriginPatterns(options.allowOrigins);
   }
+  loadServingTlsFiles(validated.tlsCert, validated.tlsKey);
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
@@ -416,7 +430,12 @@ export async function runManagedLocalServe(
       state.publicToken,
     );
     frontDoor = await runQwenServe(
-      buildFrontDoorRunQwenServeOptions(options, frontDoorToken),
+      buildFrontDoorRunQwenServeOptions(
+        options,
+        frontDoorToken,
+        fallbackCwd,
+        validated,
+      ),
       {
         installSignalHandlers: false,
         preheatBridge: false,

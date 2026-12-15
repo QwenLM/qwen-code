@@ -13,7 +13,7 @@ import {
 } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { Duplex } from 'node:stream';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runQwenServe } from './run-qwen-serve.js';
@@ -215,7 +215,9 @@ describe('Managed local front-door HTTPS, non-loopback, multi-workspace, and WSS
 
   it('serves HTTPS non-loopback Managed boot/REST/SSE/WSS and multi-workspace Local Daemon with strict auth and Origin checks', async () => {
     vi.stubEnv('QWEN_SERVER_TOKEN', '');
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'managed-https-fd-'));
+    const tmpDir = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-https-fd-')),
+    );
     vi.stubEnv(
       'QWEN_SERVE_OAUTH_CONFIG',
       path.join(tmpDir, 'absent-oauth-config.json'),

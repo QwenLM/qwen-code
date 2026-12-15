@@ -36,6 +36,8 @@
 
 该模块不静态引入重型运行时依赖（如 `express` 或 ACP 运行时），使 `packages/cli/src/commands/serve.ts` 可直接复导出 `validateManagedLocalFlags` 而不影响 CLI 冷启动开销或 `check:serve-fast-path-bundle`，同时避免撑大 `serve.ts` 与 `managed-local-serve.ts`。
 
+共享的纯参数校验位于 `packages/cli/src/serve/serve-option-validation.ts`（限流解析、MCP 预算约束、max-pending、调优边界、hostname 语法、连接上限），TLS 文件读取与证书校验位于 `packages/cli/src/serve/serving-tls-options.ts`。`commands/serve.ts`、`run-qwen-serve.ts` 与 Managed 前门复用这些 helper，避免维护平行校验副本；`ManagedLocalCliArgv` 亦改为从 `packages/cli/src/serve/types.ts` 的共享 `ServeArgs` 类型派生。`validateManagedLocalFrontDoorConfig` 在加锁前校验全部透传调优边界与 hostname 语法，`runManagedLocalServe` 则在解析运行时、锁定状态目录和启动私有子进程前预读并校验 `--tls-cert`/`--tls-key`。
+
 ### 2. 参数分类与路由边界
 
 | 分类                      | 参数 / 环境变量                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 路由归属与行为                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -65,7 +67,7 @@
 ### 4. 安全不变量与 HTTPS / WebSocket 代理兼容性
 
 1. **私有后端 loopback 不变量**：
-   - Java 控制面始终仅监听 `127.0.0.1:${state.javaPort}`：`managedLocalJavaEnvironment()` 清理宿主继承的 `SERVER_*`、`SPRING_*`、`QWEN_MANAGED_AGENT_*`、`QWEN_HOSTED_*` 与 `QWEN_SERVER_TOKEN`，显式固定 `SERVER_ADDRESS=127.0.0.1` 与 `QWEN_MANAGED_AGENT_SERVER_ADDRESS=127.0.0.1`；Java 侧 `ManagedLocalConfiguration` 继续拒绝任何非 loopback `server.address`。
+   - Java 控制面始终仅监听 `127.0.0.1:${state.javaPort}`：`managedLocalJavaEnvironment()` 清理宿主继承的 `SERVER_*`、`SPRING_*`、`JAVA_TOOL_OPTIONS`、`JDK_JAVA_OPTIONS`、`_JAVA_OPTIONS`、`QWEN_MANAGED_AGENT_*`（遥测前缀除外）、`QWEN_HOSTED_*` 与 `QWEN_SERVER_TOKEN`，显式固定 `SERVER_ADDRESS=127.0.0.1` 与 `QWEN_MANAGED_AGENT_SERVER_ADDRESS=127.0.0.1`，并在 `SPRING_APPLICATION_JSON` 中同样钉住 `server.address`、`server.port` 与 `qwen.managed-agent.harness.approval-mode`，避免启动器注入的 Spring 系统属性覆盖 loopback 或已校验的审批模式绑定；Java 侧 `ManagedLocalConfiguration` 继续拒绝任何非 loopback `server.address`。
    - Runtime Broker 继续内嵌在 loopback Java 控制面（`http://127.0.0.1:${state.javaPort}`）。
    - Hosted Harness 继续以拉取模式运行（`QWEN_MANAGED_HARNESS_WORK_URL=http://127.0.0.1:${state.javaPort}`），持独立 `state.harnessToken`，无公网监听端口。
    - `parseManagedLocalJavaUrl()` 继续拒绝任何非 loopback 或非 `http:` 的 `javaUrl`。
@@ -84,7 +86,11 @@
 
 - `docs/design/2026-12-15-managed-local-frontdoor-parity.md` 与 `.zh-CN.md`
 - `packages/cli/src/serve/managed-local-frontdoor-options.ts`
+- `packages/cli/src/serve/serve-option-validation.ts`
+- `packages/cli/src/serve/serving-tls-options.ts`
+- `packages/cli/src/serve/types.ts`
 - `packages/cli/src/commands/serve.ts`
+- `packages/cli/src/serve/run-qwen-serve.ts`
 - `packages/cli/src/serve/managed-local-serve.ts`
 - `packages/cli/src/serve/server.ts`
 - `packages/cli/src/serve/acp-http/index.ts`

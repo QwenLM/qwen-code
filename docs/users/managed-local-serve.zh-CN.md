@@ -110,7 +110,8 @@ qwen serve --managed \
   `--writer-idle-timeout-ms`、`--channel-idle-timeout-ms`、`--prompt-deadline-ms`、
   `--permission-response-timeout-ms`、`--openai-logging-dir`、`--conversations-dir`、
   `--mcp-client-budget`、`--mcp-budget-mode`、`--rate-limit*` 以及
-  `--token-qr` / `--no-token-qr` 均透传给前门 Daemon。
+  `--token-qr` / `--no-token-qr` 均透传给前门 Daemon。调优参数边界、hostname 语法
+  以及 TLS 证书/私钥可读性会在锁定状态目录或启动私有服务前完成校验。
 - **Managed 本地审批模式**：`--managed-approval-mode` 配置 Managed Hosted 会话的部署级
   默认审批模式（`default` 或 `auto-edit`，默认 `default`）。由于 Managed 本地模式启用了
   Hosted Workspace Shell，部署级默认值不支持 `yolo`；需要时可在 WebShell 中按会话选择

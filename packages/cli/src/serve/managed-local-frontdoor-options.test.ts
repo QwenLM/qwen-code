@@ -290,6 +290,32 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       ),
     ).toThrow(/--rate-limit-window-ms must be an integer >= 1000/u);
     expect(() =>
+      buildManagedLocalServeOptionsFromArgv(baseArgv({ 'max-sessions': -1 })),
+    ).toThrow(/Invalid maxSessions/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'max-connections': -1 }),
+      ),
+    ).toThrow(/Invalid maxConnections/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(baseArgv({ 'event-ring-size': 0 })),
+    ).toThrow(/Invalid eventRingSize/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'initialize-timeout-ms': 0 }),
+      ),
+    ).toThrow(/Invalid initializeTimeoutMs/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ hostname: 'localhost:4170' }),
+      ),
+    ).toThrow(/looks like a "host:port"/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ hostname: '[2001:db8::1]:8080' }),
+      ),
+    ).toThrow(/brackets indicate an IPv6 literal/u);
+    expect(() =>
       buildManagedLocalServeOptionsFromArgv(
         baseArgv({ profile: 'hosted-harness' }),
       ),
@@ -307,5 +333,30 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         baseArgv({ 'managed-runtime-broker-url': 'http://127.0.0.1:9999' }),
       ),
     ).toThrow(/--managed-runtime-broker-url is not supported with --managed/u);
+  });
+
+  it('resolves rate-limit env vars through the shared validation pipeline', () => {
+    const options = buildManagedLocalServeOptionsFromArgv(baseArgv(), {
+      QWEN_SERVE_RATE_LIMIT: 'true',
+      QWEN_SERVE_RATE_LIMIT_PROMPT: '7',
+      QWEN_SERVE_RATE_LIMIT_WINDOW_MS: '15000',
+    });
+    expect(options).toMatchObject({
+      rateLimit: true,
+      rateLimitPrompt: 7,
+      rateLimitWindowMs: 15000,
+    });
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(baseArgv(), {
+        QWEN_SERVE_RATE_LIMIT: '1',
+        QWEN_SERVE_RATE_LIMIT_PROMPT: 'not-a-number',
+      }),
+    ).toThrow(/--rate-limit-prompt must be a positive integer/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(baseArgv(), {
+        QWEN_SERVE_RATE_LIMIT: '1',
+        QWEN_SERVE_RATE_LIMIT_WINDOW_MS: '500',
+      }),
+    ).toThrow(/--rate-limit-window-ms must be an integer >= 1000/u);
   });
 });

@@ -36,6 +36,8 @@ Extract Managed Local CLI flag validation, value normalization, token precedence
 
 Keeping this module free of heavy runtime dependencies (`express`, ACP runtime) allows `packages/cli/src/commands/serve.ts` to re-export `validateManagedLocalFlags` without regressing CLI cold-start cost or `check:serve-fast-path-bundle`, while keeping `serve.ts` and `managed-local-serve.ts` concise.
 
+Shared pure option validation lives in `packages/cli/src/serve/serve-option-validation.ts` (rate-limit resolution, MCP budget enforcement, max-pending prompts, tuning bounds, hostname syntax, connection caps), and TLS file loading/certificate validation lives in `packages/cli/src/serve/serving-tls-options.ts`. `commands/serve.ts`, `run-qwen-serve.ts`, and the Managed front door consume these helpers instead of maintaining parallel validation copies, and `ManagedLocalCliArgv` is derived from the shared `ServeArgs` type in `packages/cli/src/serve/types.ts`. `validateManagedLocalFrontDoorConfig` validates all forwarded tuning bounds and hostname syntax, and `runManagedLocalServe` pre-reads/validates `--tls-cert`/`--tls-key` before resolving the runtime, locking state, or spawning private children.
+
 ### 2. Parameter classification and routing boundaries
 
 | Category                                   | Flags / Env                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Routing Target & Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -65,7 +67,7 @@ Therefore:
 ### 4. Security invariants and HTTPS / WebSocket proxy compatibility
 
 1. **Private loopback backend invariant**:
-   - Java control plane always binds `127.0.0.1:${state.javaPort}`: `managedLocalJavaEnvironment()` scrubs ambient `SERVER_*`, `SPRING_*`, `QWEN_MANAGED_AGENT_*`, `QWEN_HOSTED_*`, and `QWEN_SERVER_TOKEN`, and sets `SERVER_ADDRESS=127.0.0.1` and `QWEN_MANAGED_AGENT_SERVER_ADDRESS=127.0.0.1`. `ManagedLocalConfiguration` continues to refuse any non-loopback `server.address`.
+   - Java control plane always binds `127.0.0.1:${state.javaPort}`: `managedLocalJavaEnvironment()` scrubs ambient `SERVER_*`, `SPRING_*`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `QWEN_MANAGED_AGENT_*` (except the telemetry prefix), `QWEN_HOSTED_*`, and `QWEN_SERVER_TOKEN`, sets `SERVER_ADDRESS=127.0.0.1` and `QWEN_MANAGED_AGENT_SERVER_ADDRESS=127.0.0.1`, and also pins `server.address`, `server.port`, and `qwen.managed-agent.harness.approval-mode` inside `SPRING_APPLICATION_JSON` so launcher-injected Spring properties cannot override the loopback or validated approval-mode bindings. `ManagedLocalConfiguration` continues to refuse any non-loopback `server.address`.
    - Runtime Broker remains embedded in the loopback Java control plane (`http://127.0.0.1:${state.javaPort}`).
    - Hosted Harness runs in pull mode (`QWEN_MANAGED_HARNESS_WORK_URL=http://127.0.0.1:${state.javaPort}`) with its own private `state.harnessToken` and no public listener.
    - `parseManagedLocalJavaUrl()` continues to reject any non-loopback or non-`http:` `javaUrl`.
@@ -84,7 +86,11 @@ Therefore:
 
 - `docs/design/2026-12-15-managed-local-frontdoor-parity.md` and `.zh-CN.md`
 - `packages/cli/src/serve/managed-local-frontdoor-options.ts`
+- `packages/cli/src/serve/serve-option-validation.ts`
+- `packages/cli/src/serve/serving-tls-options.ts`
+- `packages/cli/src/serve/types.ts`
 - `packages/cli/src/commands/serve.ts`
+- `packages/cli/src/serve/run-qwen-serve.ts`
 - `packages/cli/src/serve/managed-local-serve.ts`
 - `packages/cli/src/serve/server.ts`
 - `packages/cli/src/serve/acp-http/index.ts`

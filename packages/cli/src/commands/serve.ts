@@ -8,13 +8,18 @@ import { commandMetadata } from './command-metadata.js';
 import { parseJoinLink } from '../serve/agent-host-join.js';
 import { listExplicitCandidates } from '../serve/local-control/lan-interfaces.js';
 import type { Argv, CommandModule } from 'yargs';
-import type { ServeChannelSelection } from '../serve/types.js';
+import type { ServeArgs, ServeChannelSelection } from '../serve/types.js';
 import type { RunHandle } from '../serve/run-qwen-serve.js';
 import { normalizeServeChannelSelection } from '../serve/channel-selection.js';
 import {
   buildManagedLocalServeOptionsFromArgv,
   validateManagedLocalFlags,
 } from '../serve/managed-local-frontdoor-options.js';
+import {
+  resolveServeRateLimitOptions,
+  validateServeMaxPendingPromptsPerSession,
+  validateServeMcpOptions,
+} from '../serve/serve-option-validation.js';
 // Type-only imports — no runtime cost. The serve module pulls in express +
 // body-parser + qs + the daemon transport stack; static-importing it from
 // here would tax every `qwen` invocation (interactive, mcp, channel, etc.)
@@ -33,7 +38,6 @@ import {
   JOURNAL_GROWTH_HARD_CAP_BYTES,
 } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { EXTERNAL_TOOL_GUARD_TOKEN_ENV } from '@qwen-code/acp-bridge/externalToolGuard';
-import type { ChildHeapMode } from '@qwen-code/acp-bridge/childHeapPolicy';
 import {
   isValidMemoryBudgetMb,
   JOURNAL_GROWTH_POOL_FRACTION,
@@ -46,9 +50,7 @@ import {
   MCP_BUDGET_WARN_FRACTION,
   MEMORY_PROJECT_SCOPES,
   openBrowserSecurely,
-  parsePositiveIntegerEnv,
   shouldLaunchBrowser,
-  type MemoryProjectScope,
 } from '@qwen-code/qwen-code-core';
 import { loadSettings } from '../config/settings.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
@@ -267,89 +269,6 @@ export async function maybeOpenWebShellBrowser(
       `qwen serve: failed to open browser: ${browserErr instanceof Error ? browserErr.message : String(browserErr)}${manualUrl}`,
     );
   }
-}
-
-interface ServeArgs {
-  port: number;
-  hostname: string;
-  profile: 'default' | 'hosted-harness';
-  managed: boolean;
-  'managed-data-dir'?: string;
-  'managed-approval-mode'?: string;
-  'managed-web-config'?: string;
-  'hosted-harness-capability-digest'?: string;
-  token?: string;
-  'openai-logging-dir'?: string | string[];
-  'max-sessions'?: number;
-  'max-total-sessions'?: number;
-  'load-admission': boolean;
-  'max-pending-prompts-per-session': number;
-  'max-connections': number;
-  'max-sse-connections'?: number;
-  'event-ring-size': number;
-  'event-ring-max-bytes': number;
-  'compacted-replay-max-bytes': number;
-  'max-journal-events'?: number;
-  'max-journal-bytes'?: number;
-  workspace?: string | string[];
-  'conversations-dir'?: string;
-  'memory-project-scope'?: MemoryProjectScope;
-  'require-auth': boolean;
-  'enable-session-shell': boolean;
-  'tls-cert'?: string;
-  'tls-key'?: string;
-  'oauth-config'?: string;
-  web: boolean;
-  open: boolean;
-  'open-with-auth': boolean;
-  'token-qr'?: boolean;
-  'local-control': boolean;
-  'local-control-address'?: string;
-  'agent-host-server'?: string;
-  'agent-host-workspace-id'?: string;
-  join?: string;
-  'agent-host-name'?: string;
-  'agent-host-allow-http'?: boolean;
-  // Read from the kebab-case key only — the camelCase mirror that yargs
-  // synthesizes is convenient for handlers but type-confusing here. The
-  // handler reads `argv['http-bridge']` directly.
-  'http-bridge': boolean;
-  'mcp-client-budget'?: number;
-  'memory-budget-mb'?: number;
-  'memory-pressure-mode'?: 'off' | 'observe';
-  'child-heap-mode'?: ChildHeapMode;
-  'mcp-budget-mode'?: 'enforce' | 'warn' | 'off';
-  'allow-origin'?: string[];
-  'allow-private-auth-base-url': boolean;
-  'prompt-deadline-ms'?: number;
-  'experimental-paired-engines': boolean;
-  'experimental-managed-agents': boolean;
-  'experimental-managed-runtime-worker': boolean;
-  'experimental-managed-runtime-auto-local': boolean;
-  'experimental-managed-runtime-url'?: string;
-  'experimental-managed-runtime-token'?: string;
-  'managed-runtime-broker-url'?: string;
-  'managed-runtime-broker-token'?: string;
-  'writer-idle-timeout-ms'?: number;
-  'channel-idle-timeout-ms'?: number;
-  'initialize-timeout-ms'?: number;
-  'session-restore-timeout-ms'?: number;
-  'session-reap-interval-ms'?: number;
-  'session-idle-timeout-ms'?: number;
-  'session-prompt-settled-close-grace-ms'?: number;
-  'max-sessions-per-child'?: number;
-  'permission-response-timeout-ms'?: number;
-  'external-tool-guard-mode': 'off' | 'required';
-  'external-tool-guard-endpoint'?: string;
-  'external-tool-guard-timeout-ms'?: number;
-  'rate-limit'?: boolean;
-  'rate-limit-prompt'?: number;
-  'rate-limit-mutation'?: number;
-  'rate-limit-read'?: number;
-  'rate-limit-window-ms'?: number;
-  experimentalLsp?: boolean;
-  restoreAskUserQuestion?: boolean;
-  channel?: string[];
 }
 
 function primaryWorkspaceArg(
@@ -1126,21 +1045,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     // and the `enforce` ⇒ budget invariant.
     const mcpClientBudget = argv['mcp-client-budget'];
     const mcpBudgetMode = argv['mcp-budget-mode'];
-    if (mcpClientBudget !== undefined) {
-      if (
-        !Number.isFinite(mcpClientBudget) ||
-        !Number.isInteger(mcpClientBudget) ||
-        mcpClientBudget <= 0
-      ) {
-        writeStderrLine(
-          'qwen serve: --mcp-client-budget must be a positive integer.',
-        );
-        process.exit(1);
-      }
-    }
-    if (mcpBudgetMode === 'enforce' && mcpClientBudget === undefined) {
+    try {
+      validateServeMcpOptions(mcpClientBudget, mcpBudgetMode);
+    } catch (err) {
       writeStderrLine(
-        'qwen serve: --mcp-budget-mode=enforce requires --mcp-client-budget=N.',
+        `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
       );
       process.exit(1);
     }
@@ -1155,14 +1064,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       process.exit(1);
     }
     const maxPendingPromptsPerSession = argv['max-pending-prompts-per-session'];
-    if (
-      maxPendingPromptsPerSession !== Number.POSITIVE_INFINITY &&
-      (!Number.isFinite(maxPendingPromptsPerSession) ||
-        !Number.isInteger(maxPendingPromptsPerSession) ||
-        maxPendingPromptsPerSession < 0)
-    ) {
+    try {
+      validateServeMaxPendingPromptsPerSession(maxPendingPromptsPerSession);
+    } catch (err) {
       writeStderrLine(
-        'qwen serve: --max-pending-prompts-per-session must be a non-negative integer (0 / Infinity = unlimited).',
+        `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
       );
       process.exit(1);
     }
@@ -1215,54 +1121,30 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
 
     // Rate limit resolution: --rate-limit / --no-rate-limit override env var.
     // With no default, argv['rate-limit'] is undefined when neither flag is passed.
-    const rateLimit =
-      argv['rate-limit'] ??
-      (process.env['QWEN_SERVE_RATE_LIMIT'] === '1' ||
-        process.env['QWEN_SERVE_RATE_LIMIT'] === 'true');
+    let rateLimit: boolean;
     let rateLimitPrompt: number | undefined;
     let rateLimitMutation: number | undefined;
     let rateLimitRead: number | undefined;
     let rateLimitWindowMs: number | undefined;
-    if (rateLimit) {
-      const envInt = (key: string): number | undefined => {
-        const raw = process.env[key];
-        if (raw === undefined || raw === '') return undefined;
-        return parsePositiveIntegerEnv(raw, Number.NaN);
-      };
-      rateLimitPrompt =
-        argv['rate-limit-prompt'] ?? envInt('QWEN_SERVE_RATE_LIMIT_PROMPT');
-      rateLimitMutation =
-        argv['rate-limit-mutation'] ?? envInt('QWEN_SERVE_RATE_LIMIT_MUTATION');
-      rateLimitRead =
-        argv['rate-limit-read'] ?? envInt('QWEN_SERVE_RATE_LIMIT_READ');
-      rateLimitWindowMs =
-        argv['rate-limit-window-ms'] ??
-        envInt('QWEN_SERVE_RATE_LIMIT_WINDOW_MS');
-
-      for (const [name, value] of [
-        ['--rate-limit-prompt', rateLimitPrompt],
-        ['--rate-limit-mutation', rateLimitMutation],
-        ['--rate-limit-read', rateLimitRead],
-      ] as const) {
-        if (
-          value !== undefined &&
-          (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0)
-        ) {
-          writeStderrLine(`qwen serve: ${name} must be a positive integer.`);
-          process.exit(1);
-        }
-      }
-      if (
-        rateLimitWindowMs !== undefined &&
-        (!Number.isFinite(rateLimitWindowMs) ||
-          !Number.isInteger(rateLimitWindowMs) ||
-          rateLimitWindowMs < 1000)
-      ) {
-        writeStderrLine(
-          'qwen serve: --rate-limit-window-ms must be an integer >= 1000.',
-        );
-        process.exit(1);
-      }
+    try {
+      const resolvedRateLimit = resolveServeRateLimitOptions({
+        rateLimit: argv['rate-limit'],
+        rateLimitPrompt: argv['rate-limit-prompt'],
+        rateLimitMutation: argv['rate-limit-mutation'],
+        rateLimitRead: argv['rate-limit-read'],
+        rateLimitWindowMs: argv['rate-limit-window-ms'],
+        env: process.env,
+      });
+      rateLimit = resolvedRateLimit.rateLimit;
+      rateLimitPrompt = resolvedRateLimit.rateLimitPrompt;
+      rateLimitMutation = resolvedRateLimit.rateLimitMutation;
+      rateLimitRead = resolvedRateLimit.rateLimitRead;
+      rateLimitWindowMs = resolvedRateLimit.rateLimitWindowMs;
+    } catch (err) {
+      writeStderrLine(
+        `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      process.exit(1);
     }
 
     const externalToolGuardToken =

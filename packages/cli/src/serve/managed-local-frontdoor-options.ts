@@ -5,11 +5,17 @@
  */
 
 import type { ChildHeapMode } from '@qwen-code/acp-bridge/childHeapPolicy';
+import type { ServeArgs, ServeOptions } from './types.js';
 import {
-  isValidMemoryBudgetMb,
-  memoryBudgetRangeError,
-} from '@qwen-code/acp-bridge/daemonMemoryBudget';
-import type { ServeOptions } from './types.js';
+  assertServeHostnameSyntax,
+  assertServeRateLimitValues,
+  resolveServeRateLimitOptions,
+  validateServeConnectionCaps,
+  validateServeMaxPendingPromptsPerSession,
+  validateServeMcpOptions,
+  validateServeMemoryBudget,
+  validateServeTuningBounds,
+} from './serve-option-validation.js';
 
 export const MANAGED_LOCAL_APPROVAL_MODES = ['default', 'auto-edit'] as const;
 
@@ -66,85 +72,7 @@ export interface ManagedLocalServeOptions
   workspace?: string | string[];
 }
 
-export interface ManagedLocalCliArgv {
-  port: number;
-  hostname: string;
-  profile: 'default' | 'hosted-harness';
-  managed: boolean;
-  'managed-data-dir'?: string;
-  'managed-approval-mode'?: string;
-  'managed-web-config'?: string;
-  'oauth-config'?: string;
-  'hosted-harness-capability-digest'?: string;
-  token?: string;
-  'openai-logging-dir'?: string | string[];
-  'max-sessions'?: number;
-  'max-total-sessions'?: number;
-  'load-admission': boolean;
-  'max-pending-prompts-per-session': number;
-  'max-connections': number;
-  'max-sse-connections'?: number;
-  'event-ring-size': number;
-  'event-ring-max-bytes': number;
-  'compacted-replay-max-bytes': number;
-  'max-journal-events'?: number;
-  'max-journal-bytes'?: number;
-  workspace?: string | string[];
-  'conversations-dir'?: string;
-  'memory-project-scope'?: string;
-  'require-auth': boolean;
-  'enable-session-shell': boolean;
-  'tls-cert'?: string;
-  'tls-key'?: string;
-  web: boolean;
-  open: boolean;
-  'open-with-auth': boolean;
-  'token-qr'?: boolean;
-  'local-control': boolean;
-  'local-control-address'?: string;
-  'agent-host-server'?: string;
-  'agent-host-workspace-id'?: string;
-  join?: string;
-  'agent-host-name'?: string;
-  'agent-host-allow-http'?: boolean;
-  'http-bridge': boolean;
-  'mcp-client-budget'?: number;
-  'memory-budget-mb'?: number;
-  'memory-pressure-mode'?: 'off' | 'observe';
-  'child-heap-mode'?: ChildHeapMode;
-  'mcp-budget-mode'?: 'enforce' | 'warn' | 'off';
-  'allow-origin'?: string[];
-  'allow-private-auth-base-url': boolean;
-  'prompt-deadline-ms'?: number;
-  'experimental-paired-engines': boolean;
-  'experimental-managed-agents': boolean;
-  'experimental-managed-runtime-worker': boolean;
-  'experimental-managed-runtime-auto-local': boolean;
-  'experimental-managed-runtime-url'?: string;
-  'experimental-managed-runtime-token'?: string;
-  'managed-runtime-broker-url'?: string;
-  'managed-runtime-broker-token'?: string;
-  'writer-idle-timeout-ms'?: number;
-  'channel-idle-timeout-ms'?: number;
-  'initialize-timeout-ms'?: number;
-  'session-restore-timeout-ms'?: number;
-  'session-reap-interval-ms'?: number;
-  'session-idle-timeout-ms'?: number;
-  'session-prompt-settled-close-grace-ms'?: number;
-  'max-sessions-per-child'?: number;
-  'permission-response-timeout-ms'?: number;
-  'external-tool-guard-mode': 'off' | 'required';
-  'external-tool-guard-endpoint'?: string;
-  'external-tool-guard-timeout-ms'?: number;
-  'rate-limit'?: boolean;
-  'rate-limit-prompt'?: number;
-  'rate-limit-mutation'?: number;
-  'rate-limit-read'?: number;
-  'rate-limit-window-ms'?: number;
-  experimentalLsp?: boolean;
-  restoreAskUserQuestion?: boolean;
-  channel?: string[];
-}
+export type ManagedLocalCliArgv = ServeArgs;
 
 const DEFAULT_MANAGED_FRONTDOOR_HOSTNAME = '127.0.0.1';
 const ALWAYS_TRUE_MANAGED_FLAGS = new Set([
@@ -235,14 +163,6 @@ function unsupportedFlagMessage(flag: string): string {
   return hint
     ? `${flag} is not supported with --managed; ${hint}`
     : `${flag} is not supported with --managed.`;
-}
-
-function parsePositiveIntegerEnvVar(raw: string | undefined): number {
-  if (raw === undefined || raw === '') return Number.NaN;
-  const trimmed = raw.trim();
-  if (!/^\d+$/u.test(trimmed)) return Number.NaN;
-  const parsed = Number(trimmed);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
 }
 
 export function validateManagedLocalFlags(args: readonly string[]): void {
@@ -356,6 +276,7 @@ export function normalizeManagedLocalWorkspace(
 
 export function validateManagedLocalFrontDoorConfig(
   options: ManagedLocalServeOptions,
+  fallbackCwd: string = process.cwd(),
 ): {
   hostname: string;
   approvalMode: ManagedLocalApprovalMode;
@@ -365,68 +286,25 @@ export function validateManagedLocalFrontDoorConfig(
   workspace: string | string[];
 } {
   const hostname = normalizeManagedLocalHostname(options.hostname);
+  assertServeHostnameSyntax(hostname);
   const approvalMode = parseManagedLocalApprovalMode(options.approvalMode);
   const { tlsCert, tlsKey } = validateManagedLocalTlsOptions(
     options.tlsCert,
     options.tlsKey,
   );
   const explicitToken = validateExplicitManagedLocalToken(options.token);
-  const workspace = normalizeManagedLocalWorkspace(options.workspace);
-  if (
-    options.memoryBudgetMb !== undefined &&
-    !isValidMemoryBudgetMb(options.memoryBudgetMb)
-  ) {
-    throw new Error(memoryBudgetRangeError());
-  }
-  if (
-    options.mcpClientBudget !== undefined &&
-    (!Number.isFinite(options.mcpClientBudget) ||
-      !Number.isInteger(options.mcpClientBudget) ||
-      options.mcpClientBudget <= 0)
-  ) {
-    throw new Error('--mcp-client-budget must be a positive integer.');
-  }
-  if (
-    options.mcpBudgetMode === 'enforce' &&
-    options.mcpClientBudget === undefined
-  ) {
-    throw new Error(
-      '--mcp-budget-mode=enforce requires --mcp-client-budget=N.',
-    );
-  }
-  if (
-    options.maxPendingPromptsPerSession !== undefined &&
-    options.maxPendingPromptsPerSession !== Number.POSITIVE_INFINITY &&
-    (!Number.isFinite(options.maxPendingPromptsPerSession) ||
-      !Number.isInteger(options.maxPendingPromptsPerSession) ||
-      options.maxPendingPromptsPerSession < 0)
-  ) {
-    throw new Error(
-      '--max-pending-prompts-per-session must be a non-negative integer (0 / Infinity = unlimited).',
-    );
-  }
+  const workspace = normalizeManagedLocalWorkspace(
+    options.workspace,
+    fallbackCwd,
+  );
+  validateServeMemoryBudget(options.memoryBudgetMb);
+  validateServeMcpOptions(options.mcpClientBudget, options.mcpBudgetMode);
+  validateServeMaxPendingPromptsPerSession(options.maxPendingPromptsPerSession);
   if (options.rateLimit) {
-    for (const [name, value] of [
-      ['--rate-limit-prompt', options.rateLimitPrompt],
-      ['--rate-limit-mutation', options.rateLimitMutation],
-      ['--rate-limit-read', options.rateLimitRead],
-    ] as const) {
-      if (
-        value !== undefined &&
-        (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0)
-      ) {
-        throw new Error(`${name} must be a positive integer.`);
-      }
-    }
-    if (
-      options.rateLimitWindowMs !== undefined &&
-      (!Number.isFinite(options.rateLimitWindowMs) ||
-        !Number.isInteger(options.rateLimitWindowMs) ||
-        options.rateLimitWindowMs < 1000)
-    ) {
-      throw new Error('--rate-limit-window-ms must be an integer >= 1000.');
-    }
+    assertServeRateLimitValues(options);
   }
+  validateServeTuningBounds(options);
+  validateServeConnectionCaps(options);
   return {
     hostname,
     approvalMode,
@@ -524,15 +402,6 @@ export function buildManagedLocalServeOptionsFromArgv(
   const approvalMode = parseManagedLocalApprovalMode(
     argv['managed-approval-mode'],
   );
-  const hostname = normalizeManagedLocalHostname(argv.hostname);
-  const { tlsCert, tlsKey } = validateManagedLocalTlsOptions(
-    argv['tls-cert'],
-    argv['tls-key'],
-  );
-  const token = validateExplicitManagedLocalToken(argv.token);
-  if (argv.workspace !== undefined) {
-    normalizeManagedLocalWorkspace(argv.workspace);
-  }
 
   const rawOpenAILoggingDir = argv['openai-logging-dir'];
   const lastOpenAILoggingDir = Array.isArray(rawOpenAILoggingDir)
@@ -548,40 +417,31 @@ export function buildManagedLocalServeOptionsFromArgv(
     argv['mcp-budget-mode'] ??
     (mcpClientBudget !== undefined ? ('warn' as const) : undefined);
 
-  const rateLimit =
-    argv['rate-limit'] ??
-    (env['QWEN_SERVE_RATE_LIMIT'] === '1' ||
-      env['QWEN_SERVE_RATE_LIMIT'] === 'true');
-  let rateLimitPrompt: number | undefined;
-  let rateLimitMutation: number | undefined;
-  let rateLimitRead: number | undefined;
-  let rateLimitWindowMs: number | undefined;
-  if (rateLimit) {
-    const envInt = (key: string): number | undefined => {
-      const raw = env[key];
-      if (raw === undefined || raw === '') return undefined;
-      return parsePositiveIntegerEnvVar(raw);
-    };
-    rateLimitPrompt =
-      argv['rate-limit-prompt'] ?? envInt('QWEN_SERVE_RATE_LIMIT_PROMPT');
-    rateLimitMutation =
-      argv['rate-limit-mutation'] ?? envInt('QWEN_SERVE_RATE_LIMIT_MUTATION');
-    rateLimitRead =
-      argv['rate-limit-read'] ?? envInt('QWEN_SERVE_RATE_LIMIT_READ');
-    rateLimitWindowMs =
-      argv['rate-limit-window-ms'] ?? envInt('QWEN_SERVE_RATE_LIMIT_WINDOW_MS');
-  }
+  const {
+    rateLimit,
+    rateLimitPrompt,
+    rateLimitMutation,
+    rateLimitRead,
+    rateLimitWindowMs,
+  } = resolveServeRateLimitOptions({
+    rateLimit: argv['rate-limit'],
+    rateLimitPrompt: argv['rate-limit-prompt'],
+    rateLimitMutation: argv['rate-limit-mutation'],
+    rateLimitRead: argv['rate-limit-read'],
+    rateLimitWindowMs: argv['rate-limit-window-ms'],
+    env,
+  });
 
   const options: ManagedLocalServeOptions = {
     port: argv.port,
-    hostname,
+    hostname: argv.hostname,
     approvalMode,
     ...(argv['managed-data-dir'] !== undefined
       ? { dataDirectory: argv['managed-data-dir'] }
       : {}),
-    ...(token !== undefined ? { token } : {}),
-    ...(tlsCert !== undefined ? { tlsCert } : {}),
-    ...(tlsKey !== undefined ? { tlsKey } : {}),
+    ...(argv.token !== undefined ? { token: argv.token } : {}),
+    ...(argv['tls-cert'] !== undefined ? { tlsCert: argv['tls-cert'] } : {}),
+    ...(argv['tls-key'] !== undefined ? { tlsKey: argv['tls-key'] } : {}),
     ...(argv['allow-origin'] && argv['allow-origin'].length > 0
       ? { allowOrigins: argv['allow-origin'] }
       : {}),
@@ -665,8 +525,20 @@ export function buildManagedLocalServeOptionsFromArgv(
     ...(rateLimitWindowMs !== undefined ? { rateLimitWindowMs } : {}),
   };
 
-  validateManagedLocalFrontDoorConfig(options);
-  return options;
+  const validated = validateManagedLocalFrontDoorConfig(options);
+  return {
+    ...options,
+    hostname: validated.hostname,
+    approvalMode: validated.approvalMode,
+    ...(validated.tlsCert !== undefined ? { tlsCert: validated.tlsCert } : {}),
+    ...(validated.tlsKey !== undefined ? { tlsKey: validated.tlsKey } : {}),
+    ...(validated.explicitToken !== undefined
+      ? { token: validated.explicitToken }
+      : {}),
+    ...(options.workspace !== undefined
+      ? { workspace: validated.workspace }
+      : {}),
+  };
 }
 
 export type ManagedLocalFrontDoorServeOptions = Omit<
@@ -733,22 +605,22 @@ export function buildFrontDoorRunQwenServeOptions(
   options: ManagedLocalServeOptions,
   frontDoorToken: string,
   fallbackCwd: string = process.cwd(),
+  validated: ReturnType<
+    typeof validateManagedLocalFrontDoorConfig
+  > = validateManagedLocalFrontDoorConfig(options, fallbackCwd),
 ): ManagedLocalFrontDoorServeOptions {
   const resolvedToken = frontDoorToken.trim();
   if (!resolvedToken) {
     throw new Error('Front-door bearer token must not be empty.');
   }
-  const { hostname, tlsCert, tlsKey, workspace } =
-    validateManagedLocalFrontDoorConfig(options);
-  const resolvedWorkspace =
-    options.workspace !== undefined ? workspace : fallbackCwd;
+  const { hostname, tlsCert, tlsKey, workspace } = validated;
   return {
     port: options.port,
     hostname,
     mode: 'http-bridge',
     token: resolvedToken,
     requireAuth: true,
-    workspace: resolvedWorkspace,
+    workspace,
     serveWebShell: true,
     requireWebShell: true,
     ...(tlsCert !== undefined ? { tlsCert } : {}),

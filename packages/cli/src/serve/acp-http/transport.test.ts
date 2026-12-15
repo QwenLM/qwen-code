@@ -14171,7 +14171,7 @@ describe('ACP WebSocket transport security', () => {
     expect(forward).not.toHaveBeenCalled();
   });
 
-  it('keeps the Managed terminal Host allowlist on loopback binds and allows same-origin remote upgrades', async () => {
+  it('keeps the Managed terminal Host allowlist on loopback binds', async () => {
     const forwarded: string[] = [];
     await startServer({
       hostname: '127.0.0.1',

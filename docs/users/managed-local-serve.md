@@ -128,7 +128,8 @@ qwen serve --managed \
   `--permission-response-timeout-ms`, `--openai-logging-dir`,
   `--conversations-dir`, `--mcp-client-budget`, `--mcp-budget-mode`,
   `--rate-limit*`, and `--token-qr` / `--no-token-qr` forward to the front-door
-  daemon.
+  daemon. Tuning bounds, hostname syntax, and TLS certificate/key readability are
+  validated before the state directory is locked or private services are spawned.
 - **Approval mode**: `--managed-approval-mode` configures the deployment default
   for Managed Hosted Sessions (`default` or `auto-edit`, default `default`).
   Because Managed local enables Hosted Workspace Shell, `yolo` is rejected as a

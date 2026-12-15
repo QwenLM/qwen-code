@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +15,7 @@ import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
+import { TEST_TLS_CERT, TEST_TLS_KEY } from './test-tls-cert.js';
 import {
   managedLocalJavaEnvironment,
   runManagedLocalServe,
@@ -80,6 +81,12 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
     vi.stubEnv('QWEN_SERVER_TOKEN', 'custom-frontdoor-token');
     vi.stubEnv('QWEN_MANAGED_AGENT_APPROVAL_MODE', 'yolo');
     vi.stubEnv('QWEN_MANAGED_AGENT_HARNESS_APPROVAL_MODE', 'yolo');
+    vi.stubEnv('JAVA_TOOL_OPTIONS', '-Dserver.address=0.0.0.0');
+    vi.stubEnv('JDK_JAVA_OPTIONS', '-Dserver.port=1');
+    vi.stubEnv(
+      '_JAVA_OPTIONS',
+      '-Dqwen.managed-agent.harness.approval-mode=yolo',
+    );
 
     const env = managedLocalJavaEnvironment(
       sampleState(),
@@ -100,11 +107,23 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
     expect(env['QWEN_MANAGED_AGENT_APPROVAL_MODE']).toBe('auto-edit');
     expect(env['QWEN_MANAGED_AGENT_HARNESS_APPROVAL_MODE']).toBe('auto-edit');
     expect(env['QWEN_SERVER_TOKEN']).toBeUndefined();
+    expect(env['JAVA_TOOL_OPTIONS']).toBeUndefined();
+    expect(env['JDK_JAVA_OPTIONS']).toBeUndefined();
+    expect(env['_JAVA_OPTIONS']).toBeUndefined();
     expect(env['QWEN_MANAGED_AGENT_HARNESS_TOKEN']).toBe(
       'private-harness-token',
     );
     expect(env['QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN']).toBe(
       'private-broker-token',
+    );
+    const springJson = JSON.parse(env['SPRING_APPLICATION_JSON']!) as Record<
+      string,
+      unknown
+    >;
+    expect(springJson['server.address']).toBe('127.0.0.1');
+    expect(springJson['server.port']).toBe('5011');
+    expect(springJson['qwen.managed-agent.harness.approval-mode']).toBe(
+      'auto-edit',
     );
   });
 
@@ -151,6 +170,31 @@ describe('runManagedLocalServe front-door parity', () => {
         approvalMode: 'yolo' as unknown as 'default',
       }),
     ).rejects.toThrow(/Hosted Workspace Shell requires a deployment default/u);
+    await expect(
+      runManagedLocalServe({
+        port: 4170,
+        maxSessions: -1,
+      }),
+    ).rejects.toThrow(/Invalid maxSessions/u);
+    await expect(
+      runManagedLocalServe({
+        port: 4170,
+        maxConnections: -1,
+      }),
+    ).rejects.toThrow(/Invalid maxConnections/u);
+    await expect(
+      runManagedLocalServe({
+        port: 4170,
+        hostname: 'localhost:4170',
+      }),
+    ).rejects.toThrow(/looks like a "host:port"/u);
+    await expect(
+      runManagedLocalServe({
+        port: 4170,
+        tlsCert: '/does/not/exist-cert.pem',
+        tlsKey: '/does/not/exist-key.pem',
+      }),
+    ).rejects.toThrow(/Failed to read --tls-cert/u);
 
     expect(mocks.resolveRuntime).not.toHaveBeenCalled();
     expect(mocks.openState).not.toHaveBeenCalled();
@@ -164,7 +208,13 @@ describe('runManagedLocalServe front-door parity', () => {
     const close = vi.fn(async () => {});
     const children: ChildProcess[] = [];
     const state = sampleState();
+    const certPath = path.join(directory, 'cert.pem');
+    const keyPath = path.join(directory, 'key.pem');
     await mkdir(path.join(directory, 'logs'));
+    await Promise.all([
+      writeFile(certPath, TEST_TLS_CERT),
+      writeFile(keyPath, TEST_TLS_KEY),
+    ]);
     mocks.resolveRuntime.mockResolvedValue({
       java: '/package/jre/bin/java',
       serverJar: '/package/server.jar',
@@ -231,8 +281,8 @@ describe('runManagedLocalServe front-door parity', () => {
         dataDirectory: directory,
         approvalMode: 'auto-edit',
         token: 'explicit-flag-token',
-        tlsCert: '/etc/tls/cert.pem',
-        tlsKey: '/etc/tls/key.pem',
+        tlsCert: certPath,
+        tlsKey: keyPath,
         allowOrigins: ['https://app.example'],
         workspace: ['/repo/primary', '/repo/secondary'],
         eventRingSize: 4000,
@@ -261,8 +311,8 @@ describe('runManagedLocalServe front-door parity', () => {
           requireAuth: true,
           serveWebShell: true,
           requireWebShell: true,
-          tlsCert: '/etc/tls/cert.pem',
-          tlsKey: '/etc/tls/key.pem',
+          tlsCert: certPath,
+          tlsKey: keyPath,
           allowOrigins: ['https://app.example'],
           workspace: ['/repo/primary', '/repo/secondary'],
           eventRingSize: 4000,
