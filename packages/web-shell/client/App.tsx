@@ -226,6 +226,7 @@ import {
   findComposerTaskTab,
   getRemoteRunChipTasks,
   isComposerTask,
+  lockedWorkspaceTabs,
   sessionTabId,
   type ComposerChipTask,
 } from './utils/composerTasks';
@@ -343,6 +344,7 @@ import {
   SessionPrHeaderStatus,
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
+import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
   useSessionPrHeaderSync,
@@ -7008,10 +7010,10 @@ export function App({
       task: Pick<
         DaemonSessionSubSessionTaskStatus,
         'sessionId' | 'workspaceCwd' | 'label'
-      > & { remote?: RemoteSessionTarget },
+      > & { remote?: RemoteSessionTarget; repliedHere?: boolean },
     ) => {
       // A remote session's workspace is on its own daemon, not this view's.
-      const locked = !task.remote && lockedWorkspaceCwd;
+      const locked = !task.remote && !task.repliedHere && lockedWorkspaceCwd;
       if (locked && task.workspaceCwd !== lockedWorkspaceCwd) {
         pushToast('error', t('send.workspaceLocked'));
         return;
@@ -7023,6 +7025,7 @@ export function App({
         sessionId: task.sessionId,
         workspaceCwd: task.workspaceCwd,
         remote: task.remote,
+        ...(task.repliedHere ? { repliedHere: true } : {}),
       };
       setArtifactPanelTabs((tabs) =>
         tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
@@ -27000,12 +27003,7 @@ export function App({
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
     onOpenArtifact: openArtifactPanel,
-    tabs: lockedWorkspaceCwd
-      ? artifactPanelTabs.filter(
-          (tab) =>
-            tab.kind !== 'session' || tab.workspaceCwd === lockedWorkspaceCwd,
-        )
-      : artifactPanelTabs,
+    tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,
     activeTabId: activeArtifactPanelTabId,
     reviewChanges,
@@ -27222,6 +27220,32 @@ export function App({
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
+  const getHeaderPrRefreshAction = useHostSessionPrRefreshFactory({
+    workspaces,
+    workspaceCapabilities: workspace.capabilities,
+    connectionCapabilities: connection.capabilities,
+    connectionWorkspaceCwd: connection.workspaceCwd,
+    lockedWorkspaceCwd,
+    features:
+      connection.capabilities?.features ?? workspace.capabilities?.features,
+    client: workspace.client,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+  });
+  const headerPrRefreshAction = useMemo(
+    () =>
+      currentSessionSummary &&
+      currentSessionSummary.sessionId === connection.sessionId
+        ? getHeaderPrRefreshAction(currentSessionSummary, {
+            standalone: sessionIsStandalone,
+          })
+        : undefined,
+    [
+      connection.sessionId,
+      currentSessionSummary,
+      getHeaderPrRefreshAction,
+      sessionIsStandalone,
+    ],
+  );
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
   const resolveUsageNavigation = useUsageNavigation(
     getLatestBlocks,
@@ -28412,6 +28436,7 @@ export function App({
                             compact={false}
                             hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
+                            onRefreshPr={headerPrRefreshAction}
                             onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
@@ -28520,6 +28545,7 @@ export function App({
                                     compact
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
+                                    onRefreshPr={headerPrRefreshAction}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
                                 ) : null}
@@ -30189,6 +30215,7 @@ export function App({
                                     sessionId: request.sessionId,
                                     workspaceCwd,
                                     label: request.title,
+                                    repliedHere: true,
                                   });
                                 }}
                               >

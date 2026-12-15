@@ -389,6 +389,11 @@ export type ArtifactPanelTab =
       sessionId: string;
       workspaceCwd: string;
       remote?: RemoteSessionTarget;
+      /**
+       * Sent a reply to this view's session, as the daemon recorded, so a
+       * view locked to one workspace still shows it when it runs in another.
+       */
+      repliedHere?: boolean;
     }
   | {
       id: string;
