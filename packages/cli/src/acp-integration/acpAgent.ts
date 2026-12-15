@@ -7798,6 +7798,7 @@ class QwenAgent implements Agent {
     const suppliedChannelWorkflowOrigin =
       meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
     const suppliedGoalProposalApproval = meta['qwen.goalProposalApproval'];
+    if (!this.isTrustedManagedParent()) delete meta['qwen.asyncUserQuestions'];
     const suppliedChannelDelivery = meta[DAEMON_CHANNEL_DELIVERY_META_KEY];
     delete meta[INVOCATION_CONTEXT_META_KEY];
     delete meta[DAEMON_MODEL_PROMPT_META_KEY];
@@ -17832,6 +17833,13 @@ class QwenAgent implements Agent {
       this.clientCapabilities?._meta?.['qwen.goalProposals'] === true
     ) {
       config.setGoalProposalHostSupported(true);
+    }
+    if (
+      !agentHostReadOnly &&
+      this.isTrustedManagedParent() &&
+      this.clientCapabilities?._meta?.['qwen.asyncUserQuestions'] === true
+    ) {
+      config.setAsyncUserQuestionHostSupported(true);
     }
     // Only the daemon bridge, whose Web Shell renders MCP Apps, declares this;
     // TUI, headless, editor and channel clients never receive Generated UI.
