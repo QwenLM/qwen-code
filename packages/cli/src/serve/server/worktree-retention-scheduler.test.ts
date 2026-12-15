@@ -983,6 +983,10 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     } as never;
   }
 
+  function makeScope(runtime: ReturnType<typeof makeFakeRuntime>) {
+    return { runtime, repoTop: undefined, root: undefined, limit: 0 };
+  }
+
   it('unrefs the startup backoff timer so an idle daemon can still exit', () => {
     // Fake timers make unref a silent no-op, so stub the factory and observe
     // the call instead of reading ref-ness off the handle.
@@ -1039,8 +1043,8 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
     const coordinator = new SessionArchiveCoordinator();
     const discoverScopes = vi.fn(async () => ({
-      scopes: [],
-      logSignature: 'empty',
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
     }));
     const runSweepA = vi.fn(async () => ({
       skipped: [],
@@ -1119,8 +1123,8 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     const registry = createWorkspaceRegistry([runtimeA, runtimeA2]);
     const coordinator = new SessionArchiveCoordinator();
     const discoverScopes = vi.fn(async () => ({
-      scopes: [],
-      logSignature: 'empty',
+      scopes: [makeScope(runtimeA), makeScope(runtimeA2)],
+      logSignature: 'backoff',
     }));
     const runSweepA = vi.fn(async () => ({
       skipped: [],
@@ -1190,8 +1194,8 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     const runtimeC = makeFakeRuntime('/tmp/backoff-dyn-b', false);
     const registry2 = createWorkspaceRegistry([runtimeB, runtimeC]);
     const discover2 = vi.fn(async () => ({
-      scopes: [],
-      logSignature: 'empty',
+      scopes: [makeScope(runtimeB), makeScope(runtimeC)],
+      logSignature: 'backoff',
     }));
     const sweepB = vi.fn(async () => ({
       skipped: [],
@@ -1302,8 +1306,8 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
     const coordinator = new SessionArchiveCoordinator();
     const discoverScopes = vi.fn(async () => ({
-      scopes: [],
-      logSignature: 'empty',
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
     }));
     const sweepA = vi.fn(async () => ({
       skipped: [],
@@ -1370,8 +1374,8 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
     const coordinator = new SessionArchiveCoordinator();
     const discoverScopes = vi.fn(async () => ({
-      scopes: [],
-      logSignature: 'empty',
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
     }));
     const sweepA = vi.fn(async () => ({
       skipped: [],
@@ -1438,8 +1442,8 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
     const coordinator = new SessionArchiveCoordinator();
     const discoverScopes = vi.fn(async () => ({
-      scopes: [],
-      logSignature: 'empty',
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
     }));
     const sweepA = vi.fn(async () => ({
       skipped: [],
