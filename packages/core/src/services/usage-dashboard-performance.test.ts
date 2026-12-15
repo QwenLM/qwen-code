@@ -21,6 +21,7 @@ import {
   type PersistedUsageSummaryCacheEntry,
 } from './usage-summary-cache.js';
 import {
+  _cloneUsageSummaryRecordForTest,
   _flushPendingUsageSummaryCacheWritesForTest,
   _getReplayCacheStatsForTest,
   _resetReplayCacheForTest,
@@ -37,6 +38,8 @@ import {
 } from './usage-dashboard-service.js';
 import {
   getTokenUsageFilePath,
+  loadTokenUsageDailyByModel,
+  pruneCompletedMonthCache,
   type TokenUsageRecord,
 } from './tokenUsageService.js';
 
@@ -98,6 +101,63 @@ describe('usage dashboard performance & compact cache', () => {
     _resetDashboardCompletedMonthCacheForTest();
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  async function seedLegacySummaryEntry(
+    filePath: string,
+    sessionId: string,
+    project = '/proj',
+  ): Promise<{ afterMs: number; legacyKey: string; expectedDigest: string }> {
+    const afterMs = Date.parse('2026-12-10T10:00:00.000Z');
+    const st = fs.statSync(filePath, { bigint: true });
+    const legacyKey = JSON.stringify(['exec-a', 'exec-b']);
+    const projectKey = `${sessionId}\0${project}`;
+    const expectedDigest = computeExcludedRequestIdsKey(
+      new Set(['exec-a', 'exec-b']),
+    )!;
+    expect(
+      await writePersistedUsageSummaryCache(
+        root,
+        new Map([
+          [
+            filePath,
+            {
+              size: Number(st.size),
+              mtimeMs: Number(st.mtimeNs) / 1_000_000,
+              ctime: String(st.ctimeNs),
+              nativeMtimeSecs: Number(st.mtimeNs / 1_000_000_000n),
+              nativeMtimeNanos: Number(st.mtimeNs % 1_000_000_000n),
+              dev: String(st.dev),
+              ino: String(st.ino),
+              projectKey,
+              afterMs,
+              excludedRequestIdsKey: legacyKey,
+              lastAccessedAt: Date.now(),
+              summarized: {
+                sessionId,
+                projectKey,
+                afterMs,
+                excludedRequestIdsKey: legacyKey,
+                record: null,
+              },
+            },
+          ],
+        ]),
+        { force: true },
+      ),
+    ).toBe(true);
+    return { afterMs, legacyKey, expectedDigest };
+  }
+
+  function readDiskExcludedKey(filePath: string): string | undefined {
+    const raw = fs.readFileSync(getUsageSummaryCachePath(root), 'utf8');
+    const line = raw
+      .split('\n')
+      .slice(2)
+      .find((l) => l.includes(path.basename(filePath)));
+    if (!line) return undefined;
+    const [, obj] = JSON.parse(line) as [string, Record<string, unknown>];
+    return obj['excludedRequestIdsKey'] as string | undefined;
+  }
 
   it('hashes excludedRequestIdsKey deterministically without delimiter ambiguity', () => {
     expect(computeExcludedRequestIdsKey(undefined)).toBeUndefined();
@@ -948,5 +1008,192 @@ describe('usage dashboard performance & compact cache', () => {
     expect(rebuilt2.files.linesAdded).toBe(0);
     expect(rebuilt2.requestExecutionIds).not.toContain('poison-id');
     expect(supp2.models['qwen-max']!.totalTokens).toBe(50);
+  });
+
+  it('retries a failed forced legacy-cache rewrite (sync path) on a later load', async () => {
+    const sessionId = 'sess-retry-sync';
+    const file = path.join(chatsDir, `${sessionId}.jsonl`);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        sessionId,
+        cwd: '/proj',
+        timestamp: '2026-12-10T09:00:00.000Z',
+        type: 'user',
+      }) + '\n',
+    );
+    const { afterMs, legacyKey, expectedDigest } = await seedLegacySummaryEntry(
+      file,
+      sessionId,
+    );
+    _resetReplayCacheForTest();
+
+    const target = getUsageSummaryCachePath(root);
+    const origRename = fs.promises.rename.bind(fs.promises);
+    let failures = 1;
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+      if (String(dst) === target && failures > 0) {
+        failures--;
+        throw new Error('injected transient rename failure');
+      }
+      return origRename(src, dst);
+    });
+
+    const persisted = [
+      makeRunRecord({
+        sessionId,
+        timestamp: afterMs,
+        startTime: Date.parse('2026-12-10T09:00:00.000Z'),
+        requestExecutionIds: ['exec-a', 'exec-b'],
+        successfulRequestExecutionIds: ['exec-a', 'exec-b'],
+      }),
+    ];
+    const load = () =>
+      loadUsageHistoryWithLive({
+        qwenHomeDir: root,
+        persistedRecords: persisted,
+        includePersistedRecords: false,
+        hasPersistedHistory: true,
+        readAt: Date.parse('2026-12-10T11:00:00.000Z'),
+        sinceMs: 0,
+        omitUnneededExecutionIds: true,
+      });
+
+    await load();
+    expect(readDiskExcludedKey(file)).toBe(legacyKey);
+    await load();
+    expect(readDiskExcludedKey(file)).toBe(expectedDigest);
+  });
+
+  it('retries a failed forced legacy-cache rewrite (background path) on a later load', async () => {
+    const sessionId = 'sess-retry-bg';
+    const file = path.join(chatsDir, `${sessionId}.jsonl`);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        sessionId,
+        cwd: '/proj',
+        timestamp: '2026-12-10T09:00:00.000Z',
+        type: 'user',
+      }) + '\n',
+    );
+    const { afterMs, legacyKey, expectedDigest } = await seedLegacySummaryEntry(
+      file,
+      sessionId,
+    );
+    _resetReplayCacheForTest();
+
+    const target = getUsageSummaryCachePath(root);
+    const origRename = fs.promises.rename.bind(fs.promises);
+    let failures = 1;
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+      if (String(dst) === target && failures > 0) {
+        failures--;
+        throw new Error('injected transient rename failure');
+      }
+      return origRename(src, dst);
+    });
+
+    const persisted = [
+      makeRunRecord({
+        sessionId,
+        timestamp: afterMs,
+        startTime: Date.parse('2026-12-10T09:00:00.000Z'),
+        requestExecutionIds: ['exec-a', 'exec-b'],
+        successfulRequestExecutionIds: ['exec-a', 'exec-b'],
+      }),
+    ];
+    const load = () =>
+      loadUsageHistoryWithLive({
+        qwenHomeDir: root,
+        persistedRecords: persisted,
+        includePersistedRecords: false,
+        hasPersistedHistory: true,
+        readAt: Date.parse('2026-12-10T11:00:00.000Z'),
+        sinceMs: 0,
+        omitUnneededExecutionIds: true,
+        persistCacheInBackground: true,
+      });
+
+    await load();
+    await _flushPendingUsageSummaryCacheWritesForTest();
+    expect(readDiskExcludedKey(file)).toBe(legacyKey);
+    await load();
+    await _flushPendingUsageSummaryCacheWritesForTest();
+    expect(readDiskExcludedKey(file)).toBe(expectedDigest);
+  });
+
+  it('refreshes completed-month LRU order on cache hits so a hot month survives pruning', async () => {
+    vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', String(Number.MAX_SAFE_INTEGER));
+    const now = new Date();
+    const older = new Date(now.getFullYear(), now.getMonth() - 2, 15);
+    const newer = new Date(now.getFullYear(), now.getMonth() - 1, 15);
+    const formatMonth = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const olderMonth = formatMonth(older);
+    const newerMonth = formatMonth(newer);
+
+    await Storage.runWithResolvedRuntimeBaseDir(root, async () => {
+      for (const [month, date, id] of [
+        [olderMonth, older, 'older-month'],
+        [newerMonth, newer, 'newer-month'],
+      ] as const) {
+        const ledgerPath = getTokenUsageFilePath(month);
+        fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+        const row: TokenUsageRecord = {
+          schemaVersion: 1,
+          id,
+          timestamp: date.toISOString(),
+          localDate: `${month}-15`,
+          localMonth: month,
+          sessionId: id,
+          model: 'qwen-max',
+          authType: 'qwen-oauth',
+          source: 'main',
+          inputTokens: 10,
+          outputTokens: 5,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 15,
+          apiDurationMs: 5,
+        };
+        fs.writeFileSync(ledgerPath, JSON.stringify(row) + '\n');
+      }
+
+      const cache = new Map();
+      await loadTokenUsageDailyByModel(`${newerMonth}-01`, cache);
+      expect([...cache.keys()]).toEqual([getTokenUsageFilePath(newerMonth)]);
+      await loadTokenUsageDailyByModel(`${olderMonth}-01`, cache);
+      expect([...cache.keys()]).toEqual([
+        getTokenUsageFilePath(olderMonth),
+        getTokenUsageFilePath(newerMonth),
+      ]);
+
+      pruneCompletedMonthCache(cache, 1);
+      expect(cache.has(getTokenUsageFilePath(newerMonth))).toBe(true);
+      expect(cache.has(getTokenUsageFilePath(olderMonth))).toBe(false);
+    });
+  });
+
+  it('preserves a tool named __proto__ as an own property when cloning summary records', () => {
+    const byName = JSON.parse(
+      '{"__proto__":{"count":2,"success":2,"fail":0,"totalDurationMs":7},"read_file":{"count":1,"success":1,"fail":0,"totalDurationMs":3}}',
+    ) as UsageSummaryRecord['tools']['byName'];
+    const original = makeRunRecord({
+      tools: {
+        totalCalls: 3,
+        totalSuccess: 3,
+        totalFail: 0,
+        byName,
+      },
+    });
+    const cloned = _cloneUsageSummaryRecordForTest(original);
+    expect(
+      Object.prototype.hasOwnProperty.call(cloned.tools.byName, '__proto__'),
+    ).toBe(true);
+    expect(Object.getPrototypeOf(cloned.tools.byName)).toBeNull();
+    expect(cloned.tools.byName['__proto__']?.count).toBe(2);
+    cloned.tools.byName['read_file']!.count = 999;
+    expect(original.tools.byName['read_file']!.count).toBe(1);
   });
 });

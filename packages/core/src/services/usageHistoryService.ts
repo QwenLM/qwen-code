@@ -1322,6 +1322,13 @@ function cloneUsageSummaryRecord(
   return copy;
 }
 
+/** Test-only: expose the caller-facing summary record clone for isolation tests. */
+export function _cloneUsageSummaryRecordForTest(
+  record: UsageSummaryRecord,
+): UsageSummaryRecord {
+  return cloneUsageSummaryRecord(record);
+}
+
 function cloneSummaryForCaller(summary: TranscriptSummary): TranscriptSummary {
   if (!summary) return summary;
   return {
@@ -1548,7 +1555,7 @@ function scheduleBackgroundDiskWrite(
             },
           );
           if (next.epoch === replayCacheResetEpoch) {
-            if (wrote || next.force) {
+            if (wrote) {
               pendingLegacyMigrationRoots.delete(root);
             }
             if (wrote && replayCachesByRoot.has(root)) {
@@ -3177,7 +3184,7 @@ async function rebuildFromSessionJsonl(
             ...(needsLegacyRewrite ? { force: true } : {}),
           },
         );
-        if (wrote || needsLegacyRewrite) {
+        if (wrote) {
           pendingLegacyMigrationRoots.delete(replayCacheRoot);
         }
         if (wrote && replayCachesByRoot.has(replayCacheRoot)) {
