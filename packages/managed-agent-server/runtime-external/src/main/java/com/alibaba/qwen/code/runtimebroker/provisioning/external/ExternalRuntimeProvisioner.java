@@ -120,6 +120,9 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         if (this.transport instanceof HttpRuntimeTransport httpTransport) {
             httpTransport.withTracer(resolved);
         }
+        if (this.client instanceof ExternalHttpRuntimeClient httpClient) {
+            httpClient.withTracer(resolved);
+        }
     }
 
     protected final ManagedTracer tracer() {

@@ -693,6 +693,35 @@ class ExternalRuntimeProvisionerTest {
         }
     }
 
+    @Test
+    void configuredTracerReachesTheHttpProviderClient() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/provider/provision", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(404, -1);
+            }
+        });
+        server.start();
+        var spans = new SpanRecorder();
+        try (var provider = new ExternalRuntimeProvisioner(new ExternalHttpRuntimeClient(
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/provider"),
+                "provider-test-token", Duration.ofSeconds(1)), "provider-a", Duration.ofSeconds(1))) {
+            provider.configureTracer(spans.tracer);
+            var request = request(provider);
+            var seed = RuntimeProvisionSeed.create("binding", 1);
+            assertThrows(CompletionException.class, () -> {
+                join(provider.ensureResource(request, seed, null));
+                join(provider.provision(request, seed));
+            });
+            var routes = spans.spans("managed_agent.runtime.provider_call").stream()
+                    .map(span -> SpanRecorder.attribute(span, "http.route")).toList();
+            assertFalse(routes.isEmpty());
+            assertTrue(routes.stream().allMatch("provision"::equals), routes.toString());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static void assertSameLease(RuntimeLease expected, RuntimeLease actual) {
         assertEquals(expected.getRuntimeInstanceId(), actual.getRuntimeInstanceId());
         assertEquals(expected.getLeaseId(), actual.getLeaseId());

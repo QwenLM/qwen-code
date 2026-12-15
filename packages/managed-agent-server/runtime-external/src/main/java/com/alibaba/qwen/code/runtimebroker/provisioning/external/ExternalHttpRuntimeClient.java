@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
@@ -26,6 +27,7 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
     private final String token;
     private final HttpClient client;
     private final Duration timeout;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public ExternalHttpRuntimeClient(URI base, String token, Duration timeout) {
         this(base, token, HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
@@ -51,6 +53,12 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
         this.token = token;
         this.client = client;
         this.timeout = timeout;
+    }
+
+    /** Spans each provider exchange; the provider is a third party, so no trace context is sent to it. */
+    public ExternalHttpRuntimeClient withTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+        return this;
     }
 
     @Override
@@ -84,10 +92,16 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(failure(400, false));
         }
+        ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.runtime.provider_call")
+                .kind(ManagedTracer.SpanKind.CLIENT)
+                .attribute("http.request.method", "POST")
+                .attribute("http.route", path)
+                .startDetached();
         var exchange = client.sendAsync(request,
                 ignored -> new HttpRuntimeTransport.BoundedBodySubscriber(RESPONSE_LIMIT));
         var result = exchange.thenApply(response -> {
             int status = response.statusCode();
+            span.setAttribute("http.response.status_code", (long) status);
             if (status != 200) {
                 // Only 408/429/5xx are retryable; every other non-200 (3xx, 4xx) is a permanent answer.
                 throw failure(status, status == 408 || status == 429 || status >= 500);
@@ -100,11 +114,12 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
             } catch (RuntimeException error) {
                 throw failure(502, false);
             }
-        }).orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
-        result.whenComplete((ignored, error) -> {
+        }).orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).whenComplete((ignored, error) -> {
             if (error != null) {
                 exchange.cancel(true);
+                span.recordSafeError(error);
             }
+            span.end();
         });
         return result.exceptionallyCompose(error -> {
             Throwable cause = error;
