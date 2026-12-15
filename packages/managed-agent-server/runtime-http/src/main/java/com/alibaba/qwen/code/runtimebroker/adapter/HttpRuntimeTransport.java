@@ -1161,7 +1161,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 encodeToolRequest(body, BODY_LIMIT_BYTES),
                 16 * 1024 * 1024,
                 null,
-                timeout)
+                timeout,
+                false)
                 .thenApply(bytes -> {
                     Map<String, Object> parsed = JsonCodec.parseObject(bytes, "observation pull response");
                     if (!Integer.valueOf(3).equals(parsed.get("protocolVersion"))
@@ -1668,42 +1669,86 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             return CompletableFuture.failedFuture(unavailable(error));
         }
         RuntimeLease lease = runtime.getLease();
-        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(endpoint(lease).resolve(
-                        "/internal/managed-runtime/v3/extensions/packages/" + digest))
-                .timeout(Duration.ofMinutes(5))
-                .header("Authorization", "Bearer " + lease.getToken())
-                .header("Cache-Control", "no-store")
-                .header("Content-Type", "application/gzip")
-                .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
-                .header("X-Qwen-Managed-Lease-Epoch", Long.toString(lease.getEpoch()));
-        tracer.inject(requestBuilder::header);
-        HttpRequest request = requestBuilder.PUT(body).build();
-        var exchange = adapter.sendAsync(request, BODY_LIMIT_BYTES, WorkerHttpAdapter.PhaseObserver.NOOP);
-        var result = exchange.orTimeout(5, TimeUnit.MINUTES).thenApply(response -> {
-            if (response.statusCode() == 413) {
-                throw error(413, "managed_extension_upload_too_large",
-                        "Managed Runtime refused the extension package archive as too large.", false);
+        Executor inCaller = tracer.inCurrentContext();
+        ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.runtime.worker_call")
+                .kind(ManagedTracer.SpanKind.CLIENT)
+                .attribute("http.request.method", "PUT")
+                .attribute("http.route", "/internal/managed-runtime/v3/extensions/packages/{digest}")
+                .attribute("managed_agent.runtime.lease_id", lease.getLeaseId())
+                .startDetached();
+        CompletableFuture<HttpResponse<BoundedBody>> exchange;
+        try (var ignored = span.makeCurrent()) {
+            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(endpoint(lease).resolve(
+                            "/internal/managed-runtime/v3/extensions/packages/" + digest))
+                    .timeout(Duration.ofMinutes(5))
+                    .header("Authorization", "Bearer " + lease.getToken())
+                    .header("Cache-Control", "no-store")
+                    .header("Content-Type", "application/gzip")
+                    .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
+                    .header("X-Qwen-Managed-Lease-Epoch", Long.toString(lease.getEpoch()));
+            tracer.inject(requestBuilder::header);
+            HttpRequest request = requestBuilder.PUT(body).build();
+            exchange = Objects.requireNonNull(
+                    adapter.sendAsync(request, BODY_LIMIT_BYTES, WorkerHttpAdapter.PhaseObserver.NOOP),
+                    "HTTP adapter returned no exchange future");
+        } catch (RuntimeException | Error error) {
+            span.recordSafeError(error);
+            span.end();
+            throw error;
+        }
+        AtomicBoolean spanEnded = new AtomicBoolean();
+        var result = exchange.orTimeout(5, TimeUnit.MINUTES).handleAsync((response, error) -> {
+            try {
+                if (error != null) {
+                    Throwable cause = unwrap(error);
+                    if (cause instanceof RuntimeBrokerException failure) {
+                        throw failure;
+                    }
+                    throw unavailable(cause);
+                }
+                span.setAttribute("http.response.status_code", (long) response.statusCode());
+                if (response.statusCode() == 413) {
+                    throw error(413, "managed_extension_upload_too_large",
+                            "Managed Runtime refused the extension package archive as too large.", false);
+                }
+                if (response.statusCode() >= 500) {
+                    throw error(response.statusCode(), "managed_runtime_unavailable",
+                            "Managed Runtime extension package upload is unavailable.", true);
+                }
+                if (response.statusCode() != 200 || response.body().overflow()
+                        || !"no-store".equals(response.headers().firstValue("Cache-Control").orElse(""))
+                        || !jsonContentType(response.headers().firstValue("Content-Type").orElse(""))
+                        || response.headers().firstValue("Content-Encoding").isPresent()) {
+                    throw protocol("Extension package installation was not confirmed.");
+                }
+                Map<String, Object> receipt = JsonCodec.parseObject(
+                        response.body().bytes(), "extension package receipt");
+                if (!receipt.keySet().equals(Set.of("protocolVersion", "packageDigest"))
+                        || !Integer.valueOf(1).equals(receipt.get("protocolVersion"))
+                        || !digest.equals(receipt.get("packageDigest"))) {
+                    throw protocol("Extension package installation digest conflicts.");
+                }
+                return receipt;
+            } catch (RuntimeException failure) {
+                if (spanEnded.compareAndSet(false, true)) {
+                    span.recordSafeError(failure);
+                    span.end();
+                }
+                throw failure;
+            } finally {
+                if (spanEnded.compareAndSet(false, true)) {
+                    span.end();
+                }
             }
-            if (response.statusCode() >= 500) {
-                throw error(response.statusCode(), "managed_runtime_unavailable",
-                        "Managed Runtime extension package upload is unavailable.", true);
-            }
-            if (response.statusCode() != 200 || response.body().overflow()
-                    || !"no-store".equals(response.headers().firstValue("Cache-Control").orElse(""))
-                    || !jsonContentType(response.headers().firstValue("Content-Type").orElse(""))
-                    || response.headers().firstValue("Content-Encoding").isPresent()) {
-                throw protocol("Extension package installation was not confirmed.");
-            }
-            Map<String, Object> receipt = JsonCodec.parseObject(response.body().bytes(), "extension package receipt");
-            if (!receipt.keySet().equals(Set.of("protocolVersion", "packageDigest"))
-                    || !Integer.valueOf(1).equals(receipt.get("protocolVersion"))
-                    || !digest.equals(receipt.get("packageDigest"))) {
-                throw protocol("Extension package installation digest conflicts.");
-            }
-            return receipt;
-        });
+        }, inCaller);
         result.whenCompleteAsync((value, error) -> {
             if (error != null || result.isCancelled()) {
+                if (spanEnded.compareAndSet(false, true)) {
+                    if (error != null) {
+                        span.recordSafeError(error);
+                    }
+                    span.end();
+                }
                 exchange.cancel(true);
             }
         });
@@ -2119,47 +2164,58 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
 
     private CompletionStage<byte[]> post(RuntimeLease lease, String path,
             byte[] encoded, int responseLimit, String expectedIncarnation, Duration timeout) {
+        return post(lease, path, encoded, responseLimit, expectedIncarnation, timeout, true);
+    }
+
+    private CompletionStage<byte[]> post(RuntimeLease lease, String path,
+            byte[] encoded, int responseLimit, String expectedIncarnation, Duration timeout,
+            boolean emitSpan) {
         // Dependent stages run on the HTTP client thread that completes the
         // exchange; resume the caller's trace there, not this call's span.
         Executor inCaller = tracer.inCurrentContext();
         long prepareStartedAt = System.nanoTime();
-        ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.runtime.worker_call")
-                .kind(ManagedTracer.SpanKind.CLIENT)
-                .attribute("http.request.method", "POST")
-                .attribute("http.route", path)
-                .attribute("managed_agent.runtime.lease_id", lease.getLeaseId())
-                .startDetached();
+        ManagedTracer.SpanHandle span = emitSpan
+                ? tracer.spanBuilder("managed_agent.runtime.worker_call")
+                        .kind(ManagedTracer.SpanKind.CLIENT)
+                        .attribute("http.request.method", "POST")
+                        .attribute("http.route", path)
+                        .attribute("managed_agent.runtime.lease_id", lease.getLeaseId())
+                        .startDetached()
+                : null;
         WorkerCallTimings timings = new WorkerCallTimings();
         CompletableFuture<HttpResponse<BoundedBody>> exchange;
         boolean prepared = false;
-        try {
-            try (var ignored = span.makeCurrent()) {
-                URI target = endpoint(lease).resolve(path);
-                HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(target)
-                        .timeout(timeout)
-                        .header("Authorization", "Bearer " + lease.getToken())
-                        .header("Cache-Control", "no-store")
-                        .header("Content-Type", "application/json")
-                        .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
-                        .header("X-Qwen-Managed-Lease-Epoch",
-                                Long.toString(lease.getEpoch()));
-                tracer.inject(requestBuilder::header);
-                HttpRequest httpRequest = requestBuilder
-                        .POST(HttpRequest.BodyPublishers.ofByteArray(encoded))
-                        .build();
+        try (ManagedTracer.Scope ignored = span != null ? span.makeCurrent() : () -> {}) {
+            URI target = endpoint(lease).resolve(path);
+            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(target)
+                    .timeout(timeout)
+                    .header("Authorization", "Bearer " + lease.getToken())
+                    .header("Cache-Control", "no-store")
+                    .header("Content-Type", "application/json")
+                    .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
+                    .header("X-Qwen-Managed-Lease-Epoch",
+                            Long.toString(lease.getEpoch()));
+            tracer.inject(requestBuilder::header);
+            HttpRequest httpRequest = requestBuilder
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(encoded))
+                    .build();
+            if (span != null) {
                 timings.recordPrepare(Math.max(0L, System.nanoTime() - prepareStartedAt));
-                prepared = true;
-                exchange = Objects.requireNonNull(
-                        adapter.sendAsync(httpRequest, responseLimit, timings),
-                        "HTTP adapter returned no exchange future");
             }
+            prepared = true;
+            exchange = Objects.requireNonNull(
+                    adapter.sendAsync(httpRequest, responseLimit,
+                            span != null ? timings : WorkerHttpAdapter.PhaseObserver.NOOP),
+                    "HTTP adapter returned no exchange future");
         } catch (RuntimeException | Error error) {
-            if (!prepared) {
-                timings.recordPrepare(Math.max(0L, System.nanoTime() - prepareStartedAt));
+            if (span != null) {
+                if (!prepared) {
+                    timings.recordPrepare(Math.max(0L, System.nanoTime() - prepareStartedAt));
+                }
+                timings.applyTo(span, prepared ? "transport_error" : "prepare_error");
+                span.recordSafeError(error);
+                span.end();
             }
-            timings.applyTo(span, prepared ? "transport_error" : "prepare_error");
-            span.recordError(error);
-            span.end();
             throw error;
         }
         AtomicReference<String> outcome = new AtomicReference<>();
@@ -2171,7 +2227,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 result.completeExceptionally(unavailable(cause));
                 return;
             }
-            span.setAttribute("http.response.status_code", (long) response.statusCode());
+            if (span != null) {
+                span.setAttribute("http.response.status_code", (long) response.statusCode());
+            }
             BoundedBody responseBody = response.body();
             String operation = path.substring(path.lastIndexOf('/') + 1);
             if (response.statusCode() != 200) {
@@ -2222,12 +2280,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         AtomicBoolean spanEnded = new AtomicBoolean();
         CompletableFuture<byte[]> returned = result
                 .orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS)
-                .handle((value, error) -> {
-                    if (spanEnded.compareAndSet(false, true)) {
+                .handleAsync((value, error) -> {
+                    if (span != null && spanEnded.compareAndSet(false, true)) {
                         try {
                             timings.applyTo(span, resolveOutcome(outcome.get(), error, false));
                             if (error != null) {
-                                span.recordError(unwrap(error));
+                                span.recordSafeError(error);
                             }
                         } finally {
                             span.end();
@@ -2241,17 +2299,17 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                         throw failure;
                     }
                     throw unavailable(cause);
-                });
+                }, inCaller);
         // A deadline completes the stage on the shared CompletableFuture delay
         // thread, and cancelling the exchange closes a socket: keep that off
         // the caller's completion path and off the timer thread.
         returned.whenCompleteAsync((value, error) -> {
             if (error != null || returned.isCancelled()) {
-                if (spanEnded.compareAndSet(false, true)) {
+                if (span != null && spanEnded.compareAndSet(false, true)) {
                     try {
                         timings.applyTo(span, resolveOutcome(outcome.get(), error, returned.isCancelled()));
                         if (error != null) {
-                            span.recordError(unwrap(error));
+                            span.recordSafeError(error);
                         }
                     } finally {
                         span.end();

@@ -6457,7 +6457,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   >(undefined);
   const lastHandledClientIdRef = useRef<string | undefined>(undefined);
 
-  useEffect(() => {
+  // Commit the controlled session change before the transcript reset notifies
+  // subscribers. In React 18 a passive effect can otherwise render an empty
+  // outgoing list before unmount, losing its reading position and preview.
+  useLayoutEffect(() => {
     if (sessionContextResolutionError) return;
     const targetSessionContext =
       resolvedSessionContext ??

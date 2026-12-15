@@ -28,6 +28,9 @@ on:
     # doc/config-only PRs don't trigger a full build + render.
     paths:
       - 'packages/web-shell/client/**'
+      - '!packages/web-shell/client/**/*.test.ts'
+      - '!packages/web-shell/client/**/*.test.tsx'
+      - '!packages/web-shell/client/**/*.md'
       - 'packages/web-shell/package.json'
       - 'packages/web-shell/vite.config.ts'
       - 'packages/web-shell/playwright.visuals.config.ts'
@@ -46,7 +49,10 @@ on:
       # The staging helper and its regression contract.
       - '.github/scripts/stage-web-shell-visuals.sh'
       - '.github/scripts/stage-web-shell-layout.awk'
+      - '.github/scripts/web-shell-visuals-cache-key.sh'
+      - '.github/scripts/web-shell-visuals-prepare-cache.sh'
       - '.github/scripts/ci-runner-routing.test.mjs'
+      - '.github/scripts/ci-runner-routing.web-shell-visuals.test.mjs'
       # The before/after compositor, so a compose-only change is exercised.
       - '.github/scripts/web-shell-visuals-compose.mjs'
 
@@ -148,8 +154,18 @@ jobs:
           npm config set fetch-retries 5
           npm config set fetch-timeout 300000
 
+      # Skip root prepare; build only runtime deps (specs import @qwen-code/sdk/daemon in Node).
       - name: 'Install dependencies'
+        env:
+          QWEN_SKIP_PREPARE: '1'
         run: 'corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only'
+
+      - name: 'Build workspace dependencies for web-shell visuals'
+        run: >-
+          corepack pnpm --filter @qwen-code/qwen-code-core --filter
+          @qwen-code/acp-bridge --filter @qwen-code/sdk-protocol --filter
+          @qwen-code/sdk --filter @qwen-code/channel-base --filter
+          @qwen-code/channel-github run build
 
       # The pool image bakes Chromium and its system libraries, and it keeps
       # that tree root-owned so a job cannot rewrite a browser. A job's own
@@ -211,7 +227,7 @@ jobs:
       - name: 'Clear stale capture dirs'
         run: |-
           set -euo pipefail
-          rm -rf -- "${RUNNER_TEMP:?}/web-shell-before" "${RUNNER_TEMP:?}/web-shell-visuals"
+          rm -rf -- "${GITHUB_WORKSPACE:?}/.web-shell-before" "${RUNNER_TEMP:?}/web-shell-visuals"
 
       # continue-on-error: a single failing/timing-out scenario must NOT discard
       # the whole preview. Playwright writes each PNG/webm as its test passes, so
@@ -278,53 +294,64 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # Stage before cache lookup so injected specs key the baseline cache.
+      - name: 'Stage new before-render visual scenarios'
+        id: 'stage_visuals'
+        continue-on-error: true
+        if: "${{ steps.base_checkout.outcome == 'success' }}"
+        working-directory: 'base'
+        run: 'bash --noprofile --norc -eo pipefail "${GITHUB_WORKSPACE}/.github/scripts/stage-web-shell-visuals.sh"'
+
+      - name: 'Compute before screenshot cache key'
+        id: 'base_cache_key'
+        continue-on-error: true
+        if: "${{ steps.base_checkout.outcome == 'success' && steps.stage_visuals.outcome == 'success' }}"
+        env:
+          WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST: '${{ steps.stage_visuals.outputs.baseIncludeSessionList }}'
+          WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS: '${{ steps.stage_visuals.outputs.baseTouchActions }}'
+          WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT: '${{ steps.stage_visuals.outputs.baseCurrentLayout }}'
+          RUNNER_ENV: '${{ runner.environment }}'
+          RUNNER_ARCH: '${{ runner.arch }}'
+        run: 'bash .github/scripts/web-shell-visuals-cache-key.sh >> "${GITHUB_OUTPUT}"'
+
+      # Relative path keeps cache version hash invariant across runners.
+      - name: 'Restore cached before (base) screenshots'
+        id: 'base_cache'
+        continue-on-error: true
+        if: "${{ steps.base_cache_key.outputs.key != '' }}"
+        uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        with:
+          path: '.web-shell-before/screenshots'
+          key: '${{ steps.base_cache_key.outputs.key }}'
+
       - name: 'Install base dependencies'
         id: 'base_install'
-        if: "${{ steps.base_checkout.outcome == 'success' }}"
+        if: "${{ steps.base_checkout.outcome == 'success' && steps.base_cache.outputs.cache-hit != 'true' }}"
         continue-on-error: true
         working-directory: 'base'
         # The base checkout can predate pnpm-lock.yaml; install it the way
         # that commit was built.
         run: |-
           if [ -f pnpm-lock.yaml ]; then
-            corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
+            QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
+            corepack pnpm --filter @qwen-code/qwen-code-core --filter @qwen-code/acp-bridge --filter @qwen-code/sdk-protocol --filter @qwen-code/sdk --filter @qwen-code/channel-base --filter @qwen-code/channel-github run build
           else
             npm ci --prefer-offline --no-audit --progress=false
           fi
 
-      # Run ONLY when the checkout AND install both succeeded. `base/` is nested
-      # under the head checkout, so if the base's own node_modules is absent (a
-      # failed npm ci) the render would resolve Playwright/Vite UP to the head's
-      # node_modules and produce a HYBRID before. A skip here → absent baseline →
-      # after-only. Screenshots only (base flow videos are discarded); `--`
+      # Run ONLY when the checkout AND install both succeeded and the before
+      # cache missed. `base/` is nested under the head checkout, so if the
+      # base's own node_modules is absent (a failed install) the render would
+      # resolve Playwright/Vite UP to the head's node_modules and produce a
+      # HYBRID before. Screenshots only (base flow videos are discarded); `--`
       # passes the spec through to `playwright test`; browsers are shared.
-      #
-      # The positional filters are an explicit allowlist of every
-      # screenshot-producing spec: a view rendered only by a spec missing here
-      # never gets a merge-base baseline, so the composer keeps stamping it
-      # "new scenario" on every PR instead of diffing it. When adding a new
-      # screenshot spec, append it here too. The video-flow specs
-      # (flows.spec.ts) and the animation-harness test (harness.spec.ts) stay
-      # out — the base arm discards recordings, so rendering them is waste.
-      # New visual specs may be injected when missing. Existing compatible
-      # fixture updates may also be backported, preserving coupled helpers and
-      # the scenario's before/after assertions.
-      # Report base layout and touch-menu capabilities separately. The injected
-      # spec can then retain modern layout with a legacy menu where appropriate.
-      # Every base-side step is best-effort.
-      - name: 'Stage new before-render visual scenarios'
-        id: 'stage_visuals'
-        continue-on-error: true
-        if: "${{ steps.base_checkout.outcome == 'success' && steps.base_install.outcome == 'success' }}"
-        working-directory: 'base'
-        run: 'bash --noprofile --norc -eo pipefail "${GITHUB_WORKSPACE}/.github/scripts/stage-web-shell-visuals.sh"'
-
       - name: 'Capture before (base) screenshots'
-        if: "${{ steps.base_checkout.outcome == 'success' && steps.base_install.outcome == 'success' }}"
+        id: 'base_capture'
+        if: "${{ steps.base_checkout.outcome == 'success' && steps.base_cache.outputs.cache-hit != 'true' && steps.base_install.outcome == 'success' }}"
         working-directory: 'base'
         continue-on-error: true
         env:
-          WEB_SHELL_VISUALS_OUTPUT_DIR: '${{ runner.temp }}/web-shell-before'
+          WEB_SHELL_VISUALS_OUTPUT_DIR: '${{ github.workspace }}/.web-shell-before'
           WEB_SHELL_VISUALS_ARM: 'before'
           WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST: '${{ steps.stage_visuals.outputs.baseIncludeSessionList }}'
           WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS: '${{ steps.stage_visuals.outputs.baseTouchActions }}'
@@ -340,9 +367,25 @@ jobs:
           before_specs="${before_specs} transcript-too-large.spec.ts"
           npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2 ${before_specs}
 
+      - name: 'Prepare before screenshot cache'
+        id: 'base_cache_prepare'
+        continue-on-error: true
+        if: "${{ steps.base_cache_key.outputs.key != '' && steps.base_cache.outputs.cache-hit != 'true' && (steps.base_capture.outcome == 'success' || steps.base_capture.outcome == 'failure') }}"
+        env:
+          BASE_CAPTURE_OUTCOME: '${{ steps.base_capture.outcome }}'
+        run: 'bash .github/scripts/web-shell-visuals-prepare-cache.sh .web-shell-before/screenshots'
+
+      - name: 'Save before (base) screenshots cache'
+        continue-on-error: true
+        if: "${{ steps.base_cache_key.outputs.key != '' && steps.base_cache.outputs.cache-hit != 'true' && steps.base_cache_prepare.outputs.has_screenshots == 'true' }}"
+        uses: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        with:
+          path: '.web-shell-before/screenshots'
+          key: '${{ steps.base_cache_key.outputs.key }}'
+
       - name: 'Compose before/after and keep only changed views'
         env:
-          BEFORE_DIR: '${{ runner.temp }}/web-shell-before/screenshots'
+          BEFORE_DIR: '.web-shell-before/screenshots'
           AFTER_DIR: '${{ runner.temp }}/web-shell-visuals/screenshots'
           OUT_DIR: '${{ runner.temp }}/web-shell-visuals'
         run: |-
