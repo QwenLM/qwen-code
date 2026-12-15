@@ -42,6 +42,7 @@ export interface TranscriptRecordInput {
   readonly usageMetadata?: unknown;
   readonly toolCallResult?: unknown;
   readonly systemPayload?: unknown;
+  readonly externalRecordKey?: string;
   readonly forkedFrom?: {
     readonly sessionId: string;
     readonly messageUuid: string;

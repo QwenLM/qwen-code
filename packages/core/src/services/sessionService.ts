@@ -2762,12 +2762,32 @@ export class SessionService {
    * preferring user messages. Returns an empty string if none found.
    */
   private extractFirstPromptFromRecords(records: ChatRecord[]): string {
+    let mentionFallback = '';
     for (const record of records) {
-      if (record.type !== 'user' || record.subtype !== undefined) continue;
-      const prompt = firstPromptLabelText(record);
-      if (prompt) return this.truncatePromptForDisplay(prompt);
+      if (record.type !== 'user') continue;
+      if (record.subtype === undefined) {
+        const prompt = firstPromptLabelText(record);
+        if (prompt) return this.truncatePromptForDisplay(prompt);
+        continue;
+      }
+      if (
+        !mentionFallback &&
+        record.subtype === 'agent_mention' &&
+        record.provenance !== 'external_agent'
+      ) {
+        const payload = record.systemPayload as
+          | { displayText?: unknown; author?: unknown }
+          | undefined;
+        if (
+          payload?.author === undefined &&
+          typeof payload?.displayText === 'string' &&
+          payload.displayText.trim().length > 0
+        ) {
+          mentionFallback = this.truncatePromptForDisplay(payload.displayText);
+        }
+      }
     }
-    return '';
+    return mentionFallback;
   }
 
   private extractGoalObjectiveFromRecords(

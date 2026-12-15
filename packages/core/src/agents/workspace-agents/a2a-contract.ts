@@ -121,6 +121,7 @@ export function toA2ATaskState(status: SessionAgentRunStatus): A2ATaskState {
       return 'TASK_STATE_COMPLETED';
     case 'failed':
     case 'offline':
+    case 'indeterminate':
       return 'TASK_STATE_FAILED';
     case 'cancelled':
       return 'TASK_STATE_CANCELED';

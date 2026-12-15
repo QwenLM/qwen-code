@@ -757,6 +757,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // acknowledging the effective policy (`'on' | 'off'`) on create/load/resume
   // and persisting it across daemon restarts and delegated child sessions.
   session_automatic_memory_opt_out: { since: 'v1' },
+  // `POST /session/:id/external-records` persists idempotent (`recordKey`)
+  // `agent_mention` and `agent_message` records natively in session JSONL
+  // under standard session mutation auth, without requiring
+  // `experimental.agentCollaboration`. Managed sessions refuse these writes
+  // explicitly (`managed_session_unsupported`).
+  session_external_records: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;

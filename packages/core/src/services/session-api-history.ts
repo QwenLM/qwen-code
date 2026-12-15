@@ -355,12 +355,27 @@ export function isCompletedLocalSlashCommandInput(
   );
 }
 
+function isExternalRecordExcludedFromModelContext(record: ChatRecord): boolean {
+  return (
+    (record.subtype === 'agent_mention' ||
+      record.subtype === 'agent_message') &&
+    (record.systemPayload as { includeInModelContext?: unknown } | undefined)
+      ?.includeInModelContext === false
+  );
+}
+
 function appendApiHistoryRecord(
   history: Content[],
   record: ChatRecord,
   completedToolCallIds: ReadonlySet<string>,
 ): void {
-  if (!record.message || record.subtype === 'realtime_message') return;
+  if (
+    !record.message ||
+    record.subtype === 'realtime_message' ||
+    isExternalRecordExcludedFromModelContext(record)
+  ) {
+    return;
+  }
 
   const message = copyContentForApiHistory(record.message);
   if (record.type === 'user' && !record.subtype) {
@@ -674,7 +689,13 @@ export class SessionApiHistoryAccumulator {
     ) {
       return;
     }
-    if (!record.message || record.subtype === 'realtime_message') return;
+    if (
+      !record.message ||
+      record.subtype === 'realtime_message' ||
+      isExternalRecordExcludedFromModelContext(record)
+    ) {
+      return;
+    }
     if (record.notificationAwaitingDelivery) {
       const taskId = getBackgroundNotificationReplayTaskId(record);
       if (taskId) this.pendingBackgroundNotifications.set(taskId, record);

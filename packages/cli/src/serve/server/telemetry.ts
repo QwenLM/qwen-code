@@ -435,6 +435,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/external-records',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/external-records',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/generate',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/generate',
