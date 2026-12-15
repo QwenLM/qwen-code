@@ -5,7 +5,7 @@
  */
 
 import { canonicalizeWorkspace } from '@qwen-code/acp-bridge/workspacePaths';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 
 export const MAX_REGISTERED_WORKSPACES = 256;
 export const MAX_CONFIGURED_REGISTERED_WORKSPACES = 256;
