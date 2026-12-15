@@ -140,6 +140,7 @@
 
 .editorShell[data-web-shell-composer-variant='simple']
   .inputRow[data-web-shell-simple-editing] {
+  /* Keep a text row above the controls when tags and the keyboard share a short viewport. */
   min-height: 88px;
   grid-template-rows: minmax(0, 1fr) 44px;
 }

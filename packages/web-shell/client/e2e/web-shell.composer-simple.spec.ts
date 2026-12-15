@@ -404,6 +404,11 @@ test.describe('simple touch input', () => {
         type: 'touchStart',
         touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
       });
+    const release = () =>
+      client.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
     await press();
     await expect(waveform).toBeVisible();
     await expect(editor).not.toBeFocused();
@@ -417,15 +422,28 @@ test.describe('simple touch input', () => {
 
     await press();
     await expect(waveform).toBeVisible();
-    await client.send('Input.dispatchTouchEvent', {
-      type: 'touchEnd',
-      touchPoints: [],
-    });
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect
+      .poll(() => commands)
+      .toEqual(['start', 'abort', 'start', 'abort']);
+    await release();
+    await expect(editor).toHaveValue('');
+
+    await press();
+    await expect(waveform).toBeVisible();
+    await release();
     await expect(editor).toHaveValue('语音草稿 ');
     expect(
       await editor.evaluate((node, before) => node === before, original),
     ).toBe(true);
-    expect(commands).toEqual(['start', 'abort', 'start', 'stop']);
+    expect(commands).toEqual([
+      'start',
+      'abort',
+      'start',
+      'abort',
+      'start',
+      'stop',
+    ]);
     expect(daemon.promptRequests()).toHaveLength(0);
   });
 });
