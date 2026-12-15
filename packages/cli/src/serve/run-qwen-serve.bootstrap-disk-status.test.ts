@@ -193,4 +193,55 @@ describe('bootstrap /daemon/status disk-space rollup', () => {
     expect(limiter).toBeDefined();
     expect(limiter?.getHitCounts().read).toBe(1);
   });
+
+  it('serves compact detail=health and rejects invalid metricsSince during bootstrap', async () => {
+    const diskSpace: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'warning',
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [],
+    };
+    const app = createBootstrapServeApp(makeInput(diskSpace));
+
+    const health = await request(app)
+      .get('/daemon/status?detail=health')
+      .set('Host', '127.0.0.1:0');
+    expect(health.status).toBe(200);
+    expect(health.body.detail).toBe('health');
+    expect(health.body.status).toBe('warning');
+    expect(health.body.runtime.loading).toBe(true);
+    expect(health.body.runtime.diskSpace).toEqual(diskSpace);
+    expect(health.body.daemon.runId).toBe('run-test');
+    expect(health.body.daemon.qwenCodeVersion).toBe('test-version');
+    expect(health.body.capabilities).toBeUndefined();
+    expect(health.body.limits).toBeUndefined();
+    expect(health.body.security).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(health.body), 'utf8')).toBeLessThan(
+      1_500,
+    );
+
+    const invalid = await request(app)
+      .get('/daemon/status?metricsSince=not-an-int')
+      .set('Host', '127.0.0.1:0');
+    expect(invalid.status).toBe(400);
+    expect(invalid.body).toMatchObject({ code: 'invalid_metrics_since' });
+  });
+
+  it('accepts a valid metricsSince during bootstrap without emitting runtime.metrics', async () => {
+    const app = createBootstrapServeApp(makeInput());
+
+    const health = await request(app)
+      .get('/daemon/status?detail=health&metricsSince=1000')
+      .set('Host', '127.0.0.1:0');
+    expect(health.status).toBe(200);
+    expect(health.body.detail).toBe('health');
+    expect(health.body.runtime).not.toHaveProperty('metrics');
+
+    const summary = await request(app)
+      .get('/daemon/status?metricsSince=1000')
+      .set('Host', '127.0.0.1:0');
+    expect(summary.status).toBe(200);
+    expect(summary.body.detail).toBe('summary');
+    expect(summary.body.runtime).not.toHaveProperty('metrics');
+  });
 });
