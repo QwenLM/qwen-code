@@ -29,6 +29,7 @@ import {
   MAX_CATALOG_BATCH_WORKSPACES,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
+  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
 } from './workspace-route-runtime.js';
 
 const REPO_ROOT = path.resolve(
@@ -983,9 +984,12 @@ describe('REST integration documentation contract', () => {
   it('publishes the runtime-owned batch bounds in the protocol prose', () => {
     const protocol = readFileSync(PROTOCOL, 'utf8');
     expect(protocol).toContain(
-      `1–${MAX_BATCH_WORKSPACES} explicitly selected registered workspaces`,
+      `1–${MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES} explicitly selected registered workspaces`,
     );
     expect(protocol).toContain(`more than ${MAX_BATCH_WORKSPACES} selectors`);
+    expect(protocol).toContain(
+      `more than ${MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES} selectors`,
+    );
     expect(protocol).toContain(
       `1–${MAX_CATALOG_BATCH_WORKSPACES} \`{ workspace, cursor?, etag? }\` entries`,
     );
