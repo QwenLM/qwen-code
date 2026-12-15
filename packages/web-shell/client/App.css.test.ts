@@ -151,6 +151,13 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     expect(wrapRules[0]?.get('container-type')).toBe('inline-size');
   });
 
+  it('reserves space below an approval only when the slot has content', () => {
+    const [slot] = findRules(appCss, '.approvalOverlay');
+    const [active] = findRules(appCss, '.approvalOverlay:not(:empty)');
+    expect(slot?.has('margin-bottom')).toBe(false);
+    expect(active?.get('margin-bottom')).toBe('8px');
+  });
+
   it('resets .chatViewWrap containment/positioning in empty state and scopes approval positioning there', () => {
     const emptyWrapRules = findRules(appCss, '.appChatEmpty .chatViewWrap');
     expect(emptyWrapRules).toHaveLength(1);
