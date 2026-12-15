@@ -18,6 +18,7 @@ import {
   parseLineTolerant,
   read as readJsonl,
 } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
+import { restoreToolResultDisplayEnvelope } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
 import type {
   ChatRecord,
   SessionTranscriptCursorState,
@@ -183,9 +184,13 @@ function findToolCallMetrics(
   records: readonly ChatRecord[],
   toolCallId: string,
 ): ToolCallMetrics {
-  const toolResult = records.find(
+  const rawResult = records.find(
     (record) => record.toolCallResult?.callId === toolCallId,
   )?.toolCallResult;
+  const toolResult = rawResult
+    ? restoreToolResultDisplayEnvelope({ toolCallResult: rawResult })
+        .toolCallResult
+    : undefined;
   const display = asRecord(toolResult?.resultDisplay);
   const summary = asRecord(display?.['executionSummary']);
   return {

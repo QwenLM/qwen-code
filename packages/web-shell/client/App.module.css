@@ -895,8 +895,11 @@
 .approvalOverlay {
   position: relative;
   z-index: calc(var(--web-shell-dialog-backdrop-z-index, 50) + 10);
-  margin-bottom: 8px;
   min-width: 0;
+}
+
+.approvalOverlay:not(:empty) {
+  margin-bottom: 8px;
 }
 
 .approvalOverlay:focus,
@@ -1432,10 +1435,11 @@
   container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
   width: calc(100% - 32px);
   margin: 0 auto -8px;
-  padding: 12px;
+  padding-block: 10px 11px;
+  padding-inline: 11px 6px;
   border: 1px solid var(--border);
   border-radius: 12px 12px 0 0;
   background: var(--background);
@@ -1448,10 +1452,10 @@
 .queuedPrompt {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
   min-width: 0;
   max-width: 100%;
-  min-height: 28px;
+  min-height: 24px;
   color: var(--foreground);
 }
 
@@ -1461,8 +1465,8 @@
 
 .queuedPromptIcon {
   display: inline-flex;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
@@ -1606,10 +1610,9 @@
 }
 
 .queuedPromptActions {
-  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
   flex-shrink: 0;
   color: var(--secondary-foreground);
 }
@@ -1617,8 +1620,10 @@
 .queuedPromptAction {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  min-height: 28px;
+  min-width: 24px;
+  min-height: 24px;
   appearance: none;
   border: 0;
   border-radius: 6px;
@@ -1628,7 +1633,7 @@
   font: inherit;
   font-size: 14px;
   line-height: 22px;
-  padding: 3px 6px;
+  padding: 1px 4px;
 }
 
 .queuedPromptActionIcon {
@@ -1648,7 +1653,8 @@
   }
 }
 
-.queuedPromptAction:not(:disabled):hover {
+.queuedPromptAction:not(:disabled):hover,
+.queuedPromptAction:focus-visible {
   background: var(--accent);
   color: var(--foreground);
 }
