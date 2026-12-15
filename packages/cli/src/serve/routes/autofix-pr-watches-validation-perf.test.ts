@@ -383,12 +383,22 @@ describe('autofix-pr watches validation optimizations', () => {
       try {
         const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
         const first = await listAutofixPrWatches(plain);
-        expect(first).toEqual({ v: 1, available: false, watches: [] });
+        expect(first).toEqual({
+          v: 1,
+          available: false,
+          watches: [],
+          reason: 'not-a-repository',
+        });
         const spawnsAfterFirst = readSpawnCount();
         expect(spawnsAfterFirst).toBeGreaterThan(0);
 
         const second = await listAutofixPrWatches(plain);
-        expect(second).toEqual({ v: 1, available: false, watches: [] });
+        expect(second).toEqual({
+          v: 1,
+          available: false,
+          watches: [],
+          reason: 'not-a-repository',
+        });
         expect(parseSpy).not.toHaveBeenCalled();
         expect(readSpawnCount()).toBe(spawnsAfterFirst);
       } finally {
