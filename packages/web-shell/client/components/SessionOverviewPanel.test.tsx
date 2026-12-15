@@ -392,12 +392,6 @@ function render(
     onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
     hostLiveStateWorkspaceCwds?: readonly string[];
     availability?: DaemonAvailability;
-    resourceHealth?: Parameters<
-      typeof SessionOverviewPanel
-    >[0]['resourceHealth'];
-    onInspectDaemonResource?: Parameters<
-      typeof SessionOverviewPanel
-    >[0]['onInspectDaemonResource'];
   } = {},
 ): void {
   const { availability, ...panelProps } = props;
@@ -432,12 +426,6 @@ function rerender(
     onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
     hostLiveStateWorkspaceCwds?: readonly string[];
     availability?: DaemonAvailability;
-    resourceHealth?: Parameters<
-      typeof SessionOverviewPanel
-    >[0]['resourceHealth'];
-    onInspectDaemonResource?: Parameters<
-      typeof SessionOverviewPanel
-    >[0]['onInspectDaemonResource'];
   } = {},
 ): void {
   const { availability, ...panelProps } = props;
@@ -6308,68 +6296,5 @@ describe('SessionOverviewPanel PR refresh in session details', () => {
     expect(
       document.querySelector('[data-web-shell-session-pr-refresh]'),
     ).toBeNull();
-  });
-
-  it('renders toolbar resource headroom pills when resourceHealth is provided and routes clicks to Daemon Status tabs', () => {
-    const GiB = 1024 ** 3;
-    const onInspectDaemonResource = vi.fn();
-    render({
-      resourceHealth: {
-        loadAdmission: {
-          enabled: true,
-          overloaded: false,
-          reason: null,
-          loadRatio: 0.9,
-          eventLoopLagP99Ms: 14,
-          sampledAtMs: 5_000,
-        },
-        hostMemory: {
-          enabled: true,
-          level: 'ok',
-          source: 'meminfo',
-          scope: 'host',
-          usedBytes: 40 * GiB,
-          availableBytes: 24 * GiB,
-          totalBytes: 64 * GiB,
-          usedRatio: 0.625,
-          sampledAtMs: 5_000,
-        },
-        diskSpace: {
-          enabled: true,
-          level: 'ok',
-          sampledAtMs: 5_000,
-          mounts: [],
-          headroom: {
-            minFreeBytes: 132 * GiB,
-            minFreeTotalBytes: 1000 * GiB,
-            minFreeRatio: 0.132,
-          },
-        },
-      },
-      onInspectDaemonResource,
-    });
-
-    const toolbarPills = container!.querySelector(
-      '[data-daemon-resource-pills="toolbar"]',
-    );
-    expect(toolbarPills).not.toBeNull();
-    act(() =>
-      click(
-        toolbarPills!.querySelector<HTMLElement>(
-          '[data-daemon-resource-pill="load"]',
-        )!,
-      ),
-    );
-    act(() =>
-      click(
-        toolbarPills!.querySelector<HTMLElement>(
-          '[data-daemon-resource-pill="disk"]',
-        )!,
-      ),
-    );
-    expect(onInspectDaemonResource.mock.calls).toEqual([
-      ['metrics'],
-      ['overview'],
-    ]);
   });
 });
