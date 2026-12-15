@@ -928,6 +928,124 @@ fn two() {}`;
     );
   });
 
+  it('binds declarations that share a multiline attribute closing line', () => {
+    const program = (a, b) =>
+      [
+        '#[cfg(all(',
+        '    unix,',
+        `))] const A: u8 = ${a};`,
+        '#[cfg(all(',
+        '    not(unix),',
+        `))] const B: u8 = ${b};`,
+      ].join('\n');
+    const baseline = program(1, 2);
+    expect(findings(baseline, baseline)).toEqual([]);
+    const actual = findings(baseline, program(2, 1));
+    expect(
+      actual.filter((finding) =>
+        finding.includes('has a different declaration value'),
+      ),
+    ).toHaveLength(2);
+    expect(actual).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('attribute-stack: const A'),
+        expect.stringContaining('attribute-stack: const B'),
+      ]),
+    );
+  });
+
+  it('hashes the whole body of parenthesized and bracketed macro_rules', () => {
+    const program = (open, close, second) =>
+      [
+        `macro_rules! m ${open}`,
+        '    () => { a };',
+        `    ($x:expr) => { ${second} };`,
+        `${close}${open === '{' ? '' : ';'}`,
+        'fn after() {}',
+      ].join('\n');
+    for (const [open, close] of [
+      ['(', ')'],
+      ['[', ']'],
+    ]) {
+      const baseline = program(open, close, 'b');
+      expect(findings(baseline, baseline)).toEqual([]);
+      const actual = findings(baseline, program(open, close, 'c'));
+      expect(actual).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('order: macro m body'),
+        ]),
+      );
+    }
+    const delimiterOnly = 'macro_rules! m ( () => ( 1 ); );';
+    expect(findings(delimiterOnly, delimiterOnly)).toEqual([]);
+  });
+
+  it('assigns exact source-owner matches before cross-file fallbacks', () => {
+    const baseline = new Map([
+      ['json.rs', ['#[cfg(unix)] fn helper() -> u8 { 1 }']],
+      ['sha256.rs', ['fn helper() -> u8 { 2 }', 'fn caller() {}']],
+    ]);
+    const actual = new Map([
+      ['json.rs', []],
+      ['sha256.rs', ['fn helper() -> u8 { 2 }', 'fn caller() {}']],
+    ]);
+    const monolithLines = [...baseline.values()].flat();
+    const run = (allow, stats = {}) => ({
+      findings: audit({
+        monolithLines,
+        moduleMap: actual,
+        monolithModuleMap: baseline,
+        allow,
+        stats,
+      }),
+      stats,
+    });
+    const withoutWaiver = run([]);
+    expect(
+      withoutWaiver.findings.filter(
+        (finding) =>
+          finding.startsWith('attribute-stack: fn helper') &&
+          finding.includes('@ sha256.rs'),
+      ),
+    ).toEqual([]);
+    const allow = [
+      {
+        kind: 'item',
+        key: 'fn helper',
+        stack: '',
+        file: 'sha256.rs',
+        reason: 'the surviving file must not need a waiver',
+      },
+    ];
+    const withWaiver = run(allow);
+    expect(withWaiver.stats.used).toEqual([]);
+    expect(withWaiver.stats.unused).toEqual(allow);
+  });
+
+  it('excludes source indentation from string-content keys', () => {
+    const baseline = 'fn f() -> u32 { let s = "hi"; 1 }';
+    expect(findings(baseline, `        ${baseline}`)).toEqual([]);
+    expect(findings(baseline, baseline.replace('"hi"', '"ho"'))).toEqual(
+      expect.arrayContaining([expect.stringContaining('string content "hi"')]),
+    );
+  });
+
+  it('clears macro body ownership after a one-line macro before a braced trait', () => {
+    const program = (result) =>
+      [
+        'macro_rules! m { () => { fn helper(); }; }',
+        'trait T {',
+        `    fn real_sig(&self) -> ${result};`,
+        '}',
+      ].join('\n');
+    expect(findings(program('u16'), program('u16'))).toEqual([]);
+    expect(findings(program('u16'), program('u8'))).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('attribute-stack: fn real_sig'),
+      ]),
+    );
+  });
+
   it('accepts equivalent recursive use-tree grouping', () => {
     const baseline = [
       'use std::{',

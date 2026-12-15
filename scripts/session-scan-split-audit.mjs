@@ -164,7 +164,7 @@ function maskComments(lines, documentation = [], literals = []) {
   let rawHashes = -1;
   const maskedLines = [];
   return lines.map((line, lineIndex) => {
-    let sawLiteral = inStr || rawHashes >= 0;
+    let openColumn = inStr || rawHashes >= 0 ? 0 : -1;
     const literalLine = Array(line.length).fill(' ');
     if (
       depth === 0 &&
@@ -206,6 +206,12 @@ function maskComments(lines, documentation = [], literals = []) {
           ch === '"' &&
           line.slice(i + 1, i + 1 + rawHashes) === '#'.repeat(rawHashes)
         ) {
+          if (openColumn !== -1)
+            literals.push({
+              line: lineIndex,
+              text: literalLine.slice(openColumn, i).join(''),
+            });
+          openColumn = -1;
           for (let k = 0; k <= rawHashes; k++) {
             out[i + k] = ' ';
             literalLine[i + k] = ' ';
@@ -220,13 +226,21 @@ function maskComments(lines, documentation = [], literals = []) {
         if (ch !== '"' || esc) literalLine[i] = ch;
         if (esc) esc = false;
         else if (ch === '\\') esc = true;
-        else if (ch === '"') inStr = false;
+        else if (ch === '"') {
+          if (openColumn !== -1)
+            literals.push({
+              line: lineIndex,
+              text: literalLine.slice(openColumn, i).join(''),
+            });
+          openColumn = -1;
+          inStr = false;
+        }
         continue;
       }
       if (ch === 'r' && /^(?:b)?r#*"/.test(line.slice(i))) {
         const m = line.slice(i).match(/^(?:b)?r(#*)"/);
         rawHashes = m[1].length;
-        sawLiteral = true;
+        openColumn = i + m[0].length;
         // Blank the opening quote too. Leaving it in place re-examined it as
         // the close, which is vacuously true for a hashes-less raw string and
         // inverted string parity for the rest of the file.
@@ -235,8 +249,8 @@ function maskComments(lines, documentation = [], literals = []) {
         continue;
       }
       if (ch === '"') {
-        sawLiteral = true;
         inStr = true;
+        openColumn = i + 1;
         out[i] = ' ';
         continue;
       }
@@ -282,8 +296,11 @@ function maskComments(lines, documentation = [], literals = []) {
     // continuation), so the escape never survives the line end. Carrying it
     // made the next line's closing quote read as escaped and blanked the file.
     esc = false;
-    if (sawLiteral)
-      literals.push({ line: lineIndex, text: literalLine.join('') });
+    if (openColumn !== -1 && (inStr || rawHashes >= 0))
+      literals.push({
+        line: lineIndex,
+        text: literalLine.slice(openColumn).join(''),
+      });
     const maskedLine = out.join('');
     maskedLines.push(maskedLine);
     return maskedLine;
@@ -341,8 +358,7 @@ function lexicalMasks(lines) {
       braceDepth += scanCodeLine(line).braces;
       // A nested replacement must not clear the outer macro's body ownership.
       if (macroDefinition && macroDepth === null) macroDepth = before + 1;
-      else if (macroDepth !== null && braceDepth < macroDepth)
-        macroDepth = null;
+      if (macroDepth !== null && braceDepth < macroDepth) macroDepth = null;
     });
     cached = {
       code,
@@ -804,7 +820,8 @@ function items(lines) {
         if (close !== -1 || j + 1 >= lines.length) break;
         j++;
         curCode = code[j];
-        attributeParts.push(lines[j]);
+        cur = lines[j];
+        attributeParts.push(cur);
       }
       const text = attributeParts
         .map((part, index) =>
@@ -1372,6 +1389,24 @@ function sequenceEntries(lines, itemIndex = items(lines)) {
               : ` content ${sha256Hex(item.content)}`),
         );
   const { code, decl } = lexicalMasks(lines);
+  const charLiteralWidth = (line, i) => {
+    if (line[i] !== "'") return 0;
+    if (line[i + 1] === '\\' && line[i + 3] === "'") return 4;
+    if (line[i + 2] === "'") return 3;
+    return 0;
+  };
+  const findOpener = (line, start) => {
+    for (let i = start; i < line.length; ) {
+      const width = charLiteralWidth(line, i);
+      if (width) {
+        i += width;
+        continue;
+      }
+      if (line[i] === '{' || line[i] === '(' || line[i] === '[') return i;
+      i++;
+    }
+    return -1;
+  };
   for (let i = 0; i < lines.length; i++) {
     if (!decl[i].includes('macro_rules!')) continue;
     const m = stripLeadingAttributes(decl[i]).match(
@@ -1379,21 +1414,58 @@ function sequenceEntries(lines, itemIndex = items(lines)) {
     );
     if (!m) continue;
     let j = i;
-    let open = scanCodeLine(code[j]).top.brace;
-    while (open === null && ++j < lines.length)
-      open = scanCodeLine(code[j]).top.brace;
-    if (open === null)
-      throw new Error(`macro ${m[1]} ends without a body opener`);
-    let depth = 1 + scanCodeLine(code[j].slice(open + 1)).braces;
-    j++;
-    while (j < lines.length && depth > 0) {
-      depth += scanCodeLine(code[j]).braces;
-      j++;
+    let openCol = findOpener(code[j], m[0].length);
+    while (openCol === -1 && ++j < lines.length)
+      openCol = findOpener(code[j], 0);
+    if (openCol === -1)
+      throw new Error(`macro ${m[1]} ends without a supported body opener`);
+    const openChar = code[j][openCol];
+    const closeChar = openChar === '{' ? '}' : openChar === '(' ? ')' : ']';
+    let depth = 1;
+    let closeLine = -1;
+    let closeCol = -1;
+    for (let k = j; k < lines.length && closeLine === -1; k++) {
+      const line = code[k];
+      for (let c = k === j ? openCol + 1 : 0; c < line.length; ) {
+        const width = charLiteralWidth(line, c);
+        if (width) {
+          c += width;
+          continue;
+        }
+        if (line[c] === openChar) depth++;
+        else if (line[c] === closeChar) {
+          depth--;
+          if (depth === 0) {
+            closeLine = k;
+            closeCol = c;
+            break;
+          }
+        }
+        c++;
+      }
     }
-    if (depth > 0)
+    if (closeLine === -1)
       throw new Error(`macro ${m[1]} is still open at end of file`);
+    let endLine = closeLine;
+    let endCol = closeCol + 1;
+    const trailing = code[closeLine].slice(closeCol + 1);
+    const semi = trailing.match(/^\s*;/);
+    if (semi) endCol = closeCol + 1 + semi[0].length;
+    else if (openChar !== '{') {
+      let next = closeLine + 1;
+      while (next < lines.length && !code[next].trim()) next++;
+      if (next < lines.length) {
+        const nextSemi = code[next].match(/^\s*;/);
+        if (nextSemi) {
+          endLine = next;
+          endCol = nextSemi[0].length;
+        }
+      }
+    }
+    const digestLines = lines.slice(i, endLine + 1);
+    digestLines[digestLines.length - 1] = lines[endLine].slice(0, endCol);
     entries.push(
-      `macro ${m[1]} body ${sha256Hex(lines.slice(i, j).map(norm).join('\n'))}`,
+      `macro ${m[1]} body ${sha256Hex(digestLines.map(norm).join('\n'))}`,
     );
   }
   return entries;
@@ -1697,11 +1769,14 @@ function unmatchedSourceOwners(expected, actual) {
       ...entry,
       matched: false,
     }));
-    for (const base of baseline) {
-      const sameValue = (candidate) =>
-        !/^(?:const|static|type) /.test(key) ||
-        base.value === undefined ||
-        candidate.value === base.value;
+    const sameValueFor = (base) => (candidate) =>
+      !/^(?:const|static|type) /.test(key) ||
+      base.value === undefined ||
+      candidate.value === base.value;
+    const exact = new Array(baseline.length).fill(false);
+    for (let idx = 0; idx < baseline.length; idx++) {
+      const base = baseline[idx];
+      const sameValue = sameValueFor(base);
       const match = mine.find(
         (candidate) =>
           !candidate.matched &&
@@ -1711,8 +1786,13 @@ function unmatchedSourceOwners(expected, actual) {
       );
       if (match) {
         match.matched = true;
-        continue;
+        exact[idx] = true;
       }
+    }
+    for (let idx = 0; idx < baseline.length; idx++) {
+      if (exact[idx]) continue;
+      const base = baseline[idx];
+      const sameValue = sameValueFor(base);
       const candidate =
         // A same-owner scalar value change is not a cross-file relocation.
         mine.find(
