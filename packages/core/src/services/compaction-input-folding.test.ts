@@ -95,13 +95,42 @@ describe('foldCompletedToolCallsForCompaction (#20673)', () => {
     expect(foldedCallCount).toBe(3);
     const modelParts = foldedHistory[1]!.parts!;
     const foldedText = modelParts.find((p) => p.text)?.text ?? '';
-    expect(foldedText).toContain('get_status({"job":"demo"}) (2 calls)');
-    expect(foldedText).toContain('queued');
-    expect(foldedText).toContain('#2 (latest): done');
-    expect(foldedText).toContain(
-      '[Completed tool call: sleep({"seconds":5})] -> ok',
-    );
+    const queued =
+      '[Completed tool call: get_status({"job":"demo"})] -> queued';
+    const slept = '[Completed tool call: sleep({"seconds":5})] -> ok';
+    const done = '[Completed tool call: get_status({"job":"demo"})] -> done';
+    for (const block of [queued, slept, done]) {
+      expect(foldedText).toContain(block);
+    }
+    expect(foldedText.indexOf(queued)).toBeLessThan(foldedText.indexOf(slept));
+    expect(foldedText.indexOf(slept)).toBeLessThan(foldedText.indexOf(done));
     expect(modelParts.some((p) => p.functionCall?.id === 'pending')).toBe(true);
+  });
+
+  it('keeps two call orders that end on different results distinguishable', () => {
+    const writeHistory = (contents: string[]): Content[] => {
+      const history: Content[] = [{ role: 'user', parts: [{ text: 'Go' }] }];
+      contents.forEach((content, index) => {
+        const id = `w${index}`;
+        history.push(
+          fc(id, 'write_file', { path: 'status.txt', content }),
+          fr(id, 'write_file', { output: `wrote ${content}` }),
+        );
+      });
+      return history;
+    };
+    const foldedTextOf = (contents: string[]): string =>
+      foldCompletedToolCallsForCompaction(writeHistory(contents))
+        .foldedHistory.flatMap((entry) => entry.parts ?? [])
+        .map((part) => part.text ?? '')
+        .join('\n');
+
+    const endsWithA = foldedTextOf(['A', 'B', 'A']);
+    const endsWithB = foldedTextOf(['A', 'A', 'B']);
+
+    expect(endsWithA).not.toBe(endsWithB);
+    expect(endsWithA.endsWith('-> wrote A')).toBe(true);
+    expect(endsWithB.endsWith('-> wrote B')).toBe(true);
   });
 
   it('returns the original array identity when there are no completed tool calls', () => {

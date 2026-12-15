@@ -307,6 +307,41 @@ describe('parseAndFormatApiError', () => {
         message: '',
       });
     });
+
+    it('finds the rejection in a nested field when the top-level message is generic', () => {
+      const generic = 'Request failed with status code 400';
+      const expected = {
+        isRepetitiveToolCalls: true,
+        message: rejection,
+        status: 400,
+      };
+
+      expect(
+        getRepetitiveToolCallsErrorInfo(
+          Object.assign(new Error(generic), {
+            status: 400,
+            response: { data: { error: { message: rejection } } },
+          }),
+        ),
+      ).toEqual(expected);
+
+      expect(
+        getRepetitiveToolCallsErrorInfo(
+          Object.assign(new Error(generic), {
+            status: 400,
+            response: { data: rejection },
+          }),
+        ),
+      ).toEqual(expected);
+
+      expect(
+        getRepetitiveToolCallsErrorInfo({
+          status: 400,
+          message: generic,
+          error: { message: rejection },
+        }),
+      ).toEqual(expected);
+    });
   });
 
   describe('idempotency', () => {

@@ -2113,8 +2113,10 @@ export class ChatCompressionService {
         },
       };
     } else if (
+      // The summary lands in the main model's history, so its window bounds it
+      // too even when a larger compaction model produced it.
       opts.repetitiveToolCalls || coldToolCallsFolded
-        ? newTokenCount >= budgetWindow
+        ? newTokenCount >= Math.min(budgetWindow, reactiveContextCeiling)
         : newTokenCount > originalHistoryTokenCount
     ) {
       return {

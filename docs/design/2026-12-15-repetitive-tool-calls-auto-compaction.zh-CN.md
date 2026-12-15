@@ -39,7 +39,7 @@
 
 ### 1. Provider 错误识别
 
-在 `packages/core/src/utils/errorParsing.ts` 中新增 `getRepetitiveToolCallsErrorInfo(error)`，底层复用既有 `isRepetitiveToolCallsError(message)`。该辅助函数沿 `.cause` 链最多遍历 5 层，检查错误消息、结构化 API 错误载荷（`error.error.message`）及响应错误载荷，并提取链上的 HTTP 状态码。在 `LlmChat.sendMessageStream` 中，仅对 provider 错误触发响应式路径（排除取消中止、`LlmRequestPreparationError`、`InvalidStreamError` 以及本地工具参数停滞错误）。
+在 `packages/core/src/utils/errorParsing.ts` 中新增 `getRepetitiveToolCallsErrorInfo(error)`，底层复用既有 `isRepetitiveToolCallsError(message)`。该辅助函数沿 `.cause` 链最多遍历 5 层，且在每一层上逐一检测错误可能携带的全部消息字段——`message`、`error.message`、`response.data` 与 `response.data.error.message`——而不是取第一个非空字段即返回，因此形如 `Request failed with status code 400` 的通用顶层消息不会掩盖嵌套 provider 载荷中的拒绝文案；同时提取链上的 HTTP 状态码。在 `LlmChat.sendMessageStream` 中，仅对 provider 错误触发响应式路径（排除取消中止、`LlmRequestPreparationError`、`InvalidStreamError` 以及本地工具参数停滞错误）。
 
 ### 2. 摘要前的工作副本本地折叠
 
@@ -48,9 +48,10 @@
 - 仅作用于工作副本，绝不修改 `LlmChat.history` 或 JSONL transcript。
 - 将 `model` 消息中已完成的 `functionCall` 与后续 `user` 消息中匹配的 `functionResponse` 配对（有 `id` 时按 `id` 精确匹配，无 `id` 时按 `name` 先进先出匹配）。未配对的调用或结果保持原样。
 - 在工作副本中将已完成的调用/结果对替换为纯文本摘要，确保压缩摘要请求不再包含重复的 `functionCall` 轮次。
-- 在每个连续的工具执行段内，按规范化签名 `(name, stableArgs)` 归并重复调用：
+- 在每个连续的工具执行段内，按实际执行顺序输出调用与模型叙述，且仅折叠**相邻**且规范化签名 `(name, stableArgs)` 相同的调用：
   - 将连续相同的非错误结果折叠为编号区间（例如 `#1-#2: queued`）。
-  - 保留每次状态变化（例如 `queued` -> `running` -> `done`）、每条错误结果，并显式标注最新结果（`(latest)`）。
+  - 保留每次状态变化（例如 `queued` -> `running` -> `done`）、每条错误结果，并显式标注某个签名最新一次结果（`(latest)`）。
+  - 保证最终结果不同的两段历史折叠后仍可区分：`A -> B -> A` 的写入序列不会与 `A -> A -> B` 折叠成相同文本。
   - 保留非工具文本内容，并保持待处理的用户请求原样不动。
 - 合并工作副本中相邻的同角色消息，确保对所有 provider 均保持合法的角色交替。
 
@@ -93,15 +94,15 @@
 ## 设计决策与取舍
 
 - **复用 `LlmChat` + `ChatCompressionService` 的既有响应式压缩链路**，而非另建恢复循环：与上下文溢出和 HTTP 413 恢复共享发送锁、取消处理、PreCompact/PostCompact 钩子、JSONL 记录、token 计数溯源与事件桥接。
-- **在工作副本中折叠全部已完成调用/结果对（并按签名归并重复项）**，而非仅折叠严格相邻的重复调用：同时覆盖连续轮询（`get_status` x N）与交错轮询（`get_status` + `sleep` x N），确保摘要请求中不含任何 `functionCall` 轮次。
-- **仅在 `repetitiveToolCalls` 路径放宽 token 膨胀拦截（仍受 `budgetWindow` 上界约束）**：短轮询历史原始 token 数可能少于结构化 `<state_snapshot>`，若沿用严格缩减检查会导致低于阈值时的恢复失败。
-- **采用按会话锁存、成功或手动重置后清零的防递归策略**：防止后台通知或重试向同一未恢复历史追加用户消息后反复绕过长度检查而陷入死循环。
+- **在工作副本中按执行顺序折叠全部已完成调用/结果对，且仅折叠相邻重复项**，而非在整段内按签名归并：同时覆盖连续轮询（`get_status` x N）与交错轮询（`get_status` + `sleep` x N），确保摘要请求中不含任何 `functionCall` 轮次，并保留决定该段最终状态的先后次序。
+- **仅在 `repetitiveToolCalls` 路径放宽 token 膨胀拦截（同时受摘要模型窗口与主模型自身窗口约束）**：短轮询历史原始 token 数可能少于结构化 `<state_snapshot>`，若沿用严格缩减检查会导致低于阈值时的恢复失败。独立的压缩模型窗口可能远大于主模型，因此提交回主模型历史的摘要还需受主模型窗口约束。
+- **采用按会话锁存的防递归策略，仅在模型成功、压缩真正落盘或显式重置历史后清零**：防止后台通知或重试向同一未恢复历史追加用户消息后反复绕过长度检查而陷入死循环。普通的 `setHistory` 历史替换不会清零，因为微压缩与托管轮次水合走的是同一路径，却并未移除被拒绝的调用序列。
 
 ## 约束与风险
 
 - **对 provider 文案的依赖**：触发判定仍复用 `isRepetitiveToolCallsError` 匹配 DashScope 文案；若服务端修改文案，自动恢复不会触发并退回原始错误展示。
 - **短历史摘要质量**：工作副本将原始工具调用折叠为纯文本后依赖摘要模型输出有效 `<state_snapshot>`；既有空摘要与截断守卫可防止无效摘要覆盖历史。
-- **折叠粒度的权衡**：工作副本中折叠全部已完成工具调用仅影响发给摘要模型的临时输入（不影响原始 transcript），以轻微的摘要输入形态差异换取对相邻及交错重复守卫的彻底免疫。
+- **折叠粒度的权衡**：工作副本中折叠全部已完成工具调用仅影响发给摘要模型的临时输入（不影响原始 transcript），以此换取对相邻及交错重复守卫的免疫。仅折叠相邻重复项在交错轮询场景下比整段按签名归并占用更多摘要输入，但整段归并会让最终结果不同的两段历史折叠成完全相同的文本，因此优先保证执行顺序。
 
 ## 验证计划与验收标准
 

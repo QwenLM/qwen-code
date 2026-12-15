@@ -2513,6 +2513,7 @@ export class LlmChat {
    * post-compression hard-limit guard still rejects the send.
    */
   private hardRescueFailureCount = 0;
+  /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
   private repetitiveToolCallsRecoveryBlocked = false;
 
   /**
@@ -3166,7 +3167,7 @@ export class LlmChat {
       requestPayloadTooLarge: options?.requestPayloadTooLarge,
       repetitiveToolCalls: options?.repetitiveToolCalls,
       sourceHistory: excludeTrailing
-        ? extractCuratedHistory(this.history.slice(0, -1))
+        ? extractCuratedHistory(this.curatedBaseHistory().slice(0, -1))
         : undefined,
       signal,
       restoreRecentFiles: this.compressionObserverOptions?.restoreRecentFiles,
@@ -3206,6 +3207,7 @@ export class LlmChat {
         });
       }
       this.setHistory(committedHistory, this.completedToolCallIds);
+      this.repetitiveToolCallsRecoveryBlocked = false;
       if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
       this.config.getFileReadCache().clear();
@@ -5312,6 +5314,19 @@ export class LlmChat {
                       currentUserContent,
                       requestModalities,
                     );
+                    if (repetitiveToolCalls.isRepetitiveToolCalls) {
+                      const maxOutputTokens = rr.recompressedRetryOutputTokens(
+                        outputCeiling,
+                        contextWindowForClamp,
+                        promptTokensForClamp,
+                        reactiveInfo,
+                      );
+                      self.lastRequestMaxOutputTokens = maxOutputTokens;
+                      params = {
+                        ...params,
+                        config: { ...params.config, maxOutputTokens },
+                      };
+                    }
                     debugLogger.info(
                       `Reactive compression succeeded: ` +
                         `${reactiveInfo.originalTokenCount} -> ` +
@@ -7125,7 +7140,6 @@ export class LlmChat {
     this.historyReplacementRevision++;
     markCompressedHistory(history);
     this.history = history;
-    this.repetitiveToolCallsRecoveryBlocked = false;
     this.permissionContextEnabled ||= !!findLatestPermissionContext(history);
     this.markToolResultsInjected(this.history);
     this.setCompletedToolCallIds(completedToolCallIds);

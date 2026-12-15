@@ -16,6 +16,10 @@ import { AuthType, type ContentGenerator } from './contentGenerator.js';
 import { LlmChat, StreamEventType, type StreamEvent } from './llm-chat.js';
 import { CompressionStatus } from './turn.js';
 import { ChatCompressionService } from '../services/chatCompressionService.js';
+import {
+  buildRepetitiveCompactionOptions,
+  shouldExcludeTrailingUserForCompaction,
+} from './llm-chat-repetitive-recovery.js';
 
 const REPETITIVE_ERROR_TEXT =
   '400 Repetitive tool calls detected in the conversation history. The same tool call with identical name and arguments has been repeated across multiple consecutive rounds.';
@@ -520,6 +524,45 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     ).toHaveLength(1);
   });
 
+  it('keeps recovery blocked across a history replacement that did not compact', async () => {
+    chat.setHistory(buildPollingHistory());
+    const noopResult = {
+      newHistory: null,
+      info: {
+        originalTokenCount: 500,
+        newTokenCount: 500,
+        compressionStatus: CompressionStatus.NOOP,
+      },
+    };
+    vi.spyOn(ChatCompressionService.prototype, 'compress').mockResolvedValue(
+      noopResult,
+    );
+    streamMock().mockRejectedValue(repetitiveError());
+
+    const firstStream = await chat.sendMessageStream(
+      'qwen3.7-plus',
+      { message: 'What is the latest status?' },
+      'blocked-first',
+    );
+    await expect(collect(firstStream)).rejects.toThrow(
+      /Automatic session compaction did not recover the session/,
+    );
+
+    // Microcompaction and hosted turn hydration replace history through
+    // setHistory without removing the rejected call sequence, so neither may
+    // re-arm automatic recovery.
+    chat.setHistory(buildPollingHistory());
+
+    const nextStream = await chat.sendMessageStream(
+      'qwen3.7-plus',
+      { message: 'What is the latest status?' },
+      'blocked-after-set-history',
+    );
+    await expect(collect(nextStream)).rejects.toThrow(
+      /stopping to prevent recursive recovery/,
+    );
+  });
+
   it('recovers when a functionResponse turn itself is rejected without replaying the tool call', async () => {
     chat.setHistory(buildPollingHistory().slice(0, -2));
     const generateText = vi
@@ -578,5 +621,40 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     expect(events.filter((e) => e.type === StreamEventType.RETRY)).toHaveLength(
       1,
     );
+  });
+});
+
+describe('buildRepetitiveCompactionOptions (#20673)', () => {
+  it('preserves the live trailing user turn after a snapshot replaced it', () => {
+    const promptPart: Part = { text: 'What is the latest status?' };
+    const pendingPrompt: Content = { role: 'user', parts: [promptPart] };
+    // getRequestHistoryForRoute swaps the trailing Content for a copy when it
+    // appends a request-only memory-catalog or permission snapshot, so the
+    // pending prompt no longer matches the tail by identity.
+    const liveTail: Content = {
+      role: 'user',
+      parts: [promptPart, { text: 'Current memory catalog' }],
+    };
+    const history = [userText('earlier turn'), liveTail];
+
+    const options = buildRepetitiveCompactionOptions(
+      true,
+      pendingPrompt,
+      history,
+    );
+
+    expect(options.repetitiveToolCalls).toBe(true);
+    expect(options.preserveTrailingUserContent).toBe(liveTail);
+    expect(shouldExcludeTrailingUserForCompaction(history, options)).toBe(true);
+  });
+
+  it('does not preserve a trailing turn that is not the pending prompt', () => {
+    const options = buildRepetitiveCompactionOptions(
+      true,
+      userText('What is the latest status?'),
+      [userText('an unrelated trailing turn')],
+    );
+
+    expect(options.preserveTrailingUserContent).toBeUndefined();
   });
 });

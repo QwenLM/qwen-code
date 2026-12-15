@@ -55,37 +55,28 @@ export interface RepetitiveToolCallsErrorInfo {
 
 const MAX_REPETITIVE_CAUSE_DEPTH = 5;
 
-function readProviderErrorMessage(current: object): string | undefined {
+/**
+ * Every provider message field one error level can carry, most specific first.
+ * All of them are returned rather than just the first non-empty one: an
+ * axios-shaped failure pairs a generic `message` ("Request failed with status
+ * code 400") with the provider's own text under `response.data.error.message`,
+ * and only the latter can carry the rejection.
+ */
+function readProviderErrorMessages(current: object): string[] {
   const record = current as {
     message?: unknown;
     error?: { message?: unknown };
     response?: { data?: unknown };
   };
-  if (typeof record.message === 'string' && record.message.length > 0) {
-    return record.message;
-  }
-  if (
-    record.error &&
-    typeof record.error === 'object' &&
-    typeof record.error.message === 'string' &&
-    record.error.message.length > 0
-  ) {
-    return record.error.message;
-  }
   const data = record.response?.data;
-  if (typeof data === 'string' && data.length > 0) {
-    return data;
-  }
-  if (
-    data &&
-    typeof data === 'object' &&
-    'error' in data &&
-    typeof (data as { error?: { message?: unknown } }).error?.message ===
-      'string'
-  ) {
-    return (data as { error: { message: string } }).error.message;
-  }
-  return undefined;
+  return [
+    record.message,
+    record.error?.message,
+    data,
+    (data as { error?: { message?: unknown } } | undefined)?.error?.message,
+  ].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
 }
 
 /**
@@ -109,10 +100,9 @@ export function getRepetitiveToolCallsErrorInfo(
       status = getErrorStatus(current);
     }
     if (matchedMessage === undefined) {
-      const candidate = readProviderErrorMessage(current);
-      if (candidate && isRepetitiveToolCallsError(candidate)) {
-        matchedMessage = candidate;
-      }
+      matchedMessage = readProviderErrorMessages(current).find(
+        isRepetitiveToolCallsError,
+      );
     }
     if (matchedMessage !== undefined && status !== undefined) break;
     current = (current as { cause?: unknown }).cause;

@@ -6,6 +6,7 @@
 
 import type { Content, Part } from '@google/genai';
 import { createUserContent } from './genai-compat.js';
+import { clampOutputTokensToWindow } from './tokenLimits.js';
 import {
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
@@ -43,15 +44,23 @@ export function buildRepetitiveCompactionOptions(
   const hasFunctionResponse =
     currentUserContent?.parts?.some((part) => Boolean(part.functionResponse)) ??
     false;
+  // The send path replaces the trailing user `Content` whenever it appends a
+  // request-only memory-catalog or permission snapshot, so identity against
+  // `currentUserContent` does not survive to the rejection handler. Match the
+  // retained prompt parts instead and keep the live tail as it actually
+  // stands, snapshots included.
+  const tail = history.at(-1);
+  const promptParts = currentUserContent?.parts;
+  const tailCarriesPendingPrompt =
+    tail?.role === 'user' &&
+    promptParts !== undefined &&
+    promptParts.length > 0 &&
+    promptParts.every((part) => tail.parts?.includes(part));
   const preserveTrailingUserContent =
-    currentUserContent &&
-    !hasFunctionResponse &&
-    history.at(-1) === currentUserContent
-      ? currentUserContent
-      : undefined;
+    !hasFunctionResponse && tailCarriesPendingPrompt ? tail : undefined;
   const trailingNonToolPartsAfterRepetitiveCompaction =
-    hasFunctionResponse && currentUserContent?.parts
-      ? currentUserContent.parts.filter((part) => !part.functionResponse)
+    hasFunctionResponse && promptParts
+      ? promptParts.filter((part) => !part.functionResponse)
       : undefined;
   return {
     repetitiveToolCalls: true,
@@ -124,6 +133,34 @@ export function canAttemptReactiveCompaction(params: {
     !params.reactiveCompressionAttempted &&
     (!params.isRepetitiveToolCalls ||
       (!params.recoveryBlocked && params.safeRepetitiveRetry))
+  );
+}
+
+/**
+ * Re-derives the `prompt + max_tokens <= window` clamp (#5950) for the retry
+ * that follows a repetitive-tool-call compaction. Unlike the 413 and
+ * context-overflow reactive paths, this trigger admits a summary that merely
+ * fits the main model's window rather than one that shrinks the history, so
+ * the rebuilt prompt can be larger than the rejected one and the clamp sized
+ * for that prompt can overflow. Shifting the first-send estimate by the
+ * compaction delta keeps the system/tool overhead it already accounted for
+ * instead of re-estimating it from a bare history walk.
+ */
+export function recompressedRetryOutputTokens(
+  outputCeiling: number,
+  contextWindow: number,
+  firstSendPromptEstimate: number,
+  compression: ChatCompressionInfo,
+): number {
+  return clampOutputTokensToWindow(
+    outputCeiling,
+    contextWindow,
+    Math.max(
+      0,
+      firstSendPromptEstimate -
+        compression.originalTokenCount +
+        compression.newTokenCount,
+    ),
   );
 }
 

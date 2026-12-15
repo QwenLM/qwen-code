@@ -39,7 +39,7 @@ After a polling loop finishes (for example checking job status as `queued` -> `r
 
 ### 1. Provider-error classification
 
-Add `getRepetitiveToolCallsErrorInfo(error)` in `packages/core/src/utils/errorParsing.ts` backed by the existing `isRepetitiveToolCallsError(message)` matcher. It walks the `.cause` chain (bounded to 5 hops), checks error messages, structured API error payloads (`error.error.message`), and response payload errors, and extracts any HTTP status along the chain. In `LlmChat.sendMessageStream`, the reactive path consults this helper only on provider errors (excluding aborts, `LlmRequestPreparationError`, `InvalidStreamError`, and local tool-argument stalls).
+Add `getRepetitiveToolCallsErrorInfo(error)` in `packages/core/src/utils/errorParsing.ts` backed by the existing `isRepetitiveToolCallsError(message)` matcher. It walks the `.cause` chain (bounded to 5 hops) and, at each level, tests every message field an error can carry — `message`, `error.message`, `response.data`, and `response.data.error.message` — instead of stopping at the first non-empty one, so a generic top-level message such as `Request failed with status code 400` cannot hide the rejection in a nested provider payload. It also extracts any HTTP status along the chain. In `LlmChat.sendMessageStream`, the reactive path consults this helper only on provider errors (excluding aborts, `LlmRequestPreparationError`, `InvalidStreamError`, and local tool-argument stalls).
 
 ### 2. Working-copy folding before summarization
 
@@ -48,9 +48,10 @@ Add `foldCompletedToolCallsForCompaction(history)` in `packages/core/src/service
 - Operates strictly on a working copy; never mutates `LlmChat.history` or the JSONL transcript.
 - Pairs completed `functionCall` parts in `model` entries with their matching `functionResponse` parts in subsequent `user` entries (matching by `id` when present, or FIFO by `name` for id-less calls). Unpaired calls/responses are left untouched.
 - Replaces completed call/result pairs in the working copy with plain-text summaries so no repeated `functionCall` turns remain in the summarization request.
-- Within each contiguous tool-execution segment, groups repeated calls sharing the same canonical `(name, stableArgs)` signature:
+- Within each contiguous tool-execution segment, emits calls and model narration in execution order and collapses only adjacent calls sharing the same canonical `(name, stableArgs)` signature:
   - Collapses consecutive identical non-error outputs into indexed ranges (for example `#1-#2: queued`).
-  - Preserves every state transition (for example `queued` -> `running` -> `done`), every error result, and explicitly labels the latest result (`(latest)`).
+  - Preserves every state transition (for example `queued` -> `running` -> `done`), every error result, and explicitly labels the latest result of a signature (`(latest)`).
+  - Keeps two segments that end on different results distinguishable: writes of `A -> B -> A` never fold into the same text as `A -> A -> B`.
   - Preserves any non-tool text and leaves pending user requests untouched.
 - Merges adjacent same-role entries in the working copy so role alternation stays valid for every provider.
 
@@ -93,15 +94,15 @@ Add `'repetitive_tool_calls'` to `CompactionTriggerReason` (`packages/core/src/c
 ## Design decisions and rationale
 
 - **Reuse the reactive compaction pipeline in `LlmChat` + `ChatCompressionService`** rather than adding a parallel recovery loop: keeps locking, cancellation, PreCompact/PostCompact hooks, JSONL recording, token-count provenance, and event bridging consistent with context-overflow and HTTP 413 recovery.
-- **Fold all completed call/result pairs in the working copy (with signature-level deduplication)** rather than only strictly adjacent duplicates: handles both consecutive polling loops (`get_status` x N) and interleaved loops (`get_status` + `sleep` x N) and guarantees zero `functionCall` turns remain in the summarization request.
-- **Relax the token-inflation guard only on `repetitiveToolCalls` (still bounded by `budgetWindow`)**: short polling histories can legitimately be smaller in raw tokens than a structured `<state_snapshot>`; rejecting them would defeat recovery below the token threshold.
-- **Per-chat latch cleared on model success or explicit history reset**: prevents background notifications or retries that append another user turn onto the same unrecovered history from looping endlessly.
+- **Fold all completed call/result pairs in the working copy, in execution order, collapsing only adjacent duplicates** rather than grouping a whole segment by signature: handles both consecutive polling loops (`get_status` x N) and interleaved loops (`get_status` + `sleep` x N), guarantees zero `functionCall` turns remain in the summarization request, and keeps the ordering that decides a segment's final state.
+- **Relax the token-inflation guard only on `repetitiveToolCalls` (still bounded by the summarization window and by the main model's own window)**: short polling histories can legitimately be smaller in raw tokens than a structured `<state_snapshot>`; rejecting them would defeat recovery below the token threshold. A distinct compaction model can have a much larger window than the main model, so the main window bounds the committed summary too.
+- **Per-chat latch cleared on model success, a committed compaction, or explicit history reset**: prevents background notifications or retries that append another user turn onto the same unrecovered history from looping endlessly. A plain `setHistory` replacement does not clear it, because microcompaction and hosted turn hydration take that path without removing the rejected call sequence.
 
 ## Constraints and risks
 
 - **Provider wording dependency**: Detection still relies on `isRepetitiveToolCallsError`, which matches DashScope's wording. If a provider changes wording, recovery does not trigger and the raw error surfaces unchanged.
 - **Short-history summary quality**: Because the folded working copy replaces raw tool calls with text, the summary model must follow the `<state_snapshot>` format accurately; existing empty-summary and truncation guards prevent invalid summaries from replacing history.
-- **Trade-off on folding granularity**: Folding all completed tool calls in the working copy removes structured tool-call framing from the summarizer input only (never from the live transcript), trading minor stylistic differences in summarizer input for guaranteed immunity against both adjacent and interleaved provider repetition guards.
+- **Trade-off on folding granularity**: Folding all completed tool calls in the working copy removes structured tool-call framing from the summarizer input only (never from the live transcript), which buys immunity against both adjacent and interleaved provider repetition guards. Collapsing only adjacent runs costs more summarizer input on interleaved loops than segment-wide signature grouping, but segment-wide grouping made two histories with different final results fold into identical text, so execution order wins.
 
 ## Validation plan and acceptance criteria
 

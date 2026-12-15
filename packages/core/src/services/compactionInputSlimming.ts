@@ -316,9 +316,9 @@ export interface SlimOptions {
   /**
    * When true, locally fold completed `functionCall`/`functionResponse` pairs
    * into plain text in the working copy before summarization (#20673).
-   * Repeated calls sharing the same canonical name and arguments are collapsed
-   * while preserving state changes, errors, the latest result, and any
-   * non-tool turns. Never mutates the input history.
+   * Adjacent repeated calls sharing the same canonical name and arguments are
+   * collapsed while preserving execution order, state changes, errors, the
+   * latest result, and any non-tool turns. Never mutates the input history.
    */
   foldCompletedToolCalls?: boolean;
 }
@@ -831,14 +831,23 @@ interface CompletedCallRecord {
 }
 
 /**
+ * One folded segment item, kept in execution order so narration and calls
+ * interleave the way they actually ran.
+ */
+type SegmentItem =
+  | { kind: 'narration'; lines: string[] }
+  | ({ kind: 'call' } & CompletedCallRecord);
+
+/**
  * Locally folds completed `functionCall`/`functionResponse` pairs into plain
  * text in a fresh working copy for compaction side-queries (#20673).
  *
- * Repeated calls with identical canonical `(name, args)` within a contiguous
- * tool-execution segment are collapsed into indexed runs while preserving
- * state changes, errors, the latest result, model narration, and non-tool
- * user turns. Unpaired calls/responses are left intact and the input array
- * is never mutated.
+ * Calls and narration are emitted in execution order, and only adjacent calls
+ * with identical canonical `(name, args)` collapse into an indexed run, so two
+ * segments that end on different tool results never fold into the same text.
+ * State changes, errors, the latest result, model narration, and non-tool
+ * user turns are preserved. Unpaired calls/responses are left intact and the
+ * input array is never mutated.
  */
 export function foldCompletedToolCallsForCompaction(history: Content[]): {
   foldedHistory: Content[];
@@ -914,58 +923,97 @@ export function foldCompletedToolCallsForCompaction(history: Content[]): {
     output.push({ role, parts: [...parts] });
   };
 
-  let narration: string[] = [];
-  let callsBySignature = new Map<
-    string,
-    Array<{ resultText: string; isError: boolean }>
-  >();
+  let segment: SegmentItem[] = [];
 
-  const flushSegment = () => {
-    if (narration.length === 0 && callsBySignature.size === 0) return;
-    const blocks: string[] = [];
-    if (narration.length > 0) {
-      blocks.push(narration.join('\n'));
+  const renderCallRun = (
+    signature: string,
+    entries: CompletedCallRecord[],
+    isLatestRun: boolean,
+  ): string => {
+    if (entries.length === 1) {
+      const only = entries[0]!;
+      return `[Completed tool call: ${signature}]${only.isError ? ' (error)' : ''} -> ${only.resultText}`;
     }
-    for (const [signature, entries] of callsBySignature) {
-      if (entries.length === 1) {
-        const only = entries[0]!;
-        blocks.push(
-          `[Completed tool call: ${signature}]${only.isError ? ' (error)' : ''} -> ${only.resultText}`,
-        );
+    const lines: string[] = [
+      `[Folded completed tool calls: ${signature} (${entries.length} calls)]`,
+    ];
+    let runStart = 0;
+    while (runStart < entries.length) {
+      const current = entries[runStart]!;
+      let runEnd = runStart;
+      while (
+        runEnd + 1 < entries.length &&
+        entries[runEnd + 1]!.resultText === current.resultText &&
+        entries[runEnd + 1]!.isError === current.isError
+      ) {
+        runEnd++;
+      }
+      const oneBasedStart = runStart + 1;
+      const oneBasedEnd = runEnd + 1;
+      const indexLabel =
+        oneBasedStart === oneBasedEnd
+          ? `#${oneBasedStart}`
+          : `#${oneBasedStart}-#${oneBasedEnd}`;
+      const tags: string[] = [];
+      if (current.isError) tags.push('error');
+      if (isLatestRun && oneBasedEnd === entries.length) tags.push('latest');
+      const tagSuffix = tags.length > 0 ? ` (${tags.join(', ')})` : '';
+      lines.push(`- ${indexLabel}${tagSuffix}: ${current.resultText}`);
+      runStart = runEnd + 1;
+    }
+    return lines.join('\n');
+  };
+
+  const pushSegmentItems = (items: SegmentItem[]) => {
+    for (const item of items) {
+      const last = segment.at(-1);
+      if (item.kind === 'narration' && last?.kind === 'narration') {
+        for (const line of item.lines) {
+          if (last.lines.at(-1) !== line) last.lines.push(line);
+        }
         continue;
       }
-      const lines: string[] = [
-        `[Folded completed tool calls: ${signature} (${entries.length} calls)]`,
-      ];
-      let runStart = 0;
-      while (runStart < entries.length) {
-        const current = entries[runStart]!;
-        let runEnd = runStart;
-        while (
-          runEnd + 1 < entries.length &&
-          entries[runEnd + 1]!.resultText === current.resultText &&
-          entries[runEnd + 1]!.isError === current.isError
-        ) {
-          runEnd++;
-        }
-        const oneBasedStart = runStart + 1;
-        const oneBasedEnd = runEnd + 1;
-        const indexLabel =
-          oneBasedStart === oneBasedEnd
-            ? `#${oneBasedStart}`
-            : `#${oneBasedStart}-#${oneBasedEnd}`;
-        const tags: string[] = [];
-        if (current.isError) tags.push('error');
-        if (oneBasedEnd === entries.length) tags.push('latest');
-        const tagSuffix = tags.length > 0 ? ` (${tags.join(', ')})` : '';
-        lines.push(`- ${indexLabel}${tagSuffix}: ${current.resultText}`);
-        runStart = runEnd + 1;
+      segment.push(item);
+    }
+  };
+
+  const flushSegment = () => {
+    if (segment.length === 0) return;
+    const lastRunEndBySignature = new Map<string, number>();
+    segment.forEach((item, index) => {
+      if (item.kind === 'call') {
+        lastRunEndBySignature.set(item.signature, index);
       }
-      blocks.push(lines.join('\n'));
+    });
+    const blocks: string[] = [];
+    let cursor = 0;
+    while (cursor < segment.length) {
+      const item = segment[cursor]!;
+      if (item.kind === 'narration') {
+        blocks.push(item.lines.join('\n'));
+        cursor++;
+        continue;
+      }
+      let runEnd = cursor;
+      while (runEnd + 1 < segment.length) {
+        const next = segment[runEnd + 1]!;
+        if (next.kind !== 'call' || next.signature !== item.signature) break;
+        runEnd++;
+      }
+      const entries = segment
+        .slice(cursor, runEnd + 1)
+        .map((call) => call as { kind: 'call' } & CompletedCallRecord);
+      blocks.push(
+        renderCallRun(
+          item.signature,
+          entries,
+          lastRunEndBySignature.get(item.signature) === runEnd,
+        ),
+      );
+      cursor = runEnd + 1;
     }
     pushMerged('model', [{ text: blocks.join('\n\n') }]);
-    narration = [];
-    callsBySignature = new Map();
+    segment = [];
   };
 
   for (let i = 0; i < history.length; i++) {
@@ -987,19 +1035,12 @@ export function foldCompletedToolCallsForCompaction(history: Content[]): {
       }
       const remainingParts: Part[] = [];
       const turnTexts: string[] = [];
+      const turnItems: SegmentItem[] = [];
       for (let p = 0; p < parts.length; p++) {
         const part = parts[p]!;
         const completed = completedCalls.get(`${i}:${p}`);
         if (completed) {
-          let list = callsBySignature.get(completed.signature);
-          if (!list) {
-            list = [];
-            callsBySignature.set(completed.signature, list);
-          }
-          list.push({
-            resultText: completed.resultText,
-            isError: completed.isError,
-          });
+          turnItems.push({ kind: 'call', ...completed });
           continue;
         }
         if (part.thought && !part.functionCall && !part.functionResponse) {
@@ -1012,12 +1053,21 @@ export function foldCompletedToolCallsForCompaction(history: Content[]): {
           !part.functionResponse
         ) {
           const trimmed = part.text.trim();
-          if (trimmed.length > 0) turnTexts.push(trimmed);
+          if (trimmed.length > 0) {
+            turnTexts.push(trimmed);
+            turnItems.push({ kind: 'narration', lines: [trimmed] });
+          }
           continue;
         }
         remainingParts.push(part);
       }
       if (remainingParts.length > 0) {
+        pushSegmentItems(
+          turnItems.filter(
+            (item): item is { kind: 'call' } & CompletedCallRecord =>
+              item.kind === 'call',
+          ),
+        );
         flushSegment();
         const preserved: Part[] = [
           ...turnTexts.map((text) => ({ text })),
@@ -1025,11 +1075,7 @@ export function foldCompletedToolCallsForCompaction(history: Content[]): {
         ];
         pushMerged(entry.role, preserved);
       } else {
-        for (const text of turnTexts) {
-          if (narration[narration.length - 1] !== text) {
-            narration.push(text);
-          }
-        }
+        pushSegmentItems(turnItems);
       }
     } else {
       const remainingParts: Part[] = [];
