@@ -230,6 +230,23 @@ describe('HistorySearchPanel', () => {
     },
   );
 
+  it('identifies pinned touch results when search hides section headers', () => {
+    mount({
+      isMobile: true,
+      searchQuery: 'deploy',
+      searchMatches: ['deploy staging', 'deploy prod'],
+      searchItems: ['deploy staging', 'deploy prod'].map((text, index) => ({
+        item: { text, count: 1, lastUsedAt: 1, pinned: index === 0 },
+        section: 'search',
+      })),
+    });
+    const pins = container!.querySelectorAll(
+      '[role="img"][aria-label="Pinned"]',
+    );
+    expect(pins).toHaveLength(1);
+    expect(pins[0].closest('button')?.textContent).toContain('deploy staging');
+  });
+
   it('keeps mobile send visible and confirms removal under More', () => {
     const searchItems: RankedInputHistoryMatch[] = [
       {
@@ -309,6 +326,10 @@ describe('HistorySearchPanel', () => {
     const confirm = container!.querySelector<HTMLButtonElement>(
       '[data-web-shell-history-delete-confirm]',
     )!;
+    expect(
+      document.getElementById(confirm.getAttribute('aria-describedby') ?? '')
+        ?.textContent,
+    ).toBe('deploy staging');
     act(() => confirm.click());
     expect(props.onDelete).toHaveBeenCalledWith('deploy staging');
     expect(

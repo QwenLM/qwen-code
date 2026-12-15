@@ -237,6 +237,13 @@ export function HistorySearchPanel({
                       {isActive ? '›' : ''}
                     </span>
                     <span id={textId} className={styles.searchResultText}>
+                      {isMobile && isPinned && !showSectionHeaders && (
+                        <PinIcon
+                          role="img"
+                          aria-label={t('editor.historySection.pinned')}
+                          className="inline-block me-1 size-3 align-middle"
+                        />
+                      )}
                       {entry.item.text}
                     </span>
                     {entry.item.count >= FREQUENT_INPUT_HISTORY_MIN_COUNT && (
@@ -368,6 +375,7 @@ export function HistorySearchPanel({
                           type="button"
                           className={`${styles.mobileActionBtn} ${styles.mobileActionConfirm}`}
                           data-web-shell-history-delete-confirm
+                          aria-describedby={textId}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => {
                             onDelete?.(entry.item.text);
