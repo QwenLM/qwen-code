@@ -310,7 +310,7 @@ describe('Hosted real-process gates', () => {
     expect(download.with.name).toBe('unit-test-tree');
     expect(
       job.steps.find((step) => step.name === 'Unpack the built tree').run,
-    ).toContain('unit-test-tree.tgz');
+    ).toContain('unit-test-tree.tar.xz');
     expect(
       ci.jobs.test_build.steps.find((step) => step.name === 'Build').run,
     ).toBe('node scripts/ci-build-cache.mjs build .qwen-build-cache');
