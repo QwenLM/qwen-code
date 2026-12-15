@@ -87,7 +87,9 @@ class ManagedLocalH2MigrationTest {
         factory.freshManagedSchema(reopened).migrate(flyway);
         ManagedSchema.validate(reopened);
         assertThat(new JdbcTemplate(reopened).queryForObject(
-                "SELECT COUNT(*) FROM ma_session WHERE external_package_child_proof_json IS NULL",
+                "SELECT COUNT(*) FROM ma_recovery_image", Integer.class)).isZero();
+        assertThat(new JdbcTemplate(reopened).queryForObject(
+                "SELECT COUNT(*) FROM ma_session WHERE session_id = 'sess-v1' AND external_package_child_proof_json IS NULL",
                 Integer.class)).isEqualTo(1);
     }
 
