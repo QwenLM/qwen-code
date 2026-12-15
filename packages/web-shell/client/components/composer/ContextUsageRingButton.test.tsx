@@ -29,6 +29,20 @@ function declarationsFor(
   return merged;
 }
 
+function topLevelDeclarationsFor(
+  sheet: postcss.Root,
+  selector: string,
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  sheet.walkRules((rule) => {
+    if (rule.parent !== sheet || !rule.selectors.includes(selector)) return;
+    rule.walkDecls((decl) => {
+      merged[decl.prop] = decl.value;
+    });
+  });
+  return merged;
+}
+
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
 
@@ -167,6 +181,9 @@ describe('ContextUsageRingButton', () => {
     );
     const sheet = postcss.parse(css);
     const reduceMotion = 'prefers-reduced-motion: reduce';
+    expect(
+      topLevelDeclarationsFor(sheet, '.contextRingSpinner')['animation'],
+    ).toContain('contextRingSpin');
     expect(
       declarationsFor(sheet, reduceMotion, '.contextRingSpinner')['animation'],
     ).toBe('none');
