@@ -223,9 +223,10 @@ interface SessionPrHeaderStatusProps {
   standalone?: boolean;
   readOnly?: boolean;
   capabilityFeatures?: readonly string[];
-  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
   onOpen: () => void;
+  /** Absent on hosts that cannot force a daemon-side PR re-read. */
+  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
   onSendSyncFollowUp?: (
     targetSessionId: string,
