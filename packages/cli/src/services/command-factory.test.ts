@@ -17,11 +17,23 @@ const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  readPathFromWorkspace: mocks.read,
-  checkCommandPermissions: mocks.permissions,
-}));
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { checkArgumentSafety, escapeShellArg, getShellConfiguration } =
+    await import('@qwen-code/qwen-code-core/utils/shell-utils.js');
+  return {
+    ...(await import('@qwen-code/qwen-code-core/config/approval-mode.js')),
+    checkArgumentSafety,
+    escapeShellArg,
+    getShellConfiguration,
+    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
+    ...(await import('@qwen-code/qwen-code-core/utils/partUtils.js')),
+    ...(await import(
+      '@qwen-code/qwen-code-core/services/shellExecutionService.js'
+    )),
+    readPathFromWorkspace: mocks.read,
+    checkCommandPermissions: mocks.permissions,
+  };
+});
 vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: mocks.execute,
 }));
