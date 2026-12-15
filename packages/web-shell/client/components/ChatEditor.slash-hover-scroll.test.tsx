@@ -363,4 +363,69 @@ describe('ChatEditor slash hover scroll', () => {
     renderEditor(root, portalRoot, editorProps);
     expect(detail()).toBeNull();
   });
+
+  it('re-derives the kept card payload when a rebuild changes the row content', () => {
+    const hovered = 'suite:rust:chat';
+    const item = (detail: string) => ({
+      id: hovered,
+      label: `/${hovered}`,
+      apply: `/${hovered} `,
+      detail,
+      category: 'skill' as const,
+    });
+    const menu = (detail: string): SlashMenuState => ({
+      kind: 'command',
+      from: 0,
+      to: 1,
+      query: '',
+      selectedIndex: 0,
+      items: [item(detail)],
+    });
+    const props = (
+      description: string,
+      extensionName?: string,
+      source = 'plugin-command',
+    ) => ({
+      commands: [{ name: hovered, description, source }],
+      skills: [
+        {
+          name: hovered,
+          description,
+          ...(extensionName ? { extensionName } : {}),
+        },
+      ],
+    });
+    const container = document.createElement('div');
+    container.dataset.webShellRoot = '';
+    const portalRoot = document.createElement('div');
+    portalRoot.dataset.webShellPortalRoot = '';
+    document.body.append(container, portalRoot);
+    const root = createRoot(container);
+    mounted.push({ root, container, portalRoot });
+    composerCoreState.slashMenu = menu('Original description');
+    renderEditor(root, portalRoot, props('Original description', 'suite'));
+    const card = () => document.querySelector('[data-web-shell-slash-detail]');
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-slash-menu] [role="option"]',
+        )!
+        .dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    expect(card()?.textContent).toContain('Original description');
+
+    // The row keeps its command and its position, but the catalog rewrote the
+    // text: the card must not keep the pre-rebuild snapshot.
+    composerCoreState.slashMenu = menu('Refreshed description');
+    renderEditor(root, portalRoot, props('Refreshed description', 'suite'));
+    expect(card()?.textContent).toContain('Refreshed description');
+    expect(card()?.textContent).not.toContain('Original description');
+
+    // Nothing left to explain — no description, and no extension derivable
+    // from either the skill entry or a plugin-style command name: the card
+    // closes instead of showing an empty box.
+    composerCoreState.slashMenu = menu('');
+    renderEditor(root, portalRoot, props('', undefined, 'skill-dir-command'));
+    expect(card()).toBeNull();
+  });
 });

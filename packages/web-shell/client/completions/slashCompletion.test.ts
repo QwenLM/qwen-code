@@ -453,6 +453,36 @@ describe('getSlashCommandArgumentHint progressive skill hints', () => {
 });
 
 describe('getSlashCommandCompletionResult', () => {
+  it('ranks equal-scoring query matches by name so re-sourcing cannot move rows', () => {
+    const skill = (name: string): CommandInfo => ({
+      name,
+      description: 'Published Skill',
+      source: 'skill',
+    });
+    const ids = (commands: CommandInfo[]) =>
+      getSlashCommandCompletionResult('/d', 2, commands, [])?.items.map(
+        (item) => item.id,
+      );
+    // Same Skill set, two source orders: the session catalog sends daemon
+    // order, the workspace snapshot that replaces it mid-menu sends name order.
+    const sessionOrder = [
+      skill('docs-update-from-diff'),
+      skill('deflake'),
+      skill('docs-audit-and-refresh'),
+    ];
+    const workspaceOrder = [
+      skill('deflake'),
+      skill('docs-audit-and-refresh'),
+      skill('docs-update-from-diff'),
+    ];
+    expect(ids(sessionOrder)).toEqual([
+      'deflake',
+      'docs-audit-and-refresh',
+      'docs-update-from-diff',
+    ]);
+    expect(ids(workspaceOrder)).toEqual(ids(sessionOrder));
+  });
+
   it('ranks browsing Skills by name so re-sourcing the catalog cannot move rows', () => {
     const skill = (name: string): CommandInfo => ({
       name,

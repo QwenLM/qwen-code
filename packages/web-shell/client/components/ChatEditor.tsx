@@ -1691,11 +1691,33 @@ function SlashCommandPanel({
     });
   }, [menu.items, menu.selectedIndex, mobile]);
 
-  // A rebuild is not the pointer leaving: keep the detail if its row survives.
+  // A rebuild is not the pointer leaving: keep the card while its row survives,
+  // and re-derive its payload from the current item so it cannot keep showing
+  // the description or extension the row had before the rebuild.
   useEffect(() => {
-    if (!itemRefs.current.includes(hoverAnchorRef.current))
-      setHoverDetail(null);
-  }, [menu.items]);
+    const item = menu.items[itemRefs.current.indexOf(hoverAnchorRef.current)];
+    const display = item
+      ? resolveSlashItemDisplay(item, menu.kind, commandsByName, skillsByName)
+      : undefined;
+    const detail = item?.detail?.trim() ? item.detail : undefined;
+    setHoverDetail((current) => {
+      if (!display || stacked || (!detail && !display.extensionName))
+        return null;
+      if (!current) return current;
+      if (
+        current.label === display.detailLabel &&
+        current.extensionName === display.extensionName &&
+        current.detail === detail
+      )
+        return current;
+      return {
+        ...current,
+        label: display.detailLabel,
+        extensionName: display.extensionName,
+        detail,
+      };
+    });
+  }, [menu.items, menu.kind, commandsByName, skillsByName, stacked]);
 
   useLayoutEffect(() => {
     setCollisionBoundary(
