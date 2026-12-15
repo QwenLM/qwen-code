@@ -473,6 +473,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
     ],
     [
+      './client/components/messages/live-command-messages.ts',
+      './client/components/messages/live-command-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/tasks/task-observability-messages.ts',
       './client/components/tasks/task-observability-messages.transcript-stub.ts',
     ],

@@ -1,0 +1,209 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ACPToolCall } from '../../adapters/types';
+import { getTranslator, I18nProvider, loadLanguage } from '../../i18n';
+import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import { ToolGroup } from './ToolGroup';
+
+const shell: ACPToolCall = {
+  callId: 'build',
+  status: 'in_progress',
+  toolName: 'run_shell_command',
+  startTime: 1000,
+  args: {
+    description: 'Build project',
+    command: 'TOKEN=secret npm run build -- --token=hidden',
+  },
+};
+const wait: ACPToolCall = {
+  ...shell,
+  callId: 'wait',
+  toolName: 'Bash',
+  startTime: 6000,
+  args: {
+    command: 'sleep 6 # intentional-sleep: secret',
+    description: 'Allow sync',
+  },
+};
+let container: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10000);
+  container = document.createElement('div');
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  vi.useRealTimers();
+});
+function render(...tools: ACPToolCall[]) {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ToolGroup tools={tools} />
+      </I18nProvider>,
+    ),
+  );
+  return container.querySelector('button')!;
+}
+
+it('shows the command and description without assignment values or argument tails', () => {
+  const button = render(shell);
+  expect(button.textContent).toContain('Build project');
+  expect(button.querySelector('code bdi[dir=ltr]')?.textContent).toBe(
+    'npm run build',
+  );
+  expect(button.outerHTML).not.toMatch(/secret|token=hidden/);
+  expect(button.querySelector('time')?.textContent).toBe('0:09');
+  act(() => button.click());
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  expect(button.querySelector('time')).toBeNull();
+  act(() => button.click());
+  expect(button.querySelector('time')).not.toBeNull();
+});
+
+it('shares a clock, keeps Waiting at zero and removes rows only on status updates', () => {
+  const button = render(shell, wait);
+  const times = () =>
+    Array.from(button.querySelectorAll('time'), (el) => el.textContent);
+  expect(times()).toEqual(['0:09', '0:04']);
+  expect(button.textContent).toContain('Waiting');
+  expect(button.textContent).toContain('Allow sync');
+  expect(button.textContent).toContain('sleep 6');
+  expect(button.textContent).not.toContain('secret');
+  expect(button.textContent).toContain('0:02 left');
+  expect(vi.getTimerCount()).toBe(1);
+  act(() => {
+    vi.advanceTimersByTime(3000);
+  });
+  expect(times()).toEqual(['0:12', '0:07']);
+  expect(button.textContent).toContain('Waiting');
+  expect(button.textContent).toContain('0:00 left');
+  const done = { ...wait, status: 'completed' as const };
+  expect(render(shell, done).textContent).not.toContain('Waiting');
+  expect(times()).toEqual(['0:12']);
+  expect(
+    render({ ...shell, status: 'failed' }, done).querySelector('time'),
+  ).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([
+  'sleep 5 && npm test',
+  'sleep 5; git status',
+  'sleep 5 | cat',
+  'sleep 5 &',
+  'sleep 5 # intentional-sleep\necho ok',
+  'sleep $TIME',
+  'sleep 1 2',
+  'sleep 5#not-comment',
+  'echo sleep 5',
+  'SLEEP 3',
+  'sleep 4 > out',
+  'sleep 5\ntrue',
+])('keeps %s running', (command) => {
+  const button = render({ ...shell, args: { command } });
+  expect(button.textContent).toContain('Running');
+  expect(button.textContent).not.toMatch(/Waiting|left/);
+});
+
+it.each([
+  ['git status --short', 'git status'],
+  ['git; diff private', 'git'],
+  ['npm run | build', 'npm'],
+  ['curl https://private:token@example.invalid', 'curl'],
+  ['node -e "private"', 'node'],
+  ['TOKEN="private text" yarn build', 'Shell'],
+])('limits the core of %s to %s', (command, core) => {
+  const button = render({ ...shell, args: { command } });
+  expect(button.querySelector('code')?.textContent).toBe(core);
+  expect(button.outerHTML).not.toContain('private');
+});
+
+it('rounds remaining fractions up, but does not invent a start time', () => {
+  expect(
+    render({ ...wait, args: { command: ' sleep 1.01m ' } }).textContent,
+  ).toContain('0:57 left');
+  const button = render({ ...wait, startTime: undefined });
+  expect(button.textContent).toContain('Waiting');
+  expect(button.textContent).not.toContain('left');
+  expect(button.querySelector('time')).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('preserves mixed tools, pending approval and background launchers', () => {
+  const mixed = render(wait, {
+    ...shell,
+    toolName: 'ReadFile',
+    args: { file_path: 'index.ts' },
+  });
+  expect(mixed.textContent).toContain('index.ts');
+  expect(mixed.textContent).not.toContain('Waiting');
+  expect(render({ ...wait, status: 'pending' }).textContent).not.toContain(
+    'Waiting',
+  );
+  expect(
+    render({ ...wait, args: { ...wait.args, is_background: true } })
+      .textContent,
+  ).not.toContain('Waiting');
+  act(() =>
+    root.render(
+      <ToolGroup
+        tools={[wait]}
+        pendingApproval={{
+          id: 'permission',
+          toolCallId: wait.callId,
+          content: [],
+          options: [],
+        }}
+      />,
+    ),
+  );
+  expect(container.querySelector('time')).toBeNull();
+  expect(container.textContent).toContain('sleep 6');
+});
+
+it.each(['readonly', 'document'] as const)(
+  'does not add live rows to %s',
+  (mode) => {
+    act(() =>
+      root.render(
+        <TranscriptRenderModeProvider value={mode}>
+          <ToolGroup tools={[wait]} />
+        </TranscriptRenderModeProvider>,
+      ),
+    );
+    expect(container.querySelector('button')?.textContent).toContain(
+      'Allow sync',
+    );
+    expect(container.querySelector('button time')).toBeNull();
+  },
+);
+
+it.each([
+  ['en', 'Running', 'Waiting', '0:02 left'],
+  ['zh-CN', '正在执行', '等待中', '剩余 0:02'],
+  ['zh-TW', '正在執行', '等待中', '剩餘 0:02'],
+  ['ru', 'Выполняется', 'Ожидание', 'Осталось 0:02'],
+  ['ar', 'قيد التنفيذ', 'قيد الانتظار', 'المتبقي 0:02'],
+] as const)(
+  'renders the %s catalog',
+  async (language, running, waiting, remaining) => {
+    await loadLanguage(language);
+    expect(getTranslator(language)('runningCommands.live.running')).toBe(
+      running,
+    );
+    act(() =>
+      root.render(
+        <I18nProvider language={language}>
+          <ToolGroup tools={[wait]} />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toContain(waiting);
+    expect(container.textContent).toContain(remaining);
+  },
+);
