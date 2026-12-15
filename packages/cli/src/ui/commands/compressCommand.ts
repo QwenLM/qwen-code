@@ -123,6 +123,7 @@ export const compressCommand: SlashCommand = {
                 ? getCompressionFailureStatusText({
                     compressionStatus: compressed.compressionStatus,
                     originalTokenCount: compressed.originalTokenCount,
+                    apiErrorDetail: compressed.apiErrorDetail,
                   })
                 : t('Failed to compress chat history.'),
             };
@@ -200,6 +201,7 @@ export const compressCommand: SlashCommand = {
             ? getCompressionFailureStatusText({
                 compressionStatus: compressed.compressionStatus,
                 originalTokenCount: compressed.originalTokenCount,
+                apiErrorDetail: compressed.apiErrorDetail,
               })
             : t('Failed to compress chat history.'),
         };
@@ -218,6 +220,9 @@ export const compressCommand: SlashCommand = {
               originalTokenCountIsEstimated:
                 compressed.originalTokenCountIsEstimated,
               newTokenCountIsEstimated: compressed.newTokenCountIsEstimated,
+              ...(compressed.apiErrorDetail
+                ? { apiErrorDetail: compressed.apiErrorDetail }
+                : {}),
             },
           } as HistoryItemCompression,
           Date.now(),

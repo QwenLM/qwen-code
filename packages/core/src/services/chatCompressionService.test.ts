@@ -16,6 +16,7 @@ import {
   computeCompactionOutputBudget,
   computeThresholds,
   isBelowCompactionWarn,
+  MANUAL_COMPACTION_MAX_ATTEMPTS,
   MAX_CONSECUTIVE_FAILURES,
   MAX_HOOK_INSTRUCTIONS_CHARS,
   MIN_COMPACTION_OUTPUT_TOKENS,
@@ -813,16 +814,40 @@ describe('ChatCompressionService', () => {
 
     // Thinking is intentionally disabled (per-provider budget semantics are
     // inconsistent) and the output is hard-capped by COMPACT_MAX_OUTPUT_TOKENS
-    // so subsequent threshold math has a predictable reserve. maxAttempts=1
-    // keeps the call best-effort (next turn re-triggers on failure).
+    // so subsequent threshold math has a predictable reserve. Manual /compress
+    // gets bounded retries so transient throttling (429/5xx) can recover.
     expect(generateText).toHaveBeenCalledWith(
       expect.objectContaining({
         model: 'compaction-model-v1',
-        maxAttempts: 1,
+        maxAttempts: MANUAL_COMPACTION_MAX_ATTEMPTS,
+        boundedRetries: true,
         config: expect.objectContaining({
           thinkingConfig: { includeThoughts: false },
           maxOutputTokens: 20_000,
         }),
+      }),
+    );
+  });
+
+  it('keeps auto and reactive compactions single-attempt and bounded', async () => {
+    vi.mocked(mockConfig.getCompactionModel).mockReturnValue(
+      'compaction-model-v1',
+    );
+    const autoGenerateText = arrangeAuto();
+    await run();
+    expect(autoGenerateText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxAttempts: 1,
+        boundedRetries: true,
+      }),
+    );
+
+    const reactiveGenerateText = arrangeForced();
+    await run({ force: true, trigger: 'auto' });
+    expect(reactiveGenerateText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxAttempts: 1,
+        boundedRetries: true,
       }),
     );
   });
@@ -1326,11 +1351,67 @@ describe('ChatCompressionService', () => {
         CompressionStatus.COMPRESSION_FAILED_API_ERROR,
       );
       expect(result.info.newTokenCount).toBe(100);
+      expect(result.info.apiErrorDetail).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining('compression side-query failed'),
       );
       expect(mockFirePostCompactEvent).not.toHaveBeenCalled();
     });
+
+    it.each([
+      {
+        label: 'wrapped HTTP 429 rate-limit error',
+        error: new Error(
+          'Failed to generate text content (compress-1): 429 Too many requests secret-token-xyz',
+          {
+            cause: Object.assign(
+              new Error('429 Too many requests secret-token-xyz'),
+              { status: 429 },
+            ),
+          },
+        ),
+        expectedDetail: 'HTTP 429 (rate-limit)',
+      },
+      {
+        label: 'HTTP 502 server error',
+        error: Object.assign(new Error('502 Bad Gateway'), { status: 502 }),
+        expectedDetail: 'HTTP 502 (server-error)',
+      },
+      {
+        label: 'HTTP 401 auth error',
+        error: Object.assign(new Error('401 Invalid API key sk-secret'), {
+          status: 401,
+        }),
+        expectedDetail: 'HTTP 401 (auth-error)',
+      },
+      {
+        label: 'wrapped ETIMEDOUT transport error',
+        error: new Error('Failed to generate text content: fetch failed', {
+          cause: new TypeError('fetch failed', {
+            cause: Object.assign(new Error('connect ETIMEDOUT'), {
+              code: 'ETIMEDOUT',
+            }),
+          }),
+        }),
+        expectedDetail: 'ETIMEDOUT',
+      },
+    ])(
+      'attaches allowlisted apiErrorDetail for $label without leaking upstream prose',
+      async ({ error, expectedDetail }) => {
+        arrange(msgs(), 100);
+        stubLogger();
+        vi.spyOn(sideQueryModule, 'runSideQuery').mockRejectedValue(error);
+
+        const result = await run({ force: true });
+
+        expectNoNewHistory(
+          result,
+          CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        );
+        expect(result.info.apiErrorDetail).toBe(expectedDetail);
+        expect(result.info.apiErrorDetail).not.toContain('secret');
+      },
+    );
 
     it('should rethrow aborts from the compression side-query', async () => {
       arrange(msgs(), 100);
@@ -2052,6 +2133,48 @@ describe('ChatCompressionService.compress cache sharing', () => {
     await run();
 
     expect(coldSpy).toHaveBeenCalledTimes(1);
+    expect(generateText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxAttempts: MANUAL_COMPACTION_MAX_ATTEMPTS,
+        boundedRetries: true,
+        promptCacheSharing: true,
+      }),
+    );
+    expect(coldSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        maxAttempts: MANUAL_COMPACTION_MAX_ATTEMPTS,
+        boundedRetries: true,
+      }),
+    );
+  });
+
+  it('caps the manual cold fallback to one attempt when cache-sharing already exhausted transient retries', async () => {
+    const { generateText, run } = makeFixture();
+    generateText.mockRejectedValue(
+      new Error('Failed to generate text content: 429', {
+        cause: Object.assign(new Error('429 Too many requests'), {
+          status: 429,
+        }),
+      }),
+    );
+    const coldSpy = spyCold();
+
+    await run();
+
+    expect(generateText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxAttempts: MANUAL_COMPACTION_MAX_ATTEMPTS,
+        boundedRetries: true,
+      }),
+    );
+    expect(coldSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        maxAttempts: 1,
+        boundedRetries: true,
+      }),
+    );
   });
 
   it('slims media only after the cache-sharing request fails', async () => {

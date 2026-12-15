@@ -25,14 +25,20 @@ export interface CompactionViewProps {
   originalTokenCount: number | null;
   newTokenCount: number | null;
   compressionStatus: CompressionStatus | null;
+  apiErrorDetail?: string;
 }
 
 const COMPRESSION_NOT_BENEFICIAL_TOKEN_LIMIT = 50000;
 
 /** Parity of CompressionMessage.getCompressionText. */
 export function compactionText(props: CompactionViewProps): string {
-  const { isPending, originalTokenCount, newTokenCount, compressionStatus } =
-    props;
+  const {
+    isPending,
+    originalTokenCount,
+    newTokenCount,
+    compressionStatus,
+    apiErrorDetail,
+  } = props;
   const originalTokens = originalTokenCount ?? 0;
   const newTokens = newTokenCount ?? 0;
 
@@ -69,7 +75,14 @@ export function compactionText(props: CompactionViewProps): string {
         'Could not compress chat history because the compression summary was truncated.',
       );
     case CompressionStatus.COMPRESSION_FAILED_API_ERROR:
-      return t('Could not compress chat history due to an API error.');
+      return apiErrorDetail
+        ? t(
+            'Could not compress chat history due to an API error: {{detail}}.',
+            {
+              detail: apiErrorDetail,
+            },
+          )
+        : t('Could not compress chat history due to an API error.');
     case CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE:
       return t(
         'Could not compress chat history because it is too large for the context window.',

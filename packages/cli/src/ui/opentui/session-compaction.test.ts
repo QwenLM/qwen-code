@@ -130,6 +130,17 @@ describe('session-compaction texts (CompressionMessage parity)', () => {
         }),
       ),
     ).toBe('Could not compress chat history due to an API error.');
+
+    expect(
+      compactionText(
+        props({
+          compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+          apiErrorDetail: 'HTTP 429 (rate-limit)',
+        }),
+      ),
+    ).toBe(
+      'Could not compress chat history due to an API error: HTTP 429 (rate-limit).',
+    );
   });
 
   it('reports the input-too-large failure (#9455)', () => {

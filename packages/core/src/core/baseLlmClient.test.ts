@@ -610,6 +610,19 @@ describe('BaseLlmClient', () => {
         authType: AuthType.USE_OPENAI,
       });
 
+    it('keeps explicitly bounded text requests out of persistent retries', async () => {
+      vi.mocked(isUnattendedMode).mockReturnValue(true);
+      try {
+        await summarize({ maxAttempts: 3, boundedRetries: true });
+        expectRetriedWith({ maxAttempts: 3, persistentMode: false });
+        vi.mocked(retryWithBackoff).mockClear();
+        await summarize({ maxAttempts: 3 });
+        expectRetriedWith({ maxAttempts: 3, persistentMode: true });
+      } finally {
+        vi.mocked(isUnattendedMode).mockReturnValue(false);
+      }
+    });
+
     it('routes through generateContentStream, concatenates deltas, trims once, and captures final-chunk usage', async () => {
       const usage = {
         promptTokenCount: 11,

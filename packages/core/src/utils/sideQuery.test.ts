@@ -499,7 +499,7 @@ describe('runSideQuery', () => {
       expect(callArg.systemInstruction).toBeUndefined();
     });
 
-    it('forwards maxAttempts when provided, omits it otherwise', async () => {
+    it('forwards maxAttempts and boundedRetries when provided, omits them otherwise', async () => {
       mockTextResult('ok');
       const baseOptions = {
         purpose: 'p',
@@ -507,9 +507,13 @@ describe('runSideQuery', () => {
         abortSignal: abortController.signal,
       };
 
-      await runSideQuery(mockConfig, { ...baseOptions, maxAttempts: 1 });
+      await runSideQuery(mockConfig, {
+        ...baseOptions,
+        maxAttempts: 1,
+        boundedRetries: true,
+      });
       expect(mockBaseLlmClient.generateText).toHaveBeenLastCalledWith(
-        expect.objectContaining({ maxAttempts: 1 }),
+        expect.objectContaining({ maxAttempts: 1, boundedRetries: true }),
       );
 
       await runSideQuery(mockConfig, baseOptions);
@@ -518,6 +522,7 @@ describe('runSideQuery', () => {
         .mock.calls.at(-1)?.[0];
       expect(lastCall).toBeDefined();
       expect(lastCall as object).not.toHaveProperty('maxAttempts');
+      expect(lastCall as object).not.toHaveProperty('boundedRetries');
     });
 
     it('propagates rejections from generateText', async () => {

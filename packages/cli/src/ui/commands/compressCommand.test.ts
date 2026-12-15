@@ -242,6 +242,72 @@ describe('compressCommand', () => {
     ]);
   });
 
+  it('includes apiErrorDetail in interactive, non-interactive, and ACP failure outputs', async () => {
+    const failedResult: ChatCompressionInfo = {
+      originalTokenCount: 100000,
+      newTokenCount: 100000,
+      compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+      apiErrorDetail: 'HTTP 429 (rate-limit)',
+    };
+    mockTryCompressChat.mockResolvedValue(failedResult);
+
+    // Interactive mode preserves apiErrorDetail on the compression history item.
+    await compressCommand.action!(context, '');
+    expect(context.ui.addItem).toHaveBeenCalledWith(
+      {
+        type: MessageType.COMPRESSION,
+        compression: {
+          isPending: false,
+          compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+          originalTokenCount: 100000,
+          newTokenCount: 100000,
+          compressionKind: 'summarize',
+          apiErrorDetail: 'HTTP 429 (rate-limit)',
+        },
+      },
+      expect.any(Number),
+    );
+
+    // Non-interactive mode surfaces the detail in the returned error message.
+    const nonInteractiveCtx = createMockCommandContext({
+      executionMode: 'non_interactive',
+      services: context.services,
+    });
+    await expect(
+      compressCommand.action!(nonInteractiveCtx, ''),
+    ).resolves.toEqual({
+      type: 'message',
+      messageType: 'error',
+      content:
+        'Could not compress chat history due to an API error: HTTP 429 (rate-limit).',
+    });
+
+    // ACP mode yields the detailed error text so daemon/Web Shell display it.
+    const acpCtx = createMockCommandContext({
+      executionMode: 'acp',
+      services: context.services,
+    });
+    const acpResult = await compressCommand.action!(acpCtx, '');
+    const acpMessages = [];
+    if (acpResult?.type === 'stream_messages') {
+      for await (const message of acpResult.messages) {
+        acpMessages.push(message);
+      }
+    }
+    expect(acpMessages).toEqual([
+      {
+        messageType: 'info',
+        content: 'Compressing context...',
+        contextCompression: { phase: 'progress' },
+      },
+      {
+        messageType: 'error',
+        content:
+          'Could not compress chat history due to an API error: HTTP 429 (rate-limit).',
+      },
+    ]);
+  });
+
   it('carries the ACP truncation notice on its own key', async () => {
     const long = 'x'.repeat(3000);
     const ctx = createMockCommandContext({

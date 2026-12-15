@@ -369,6 +369,7 @@ export interface GenerateTextOptions {
    * The maximum number of attempts for the request.
    */
   maxAttempts?: number;
+  boundedRetries?: boolean;
   /**
    * Stream the response instead of awaiting the whole non-streaming body.
    * Defaults to `false` (unchanged non-streaming behavior). Opt in to keep the
@@ -794,7 +795,7 @@ export class BaseLlmClient {
         ...(isolatedRequest && { singleAttempt: true }),
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
-        persistentMode: isUnattendedMode(),
+        persistentMode: options.boundedRetries ? false : isUnattendedMode(),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(

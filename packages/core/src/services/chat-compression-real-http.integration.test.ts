@@ -139,6 +139,7 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
     model: string;
     contextWindowSize: number;
     extraBody?: Record<string, unknown>;
+    maxRetries?: number;
   }): { config: Config; service: ChatCompressionService } {
     const contentGeneratorConfig: ContentGeneratorConfig = {
       model: params.model,
@@ -147,6 +148,9 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
       authType: AuthType.USE_OPENAI,
       contextWindowSize: params.contextWindowSize,
       ...(params.extraBody ? { extra_body: params.extraBody } : {}),
+      ...(params.maxRetries !== undefined
+        ? { maxRetries: params.maxRetries }
+        : {}),
     };
 
     const runtime: {
@@ -704,6 +708,118 @@ describe('ChatCompressionService real local HTTP/SSE integration', () => {
     expect(result.newHistory).toBeNull();
     expect(result.info.compressionStatus).toBe(
       CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
+    );
+  });
+
+  it('retries manual compaction on real HTTP 429 and recovers on the next attempt', async () => {
+    const model = 'custom-rate-limited-model';
+    const { baseUrl, requests } = await startMockGateway(
+      (_req, res, attempt) => {
+        if (attempt === 0) {
+          res.writeHead(429, {
+            'Content-Type': 'application/json',
+            'Retry-After': '1',
+          });
+          res.end(
+            JSON.stringify({
+              error: {
+                message:
+                  'An error occurred in model serving: [Too many requests.]',
+                type: 'rate_limit_error',
+              },
+            }),
+          );
+          return;
+        }
+        writeSse(res, [
+          sseDeltaChunk(model, {
+            role: 'assistant',
+            content:
+              '<state_snapshot>\n<overall_goal>recovered after 429</overall_goal>\n</state_snapshot>',
+          }),
+          sseUsageChunk(model, {
+            prompt_tokens: 1_800,
+            completion_tokens: 40,
+            total_tokens: 1_840,
+          }),
+        ]);
+      },
+    );
+
+    const { config, service } = createRealRuntime({
+      baseUrl,
+      model,
+      contextWindowSize: 65_536,
+      // Disable OpenAI SDK internal retries so the retry is exercised by
+      // ChatCompressionService -> BaseLlmClient -> retryWithBackoff.
+      maxRetries: 0,
+    });
+
+    const result = await service.compress(
+      createFakeChat([
+        { role: 'user', parts: [{ text: 'summarize this session' }] },
+        { role: 'model', parts: [{ text: 'working on it' }] },
+      ]),
+      {
+        promptId: 'real-http-manual-429-retry',
+        force: true,
+        config,
+        consecutiveFailures: 0,
+        originalTokenCount: 2_000,
+        signal: new AbortController().signal,
+      },
+    );
+
+    expect(requests).toHaveLength(2);
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(JSON.stringify(result.newHistory)).toContain('recovered after 429');
+  });
+
+  it('keeps auto compaction single-attempt on real HTTP 429 and surfaces allowlisted apiErrorDetail', async () => {
+    const model = 'custom-rate-limited-auto-model';
+    const { baseUrl, requests } = await startMockGateway((_req, res) => {
+      res.writeHead(429, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: {
+            message: 'Too many requests upstream-raw-secret-body',
+            type: 'rate_limit_error',
+          },
+        }),
+      );
+    });
+
+    const { config, service } = createRealRuntime({
+      baseUrl,
+      model,
+      contextWindowSize: 65_536,
+      maxRetries: 0,
+    });
+
+    const result = await service.compress(
+      createFakeChat([
+        { role: 'user', parts: [{ text: 'summarize this session' }] },
+        { role: 'model', parts: [{ text: 'working on it' }] },
+      ]),
+      {
+        promptId: 'real-http-auto-429-detail',
+        force: true,
+        trigger: 'auto',
+        config,
+        consecutiveFailures: 0,
+        originalTokenCount: 2_000,
+        signal: new AbortController().signal,
+      },
+    );
+
+    expect(requests).toHaveLength(1);
+    expect(result.newHistory).toBeNull();
+    expect(result.info.compressionStatus).toBe(
+      CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+    );
+    expect(result.info.apiErrorDetail).toBe('HTTP 429 (rate-limit)');
+    expect(result.info.apiErrorDetail).not.toContain(
+      'upstream-raw-secret-body',
     );
   });
 });

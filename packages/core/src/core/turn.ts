@@ -613,6 +613,12 @@ export interface ChatCompressionInfo {
   hookBlockReason?: string;
   /** Set when the compaction model was swapped for the main model at runtime. */
   warning?: string;
+  /**
+   * Allowlisted diagnostic summary (e.g. `HTTP 429 (rate-limit)`, `ETIMEDOUT`)
+   * when `compressionStatus === CompressionStatus.COMPRESSION_FAILED_API_ERROR`.
+   * Derived via `toRetryDiagnostics` so raw provider bodies never reach UIs.
+   */
+  apiErrorDetail?: string;
 }
 
 export type ServerLlmChatCompressedEvent = {

@@ -41,6 +41,12 @@ import {
   statedContextWindows,
 } from '../utils/contextLengthError.js';
 import {
+  classifyRetryError,
+  toRetryDiagnostics,
+  type RetryErrorClassification,
+  type RetryErrorClassificationContext,
+} from '../utils/retryErrorClassification.js';
+import {
   resolveCompactionTuning,
   resolveSlimmingConfig,
   slimCompactionInput,
@@ -105,6 +111,13 @@ export const COMPACTION_BUDGET_SAFETY_MARGIN = 1_024;
  * would take half of an 8K window and all of a 4K one.
  */
 export const MIN_COMPACTION_OUTPUT_TOKENS = 4_096;
+
+/**
+ * Bounded attempt budget for user-initiated (`/compress`) compaction so
+ * transient upstream throttling (429/5xx/socket blips) can recover instead of
+ * failing on the first error, while auto-compaction stays single-attempt.
+ */
+export const MANUAL_COMPACTION_MAX_ATTEMPTS = 3;
 
 function minCompactionOutputTokens(window: number): number {
   return Math.min(MIN_COMPACTION_OUTPUT_TOKENS, Math.floor(window / 4));
@@ -616,6 +629,83 @@ function endsInsideSnapshotOpening(summary: string): boolean {
  */
 function endsInsideTag(summary: string): boolean {
   return /<\/?[A-Za-z_][\w.-]*$|<\/$/.test(summary.trimEnd());
+}
+
+/**
+ * Classifies a compaction side-query failure while unwrapping plain wrapper
+ * `Error`s (such as `BaseLlmClient.generateText`'s wrapper) so SDK status,
+ * provider, and transport metadata on `.cause` is preserved.
+ */
+function classifyCompactionError(
+  error: unknown,
+  context: RetryErrorClassificationContext,
+): RetryErrorClassification {
+  let current: unknown = error;
+  let fallback: RetryErrorClassification | undefined;
+  const seen = new Set<unknown>();
+  for (
+    let depth = 0;
+    depth < 4 && current !== undefined && !seen.has(current);
+    depth++
+  ) {
+    seen.add(current);
+    const classification = classifyRetryError(current, context);
+    if (
+      current instanceof Error &&
+      current.constructor === Error &&
+      current.cause !== undefined &&
+      !('status' in current) &&
+      !('statusCode' in current) &&
+      !('code' in current) &&
+      !('response' in current)
+    ) {
+      fallback ??= classification;
+      current = current.cause;
+      continue;
+    }
+    if (
+      classification.reason === 'unclassified' &&
+      fallback &&
+      fallback.reason !== 'unclassified'
+    ) {
+      return fallback;
+    }
+    return classification;
+  }
+  return fallback ?? classifyRetryError(error, context);
+}
+
+/**
+ * Formats an allowlisted, user-safe failure summary for
+ * `COMPRESSION_FAILED_API_ERROR` using `toRetryDiagnostics` so raw provider
+ * bodies never surface in UIs or persisted metadata.
+ */
+function formatCompressionApiErrorDetail(
+  error: unknown,
+  context: RetryErrorClassificationContext,
+): string | undefined {
+  const diagnostics = toRetryDiagnostics(
+    classifyCompactionError(error, context),
+  );
+  if (diagnostics.statusCode !== undefined) {
+    if (diagnostics.transportCode) {
+      return `HTTP ${diagnostics.statusCode} (${diagnostics.transportCode})`;
+    }
+    if (
+      diagnostics.reason !== 'http-status' &&
+      diagnostics.reason !== 'unclassified'
+    ) {
+      return `HTTP ${diagnostics.statusCode} (${diagnostics.reason})`;
+    }
+    return `HTTP ${diagnostics.statusCode}`;
+  }
+  if (diagnostics.transportCode) {
+    return diagnostics.transportCode;
+  }
+  if (diagnostics.reason !== 'unclassified') {
+    return diagnostics.reason;
+  }
+  return undefined;
 }
 
 export class ChatCompressionService {
@@ -1151,6 +1241,15 @@ export class ChatCompressionService {
       }
       return { kind: 'retry', history, sizing: { window, outputTokens } };
     };
+    const compactionErrorContext: RetryErrorClassificationContext = {
+      authType: compactionAuthType,
+      ...(sideQueryOnMainRoute && contentGeneratorConfig.retryErrorCodes
+        ? { extraRetryErrorCodes: contentGeneratorConfig.retryErrorCodes }
+        : {}),
+    };
+    const compactionMaxAttempts =
+      compactTrigger === 'manual' ? MANUAL_COMPACTION_MAX_ATTEMPTS : 1;
+    let sharedSpentRetryBudget = false;
     const runColdCompression = (
       history: Content[],
       sizing: ColdRequestSizing,
@@ -1181,9 +1280,12 @@ export class ChatCompressionService {
         // is killed with a 504 (surfaced as a 422) mid-compression, breaking the
         // session. See https://github.com/QwenLM/qwen-code/issues/5861.
         stream: true,
-        // Best-effort: failures fall back to NOOP and the next turn re-triggers
-        // compression anyway, so don't burn 7 retries blocking the user mid-turn.
-        maxAttempts: 1,
+        // Auto-compaction stays single-attempt (best-effort; next turn retries).
+        // Manual /compress gets bounded retries against transient throttling,
+        // capped to 1 cold fallback attempt if cache-sharing already exhausted
+        // retries on the same route.
+        maxAttempts: sharedSpentRetryBudget ? 1 : compactionMaxAttempts,
+        boundedRetries: true,
         systemInstruction,
         contents: [
           ...history,
@@ -1329,7 +1431,8 @@ export class ChatCompressionService {
           abortSignal,
           promptId,
           stream: true,
-          maxAttempts: 1,
+          maxAttempts: compactionMaxAttempts,
+          boundedRetries: true,
           promptCacheSharing: true,
         });
         if (!sharedResult.hadToolCall && hasStateSnapshot(sharedResult.text)) {
@@ -1353,6 +1456,17 @@ export class ChatCompressionService {
         }
       } catch (error) {
         if (abortSignal.aborted) throw error;
+        const sharedClassification = classifyCompactionError(
+          error,
+          compactionErrorContext,
+        );
+        if (
+          compactionMaxAttempts > 1 &&
+          (sharedClassification.diagnosis === 'retryable' ||
+            sharedClassification.reason === 'allocated-quota-exceeded')
+        ) {
+          sharedSpentRetryBudget = true;
+        }
         config
           .getDebugLogger()
           .warn(
@@ -1488,6 +1602,9 @@ export class ChatCompressionService {
                 : { kind: 'none' };
           if (retry.kind !== 'retry') {
             const tooLarge = retry.kind === 'too-large';
+            const apiErrorDetail = tooLarge
+              ? undefined
+              : formatCompressionApiErrorDetail(error, compactionErrorContext);
             config
               .getDebugLogger()
               .warn(
@@ -1505,6 +1622,7 @@ export class ChatCompressionService {
                 compressionStatus: tooLarge
                   ? CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE
                   : CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+                ...(apiErrorDetail !== undefined ? { apiErrorDetail } : {}),
               },
             };
           }
