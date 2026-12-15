@@ -1974,6 +1974,9 @@ describe('ToolRegistry', () => {
       ]);
 
       setExcluded.mockClear();
+      vi.spyOn(config, 'isSafeMode').mockReturnValue(true);
+      await toolRegistry.disableMcpServer('channel_loop');
+      expect(setExcluded).not.toHaveBeenCalled();
       await toolRegistry.disableMcpServer('other');
       expect(setExcluded).not.toHaveBeenCalled();
       expect(config.getExcludedMcpServers()).toEqual(['*']);

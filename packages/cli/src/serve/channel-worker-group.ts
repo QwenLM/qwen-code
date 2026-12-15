@@ -284,7 +284,7 @@ export function createChannelWorkerGroup(
           if ('skipped' in result) {
             throw new Error(`runtime MCP add skipped: ${result.reason}`);
           }
-          if (result.shadowedSettings) {
+          if (result.shadowedLiveSettings ?? result.shadowedSettings) {
             throw new Error(
               `channel loop MCP server conflicts with a configured MCP server`,
             );

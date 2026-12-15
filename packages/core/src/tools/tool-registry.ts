@@ -802,11 +802,11 @@ export class ToolRegistry {
         // while isMcpServerDisabled still returns false, mis-reporting
         // an intentional disable as a connectivity failure.
         const currentExcluded = this.config.getExcludedMcpServers() || [];
-        const alreadyExcluded = this.config.isFirstPartyRuntimeMcpServer?.(
-          serverName,
-        )
-          ? isMcpServerExcluded(serverName, currentExcluded)
-          : matchesAnyServerPattern(serverName, currentExcluded);
+        const alreadyExcluded =
+          !this.config.isSafeMode?.() &&
+          this.config.isFirstPartyRuntimeMcpServer?.(serverName)
+            ? isMcpServerExcluded(serverName, currentExcluded)
+            : matchesAnyServerPattern(serverName, currentExcluded);
         if (!alreadyExcluded) {
           this.config.setExcludedMcpServers([...currentExcluded, serverName]);
         }

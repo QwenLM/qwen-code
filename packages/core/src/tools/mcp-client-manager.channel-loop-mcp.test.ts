@@ -301,6 +301,35 @@ describe('McpClientManager — channel_loop runtime admission', () => {
   );
 
   it.each([
+    { label: 'eligible', overrides: {}, live: true },
+    {
+      label: 'pending',
+      overrides: { pendingMcpServers: ['channel_loop'] },
+      live: false,
+    },
+    { label: 'safe mode', overrides: { safeMode: true }, live: false },
+  ])(
+    'reports same-name settings on add and reuse ($label)',
+    async ({ overrides, live }) => {
+      const { manager } = setupManager({
+        mcpServers: { channel_loop: { command: 'custom-cmd' } },
+        excludedMcpServers: [],
+        ...overrides,
+      });
+      const register = () =>
+        manager.addRuntimeMcpServer('channel_loop', wsSdkServer, 'channel', {
+          firstParty: true,
+        });
+      const expected = { shadowedSettings: true, shadowedLiveSettings: live };
+      await expect(register()).resolves.toMatchObject(expected);
+      await expect(register()).resolves.toMatchObject({
+        ...expected,
+        replaced: false,
+      });
+    },
+  );
+
+  it.each([
     { allowedMcpServers: undefined },
     { allowedMcpServers: ['channel_*'] },
     { allowedMcpServers: ['channel_loop'] },
@@ -323,6 +352,7 @@ describe('McpClientManager — channel_loop runtime admission', () => {
       expect(result).toMatchObject({
         name: 'channel_loop',
         shadowedSettings: true,
+        shadowedLiveSettings: false,
       });
     },
   );

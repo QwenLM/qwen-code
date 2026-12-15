@@ -302,9 +302,11 @@ describe('createChannelWorkerGroup', () => {
     expect(
       isWildcardExemptFirstPartyMcpServer(CHANNEL_LOOP_MCP_SERVER_NAME),
     ).toBe(true);
-    const addSessionRuntimeMcpServer = vi
-      .fn()
-      .mockResolvedValue({ toolCount: 3 });
+    const addSessionRuntimeMcpServer = vi.fn().mockResolvedValue({
+      toolCount: 3,
+      shadowedSettings: true,
+      shadowedLiveSettings: false,
+    });
     const removeSessionRuntimeMcpServer = vi.fn(async () => ({}));
     const clientMcpSenderRegistry = new ClientMcpSenderRegistry();
     const secondary = {
@@ -400,27 +402,30 @@ describe('createChannelWorkerGroup', () => {
     );
     removeSessionRuntimeMcpServer.mockClear();
 
-    addSessionRuntimeMcpServer.mockResolvedValueOnce({
-      shadowedSettings: true,
-    });
-    await expect(
-      recorded[0]!.opts.registerChannelLoopMcp?.({
-        sessionId: 'session-1',
-        ownerId: 'worker-rollback',
-        sendMessage: oldSender,
-      }),
-    ).rejects.toThrow('conflicts with a configured MCP server');
-    expect(removeSessionRuntimeMcpServer).toHaveBeenCalledWith(
-      'session-1',
-      CHANNEL_LOOP_MCP_SERVER_NAME,
-      'worker-rollback',
-      { firstParty: true },
-    );
-    expect(
-      clientMcpSenderRegistry.lookup(CHANNEL_LOOP_MCP_SERVER_NAME),
-    ).toBeUndefined();
+    for (const conflict of [
+      { shadowedSettings: true, shadowedLiveSettings: true },
+      { shadowedSettings: true },
+    ]) {
+      addSessionRuntimeMcpServer.mockResolvedValueOnce(conflict);
+      await expect(
+        recorded[0]!.opts.registerChannelLoopMcp?.({
+          sessionId: 'session-1',
+          ownerId: 'worker-rollback',
+          sendMessage: oldSender,
+        }),
+      ).rejects.toThrow('conflicts with a configured MCP server');
+      expect(removeSessionRuntimeMcpServer).toHaveBeenCalledWith(
+        'session-1',
+        CHANNEL_LOOP_MCP_SERVER_NAME,
+        'worker-rollback',
+        { firstParty: true },
+      );
+      expect(
+        clientMcpSenderRegistry.lookup(CHANNEL_LOOP_MCP_SERVER_NAME),
+      ).toBeUndefined();
+      removeSessionRuntimeMcpServer.mockClear();
+    }
 
-    removeSessionRuntimeMcpServer.mockClear();
     addSessionRuntimeMcpServer.mockResolvedValueOnce({
       shadowedSettings: true,
     });

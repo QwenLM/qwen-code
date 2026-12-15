@@ -2319,6 +2319,7 @@ export type RuntimeMcpServerAddResult =
       transport: string;
       replaced: boolean;
       shadowedSettings: boolean;
+      shadowedLiveSettings?: boolean;
       toolCount: number;
       originatorClientId: string;
     }

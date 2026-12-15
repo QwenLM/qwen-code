@@ -9,14 +9,16 @@ import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { McpTransportPool } from './mcp-transport-pool.js';
+import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
 import { MCPServerStatus } from './mcp-client.js';
+import { McpBudgetWouldExceedError } from './mcp-errors.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
 import { ToolRegistry } from './tool-registry.js';
 
 const name = 'channel_loop';
 
 describe.each([false, true])('channel_loop reload (pooled=%s)', (pooled) => {
-  async function setup(safeMode = false) {
+  function setupManager(safeMode: boolean, budget?: WorkspaceMcpBudget) {
     const config = makeFakeConfig({
       safeMode,
       trustedFolder: true,
@@ -27,6 +29,7 @@ describe.each([false, true])('channel_loop reload (pooled=%s)', (pooled) => {
         new McpTransportPool(config, {
           workspaceContext: config.getWorkspaceContext(),
           debugMode: false,
+          budget,
         }),
       );
     }
@@ -54,6 +57,12 @@ describe.each([false, true])('channel_loop reload (pooled=%s)', (pooled) => {
       start.mockRestore();
       close.mockRestore();
     });
+    return { config, manager, registry, start, close };
+  }
+
+  async function setup(safeMode = false) {
+    const context = setupManager(safeMode);
+    const { manager, registry } = context;
     const register = () =>
       manager.addRuntimeMcpServer('channel_loop', { type: 'sdk' }, 'channel', {
         firstParty: true,
@@ -64,15 +73,7 @@ describe.each([false, true])('channel_loop reload (pooled=%s)', (pooled) => {
       expect(registry.getToolsByServer(name)).toHaveLength(1);
     }
     expectConnected();
-    return {
-      config,
-      manager,
-      registry,
-      start,
-      close,
-      register,
-      expectConnected,
-    };
+    return { ...context, register, expectConnected };
   }
 
   it('keeps the SDK transport open on unrelated MCP reload', async () => {
@@ -116,11 +117,16 @@ describe.each([false, true])('channel_loop reload (pooled=%s)', (pooled) => {
   });
 
   it('preserves a non-excluded safe-mode SDK binding on reload', async () => {
-    const { config, manager, start, close, expectConnected } =
+    const { config, manager, register, start, close, expectConnected } =
       await setup(true);
-    expect(config.isFirstPartyRuntimeMcpServer(name)).toBe(false);
+    expect.soft(config.isFirstPartyRuntimeMcpServer(name)).toBe(true);
     expect(config.getMcpServers()).not.toHaveProperty(name);
     await manager.discoverAllMcpToolsIncremental(config);
+    expectConnected();
+    await expect(register()).resolves.toMatchObject({
+      replaced: false,
+      toolCount: 1,
+    });
     expect(start).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
     expectConnected();
@@ -129,8 +135,9 @@ describe.each([false, true])('channel_loop reload (pooled=%s)', (pooled) => {
   it.each(['*', name])(
     'drops a safe-mode SDK binding excluded by %s',
     async (pattern) => {
-      const { config, manager, registry, close } = await setup(true);
+      const { config, manager, registry, close, register } = await setup(true);
       config.setExcludedMcpServers([pattern]);
+      await expect(register()).rejects.toThrow('excludedMcpServers');
       await manager.discoverAllMcpToolsIncremental(config);
       expect(close).toHaveBeenCalledOnce();
       expect(registry.getToolsByServer(name)).toEqual([]);
@@ -154,6 +161,33 @@ describe.each([false, true])('channel_loop reload (pooled=%s)', (pooled) => {
   });
 
   if (pooled) {
+    it('keeps an ordinary SDK client connected until removal frees its workspace budget slot', async () => {
+      const budget = new WorkspaceMcpBudget({
+        clientBudget: 1,
+        mode: 'enforce',
+      });
+      const { config, manager, close } = setupManager(false, budget);
+      const add = (server: string) =>
+        manager.addRuntimeMcpServer(server, { type: 'sdk' }, 'external');
+      config.setExcludedMcpServers([]);
+      await add('ordinary');
+      config.setExcludedMcpServers(['ordinary']);
+      await manager.discoverAllMcpToolsIncremental(config);
+
+      expect(manager.getServerStatus('ordinary')).toBe(
+        MCPServerStatus.CONNECTED,
+      );
+      expect(close).not.toHaveBeenCalled();
+      expect(budget.getReservedSlots()).toEqual(['ordinary']);
+      await expect(add('next')).rejects.toThrow(McpBudgetWouldExceedError);
+
+      await manager.removeRuntimeMcpServer('ordinary', 'external');
+      expect(close).toHaveBeenCalledOnce();
+      expect(budget.getReservedSlots()).toEqual([]);
+      await expect(add('next')).resolves.toMatchObject({ toolCount: 1 });
+      expect(budget.getReservedSlots()).toEqual(['next']);
+    });
+
     it('rediscovers a connected SDK binding whose tools are missing', async () => {
       const { config, registry, manager, start, expectConnected } =
         await setup();

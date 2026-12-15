@@ -19,10 +19,17 @@ export function isFirstPartyRuntimeMcpServer(
   name: string,
   bindings: ReadonlyMap<string, MCPServerConfig>,
 ): boolean {
-  if (config.isSafeMode()) return false;
   const boundConfig = bindings.get(name);
   if (!boundConfig) return false;
-  return config.getMcpServers()?.[name] === boundConfig;
+  const active = config.getMcpServers()?.[name];
+  if (active === boundConfig) return true;
+  if (active !== undefined) return false;
+  const allowed = config.getAllowedMcpServers?.();
+  return (
+    config.getRuntimeMcpServers?.()?.[name] === boundConfig &&
+    (config.isSafeMode() ||
+      (allowed !== undefined && !matchesAnyServerPattern(name, allowed)))
+  );
 }
 
 export function isMcpServerExcludedByConfig(
@@ -30,7 +37,7 @@ export function isMcpServerExcludedByConfig(
   name: string,
 ): boolean {
   const excluded = config.getExcludedMcpServers();
-  return config.isFirstPartyRuntimeMcpServer(name)
+  return !config.isSafeMode() && config.isFirstPartyRuntimeMcpServer(name)
     ? isMcpServerExcluded(name, excluded)
     : matchesAnyServerPattern(name, excluded);
 }

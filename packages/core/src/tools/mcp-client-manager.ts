@@ -1625,6 +1625,7 @@ export class McpClientManager {
       const resourceRegistry = this.cliConfig.getResourceRegistry();
       const servers = this.getEffectiveMcpServers();
       for (const name of [...this.clients.keys()]) {
+        if (!cliConfig.isFirstPartyRuntimeMcpServer?.(name)) continue;
         const cfg = this.getDiscoverableServerConfig(name, cliConfig, servers);
         if (
           !cfg ||
@@ -3076,8 +3077,8 @@ export class McpClientManager {
     const firstParty =
       options?.firstParty === true &&
       isWildcardExemptFirstPartyMcpServer(name) &&
-      isSdkMcpServerConfig(config) &&
-      !this.cliConfig.isSafeMode?.();
+      isSdkMcpServerConfig(config);
+    const wildcardExempt = firstParty && !this.cliConfig.isSafeMode?.();
     const bound = this.cliConfig.isFirstPartyRuntimeMcpServer?.(name);
     if (bound && !firstParty) {
       throw new InvalidMcpConfigError(
@@ -3092,7 +3093,7 @@ export class McpClientManager {
         `server '${name}' is not in allowedMcpServers and cannot be added at runtime`,
       );
     }
-    const isDisabled = firstParty
+    const isDisabled = wildcardExempt
       ? isMcpServerExcluded(name, this.cliConfig.getExcludedMcpServers?.())
       : this.cliConfig.isMcpServerDisabled(name);
     if (isDisabled) {
@@ -3115,13 +3116,33 @@ export class McpClientManager {
       );
     }
 
-    // Detect shadow-over-settings
+    // An existing first-party binding masks pending approval on the merged view.
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};
-    const shadowedSettings = name in settingsServers;
+    const shadowedSettings = Object.hasOwn(settingsServers, name);
+    let shadowedLiveSettings: boolean | undefined;
+    if (firstParty) {
+      const gating = this.cliConfig.getMcpGating?.();
+      const excludedPatterns =
+        gating?.excluded ?? this.cliConfig.getExcludedMcpServers?.();
+      const isPendingSettings =
+        gating !== undefined
+          ? (gating.pending?.includes(name) ?? false)
+          : (this.cliConfig.isMcpServerPendingApproval?.(name) ?? false);
+      shadowedLiveSettings =
+        shadowedSettings &&
+        !this.cliConfig.isSafeMode?.() &&
+        !matchesAnyServerPattern(name, excludedPatterns) &&
+        !isPendingSettings;
+    }
+    const result = {
+      name,
+      transport,
+      originatorClientId,
+      shadowedSettings,
+      ...(shadowedLiveSettings !== undefined ? { shadowedLiveSettings } : {}),
+    };
 
-    // Check for idempotent replace: same name + same fingerprint means
-    // no pool churn needed. Compare against the existing pooled
-    // connection (if any).
+    // Reuse a matching pooled connection or connected first-party SDK binding.
     const newConnId = connectionIdOf(name, config);
     const ifAbsent =
       (config as MCPServerConfig & Record<string, unknown>)[
@@ -3164,14 +3185,7 @@ export class McpClientManager {
       // refresh above re-filtered the session, so the unfiltered snapshot
       // size would misreport what clients can actually invoke.
       const toolCount = this.toolRegistry.getToolsByServer(name).length;
-      return {
-        name,
-        transport,
-        replaced: false,
-        shadowedSettings,
-        toolCount,
-        originatorClientId,
-      };
+      return { ...result, replaced: false, toolCount };
     }
 
     // Budget guard — check using the appropriate budget layer
@@ -3343,14 +3357,7 @@ export class McpClientManager {
       });
     }
 
-    return {
-      name,
-      transport,
-      replaced,
-      shadowedSettings,
-      toolCount,
-      originatorClientId,
-    };
+    return { ...result, replaced, toolCount };
   }
 
   /**
@@ -3449,6 +3456,7 @@ export type AddRuntimeMcpServerResult =
       transport: McpTransportKind;
       replaced: boolean;
       shadowedSettings: boolean;
+      shadowedLiveSettings?: boolean;
       toolCount: number;
       originatorClientId: string;
     }

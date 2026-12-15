@@ -154,21 +154,28 @@ describe('Config — channel_loop MCP exclusion & first-party runtime', () => {
     expect(subagent.isMcpServerDisabled('channel_loop')).toBe(true);
   });
 
-  it('does not grant first-party wildcard exemption in safe mode', () => {
-    const config = makeFakeConfig({
-      safeMode: true,
-      topTierMcpServers: { channel_loop: { command: 'cmd' } },
-      excludedMcpServers: ['*'],
-    });
-    config.addRuntimeMcpServer(
-      'channel_loop',
-      { type: 'sdk' },
-      { firstParty: true },
-    );
+  it.each([false, true])(
+    'keeps wildcards effective in safe mode (topTier=%s)',
+    (topTier) => {
+      const config = makeFakeConfig({
+        safeMode: true,
+        topTierMcpServers: topTier
+          ? { channel_loop: { command: 'cmd' } }
+          : undefined,
+        excludedMcpServers: ['*'],
+      });
+      config.addRuntimeMcpServer(
+        'channel_loop',
+        { type: 'sdk' },
+        { firstParty: true },
+      );
 
-    expect(config.isFirstPartyRuntimeMcpServer('channel_loop')).toBe(false);
-    expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
-  });
+      expect(config.isFirstPartyRuntimeMcpServer('channel_loop')).toBe(
+        !topTier,
+      );
+      expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
+    },
+  );
 
   it('clears first-party wildcard exemption when overwritten without firstParty', () => {
     const config = makeFakeConfig({ excludedMcpServers: ['*'] });
