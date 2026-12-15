@@ -57,6 +57,7 @@ interface Scenario {
   primaryWorkspaceCwd: string | undefined;
   lockedWorkspaceCwd: string | undefined;
   openable: boolean;
+  targetCwd?: string;
 }
 
 const parents = [
@@ -97,13 +98,11 @@ function makeClient(): DaemonClient {
 function AgreementHarness({
   scenario,
   client,
-  readOnlyChild = false,
   onOpenSession,
   onOpenHeader,
 }: {
   scenario: Scenario;
   client: DaemonClient;
-  readOnlyChild?: boolean;
   onOpenSession?: (
     sessionId: string,
     workspaceCwd: string | undefined,
@@ -137,8 +136,10 @@ function AgreementHarness({
     workspaceCwd: scenario.childCwd,
     parentSessionId: scenario.parentSessionId,
   });
-  const normalizedChildCwd =
-    parentOptions.resolveWorkspaceScope(child).cwd || scenario.childCwd;
+  const childScope = parentOptions.resolveWorkspaceScope(child);
+  const normalizedChildCwd = childScope.cwd || scenario.childCwd;
+  // Mirrors the sidebar: an untrusted child workspace is read-only.
+  const readOnlyChild = childScope.kind === 'untrusted';
   const details = getParent(child, normalizedChildCwd, readOnlyChild);
   const knownDetails = getKnownParent(child, normalizedChildCwd, readOnlyChild);
   const readOnlyKnownDetails = getKnownParent(child, normalizedChildCwd, true);
@@ -167,6 +168,11 @@ function AgreementHarness({
       data-known-details-label={knownDetails?.label}
     >
       <button type="button" data-details-open onClick={details?.onOpen} />
+      <button
+        type="button"
+        data-known-details-open
+        onClick={knownDetails?.onOpen}
+      />
       <button type="button" data-header-open onClick={header?.onOpen} />
     </span>
   );
@@ -218,6 +224,7 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       primaryWorkspaceCwd: '/chat',
       lockedWorkspaceCwd: undefined,
       openable: true,
+      targetCwd: '/live',
     },
     {
       name: 'live parent while locked elsewhere',
@@ -243,6 +250,7 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       primaryWorkspaceCwd: '/primary',
       lockedWorkspaceCwd: undefined,
       openable: true,
+      targetCwd: '/primary',
     },
     {
       name: 'untrusted parent',
@@ -276,6 +284,7 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       primaryWorkspaceCwd: '/chat',
       lockedWorkspaceCwd: undefined,
       openable: true,
+      targetCwd: '/unadvertised',
     },
     {
       name: 'locked same-workspace parent',
@@ -286,6 +295,18 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       primaryWorkspaceCwd: '/a',
       lockedWorkspaceCwd: '/b',
       openable: true,
+      targetCwd: '/b',
+    },
+    {
+      name: 'locked same-workspace uncached parent',
+      childCwd: '/b',
+      parentSessionId: 'parent-uncached-b',
+      workspaces: [ws('/a', { primary: true }), ws('/b')],
+      workspaceCatalogAdvertised: true,
+      primaryWorkspaceCwd: '/a',
+      lockedWorkspaceCwd: '/b',
+      openable: true,
+      targetCwd: '/b',
     },
     {
       // Synthetic case: a live workspace is itself the registered primary.
@@ -297,33 +318,66 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       primaryWorkspaceCwd: '/live',
       lockedWorkspaceCwd: undefined,
       openable: true,
+      targetCwd: '/live',
     },
   ];
 
   it.each(scenarios)('agrees on "$name": navigable=$openable', (scenario) => {
+    const onOpenSession = vi.fn();
+    const onOpenHeader = vi.fn();
     act(() => {
       root.render(
         <I18nProvider language="en">
-          <AgreementHarness scenario={scenario} client={client} />
+          <AgreementHarness
+            scenario={scenario}
+            client={client}
+            onOpenSession={onOpenSession}
+            onOpenHeader={onOpenHeader}
+          />
         </I18nProvider>,
       );
     });
+    const surface = container.firstElementChild!;
     const expected = scenario.openable ? 'open' : 'closed';
-    expect(container.firstElementChild?.getAttribute('data-header')).toBe(
-      expected,
-    );
-    expect(container.firstElementChild?.getAttribute('data-details')).toBe(
-      expected,
-    );
-    expect(
-      container.firstElementChild?.getAttribute('data-known-details'),
-    ).toBe(expected);
-    expect(
-      container.firstElementChild?.getAttribute('data-readonly-details'),
-    ).toBe('closed');
+    expect(surface.getAttribute('data-header')).toBe(expected);
+    expect(surface.getAttribute('data-details')).toBe(expected);
+    expect(surface.getAttribute('data-known-details')).toBe(expected);
+    expect(surface.getAttribute('data-readonly-details')).toBe('closed');
+
+    act(() => {
+      surface.querySelector<HTMLButtonElement>('[data-header-open]')!.click();
+      surface.querySelector<HTMLButtonElement>('[data-details-open]')!.click();
+      surface
+        .querySelector<HTMLButtonElement>('[data-known-details-open]')!
+        .click();
+    });
+    if (scenario.openable) {
+      expect(scenario.targetCwd).toBeDefined();
+      expect(onOpenHeader).toHaveBeenCalledExactlyOnceWith(
+        scenario.parentSessionId,
+        scenario.targetCwd,
+        undefined,
+      );
+      expect(onOpenSession).toHaveBeenCalledTimes(2);
+      expect(onOpenSession).toHaveBeenNthCalledWith(
+        1,
+        scenario.parentSessionId,
+        scenario.targetCwd,
+        undefined,
+      );
+      expect(onOpenSession).toHaveBeenNthCalledWith(
+        2,
+        scenario.parentSessionId,
+        scenario.targetCwd,
+        undefined,
+      );
+    } else {
+      expect(onOpenHeader).not.toHaveBeenCalled();
+      expect(onOpenSession).not.toHaveBeenCalled();
+    }
   });
 
-  it('distinguishes the readonly details gate from a trusted parent scope', () => {
+  it('derives the details readonly gate from an untrusted child workspace', () => {
     const scenario: Scenario = {
       name: 'untrusted child with a trusted parent',
       childCwd: '/locked-child',
@@ -340,27 +394,8 @@ describe('header and details surfaces share one parent-navigation policy', () =>
     act(() => {
       root.render(<AgreementHarness scenario={scenario} client={client} />);
     });
-    expect(container.firstElementChild?.getAttribute('data-header')).toBe(
-      'open',
-    );
-    expect(container.firstElementChild?.getAttribute('data-details')).toBe(
-      'open',
-    );
-    expect(
-      container.firstElementChild?.getAttribute('data-known-details'),
-    ).toBe('open');
-
-    act(() => {
-      root.render(
-        <AgreementHarness
-          scenario={scenario}
-          client={client}
-          readOnlyChild={true}
-        />,
-      );
-    });
-    // A read-only workspace blocks the details action independently. The
-    // parent's trust is still decided from its own catalog entry.
+    // The parent is trusted in its own catalog entry, so the header opens it;
+    // the untrusted child makes the sidebar details read-only in production.
     expect(container.firstElementChild?.getAttribute('data-header')).toBe(
       'open',
     );

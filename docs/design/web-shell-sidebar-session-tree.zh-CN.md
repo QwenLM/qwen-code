@@ -210,10 +210,15 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
   capability 与当前 cwd 计算 `workspaceCatalogAdvertised` 和 `primaryWorkspaceCwd`，供聊天
   顶栏、侧栏与总览面板共同调用。各 caller 仍负责自己的来源：顶栏与侧栏的父导航界面使用当前
   workspace 的完整清单，总览则为其自身 scope 与动作保留 connection-first 清单；共用推导不意味着
-  所有入口都改读 connection capability 目录。三个 caller 的真实挂载测试都保留原辅助函数、只记录其调用；
-  任一处回退为私有推导必须使对应测试变红。`tsconfig.type-tests.json` 显式纳入 Sidebar/总览委托、
-  搜索收起及目录事实回退测试。`AppSessionPrHeader.test.tsx` 有意不纳入：它导入的共享
-  `app-fixture.tsx` 带有与本变更无关的历史 transcript、模型、分栏及对话框 mock 类型错误。
+  所有入口都改读 connection capability 目录。侧栏与总览各有保留原辅助函数、只记录其调用的真实挂载
+  测试；聊天顶栏路径由 App 的真实挂载测试断言传给 `useHeaderParentSession` 的原始 workspace 与
+  connection 上下文，该 hook 的 raw-context 解析由指向本辅助函数的用例覆盖。任一处回退为私有推导
+  必须使对应测试变红。`tsconfig.type-tests.json` 显式纳入五个聚焦夹具：
+  `SessionTreeControls.header-scope.test.tsx`、`useSessionTree.search-dismissal.test.tsx`、
+  `SessionTreeControls.caller-wiring.test.tsx`、
+  `SessionTreeControls.connection-cwd-fallback.test.tsx` 与
+  `SessionTreeControls.parent-catalog.test.tsx`。`AppSessionPrHeader.test.tsx` 有意不纳入：它导入的
+  共享 `app-fixture.tsx` 带有与本变更无关的历史 transcript、模型、分栏及对话框 mock 类型错误。
   App 调用方以真实挂载测试和运行时私有推导变异见证，不声称其完整夹具已通过类型检查。
 
 ### 补充验收标准

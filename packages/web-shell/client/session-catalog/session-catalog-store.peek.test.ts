@@ -421,3 +421,48 @@ describe('SessionCatalogStore.peekWorkspaceSessions', () => {
     ).toEqual(['sess-open', 'sess-up']);
   });
 });
+
+describe('SessionCatalogStore.subscribeCatalog', () => {
+  function clientServing(getDisplayName: () => string): DaemonClient {
+    return {
+      listWorkspaceSessionsPage: vi.fn(async () => ({
+        sessions: [
+          {
+            sessionId: 's1',
+            workspaceCwd: '/ws-a',
+            displayName: getDisplayName(),
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        hasMore: false,
+        total: 1,
+      })),
+    } as unknown as DaemonClient;
+  }
+
+  it('notifies page subscribers and stops after unsubscribe', async () => {
+    let displayName = 'first';
+    const client = clientServing(() => displayName);
+    const store = new SessionCatalogStore(client);
+    const listener = vi.fn();
+    const unsubscribe = store.subscribeCatalog(listener);
+
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    displayName = 'second';
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears page subscribers on dispose', async () => {
+    const store = new SessionCatalogStore(clientServing(() => 'first'));
+    const listener = vi.fn();
+    store.subscribeCatalog(listener);
+    store.dispose();
+
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(listener).not.toHaveBeenCalled();
+  });
+});

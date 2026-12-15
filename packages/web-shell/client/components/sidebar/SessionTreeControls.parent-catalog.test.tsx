@@ -123,6 +123,9 @@ it('refreshes header lineage and parent owner when a catalog page arrives', asyn
     },
   );
   expect(result.current?.hasResolvedName).toBe(false);
+  // Subscribing to catalog pages is passive: mounting the header adds no
+  // catalog fetch of its own.
+  expect(client.listWorkspaceSessionsPage).not.toHaveBeenCalled();
 
   await act(async () => {
     await getSessionCatalogStore(client).loadOnce(
@@ -135,6 +138,7 @@ it('refreshes header lineage and parent owner when a catalog page arrives', asyn
     );
   });
 
+  expect(client.listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
   expect(result.current?.label).toBe('Cross Parent A');
   expect(result.current?.hasResolvedName).toBe(true);
   act(() => result.current?.onOpen?.());

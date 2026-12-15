@@ -366,6 +366,7 @@ export function resolveHeaderParentSession(
     (parentInfo.hasWorkspaceOwner ||
       !options.client ||
       parentWorkspaceScope.kind === 'primary' ||
+      parentWorkspaceScope.kind === 'locked' ||
       parentWorkspaceScope.kind === 'unknown') &&
     canOpenParentWorkspace({
       kind: parentWorkspaceScope.kind,
@@ -453,6 +454,7 @@ export function useParentSessionDetails(options: {
             (hasWorkspaceOwner !== false ||
               !client ||
               scope.kind === 'primary' ||
+              scope.kind === 'locked' ||
               scope.kind === 'unknown') &&
             canOpenParentWorkspace({
               kind: scope.kind,

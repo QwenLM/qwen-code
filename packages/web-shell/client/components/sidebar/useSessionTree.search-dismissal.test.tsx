@@ -33,17 +33,21 @@ function Harness({
   sessions,
   searchActive,
   activeSessionId,
+  onRender,
 }: {
   sessions: readonly DaemonSessionSummary[];
   searchActive: boolean;
   activeSessionId?: string;
+  onRender?: (rowIds: string[]) => void;
 }) {
   const tree = useSessionTree('ws-1', sessions, searchActive, {
     activeSessionId,
   });
+  const rows = tree.buildRows(sessions);
+  onRender?.(rows.map((row) => row.session.sessionId));
   return (
     <div>
-      {tree.buildRows(sessions).map((row) => {
+      {rows.map((row) => {
         const options = tree.renderOptions(row);
         return (
           <div key={row.session.sessionId} data-row={row.session.sessionId}>
@@ -66,6 +70,7 @@ function render(
   sessions: readonly DaemonSessionSummary[],
   searchActive: boolean,
   activeSessionId?: string,
+  onRender?: (rowIds: string[]) => void,
 ) {
   act(() => {
     root.render(
@@ -74,6 +79,7 @@ function render(
           sessions={sessions}
           searchActive={searchActive}
           activeSessionId={activeSessionId}
+          onRender={onRender}
         />
       </I18nProvider>,
     );
@@ -131,6 +137,38 @@ describe('useSessionTree search-forced expansion', () => {
     expect(container.querySelector('[data-row="child-a"]')).not.toBeNull();
     expect(container.querySelector('[data-row="child-b"]')).not.toBeNull();
     expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+  });
+
+  it('re-forces the parent in the same commit that changes the hit set', () => {
+    const renders: string[][] = [];
+    render([parent, childA], true, undefined, (rowIds) => renders.push(rowIds));
+    act(() => toggle('parent').click());
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+
+    renders.length = 0;
+    render([parent, childA, childB], true, undefined, (rowIds) =>
+      renders.push(rowIds),
+    );
+    expect(renders.length).toBeGreaterThan(0);
+    // The stale dismissal must not hide the new hits even for the render
+    // before the dismissal-clearing effect runs.
+    for (const rowIds of renders) {
+      expect(rowIds).toContain('child-a');
+      expect(rowIds).toContain('child-b');
+    }
+  });
+
+  it('keys search dismissals by child hits, not unrelated root results', () => {
+    const rootFirst = makeSession('root-first');
+    const rootSecond = makeSession('root-second');
+    render([parent, childA, rootFirst], true);
+    act(() => toggle('parent').click());
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+
+    render([parent, childA, rootSecond], true);
+    expect(container.querySelector('[data-row="root-second"]')).not.toBeNull();
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    expect(toggle('parent').getAttribute('aria-expanded')).toBe('false');
   });
 
   it('does not resurrect a dismissal when the hit set returns to the dismissed one', () => {

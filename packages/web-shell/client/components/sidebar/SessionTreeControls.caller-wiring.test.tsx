@@ -281,4 +281,24 @@ describe('parent-navigation caller delegation', () => {
     );
     expect(container.textContent).not.toContain('Failed to load sessions');
   });
+
+  it('derives the overview live-state coverage from the helper result', async () => {
+    mocks.connection.capabilities = connectionScope;
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    vi.mocked(resolveParentNavigationWorkspaceFacts).mockReturnValueOnce({
+      workspaceCatalogAdvertised: false,
+      primaryWorkspaceCwd: '/tmp/helper-primary',
+    });
+    await mount(
+      <SessionOverviewPanel
+        onOpenSession={() => {}}
+        onLiveStateWorkspaceCwdsChange={onLiveStateWorkspaceCwdsChange}
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(onLiveStateWorkspaceCwdsChange).toHaveBeenCalledWith([
+        '/tmp/helper-primary',
+      ]),
+    );
+  });
 });

@@ -11,11 +11,13 @@ import { useHeaderParentSession } from './SessionTreeControls';
 
 it('keeps connection cwd for an uncached parent when the current summary is unavailable', async () => {
   const child = makeSession('child-a', {
-    workspaceCwd: '/child-cwd',
+    workspaceCwd: '/catalog-cwd',
     parentSessionId: 'parent-not-cached',
   });
   const client = {
-    listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [child] })),
+    listWorkspaceSessionsPage: vi.fn(async (cwd: string) => ({
+      sessions: cwd === child.workspaceCwd ? [child] : [],
+    })),
   } as unknown as DaemonClient;
   await getSessionCatalogStore(client).loadOnce(
     {
@@ -32,7 +34,7 @@ it('keeps connection cwd for an uncached parent when the current summary is unav
         enabled: true,
         connection: {
           sessionId: child.sessionId,
-          workspaceCwd: child.workspaceCwd,
+          workspaceCwd: '/connection-cwd',
         },
         currentSessionSummary: undefined,
         client,
@@ -58,8 +60,62 @@ it('keeps connection cwd for an uncached parent when the current summary is unav
   expect(onOpen).toHaveBeenCalledTimes(1);
   expect(onOpen).toHaveBeenCalledWith(
     'parent-not-cached',
-    '/child-cwd',
+    '/connection-cwd',
     undefined,
   );
+  unmount();
+});
+
+it('forwards raw connection context into derived workspace facts', async () => {
+  const child = makeSession('child-raw', {
+    workspaceCwd: '/child-cwd',
+    parentSessionId: 'parent-cached',
+  });
+  const parent = makeSession('parent-cached', {
+    workspaceCwd: '/parent-cwd',
+    displayName: 'Cached Parent',
+  });
+  const client = {
+    listWorkspaceSessionsPage: vi.fn(async (cwd: string) => ({
+      sessions: cwd === parent.workspaceCwd ? [parent] : [],
+    })),
+  } as unknown as DaemonClient;
+  await getSessionCatalogStore(client).loadOnce(
+    {
+      routeKind: 'legacy',
+      workspaceCwd: parent.workspaceCwd!,
+      options: { pageSize: 200 },
+    },
+    { fresh: true },
+  );
+  const onOpen = vi.fn();
+  const { result, unmount } = renderHook(
+    () =>
+      useHeaderParentSession({
+        enabled: true,
+        connection: {
+          sessionId: child.sessionId,
+          workspaceCwd: child.workspaceCwd,
+          capabilities: { workspaces: [] },
+        },
+        currentSessionSummary: child,
+        client,
+        workspaces: [],
+        workspace: { capabilities: { workspaceCwd: parent.workspaceCwd } },
+        lockedWorkspaceCwd: undefined,
+        onOpen,
+      }),
+    {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <I18nProvider language="en">{children}</I18nProvider>
+      ),
+    },
+  );
+
+  // Dropping connection from the derived facts marks the catalog as
+  // unadvertised, which reclassifies the parent's unknown scope as primary and
+  // wrongly opens it.
+  expect(result.current?.label).toBe('Cached Parent');
+  expect(result.current?.onOpen).toBeUndefined();
   unmount();
 });

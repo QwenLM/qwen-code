@@ -296,16 +296,23 @@ an exact count if the daemon ever exposes a child total per summary.
   and sidebar parent-navigation surfaces use the current workspace's complete
   list, while the overview keeps its connection-first list for its own scope
   and actions. Sharing this derivation does not replace those explicit inputs
-  with a global connection catalog. Each caller has a real-mount test
-  that wraps, rather than
-  stubs, this helper; replacing a caller with a private derivation must turn
-  that caller's test red. The `tsconfig.type-tests.json` project explicitly
-  includes the Sidebar/overview delegation, search-dismissal, and header-scope
-  fixtures. It deliberately excludes `AppSessionPrHeader.test.tsx`: importing
-  its shared `app-fixture.tsx` exposes unrelated historical transcript, model,
-  pane, and dialog mock errors outside this focused gate. The App caller's
-  evidence is its real-mount test and runtime private-derivation mutation;
-  neither is presented as full App fixture type coverage.
+  with a global connection catalog. The sidebar and overview each have a
+  real-mount test that wraps, rather than stubs, this helper and records its
+  call; the chat header path is covered by the App real-mount test asserting
+  the raw workspace and connection context passed to `useHeaderParentSession`,
+  whose raw-context resolution is exercised against this helper. Replacing a
+  caller with a private derivation must turn the corresponding test red. The
+  `tsconfig.type-tests.json` project explicitly includes the five focused
+  fixtures: `SessionTreeControls.header-scope.test.tsx`,
+  `useSessionTree.search-dismissal.test.tsx`,
+  `SessionTreeControls.caller-wiring.test.tsx`,
+  `SessionTreeControls.connection-cwd-fallback.test.tsx`, and
+  `SessionTreeControls.parent-catalog.test.tsx`. It deliberately excludes
+  `AppSessionPrHeader.test.tsx`: importing its shared `app-fixture.tsx`
+  exposes unrelated historical transcript, model, pane, and dialog mock errors
+  outside this focused gate. The App caller's evidence is its real-mount test
+  and runtime private-derivation mutation; neither is presented as full App
+  fixture type coverage.
 
 ### Additional acceptance criteria
 
