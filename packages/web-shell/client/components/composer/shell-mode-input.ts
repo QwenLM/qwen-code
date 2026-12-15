@@ -32,9 +32,8 @@ export function resolveMobileShellChange({
   const normalized = nextValue.replace(/\r?\n$/, '');
   if (shellMode) {
     if (!startsWithShellBang(normalized)) return null;
-    const stripped = stripLeadingShellBang(normalized);
-    if (previousValue !== '' && stripped !== previousValue) return null;
-    return { text: stripped, enter: false };
+    if (previousValue !== '' && isShellBang(normalized)) return null;
+    return { text: stripLeadingShellBang(normalized), enter: false };
   }
   if (previousValue !== '') return null;
   if (isShellBang(normalized)) return { text: '', enter: true };

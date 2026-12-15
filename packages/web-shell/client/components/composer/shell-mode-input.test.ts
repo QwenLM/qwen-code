@@ -118,6 +118,22 @@ describe('shell-mode-input', () => {
     expect(
       resolveMobileShellChange({
         ...base,
+        shellMode: true,
+        previousValue: 'git status',
+        nextValue: '!pwd',
+      }),
+    ).toEqual({ text: 'pwd', enter: false });
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        shellMode: true,
+        previousValue: 'git status',
+        nextValue: '！pwd',
+      }),
+    ).toEqual({ text: 'pwd', enter: false });
+    expect(
+      resolveMobileShellChange({
+        ...base,
         previousValue: '',
         nextValue: 'hello',
       }),

@@ -407,6 +407,25 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(textarea.value).toBe('git status');
   });
 
+  it('strips a leading bang from a mobile shell-mode replacement before submit', async () => {
+    const { harness, core, onSubmit } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'git status'));
+    act(() => changeTextarea(textarea, '!pwd'));
+    expect(core().shellMode).toBe(true);
+    expect(core().mobileComposer!.value).toBe('pwd');
+    expect(textarea.value).toBe('pwd');
+    act(() => core().submitText());
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!pwd',
+      undefined,
+      undefined,
+      expect.any(Function),
+      expect.objectContaining({ shellMode: true }),
+    );
+  });
+
   it('submits mobile shell commands and exits one-shot mode', async () => {
     const { harness, core, onSubmit } = await mount({
       coarse: true,
