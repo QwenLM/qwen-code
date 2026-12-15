@@ -10,6 +10,10 @@ import {
   EXTENSION_ARCHIVE_UPLOAD_TIMEOUT_MS,
   DaemonClient,
   DaemonHttpError,
+  type DaemonStatusHealthReport,
+  type DaemonStatusReport,
+  type DaemonStatusReportDetail,
+  type DaemonStatusRequestOptions,
   type GoalControlRequest,
   type GoalSnapshotV2,
   type GoalStateResponse,
@@ -127,6 +131,28 @@ export function createDaemonWorkspaceActions({
       token,
       getClient(),
     )(daemonRoutePath(url, baseUrl), init);
+
+  function loadDaemonStatus(
+    detail: 'health',
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusHealthReport>;
+  function loadDaemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport>;
+  async function loadDaemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport | DaemonStatusHealthReport> {
+    const client = requireClient(getClient, 'Load daemon status failed');
+    return withActionTimeout(
+      options === undefined
+        ? client.daemonStatus(detail)
+        : client.daemonStatus(detail, options),
+      'Load daemon status timed out',
+    );
+  }
+
   return {
     async setUiLanguage(language, scope, workspaceCwd) {
       const client = requireClient(getClient, 'Change UI language failed');
@@ -658,15 +684,7 @@ export function createDaemonWorkspaceActions({
         : workspace.setMcpServerEnabled(name, enabled);
     },
 
-    async loadDaemonStatus(detail, options) {
-      const client = requireClient(getClient, 'Load daemon status failed');
-      return withActionTimeout(
-        options === undefined
-          ? client.daemonStatus(detail)
-          : client.daemonStatus(detail, options),
-        'Load daemon status timed out',
-      );
-    },
+    loadDaemonStatus,
 
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');

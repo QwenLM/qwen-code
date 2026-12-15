@@ -1030,6 +1030,7 @@ function DaemonStatusDialogInner({
   const summary = useStatusReport({
     autoLoad: !connectionsOnly,
     detail: 'summary',
+    incrementalMetrics: true,
   });
   const full = useStatusReport({
     autoLoad: !connectionsOnly,

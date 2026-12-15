@@ -149,6 +149,7 @@ let fullState: HookState = {
 };
 const seenDetails: Array<string | undefined> = [];
 const seenAutoLoads: Array<boolean | undefined> = [];
+const seenIncrementalMetrics: Array<boolean | undefined> = [];
 const usagePrefetch = vi.fn(async () => undefined);
 const workspaceActionsState = {
   loadUsageDashboard: usagePrefetch,
@@ -172,9 +173,16 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     error: undefined,
     reload: vi.fn(async () => undefined),
   }),
-  useStatusReport: (options: { autoLoad?: boolean; detail?: string } = {}) => {
+  useStatusReport: (
+    options: {
+      autoLoad?: boolean;
+      detail?: string;
+      incrementalMetrics?: boolean;
+    } = {},
+  ) => {
     seenDetails.push(options.detail);
     seenAutoLoads.push(options.autoLoad);
+    seenIncrementalMetrics.push(options.incrementalMetrics);
     if (options.detail === 'full') {
       return { ...fullState, data: fullState.report, reload: fullReload };
     }
@@ -314,6 +322,7 @@ beforeEach(() => {
   fullState = { report: fullReport, loading: false, error: undefined };
   seenDetails.length = 0;
   seenAutoLoads.length = 0;
+  seenIncrementalMetrics.length = 0;
   summaryReload.mockReset();
   summaryReload.mockImplementation(async () => undefined);
   fullReload.mockReset();
@@ -1071,6 +1080,12 @@ describe('DaemonStatusDialog', () => {
     // Diagnostics, not a detail selector).
     expect(seenDetails).toContain('summary');
     expect(seenDetails).toContain('full');
+    const summaryIndex = seenDetails.indexOf('summary');
+    expect(summaryIndex).toBeGreaterThanOrEqual(0);
+    expect(seenIncrementalMetrics[summaryIndex]).toBe(true);
+    const fullIndex = seenDetails.indexOf('full');
+    expect(fullIndex).toBeGreaterThanOrEqual(0);
+    expect(seenIncrementalMetrics[fullIndex]).toBeUndefined();
     const buttonLabels = Array.from(container!.querySelectorAll('button')).map(
       (el) => el.textContent,
     );
