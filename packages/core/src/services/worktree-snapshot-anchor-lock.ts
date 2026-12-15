@@ -45,6 +45,23 @@ export function isMissingSnapshotGitBackend(error: unknown): boolean {
   );
 }
 
+const SNAPSHOT_ANCHOR_INFRASTRUCTURE_CODES = new Set([
+  'ENOENT',
+  'EACCES',
+  'EAGAIN',
+  'ENOMEM',
+  'ETIMEDOUT',
+]);
+
+export function isInfrastructureSnapshotAnchorError(error: unknown): boolean {
+  const candidate = error as { killed?: unknown; code?: unknown };
+  return (
+    candidate.killed === true ||
+    (typeof candidate.code === 'string' &&
+      SNAPSHOT_ANCHOR_INFRASTRUCTURE_CODES.has(candidate.code))
+  );
+}
+
 // spawn ENOENT conflates a deleted cwd with a missing Git executable.
 export async function isMissingSnapshotWorkspace(
   repoDir: string,
@@ -67,15 +84,19 @@ export async function withWorktreeSnapshotAnchorOp<T>(
     key = await worktreeSnapshotAnchorKey(repoDir);
   } catch (error) {
     if (
-      !isNonGitSnapshotAnchorError(error) &&
-      !isMissingSnapshotGitBackend(error)
+      isNonGitSnapshotAnchorError(error) ||
+      isMissingSnapshotGitBackend(error)
     ) {
-      throw error;
+      await isMissingSnapshotWorkspace(repoDir);
+      // A non-Git workspace cannot hold a snapshot ref. Archive moves and
+      // ordinary session deletion must still work without creating a warning.
+      return operation();
     }
-    await isMissingSnapshotWorkspace(repoDir);
-    // A non-Git workspace cannot hold a snapshot ref. Archive moves and
-    // ordinary session deletion must still work without creating a warning.
-    return operation();
+    if (!isInfrastructureSnapshotAnchorError(error)) {
+      // A repository Git cannot resolve cannot hold a snapshot ref either.
+      return operation();
+    }
+    throw error;
   }
   const previous = anchorOperationTails.get(key);
   let releaseGate!: () => void;

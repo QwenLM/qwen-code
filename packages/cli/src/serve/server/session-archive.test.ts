@@ -64,6 +64,8 @@ import {
   makeRetentionRepo,
   type RetentionTestRuntime,
 } from '../../test-utils/worktree-session-retention-fixtures.js';
+import * as worktreeSnapshotAnchorCleanup from './worktree-snapshot-anchor-cleanup.js';
+import { SnapshotAnchorRestoreError } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
   acquireWorktreeCleanupLock,
   executeWorktreeCleanup,
@@ -2435,15 +2437,20 @@ describe('deleteDaemonSessions', () => {
     expect(deleteSessionAttachments).toHaveBeenCalledWith(sessionId);
   });
 
-  it('rejects with DaemonDrainingError after the coordinator is sealed', async () => {
-    const sessionId = '550e8400-e29b-41d4-a716-446655440082';
-    writeSessionFile(workspaceDir, sessionId, 'active');
+  it('rejects a multi-session delete with DaemonDrainingError after the coordinator is sealed', async () => {
+    const sessionIds = [
+      '550e8400-e29b-41d4-a716-446655440082',
+      '550e8400-e29b-41d4-a716-446655440092',
+    ];
+    for (const sessionId of sessionIds) {
+      writeSessionFile(workspaceDir, sessionId, 'active');
+    }
     const coordinator = new SessionArchiveCoordinator();
     await coordinator.sealMaintenanceAndWait();
 
     await expect(
       deleteDaemonSessions({
-        sessionIds: [sessionId],
+        sessionIds,
         service: new SessionService(workspaceDir),
         bridge: {
           closeSession: vi.fn().mockResolvedValue(undefined),
@@ -2452,9 +2459,60 @@ describe('deleteDaemonSessions', () => {
         coordinator,
       }),
     ).rejects.toThrow(DaemonDrainingError);
-    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
-      true,
+    for (const sessionId of sessionIds) {
+      expect(
+        fs.existsSync(sessionPath(workspaceDir, sessionId, 'active')),
+      ).toBe(true);
+    }
+  });
+
+  it('reports a snapshot-anchor release failure per participating session', async () => {
+    const sessionIds = [
+      '550e8400-e29b-41d4-a716-446655440093',
+      '550e8400-e29b-41d4-a716-446655440094',
+    ];
+    for (const sessionId of sessionIds) {
+      writeSessionFile(workspaceDir, sessionId, 'active');
+    }
+    const releaseError = new SnapshotAnchorRestoreError(
+      workspaceDir,
+      `refs/qwen-worktree-snapshots/${sessionIds[0]}`,
+      sessionIds[0]!,
+      '0'.repeat(40),
+      new Error('restore failed'),
     );
+    const release = vi
+      .spyOn(
+        worktreeSnapshotAnchorCleanup,
+        'releaseDetachedSnapshotAnchorsIfUnused',
+      )
+      .mockRejectedValueOnce(releaseError);
+
+    const result = await deleteDaemonSessions({
+      sessionIds,
+      service: new SessionService(workspaceDir),
+      bridge: {
+        closeSession: vi.fn().mockResolvedValue(undefined),
+        deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+      },
+      coordinator: new SessionArchiveCoordinator(),
+      runtimeWorkspaceCwd: workspaceDir,
+    });
+
+    expect(release).toHaveBeenCalledOnce();
+    expect(result.removed.sort()).toEqual([...sessionIds].sort());
+    expect(result.notFound).toEqual([]);
+    expect(result.errors.map((entry) => entry.sessionId).sort()).toEqual(
+      [...sessionIds].sort(),
+    );
+    for (const entry of result.errors) {
+      expect(entry.error).toContain('Failed to restore snapshot ref');
+    }
+    for (const sessionId of sessionIds) {
+      expect(
+        fs.existsSync(sessionPath(workspaceDir, sessionId, 'active')),
+      ).toBe(false);
+    }
   });
 
   it('deletes the transcript when killSession resolves true', async () => {

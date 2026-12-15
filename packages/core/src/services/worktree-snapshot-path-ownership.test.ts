@@ -105,16 +105,22 @@ describe('snapshot file ownership', () => {
     expect(isWorktreeSnapshotFileForSessionSync(directoryPath, sessionId)).toBe(
       false,
     );
-
-    const parentFile = path.join(root, 'not-a-directory');
-    await fs.writeFile(parentFile, 'x');
-    expect(() =>
-      isWorktreeSnapshotFileForSessionSync(
-        path.join(parentFile, `${sessionId}.1.1.worktree-snapshot.json`),
-        sessionId,
-      ),
-    ).toThrow(/ENOTDIR/);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'propagates a non-ENOENT parent probe error',
+    async () => {
+      const sessionId = 'sess-owner';
+      const parentFile = path.join(root, 'not-a-directory');
+      await fs.writeFile(parentFile, 'x');
+      expect(() =>
+        isWorktreeSnapshotFileForSessionSync(
+          path.join(parentFile, `${sessionId}.1.1.worktree-snapshot.json`),
+          sessionId,
+        ),
+      ).toThrow(/ENOTDIR/);
+    },
+  );
 
   it.skipIf(process.platform === 'win32')(
     'does not follow a snapshot-shaped symlink to a regular file',

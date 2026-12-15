@@ -1661,6 +1661,19 @@ export function registerWorkspaceManagementRoutes(
         });
         return;
       }
+      if (
+        persist &&
+        [...committedRemovalRuntimes.values()].some(
+          (candidate) =>
+            canonicalizeIfPresent(candidate.workspaceCwd) === canonical,
+        )
+      ) {
+        res.status(409).json({
+          error: 'Workspace removal is in progress',
+          code: 'workspace_removal_in_progress',
+        });
+        return;
+      }
       if (existingRuntime && persist && !existingRuntime.primary) {
         if (committedRemovals.has(existingRuntime)) {
           res.status(409).json({

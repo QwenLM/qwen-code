@@ -22,7 +22,7 @@ import {
 import {
   getGlobalQwenDirLite,
   resolveConfigPathLite,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 import type {
   WorkspaceRegistry,
@@ -515,7 +515,11 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
   runtime: WorkspaceRuntime,
   previousRuntime: WorkspaceRuntime | undefined,
   mutation: () => Promise<T> | T,
-  options?: { throwAfterMutation?: boolean; registration?: boolean },
+  options?: {
+    throwAfterMutation?: boolean;
+    registration?: boolean;
+    initialHistoryProbe?: boolean;
+  },
 ): Promise<T> {
   if (
     previousRuntime &&
@@ -528,7 +532,22 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
     runtime.workspaceCwd,
     async (repoCommonDir, backendUnavailable, workspaceMissing) => {
       const publishMutation = async () => {
-        const result = await mutation();
+        let result: T;
+        try {
+          result = await mutation();
+        } catch (error) {
+          if (options?.registration) {
+            try {
+              releaseRetainedSnapshotRegistration(
+                registry,
+                runtime.workspaceCwd,
+              );
+            } catch {
+              // Preserve the publication error when releasing intents fails.
+            }
+          }
+          throw error;
+        }
         if (options?.registration) {
           releaseRetainedSnapshotRegistration(registry, runtime.workspaceCwd);
         }
@@ -563,10 +582,12 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
           );
         } catch (error) {
           snapshotHistoryUnavailable.add(registry);
-          try {
-            await store.recordSnapshotConsumerHistoryUnavailable();
-          } catch {
-            // In-memory unknown also protects refs when the marker cannot persist.
+          if (!options?.initialHistoryProbe) {
+            try {
+              await store.recordSnapshotConsumerHistoryUnavailable();
+            } catch {
+              // In-memory unknown also protects refs when the marker cannot persist.
+            }
           }
           const result = await publishMutation();
           if (options?.throwAfterMutation) throw error;

@@ -12,6 +12,7 @@ import { makeRetentionRepo } from '../test-utils/worktree-session-retention-fixt
 import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
 import { TrustLevel } from '../config/trustedFolders.js';
 import { WorkspaceRegistrationStore } from './workspace-registration-store.js';
+import { withWorkspaceSnapshotConsumerMutation } from './workspace-runtime-storage.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
@@ -814,6 +815,17 @@ describe('workspace trust reconciler', () => {
         trustMaterialization: 'false',
       };
       const registry = createWorkspaceRegistry([initial]);
+      const store = new WorkspaceRegistrationStore(
+        target.repo,
+        path.join(target.home, '.qwen'),
+      );
+      await withWorkspaceSnapshotConsumerMutation(
+        registry,
+        initial,
+        undefined,
+        () => undefined,
+      );
+      expect((await store.readSnapshotConsumerHistory()).complete).toBe(true);
       const nextPolicy = policy('increase', {
         [target.repo]: TrustLevel.TRUST_FOLDER,
       });
@@ -847,16 +859,141 @@ describe('workspace trust reconciler', () => {
 
       await reconciler.reconcile(nextPolicy);
       expect(registry.primaryEntry.current?.runtime).toBe(initial);
+      expect(errors).toHaveLength(1);
+      expect((await store.readSnapshotConsumerHistory()).complete).toBe(true);
 
       latestPolicy = { ...nextPolicy, revision: 'retry' };
       await reconciler.reconcile(latestPolicy);
 
-      expect(errors).toHaveLength(1);
       // Registration is retried before activation records both runtimes.
       expect(record).toHaveBeenCalledTimes(4);
       expect(registry.primaryEntry.state).toBe('active');
       expect(registry.primary.trusted).toBe(true);
       expect(registry.primary.trustMaterialization).toBe('true');
+      expect((await store.readSnapshotConsumerHistory()).complete).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers after an onError rejection during initial history registration', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-trust-history-onerror-'),
+    );
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const initial = {
+        ...target.runtime,
+        trusted: false,
+        trustMaterialization: 'false',
+      };
+      const registry = createWorkspaceRegistry([initial]);
+      const nextPolicy = policy('increase', {
+        [target.repo]: TrustLevel.TRUST_FOLDER,
+      });
+      vi.spyOn(
+        WorkspaceRegistrationStore.prototype,
+        'recordSnapshotConsumerDirectories',
+      ).mockRejectedValueOnce(new Error('transient history write failure'));
+      const buildRuntime: WorkspaceTrustReconcilerOptions['buildRuntime'] =
+        async ({ entry, trusted, generationGuard }) => ({
+          ...initial,
+          trusted,
+          trustMaterialization: String(trusted),
+          generationGuard,
+          workspaceId: entry.workspaceId,
+          workspaceCwd: entry.workspaceCwd,
+        });
+      let onErrorCalls = 0;
+      const reconciler = createWorkspaceTrustReconciler({
+        registry,
+        readLatestSnapshot: async () => nextPolicy,
+        buildRuntime,
+        drainRuntime: async () => undefined,
+        disposeRuntime: async () => undefined,
+        onError: () => {
+          onErrorCalls++;
+          throw new Error('onError rejected');
+        },
+      });
+
+      await reconciler.reconcile(nextPolicy);
+      expect(onErrorCalls).toBe(1);
+      expect(registry.primaryEntry.current?.runtime).toBe(initial);
+      expect(registry.primary.trusted).toBe(false);
+
+      await reconciler.reconcile(nextPolicy);
+
+      expect(onErrorCalls).toBe(1);
+      expect(registry.primaryEntry.state).toBe('active');
+      expect(registry.primary.trusted).toBe(true);
+      expect(registry.primary.trustMaterialization).toBe('true');
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rebuilds a runtime-less blocked entry after an initial history failure', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-trust-blocked-runtime-less-'),
+    );
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const initial = {
+        ...target.runtime,
+        trusted: true,
+        trustMaterialization: 'true',
+      };
+      const registry = createWorkspaceRegistry([initial]);
+      const store = new WorkspaceRegistrationStore(
+        target.repo,
+        path.join(target.home, '.qwen'),
+      );
+      await withWorkspaceSnapshotConsumerMutation(
+        registry,
+        initial,
+        undefined,
+        () => undefined,
+      );
+      expect((await store.readSnapshotConsumerHistory()).complete).toBe(true);
+      const nextPolicy = policy('decrease', {
+        [target.repo]: TrustLevel.DO_NOT_TRUST,
+      });
+      vi.spyOn(
+        WorkspaceRegistrationStore.prototype,
+        'recordSnapshotConsumerDirectories',
+      ).mockRejectedValueOnce(new Error('transient history write failure'));
+      const buildRuntime = vi
+        .fn<WorkspaceTrustReconcilerOptions['buildRuntime']>()
+        .mockRejectedValueOnce(new Error('first replacement build failed'))
+        .mockImplementation(async ({ entry, trusted, generationGuard }) => ({
+          ...initial,
+          trusted,
+          trustMaterialization: String(trusted),
+          generationGuard,
+          workspaceId: entry.workspaceId,
+          workspaceCwd: entry.workspaceCwd,
+        }));
+      const reconciler = createWorkspaceTrustReconciler({
+        registry,
+        readLatestSnapshot: async () => nextPolicy,
+        buildRuntime,
+        drainRuntime: async () => undefined,
+        disposeRuntime: async () => undefined,
+      });
+
+      await reconciler.reconcile(nextPolicy);
+      expect(registry.primaryEntry.state).toBe('blocked');
+      expect(registry.primaryEntry.current).toBeUndefined();
+
+      await reconciler.reconcile(nextPolicy);
+
+      expect(buildRuntime).toHaveBeenCalledTimes(2);
+      expect(registry.primaryEntry.state).toBe('active');
+      expect(registry.primary.trusted).toBe(false);
+      expect((await store.readSnapshotConsumerHistory()).complete).toBe(true);
     } finally {
       vi.restoreAllMocks();
       fs.rmSync(root, { recursive: true, force: true });

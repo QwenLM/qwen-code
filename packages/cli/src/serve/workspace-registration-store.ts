@@ -14,6 +14,7 @@ import {
   openNoFollow,
 } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { MAX_WORKSPACE_PATH_LENGTH } from '@qwen-code/acp-bridge/workspacePaths';
+import { sanitizeCwd } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import {
   MAX_REGISTERED_WORKSPACES,
@@ -24,6 +25,7 @@ import {
 const SCHEMA_VERSION = 1;
 const MAX_SECONDARY_WORKSPACES = MAX_CONFIGURED_REGISTERED_WORKSPACES - 1;
 const MAX_STORE_BYTES = 8 * 1024 * 1024;
+export const MAX_SNAPSHOT_CONSUMER_DIRECTORIES = 256;
 export const MAX_WORKSPACE_DISPLAY_NAME_LENGTH = 256;
 const LOCK_OPTIONS: lockfile.LockOptions = {
   realpath: false,
@@ -229,6 +231,39 @@ function setSnapshotDisplayName(
   return true;
 }
 
+function validateSnapshotConsumerDirectory(
+  repoCommonDir: unknown,
+  activeDir: unknown,
+  archivedDir: unknown,
+  label: string,
+): SnapshotConsumerDirectory {
+  const validatedRepoCommonDir = validateWorkspacePath(
+    repoCommonDir,
+    `${label}.repoCommonDir`,
+  );
+  const validatedActiveDir = validateWorkspacePath(
+    activeDir,
+    `${label}.activeDir`,
+  );
+  const validatedArchivedDir = validateWorkspacePath(
+    archivedDir,
+    `${label}.archivedDir`,
+  );
+  if (
+    path.dirname(validatedArchivedDir) !== validatedActiveDir ||
+    path.basename(validatedArchivedDir) !== 'archive'
+  ) {
+    throw new WorkspaceRegistrationStoreError(
+      'Workspace snapshot consumer directories must be an active/archive pair',
+    );
+  }
+  return {
+    repoCommonDir: validatedRepoCommonDir,
+    activeDir: validatedActiveDir,
+    archivedDir: validatedArchivedDir,
+  };
+}
+
 function parseSnapshotConsumerHistory(value: unknown): SnapshotConsumerHistory {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new WorkspaceRegistrationStoreError(
@@ -244,6 +279,11 @@ function parseSnapshotConsumerHistory(value: unknown): SnapshotConsumerHistory {
       'Workspace snapshot consumer history has invalid fields',
     );
   }
+  if (record['directories'].length > MAX_SNAPSHOT_CONSUMER_DIRECTORIES) {
+    throw new WorkspaceRegistrationStoreError(
+      `Workspace snapshot consumer history exceeds ${MAX_SNAPSHOT_CONSUMER_DIRECTORIES} directories`,
+    );
+  }
   const directories = record['directories'].map((entry, index) => {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
       throw new WorkspaceRegistrationStoreError(
@@ -251,32 +291,25 @@ function parseSnapshotConsumerHistory(value: unknown): SnapshotConsumerHistory {
       );
     }
     const directory = entry as Record<string, unknown>;
-    const repoCommonDir = validateWorkspacePath(
+    return validateSnapshotConsumerDirectory(
       directory['repoCommonDir'],
-      `snapshotConsumerHistory.directories[${index}].repoCommonDir`,
-    );
-    const activeDir = validateWorkspacePath(
       directory['activeDir'],
-      `snapshotConsumerHistory.directories[${index}].activeDir`,
-    );
-    const archivedDir = validateWorkspacePath(
       directory['archivedDir'],
-      `snapshotConsumerHistory.directories[${index}].archivedDir`,
+      `snapshotConsumerHistory.directories[${index}]`,
     );
-    if (
-      path.dirname(archivedDir) !== activeDir ||
-      path.basename(archivedDir) !== 'archive'
-    ) {
-      throw new WorkspaceRegistrationStoreError(
-        'Workspace snapshot consumer directories must be an active/archive pair',
-      );
-    }
-    return { repoCommonDir, activeDir, archivedDir };
   });
   return {
     complete: record['complete'],
     directories,
   };
+}
+
+function activeDirMatchesWorkspace(
+  activeDir: string,
+  workspaceCwd: string,
+): boolean {
+  const suffix = path.join('projects', sanitizeCwd(workspaceCwd), 'chats');
+  return activeDir === suffix || activeDir.endsWith(`${path.sep}${suffix}`);
 }
 
 function parseSnapshot(
@@ -669,10 +702,22 @@ export class WorkspaceRegistrationStore {
     repoCommonDir: string,
     directories: readonly [activeDir: string, archivedDir: string],
   ): Promise<void> {
+    const directory = validateSnapshotConsumerDirectory(
+      repoCommonDir,
+      directories[0],
+      directories[1],
+      'snapshotConsumerDirectories',
+    );
     await this.update((snapshot, { initializeConsumerHistory }) => {
       const previous = snapshot.snapshotConsumerHistory;
+      const existing = previous?.directories ?? [];
+      const nextKey = JSON.stringify([
+        directory.repoCommonDir,
+        directory.activeDir,
+        directory.archivedDir,
+      ]);
       const known = new Set(
-        (previous?.directories ?? []).map((entry) =>
+        existing.map((entry) =>
           JSON.stringify([
             entry.repoCommonDir,
             entry.activeDir,
@@ -680,24 +725,24 @@ export class WorkspaceRegistrationStore {
           ]),
         ),
       );
-      if (
-        known.has(
-          JSON.stringify([repoCommonDir, directories[0], directories[1]]),
-        )
-      ) {
-        return false;
+      if (known.has(nextKey)) return false;
+      let directories = [...existing, directory];
+      let complete = previous?.complete || initializeConsumerHistory;
+      if (directories.length > MAX_SNAPSHOT_CONSUMER_DIRECTORIES) {
+        const registered = [snapshot.primaryWorkspace, ...snapshot.workspaces];
+        const retained = directories.filter(
+          (entry) =>
+            entry === directory ||
+            registered.some((cwd) =>
+              activeDirMatchesWorkspace(entry.activeDir, cwd),
+            ),
+        );
+        directories = retained.slice(
+          Math.max(0, retained.length - MAX_SNAPSHOT_CONSUMER_DIRECTORIES),
+        );
+        complete = false;
       }
-      snapshot.snapshotConsumerHistory = {
-        complete: previous?.complete || initializeConsumerHistory,
-        directories: [
-          ...(previous?.directories ?? []),
-          {
-            repoCommonDir,
-            activeDir: directories[0],
-            archivedDir: directories[1],
-          },
-        ],
-      };
+      snapshot.snapshotConsumerHistory = { complete, directories };
       return true;
     });
   }
@@ -819,6 +864,19 @@ export class WorkspaceRegistrationStore {
         lock.assertOwned();
         changed = mutate(snapshot, { freshStore, initializeConsumerHistory });
         if (changed) {
+          const serialized = `${JSON.stringify(snapshot, null, 2)}\n`;
+          if (Buffer.byteLength(serialized, 'utf8') > MAX_STORE_BYTES) {
+            throw new WorkspaceRegistrationStoreTooLargeError(
+              `Workspace registration store exceeds ${MAX_STORE_BYTES} bytes`,
+            );
+          }
+          lock.assertOwned();
+          await atomicWriteFile(this.filePath, serialized, {
+            mode: 0o600,
+            forceMode: true,
+            noFollow: true,
+          });
+          committed = true;
           if (initializeConsumerHistory) {
             if (snapshot.snapshotConsumerHistory?.complete) {
               // A pending first record must never be replayed after store loss.
@@ -833,19 +891,6 @@ export class WorkspaceRegistrationStore {
               );
             }
           }
-          const serialized = `${JSON.stringify(snapshot, null, 2)}\n`;
-          if (Buffer.byteLength(serialized, 'utf8') > MAX_STORE_BYTES) {
-            throw new WorkspaceRegistrationStoreTooLargeError(
-              `Workspace registration store exceeds ${MAX_STORE_BYTES} bytes`,
-            );
-          }
-          lock.assertOwned();
-          await atomicWriteFile(this.filePath, serialized, {
-            mode: 0o600,
-            forceMode: true,
-            noFollow: true,
-          });
-          committed = true;
         }
       } catch (err) {
         workError = err;

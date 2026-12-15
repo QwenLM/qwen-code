@@ -358,22 +358,15 @@ export function createWorkspaceTrustReconciler(
   const recordInitialConsumers = async (): Promise<boolean> => {
     for (const entry of options.registry.listAllEntries()) {
       if (entry.internal) continue;
+      const runtime = entry.current?.runtime;
+      if (!runtime) continue;
       try {
-        const runtime = entry.current?.runtime;
-        if (!runtime) {
-          const store = prepareWorkspaceSnapshotRegistrationStore(
-            options.registry,
-          );
-          if (store) await store.recordSnapshotConsumerHistoryUnavailable();
-          throw new WorkspaceRegistrationStoreError(
-            'Snapshot consumer directories require a known workspace runtime',
-          );
-        }
         await withWorkspaceSnapshotConsumerMutation(
           options.registry,
           runtime,
           undefined,
           () => undefined,
+          { initialHistoryProbe: true },
         );
         if (
           (await readWorkspaceSnapshotConsumerHistoryCompleteness(
@@ -387,13 +380,6 @@ export function createWorkspaceTrustReconciler(
         }
       } catch (error) {
         markWorkspaceSnapshotConsumerHistoryUnavailable(options.registry);
-        try {
-          await prepareWorkspaceSnapshotRegistrationStore(
-            options.registry,
-          )?.recordSnapshotConsumerHistoryUnavailable();
-        } catch {
-          // The in-memory marker preserves anchors even if this write also fails.
-        }
         options.onError?.(entry, error);
         return false;
       }
@@ -411,7 +397,11 @@ export function createWorkspaceTrustReconciler(
 
   const ensureRunning = (): Promise<void> => {
     if (!running) {
-      initializedConsumers ??= recordInitialConsumers();
+      initializedConsumers ??= recordInitialConsumers().catch(() => {
+        initializedConsumers = undefined;
+        markWorkspaceSnapshotConsumerHistoryUnavailable(options.registry);
+        return false;
+      });
       running = initializedConsumers
         .then(async (recorded) => {
           if (!recorded) initializedConsumers = undefined;

@@ -909,8 +909,17 @@ snapshot formats:
     reconstruct lost history after a daemon restart.
 
     A failed initial-history registration is retried rather than permanently
-    memoized. An attempt that never created a store does not synthesize a
-    legacy marker for consumer history that never existed. After successful
+    memoized: the initial probe failure stays process-local and does not write
+    a durable incomplete marker, while registration and removal mutations keep
+    their stored fail-closed marker. An attempt that never created a store does
+    not synthesize a legacy marker for consumer history that never existed.
+    First-history markers are written only after the store write they describe
+    succeeds, so a failed first store write does not consume the scope's only
+    initialization chance. Recording validates the active/archive directory
+    pair with the parser's rules before writing and bounds the stored list to
+    the workspace ceiling; overflow drops unregistered entries and older
+    entries and sets `complete:false` in the same mutation, while the parser
+    rejects an over-cap list. After successful
     writes, only the process-local unavailable marker is cleared; the trust
     reconciler still reads persisted completeness before admitting an
     increase. Persisted legacy or incomplete history therefore remains
@@ -1012,5 +1021,12 @@ snapshot formats:
     releases that intent. Do not turn this into registry-wide history
     unavailability: unrelated repositories must remain releasable. If the
     repository identity cannot be established, preserve the global fail-closed
-    behavior instead of authorizing removal. Committed registrations and
-    runtime publication keep their existing sequence.
+    behavior instead of authorizing removal. Direct Git discovery errors other
+    than the two tolerated classes still fail; the shared anchor-operation
+    wrapper runs a filesystem-only operation unlocked for a non-infrastructure
+    probe failure instead of skipping it, without classifying the workspace. A
+    batch delete propagates `DaemonDrainingError` before any aggregate and
+    reports each repository group's release failure against every participating
+    session while preserving the successful removals in the same result.
+    Committed registrations and runtime publication keep their existing
+    sequence.

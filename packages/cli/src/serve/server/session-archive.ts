@@ -919,11 +919,13 @@ export async function deleteDaemonSessions(params: {
       };
     }
   });
-  let results: DeleteOneResult[];
+  const results: DeleteOneResult[] = [];
+  const releaseErrors = new Map<string, unknown>();
   try {
     const sessionResults = await Promise.allSettled(deletionTasks);
+    const releaseGroups = [...anchorReleasesByRepo.values()];
     const releaseResults = await Promise.allSettled(
-      [...anchorReleasesByRepo.values()].map((group) =>
+      releaseGroups.map((group) =>
         releaseDetachedSnapshotAnchorsIfUnused({
           service,
           sessionIds: group.sessions,
@@ -936,17 +938,30 @@ export async function deleteDaemonSessions(params: {
         }),
       ),
     );
-    const failures = [...sessionResults, ...releaseResults].filter(
-      (result) => result.status === 'rejected',
+    const drainingFailure = [...sessionResults, ...releaseResults].find(
+      (result): result is PromiseRejectedResult =>
+        result.status === 'rejected' &&
+        result.reason instanceof DaemonDrainingError,
     );
-    if (failures.length === 1) throw failures[0]!.reason;
-    if (failures.length > 1) {
+    if (drainingFailure) throw drainingFailure.reason;
+    const sessionFailures = sessionResults.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (sessionFailures.length === 1) throw sessionFailures[0]!.reason;
+    if (sessionFailures.length > 1) {
       throw new AggregateError(
-        failures.map((result) => result.reason),
+        sessionFailures.map((result) => result.reason),
         'Some snapshot-anchor lifecycle operations failed',
       );
     }
-    results = [];
+    for (let index = 0; index < releaseGroups.length; index++) {
+      const result = releaseResults[index]!;
+      if (result.status === 'rejected') {
+        for (const sessionId of releaseGroups[index]!.sessions) {
+          releaseErrors.set(sessionId, result.reason);
+        }
+      }
+    }
     for (const result of sessionResults) {
       if (result.status === 'fulfilled') results.push(result.value);
     }
@@ -973,6 +988,12 @@ export async function deleteDaemonSessions(params: {
       errors.push({
         sessionId,
         error: 'Scheduled task lifecycle update failed.',
+      });
+    }
+    if (releaseErrors.has(sessionId)) {
+      errors.push({
+        sessionId,
+        error: errorMessage(releaseErrors.get(sessionId)),
       });
     }
   }

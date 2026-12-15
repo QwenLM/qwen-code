@@ -8,7 +8,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { withWorktreeSnapshotAnchorOp } from './worktree-snapshot-anchor-lock.js';
+import {
+  isInfrastructureSnapshotAnchorError,
+  withWorktreeSnapshotAnchorOp,
+} from './worktree-snapshot-anchor-lock.js';
 
 describe('worktree snapshot anchor lock backend failures', () => {
   let root: string;
@@ -41,5 +44,20 @@ describe('worktree snapshot anchor lock backend failures', () => {
       if (originalPath === undefined) delete process.env['PATH'];
       else process.env['PATH'] = originalPath;
     }
+  });
+
+  it('classifies only infrastructure failures as fatal probe errors', () => {
+    expect(isInfrastructureSnapshotAnchorError({ killed: true })).toBe(true);
+    for (const code of ['ENOENT', 'EACCES', 'EAGAIN', 'ENOMEM', 'ETIMEDOUT']) {
+      expect(isInfrastructureSnapshotAnchorError({ code })).toBe(true);
+    }
+    expect(isInfrastructureSnapshotAnchorError({ code: 128 })).toBe(false);
+    expect(
+      isInfrastructureSnapshotAnchorError(
+        Object.assign(new Error('dubious ownership'), {
+          stderr: 'fatal: detected dubious ownership in repository at /repo',
+        }),
+      ),
+    ).toBe(false);
   });
 });
