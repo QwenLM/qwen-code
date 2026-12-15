@@ -437,76 +437,76 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                 <TodoContextsProvider timeline={emptyMap} details={emptyMap}>
                   <CompactModeContext.Provider value={false}>
                     <FontScaleProvider>
-                    <div
-                      ref={setShellRoot}
-                      className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
-                      style={style}
-                      data-web-shell-root
-                      data-web-shell-shadcn
-                      data-web-shell-care-mode={
-                        effectiveCareMode ? 'true' : undefined
-                      }
-                      lang={resolvedLanguage}
-                      dir={languageDirection(resolvedLanguage)}
-                    >
-                      {acpConversationCwd !== undefined &&
-                      baseUrl !== undefined ? (
-                        <ManagedAcpConversation
-                          key={provider.storageKey}
-                          baseUrl={baseUrl}
-                          cwd={acpConversationCwd}
-                          transport={acpTransport}
-                          credentials={credentials}
-                          fetch={fetchImpl}
-                          getHeaders={getHeaders}
-                          sessionId={selectedSessionId}
-                          hostSessionOnly={hostSessionOnly}
-                          onSessionChange={selectSession}
-                        />
-                      ) : (
-                        <ManagedSessionsPage
-                          key={provider.storageKey}
-                          renderNavigation={
-                            navigationTarget
-                              ? (navigation) => (
-                                  <HostNavigationSlot
-                                    target={navigationTarget}
-                                    slotRef={registerHostSlot}
-                                  >
-                                    {navigation}
-                                  </HostNavigationSlot>
-                                )
-                              : undefined
-                          }
-                          renderArchivedNavigation={(archived) =>
-                            archivedNavigationTarget ? (
-                              <HostNavigationSlot
-                                target={archivedNavigationTarget}
-                                slotRef={registerHostSlot}
-                              >
-                                {archived}
-                              </HostNavigationSlot>
-                            ) : null
-                          }
-                          sessionId={selectedSessionId}
-                          onSelectSession={selectSession}
-                          hostSessionOnly={hostSessionOnly}
-                          managedAgentProvider={provider}
-                          enableDeploymentUpgrade={
-                            props.enableDeploymentUpgrade
-                          }
-                          navigationTarget={navigationTarget}
-                          archivedNavigationTarget={archivedNavigationTarget}
-                          onArchivedSessionsStatusChange={
-                            onArchivedSessionsStatusChange
-                              ? handleArchivedStatusChange.current
-                              : undefined
-                          }
-                          navigationActive={navigationActive}
-                          navigationSearch={navigationSearch}
-                        />
-                      )}
-                      {/* The managed-only shell has no App toast state; host
+                      <div
+                        ref={setShellRoot}
+                        className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
+                        style={style}
+                        data-web-shell-root
+                        data-web-shell-shadcn
+                        data-web-shell-care-mode={
+                          effectiveCareMode ? 'true' : undefined
+                        }
+                        lang={resolvedLanguage}
+                        dir={languageDirection(resolvedLanguage)}
+                      >
+                        {acpConversationCwd !== undefined &&
+                        baseUrl !== undefined ? (
+                          <ManagedAcpConversation
+                            key={provider.storageKey}
+                            baseUrl={baseUrl}
+                            cwd={acpConversationCwd}
+                            transport={acpTransport}
+                            credentials={credentials}
+                            fetch={fetchImpl}
+                            getHeaders={getHeaders}
+                            sessionId={selectedSessionId}
+                            hostSessionOnly={hostSessionOnly}
+                            onSessionChange={selectSession}
+                          />
+                        ) : (
+                          <ManagedSessionsPage
+                            key={provider.storageKey}
+                            renderNavigation={
+                              navigationTarget
+                                ? (navigation) => (
+                                    <HostNavigationSlot
+                                      target={navigationTarget}
+                                      slotRef={registerHostSlot}
+                                    >
+                                      {navigation}
+                                    </HostNavigationSlot>
+                                  )
+                                : undefined
+                            }
+                            renderArchivedNavigation={(archived) =>
+                              archivedNavigationTarget ? (
+                                <HostNavigationSlot
+                                  target={archivedNavigationTarget}
+                                  slotRef={registerHostSlot}
+                                >
+                                  {archived}
+                                </HostNavigationSlot>
+                              ) : null
+                            }
+                            sessionId={selectedSessionId}
+                            onSelectSession={selectSession}
+                            hostSessionOnly={hostSessionOnly}
+                            managedAgentProvider={provider}
+                            enableDeploymentUpgrade={
+                              props.enableDeploymentUpgrade
+                            }
+                            navigationTarget={navigationTarget}
+                            archivedNavigationTarget={archivedNavigationTarget}
+                            onArchivedSessionsStatusChange={
+                              onArchivedSessionsStatusChange
+                                ? handleArchivedStatusChange.current
+                                : undefined
+                            }
+                            navigationActive={navigationActive}
+                            navigationSearch={navigationSearch}
+                          />
+                        )}
+                        {/* The managed-only shell has no App toast state; host
 
                           the window toast channel here so nested controls'
                           requestToast notices are not silently dropped. The
