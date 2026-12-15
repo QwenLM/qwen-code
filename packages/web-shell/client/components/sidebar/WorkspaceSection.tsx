@@ -548,6 +548,7 @@ export function WorkspaceSection({
     sourceType,
     sessionsResult.sessions,
     detailed,
+    isTouchActions,
   );
   const loadError =
     Boolean(sessionsResult.error) || (!available && !sessionsPage);

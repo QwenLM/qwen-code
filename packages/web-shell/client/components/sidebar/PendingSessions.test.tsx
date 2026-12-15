@@ -9,6 +9,7 @@ import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useSidebarCreations, useWorkspaceCreations } from './PendingSessions';
+import styles from './WebShellSidebar.module.css';
 
 afterEach(() => {
   cleanup();
@@ -55,6 +56,8 @@ it('tracks the current submission without making pending rows actionable', () =>
   const [other, current] = view.getAllByRole('status');
   expect(other?.hasAttribute('aria-current')).toBe(false);
   expect(current?.getAttribute('aria-current')).toBe('page');
+  expect(current?.classList.contains(styles.detailedRow)).toBe(true);
+  expect(current?.querySelector(`.${styles.sessionMetaSlot}`)).not.toBeNull();
   expect(current?.hasAttribute('tabindex')).toBe(false);
   expect(view.queryByRole('button')).toBeNull();
   act(() => {
@@ -119,6 +122,71 @@ it('isolates concurrent attempts by client, workspace, source and key', () => {
   expect(result.current.sessions.map((row) => row.sessionId)).toEqual(['real']);
   act(() => second.cancel());
   expect(result.current.sessions).toHaveLength(0);
+});
+
+it('does not mark a pending row without a token as current', () => {
+  const { result } = renderHook(
+    (active: symbol | undefined) => {
+      const { begin, creations } = useSidebarCreations(
+        initialProps.client,
+        active,
+      );
+      const { pending } = useWorkspaceCreations(
+        creations,
+        '/project',
+        'default',
+        [],
+      );
+      return { begin, pending };
+    },
+    { initialProps: undefined as symbol | undefined },
+  );
+  act(() => {
+    result.current.begin('/project', 'default', 'No token');
+  });
+  const view = render(<>{result.current.pending}</>);
+  expect(view.getByRole('status').hasAttribute('aria-current')).toBe(false);
+  view.unmount();
+});
+
+it('keeps the spinner visible when a pending row remounts after the delay', () => {
+  vi.useFakeTimers();
+  const { result } = renderHook(useRows, { initialProps });
+  act(() => {
+    result.current.begin('/project', 'default', 'Slow');
+  });
+  const view = render(<>{result.current.pending}</>);
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(view.container.querySelectorAll('svg')).toHaveLength(1);
+  view.unmount();
+  const remounted = render(<>{result.current.pending}</>);
+  expect(remounted.container.querySelectorAll('svg')).toHaveLength(1);
+  remounted.unmount();
+});
+
+it('reserves the touch two-line layout for pending rows', () => {
+  const { result } = renderHook(() => {
+    const { begin, creations } = useSidebarCreations(initialProps.client);
+    const { pending } = useWorkspaceCreations(
+      creations,
+      '/project',
+      'default',
+      [],
+      false,
+      true,
+    );
+    return { begin, pending };
+  });
+  act(() => {
+    result.current.begin('/project', 'default', 'Touch');
+  });
+  const view = render(<>{result.current.pending}</>);
+  const row = view.getByRole('status');
+  expect(row.classList.contains(styles.sessionRowTwoLine)).toBe(true);
+  expect(row.querySelector(`.${styles.sessionSecondaryMeta}`)).not.toBeNull();
+  view.unmount();
 });
 
 it('expires unconfirmed rows from allocation, not submission', () => {

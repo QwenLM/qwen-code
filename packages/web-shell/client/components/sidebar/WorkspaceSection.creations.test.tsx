@@ -14,6 +14,7 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import type { SidebarCreations } from './PendingSessions';
+import styles from './WebShellSidebar.module.css';
 
 const { workspaceGit } = vi.hoisted(() => ({ workspaceGit: vi.fn() }));
 
@@ -60,6 +61,7 @@ function makeCreations(
         workspaceCwd: cwd,
         sourceType: 'default',
         displayName: 'Optimistic row',
+        startedAt: Date.now(),
         ...(session ? { session } : {}),
       },
     ],
@@ -71,6 +73,7 @@ function renderSection(
   cwd: string,
   client: DaemonClient,
   creations: SidebarCreations,
+  options: { detailed?: boolean; isTouchActions?: boolean } = {},
 ): void {
   const workspace: DaemonWorkspaceCapability = {
     id: cwd,
@@ -96,6 +99,8 @@ function renderSection(
           sessionCatalogRequestsEnabled
           ungroupedLabel="Ungrouped"
           creations={creations}
+          detailed={options.detailed}
+          isTouchActions={options.isTouchActions}
           renderSession={(session: DaemonSessionSummary) => (
             <div key={session.sessionId}>{session.displayName}</div>
           )}
@@ -152,6 +157,38 @@ describe('WorkspaceSection optimistic creations', () => {
     expect(container.textContent).not.toContain('No sessions');
     expect(
       container.querySelector('[role="status"][aria-disabled="true"]'),
+    ).not.toBeNull();
+  });
+
+  it('renders the detailed placeholder with its reserved meta slot', async () => {
+    const cwd = '/tmp/creations-pending-detailed';
+    const client = makeClient(vi.fn().mockResolvedValue({ sessions: [] }));
+    renderSection(cwd, client, makeCreations(client, cwd), {
+      detailed: true,
+    });
+    await flush();
+
+    const row = container.querySelector(
+      '[role="status"][aria-disabled="true"]',
+    );
+    expect(row?.classList.contains(styles.detailedRow)).toBe(true);
+    expect(row?.querySelector(`.${styles.sessionMetaSlot}`)).not.toBeNull();
+  });
+
+  it('renders the touch two-line placeholder with its reserved meta line', async () => {
+    const cwd = '/tmp/creations-pending-touch';
+    const client = makeClient(vi.fn().mockResolvedValue({ sessions: [] }));
+    renderSection(cwd, client, makeCreations(client, cwd), {
+      isTouchActions: true,
+    });
+    await flush();
+
+    const row = container.querySelector(
+      '[role="status"][aria-disabled="true"]',
+    );
+    expect(row?.classList.contains(styles.sessionRowTwoLine)).toBe(true);
+    expect(
+      row?.querySelector(`.${styles.sessionSecondaryMeta}`),
     ).not.toBeNull();
   });
 });

@@ -6191,6 +6191,7 @@ export function WebShellSidebar({
     selectedSessionSource,
     sessions,
     detailed,
+    useActionSheet,
   );
   const sourceScopedSessions = useMemo(
     () =>

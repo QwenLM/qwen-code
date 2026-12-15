@@ -19,6 +19,7 @@ type Creation = {
   displayName: string;
   session?: DaemonSessionSummary;
   token?: symbol;
+  startedAt: number;
 };
 
 export interface SidebarCreations {
@@ -27,12 +28,16 @@ export interface SidebarCreations {
   activeToken?: symbol;
 }
 
-function CreationSpinner() {
-  const [visible, setVisible] = useState(false);
+function CreationSpinner({ startedAt }: { startedAt: number }) {
+  const [visible, setVisible] = useState(() => Date.now() - startedAt >= 250);
   useEffect(() => {
-    const timer = setTimeout(() => setVisible(true), 250);
+    if (visible) return;
+    const timer = setTimeout(
+      () => setVisible(true),
+      Math.max(0, 250 - (Date.now() - startedAt)),
+    );
     return () => clearTimeout(timer);
-  }, []);
+  }, [visible, startedAt]);
   return visible ? (
     <LoaderCircleIcon
       className={styles.liveSessionSpinner}
@@ -58,7 +63,15 @@ export function useSidebarCreations(
       token?: symbol,
     ) => {
       const key = ++next.current;
-      const row = { key, client, workspaceCwd, sourceType, displayName, token };
+      const row = {
+        key,
+        client,
+        workspaceCwd,
+        sourceType,
+        displayName,
+        token,
+        startedAt: Date.now(),
+      };
       setRows((current) => [row, ...current]);
       return {
         allocated(sessionId: string) {
@@ -107,6 +120,7 @@ export function useWorkspaceCreations(
   source: string | undefined,
   catalog: DaemonSessionSummary[],
   detailed = false,
+  twoLine = false,
 ) {
   const { sessions, pending, confirmed, local } = useMemo(() => {
     const local: DaemonSessionSummary[] = [];
@@ -129,11 +143,24 @@ export function useWorkspaceCreations(
               row.token !== undefined && row.token === creations?.activeToken
             }
             running={false}
-            className={detailed ? styles.detailedRow : undefined}
-            status={<CreationSpinner />}
+            className={
+              detailed
+                ? styles.detailedRow
+                : twoLine
+                  ? styles.sessionRowTwoLine
+                  : undefined
+            }
+            status={<CreationSpinner startedAt={row.startedAt} />}
           >
             <SessionTitle label={row.displayName} />
             <span className={styles.sessionMetaSlot} aria-hidden="true" />
+            {twoLine && !detailed && (
+              <span
+                className={styles.sessionSecondaryMeta}
+                aria-hidden="true"
+                style={{ height: 20 }}
+              />
+            )}
           </SessionRow>,
         );
       } else if (
@@ -154,7 +181,7 @@ export function useWorkspaceCreations(
       confirmed,
       local,
     };
-  }, [catalog, creations, detailed, source, workspaceCwd]);
+  }, [catalog, creations, detailed, source, twoLine, workspaceCwd]);
   useEffect(() => {
     for (const key of confirmed) creations?.remove(key);
   }, [creations, confirmed]);
