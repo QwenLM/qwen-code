@@ -18,6 +18,7 @@ import { COLLAB_MESSAGES_RU } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_RU } from './settings/messages.js';
 import { MANAGED_TASK_MESSAGES_RU } from './components/managed/managed-task-messages.js';
 import { BROWSER_NOTIFICATION_MESSAGES_RU } from './browser-notifications/messages.js';
+import { READ_ALOUD_MESSAGES_RU } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_RU } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_RU } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU } from './components/artifacts/workspace-artifact-library-messages.js';
@@ -26,9 +27,12 @@ import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_RU } from './care-mode/care-mode-messages.js';
+import { SPREADSHEET_MESSAGES_RU } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
+import { MANAGED_LOCAL_OPS_MESSAGES_RU } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_RU } from './components/dialogs/worktree-lock-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
@@ -57,6 +61,7 @@ export const RU: Messages = {
   ...TOKEN_USAGE_MESSAGES_RU,
   ...MESSAGE_DELETION_MESSAGES_RU,
   ...BROWSER_NOTIFICATION_MESSAGES_RU,
+  ...READ_ALOUD_MESSAGES_RU,
   ...MCP_APP_MESSAGES_RU,
   ...VOICE_MESSAGES_RU,
   ...LIVE_MESSAGES_RU,
@@ -76,9 +81,12 @@ export const RU: Messages = {
   ...SESSION_STACK_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
+  ...CARE_MODE_MESSAGES_RU,
+  ...SPREADSHEET_MESSAGES_RU,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,
   ...OVERVIEW_MESSAGES_RU,
   ...DAEMON_OPS_MESSAGES_RU,
+  ...MANAGED_LOCAL_OPS_MESSAGES_RU,
   ...MONITOR_MESSAGES_RU,
   ...WORKTREE_LOCK_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,

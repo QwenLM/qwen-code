@@ -22,6 +22,15 @@ const RECORD_SUFFIX = '.json';
 export type DaemonDiscoveryAuth = 'none' | 'bearer';
 
 /**
+ * Non-secret metadata marking a fused `qwen serve --managed` front door.
+ * Must never carry tokens, signing keys, or runtime credentials.
+ */
+export interface DaemonDiscoveryManagedLocal {
+  enabled: true;
+  dataDirectory?: string;
+}
+
+/**
  * A machine-readable record of one live `qwen serve` listener. It is written
  * by the daemon and read by `qwen daemon`. It deliberately carries no bearer
  * token: a served workspace can expose files the daemon owns, so a record
@@ -59,6 +68,11 @@ export interface DaemonDiscoveryRecord {
    * namespaces and on v1 records written before this field existed.
    */
   pidNamespace?: string;
+  /**
+   * Present when this front door was launched by `qwen serve --managed`.
+   * Kept optional on v1 records for backward compatibility with older readers.
+   */
+  managedLocal?: DaemonDiscoveryManagedLocal;
 }
 
 export interface DaemonDiscoveryEntry {
@@ -208,6 +222,34 @@ export function daemonDiscoveryUrl(url: string): string {
   return parsed.toString().replace(/\/$/, '');
 }
 
+function isValidAbsoluteDirPath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !value.includes('\0') &&
+    isFullyQualifiedPath(value)
+  );
+}
+
+function isValidManagedLocal(
+  value: unknown,
+): value is DaemonDiscoveryManagedLocal {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key !== 'enabled' && key !== 'dataDirectory') return false;
+  }
+  if (obj['enabled'] !== true) return false;
+  if (
+    obj['dataDirectory'] !== undefined &&
+    !isValidAbsoluteDirPath(obj['dataDirectory'])
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
   if (value === null || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
@@ -237,16 +279,16 @@ function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
           (workspace) => typeof workspace === 'string' && workspace.length > 0,
         ))) &&
     (record['conversationsDir'] === undefined ||
-      (typeof record['conversationsDir'] === 'string' &&
-        !record['conversationsDir'].includes('\0') &&
-        isFullyQualifiedPath(record['conversationsDir']))) &&
+      isValidAbsoluteDirPath(record['conversationsDir'])) &&
     (record['web'] === undefined || typeof record['web'] === 'boolean') &&
     (record['requireAuth'] === undefined ||
       typeof record['requireAuth'] === 'boolean') &&
     (record['logPath'] === undefined ||
       typeof record['logPath'] === 'string') &&
     (record['pidNamespace'] === undefined ||
-      typeof record['pidNamespace'] === 'string')
+      typeof record['pidNamespace'] === 'string') &&
+    (record['managedLocal'] === undefined ||
+      isValidManagedLocal(record['managedLocal']))
   );
 }
 
