@@ -79,8 +79,6 @@ import type {
   ManagedHookModelScope,
   ManagedMainModelAttempt,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
-import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
-import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { createHostedPromptHookRunner } from './hosted-hook-model.js';
 import {
   HookEventName,
@@ -113,6 +111,7 @@ export interface HostedHarnessModelResult {
   text: string;
   parts?: Part[];
   model: string;
+  outputCommitted?: boolean;
 }
 
 export const HOSTED_MODEL_API_ERROR_MESSAGES = {
@@ -1695,10 +1694,8 @@ async function runPreparedHostedHarnessTextTurn(
         if (
           input.completeFinalOutput &&
           completeAttempt &&
-          input.toolTurn &&
-          pendingToolResults &&
+          !pendingToolResults &&
           !input.hooks &&
-          !input.userMessages &&
           calls.length === 0
         ) {
           const output = client.getHistory().at(-1);
@@ -1797,10 +1794,11 @@ async function runPreparedHostedHarnessTextTurn(
             ? []
             : await input.userMessages.claim();
         if (waiting.length) {
-          await input.userMessages.commitAssistant(
-            suppressDisplay ? [] : parts,
-            config.getModel(),
-          );
+          if (!finalOutputHandled)
+            await input.userMessages.commitAssistant(
+              suppressDisplay ? [] : parts,
+              config.getModel(),
+            );
           // Keep the final assistant record ahead of newly admitted guidance.
           const original = input.userMessages;
           input.userMessages = { ...original, claim: async () => waiting };
@@ -1829,6 +1827,7 @@ async function runPreparedHostedHarnessTextTurn(
           text,
           parts: suppressDisplay ? [] : parts,
           model: config.getModel(),
+          ...(finalOutputHandled ? { outputCommitted: true } : {}),
         };
       }
       const functions = parts.filter((part) => part.functionCall);
@@ -1846,6 +1845,7 @@ async function runPreparedHostedHarnessTextTurn(
           text,
           parts: suppressDisplay ? [] : parts,
           model: config.getModel(),
+          ...(finalOutputHandled ? { outputCommitted: true } : {}),
         };
       }
       request = await input.toolTurn.execute(
@@ -1856,15 +1856,6 @@ async function runPreparedHostedHarnessTextTurn(
       );
       pendingToolResults = true;
     }
-  } catch (cause) {
-    if (
-      cause instanceof ManagedSessionRecordError ||
-      cause instanceof HostedToolRecoveryRequiredError
-    )
-      throw cause;
-    if (pendingToolResults && input.completeFinalOutput)
-      throw new HostedToolRecoveryRequiredError(cause);
-    throw cause;
   } finally {
     input.hooks?.setMessagesProvider(undefined);
     // The loop classifier is only valid for this turn; clear it so a later
