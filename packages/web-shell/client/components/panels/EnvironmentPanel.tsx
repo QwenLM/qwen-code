@@ -4,6 +4,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionArtifact,
   DaemonSessionSubSessionTaskStatus,
+  DaemonSessionSummary,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
@@ -19,7 +20,6 @@ import {
   FolderClosedIcon,
   GitBranchIcon,
   LoaderCircleIcon,
-  MessagesSquareIcon,
   PauseIcon,
   PlayIcon,
   RefreshCwIcon,
@@ -58,6 +58,8 @@ import { FileTypeIcon } from '../FileTypeIcon';
 import { Skeleton } from '../ui/skeleton';
 import styles from './EnvironmentPanel.module.css';
 import { SourcesSection, type SourcesState } from './SourcesSection';
+import { SubSessionFleetPanel } from './SubSessionFleetPanel';
+export { SubSessionFleetBanner } from './SubSessionFleetBanner';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 
 interface EnvironmentPanelProps {
@@ -76,6 +78,8 @@ interface EnvironmentPanelProps {
   agentTasks?: readonly EnvironmentAgentTask[];
   subSessions?: readonly DaemonSessionSubSessionTaskStatus[];
   subSessionWorkspaceCwd?: string;
+  subSessionCatalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
+  cancellingSubSessionIds?: ReadonlySet<string>;
   scheduledTasks?: readonly SessionScheduledTask[];
   scheduledTaskBusyIds?: ReadonlySet<string>;
   manualRunActive?: boolean;
@@ -95,6 +99,9 @@ interface EnvironmentPanelProps {
   onOpenAgent?: (task: DaemonSessionAgentTaskStatus) => void;
   onOpenAgentWorkflow?: () => void;
   onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
+  onCancelSubSession?: (
+    task: DaemonSessionSubSessionTaskStatus,
+  ) => Promise<void> | void;
   onOpenTask: (task: DaemonSessionTaskWithWorkflowStatus) => void;
   onOpenScheduledTask?: (task: SessionScheduledTask) => void;
   onToggleScheduledTask?: (task: SessionDurableScheduledTask) => void;
@@ -191,19 +198,6 @@ function agentColorValue(color: string | undefined): string {
   return (color && AGENT_COLORS[color]) || 'var(--muted-foreground)';
 }
 
-/**
- * Where a launch runs, named only when it is not beside this session: a
- * linked daemon by its link name, another local workspace by its directory.
- */
-function subSessionLocation(
-  task: DaemonSessionSubSessionTaskStatus,
-  workspaceCwd: string | undefined,
-): string | undefined {
-  if (task.daemonLink) return task.daemonLink;
-  if (!workspaceCwd || task.workspaceCwd === workspaceCwd) return undefined;
-  return task.workspaceCwd.split(/[/\\]/).filter(Boolean).at(-1);
-}
-
 export function EnvironmentPanel({
   sources,
   onOpenSource,
@@ -220,6 +214,8 @@ export function EnvironmentPanel({
   agentTasks,
   subSessions = [],
   subSessionWorkspaceCwd,
+  subSessionCatalogSummaries,
+  cancellingSubSessionIds,
   scheduledTasks,
   scheduledTaskBusyIds,
   manualRunActive = false,
@@ -239,6 +235,7 @@ export function EnvironmentPanel({
   onOpenAgent,
   onOpenAgentWorkflow,
   onOpenSubSession,
+  onCancelSubSession,
   onOpenTask,
   onOpenScheduledTask,
   onToggleScheduledTask,
@@ -778,56 +775,14 @@ export function EnvironmentPanel({
             )}
           </button>
           {subSessionsExpanded && (
-            <ul className={styles.tasks}>
-              {subSessions.map((task) => {
-                const displayLabel =
-                  task.label.trim() || task.sessionId.slice(0, 8);
-                const location = subSessionLocation(
-                  task,
-                  subSessionWorkspaceCwd ?? workspaceCwd,
-                );
-                const waiting =
-                  task.status === 'running' && task.waitingForInput;
-                return (
-                  <li key={task.id}>
-                    <button
-                      type="button"
-                      className={styles.task}
-                      data-testid="environment-sub-session"
-                      disabled={!onOpenSubSession}
-                      onClick={() => onOpenSubSession?.(task)}
-                    >
-                      <span className={styles.taskIcon}>
-                        <MessagesSquareIcon />
-                      </span>
-                      <span className={styles.taskLabel}>
-                        <span className={styles.taskName} title={displayLabel}>
-                          {displayLabel}
-                        </span>
-                        {location && (
-                          <span
-                            className={styles.agentTag}
-                            data-testid="environment-sub-session-location"
-                            title={location}
-                          >
-                            {location}
-                          </span>
-                        )}
-                      </span>
-                      <span
-                        className={styles.taskStatus}
-                        data-status={task.status}
-                      >
-                        {taskStatusIcon(task.status)}
-                        {waiting
-                          ? t('tasks.waitingForInput')
-                          : t(taskStatusKey(task.status))}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            <SubSessionFleetPanel
+              subSessions={subSessions}
+              baseWorkspaceCwd={subSessionWorkspaceCwd ?? workspaceCwd}
+              catalogSummaries={subSessionCatalogSummaries}
+              onOpenSubSession={onOpenSubSession}
+              onCancelSubSession={onCancelSubSession}
+              cancellingSubSessionIds={cancellingSubSessionIds}
+            />
           )}
         </section>
       )}

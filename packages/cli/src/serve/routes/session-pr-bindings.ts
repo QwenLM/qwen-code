@@ -88,6 +88,27 @@ export interface SessionPrBindingsRouteDeps {
 
 const MAX_WARNED_DROPPED_SESSIONS = 4096;
 const warnedDroppedByLogger = new WeakMap<DaemonLogger, Map<string, string>>();
+const MAX_WARNED_WATCH_UNAVAILABLE_WORKSPACES = 4096;
+const warnedWatchUnavailableWorkspaces = new Set<string>();
+
+function warnWatchDetectionUnavailableOnce(workspaceCwd: string): void {
+  if (warnedWatchUnavailableWorkspaces.has(workspaceCwd)) return;
+  if (
+    warnedWatchUnavailableWorkspaces.size >=
+    MAX_WARNED_WATCH_UNAVAILABLE_WORKSPACES
+  ) {
+    const oldest = warnedWatchUnavailableWorkspaces.values().next().value;
+    if (oldest !== undefined) warnedWatchUnavailableWorkspaces.delete(oldest);
+  }
+  warnedWatchUnavailableWorkspaces.add(workspaceCwd);
+  process.stderr.write(
+    `[serve] PR bindings scan: watch detection unavailable in workspace ${workspaceCwd}, entries carry no watching flag (fail-open)\n`,
+  );
+}
+
+export function resetWatchDetectionUnavailableWarningsForTesting(): void {
+  warnedWatchUnavailableWorkspaces.clear();
+}
 
 /**
  * Emit a structured `daemonLog.warn` once per session per dropped-field shape,
@@ -424,18 +445,21 @@ export async function scanWorkspaceBindings(
   // failure leaves `watching` absent — unknown, not false — so the channel
   // keeps delivering as before the gate existed; it does not make the
   // snapshot partial, whose retention semantics are about binding absence.
-  const watches = await collectActivePrWatches(runtime.workspaceCwd);
-  if (watches === undefined) {
-    process.stderr.write(
-      `[serve] PR bindings scan: watch detection unavailable in workspace ${runtime.workspaceCwd}, entries carry no watching flag (fail-open)\n`,
-    );
+  if (rows.size === 0) {
+    warnedWatchUnavailableWorkspaces.delete(runtime.workspaceCwd);
   } else {
-    for (const row of rows.values()) {
-      const sessionWatches = watches.get(row.sessionId);
-      for (const pr of row.prs) {
-        const key = prWatchKey(pr.url, pr.number);
-        if (key === undefined) continue;
-        pr.watching = sessionWatches?.has(key) ?? false;
+    const watches = await collectActivePrWatches(runtime.workspaceCwd);
+    if (watches === undefined) {
+      warnWatchDetectionUnavailableOnce(runtime.workspaceCwd);
+    } else {
+      warnedWatchUnavailableWorkspaces.delete(runtime.workspaceCwd);
+      for (const row of rows.values()) {
+        const sessionWatches = watches.get(row.sessionId);
+        for (const pr of row.prs) {
+          const key = prWatchKey(pr.url, pr.number);
+          if (key === undefined) continue;
+          pr.watching = sessionWatches?.has(key) ?? false;
+        }
       }
     }
   }

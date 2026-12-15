@@ -442,8 +442,10 @@ describe('WriteFileTool', () => {
       process.env['QWEN_CODE_MEMORY_LOCAL'] = '1';
       clearAutoMemoryRootCache();
       try {
+        const validTopic =
+          '---\nname: Note\ndescription: Short note\ntype: feedback\n---\nBody\n';
         const permissionFor = (filePath: string) =>
-          build(filePath, 'c').getDefaultPermission();
+          build(filePath, validTopic).getDefaultPermission();
         expect(await permissionFor(p('.qwen', 'memory', 'user', 'x.md'))).toBe(
           'allow',
         );
@@ -472,7 +474,10 @@ describe('WriteFileTool', () => {
 
     it('blocks a secret added to team-memory content before execute', async () => {
       const filePath = p('.qwen', 'team-memory', 'feedback.md');
-      const invocation = build(filePath, 'clean content');
+      const invocation = build(
+        filePath,
+        '---\nname: Clean\ndescription: Clean\ntype: feedback\n---\nclean content',
+      );
       invocation.params.content = `token = ghp_${'a'.repeat(36)}`;
 
       const result = await invocation.execute(abortSignal);
