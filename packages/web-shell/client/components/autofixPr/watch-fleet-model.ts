@@ -147,10 +147,26 @@ function parseFleetItemState(
   return undefined;
 }
 
-function parseFleetItem(raw: unknown): AutofixPrFleetItem | null {
+function prKeyToPrUrl(prKey: string): string | undefined {
+  const match = /^([^/#\s]+)\/([^/#\s]+)\/([^#\s]+)#(\d+)$/.exec(prKey.trim());
+  if (!match) return undefined;
+  return `https://${match[1]}/${match[2]}/${match[3]}/pull/${match[4]}`;
+}
+
+function parseFleetItem(
+  raw: unknown,
+  defaults: {
+    state?: AutofixPrFleetItemState;
+    queuePosition?: number;
+  } = {},
+): AutofixPrFleetItem | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  const prUrl = asNonEmptyString(rec['prUrl']) ?? asNonEmptyString(rec['url']);
+  const explicitPrKey = asNonEmptyString(rec['prKey']);
+  const prUrl =
+    asNonEmptyString(rec['prUrl']) ??
+    asNonEmptyString(rec['url']) ??
+    (explicitPrKey ? prKeyToPrUrl(explicitPrKey) : undefined);
   const parsedUrl = prUrl ? parseAutofixPrInput(prUrl) : null;
   const canonicalUrl = parsedUrl?.kind === 'url' ? parsedUrl.url : undefined;
   const repo = asNonEmptyString(rec['repo']);
@@ -169,10 +185,11 @@ function parseFleetItem(raw: unknown): AutofixPrFleetItem | null {
       : null);
   if (!prKey) return null;
 
-  const state = parseFleetItemState(rec['state'] ?? rec['status']);
-  const queuePosition = asNonNegativeInt(
-    rec['queuePosition'] ?? rec['position'],
-  );
+  const state =
+    parseFleetItemState(rec['state'] ?? rec['status']) ?? defaults.state;
+  const queuePosition =
+    asNonNegativeInt(rec['queuePosition'] ?? rec['position']) ??
+    defaults.queuePosition;
   const needsHumanCount = asNonNegativeInt(rec['needsHumanCount']);
   const needsHuman =
     rec['needsHuman'] === true ||
@@ -215,19 +232,18 @@ export function parseAutofixPrFleetSnapshot(
 ): AutofixPrFleetSnapshot | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  const hasKnownKey =
-    'paused' in rec ||
-    'isPaused' in rec ||
+  const hasSnapshotShape =
     'running' in rec ||
     'activeCount' in rec ||
     'maxConcurrent' in rec ||
+    'maxConcurrentRounds' in rec ||
     'concurrencyLimit' in rec ||
     'limit' in rec ||
     'queued' in rec ||
     'queuedCount' in rec ||
     'items' in rec ||
     'watches' in rec;
-  if (!hasKnownKey) return null;
+  if (!hasSnapshotShape) return null;
 
   const rawItems = Array.isArray(rec['items'])
     ? rec['items']
@@ -239,6 +255,19 @@ export function parseAutofixPrFleetSnapshot(
     const parsed = parseFleetItem(entry);
     if (parsed) items.push(parsed);
   }
+  const rawRunningEntries = Array.isArray(rec['running']) ? rec['running'] : [];
+  for (const entry of rawRunningEntries) {
+    const parsed = parseFleetItem(entry, { state: 'running' });
+    if (parsed) items.push(parsed);
+  }
+  const rawQueuedEntries = Array.isArray(rec['queued']) ? rec['queued'] : [];
+  rawQueuedEntries.forEach((entry, index) => {
+    const parsed = parseFleetItem(entry, {
+      state: 'queued',
+      queuePosition: index + 1,
+    });
+    if (parsed) items.push(parsed);
+  });
 
   const runningFromItems = items.filter(
     (item) => item.state === 'running' || item.state === 'fixing',
@@ -248,14 +277,21 @@ export function parseAutofixPrFleetSnapshot(
   ).length;
 
   const paused = rec['paused'] === true || rec['isPaused'] === true;
-  const running =
-    asNonNegativeInt(rec['running'] ?? rec['activeCount']) ?? runningFromItems;
+  const running = Array.isArray(rec['running'])
+    ? rec['running'].length
+    : (asNonNegativeInt(rec['running'] ?? rec['activeCount']) ??
+      runningFromItems);
   const maxConcurrent =
     asNonNegativeInt(
-      rec['maxConcurrent'] ?? rec['concurrencyLimit'] ?? rec['limit'],
+      rec['maxConcurrentRounds'] ??
+        rec['maxConcurrent'] ??
+        rec['concurrencyLimit'] ??
+        rec['limit'],
     ) ?? Math.max(running, 1);
-  const queued =
-    asNonNegativeInt(rec['queued'] ?? rec['queuedCount']) ?? queuedFromItems;
+  const queued = Array.isArray(rec['queued'])
+    ? rec['queued'].length
+    : (asNonNegativeInt(rec['queued'] ?? rec['queuedCount']) ??
+      queuedFromItems);
   const updatedAt = asNonEmptyString(rec['updatedAt'] ?? rec['now']);
 
   return {

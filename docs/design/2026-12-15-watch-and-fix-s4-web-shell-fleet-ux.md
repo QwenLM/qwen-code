@@ -42,7 +42,7 @@ Today's Watch & Fix UX breaks down under fleet scale in four ways:
 ### 1. Decision & Fleet State Model (`watch-fleet-model.ts`)
 
 - **Preferences (`WatchFleetPreferences`):** Persisted in `localStorage` under `qwen-web-shell:autofix-pr-fleet-prefs:v1` with `{ mode: 'auto' | 'ask', auditOnStart: boolean }` (defaults: `mode: 'auto'`, `auditOnStart: false`). Safe against unavailable storage or malformed JSON.
-- **Fleet snapshot parser (`parseAutofixPrFleetSnapshot`):** Validates and normalizes `GET /autofix-pr/fleet` payloads (`paused`, `running`, `maxConcurrent`, `queued`, `items[]`, `updatedAt`) while safely ignoring unknown or malformed fields.
+- **Fleet snapshot parser (`parseAutofixPrFleetSnapshot`):** Validates and normalizes both the real Slice 3 gate snapshot (`v: 1`, `paused`, `maxConcurrentRounds`, `centralDriverEnabled`, `running[]`, `queued[]` with `prKey`/`sessionId`/`workspaceCwd`/`reason` entries) and item-list payloads (`paused`, `running`, `maxConcurrent`, `queued`, `items[]`, `updatedAt`), converting gate entries into normalized items (`prUrl`/`prNumber` derived from `prKey`, 1-based queue positions, `running`/`queued` states) while safely ignoring unknown or malformed fields. Ack-only mutation responses (`{ ok: true, paused }`) are not treated as snapshots.
 - **Bucket classifier (`classifyPrDecisionBucket` / `classifyOpenPrFleet`):**
   - Excludes merged/closed PRs (either from `prState` or terminal watch phase).
   - Case-insensitive normalization for `reviewDecision` (`approved`/`APPROVED`), `checks` (`passing`/`PASSING`/`success`), and `mergeable` (`mergeable`/`MERGEABLE`, `conflicting`/`CONFLICTING`) so both `DaemonSessionPrActivity` and Slice 3 fleet payloads match identically.
@@ -66,8 +66,8 @@ Today's Watch & Fix UX breaks down under fleet scale in four ways:
   - `404` / `405` / `501` returns `{ ok: false, unsupported: true }` so the caller falls back cleanly; a `404` whose body names `workspace_not_found` or `session_not_found` is instead a per-target error (`unsupported: false`) so it cannot latch the route probe.
   - Other HTTP/network errors return `{ ok: false, unsupported: false, error }` and surface to the user.
 - **Slice 3 fleet control contracts:**
-  - `GET /autofix-pr/fleet` → `{ supported: true, snapshot }` or `{ supported: false }` on `404` / `405` / `501`; a `2xx` with an unparseable body is reported as a transient error (`supported: true, snapshot: null, error`) so polling retries instead of latching permanently.
-  - `POST /autofix-pr/fleet/pause` and `POST /autofix-pr/fleet/resume` → `{ supported: true, snapshot? }` or `{ supported: false }` on `404` / `405` / `501`.
+  - `GET /autofix-pr/fleet` understands the real gate snapshot `{ v: 1, paused, maxConcurrentRounds, centralDriverEnabled, running[], queued[] }` as well as item-list payloads, returning the normalized `{ supported: true, snapshot }`; `404` / `405` / `501` returns `{ supported: false }`, and a `2xx` with an unparseable body is reported as a transient error (`supported: true, snapshot: null, error`) so polling retries instead of latching permanently.
+  - `POST /autofix-pr/fleet/pause` and `POST /autofix-pr/fleet/resume` return `{ supported: true, snapshot }` when a full snapshot accompanies the response, or `{ supported: true, snapshot: null }` for the real ack-only `{ ok: true, paused }` body (the hook toggles paused optimistically and reloads `GET /autofix-pr/fleet`); `404` / `405` / `501` returns `{ supported: false }`.
 
 ### 3. Fleet Controller Hook (`use-autofix-pr-fleet.ts`)
 

@@ -42,7 +42,7 @@
 ### 1. 机群状态与决策模型（`watch-fleet-model.ts`）
 
 - **用户偏好持久化（`WatchFleetPreferences`）：** 使用 `localStorage` 键 `qwen-web-shell:autofix-pr-fleet-prefs:v1` 持久化 `{ mode: 'auto' | 'ask', auditOnStart: boolean }`（默认 `mode: 'auto'`、`auditOnStart: false`），对不可用存储或损坏 JSON 容错。
-- **机群快照解析器（`parseAutofixPrFleetSnapshot`）：** 校验并规范化 `GET /autofix-pr/fleet` 载荷（`paused`、`running`、`maxConcurrent`、`queued`、`items[]`、`updatedAt`），安全忽略未知或异常字段。
+- **机群快照解析器（`parseAutofixPrFleetSnapshot`）：** 同时校验并规范化真实 Slice 3 闸门快照（`v: 1`、`paused`、`maxConcurrentRounds`、`centralDriverEnabled`、`running[]`、`queued[]`，条目带 `prKey`/`sessionId`/`workspaceCwd`/`reason`）与 item-list 载荷（`paused`、`running`、`maxConcurrent`、`queued`、`items[]`、`updatedAt`）：将闸门条目规范化为统一 items（从 `prKey` 派生 `prUrl`/`prNumber`、1 起始排队位置、`running`/`queued` 状态），安全忽略未知或异常字段；仅含 `{ ok: true, paused }` 的变更确认响应不当作快照。
 - **决策分桶分类器（`classifyPrDecisionBucket` / `classifyOpenPrFleet`）：**
   - 自动排除已合并/已关闭 PR（无论来自 `prState` 还是 Watch 终端阶段）。
   - 对 `reviewDecision`（`approved`/`APPROVED`）、`checks`（`passing`/`PASSING`/`success`）、`mergeable`（`mergeable`/`MERGEABLE`、`conflicting`/`CONFLICTING`）执行大小写兼容规范化，同时适配 `DaemonSessionPrActivity` 与 Slice 3 机群载荷。
@@ -66,8 +66,8 @@
   - `404` / `405` / `501` 返回 `{ ok: false, unsupported: true }` 交由调用方平滑回退；响应体指明 `workspace_not_found` 或 `session_not_found` 的 `404` 则按单目标错误处理（`unsupported: false`），不会把整页路由探测 latch 成不支持。
   - 其他 HTTP 或网络错误返回 `{ ok: false, unsupported: false, error }` 并如实提示。
 - **Slice 3 机群控制契约：**
-  - `GET /autofix-pr/fleet` → `{ supported: true, snapshot }`；`404` / `405` / `501` 时返回 `{ supported: false }`；`2xx` 但响应体无法解析时按瞬时错误返回（`supported: true, snapshot: null, error`），让轮询继续重试而非永久关闭界面。
-  - `POST /autofix-pr/fleet/pause` 与 `POST /autofix-pr/fleet/resume` → `{ supported: true, snapshot? }`；`404` / `405` / `501` 时返回 `{ supported: false }`。
+  - `GET /autofix-pr/fleet` 兼容真实闸门快照 `{ v: 1, paused, maxConcurrentRounds, centralDriverEnabled, running[], queued[] }` 与 item-list 载荷，返回统一规范化后的 `{ supported: true, snapshot }`；`404` / `405` / `501` 时返回 `{ supported: false }`；`2xx` 但响应体无法解析时按瞬时错误返回（`supported: true, snapshot: null, error`），让轮询继续重试而非永久关闭界面。
+  - `POST /autofix-pr/fleet/pause` 与 `POST /autofix-pr/fleet/resume` 在响应附带完整快照时返回 `{ supported: true, snapshot }`；真实后端的 ack-only `{ ok: true, paused }` 响应返回 `{ supported: true, snapshot: null }`（hook 先乐观切换 paused 再重新拉取 `GET /autofix-pr/fleet`）；`404` / `405` / `501` 时返回 `{ supported: false }`。
 
 ### 3. 机群控制器 Hook（`use-autofix-pr-fleet.ts`）
 

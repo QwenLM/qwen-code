@@ -177,11 +177,82 @@ describe('parseAutofixPrFleetSnapshot', () => {
     expect(indexed.get('github.com/acme/widgets#103')?.needsHuman).toBe(true);
   });
 
+  it('normalizes the real Slice 3 gate snapshot shape', () => {
+    const parsed = parseAutofixPrFleetSnapshot({
+      v: 1,
+      paused: true,
+      maxConcurrentRounds: 2,
+      centralDriverEnabled: true,
+      running: [
+        {
+          prKey: 'github.com/Acme/Widgets#9',
+          sessionId: 'sess-9',
+          workspaceCwd: '/ws',
+          startedAt: '2026-12-15T01:00:00Z',
+        },
+      ],
+      queued: [
+        {
+          prKey: 'github.com/acme/widgets#10',
+          sessionId: 'sess-10',
+          workspaceCwd: '/ws',
+          enqueuedAt: '2026-12-15T01:00:01Z',
+          reason: 'ci_failure',
+        },
+        {
+          prKey: 'github.com/acme/widgets#11',
+          sessionId: 'sess-11',
+          workspaceCwd: '/ws',
+          enqueuedAt: '2026-12-15T01:00:02Z',
+          reason: 'merge_conflict',
+        },
+      ],
+    });
+    expect(parsed).toEqual({
+      paused: true,
+      running: 1,
+      maxConcurrent: 2,
+      queued: 2,
+      items: [
+        {
+          prKey: 'github.com/acme/widgets#9',
+          prNumber: 9,
+          prUrl: 'https://github.com/Acme/Widgets/pull/9',
+          sessionId: 'sess-9',
+          workspaceCwd: '/ws',
+          state: 'running',
+        },
+        {
+          prKey: 'github.com/acme/widgets#10',
+          prNumber: 10,
+          prUrl: 'https://github.com/acme/widgets/pull/10',
+          sessionId: 'sess-10',
+          workspaceCwd: '/ws',
+          state: 'queued',
+          queuePosition: 1,
+          reason: 'ci_failure',
+        },
+        {
+          prKey: 'github.com/acme/widgets#11',
+          prNumber: 11,
+          prUrl: 'https://github.com/acme/widgets/pull/11',
+          sessionId: 'sess-11',
+          workspaceCwd: '/ws',
+          state: 'queued',
+          queuePosition: 2,
+          reason: 'merge_conflict',
+        },
+      ],
+    });
+  });
+
   it('rejects unrelated or non-object payloads cleanly', () => {
     expect(parseAutofixPrFleetSnapshot(null)).toBeNull();
     expect(parseAutofixPrFleetSnapshot('<html>404</html>')).toBeNull();
     expect(parseAutofixPrFleetSnapshot({})).toBeNull();
     expect(parseAutofixPrFleetSnapshot({ error: 'Not found' })).toBeNull();
+    expect(parseAutofixPrFleetSnapshot({ ok: true, paused: true })).toBeNull();
+    expect(parseAutofixPrFleetSnapshot({ paused: true })).toBeNull();
   });
 });
 

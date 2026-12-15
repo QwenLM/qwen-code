@@ -256,6 +256,76 @@ describe('autofix-pr-start-client', () => {
     });
   });
 
+  it('parses real Slice 3 gate snapshots and treats ack-only mutations as snapshotless', async () => {
+    const requestRest = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/autofix-pr/fleet' && init?.method === 'GET') {
+        return jsonResponse({
+          v: 1,
+          paused: false,
+          maxConcurrentRounds: 3,
+          centralDriverEnabled: false,
+          running: [
+            {
+              prKey: 'github.com/acme/widgets#9',
+              sessionId: 'sess-9',
+              workspaceCwd: '/ws',
+              startedAt: '2026-12-15T01:00:00Z',
+            },
+          ],
+          queued: [
+            {
+              prKey: 'github.com/acme/widgets#10',
+              sessionId: 'sess-10',
+              workspaceCwd: '/ws',
+              enqueuedAt: '2026-12-15T01:00:01Z',
+              reason: 'ci_failure',
+            },
+          ],
+        });
+      }
+      if (path === '/autofix-pr/fleet/pause') {
+        return jsonResponse({ ok: true, paused: true });
+      }
+      if (path === '/autofix-pr/fleet/resume') {
+        return jsonResponse({ ok: true, paused: false });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+    const client = createAutofixPrStartClient({ requestRest });
+    const fetched = await client.getFleet();
+    expect(fetched.supported).toBe(true);
+    expect(fetched.snapshot).toMatchObject({
+      paused: false,
+      running: 1,
+      maxConcurrent: 3,
+      queued: 1,
+    });
+    expect(fetched.snapshot?.items).toEqual([
+      expect.objectContaining({
+        prKey: 'github.com/acme/widgets#9',
+        state: 'running',
+        sessionId: 'sess-9',
+      }),
+      expect.objectContaining({
+        prKey: 'github.com/acme/widgets#10',
+        state: 'queued',
+        queuePosition: 1,
+        reason: 'ci_failure',
+      }),
+    ]);
+
+    expect(await client.pauseFleet()).toEqual({
+      ok: true,
+      supported: true,
+      snapshot: null,
+    });
+    expect(await client.resumeFleet()).toEqual({
+      ok: true,
+      supported: true,
+      snapshot: null,
+    });
+  });
+
   it('returns unsupported cleanly when no baseUrl or requestRest is configured', async () => {
     const client = createAutofixPrStartClient({});
     expect(await client.getFleet()).toEqual({
