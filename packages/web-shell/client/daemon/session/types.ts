@@ -753,7 +753,10 @@ export interface DaemonSessionActions {
    * `options.approvalMode` seeds the session's approval mode in the create
    * request itself, so the daemon applies it atomically at spawn instead of
    * requiring a follow-up `setApprovalMode` call.
-   * `options.modelServiceId` is a standalone-only atomic create override.
+   * `options.modelServiceId` is an atomic create override for standalone
+   * and workspace sessions. Workspace create applies it in the same
+   * `POST /session` request so the workspace default can persist and the
+   * response can report `modelApplied`.
    *
    * `options.sourceType` records immutable creator attribution.
    *
