@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
@@ -91,6 +92,7 @@ public final class LocalProcessRuntimeProvisioner
     private final ExecutorService executor = pool("runtime-provisioner-", MAXIMUM_OPERATIONS);
     private final ExecutorService readers = pool("runtime-ready-", MAXIMUM_READERS);
     private final ExecutorService stops = pool("runtime-stop-", MAXIMUM_STOPS);
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private final ConcurrentMap<List<Object>, OwnedProcess> owned =
             new ConcurrentHashMap<>();
     // Tombstones need only equality: store the SHA-256 of the canonical
@@ -120,9 +122,16 @@ public final class LocalProcessRuntimeProvisioner
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
+    @Override
+    public void configureTracer(ManagedTracer value) {
+        ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
+        this.tracer = resolved;
+        this.transport.withTracer(resolved);
+    }
+
     private <T> CompletionStage<T> submit(Supplier<T> operation) {
         try {
-            return CompletableFuture.supplyAsync(operation, executor);
+            return CompletableFuture.supplyAsync(tracer.wrap(operation), executor);
         } catch (RejectedExecutionException rejected) {
             return CompletableFuture.failedFuture(capacity(
                     "Managed Runtime provisioner is at capacity or closed.", rejected));

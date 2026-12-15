@@ -5,9 +5,8 @@
  */
 
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
-import type { Application, Request, RequestHandler } from 'express';
-import { listenerIdentityOf } from '../local-control/listener-identity.js';
-import { singleTokenCredentials } from '../local-control/credentials.js';
+import type { Application, RequestHandler } from 'express';
+import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { access, readFile, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -515,22 +514,7 @@ export function registerDaemonUpdateRoutes(
 ): void {
   const update = (processUpdate ??= createUpdateController(deps));
   app.locals['cleanupDaemonUpdate'] = update.cleanup;
-  const credentials = singleTokenCredentials(deps.runtimeToken);
-  const canReconnect = (req: Request): boolean => {
-    const listener = listenerIdentityOf(req);
-    if (listener.kind !== 'primary') return false;
-    if (credentials.isOpen(listener)) return true;
-    const header = req.headers.authorization ?? '';
-    const separator = header.indexOf(' ');
-    return (
-      separator > 0 &&
-      header.slice(0, separator).toLowerCase() === 'bearer' &&
-      credentials.verify(
-        header.slice(separator + 1).replace(/^[ \t]+/, ''),
-        listener,
-      )
-    );
-  };
+  const canReconnect = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
   const reconnectableOnly: RequestHandler = (req, res, next) => {
     if (canReconnect(req)) {
       next();

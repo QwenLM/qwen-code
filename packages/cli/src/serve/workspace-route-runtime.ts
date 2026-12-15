@@ -16,7 +16,7 @@ import {
   assertWorktreeRootContainment,
   parseWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   canonicalizeWorkspace,
   canonicalizeWorkspaceAsync,
