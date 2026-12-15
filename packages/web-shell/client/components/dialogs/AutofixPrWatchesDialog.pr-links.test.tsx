@@ -8,26 +8,45 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonAutofixPrWatch } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonAutofixPrWatch,
+  DaemonScheduledTask,
+} from '../../daemon/workspace/types';
 import { I18nProvider } from '../../i18n';
 import { AutofixPrWatchesDialog } from './AutofixPrWatchesDialog';
 import { PrLifecycleControls } from './PrLifecycleControls';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const actions = vi.hoisted(() => ({
-  listAutofixPrWatches: vi.fn(),
-  listScheduledTasks: vi.fn(),
-  listPrLinks: vi.fn(),
-  changePrLifecycle: vi.fn(),
-}));
+const { actions, workspaceClient } = vi.hoisted(() => {
+  const workspaceGitHubPullRequests = vi.fn().mockResolvedValue({
+    v: 1,
+    workspaceCwd: '/repo',
+    available: true,
+    pullRequests: [],
+  });
+  return {
+    actions: {
+      listAutofixPrWatches: vi.fn(),
+      listScheduledTasks: vi.fn(),
+      listPrLinks: vi.fn(),
+      changePrLifecycle: vi.fn(),
+    },
+    workspaceClient: {
+      workspaceByCwd: () => ({ workspaceGitHubPullRequests }),
+    },
+  };
+});
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
     capabilities: { autofixPrWatches: true, multiWorkspace: true },
+    client: workspaceClient,
   }),
   useWorkspaceActions: () => actions,
 }));
+
+const OWNER_SESSION = '00000000-0000-4000-8000-000000000001';
 
 function makeWatch(
   overrides: Partial<DaemonAutofixPrWatch> = {},
@@ -37,18 +56,49 @@ function makeWatch(
     repo: 'o/r',
     host: 'github.com',
     url: 'https://github.com/o/r/pull/7',
-    branch: 'feat',
-    worktree: '/repo/wt',
-    inPlace: false,
-    sessionId: '00000000-0000-4000-8000-000000000001',
-    every: 5,
-    reply: true,
-    resolve: true,
+    headRefName: 'feat',
+    headSha: 'a'.repeat(40),
+    pushes: 1,
+    maxPushes: 10,
+    session: OWNER_SESSION,
+    preparedAt: null,
+    lastCheck: null,
     checkedRecently: true,
+    lastRound: null,
+    stopped: null,
+    watch: {
+      every: 5,
+      reply: true,
+      resolve: true,
+      instructions: '',
+      task: 'feedc0ffee12',
+    },
+    ended: null,
     needsHuman: [],
-    rounds: [],
+    worktreeExists: true,
+    inPlace: false,
+    fix: null,
     ...overrides,
-  } as DaemonAutofixPrWatch;
+  };
+}
+
+function makeTask(
+  overrides: Partial<DaemonScheduledTask> = {},
+): DaemonScheduledTask {
+  return {
+    id: 't1',
+    name: null,
+    cron: '*/5 * * * *',
+    prompt: 'Run /autofix-pr tick o/r#7 --task feedc0ffee12',
+    recurring: true,
+    enabled: true,
+    createdAt: 1,
+    lastFiredAt: null,
+    nextRunAt: null,
+    sessionId: OWNER_SESSION,
+    runs: [],
+    ...overrides,
+  };
 }
 
 describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1-10, R1-22, R1-26)', () => {
@@ -75,19 +125,17 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
       root.render(
         <I18nProvider language="zh-TW">
           <PrLifecycleControls
-            task={
-              {
-                id: 't-verify',
-                sessionId: 's1',
-                lifecycle: {
-                  role: 'verify',
-                  repo: 'o/r',
-                  pr: 7,
-                  state: 'active',
-                  revision: 'r1',
-                },
-              } as never
-            }
+            task={makeTask({
+              id: 't-verify',
+              sessionId: 's1',
+              lifecycle: {
+                role: 'verify',
+                repo: 'o/r',
+                pr: 7,
+                state: 'active',
+                revision: 'r1',
+              },
+            })}
             reload={vi.fn()}
             onError={vi.fn()}
           />
@@ -110,9 +158,10 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
       watches: [makeWatch({ pr: 12, url: 'https://github.com/o/r/pull/12' })],
     });
     actions.listScheduledTasks.mockResolvedValue([
-      {
+      makeTask({
         id: 't-fix',
-        sessionId: '00000000-0000-4000-8000-000000000001',
+        sessionId: OWNER_SESSION,
+        prompt: 'Run /autofix-pr tick o/r#12 --task feedc0ffee12',
         lifecycle: {
           role: 'fix',
           repo: 'o/r',
@@ -120,10 +169,11 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
           state: 'active',
           revision: 'r1',
         },
-      },
-      {
+      }),
+      makeTask({
         id: 't-verify',
         sessionId: '00000000-0000-4000-8000-000000000002',
+        prompt: 'Verify o/r#99',
         lifecycle: {
           role: 'verify',
           repo: 'o/r',
@@ -131,7 +181,7 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
           state: 'active',
           revision: 'r2',
         },
-      },
+      }),
     ]);
 
     await act(async () =>
@@ -165,6 +215,61 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
     expect(container.textContent).toContain('自动修复');
   });
 
+  it('exercises real watchPhase and session ownership wiring on a typed DaemonAutofixPrWatch (R2-8)', async () => {
+    const onOpenSession = vi.fn();
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      watches: [
+        makeWatch({
+          pr: 12,
+          url: 'https://github.com/o/r/pull/12',
+          pushes: 2,
+          maxPushes: 10,
+        }),
+      ],
+    });
+    actions.listScheduledTasks.mockResolvedValue([
+      makeTask({
+        id: 't-owned',
+        sessionId: OWNER_SESSION,
+        prompt: 'Run /autofix-pr tick o/r#12 --task feedc0ffee12',
+      }),
+    ]);
+
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <AutofixPrWatchesDialog
+            sessions={[]}
+            workspaces={[
+              {
+                id: 'w1',
+                cwd: '/repo',
+                primary: true,
+                trusted: true,
+                kind: 'ordinary',
+              },
+            ]}
+            onOpenSession={onOpenSession}
+            onError={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+
+    // Real watchPhase (watching, not unscheduled / [object Object]) and real pushes count.
+    expect(container.textContent).toContain('Pushes 2/10');
+    expect(container.textContent).not.toContain('No scheduled check');
+    expect(container.innerHTML).not.toContain('[object Object]');
+
+    const openBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Open session',
+    );
+    expect(openBtn).toBeDefined();
+    await act(async () => openBtn!.click());
+    expect(onOpenSession).toHaveBeenCalledWith(OWNER_SESSION, '/repo');
+  });
+
   it('keeps section header counts aligned when one PR has rows in two groups (R1-8)', async () => {
     actions.listAutofixPrWatches.mockImplementation(async (wsId?: string) => ({
       available: true,
@@ -174,20 +279,22 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
               makeWatch({
                 pr: 7,
                 url: 'https://github.com/o/r/pull/7',
-                worktree: '/repo2/wt-ended',
-                stopped: {
+                ended: {
                   at: '2026-12-13T00:00:00Z',
                   reason: 'done',
-                } as never,
+                },
               }),
             ]
           : [
               makeWatch({
                 pr: 7,
                 url: 'https://github.com/o/r/pull/7',
-                worktree: '/repo1/wt-attention',
                 needsHuman: [
-                  { kind: 'conflict', summary: 'merge conflict' } as never,
+                  {
+                    sha: 'a'.repeat(40),
+                    at: '2026-12-13T00:00:00Z',
+                    text: 'merge conflict',
+                  },
                 ],
               }),
             ],
@@ -250,12 +357,18 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
         makeWatch({
           pr: 1,
           url: 'https://github.com/o/r/pull/1',
-          needsHuman: [{ kind: 'conflict', summary: 'conflict' } as never],
+          needsHuman: [
+            {
+              sha: 'a'.repeat(40),
+              at: '2026-12-13T00:00:00Z',
+              text: 'conflict',
+            },
+          ],
         }),
         makeWatch({
           pr: 2,
           url: 'https://github.com/o/r/pull/2',
-          stopped: { at: '2026-12-13T00:00:00Z', reason: 'done' } as never,
+          ended: { at: '2026-12-13T00:00:00Z', reason: 'done' },
         }),
       ],
     });
@@ -378,12 +491,18 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
         makeWatch({
           pr: 1,
           url: 'https://github.com/o/r/pull/1',
-          needsHuman: [{ kind: 'conflict', summary: 'conflict' } as never],
+          needsHuman: [
+            {
+              sha: 'a'.repeat(40),
+              at: '2026-12-13T00:00:00Z',
+              text: 'conflict',
+            },
+          ],
         }),
         makeWatch({
           pr: 2,
           url: 'https://github.com/o/r/pull/2',
-          stopped: { at: '2026-12-13T00:00:00Z', reason: 'done' } as never,
+          ended: { at: '2026-12-13T00:00:00Z', reason: 'done' },
         }),
       ],
     });
