@@ -130,4 +130,47 @@ describe('prompt cancellation reason propagation', () => {
       reason: 'permission_timeout',
     });
   });
+
+  it('fills a reason arriving without timing onto an existing cancelled block', () => {
+    const timed = normalizeDaemonEvent({
+      v: 1,
+      id: 7,
+      type: 'turn_complete',
+      promptId: 'p-5',
+      data: {
+        sessionId: 's-1',
+        stopReason: 'cancelled',
+        promptCancelled: { cancelledAt: 10000, elapsedMs: 4000 },
+      },
+    });
+    let state = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      timed,
+    );
+    expect(selectTranscriptBlocks(state)).toHaveLength(1);
+    expect(selectTranscriptBlocks(state)[0]).toMatchObject({
+      kind: 'prompt_cancelled',
+      promptId: 'p-5',
+      elapsedMs: 4000,
+    });
+    expect(selectTranscriptBlocks(state)[0]).not.toHaveProperty('reason');
+
+    // The merge guard must keep a reason-only update instead of dropping it
+    // for want of timing, and must not disturb the timing already recorded.
+    const reasonOnly = normalizeDaemonEvent({
+      v: 1,
+      id: 8,
+      type: 'prompt_cancelled',
+      promptId: 'p-5',
+      data: { sessionId: 's-1', reason: 'user' },
+    });
+    state = reduceDaemonTranscriptEvents(state, reasonOnly);
+    expect(selectTranscriptBlocks(state)).toHaveLength(1);
+    expect(selectTranscriptBlocks(state)[0]).toMatchObject({
+      kind: 'prompt_cancelled',
+      promptId: 'p-5',
+      reason: 'user',
+      elapsedMs: 4000,
+    });
+  });
 });
