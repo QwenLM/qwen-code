@@ -209,7 +209,7 @@ function makeMockSession(
     replaySnapshot: { compactedReplay: [], liveJournal: [] },
     consumeReplaySnapshot: () => ({ compactedReplay: [], liveJournal: [] }),
     heartbeat: vi.fn(async () => ({ ok: true })),
-    events: async function* (options = {}) {
+    async *events(options = {}) {
       await new Promise<void>((resolve) =>
         options.signal?.addEventListener('abort', () => resolve(), {
           once: true,
@@ -330,7 +330,7 @@ describe('DaemonSessionProvider model switch history refresh', () => {
     sdkMocks.sessions.push(
       makeMockSession({
         context,
-        events: async function* (options = {}) {
+        async *events(options = {}) {
           options.onEpoch?.();
           await switched.promise;
           yield {
@@ -373,7 +373,7 @@ describe('DaemonSessionProvider model switch history refresh', () => {
     sdkMocks.sessions.push(
       makeMockSession({
         context,
-        events: async function* (options = {}) {
+        async *events(options = {}) {
           options.onEpoch?.();
           await switched.promise;
           yield {
@@ -414,7 +414,7 @@ describe('DaemonSessionProvider model switch history refresh', () => {
     sdkMocks.sessions.push(
       makeMockSession({
         context,
-        events: async function* (options = {}) {
+        async *events(options = {}) {
           await waitForAbort(options.signal);
           yield* [];
         },
