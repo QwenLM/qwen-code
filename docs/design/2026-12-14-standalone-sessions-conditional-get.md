@@ -94,11 +94,11 @@ Client write methods (`createStandaloneSession`, `renameStandaloneSession`, `arc
 
 Tested against a real `dist/cli.js serve` daemon with two live standalone sessions, comparing the unmodified `HEAD` (`a4ebcbd4c3`) `DaemonClient` against the fixed `DaemonClient` + route:
 
-- **Before (baseline `DaemonClient`, 5 steady-state polls)**: `5` × `200 OK`, `0` × `304` (`0%`), `ifNoneMatch: null` on every request, `7,080` response bytes (`1,416` bytes × 5).
-- **After (fixed `DaemonClient` + route, 5 steady-state polls + 1 `listStandaloneSessions()`)**: Poll 1 `200 OK` (`1,416` bytes, `ETag: W/"sl-b18f7c344d706523febcb648"`), Polls 2–6 all `304 Not Modified` (`0` bytes each; `100%` `304` after prime, `80.0%` bytes saved across 5 polls).
-- **Query isolation**: `archiveState=archived` (`W/"sl-a1179f88a4a67a27ff6c7922"`), `size=1` (`W/"sl-33796dd5a071ee80365d3b32"`), and `size=1&cursor=...` (`W/"sl-fa1dcb55c0bd937b0157ebc0"`) each produced independent ETags and transitioned `200` → `304` (`0` bytes).
+- **Before (baseline `DaemonClient`, 5 steady-state polls)**: `5` × `200 OK`, `0` × `304` (`0%`), `ifNoneMatch: null` on every request, `6,980` response bytes (`1,396` bytes × 5).
+- **After (fixed `DaemonClient` + route, 5 steady-state polls + 1 `listStandaloneSessions()`)**: Poll 1 `200 OK` (`1,396` bytes, `ETag: W/"sl-fc53cd26075a411ec41a038c"`), Polls 2–6 all `304 Not Modified` (`0` bytes each; `100%` `304` after prime, `80.0%` bytes saved across 5 polls).
+- **Query isolation**: `archiveState=archived` (`W/"sl-a1179f88a4a67a27ff6c7922"`), `size=1` (`W/"sl-58198f97533be1d2d5596672"`), and `size=1&cursor=...` (`W/"sl-834dd6cef71e8bd63804ec58"`) each produced independent ETags and transitioned `200` → `304` (`0` bytes).
 - **Mutation invalidation**: `rename`, `archive` (both active and archived views), `unarchive`, `delete`, and `create` each returned `200 OK` with a new `ETag` and updated list on the immediate next poll, followed by `304 Not Modified` (`0` bytes) on the subsequent poll.
-- **`daemon.log` aggregation**: On graceful `SIGTERM`, `access-log.ts` flushed `route=GET /standalone/sessions polls=14 status=304 windowMs=827 access polls aggregated`.
+- **`daemon.log` aggregation**: On graceful `SIGTERM`, `access-log.ts` flushed `route=GET /standalone/sessions polls=14 status=304 windowMs=709 access polls aggregated`.
 
 ## Status
 

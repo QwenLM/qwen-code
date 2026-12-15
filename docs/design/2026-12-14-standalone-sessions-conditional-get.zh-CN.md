@@ -94,11 +94,11 @@ Web Shell 每 10 秒轮询一次 `GET /standalone/sessions` 以刷新 standalone
 
 在隔离 `HOME` 中启动打包产物 `dist/cli.js serve`，创建 2 条真实 standalone 会话，同进程对照未改动基线 `HEAD`（`a4ebcbd4c3`）与修复后的 `DaemonClient` + 服务端路由：
 
-- **修复前（基线 `DaemonClient`，连续 5 次稳态轮询）**：`5` 次 `200 OK`、`0` 次 `304`（`0%`），每次 `ifNoneMatch: null`，累计响应体 `7,080` 字节（`1,416` 字节 × 5）。
-- **修复后（修复版 `DaemonClient` + 路由，连续 5 次分页轮询 + 1 次 `listStandaloneSessions()`）**：首次 `200 OK`（`1,416` 字节，`ETag: W/"sl-b18f7c344d706523febcb648"`），第 2–6 次全部 `304 Not Modified`（每次 `0` 字节；预热后 `304` 命中率 `100%`，5 次轮询累计响应体减少 `80.0%`）。
-- **查询参数隔离**：`archiveState=archived`（`W/"sl-a1179f88a4a67a27ff6c7922"`）、`size=1`（`W/"sl-33796dd5a071ee80365d3b32"`）、`size=1&cursor=...`（`W/"sl-fa1dcb55c0bd937b0157ebc0"`）各自获得独立 ETag，且均从首次 `200` 切换为二次 `304`（`0` 字节）。
+- **修复前（基线 `DaemonClient`，连续 5 次稳态轮询）**：`5` 次 `200 OK`、`0` 次 `304`（`0%`），每次 `ifNoneMatch: null`，累计响应体 `6,980` 字节（`1,396` 字节 × 5）。
+- **修复后（修复版 `DaemonClient` + 路由，连续 5 次分页轮询 + 1 次 `listStandaloneSessions()`）**：首次 `200 OK`（`1,396` 字节，`ETag: W/"sl-fc53cd26075a411ec41a038c"`），第 2–6 次全部 `304 Not Modified`（每次 `0` 字节；预热后 `304` 命中率 `100%`，5 次轮询累计响应体减少 `80.0%`）。
+- **查询参数隔离**：`archiveState=archived`（`W/"sl-a1179f88a4a67a27ff6c7922"`）、`size=1`（`W/"sl-58198f97533be1d2d5596672"`）、`size=1&cursor=...`（`W/"sl-834dd6cef71e8bd63804ec58"`）各自获得独立 ETag，且均从首次 `200` 切换为二次 `304`（`0` 字节）。
 - **写操作失效**：`rename`、`archive`（active 与 archived 双视图）、`unarchive`、`delete`、`create` 之后紧邻的一次轮询全部立即返回 `200 OK`（新 ETag 与更新后列表），再下一次轮询立即回到 `304 Not Modified`（`0` 字节）。
-- **`daemon.log` 聚合**：向 daemon 发送 `SIGTERM` 优雅退出后，`access-log.ts` 刷盘记录 `route=GET /standalone/sessions polls=14 status=304 windowMs=827 access polls aggregated`。
+- **`daemon.log` 聚合**：向 daemon 发送 `SIGTERM` 优雅退出后，`access-log.ts` 刷盘记录 `route=GET /standalone/sessions polls=14 status=304 windowMs=709 access polls aggregated`。
 
 ## 当前状态
 
