@@ -281,6 +281,9 @@ export default {
   'toolDisplayName.ListFiles': 'toolDisplayName.ListFiles',
   'toolDisplayName.Lsp': 'toolDisplayName.Lsp',
   'toolDisplayName.AskUserQuestion': 'toolDisplayName.AskUserQuestion',
+  'toolDisplayName.AskUserQuestionAsync':
+    'toolDisplayName.AskUserQuestionAsync',
+  'toolDisplayName.WaitForUserInput': 'toolDisplayName.WaitForUserInput',
   'toolDisplayName.CronCreate': 'toolDisplayName.CronCreate',
   'toolDisplayName.CronList': 'toolDisplayName.CronList',
   'toolDisplayName.CronDelete': 'toolDisplayName.CronDelete',

@@ -2555,6 +2555,8 @@ export default {
   'toolDisplayName.ListFiles': 'Список файлов',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': 'Вопрос пользователю',
+  'toolDisplayName.AskUserQuestionAsync': 'Асинхронный вопрос пользователю',
+  'toolDisplayName.WaitForUserInput': 'Дождаться ответа пользователя',
   'toolDisplayName.CronCreate': 'Создать расписание',
   'toolDisplayName.CronList': 'Список расписаний',
   'toolDisplayName.CronDelete': 'Удалить расписание',

@@ -142,6 +142,7 @@ exit 0
           GITHUB_REPOSITORY: 'QwenLM/qwen-code',
           GITHUB_STEP_SUMMARY: summary,
           PR_NUMBER: '42',
+          SOURCE1_ELIGIBLE: 'true',
           PR_HEAD_REPO: 'QwenLM/qwen-code',
           PR_CLOSED_AT: '2026-11-29T11:38:25Z',
           VERIFY_BOT_LOGIN: 'qwen-code-review-bot',
