@@ -608,4 +608,250 @@ describe('Session daemon notification recovery (#12042)', () => {
       expect(summaryCalls[0]).toHaveLength(2);
     },
   );
+
+  it.each([
+    ['enqueueBackgroundNotification', false],
+    ['enqueueBackgroundNotification', true],
+    ['callback', false],
+    ['callback', true],
+  ] as const)(
+    'persists an unmarked record when the notification send throws before returning (%s, shared=%s)',
+    async (ingress, shared) => {
+      if (!shared) pinLegacyLoop();
+      const envelope =
+        '<task-notification><task-id>task-throw-1</task-id>' +
+        '<status>completed</status><summary>done</summary></task-notification>';
+      const persisted: core.ChatRecord[] = [
+        chatRecord({
+          uuid: 'u-0',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'start work' }] },
+        }),
+        chatRecord({
+          uuid: 'a-1',
+          parentUuid: 'u-0',
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: 'Started.' }] },
+        }),
+      ];
+      vi.mocked(
+        mockChatRecordingService.recordNotificationStrict,
+      ).mockImplementation(async (message, displayText, backgroundTask) => {
+        const parts = Array.isArray(message)
+          ? (message as Part[])
+          : [{ text: String(message) }];
+        persisted.push(
+          chatRecord({
+            uuid: 'n-2',
+            parentUuid: 'a-1',
+            type: 'user',
+            subtype: 'notification',
+            provenance: 'system',
+            notificationAwaitingDelivery: true,
+            message: { role: 'user', parts },
+            systemPayload: {
+              displayText: displayText ?? '',
+              ...(backgroundTask ? { backgroundTask } : {}),
+            },
+          }),
+        );
+      });
+      vi.mocked(mockChatRecordingService.recordNotification).mockImplementation(
+        (message, displayText, backgroundTask, _goal, deliveredTurn) => {
+          const parts = Array.isArray(message)
+            ? (message as Part[])
+            : [{ text: String(message) }];
+          persisted.push(
+            chatRecord({
+              uuid: 'n-2',
+              parentUuid: 'a-1',
+              type: 'user',
+              subtype: 'notification',
+              provenance: 'system',
+              ...(deliveredTurn ? { deliveredTurn: true } : {}),
+              message: { role: 'user', parts },
+              systemPayload: {
+                displayText: displayText ?? '',
+                ...(backgroundTask ? { backgroundTask } : {}),
+              },
+            }),
+          );
+        },
+      );
+      vi.mocked(
+        mockChatRecordingService.recordBackgroundNotificationDelivery,
+      ).mockImplementation((taskId, deliveredTurn) => {
+        persisted.push(
+          chatRecord({
+            uuid: 'd-3',
+            parentUuid: 'n-2',
+            type: 'system',
+            subtype: 'background_notification_delivery',
+            provenance: 'system',
+            systemPayload: {
+              taskId,
+              ...(deliveredTurn ? { deliveredTurn: true } : {}),
+            },
+          }),
+        );
+      });
+
+      // The send rejects before it returns, so nothing reaches history and no
+      // response stream exists: neither loop reaches its own recording site.
+      const preSendFailure = new Error('simulated pre-send failure');
+      if (shared) {
+        Object.assign(mockChat, {
+          getUserContentPushCount: vi.fn(() => 0),
+        });
+        vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
+          async function* () {
+            yield* [];
+            throw preSendFailure;
+          },
+        );
+      } else {
+        mockChat.sendMessageStream = vi.fn(async () => {
+          throw preSendFailure;
+        });
+      }
+
+      if (ingress === 'enqueueBackgroundNotification') {
+        await expect(
+          session.enqueueBackgroundNotification({
+            displayText: 'Worker completed.',
+            modelText: envelope,
+            taskId: 'task-throw-1',
+            status: 'completed',
+            kind: 'agent',
+          }),
+        ).resolves.toEqual({ accepted: true });
+      } else {
+        const callback = vi.mocked(
+          mockConfig.getBackgroundTaskRegistry().setNotificationCallback,
+        ).mock.calls[0]?.[0];
+        expect(callback).toBeTypeOf('function');
+        callback?.('Worker completed.', envelope, {
+          agentId: 'task-throw-1',
+          status: 'completed',
+        });
+      }
+      await vi.waitFor(() => expect(backgroundTurnEnded()).toBe(true));
+      await session.waitForActiveTurnsToSettle();
+
+      expect(
+        mockChatRecordingService.recordBackgroundNotificationDelivery,
+      ).not.toHaveBeenCalledWith('task-throw-1', true);
+      // The throw must still leave the cold record a reload reads: the client
+      // was already shown this completion.
+      if (ingress === 'enqueueBackgroundNotification') {
+        expect(
+          mockChatRecordingService.recordBackgroundNotificationDelivery,
+        ).toHaveBeenCalledWith('task-throw-1');
+      } else {
+        // Three arguments only — the delivered overload passes deliveredTurn as
+        // the fifth, so this also pins the restored record as unmarked.
+        expect(
+          mockChatRecordingService.recordNotification,
+        ).toHaveBeenCalledWith(
+          [{ text: envelope }],
+          'Worker completed.',
+          expect.objectContaining({ taskId: 'task-throw-1' }),
+        );
+      }
+      expect(
+        persisted.filter((record) => record.subtype === 'notification'),
+      ).toHaveLength(1);
+      const plan = core.buildSessionRecoveryPlan({
+        sessionId: 'test-session-id',
+        conversation: {
+          sessionId: 'test-session-id',
+          projectHash: 'hash',
+          startTime: '2026-09-16T00:00:00.000Z',
+          lastUpdated: '2026-09-16T00:00:05.000Z',
+          messages: persisted,
+        },
+      });
+      expect(plan.kind).toBe('clean');
+      expect(plan.canContinue).toBe(false);
+    },
+  );
+
+  it.each([false, true] as const)(
+    'persists the dropped-notification summary when the send throws before returning (shared=%s)',
+    async (shared) => {
+      if (!shared) pinLegacyLoop();
+      const internals = session as unknown as {
+        pendingPrompt: AbortController | null;
+        notificationQueue: Array<{ taskId: string }>;
+        droppedNotifications: { count: number };
+      };
+      // Park the queue so the overflow tally builds without a turn draining it.
+      internals.pendingPrompt = new AbortController();
+      const shellCallback = mockBackgroundShellRegistry.setNotificationCallback
+        .mock.calls[0]?.[0] as
+        | ((
+            displayText: string,
+            modelText: string,
+            meta: { shellId: string; status: string },
+          ) => void)
+        | undefined;
+      expect(shellCallback).toBeTypeOf('function');
+      for (
+        let index = 0;
+        index <= core.MAX_BACKGROUND_NOTIFICATION_QUEUE;
+        index++
+      ) {
+        shellCallback?.('shell done', `<shell-${index} />`, {
+          shellId: `shell-${index}`,
+          status: 'completed',
+        });
+      }
+      expect(internals.droppedNotifications.count).toBe(1);
+      internals.notificationQueue = [];
+      internals.pendingPrompt = null;
+      vi.mocked(mockChatRecordingService.recordNotification).mockClear();
+
+      const preSendFailure = new Error('simulated pre-send failure');
+      if (shared) {
+        Object.assign(mockChat, {
+          getUserContentPushCount: vi.fn(() => 0),
+        });
+        vi.mocked(mockLlmClient.sendMessageStream).mockImplementation(
+          async function* () {
+            yield* [];
+            throw preSendFailure;
+          },
+        );
+      } else {
+        mockChat.sendMessageStream = vi.fn(async () => {
+          throw preSendFailure;
+        });
+      }
+
+      await expect(
+        session.enqueueBackgroundNotification({
+          displayText: 'Worker completed.',
+          modelText:
+            '<task-notification><task-id>task-throw-2</task-id>' +
+            '<status>completed</status><summary>done</summary></task-notification>',
+          taskId: 'task-throw-2',
+          status: 'completed',
+          kind: 'agent',
+        }),
+      ).resolves.toEqual({ accepted: true });
+      await vi.waitFor(() => expect(backgroundTurnEnded()).toBe(true));
+      await session.waitForActiveTurnsToSettle();
+
+      // The tally was already taken and displayed, so this record is the only
+      // copy of the summary that can survive the throw.
+      const summaryCalls = vi
+        .mocked(mockChatRecordingService.recordNotification)
+        .mock.calls.filter((call) =>
+          String(call[1] ?? '').includes('Dropped 1 background notification'),
+        );
+      expect(summaryCalls).toHaveLength(1);
+      expect(summaryCalls[0]).toHaveLength(2);
+    },
+  );
 });

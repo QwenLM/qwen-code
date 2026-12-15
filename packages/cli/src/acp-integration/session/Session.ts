@@ -14982,6 +14982,8 @@ export class Session implements SessionContext {
         const continuesCurrentWorkChain =
           this.#notificationContinuesTodoStopGuardWorkChain(item);
         this.#prepareTodoStopGuardForAutomaticTurn(continuesCurrentWorkChain);
+        // No-op until the recorder is built: an earlier throw persists nothing.
+        let recordNotificationTurn: (sent: boolean) => void = () => undefined;
         try {
           await this.assertCanStartTurn();
           if (ac.signal.aborted) {
@@ -15085,18 +15087,18 @@ export class Session implements SessionContext {
           const recorder = this.config.getChatRecordingService();
           const recordedHere = recorder && item.recordedBy === recorder;
           let notificationRecorded = false;
-          const recordNotificationTurn = (deliveredTurn: boolean): void => {
+          recordNotificationTurn = (deliveredTurn: boolean): void => {
             if (notificationRecorded) return;
             notificationRecorded = true;
+            if (droppedSummary) {
+              recordUserTurn(this.config, {
+                kind: 'notification',
+                message: [{ text: droppedSummary.modelText }],
+                displayText: droppedSummary.displayText,
+                ...(deliveredTurn ? { deliveredTurn: true } : {}),
+              });
+            }
             if (!recordedHere) {
-              if (droppedSummary) {
-                recordUserTurn(this.config, {
-                  kind: 'notification',
-                  message: [{ text: droppedSummary.modelText }],
-                  displayText: droppedSummary.displayText,
-                  ...(deliveredTurn ? { deliveredTurn: true } : {}),
-                });
-              }
               recordUserTurn(this.config, {
                 kind: 'notification',
                 message: [{ text: item.modelText }],
@@ -15111,23 +15113,10 @@ export class Session implements SessionContext {
                 },
                 ...(deliveredTurn ? { deliveredTurn: true } : {}),
               });
+            } else if (deliveredTurn) {
+              recorder.recordBackgroundNotificationDelivery(item.taskId, true);
             } else {
-              if (droppedSummary) {
-                recordUserTurn(this.config, {
-                  kind: 'notification',
-                  message: [{ text: droppedSummary.modelText }],
-                  displayText: droppedSummary.displayText,
-                  ...(deliveredTurn ? { deliveredTurn: true } : {}),
-                });
-              }
-              if (deliveredTurn) {
-                recorder.recordBackgroundNotificationDelivery(
-                  item.taskId,
-                  true,
-                );
-              } else {
-                recorder.recordBackgroundNotificationDelivery(item.taskId);
-              }
+              recorder.recordBackgroundNotificationDelivery(item.taskId);
             }
           };
 
@@ -15418,6 +15407,9 @@ export class Session implements SessionContext {
             );
             return;
           }
+          // A send that throws never reaches either loop's recording site, so
+          // write the admitted turn's unmarked record here (idempotent).
+          recordNotificationTurn(false);
           if (ac.signal.aborted) {
             this.todoStopGuard.suspend();
             await finishBackgroundNotificationTurn('cancelled', true);
