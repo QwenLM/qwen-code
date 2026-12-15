@@ -306,4 +306,79 @@ describe('usage-stats route SWR duration, trust invalidation, and background cac
       expect(fs.existsSync(cachePath)).toBe(true);
     },
   );
+
+  it('non-forcing retry reuses a slow cold load that settled after the first client abandoned, while ?refresh=1 forces a reload', async () => {
+    const baseTime = Date.now();
+    let loads = 0;
+    let resolveCold: (s: UsageDashboardSources) => void = () => {};
+    let notifyColdStarted: () => void = () => {};
+    const coldStarted = new Promise<void>((resolve) => {
+      notifyColdStarted = resolve;
+    });
+
+    const app = mount({
+      cacheTtlMs: 60_000,
+      loadSources: () => {
+        loads++;
+        if (loads === 1) {
+          notifyColdStarted();
+          return new Promise<UsageDashboardSources>((resolve) => {
+            resolveCold = resolve;
+          });
+        }
+        return Promise.resolve({
+          records: [makeRec(baseTime, 999)],
+          ledgerDaily: new Map(),
+        });
+      },
+    });
+
+    // Simulate client #1 hitting a client-side timeout and aborting mid-flight.
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        throw new Error('failed to bind ephemeral port');
+      }
+      const url = `http://127.0.0.1:${addr.port}/usage/dashboard?range=today`;
+      const controller = new AbortController();
+      const abandoned = fetch(url, { signal: controller.signal }).catch(
+        (err: unknown) => err,
+      );
+      await coldStarted;
+      expect(loads).toBe(1);
+      controller.abort();
+      await abandoned;
+
+      // Server finishes the cold load after client #1 timed out.
+      resolveCold({
+        records: [makeRec(baseTime, 420)],
+        ledgerDaily: new Map(),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Non-forcing Retry (`reload({ refresh: false })`) immediately receives
+      // the settled snapshot without starting a second slow load.
+      const retryRes = await fetch(url);
+      expect(retryRes.status).toBe(200);
+      const retryBody = (await retryRes.json()) as {
+        summary: { totalTokens: number };
+      };
+      expect(retryBody.summary.totalTokens).toBe(420);
+      expect(loads).toBe(1);
+
+      // Contrast: explicit Refresh (`?refresh=1`) bypasses the settled cache.
+      const forcedRes = await fetch(`${url}&refresh=1`);
+      expect(forcedRes.status).toBe(200);
+      const forcedBody = (await forcedRes.json()) as {
+        summary: { totalTokens: number };
+      };
+      expect(forcedBody.summary.totalTokens).toBe(999);
+      expect(loads).toBe(2);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

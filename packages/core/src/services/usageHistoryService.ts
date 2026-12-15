@@ -1280,7 +1280,7 @@ interface ReplayCacheEntry {
 function cloneToolGroup(
   group: UsageSummaryRecord['tools'],
 ): UsageSummaryRecord['tools'] {
-  const byName: UsageSummaryRecord['tools']['byName'] = {};
+  const byName = Object.create(null) as UsageSummaryRecord['tools']['byName'];
   for (const [k, v] of Object.entries(group.byName)) {
     byName[k] = { ...v };
   }

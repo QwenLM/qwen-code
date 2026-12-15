@@ -793,4 +793,160 @@ describe('usage dashboard performance & compact cache', () => {
       fs.rmSync(multiDir, { recursive: true, force: true });
     }
   });
+
+  it('deeply isolates returned replay rows and supplements from caller mutations across warm reads', async () => {
+    // 1. Standalone transcript exercises main rebuilt record (models, tools, files, requestExecutionIds).
+    const soloFile = path.join(chatsDir, 'sess-iso-solo.jsonl');
+    fs.writeFileSync(
+      soloFile,
+      [
+        JSON.stringify({
+          sessionId: 'sess-iso-solo',
+          cwd: '/proj',
+          timestamp: '2026-12-10T09:00:00.000Z',
+          type: 'user',
+        }),
+        JSON.stringify({
+          sessionId: 'sess-iso-solo',
+          cwd: '/proj',
+          timestamp: '2026-12-10T09:30:00.000Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'qwen-code.api_response',
+              'event.timestamp': '2026-12-10T09:30:00.000Z',
+              execution_id: 'iso-solo-1',
+              model: 'qwen-max',
+              duration_ms: 10,
+              input_token_count: 80,
+              output_token_count: 20,
+              total_token_count: 100,
+              cached_content_token_count: 0,
+              thoughts_token_count: 0,
+            },
+          },
+        }),
+        JSON.stringify({
+          sessionId: 'sess-iso-solo',
+          cwd: '/proj',
+          timestamp: '2026-12-10T09:31:00.000Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'qwen-code.tool_call',
+              'event.timestamp': '2026-12-10T09:31:00.000Z',
+              function_name: 'read_file',
+              success: true,
+              duration_ms: 5,
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+    );
+    // 2. Post-run transcript exercises supplement record isolation.
+    const suppFile = path.join(chatsDir, 'sess-iso-supp.jsonl');
+    const runEndMs = Date.parse('2026-12-10T10:00:00.000Z');
+    fs.writeFileSync(
+      suppFile,
+      [
+        JSON.stringify({
+          sessionId: 'sess-iso-supp',
+          cwd: '/proj',
+          timestamp: '2026-12-10T09:00:00.000Z',
+          type: 'user',
+        }),
+        JSON.stringify({
+          sessionId: 'sess-iso-supp',
+          cwd: '/proj',
+          timestamp: '2026-12-10T09:30:00.000Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'qwen-code.api_response',
+              'event.timestamp': '2026-12-10T09:30:00.000Z',
+              execution_id: 'iso-other-1',
+              model: 'qwen-max',
+              duration_ms: 10,
+              input_token_count: 50,
+              output_token_count: 0,
+              total_token_count: 50,
+              cached_content_token_count: 0,
+              thoughts_token_count: 0,
+            },
+          },
+        }),
+        JSON.stringify({
+          sessionId: 'sess-iso-supp',
+          cwd: '/proj',
+          timestamp: '2026-12-10T10:05:00.000Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'qwen-code.api_response',
+              'event.timestamp': '2026-12-10T10:05:00.000Z',
+              execution_id: 'iso-post-2',
+              model: 'qwen-max',
+              duration_ms: 10,
+              input_token_count: 45,
+              output_token_count: 5,
+              total_token_count: 50,
+              cached_content_token_count: 0,
+              thoughts_token_count: 0,
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+    );
+    const persisted = [
+      makeRunRecord({
+        sessionId: 'sess-iso-supp',
+        timestamp: runEndMs,
+        startTime: Date.parse('2026-12-10T09:00:00.000Z'),
+        requestExecutionIds: ['iso-other-0', 'iso-other-1'],
+        successfulRequestExecutionIds: ['iso-other-0', 'iso-other-1'],
+      }),
+    ];
+
+    const load = () =>
+      loadUsageHistoryWithLive({
+        qwenHomeDir: root,
+        persistedRecords: persisted,
+        includePersistedRecords: true,
+        hasPersistedHistory: true,
+        readAt: Date.parse('2026-12-10T11:00:00.000Z'),
+        sinceMs: 0,
+        omitUnneededExecutionIds: false,
+      });
+
+    const first = await load();
+    const rebuilt = first.find((r) => r.sessionId === 'sess-iso-solo')!;
+    const supp = first.find(
+      (r) => r.sessionId === 'sess-iso-supp' && r.transcriptSupplement === true,
+    )!;
+    expect(rebuilt.models['qwen-max']!.totalTokens).toBe(100);
+    expect(rebuilt.tools.byName['read_file']!.count).toBe(1);
+    expect(supp.models['qwen-max']!.totalTokens).toBe(50);
+
+    // Mutate every nested container on both the main record and supplement.
+    rebuilt.models['qwen-max']!.totalTokens = 999_999;
+    rebuilt.tools.byName['read_file']!.count = 777;
+    rebuilt.files.linesAdded = 555;
+    rebuilt.requestExecutionIds?.push('poison-id');
+    supp.models['qwen-max']!.totalTokens = 888_888;
+
+    const second = await load();
+    const rebuilt2 = second.find((r) => r.sessionId === 'sess-iso-solo')!;
+    const supp2 = second.find(
+      (r) => r.sessionId === 'sess-iso-supp' && r.transcriptSupplement === true,
+    )!;
+    expect(rebuilt2.models['qwen-max']!.totalTokens).toBe(100);
+    expect(rebuilt2.tools.byName['read_file']!.count).toBe(1);
+    expect(rebuilt2.files.linesAdded).toBe(0);
+    expect(rebuilt2.requestExecutionIds).not.toContain('poison-id');
+    expect(supp2.models['qwen-max']!.totalTokens).toBe(50);
+  });
 });
