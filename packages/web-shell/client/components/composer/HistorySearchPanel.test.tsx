@@ -208,7 +208,29 @@ describe('HistorySearchPanel', () => {
     }
   });
 
-  it('collapses mobile row actions behind a more button and confirms delete inline', () => {
+  it.each([{ disabled: true }, { sendDisabled: true }])(
+    'keeps mobile send disabled without an empty menu: %o',
+    (flags) => {
+      const props = mount({
+        ...flags,
+        isMobile: true,
+        canManageHistory: false,
+        searchItems: undefined,
+        searchMatches: ['saved'],
+      });
+      expect(
+        container!.querySelector('[data-web-shell-history-more]'),
+      ).toBeNull();
+      const send = container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-history-send]',
+      )!;
+      expect(send.disabled).toBe(true);
+      send.click();
+      expect(props.onSend).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps mobile send visible and confirms removal under More', () => {
     const searchItems: RankedInputHistoryMatch[] = [
       {
         item: {
@@ -226,13 +248,16 @@ describe('HistorySearchPanel', () => {
       searchMatches: ['deploy staging'],
     });
 
-    for (const selector of [
-      '[data-web-shell-history-pin]',
-      '[data-web-shell-history-send]',
-      '[data-web-shell-history-delete]',
-    ]) {
-      expect(container!.querySelector(selector)).toBeNull();
-    }
+    expect(container!.querySelector('[data-web-shell-history-pin]')).toBeNull();
+    expect(
+      container!.querySelector('[data-web-shell-history-delete]'),
+    ).toBeNull();
+    const send = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-row] [data-web-shell-history-send]',
+    )!;
+    act(() => send.click());
+    expect(props.onSend).toHaveBeenCalledExactlyOnceWith('deploy staging');
+    expect(props.onSelect).not.toHaveBeenCalled();
     const more = container!.querySelector<HTMLButtonElement>(
       '[data-web-shell-history-more]',
     )!;
@@ -249,11 +274,7 @@ describe('HistorySearchPanel', () => {
       container!.querySelectorAll('[data-web-shell-history-pin]'),
     ).toHaveLength(1);
 
-    const send = container!.querySelector<HTMLButtonElement>(
-      '[data-web-shell-history-send]',
-    )!;
-    act(() => send.click());
-    expect(props.onSend).toHaveBeenCalledWith('deploy staging');
+    expect(actions!.querySelector('[data-web-shell-history-send]')).toBeNull();
 
     const pin = container!.querySelector<HTMLButtonElement>(
       '[data-web-shell-history-pin]',
@@ -381,7 +402,7 @@ describe('HistorySearchPanel', () => {
     const mobileClose = effective('.searchPanelMobile .closeBtn');
     expect(mobileClose['width']).toBe('44px');
     expect(mobileClose['height']).toBe('44px');
-    const more = effective('.rowMoreBtn');
+    const more = effective('.mobileRowBtn');
     expect(more['width']).toBe('44px');
     expect(more['height']).toBe('44px');
     expect(effective('.mobileActionBtn')['min-height']).toBe('44px');

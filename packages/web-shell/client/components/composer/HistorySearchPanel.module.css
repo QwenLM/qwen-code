@@ -247,7 +247,13 @@
 
 .searchPanelMobile .searchResult {
   min-height: 44px;
-  padding: 8px 4px 8px 8px;
+  padding: 6px 2px 6px 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+}
+
+.searchPanelMobile .searchResultMarker {
+  display: none;
 }
 
 .searchPanelMobile .searchResultText {
@@ -261,7 +267,7 @@
   white-space: normal;
 }
 
-.rowMoreBtn {
+.mobileRowBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -276,12 +282,12 @@
   cursor: pointer;
 }
 
-.rowMoreBtn svg {
+.mobileRowBtn svg {
   width: 16px;
   height: 16px;
 }
 
-.rowMoreBtn[aria-expanded='true'] {
+.mobileRowBtn[aria-expanded='true'] {
   background: var(--chat-editor-bg-tertiary);
   color: var(--chat-editor-text-primary);
 }
@@ -313,11 +319,6 @@
   cursor: pointer;
 }
 
-.mobileActionBtn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
 .mobileActionPrompt {
   flex: 1 0 100%;
   padding: 2px 2px 0;
@@ -328,6 +329,11 @@
 
 .mobileActionSend {
   color: var(--chat-editor-accent-color);
+}
+
+.mobileActionSend:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .mobileActionDelete {

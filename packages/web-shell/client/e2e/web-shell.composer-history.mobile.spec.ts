@@ -44,7 +44,7 @@ async function gotoSession(
   await expect(page.getByText('Loading...')).toHaveCount(0);
 }
 
-test('mobile history actions stay behind a 44px menu and Enter only restores @smoke', async ({
+test('mobile history sends in one tap and Enter only restores @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 700 });
@@ -65,8 +65,14 @@ test('mobile history actions stay behind a 44px menu and Enter only restores @sm
   const panel = page.locator('[data-web-shell-composer-history-panel]');
   await expect(panel).toBeVisible();
 
-  await expect(panel.locator('[data-web-shell-history-send]')).toHaveCount(0);
-  const row = panel.locator('[data-web-shell-history-row]').first();
+  const row = panel
+    .locator('[data-web-shell-history-row]')
+    .filter({ hasText: longPrompt });
+  const send = row.locator('[data-web-shell-history-send]');
+  await expect(send).toBeVisible();
+  const sendBox = (await send.boundingBox())!;
+  expect(sendBox.width).toBeGreaterThanOrEqual(44);
+  expect(sendBox.height).toBeGreaterThanOrEqual(44);
   const more = row.locator('[data-web-shell-history-more]');
   const moreBox = (await more.boundingBox())!;
   expect(moreBox.width).toBeGreaterThanOrEqual(44);
@@ -85,7 +91,6 @@ test('mobile history actions stay behind a 44px menu and Enter only restores @sm
   await expect(actions).toBeVisible();
   for (const selector of [
     '[data-web-shell-history-pin]',
-    '[data-web-shell-history-send]',
     '[data-web-shell-history-delete]',
   ]) {
     const box = (await actions.locator(selector).boundingBox())!;
@@ -109,4 +114,16 @@ test('mobile history actions stay behind a 44px menu and Enter only restores @sm
   await expect(textarea).toHaveValue(longPrompt);
   await expect(textarea).toBeFocused();
   expect(daemon.promptRequests()).toHaveLength(0);
+
+  await page.locator('[data-web-shell-mobile-history]').tap();
+  await panel
+    .getByRole('option')
+    .filter({ hasText: 'second saved' })
+    .getByRole('button', { name: 'Send now' })
+    .tap();
+  await expect(panel).toHaveCount(0);
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expect(JSON.stringify(daemon.promptRequests()[0]?.body)).toContain(
+    'second saved prompt with a different tail',
+  );
 });

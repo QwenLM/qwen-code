@@ -384,8 +384,7 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
       (res) =>
         res.request().method() === 'POST' && res.url().endsWith('/prompt'),
     );
-    await frequentEntryMobile.locator('[data-web-shell-history-more]').click();
-    await frequentEntryMobile.locator('[data-web-shell-history-send]').click();
+    await frequentEntryMobile.locator('[data-web-shell-history-send]').tap();
     expect([200, 202]).toContain((await sentPrompt).status());
     await expect(mobilePanel).toHaveCount(0);
 

@@ -20,6 +20,7 @@ import type {
   RankedInputHistoryMatch,
 } from '../../utils/inputHistoryTypes';
 import {
+  ArrowUpIcon,
   CornerDownLeftIcon,
   EllipsisIcon,
   PinIcon,
@@ -248,23 +249,42 @@ export function HistorySearchPanel({
                     )}
                   </button>
                   {isMobile ? (
-                    <button
-                      type="button"
-                      className={styles.rowMoreBtn}
-                      data-web-shell-history-more
-                      aria-label={t('editor.historyMore')}
-                      aria-expanded={rowMenuOpen}
-                      aria-controls={rowMenuOpen ? actionsId : undefined}
-                      aria-describedby={textId}
-                      title={t('editor.historyMore')}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => {
-                        setConfirmDeleteFor(null);
-                        setMenuOpenFor(rowMenuOpen ? null : entry.item.text);
-                      }}
-                    >
-                      <EllipsisIcon aria-hidden="true" />
-                    </button>
+                    <>
+                      {canManageHistory && (onTogglePin || onDelete) && (
+                        <button
+                          type="button"
+                          className={styles.mobileRowBtn}
+                          data-web-shell-history-more
+                          aria-label={t('editor.historyMore')}
+                          aria-expanded={rowMenuOpen}
+                          aria-controls={rowMenuOpen ? actionsId : undefined}
+                          aria-describedby={textId}
+                          title={t('editor.historyMore')}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            setConfirmDeleteFor(null);
+                            setMenuOpenFor(
+                              rowMenuOpen ? null : entry.item.text,
+                            );
+                          }}
+                        >
+                          <EllipsisIcon aria-hidden="true" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={`${styles.mobileRowBtn} ${styles.mobileActionSend}`}
+                        data-web-shell-history-send
+                        disabled={disabled || sendDisabled}
+                        aria-label={t('editor.historySend')}
+                        aria-describedby={textId}
+                        title={t('editor.historySend')}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => onSend(entry.item.text)}
+                      >
+                        <ArrowUpIcon aria-hidden="true" />
+                      </button>
+                    </>
                   ) : (
                     <div className={styles.searchResultActions}>
                       {canManageHistory && onTogglePin && (
@@ -381,17 +401,6 @@ export function HistorySearchPanel({
                             )}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          className={`${styles.mobileActionBtn} ${styles.mobileActionSend}`}
-                          data-web-shell-history-send
-                          disabled={disabled || sendDisabled}
-                          aria-describedby={textId}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => onSend(entry.item.text)}
-                        >
-                          {t('editor.historySend')}
-                        </button>
                         {canManageHistory && onDelete && (
                           <button
                             type="button"
