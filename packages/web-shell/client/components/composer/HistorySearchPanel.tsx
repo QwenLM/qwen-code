@@ -250,6 +250,19 @@ export function HistorySearchPanel({
                   </button>
                   {isMobile ? (
                     <>
+                      <button
+                        type="button"
+                        className={`${styles.mobileRowBtn} ${styles.mobileActionSend}`}
+                        data-web-shell-history-send
+                        disabled={disabled || sendDisabled}
+                        aria-label={t('editor.historySend')}
+                        aria-describedby={textId}
+                        title={t('editor.historySend')}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => onSend(entry.item.text)}
+                      >
+                        <ArrowUpIcon aria-hidden="true" />
+                      </button>
                       {canManageHistory && (onTogglePin || onDelete) && (
                         <button
                           type="button"
@@ -271,19 +284,6 @@ export function HistorySearchPanel({
                           <EllipsisIcon aria-hidden="true" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className={`${styles.mobileRowBtn} ${styles.mobileActionSend}`}
-                        data-web-shell-history-send
-                        disabled={disabled || sendDisabled}
-                        aria-label={t('editor.historySend')}
-                        aria-describedby={textId}
-                        title={t('editor.historySend')}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => onSend(entry.item.text)}
-                      >
-                        <ArrowUpIcon aria-hidden="true" />
-                      </button>
                     </>
                   ) : (
                     <div className={styles.searchResultActions}>

@@ -77,6 +77,7 @@ test('mobile history sends in one tap and Enter only restores @smoke', async ({
   const moreBox = (await more.boundingBox())!;
   expect(moreBox.width).toBeGreaterThanOrEqual(44);
   expect(moreBox.height).toBeGreaterThanOrEqual(44);
+  expect(sendBox.x + sendBox.width).toBeLessThanOrEqual(moreBox.x);
   const rowBox = (await row.boundingBox())!;
   const textBox = (await row
     .locator('button')
