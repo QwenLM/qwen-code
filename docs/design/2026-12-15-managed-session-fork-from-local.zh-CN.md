@@ -120,8 +120,9 @@ Local JSONL 转录全量转换为 Managed 日志格式，既脆弱又容易丢�
     长连续 token 或重复标记不会造成端点超线性阻塞。
   - 日志脱敏规则按行应用且仅统计新增占位标记，因此对已编辑的多行摘要二次脱敏时
     会保留轮次标题与换行结构，并保持幂等。跨行键值凭据（env、YAML、JSON 与
-    `Authorization:` 形态）由逐行扫描器匹配：要求行首或带引号的键，且值行为单个
-    token（可跨空行或独立的 auth scheme 行），不会误伤普通跨行文本并保持线性时间。
+    `Authorization:` 形态）由线性逐行扫描器匹配：支持 shell/env 前缀、YAML 列表
+    标记、点号或方括号/带引号键、带尾随标点或注释的单 token 值行、空行及独立
+    （可带引号）的 auth scheme 行，同时不会误伤普通跨行文本。
   - 剥离 ANSI CSI/OSC 转义序列、除 `\n` 与 `\t` 外的 C0/C1 控制字符及 Unicode 双向
     控制字符（Bidi override）。
 

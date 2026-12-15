@@ -96,14 +96,14 @@ const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
   },
 ];
 
-const SPLIT_VALUE_MIN_CHARS = 6;
 const SPLIT_KEY_SUFFIX_RE =
   /(?:api[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|secret[_-]?key|client[_-]?secret|private[_-]?key|session[_-]?token|password|passwd|pwd|secret|token|cookie)$/i;
 const AUTH_KEY_RE = /^(?:proxy-)?authorization$/i;
 const AUTH_SCHEME_ONLY_RE = /^(?:bearer|basic|token)$/i;
-const VALUE_LINE_RE = /^([ \t]*)(["']?)([^\s"',;]{6,})(["']?)([ \t]*,?[ \t]*)$/;
+const VALUE_LINE_RE =
+  /^([ \t]*)(["']?)([^\s"',;]{6,})(["']?)([ \t]*[,;\]}]*[ \t]*(?:#.*|\/\/.*)?[ \t]*)$/;
 const AUTH_VALUE_LINE_RE =
-  /^([ \t]*)(?:(?:bearer|basic|token)[ \t]+)?(["']?)([^\s"',;]{6,})(["']?)([ \t]*,?[ \t]*)$/i;
+  /^([ \t]*)(?:(?:bearer|basic|token)[ \t]+)?(["']?)([^\s"',;]{6,})(["']?)([ \t]*[,;\]}]*[ \t]*(?:#.*|\/\/.*)?[ \t]*)$/i;
 const AUTH_MASK_TOKEN_RE = /\uE000(\d+)\uE001/g;
 
 interface SplitValueKeyLine {
@@ -112,25 +112,68 @@ interface SplitValueKeyLine {
   prefix: string;
 }
 
+function stripWrappingQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function normalizeSplitKey(raw: string): string | null {
+  let key = raw.trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    if (key.startsWith('-') && (key.length === 1 || /\s/.test(key[1] ?? ''))) {
+      key = key.slice(1).trimStart();
+      changed = true;
+      continue;
+    }
+    const prefix = key.match(/^(?:export|set|env)[ \t]+(.+)$/i);
+    if (prefix) {
+      key = prefix[1]!.trim();
+      changed = true;
+    }
+  }
+  key = key.trim();
+  if (!key || /[ \t]/.test(key)) return null;
+  const bracket = key.match(/\[[ \t]*(["']?)([^\]"']+)\1[ \t]*\]$/);
+  if (bracket) {
+    key = bracket[2]!.trim();
+  } else {
+    key = stripWrappingQuotes(key);
+    const dot = key.lastIndexOf('.');
+    if (dot >= 0) key = key.slice(dot + 1);
+    key = stripWrappingQuotes(key.trim());
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(key)) return null;
+  return key;
+}
+
+function isAuthSchemeOnlyLine(line: string): boolean {
+  return AUTH_SCHEME_ONLY_RE.test(stripWrappingQuotes(line));
+}
+
 function parseSplitValueKeyLine(line: string): SplitValueKeyLine | null {
   if (!line.includes(':') && !line.includes('=')) return null;
   const leadLen = line.match(/^[ \t]*/)?.[0].length ?? 0;
-  let cursor = leadLen;
-  if (line[cursor] === '"' || line[cursor] === "'") cursor += 1;
-  const sepRel = line.slice(cursor).search(/[:=]/);
-  if (sepRel <= 0) return null;
-  const sepAbs = cursor + sepRel;
-  let keyPart = line.slice(cursor, sepAbs).trimEnd();
-  if (!keyPart) return null;
-  if (keyPart.endsWith('"') || keyPart.endsWith("'")) {
-    keyPart = keyPart.slice(0, -1);
-  }
-  if (!/^[A-Za-z0-9_-]+$/.test(keyPart)) return null;
-  const auth = AUTH_KEY_RE.test(keyPart);
-  if (!auth && !SPLIT_KEY_SUFFIX_RE.test(keyPart)) return null;
+  if (leadLen >= line.length) return null;
+  const sepAbs = Math.max(line.lastIndexOf(':'), line.lastIndexOf('='));
+  if (sepAbs <= leadLen) return null;
+  const key = normalizeSplitKey(line.slice(leadLen, sepAbs));
+  if (!key) return null;
+  const auth = AUTH_KEY_RE.test(key);
+  if (!auth && !SPLIT_KEY_SUFFIX_RE.test(key)) return null;
   const rest = line.slice(sepAbs + 1).trim();
   if (auth) {
-    if (rest !== '' && !AUTH_SCHEME_ONLY_RE.test(rest)) return null;
+    if (rest !== '' && !AUTH_SCHEME_ONLY_RE.test(stripWrappingQuotes(rest))) {
+      return null;
+    }
   } else if (rest !== '') {
     return null;
   }
@@ -148,52 +191,69 @@ function redactSplitValueCredentials(text: string): {
   text: string;
   count: number;
 } {
-  const lines = text.split('\n');
+  const input = text.split('\n');
+  const output: string[] = [];
   let count = 0;
-  let changed = false;
+  let i = 0;
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const keyLine = parseSplitValueKeyLine(lines[i] ?? '');
-    if (!keyLine) continue;
-
-    if (keyLine.auth) {
-      let valueIndex = nextNonBlankLineIndex(lines, i + 1);
-      if (valueIndex < 0) continue;
-      if (AUTH_SCHEME_ONLY_RE.test((lines[valueIndex] ?? '').trim())) {
-        valueIndex = nextNonBlankLineIndex(lines, valueIndex + 1);
-        if (valueIndex < 0) continue;
-      }
-      const valueMatch = (lines[valueIndex] ?? '').match(AUTH_VALUE_LINE_RE);
-      if (!valueMatch) continue;
-      const value = valueMatch[3] ?? '';
-      lines.splice(
-        i,
-        valueIndex - i + 1,
-        `${keyLine.prefix}${REDACTED_MARKER}`,
-      );
-      if (value !== REDACTED_MARKER) count += 1;
-      changed = true;
+  while (i < input.length) {
+    const line = input[i] ?? '';
+    const keyLine = parseSplitValueKeyLine(line);
+    if (!keyLine) {
+      output.push(line);
+      i += 1;
       continue;
     }
 
-    const valueIndex = nextNonBlankLineIndex(lines, i + 1);
-    if (valueIndex < 0) continue;
-    const valueMatch = (lines[valueIndex] ?? '').match(VALUE_LINE_RE);
-    if (!valueMatch) continue;
-    const value = valueMatch[3] ?? '';
-    if (value.length < SPLIT_VALUE_MIN_CHARS || value === REDACTED_MARKER) {
+    if (keyLine.auth) {
+      let valueIndex = nextNonBlankLineIndex(input, i + 1);
+      while (valueIndex >= 0 && isAuthSchemeOnlyLine(input[valueIndex] ?? '')) {
+        valueIndex = nextNonBlankLineIndex(input, valueIndex + 1);
+      }
+      if (valueIndex < 0) {
+        output.push(line);
+        i += 1;
+        continue;
+      }
+      const valueMatch = (input[valueIndex] ?? '').match(AUTH_VALUE_LINE_RE);
+      if (!valueMatch) {
+        output.push(line);
+        i += 1;
+        continue;
+      }
+      const value = valueMatch[3] ?? '';
+      output.push(`${keyLine.prefix}${REDACTED_MARKER}`);
+      if (value !== REDACTED_MARKER) count += 1;
+      i = valueIndex + 1;
       continue;
+    }
+
+    const valueIndex = nextNonBlankLineIndex(input, i + 1);
+    if (valueIndex < 0) {
+      output.push(line);
+      i += 1;
+      continue;
+    }
+    const valueMatch = (input[valueIndex] ?? '').match(VALUE_LINE_RE);
+    const value = valueMatch?.[3] ?? '';
+    if (!valueMatch || value === REDACTED_MARKER) {
+      output.push(line);
+      i += 1;
+      continue;
+    }
+    for (let k = i; k < valueIndex; k += 1) {
+      output.push(input[k] ?? '');
     }
     const [, indent = '', openQuote = '', , closeQuote = '', trailing = ''] =
       valueMatch;
-    lines[valueIndex] =
-      `${indent}${openQuote}${REDACTED_MARKER}${closeQuote}${trailing}`;
+    output.push(
+      `${indent}${openQuote}${REDACTED_MARKER}${closeQuote}${trailing}`,
+    );
     count += 1;
-    changed = true;
-    i = valueIndex;
+    i = valueIndex + 1;
   }
 
-  return changed ? { text: lines.join('\n'), count } : { text, count: 0 };
+  return count > 0 ? { text: output.join('\n'), count } : { text, count: 0 };
 }
 
 function redactLogLinePreservingMarkers(line: string): string {

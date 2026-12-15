@@ -628,7 +628,7 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
           targetWorkspaceId: 'ws-managed-1',
           title: 'Edited Secret Prompt',
           handoffPrompt:
-            'Use Authorization: Bearer sk-proj-editSecret0123456789abcdef and \u001b[31mANSI\u001b[0m with ghp_0123456789abcdefghijklmnopqrstuvwxyz\nPASSWORD:\nsplitSecret0123456789\n## Keep Heading\nAuthorization: Bearer\nbearerSecret0123456789',
+            'Use Authorization: Bearer sk-proj-editSecret0123456789abcdef and \u001b[31mANSI\u001b[0m with ghp_0123456789abcdefghijklmnopqrstuvwxyz\nPASSWORD:\nsplitSecret0123456789\n## Keep Heading\nAuthorization: Bearer\nbearerSecret0123456789\nexport PASSWORD=\nexportedSecret1234567890 # prod db',
           deliveryMode: 'submit',
         },
         { 'Idempotency-Key': 'fork-key-edit-redact-1' },
@@ -642,6 +642,7 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
       expect(body.handoffPrompt).not.toContain('ghp_0123456789');
       expect(body.handoffPrompt).not.toContain('splitSecret0123456789');
       expect(body.handoffPrompt).not.toContain('bearerSecret0123456789');
+      expect(body.handoffPrompt).not.toContain('exportedSecret1234567890');
       expect(body.handoffPrompt).toContain('\n## Keep Heading\n');
 
       const createCall = fixture!.calls.find(

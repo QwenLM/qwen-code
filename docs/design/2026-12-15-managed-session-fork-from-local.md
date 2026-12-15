@@ -147,10 +147,11 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
   - Log-pattern redaction runs per line and only counts newly introduced
     markers, so re-redacting an edited multi-line prompt preserves turn
     headings, line structure, and is idempotent. Split key/value credentials
-    (env, YAML, JSON, `Authorization:` forms) are matched by a line-aware
-    scanner that requires a line-start/quoted key and a single-token value line
-    (optionally after blank lines or a standalone auth-scheme line), leaving
-    ordinary cross-line prose untouched and keeping the pass linear.
+    (env, YAML, JSON, `Authorization:` forms) are matched by a linear line-aware
+    scanner that accepts shell/env prefixes, YAML list markers, dotted or
+    bracket/quoted keys, single-token value lines with trailing punctuation or
+    comments, blank lines, and standalone (optionally quoted) auth-scheme lines,
+    while leaving ordinary cross-line prose untouched.
   - Strips ANSI CSI/OSC escape sequences, C0/C1 control characters (preserving
     `\n` and `\t`), and Unicode Bidi override characters.
 
