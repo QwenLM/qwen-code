@@ -2926,7 +2926,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   });
 
   it('passes trusted invocation context out of band and strips reserved metadata', async () => {
-    await setupSessionMocks('trusted-session');
+    const innerConfig = await setupSessionMocks('trusted-session');
     const agentPromise = runAcpAgent(
       mockConfig,
       makeSessionSettings(),
@@ -2940,12 +2940,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       },
     }) as AgentLike;
     await agent.initialize({
-      clientCapabilities: {},
+      clientCapabilities: { _meta: { 'qwen.asyncUserQuestions': true } },
       _meta: {
         'qwen-code/private-parent-capability': 'expected-capability',
       },
     });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    expect(innerConfig.setAsyncUserQuestionHostSupported).toHaveBeenCalledWith(
+      true,
+    );
     const invocation = {
       version: 1,
       sessionId: 'trusted-session',
@@ -3135,6 +3138,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           userInitiated: true,
         },
         'qwen.goalProposalApproval': true,
+        'qwen.asyncUserQuestions': true,
         'qwen.daemon.channelDelivery': {
           deliveryId: 'delivery-forged',
           target: { channelName: 'dingtalk', type: 'user', id: 'user-1' },
@@ -6431,6 +6435,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       setSessionSource: vi.fn(),
       setArtifactSnapshotsEnabled: vi.fn(),
       setGoalProposalHostSupported: vi.fn(),
+      setAsyncUserQuestionHostSupported: vi.fn(),
       setMcpAppHostSupported: vi.fn(),
       setSessionSourceServiceFactory: vi.fn(),
       setGeneratedUiStateServiceFactory: vi.fn(),
@@ -20522,8 +20527,16 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const get = vi.fn((id: string) =>
       id === 'bg_test' ? { status: 'completed', outputFile } : undefined,
     );
+    const evs = [{ at: 1, line: 'ev1' }];
+    const mon = {
+      ...{ id: 'm1', kind: 'monitor', command: 'c', description: 'm' },
+      ...{ status: 'completed', startTime: 1, endTime: 2, eventCount: 1 },
+      ...{ lastEventTime: 1, droppedLines: 0, recentEvents: evs },
+    };
     Object.assign(innerConfig, {
-      getBackgroundShellRegistry: vi.fn().mockReturnValue({ get }),
+      getBackgroundShellRegistry: () => ({ get, getAll: () => [] }),
+      getBackgroundTaskRegistry: () => ({ getAll: () => [] }),
+      getMonitorRegistry: () => ({ getAll: () => [mon] }),
     });
     const agentPromise = runAcpAgent(
       mockConfig,
@@ -20554,6 +20567,18 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       });
       expect(detail['runtime']).not.toHaveProperty('memoryBytes');
+      const rt = (tailBytes: number) =>
+        agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionTaskRuntime, {
+          sessionId,
+          taskId: 'bg_test',
+          tailBytes,
+        }) as Promise<{
+          runtime: { outputTail?: string; outputTailTruncated?: boolean };
+        }>;
+      const small = (await rt(64)).runtime;
+      expect(small.outputTailTruncated).toBe(true);
+      expect(Buffer.byteLength(small.outputTail ?? '', 'utf8')).toBe(64);
+      await expect(rt(0)).rejects.toThrow('tailBytes');
       await expect(
         agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionTaskRuntime, {
           sessionId,
@@ -20568,6 +20593,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ).rejects.toThrow('Invalid or missing sessionId/taskId');
       expect(get).toHaveBeenCalledWith('bg_test');
       expect(get).toHaveBeenCalledWith('other');
+      const mTasks = (inc?: boolean) =>
+        agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionTasks, {
+          sessionId,
+          ...(inc ? { includeMonitorEvents: true } : {}),
+        }) as Promise<{ tasks: Array<{ recentEvents?: unknown[] }> }>;
+      expect((await mTasks()).tasks[0]?.recentEvents).toBeUndefined();
+      expect((await mTasks(true)).tasks[0]?.recentEvents).toEqual(evs);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -33934,6 +33966,7 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       setSessionSource: vi.fn(),
       setArtifactSnapshotsEnabled: vi.fn(),
       setGoalProposalHostSupported: vi.fn(),
+      setAsyncUserQuestionHostSupported: vi.fn(),
       setMcpAppHostSupported: vi.fn(),
       setSessionSourceServiceFactory: vi.fn(),
       setGeneratedUiStateServiceFactory: vi.fn(),

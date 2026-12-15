@@ -28,6 +28,13 @@ import type {
   InstructionLoadReason,
   InstructionMemoryType,
 } from '../hooks/types.js';
+import {
+  buildHierarchicalMemoryCacheKey,
+  collectDirectoryTreePathsForWatch,
+  HIERARCHICAL_MAX_WATCHED_PATHS,
+  lookupHierarchicalMemorySnapshot,
+  storeHierarchicalMemorySnapshot,
+} from './memory-bootstrap-cache.js';
 
 const logger = createDebugLogger('MEMORY_DISCOVERY');
 
@@ -52,6 +59,7 @@ async function getMemoryFilePathsInternal(
   extensionContextFilePaths: string[] = [],
   folderTrust: boolean,
   implicitDiscoveryEnabled: boolean = true,
+  watchedDirs?: Set<string>,
 ): Promise<string[]> {
   const dirs = new Set<string>(
     implicitDiscoveryEnabled
@@ -74,6 +82,7 @@ async function getMemoryFilePathsInternal(
         extensionContextFilePaths,
         folderTrust,
         implicitDiscoveryEnabled,
+        watchedDirs,
       ),
     );
 
@@ -102,6 +111,7 @@ async function getMemoryFilePathsInternalForEachDir(
   extensionContextFilePaths: string[] = [],
   folderTrust: boolean,
   implicitDiscoveryEnabled: boolean = true,
+  watchedDirs?: Set<string>,
 ): Promise<string[]> {
   const allPaths = new Set<string>();
   const memoryFilenames = getAllMemoryFilenames();
@@ -116,7 +126,9 @@ async function getMemoryFilePathsInternalForEachDir(
     const isHomeDirectory = resolvedDir === resolvedHome;
 
     if (!implicitDiscoveryEnabled) {
+      watchedDirs?.add(resolvedDir);
       const explicitContextPath = path.join(resolvedDir, memoryFilename);
+      watchedDirs?.add(explicitContextPath);
       try {
         await fs.access(explicitContextPath, fsSync.constants.R_OK);
         allPaths.add(explicitContextPath);
@@ -128,6 +140,8 @@ async function getMemoryFilePathsInternalForEachDir(
       }
     } else {
       // This part that finds the global file always runs.
+      watchedDirs?.add(globalQwenDir);
+      watchedDirs?.add(globalMemoryPath);
       try {
         await fs.access(globalMemoryPath, fsSync.constants.R_OK);
         allPaths.add(globalMemoryPath);
@@ -145,7 +159,9 @@ async function getMemoryFilePathsInternalForEachDir(
 
     if (isHomeDirectory) {
       // For home directory, only check for QWEN.md directly in the home directory
+      watchedDirs?.add(resolvedHome);
       const homeContextPath = path.join(resolvedHome, memoryFilename);
+      watchedDirs?.add(homeContextPath);
       try {
         await fs.access(homeContextPath, fsSync.constants.R_OK);
         if (homeContextPath !== globalMemoryPath) {
@@ -180,7 +196,11 @@ async function getMemoryFilePathsInternalForEachDir(
           break;
         }
 
+        watchedDirs?.add(currentDir);
         const potentialPath = path.join(currentDir, memoryFilename);
+        // Record the probed candidate even when it is absent or unreadable:
+        // creating or chmod-ing it later must invalidate a cached snapshot.
+        watchedDirs?.add(potentialPath);
         try {
           await fs.access(potentialPath, fsSync.constants.R_OK);
           if (potentialPath !== globalMemoryPath) {
@@ -258,6 +278,7 @@ async function readMemoryFiles(
     notification: InstructionsLoadedNotification,
   ) => void | Promise<void>,
   loadReason: Exclude<InstructionLoadReason, 'include'> = 'session_start',
+  onImportAttempt?: (filePath: string) => void,
 ): Promise<MemoryFileContent[]> {
   // Process files in parallel with concurrency limit to prevent EMFILE errors
   const CONCURRENT_LIMIT = 20; // Higher limit for file reads as they're typically faster
@@ -307,6 +328,7 @@ async function readMemoryFiles(
                   parentFilePath,
                 });
               },
+              ...(onImportAttempt ? { onImportAttempt } : {}),
             },
           );
           await notifyInstructionsLoaded({
@@ -531,6 +553,61 @@ export async function loadServerHierarchicalMemory(
   // For the server, homedir() refers to the server process's home.
   // This is consistent with how MemoryTool already finds the global path.
   const userHomePath = homedir();
+  const globalQwenDir = Storage.getGlobalQwenDir();
+  const callerLoadReason = options.loadReason ?? 'session_start';
+  const cacheKey = buildHierarchicalMemoryCacheKey({
+    currentWorkingDirectory,
+    includeDirectories: includeDirectoriesToReadMemory,
+    userHomePath,
+    globalQwenDir,
+    extensionContextFilePaths,
+    folderTrust,
+    explicitOnly: Boolean(options.explicitOnly),
+    importFormat,
+    contextRuleExcludes,
+    extensionRuleSources: options.extensionRuleSources ?? [],
+    memoryFilenames: getAllMemoryFilenames(),
+  });
+  const cachedSnapshot = await lookupHierarchicalMemorySnapshot(cacheKey);
+  const loadStartedAtMs = Date.now();
+  if (cachedSnapshot) {
+    if (options.onInstructionsLoaded) {
+      for (const notification of cachedSnapshot.notifications) {
+        try {
+          await options.onInstructionsLoaded({
+            ...notification,
+            loadReason:
+              notification.loadReason === 'include'
+                ? 'include'
+                : callerLoadReason,
+          });
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          logger.warn(
+            `InstructionsLoaded notification failed for ${notification.filePath}: ${message}`,
+          );
+        }
+      }
+    }
+    const { payload } = cachedSnapshot;
+    return {
+      memoryContent: payload.memoryContent,
+      fileCount: payload.fileCount,
+      contextFilePaths: [...payload.contextFilePaths],
+      ruleCount: payload.ruleCount,
+      conditionalRules: payload.conditionalRules.map((rule) => ({
+        ...rule,
+        ...(rule.paths ? { paths: [...rule.paths] } : {}),
+      })),
+      ...(payload.ignoredExtensionRules
+        ? { ignoredExtensionRules: [...payload.ignoredExtensionRules] }
+        : {}),
+      projectRoot: payload.projectRoot,
+    };
+  }
+
+  const watchedPaths = new Set<string>();
   const filePaths = await getMemoryFilePathsInternal(
     currentWorkingDirectory,
     includeDirectoriesToReadMemory,
@@ -539,7 +616,11 @@ export async function loadServerHierarchicalMemory(
     extensionContextFilePaths,
     folderTrust,
     implicitDiscoveryEnabled,
+    watchedPaths,
   );
+  for (const extPath of extensionContextFilePaths) {
+    watchedPaths.add(path.resolve(extPath));
+  }
 
   // Resolve project root once — needed both for the QWEN.local.md slot
   // (below) and for rules discovery (further down).
@@ -560,11 +641,10 @@ export async function loadServerHierarchicalMemory(
   //   * `cwd === homedir` resolves the slot path to `~/.qwen/QWEN.local.md`,
   //     colliding with the global Qwen directory.
   if (implicitDiscoveryEnabled && folderTrust && foundRoot) {
-    const localContextPath = path.join(
-      foundRoot,
-      QWEN_DIR,
-      LOCAL_CONTEXT_FILENAME,
-    );
+    const localContextDir = path.join(foundRoot, QWEN_DIR);
+    const localContextPath = path.join(localContextDir, LOCAL_CONTEXT_FILENAME);
+    watchedPaths.add(localContextDir);
+    watchedPaths.add(localContextPath);
     try {
       await fs.access(localContextPath, fsSync.constants.R_OK);
       if (!filePaths.includes(localContextPath)) {
@@ -588,9 +668,16 @@ export async function loadServerHierarchicalMemory(
   let combinedInstructions = '';
   let fileCount = 0;
   let contextFilePaths: string[] = [];
+  let hasUnreadableFile = false;
+  const recordedNotifications: InstructionsLoadedNotification[] = [];
 
   if (dedupedFilePaths.length > 0) {
-    const loadReason = options.loadReason ?? 'session_start';
+    const loadReason = callerLoadReason;
+    for (const filePath of dedupedFilePaths) {
+      const resolved = path.resolve(filePath);
+      watchedPaths.add(resolved);
+      watchedPaths.add(path.dirname(resolved));
+    }
     const contentsWithPaths = await readMemoryFiles(
       dedupedFilePaths,
       topLevelFiles,
@@ -600,9 +687,26 @@ export async function loadServerHierarchicalMemory(
         foundRoot,
         extensionContextFilePaths,
       ),
-      options.onInstructionsLoaded,
+      async (notification) => {
+        recordedNotifications.push(notification);
+        // Watch the containing directory too: deleting or renaming a file
+        // bumps that directory, which is the only signal when the file itself
+        // is gone (an @import may live in an otherwise unwatched subtree).
+        const resolved = path.resolve(notification.filePath);
+        watchedPaths.add(resolved);
+        watchedPaths.add(path.dirname(resolved));
+        await options.onInstructionsLoaded?.(notification);
+      },
       loadReason,
+      (attemptedPath) => {
+        // A missing import is part of this snapshot's result: watch the path
+        // (and its parent) so creating it later invalidates the snapshot.
+        const resolved = path.resolve(attemptedPath);
+        watchedPaths.add(resolved);
+        watchedPaths.add(path.dirname(resolved));
+      },
     );
+    hasUnreadableFile = contentsWithPaths.some((item) => item.content === null);
     // Pass CWD for relative path display in concatenated content
     combinedInstructions = concatenateInstructions(
       contentsWithPaths,
@@ -671,7 +775,7 @@ export async function loadServerHierarchicalMemory(
     logger.debug('No QWEN.md files or rules found.');
   }
 
-  return {
+  const response: LoadServerHierarchicalMemoryResponse = {
     memoryContent,
     fileCount,
     contextFilePaths,
@@ -681,4 +785,42 @@ export async function loadServerHierarchicalMemory(
     ...(ignoredExtensionRules.length > 0 ? { ignoredExtensionRules } : {}),
     projectRoot: effectiveRoot,
   };
+
+  if (!hasUnreadableFile) {
+    let withinWatchLimit = watchedPaths.size <= HIERARCHICAL_MAX_WATCHED_PATHS;
+    if (withinWatchLimit && !options.explicitOnly) {
+      const rulesRoots: string[] = [path.join(globalQwenDir, 'rules')];
+      if (folderTrust) {
+        const projectQwenDir = path.join(effectiveRoot, QWEN_DIR);
+        watchedPaths.add(projectQwenDir);
+        rulesRoots.push(path.join(projectQwenDir, 'rules'));
+      }
+      for (const extRule of options.extensionRuleSources ?? []) {
+        rulesRoots.push(path.resolve(extRule.dir));
+      }
+      for (const rulesRoot of rulesRoots) {
+        if (
+          !(await collectDirectoryTreePathsForWatch(
+            rulesRoot,
+            watchedPaths,
+            HIERARCHICAL_MAX_WATCHED_PATHS,
+          ))
+        ) {
+          withinWatchLimit = false;
+          break;
+        }
+      }
+    }
+    if (withinWatchLimit) {
+      await storeHierarchicalMemorySnapshot(
+        cacheKey,
+        watchedPaths,
+        recordedNotifications,
+        response,
+        loadStartedAtMs,
+      );
+    }
+  }
+
+  return response;
 }

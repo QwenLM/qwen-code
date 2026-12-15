@@ -13,10 +13,10 @@ import { type CommandMigrationNudgeResult } from '../CommandFormatMigrationNudge
 import { type FolderTrustChoice } from '../components/FolderTrustDialog.js';
 import { type McpApprovalChoice } from '../components/mcp/MCPServerApprovalDialog.js';
 import { type ProjectHooksApprovalChoice } from '../components/hooks/ProjectHooksApprovalDialog.js';
-import {
-  type EditorType,
-  type ApprovalMode,
-  type ReasoningEffort,
+import type {
+  EditorType,
+  ApprovalMode,
+  ReasoningEffort,
 } from '@qwen-code/qwen-code-core';
 import { type SettingScope } from '../../config/settings.js';
 import type { AuthController } from '../auth/useAuth.js';
