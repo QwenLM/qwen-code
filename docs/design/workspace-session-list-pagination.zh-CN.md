@@ -42,25 +42,26 @@
 
 - **第 1 页够用时零开销**：未触发 `loadMore()` 前直接原样返回 `firstPageSessions`，`hasMore = Boolean(firstPageNextCursor)`。
 - **合并与去重**：加载额外页后，以 `firstPageSessions` 为先（保留最新轮询、live-state 与乐观补丁），再按 `sessionId` 去重追加 `extraPages`。
-- **子会话页有界自动前推**：点击 `loadMore()` 时，按第 1 页的路由类型（`qualified` 或 `legacy`）透传 `{ ...pageOptions, cursor }` 调用 `listWorkspaceSessionsPage`。若整页均为已知父会话的子会话（新增顶层行数为 0）且 `nextCursor` 向前推进（`nextCursor !== cursor`），单次点击最多自动前推 `MAX_PAGES_PER_LOAD_MORE = 5` 页，防止被子会话墙挡住。
-- **加载后即时展示**：`loadMore()` 追加新数据后，调用方同步将 `visibleSessionCount` 在当前已展示/根会话数量基础上增加 `SIDEBAR_SESSION_EXPAND_STEP`，避免用户必须连续点两次才能看到新页内容。
+- **子会话页有界自动前推**：点击 `loadMore()` 时，按第 1 页的路由类型（`qualified` 或 `legacy`）透传 `{ ...pageOptions, cursor }` 调用 `listWorkspaceSessionsPage`。若整页均为已知父会话的子会话（新增顶层行数为 0）且 `nextCursor` 向前推进（带已见游标防环保护），单次点击最多自动前推 `MAX_AUTO_ADVANCE_PAGES = 5` 页，防止被子会话墙挡住。
+- **加载后即时展示**：`loadMore()` 追加新数据后，调用方按本次新增顶层行数把直列表的 `visibleSessionCount` 推进到原先可见/根会话数量之上，使所有新拉取的会话在同一次点击中即时显示，不受单页条数影响（包括旧版 100 条上限 Daemon 上仅 12 条的尾页）。分组分区仍沿用各自原有的预览展开控件。
 - **失败恢复与部分进度保留**：若翻页请求失败（包括多页自动前推中途失败），保留已成功拉回的页，并把失败时的游标记为当前 `nextCursor`，再次点击「加载更多」即可从断点无缝重试。
 - **生命周期与变更一致性**：
-  - 当作用域（`workspaceCwd`、`sortBy`、`sourceType`、`organizationEnabled`、`client`）变化或折叠 workspace 时，递增代际计数器、忽略在途响应并清空 `extraPages`。
+  - 当作用域（`workspaceCwd`、`sortBy`、`sourceType`、`organizationEnabled`、`client`）变化或折叠 workspace 时，递增代际计数器、忽略在途响应并清空 `extraPages`；作用域切换当帧的渲染就已经隐藏旧作用域的附加页，等待 reset effect 落定。
   - 当用户对会话执行重命名、归档、删除、置顶或分组修改导致 `reloadToken`（`workspaceSessionsReloadToken`）递增且已加载额外页时，等待第 1 页加载稳定（`!firstPageLoading`）后，从最新的 `firstPageNextCursor` 原地重走同等页数，既同步第 2 页以后的变更，又不会把列表弹回第 1 页。
+  - 当变更重走正在进行（或等待第 1 页稳定）时，`loadMore` 会被延后且底部显示加载态，避免并发点击破坏游标链；重走失败会丢弃过期附加页并暴露 `loadMoreError`，重试从第 1 页的新游标重新开始。
 
 ### 3. 侧边栏交互与多语言隔离
 
 - **平铺模式**：当 `previewLimited` 为真时保持原有的「再显示 N 个」本地展开按钮；本地全部展开后若仍有 `hasMore`（且不在搜索态），切换为「加载更多」（`sidebar.loadMoreSessions`，加载中禁用并显示「正在加载更多…」）。
 - **分组模式**：当 `hasMore` 为真（且不在搜索态）时，在 workspace 列表底部渲染工作区级「加载更多」按钮，分组视图同样可翻阅更早的页。
 - **错误提示**：翻页失败时在可重试的「加载更多」按钮上方展示行内状态提示（`sidebar.loadMoreFailed`）。
-- **i18n 零体积增量**：新增的 3 个文案键（`sidebar.loadMoreSessions`、`sidebar.loadingMoreSessions`、`sidebar.loadMoreFailed`）放在 `workspace-pagination-messages.ts` 并配套 `.transcript-stub.ts` 接入 `vite.lib.config.ts`，覆盖全部 5 套语言目录（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），对文档导出运行时体积贡献为 0 字节。
+- **i18n 隔离**：新增的 3 个文案键（`sidebar.loadMoreSessions`、`sidebar.loadingMoreSessions`、`sidebar.loadMoreFailed`）放在 `workspace-pagination-messages.ts` 并配套 `.transcript-stub.ts` 接入 `vite.lib.config.ts`，覆盖全部 5 套语言目录（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）。导出构建会用空表替换这些新文案，使文档导出 renderer 保持在其体积上限内。
 
 ## 验收标准
 
 1. `listWorkspaceSessionsForResponse` 与 `parseSessionPageSizeQuery` 在默认模式和 `view=organized` 模式下均支持单页最多返回 `500` 条（超出截断到 `500`），且 `nextCursor` 续页正确。
-2. 二级 workspace（`WorkspaceSection`）与主 workspace（`WebShellSidebar`）在本地第 1 页全部展开后，只要 `nextCursor` 非空即显示「加载更多」按钮，点击后拉取下一页并立即展示新会话，翻到末页后按钮消失。
+2. 二级 workspace（`WorkspaceSection`）与主 workspace（`WebShellSidebar`）在本地第 1 页全部展开后，只要 `nextCursor` 非空即显示「加载更多」按钮，点击后拉取下一页并在直列表中于同一次点击内立即展示所有新拉取的顶层会话（分组分区继续沿用各组预览展开控件），翻到末页后按钮消失。
 3. 当整页仅包含已加载父会话的子会话时，单次点击最多自动前推 5 页，并对不推进的游标做防死循环保护。
 4. 翻页报错时保留此前已加载进度、显示错误提示，且再次点击可从断点重试成功。
-5. 会话变更（`reloadToken` 递增）在第 1 页稳定后原地刷新已加载的额外页；作用域切换或折叠 workspace 会清空额外页并丢弃过期的在途响应。
-6. 全部 5 套语言目录均提供非空译文，且文档导出 stub 导出空表不增加导出运行时体积。
+5. 会话变更（`reloadToken` 递增）在第 1 页稳定后原地刷新已加载的额外页，重走失败会丢弃过期附加页并报告错误；作用域切换或折叠 workspace 会在作用域切换当帧隐藏并清空额外页，丢弃过期的在途响应。
+6. 全部 5 套语言目录均提供非空译文，且文档导出 stub 把新文案排除在导出构建之外（实测 renderer 保持在其体积上限内）。

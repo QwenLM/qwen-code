@@ -35,9 +35,9 @@ export function WorkspaceLoadMoreFooter({
   errorClassName,
 }: WorkspaceLoadMoreFooterProps) {
   const { t } = useI18n();
-  let footer: ReactNode = null;
+  let action: ReactNode = null;
   if (previewLimited && onExpandVisible) {
-    footer = (
+    action = (
       <ShowMoreButton
         label={t('sidebar.showMoreSessions', {
           count: Math.min(
@@ -54,46 +54,42 @@ export function WorkspaceLoadMoreFooter({
         className={buttonClassName}
       />
     );
-  } else if (pages.hasMore || pages.loadMoreError) {
-    footer = (
-      <>
-        {pages.loadMoreError && (
-          <div className={errorClassName} role="status">
-            {t('sidebar.loadMoreFailed')}
-          </div>
-        )}
-        {pages.hasMore && (
-          <ShowMoreButton
-            label={
-              pages.loadingMore
-                ? t('sidebar.loadingMoreSessions')
-                : t('sidebar.loadMoreSessions')
+  } else if (pages.hasMore) {
+    action = (
+      <ShowMoreButton
+        label={
+          pages.loadingMore
+            ? t('sidebar.loadingMoreSessions')
+            : t('sidebar.loadMoreSessions')
+        }
+        onClick={() => {
+          const prevRoot = rootCount;
+          const prevVisible = visibleCount;
+          void pages.loadMore().then((result) => {
+            if (result.addedTopLevel > 0) {
+              onExpandVisible?.((count) =>
+                Math.max(
+                  count,
+                  Math.max(prevRoot, prevVisible) + result.addedTopLevel,
+                ),
+              );
             }
-            onClick={() => {
-              const prevRoot = rootCount;
-              const prevVisible = visibleCount;
-              void pages.loadMore().then((result) => {
-                if (result.addedTopLevel > 0) {
-                  onExpandVisible?.((count) =>
-                    Math.max(
-                      count,
-                      Math.max(prevRoot, prevVisible) + result.addedTopLevel,
-                    ),
-                  );
-                }
-              });
-            }}
-            disabled={pages.loadingMore}
-            className={buttonClassName}
-          />
-        )}
-      </>
+          });
+        }}
+        disabled={pages.loadingMore}
+        className={buttonClassName}
+      />
     );
   }
   return (
     <>
       {children}
-      {footer}
+      {pages.loadMoreError && (
+        <div className={errorClassName} role="status">
+          {t('sidebar.loadMoreFailed')}
+        </div>
+      )}
+      {action}
     </>
   );
 }

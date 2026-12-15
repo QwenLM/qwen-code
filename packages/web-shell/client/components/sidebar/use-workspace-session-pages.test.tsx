@@ -48,7 +48,10 @@ function deferred<T>() {
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function mountHook(initialProps: UseWorkspaceSessionPagesOptions) {
+function mountHook(
+  initialProps: UseWorkspaceSessionPagesOptions,
+  onRender?: (result: UseWorkspaceSessionPagesResult) => void,
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -60,6 +63,7 @@ function mountHook(initialProps: UseWorkspaceSessionPagesOptions) {
       latest = result;
     });
     latest = result;
+    onRender?.(result);
     return null;
   }
 
@@ -782,6 +786,60 @@ describe('useWorkspaceSessionPages', () => {
       ['s2', 'Recovered'],
     ]);
     expect(hook.current.hasMore).toBe(false);
+  });
+
+  it('does not expose previous-scope extra sessions in any render after scopeKey changes', async () => {
+    const listPage = vi
+      .fn<
+        (opts?: DaemonSessionListPageOptions) => Promise<DaemonSessionListPage>
+      >()
+      .mockResolvedValueOnce({
+        sessions: [makeSession('old-extra')],
+        nextCursor: undefined,
+      });
+    const client = {
+      workspaceByCwd: () => ({ listWorkspaceSessionsPage: listPage }),
+    } as unknown as DaemonClient;
+    const base: UseWorkspaceSessionPagesOptions = {
+      client,
+      routeKind: 'qualified',
+      workspaceCwd: '/repo',
+      firstPageSessions: [makeSession('old-page1')],
+      firstPageNextCursor: 'c2',
+      firstPageLoading: false,
+      enabled: true,
+      scopeKey: '/repo|old-scope',
+      reloadToken: 0,
+    };
+    const renderedIds: string[][] = [];
+    const hook = mountHook(base, (result) => {
+      renderedIds.push(result.sessions.map((session) => session.sessionId));
+    });
+    await act(async () => {
+      await hook.current.loadMore();
+    });
+    expect(hook.current.sessions.map((s) => s.sessionId)).toEqual([
+      'old-page1',
+      'old-extra',
+    ]);
+
+    renderedIds.length = 0;
+    await act(async () => {
+      hook.rerender({
+        ...base,
+        firstPageSessions: [makeSession('new-page1')],
+        firstPageNextCursor: 'new-c2',
+        scopeKey: '/repo|new-scope',
+      });
+    });
+    expect(renderedIds.length).toBeGreaterThan(0);
+    for (const ids of renderedIds) {
+      expect(ids).not.toContain('old-extra');
+      expect(ids).not.toContain('old-page1');
+    }
+    expect(hook.current.sessions.map((s) => s.sessionId)).toEqual([
+      'new-page1',
+    ]);
   });
 
   it('re-walks the full loaded extra page count (two pages) after a mutation reload', async () => {

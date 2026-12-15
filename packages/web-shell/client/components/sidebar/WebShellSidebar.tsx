@@ -1960,7 +1960,7 @@ export function WebShellSidebar({
     enabled: includePrimaryWorkspaceSessions,
     scopeKey: `${primaryWorkspaceCwd ?? ''}\0${requestSort ?? ''}\0${selectedSessionSource ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
     reloadToken: workspaceSessionsReloadToken,
-    hidePinned: organizationEnabled,
+    hidePinned: organizationEnabled && selectedSessionSource !== 'channel',
   });
   const {
     sessions,

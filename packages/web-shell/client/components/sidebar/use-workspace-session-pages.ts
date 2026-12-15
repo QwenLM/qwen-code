@@ -295,8 +295,12 @@ export function useWorkspaceSessionPages({
   const workspaceCwd = query?.workspaceCwd ?? workspaceCwdOption;
   const pageOptions = query?.options ?? pageOptionsOption;
   const [state, setState] = useState<ExtraPagesState>(INITIAL_STATE);
-  const stateRef = useRef<ExtraPagesState>(state);
-  stateRef.current = state;
+  const [stateScopeKey, setStateScopeKey] = useState(scopeKey);
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const scopedState = stateScopeKey === scopeKey ? state : INITIAL_STATE;
+  const stateRef = useRef<ExtraPagesState>(scopedState);
+  stateRef.current = scopedState;
 
   const firstPageSessionsRef = useRef(firstPageSessions);
   firstPageSessionsRef.current = firstPageSessions;
@@ -333,6 +337,7 @@ export function useWorkspaceSessionPages({
     setState((current) =>
       current === INITIAL_STATE ? current : INITIAL_STATE,
     );
+    setStateScopeKey(scopeKeyRef.current);
   }, []);
 
   // Reset extra pages on scope change, client/workspace change, or collapse.
@@ -536,14 +541,14 @@ export function useWorkspaceSessionPages({
     () =>
       mergeWorkspaceSessionPages(
         firstPageSessions,
-        state.extraSessions,
+        scopedState.extraSessions,
         workspaceCwd,
       ),
-    [firstPageSessions, state.extraSessions, workspaceCwd],
+    [firstPageSessions, scopedState.extraSessions, workspaceCwd],
   );
 
-  const nextCursor = state.hasLoadedExtra
-    ? state.extraNextCursor
+  const nextCursor = scopedState.hasLoadedExtra
+    ? scopedState.extraNextCursor
     : firstPageNextCursor;
 
   const hasMore =
@@ -557,8 +562,8 @@ export function useWorkspaceSessionPages({
       sessions,
       nextCursor,
       hasMore,
-      loadingMore: state.loadingMore,
-      loadMoreError: state.loadMoreError,
+      loadingMore: scopedState.loadingMore,
+      loadMoreError: scopedState.loadMoreError,
       loadMore,
       reset,
     }),
@@ -566,8 +571,8 @@ export function useWorkspaceSessionPages({
       sessions,
       nextCursor,
       hasMore,
-      state.loadingMore,
-      state.loadMoreError,
+      scopedState.loadingMore,
+      scopedState.loadMoreError,
       loadMore,
       reset,
     ],
