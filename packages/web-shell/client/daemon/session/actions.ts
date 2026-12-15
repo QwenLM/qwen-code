@@ -65,6 +65,7 @@ import {
   isSessionLimitExceededError,
   isSystemOverloadedError,
 } from './httpErrors.js';
+import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import {
   applyConfigOptions,
@@ -591,6 +592,13 @@ export function createDaemonSessionActions({
     signal?: AbortSignal,
     beforeDispatch?: (clientId: string | undefined) => void | Promise<void>,
   ): Promise<PromptAdmission> {
+    if (
+      session === sessionRef.current &&
+      getCapabilities()?.features.includes('session_async_user_questions')
+    ) {
+      const meta = { ...request._meta, 'qwen.asyncUserQuestions': true };
+      request = { ...request, _meta: meta };
+    }
     const adapter = adapterFor(session);
     if (adapter) {
       signal?.throwIfAborted();
@@ -4902,21 +4910,23 @@ function dispatchActionError(
   const message = error instanceof Error ? error.message : String(error);
   const overloaded =
     isSystemOverloadedError(error) || opts?.code === 'system_overloaded';
+  const lockOverride = buildWorktreeGitLockedNoticeOverride(error);
   const noticeKey = opts?.noticeOnceKey;
   const dispatchedNoticeKeys = opts?.dispatchedNoticeKeys;
   if (!noticeKey || !dispatchedNoticeKeys?.has(noticeKey)) {
     addNotice({
-      severity: overloaded ? 'warning' : 'error',
+      severity: overloaded ? 'warning' : (lockOverride?.severity ?? 'error'),
       category: 'user_action',
       operation,
       code: isAcpChildCapacityError(error)
         ? 'acp_child_capacity_exhausted'
         : overloaded
           ? 'system_overloaded'
-          : (opts?.code ?? `daemon.${operation}.failed`),
+          : (lockOverride?.code ?? opts?.code ?? `daemon.${operation}.failed`),
       message: `${action}: ${message}`,
       debugMessage: message,
       recoverable: true,
+      ...(lockOverride ? { gitLock: lockOverride.gitLock } : {}),
     });
     if (noticeKey) {
       dispatchedNoticeKeys?.add(noticeKey);
