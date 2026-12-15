@@ -781,19 +781,24 @@ function fuzzyRankCommands(
     const { fzf, byName } = getCommandFzf(commands);
     // fzf leaves equal scores in index order, i.e. the source array's order —
     // the one thing that differs between the session catalog and the workspace
-    // snapshot that replaces it while the menu is open. Break the tie by name
-    // for Skills only: other categories keep their curated order, which also
-    // decides what row 0 pre-selects and therefore what Enter runs.
+    // snapshot that replaces it while the menu is open. Make the tie-break a
+    // consistent weak ordering: equal-score Skills sort by name, equal-score
+    // non-Skills keep their curated order (which decides what row 0 pre-selects
+    // and therefore what Enter runs), and a tied Skill never jumps ahead of a
+    // non-Skill.
     const isSkill = (name: string) => {
       const command = byName.get(name);
       return command ? getCommandDisplayCategory(command) === 'skill' : false;
     };
     const matches: CommandInfo[] = [];
-    for (const result of [...fzf.find(query)].sort(
-      (a, b) =>
-        b.score - a.score ||
-        (isSkill(a.item) && isSkill(b.item) ? a.item.localeCompare(b.item) : 0),
-    )) {
+    for (const result of [...fzf.find(query)].sort((a, b) => {
+      const score = b.score - a.score;
+      if (score !== 0) return score;
+      const aSkill = isSkill(a.item);
+      const bSkill = isSkill(b.item);
+      if (aSkill !== bSkill) return aSkill ? 1 : -1;
+      return aSkill ? a.item.localeCompare(b.item) : 0;
+    })) {
       const command = byName.get(result.item);
       if (command) matches.push(command);
     }

@@ -2052,6 +2052,7 @@ function SlashCommandPanel({
             collisionBoundary={collisionBoundary ?? undefined}
             className="duration-0 data-open:animate-none data-closed:animate-none"
             data-web-shell-slash-detail
+            data-web-shell-slash-detail-side={hoverDetail.side}
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
             onMouseLeave={(event) => {
