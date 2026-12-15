@@ -26,14 +26,14 @@
  */
 
 import { useState, useEffect } from 'react';
-import {
-  type AgentTask,
-  type Config,
-  type MemoryTaskRecord,
-  type MonitorTask,
-  type ShellTask,
-  type TaskState,
-  type WorkflowTask,
+import type {
+  AgentTask,
+  Config,
+  MemoryTaskRecord,
+  MonitorTask,
+  ShellTask,
+  TaskState,
+  WorkflowTask,
 } from '@qwen-code/qwen-code-core';
 import { reorderChildrenUnderParents } from '../components/background-view/agent-forest.js';
 
