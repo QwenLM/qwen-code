@@ -361,7 +361,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // (component CSS 1,968,647). Re-track to the actual merged measurement with
 // the same 713 / 1,713 margins.
 // Merging main 83564220fab5 (#20631 workspace session pagination) measures
-// 2,149,541 injected JS bytes on Node 22.23.4 x64 (component CSS 1,976,173).
+// 2,149,541 injected JS bytes on Node 22.23.4 x64 (component CSS 1,976,215).
 // Re-track to the actual merged measurement with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_149_541;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
