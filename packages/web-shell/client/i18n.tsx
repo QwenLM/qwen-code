@@ -2142,6 +2142,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'editor.historyUnpin': 'Unpin',
   'editor.historySend': 'Send now',
   'editor.historyDelete': 'Remove from history',
+  'editor.historyMore': 'More actions',
+  'editor.historyCancel': 'Cancel',
+  'editor.historyDeletePrompt': 'Remove this entry from history?',
+  'editor.historyDeleteConfirm': 'Remove',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -2517,7 +2521,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.action.needsHuman': (v) => `Needs you (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `Open the /autofix-pr watch for PR #${v?.number ?? ''}`,
-  'autofixPr.sessionTitle': (v) => `Autofix PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Watch PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': 'Watch a pull request',
   'autofixPr.dialog.workspace': 'Workspace',
   'autofixPr.dialog.prLabel': 'Pull request',
@@ -2538,13 +2542,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.dialog.instructionsPlaceholder':
     'e.g. Keep the public API unchanged',
   'autofixPr.dialog.cancel': 'Cancel',
-  'autofixPr.dialog.submit': 'Start autofix',
+  'autofixPr.dialog.submit': 'Start watching',
   'autofixPr.dialog.openWatch': 'Open watch',
   'autofixPr.dialog.alreadyWatched':
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
+  'autofixPr.menu.resume': (v) => `Resume watch on PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
   'sidebar.prWatchesActive': (v) => `PR watches · ${v?.count ?? 0} active`,
