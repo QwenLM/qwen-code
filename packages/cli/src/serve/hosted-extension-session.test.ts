@@ -565,4 +565,20 @@ describe('Hosted extension Session configuration', () => {
     expect(prepareCalls).toHaveLength(1);
     expect(activateCalls).toHaveLength(1);
   });
+
+  it('reuses in-memory bundle and packages from prepare in continue without store read-backs', async () => {
+    const context = await fixture();
+    const readSpy = vi.spyOn(context.session.resources, 'read');
+    await context.manager.submit(context.command());
+    expect(context.callbacks.drain).toHaveBeenCalledTimes(1);
+    expect(context.callbacks.enable).toHaveBeenCalledTimes(1);
+    const [, enabledPackages] = context.callbacks.enable.mock.calls[0]!;
+    expect(enabledPackages).toHaveLength(1);
+    // In-pass prepare -> continue must not re-read package contributions or the prepared bundle back from the store.
+    const readKinds = readSpy.mock.calls.map(([ref]) => ref.kind);
+    expect(readKinds).not.toContain('managed-extension-contributions');
+    expect(
+      readKinds.filter((kind) => kind === 'managed-extension-config-bundle'),
+    ).toHaveLength(1);
+  });
 });

@@ -257,10 +257,6 @@ export class HostedExtensionSession {
       });
     if (baseline.executionMode !== executionMode)
       throw new HostedExtensionRecoveryRequired();
-    const previousBundleRef = await this.publish(
-      'managed-extension-config-bundle',
-      baseline,
-    );
     const owner: RuntimeOwner = {
       rootSnapshotRef: this.session.authority.sessionHeader.rootSnapshotRef,
       runtimeSessionId: broker.runtimeSessionId,
@@ -271,7 +267,10 @@ export class HostedExtensionSession {
         workspaceGeneration: broker.runtime!.workspaceGeneration,
       },
     };
-    const rootSnapshotRef = await this.publish('managed-extension-root', owner);
+    const [previousBundleRef, rootSnapshotRef] = await Promise.all([
+      this.publish('managed-extension-config-bundle', baseline),
+      this.publish('managed-extension-root', owner),
+    ]);
     await this.commit({
       kind: 'hosted-extension-config',
       formatVersion: 1,
@@ -324,9 +323,14 @@ export class HostedExtensionSession {
       existingBroker ??
       (await this.runtime(operationId, latest.rootSnapshotRef));
     let preparedInPass = false;
+    let preparedBundle: ManagedExtensionEffectiveBundle | undefined;
+    let preparedPackages: readonly HostedExtensionPackage[] | undefined;
     if (latest.phase === 'preparing') {
       try {
-        latest = await this.prepare(latest, broker);
+        const prepared = await this.prepare(latest, broker);
+        latest = prepared.record;
+        preparedBundle = prepared.bundle;
+        preparedPackages = prepared.packages;
         preparedInPass = true;
       } catch (cause) {
         if (latest.mode === 'apply')
@@ -366,7 +370,7 @@ export class HostedExtensionSession {
           await this.prepareRuntime(current, broker);
         }
         await this.callbacks.drain(
-          await this.bundle(current.bundleRef!),
+          preparedBundle ?? (await this.bundle(current.bundleRef!)),
           current.mode === 'apply' &&
             ['reload', 'restart'].includes(
               current.command.mcpChange?.action ?? '',
@@ -413,24 +417,26 @@ export class HostedExtensionSession {
         )
           throw new HostedExtensionRecoveryRequired();
       }
-      const bundle = await this.bundle(current.bundleRef!);
+      const bundle = preparedBundle ?? (await this.bundle(current.bundleRef!));
       await this.callbacks.enable(
         bundle,
-        await this.packages(bundle),
+        preparedPackages ?? (await this.packages(bundle)),
         current.phaseOperationId,
       );
-      const runtimeAck = await this.publish('managed-extension-enable-ack', {
-        operationId,
-        revision: current.configRevision,
-        executionMode: bundle.executionMode,
-        side: 'runtime',
-      });
-      const harnessAck = await this.publish('managed-extension-enable-ack', {
-        operationId,
-        revision: current.configRevision,
-        bundleRef: current.bundleRef,
-        side: 'harness',
-      });
+      const [runtimeAck, harnessAck] = await Promise.all([
+        this.publish('managed-extension-enable-ack', {
+          operationId,
+          revision: current.configRevision,
+          executionMode: bundle.executionMode,
+          side: 'runtime',
+        }),
+        this.publish('managed-extension-enable-ack', {
+          operationId,
+          revision: current.configRevision,
+          bundleRef: current.bundleRef,
+          side: 'harness',
+        }),
+      ]);
       await this.commit({
         ...this.content(current),
         phase: 'active',
@@ -732,12 +738,13 @@ export class HostedExtensionSession {
           : {}),
       })),
     );
-    this.callbacks.validate(
-      prepared.packages.map((entry) => ({
+    const validatedPackages: HostedExtensionPackage[] = prepared.packages.map(
+      (entry) => ({
         extensionId: entry.pin.extensionId,
         contributions: entry.contributions,
-      })),
+      }),
     );
+    this.callbacks.validate(validatedPackages);
     const previous =
       record.mode === 'recoverPrevious'
         ? await this.bundle(record.previousBundleRef!)
@@ -768,25 +775,28 @@ export class HostedExtensionSession {
       'managed-extension-config-bundle',
       bundle,
     );
-    const runtimeAck = await this.publish('managed-extension-stage-ack', {
-      operationId: record.command.operationId,
-      revision: record.configRevision,
-      bundleRef,
-      side: 'runtime',
-      executionMode: prepared.executionMode,
-    });
-    const harnessAck = await this.publish('managed-extension-stage-ack', {
-      operationId: record.command.operationId,
-      revision: record.configRevision,
-      bundleRef,
-      side: 'harness',
-    });
-    return this.commit({
+    const [runtimeAck, harnessAck] = await Promise.all([
+      this.publish('managed-extension-stage-ack', {
+        operationId: record.command.operationId,
+        revision: record.configRevision,
+        bundleRef,
+        side: 'runtime',
+        executionMode: prepared.executionMode,
+      }),
+      this.publish('managed-extension-stage-ack', {
+        operationId: record.command.operationId,
+        revision: record.configRevision,
+        bundleRef,
+        side: 'harness',
+      }),
+    ]);
+    const committed = await this.commit({
       ...this.content(record),
       phase: 'prepared',
       bundleRef,
       stageAckRefs: [runtimeAck, harnessAck],
     });
+    return { record: committed, bundle, packages: validatedPackages };
   }
 
   private async runtime(

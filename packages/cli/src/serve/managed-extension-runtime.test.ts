@@ -759,4 +759,24 @@ describe('content-only component degradation', () => {
     });
     expect(status).not.toHaveProperty('packages');
   });
+
+  it('warms compiled packages on prematerialize and fails open when warmCompile throws', async () => {
+    const deps = dependencies();
+    const warmed: Array<{ directory: string; digest: string }> = [];
+    const runtime = new ManagedExtensionRuntime({
+      ...deps,
+      warmCompile: async (directory, digest) => {
+        warmed.push({ directory, digest });
+        throw new Error('best-effort warmup error');
+      },
+    });
+    const archive = await packageArchive('warm-probe');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    await expect(
+      runtime.warmCompiledPackages([archive.digest]),
+    ).resolves.toBeUndefined();
+    expect(warmed).toHaveLength(1);
+    expect(warmed[0]!.digest).toBe(archive.digest);
+    expect(warmed[0]!.directory).toContain(archive.digest);
+  });
 });
