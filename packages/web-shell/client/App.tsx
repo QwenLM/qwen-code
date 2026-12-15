@@ -674,6 +674,15 @@ import {
   isAbortError,
 } from './utils/errorDetail';
 import {
+  clearConfirmedStagedApprovalMode,
+  getApprovalModeStorageKey,
+  getApprovalModeToApply,
+  getConfirmedApprovalMode,
+  resolveApprovalModeView,
+  updateStagedApprovalModeMap,
+  type StagedApprovalMode,
+} from './utils/deferredApprovalMode';
+import {
   createScheduledTaskCancellation,
   createScheduledTaskDrop,
   isScheduledTaskCancellation,
@@ -3092,10 +3101,6 @@ function toastToneFromNotice(notice: DaemonSessionNotice): ToastTone {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
-}
-
-function isEditToolPermission(request: PermissionRequest): boolean {
-  return request.toolKind === 'edit';
 }
 
 function parseRenameArgument(
@@ -13564,22 +13569,48 @@ export function App({
         : undefined,
     );
   }, [connection.currentModel, currentModelAuthType, onModelChange]);
-  const [currentMode, setCurrentMode] = useState('default');
-  const [planExecutionMode, setPlanExecutionMode] = useState('default');
-  const executionMode =
-    currentMode === 'plan' ? planExecutionMode : currentMode;
+  const approvalModeStorageKey = getApprovalModeStorageKey(
+    connection.sessionId,
+    connection.workspaceCwd,
+  );
+  const confirmedApprovalMode = useMemo(
+    () =>
+      getConfirmedApprovalMode(
+        connection.currentMode,
+        connection.planExecutionMode,
+      ),
+    [connection.currentMode, connection.planExecutionMode],
+  );
+  const [stagedApprovalModes, setStagedApprovalModes] = useState<
+    Map<string, StagedApprovalMode>
+  >(() => new Map());
+  const stagedApprovalModesRef = useRef(stagedApprovalModes);
+  stagedApprovalModesRef.current = stagedApprovalModes;
+  const clearStagedApprovalMode = useCallback(
+    (key: string, applied: StagedApprovalMode) => {
+      const next = clearConfirmedStagedApprovalMode(
+        stagedApprovalModesRef.current,
+        key,
+        applied,
+      );
+      if (next === stagedApprovalModesRef.current) return;
+      stagedApprovalModesRef.current = next;
+      setStagedApprovalModes(next);
+    },
+    [],
+  );
+  const stagedApprovalMode = stagedApprovalModes.get(approvalModeStorageKey);
+  const effectiveApprovalMode = stagedApprovalMode ?? confirmedApprovalMode;
+  const currentMode = effectiveApprovalMode.planMode
+    ? 'plan'
+    : effectiveApprovalMode.mode;
+  const executionMode = effectiveApprovalMode.mode;
   const executionModeRef = useRef(executionMode);
   executionModeRef.current = executionMode;
   const currentModeRef = useRef(currentMode);
   currentModeRef.current = currentMode;
   const sessionSourceTypeRef = useRef(sessionSourceType);
   sessionSourceTypeRef.current = sessionSourceType;
-  const pendingModeSelectionRef = useRef(false);
-  const setPendingMode = useCallback((modeId: string) => {
-    pendingModeSelectionRef.current = true;
-    currentModeRef.current = modeId;
-    setCurrentMode(modeId);
-  }, []);
   const [isPreparingPrompt, setIsPreparingPrompt] = useState(false);
   const promptPreparationOwnerRef = useRef<symbol | null>(null);
   const beginPromptPreparation = useCallback(() => {
@@ -13759,6 +13790,10 @@ export function App({
           reasoningPreviewSupports(reasoningPreview, reasoningIntent.value)
             ? reasoningIntent.value
             : undefined;
+        const draftApprovalKey = getApprovalModeStorageKey(
+          undefined,
+          connectionRef.current.workspaceCwd,
+        );
         const modeId = executionModeRef.current;
         const planMode = currentModeRef.current === 'plan';
         const requestedSessionContext =
@@ -13984,6 +14019,10 @@ export function App({
             if (pendingSessionContextRef.current === requestedSessionContext) {
               setPendingSessionContext(undefined);
             }
+            clearStagedApprovalMode(draftApprovalKey, {
+              mode: modeId,
+              planMode,
+            });
             return result;
           });
         } catch (error) {
@@ -14477,6 +14516,12 @@ export function App({
           'InvalidStateError',
         );
       }
+      // Snapshot the selected approval mode before async preflight or lazy
+      // session creation so later switches do not retroactively alter this turn.
+      const capturedApprovalMode: StagedApprovalMode = {
+        mode: executionModeRef.current,
+        planMode: currentModeRef.current === 'plan',
+      };
       const preserveComposer = opts?.source === 'mcp-app';
       let preparedPrompt = text;
       let preparedInputAnnotations = opts?.inputAnnotations
@@ -14962,6 +15007,15 @@ export function App({
             }
           }
         : undefined;
+      const approvalModeToApply = !allocatedSessionId
+        ? getApprovalModeToApply(
+            capturedApprovalMode,
+            getConfirmedApprovalMode(
+              connectionRef.current.currentMode,
+              connectionRef.current.planExecutionMode,
+            ),
+          )
+        : undefined;
       const promptOptions: SendPromptOptions = {
         ...(opts?.submittedPrompt !== undefined
           ? { submittedPrompt: opts.submittedPrompt }
@@ -14983,6 +15037,28 @@ export function App({
           : {}),
         ...(wrappedBeforeDispatch
           ? { beforeDispatch: wrappedBeforeDispatch }
+          : {}),
+        ...(approvalModeToApply
+          ? {
+              approvalMode: approvalModeToApply.mode,
+              planMode: approvalModeToApply.planMode,
+              onApprovalModeApplied: (result) => {
+                const applied = getConfirmedApprovalMode(
+                  result.mode ||
+                    (approvalModeToApply.planMode
+                      ? 'plan'
+                      : approvalModeToApply.mode),
+                  result.planExecutionMode ?? approvalModeToApply.mode,
+                );
+                clearStagedApprovalMode(
+                  getApprovalModeStorageKey(
+                    sessionIdAfterEnsure,
+                    connectionRef.current.workspaceCwd,
+                  ),
+                  applied,
+                );
+              },
+            }
           : {}),
         onAdmissionStarted: () => {
           opts?.onAdmissionStarted?.(
@@ -15661,12 +15737,42 @@ export function App({
     workspaceFileActions: artifactWorkspaceActions,
     streamingState,
     sessionHasActivePrompt,
+    confirmedApprovalMode,
+    onApprovalModeApplied: (targetSessionId, targetWorkspaceCwd, applied) => {
+      clearStagedApprovalMode(
+        getApprovalModeStorageKey(targetSessionId, targetWorkspaceCwd),
+        applied,
+      );
+    },
     sessionActions,
     store,
     editorRef,
     reportError,
     t,
   });
+  const hasPendingQueuedModeDiff = useMemo(
+    () =>
+      queuedPrompts.some(
+        (prompt) =>
+          prompt.approvalMode !== undefined &&
+          getApprovalModeToApply(
+            { mode: prompt.approvalMode, planMode: prompt.planMode === true },
+            confirmedApprovalMode,
+          ) !== undefined,
+      ),
+    [queuedPrompts, confirmedApprovalMode],
+  );
+  const hasPendingQueuedPromptsRef = useRef(queuedPrompts.length > 0);
+  hasPendingQueuedPromptsRef.current = queuedPrompts.length > 0;
+  const { isPendingNextPrompt: modePendingNextPrompt } = useMemo(
+    () =>
+      resolveApprovalModeView({
+        confirmed: confirmedApprovalMode,
+        staged: stagedApprovalMode,
+        hasPendingQueuedModeDiff,
+      }),
+    [confirmedApprovalMode, stagedApprovalMode, hasPendingQueuedModeDiff],
+  );
 
   const mcpAppQueueBusyRef = useRef(queuedPrompts.length > 0);
   mcpAppQueueBusyRef.current = queuedPrompts.length > 0;
@@ -15806,6 +15912,20 @@ export function App({
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
         : [];
+      // Snapshot the approval mode at enqueue time so later selector switches
+      // do not retroactively alter already-queued prompts.
+      const capturedApprovalMode: StagedApprovalMode = {
+        mode: executionModeRef.current,
+        planMode: currentModeRef.current === 'plan',
+      };
+      const passApprovalModeSnapshot =
+        getApprovalModeToApply(
+          capturedApprovalMode,
+          getConfirmedApprovalMode(
+            connectionRef.current.currentMode,
+            connectionRef.current.planExecutionMode,
+          ),
+        ) !== undefined || hasPendingQueuedPromptsRef.current;
       const enqueuePreparedPrompt = (
         prepared: WebShellPreparedSubmit,
         sessionId: string | undefined,
@@ -15822,15 +15942,26 @@ export function App({
           prepared.inputAnnotations && prepared.inputAnnotations.length > 0
             ? [...prepared.inputAnnotations]
             : undefined;
-        const result = rawEnqueuePrompt(
-          prepared.prompt,
-          images,
-          files,
-          onComplete,
-          annotations,
-          undefined,
-          submittedPrompt,
-        );
+        const result = passApprovalModeSnapshot
+          ? rawEnqueuePrompt(
+              prepared.prompt,
+              images,
+              files,
+              onComplete,
+              annotations,
+              undefined,
+              submittedPrompt,
+              capturedApprovalMode,
+            )
+          : rawEnqueuePrompt(
+              prepared.prompt,
+              images,
+              files,
+              onComplete,
+              annotations,
+              undefined,
+              submittedPrompt,
+            );
         if (result !== false) {
           clearFollowup();
           dismissAutoRecap();
@@ -17389,72 +17520,32 @@ export function App({
         );
         return false;
       }
-      if (!connectionRef.current.sessionId) {
-        executionModeRef.current = modeId;
-        setPlanExecutionMode(modeId);
-        setPendingMode(planMode ? 'plan' : modeId);
-        return true;
-      }
-      const owner = sessionOwnerGuard.capture();
-      const transition = { owner };
-      modeTransitionRef.current = transition;
-      setModeControlsBusy(true);
-      try {
-        const result = await sessionActions.setApprovalMode(modeId, {
-          planMode,
-        });
-        if (!owner.isCurrent()) return false;
-        setPendingMode(result.mode || (planMode ? 'plan' : modeId));
-        executionModeRef.current = result.planExecutionMode || modeId;
-        setPlanExecutionMode(executionModeRef.current);
-        const approval = pendingApprovalRef.current;
-        if (
-          !managedModeRef.current &&
-          !planMode &&
-          approval &&
-          !isExitPlanApprovalRequest(approval) &&
-          !isNamedSubSessionApproval(approval) &&
-          (modeId === 'yolo' ||
-            (modeId === 'auto-edit' && isEditToolPermission(approval)))
-        ) {
-          const allowOnce = approval.options.find(
-            (option) => option.kind === 'allow_once',
-          );
-          if (allowOnce) {
-            store.dispatch([
-              {
-                type: 'status',
-                promptId: `local-command:${randomUUID()}`,
-                text: t('mode.autoApproved', { tool: approval.title || '' }),
-              },
-            ]);
-            sessionActions
-              .submitPermission(approval.id, allowOnce.id)
-              .catch((error: unknown) =>
-                reportError(error, 'Failed to auto-approve tool call'),
-              );
-          }
-        }
-        return true;
-      } catch (error) {
-        if (owner.isCurrent()) reportError(error, t('local.approvalMode'));
-        return false;
-      } finally {
-        releaseModeTransition(transition);
-      }
+      // Stage mode switches per session or new-session draft instead of calling
+      // the config-write RPC immediately; active turns and pending approvals
+      // stay untouched until the next prompt or session creation.
+      const storageKey = getApprovalModeStorageKey(
+        connectionRef.current.sessionId,
+        connectionRef.current.workspaceCwd,
+      );
+      const confirmed = getConfirmedApprovalMode(
+        connectionRef.current.currentMode,
+        connectionRef.current.planExecutionMode,
+      );
+      const selection: StagedApprovalMode = { mode: modeId, planMode };
+      const next = updateStagedApprovalModeMap(
+        stagedApprovalModesRef.current,
+        storageKey,
+        selection,
+        confirmed,
+        hasPendingQueuedPromptsRef.current,
+      );
+      stagedApprovalModesRef.current = next;
+      executionModeRef.current = modeId;
+      currentModeRef.current = planMode ? 'plan' : modeId;
+      setStagedApprovalModes(next);
+      return true;
     },
-    [
-      sessionWriteBlocked,
-      supportsApproval,
-      supportsPlan,
-      reportError,
-      sessionActions,
-      sessionOwnerGuard,
-      releaseModeTransition,
-      setPendingMode,
-      store,
-      t,
-    ],
+    [sessionWriteBlocked, supportsApproval, supportsPlan, reportError, t],
   );
   const handleSetMode = useCallback(
     (modeId: string) => {
@@ -17791,27 +17882,14 @@ export function App({
     }
   }, [subscriptionDraft, selectSubscriptionDraftModel, setPendingModel]);
 
-  const prevModeSessionKeyRef = useRef(logicalSessionKey);
   useLayoutEffect(() => {
-    const next = connection.currentMode;
-    const sameSession = prevModeSessionKeyRef.current === logicalSessionKey;
-    prevModeSessionKeyRef.current = logicalSessionKey;
-    const preservePendingSelection =
-      sameSession && !connection.sessionId && pendingModeSelectionRef.current;
-    if (!sameSession || connection.sessionId)
-      pendingModeSelectionRef.current = false;
-    if (preservePendingSelection) return;
-    setPlanExecutionMode((previous) =>
-      next === 'plan'
-        ? (connection.planExecutionMode ?? (sameSession ? previous : 'default'))
-        : (next ?? 'default'),
-    );
-    setCurrentMode(next ?? 'default');
+    if (hasPendingQueuedModeDiff) return;
+    clearStagedApprovalMode(approvalModeStorageKey, confirmedApprovalMode);
   }, [
-    connection.currentMode,
-    connection.planExecutionMode,
-    connection.sessionId,
-    logicalSessionKey,
+    approvalModeStorageKey,
+    confirmedApprovalMode,
+    hasPendingQueuedModeDiff,
+    clearStagedApprovalMode,
   ]);
 
   useEffect(() => {
@@ -30943,6 +31021,7 @@ export function App({
                             : undefined,
                           currentMode: executionMode,
                           availableModes: availableApprovalModes,
+                          modePendingNextPrompt,
                           modeControlsDisabled: modeControlsBusy,
                           planMode: currentMode === 'plan',
                           onTogglePlan: supportsPlan ? handleTogglePlan : undefined,

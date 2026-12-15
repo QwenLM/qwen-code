@@ -4184,6 +4184,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mode.select': 'Approval Mode',
   'mode.changePending':
     'A mode change or plan confirmation is pending. Try again when it finishes.',
+  'mode.nextPromptShort': 'Next prompt',
+  'mode.nextPromptHint': 'Applies on next prompt',
   'mode.autoApproved': ((v) =>
     v?.tool
       ? `Auto-approved: ${v.tool}`

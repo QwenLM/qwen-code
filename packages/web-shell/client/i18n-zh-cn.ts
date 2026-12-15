@@ -3963,6 +3963,8 @@ export const ZH: Messages = {
   'mode.desc.yolo': '自动批准所有工具调用，适合可信任务环境',
   'mode.select': '审批模式',
   'mode.changePending': '模式切换或计划确认尚未完成，请稍后重试。',
+  'mode.nextPromptShort': '下次提问生效',
+  'mode.nextPromptHint': '将在下次提问时生效',
   'mode.autoApproved': ((v) =>
     v?.tool
       ? `已自动批准：${v.tool}`

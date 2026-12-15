@@ -19,6 +19,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -80,7 +81,6 @@ import { useFollowupTranscriptTail } from './FollowupSuggestions';
 import { useAsyncUserQuestionTail } from './messages/AsyncUserQuestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
-import { isNamedSubSessionApproval } from '../adapters/toolClassification';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
 import type {
@@ -100,6 +100,15 @@ import type {
 } from '../unavailableModels';
 import { isAskUserPermission } from '../utils/askUserPermission';
 import { isDaemonApprovalMode } from '../utils/sessionPreparation';
+import {
+  clearConfirmedStagedApprovalMode,
+  getApprovalModeStorageKey,
+  getApprovalModeToApply,
+  getConfirmedApprovalMode,
+  resolveApprovalModeView,
+  updateStagedApprovalModeMap,
+  type StagedApprovalMode,
+} from '../utils/deferredApprovalMode';
 import { isVisibleComposerModel } from '../utils/composerModels';
 import { shouldBlockComposerSubmit } from '../utils/composerInputState';
 import { base64ToBlob } from '../utils/base64';
@@ -967,6 +976,36 @@ export function ChatPane({
     true;
   const canInjectMidTurnMedia =
     connection.capabilities?.features.includes('session_attachments') === true;
+  const approvalModeStorageKey = getApprovalModeStorageKey(
+    connection.sessionId,
+    connection.workspaceCwd,
+  );
+  const confirmedApprovalMode = useMemo(
+    () =>
+      getConfirmedApprovalMode(
+        connection.currentMode,
+        connection.planExecutionMode,
+      ),
+    [connection.currentMode, connection.planExecutionMode],
+  );
+  const [stagedApprovalModes, setStagedApprovalModes] = useState<
+    Map<string, StagedApprovalMode>
+  >(() => new Map());
+  const stagedApprovalModesRef = useRef(stagedApprovalModes);
+  stagedApprovalModesRef.current = stagedApprovalModes;
+  const clearStagedApprovalMode = useCallback(
+    (key: string, applied: StagedApprovalMode) => {
+      const next = clearConfirmedStagedApprovalMode(
+        stagedApprovalModesRef.current,
+        key,
+        applied,
+      );
+      if (next === stagedApprovalModesRef.current) return;
+      stagedApprovalModesRef.current = next;
+      setStagedApprovalModes(next);
+    },
+    [],
+  );
   const {
     queuedPrompts,
     queuedTexts,
@@ -997,6 +1036,13 @@ export function ChatPane({
     workspaceFileActions: attachmentWorkspaceTarget?.actions,
     streamingState,
     sessionHasActivePrompt,
+    confirmedApprovalMode,
+    onApprovalModeApplied: (targetSessionId, targetWorkspaceCwd, applied) => {
+      clearStagedApprovalMode(
+        getApprovalModeStorageKey(targetSessionId, targetWorkspaceCwd),
+        applied,
+      );
+    },
     sessionActions: actions,
     store,
     editorRef,
@@ -1017,6 +1063,20 @@ export function ChatPane({
     customInputLabel: askUserFreeTextLabel,
     tail: followupTailContent,
   });
+  const hasPendingQueuedModeDiff = useMemo(
+    () =>
+      queuedPrompts.some(
+        (prompt) =>
+          prompt.approvalMode !== undefined &&
+          getApprovalModeToApply(
+            { mode: prompt.approvalMode, planMode: prompt.planMode === true },
+            confirmedApprovalMode,
+          ) !== undefined,
+      ),
+    [queuedPrompts, confirmedApprovalMode],
+  );
+  const hasPendingQueuedPromptsRef = useRef(queuedPrompts.length > 0);
+  hasPendingQueuedPromptsRef.current = queuedPrompts.length > 0;
 
   // Anchor the streaming timer to the turn's own start (the last user message's
   // timestamp) rather than letting StreamingStatus fall back to "now" — so a
@@ -1126,10 +1186,33 @@ export function ChatPane({
   );
 
   const planPreparationRef = useRef<{ isCurrent: () => boolean } | null>(null);
-  const planMode = connection.currentMode === 'plan';
-  const executionMode = planMode
-    ? (connection.planExecutionMode ?? 'default')
-    : (connection.currentMode ?? 'default');
+  const stagedApprovalMode = stagedApprovalModes.get(approvalModeStorageKey);
+  const {
+    displayedExecutionMode: executionMode,
+    displayedPlanMode: planMode,
+    isPendingNextPrompt: modePendingNextPrompt,
+  } = useMemo(
+    () =>
+      resolveApprovalModeView({
+        confirmed: confirmedApprovalMode,
+        staged: stagedApprovalMode,
+        hasPendingQueuedModeDiff,
+      }),
+    [confirmedApprovalMode, stagedApprovalMode, hasPendingQueuedModeDiff],
+  );
+  const executionModeRef = useRef(executionMode);
+  executionModeRef.current = executionMode;
+  const planModeRef = useRef(planMode);
+  planModeRef.current = planMode;
+  useLayoutEffect(() => {
+    if (hasPendingQueuedModeDiff) return;
+    clearStagedApprovalMode(approvalModeStorageKey, confirmedApprovalMode);
+  }, [
+    approvalModeStorageKey,
+    confirmedApprovalMode,
+    hasPendingQueuedModeDiff,
+    clearStagedApprovalMode,
+  ]);
   const [modeControlsBusy, setModeControlsBusy] = useState(false);
   const modeTransitionRef = useRef<{
     owner: { isCurrent: () => boolean };
@@ -1183,51 +1266,35 @@ export function ChatPane({
         );
         return false;
       }
-      const owner = sessionOwnerGuard.capture();
-      const transition = { owner };
-      modeTransitionRef.current = transition;
-      setModeControlsBusy(true);
-      try {
-        await actions.setApprovalMode(modeId, { planMode: enabled });
-        if (!owner.isCurrent()) return false;
-        const approval = pendingToolApprovalRef.current;
-        if (
-          !enabled &&
-          approval &&
-          !isExitPlanApprovalRequest(approval) &&
-          !isNamedSubSessionApproval(approval) &&
-          (modeId === 'yolo' ||
-            (modeId === 'auto-edit' && approval.toolKind === 'edit'))
-        ) {
-          const allowOnce = approval.options.find(
-            (option) => option.kind === 'allow_once',
-          );
-          if (allowOnce)
-            void actions
-              .submitPermission(approval.id, allowOnce.id)
-              .catch((error: unknown) =>
-                reportError(error, 'Failed to auto-approve tool call'),
-              );
-        }
-        return true;
-      } catch (error) {
-        if (owner.isCurrent())
-          reportError(error, 'Failed to set approval mode');
-        return false;
-      } finally {
-        releaseModeTransition(transition);
-      }
+      const storageKey = getApprovalModeStorageKey(
+        connectionRef.current.sessionId,
+        connectionRef.current.workspaceCwd,
+      );
+      const confirmed = getConfirmedApprovalMode(
+        connectionRef.current.currentMode,
+        connectionRef.current.planExecutionMode,
+      );
+      const selection: StagedApprovalMode = { mode: modeId, planMode: enabled };
+      const next = updateStagedApprovalModeMap(
+        stagedApprovalModesRef.current,
+        storageKey,
+        selection,
+        confirmed,
+        hasPendingQueuedPromptsRef.current,
+      );
+      stagedApprovalModesRef.current = next;
+      executionModeRef.current = modeId;
+      planModeRef.current = enabled;
+      setStagedApprovalModes(next);
+      return true;
     },
     [
-      actions,
       supportsPlan,
       supportsApproval,
       connection.loadingTranscript,
       connection.status,
       connection.sessionId,
       reportError,
-      sessionOwnerGuard,
-      releaseModeTransition,
     ],
   );
 
@@ -1511,6 +1578,17 @@ export function ChatPane({
             }
             return capturedUserBlock;
           };
+          const capturedApprovalMode: StagedApprovalMode = {
+            mode: executionModeRef.current,
+            planMode: planModeRef.current,
+          };
+          const approvalModeToApply = getApprovalModeToApply(
+            capturedApprovalMode,
+            getConfirmedApprovalMode(
+              connectionRef.current.currentMode,
+              connectionRef.current.planExecutionMode,
+            ),
+          );
           const result = actions
             .sendPrompt(trimmed, {
               submittedPrompt: text,
@@ -1518,6 +1596,29 @@ export function ChatPane({
               ...(images && images.length ? { images } : {}),
               ...(files && files.length ? { files } : {}),
               ...(inputAnnotations ? { inputAnnotations } : {}),
+              ...(approvalModeToApply
+                ? {
+                    approvalMode: approvalModeToApply.mode,
+                    planMode: approvalModeToApply.planMode,
+                    onApprovalModeApplied: (appliedResult) => {
+                      const applied = getConfirmedApprovalMode(
+                        appliedResult.mode ||
+                          (approvalModeToApply.planMode
+                            ? 'plan'
+                            : approvalModeToApply.mode),
+                        appliedResult.planExecutionMode ??
+                          approvalModeToApply.mode,
+                      );
+                      clearStagedApprovalMode(
+                        getApprovalModeStorageKey(
+                          connectionRef.current.sessionId,
+                          connectionRef.current.workspaceCwd,
+                        ),
+                        applied,
+                      );
+                    },
+                  }
+                : {}),
               onAdmissionStarted: () => {
                 admissionStarted = true;
               },
@@ -1616,26 +1717,60 @@ export function ChatPane({
         }
         return false;
       }
+      const queuedApprovalMode: StagedApprovalMode = {
+        mode: executionModeRef.current,
+        planMode: planModeRef.current,
+      };
+      const passApprovalModeSnapshot =
+        getApprovalModeToApply(
+          queuedApprovalMode,
+          getConfirmedApprovalMode(
+            connectionRef.current.currentMode,
+            connectionRef.current.planExecutionMode,
+          ),
+        ) !== undefined || hasPendingQueuedPromptsRef.current;
       const queued =
         !trimmed && !inputAnnotations
-          ? enqueuePrompt(
-              trimmed,
-              images,
-              files,
-              undefined,
-              undefined,
-              undefined,
-              text,
-            )
-          : enqueuePrompt(
-              trimmed,
-              images,
-              files,
-              undefined,
-              inputAnnotations,
-              notifyFirstPromptAdmitted,
-              text,
-            );
+          ? passApprovalModeSnapshot
+            ? enqueuePrompt(
+                trimmed,
+                images,
+                files,
+                undefined,
+                undefined,
+                undefined,
+                text,
+                queuedApprovalMode,
+              )
+            : enqueuePrompt(
+                trimmed,
+                images,
+                files,
+                undefined,
+                undefined,
+                undefined,
+                text,
+              )
+          : passApprovalModeSnapshot
+            ? enqueuePrompt(
+                trimmed,
+                images,
+                files,
+                undefined,
+                inputAnnotations,
+                notifyFirstPromptAdmitted,
+                text,
+                queuedApprovalMode,
+              )
+            : enqueuePrompt(
+                trimmed,
+                images,
+                files,
+                undefined,
+                inputAnnotations,
+                notifyFirstPromptAdmitted,
+                text,
+              );
       if (queued !== false) {
         clearFollowup();
         if (catalogOwnerCwd) {
@@ -2956,6 +3091,7 @@ export function ChatPane({
                       workspaceColor: workspaceAccent,
                       currentMode: executionMode,
                       availableModes: availableApprovalModes,
+                      modePendingNextPrompt,
                       onCycleMode: handleCycleMode,
                       modeControlsDisabled: modeControlsBusy,
                       planMode,

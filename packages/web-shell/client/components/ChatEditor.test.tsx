@@ -10586,4 +10586,48 @@ describe('ChatEditor composerIntegrations boundary', () => {
 
     slot.remove();
   });
+
+  it('shows and clears the next-prompt indicator on the approval mode button', () => {
+    const container = renderChatEditor({
+      language: 'zh-CN',
+      currentMode: 'auto',
+      availableModes: ['default', 'auto', 'yolo'],
+      modePendingNextPrompt: true,
+    });
+    const modeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mode-button]',
+    );
+    expect(modeBtn?.hasAttribute('data-pending-next-prompt')).toBe(true);
+    expect(
+      modeBtn?.querySelector('[data-web-shell-mode-pending-badge]')
+        ?.textContent,
+    ).toBe('下次提问生效');
+
+    const entry = mounted.at(-1)!;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      language: 'en',
+      currentMode: 'auto',
+      availableModes: ['default', 'auto', 'yolo'],
+      modePendingNextPrompt: true,
+    });
+    expect(
+      container.querySelector('[data-web-shell-mode-pending-badge]')
+        ?.textContent,
+    ).toBe('Next prompt');
+
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      language: 'zh-CN',
+      currentMode: 'auto',
+      availableModes: ['default', 'auto', 'yolo'],
+      modePendingNextPrompt: false,
+    });
+    expect(
+      container
+        .querySelector('[data-web-shell-mode-button]')
+        ?.hasAttribute('data-pending-next-prompt'),
+    ).toBe(false);
+    expect(
+      container.querySelector('[data-web-shell-mode-pending-badge]'),
+    ).toBeNull();
+  });
 });

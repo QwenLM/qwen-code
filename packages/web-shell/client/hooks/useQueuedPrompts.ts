@@ -54,6 +54,11 @@ import {
   normalizeTextMediaType,
   sanitizeAttachmentName,
 } from '../utils/imageIngestion';
+import {
+  getApprovalModeToApply,
+  getConfirmedApprovalMode,
+  type StagedApprovalMode,
+} from '../utils/deferredApprovalMode';
 
 interface RefBox<T> {
   current: T;
@@ -98,6 +103,14 @@ interface UseQueuedPromptsArgs {
   /** Keep ordinary submissions local until the Goal is paused, cleared, or the
    * user explicitly inserts one into the current turn. */
   holdQueuedPromptsLocally?: boolean;
+  /** Confirmed server approval mode for the active session, used to detect mode changes on queued prompts. */
+  confirmedApprovalMode?: StagedApprovalMode;
+  /** Invoked after a queued prompt applies its snapshotted approval mode on the server. */
+  onApprovalModeApplied?: (
+    sessionId: string | undefined,
+    workspaceCwd: string | undefined,
+    applied: StagedApprovalMode,
+  ) => void;
   sessionActions: DaemonSessionActions;
   store: DaemonTranscriptStore;
   editorRef: RefBox<EditorHandle | null>;
@@ -276,6 +289,8 @@ function areQueuedPromptsEqual(
       prompt.isRemoving === other.isRemoving &&
       prompt.payloadCompleteness === other.payloadCompleteness &&
       prompt.submittedPrompt === other.submittedPrompt &&
+      prompt.approvalMode === other.approvalMode &&
+      prompt.planMode === other.planMode &&
       (prompt.images?.length ?? 0) === (other.images?.length ?? 0) &&
       (prompt.files?.length ?? 0) === (other.files?.length ?? 0) &&
       (prompt.inputAnnotations?.length ?? 0) ===
@@ -501,6 +516,7 @@ export interface UseQueuedPromptsResult {
     inputAnnotations?: DaemonInputAnnotation[],
     onAdmitted?: () => void,
     submittedPrompt?: string,
+    approvalModeSelection?: StagedApprovalMode,
   ) => boolean;
   removeQueuedPrompt: (id: number) => void;
   insertQueuedPrompt: (id: number) => Promise<void>;
@@ -527,6 +543,8 @@ export function useQueuedPrompts({
   streamingState,
   sessionHasActivePrompt = false,
   holdQueuedPromptsLocally = false,
+  confirmedApprovalMode,
+  onApprovalModeApplied,
   sessionActions: unguardedSessionActions,
   store,
   editorRef,
@@ -535,6 +553,10 @@ export function useQueuedPrompts({
 }: UseQueuedPromptsArgs): UseQueuedPromptsResult {
   const canQueryPendingPromptsRef = useRef(canQueryPendingPrompts);
   canQueryPendingPromptsRef.current = canQueryPendingPrompts;
+  const confirmedApprovalModeRef = useRef(confirmedApprovalMode);
+  confirmedApprovalModeRef.current = confirmedApprovalMode;
+  const onApprovalModeAppliedRef = useRef(onApprovalModeApplied);
+  onApprovalModeAppliedRef.current = onApprovalModeApplied;
   const dispatchPolicyRef = useRef(getPromptDispatchError);
   dispatchPolicyRef.current = getPromptDispatchError;
   const sessionActions = useMemo<DaemonSessionActions>(
@@ -2279,10 +2301,59 @@ export function useQueuedPrompts({
       let admissionStarted = false;
       let refreshedInBody = false;
 
-      if (!canQueryPendingPromptsRef.current) {
-        // Hosts without native queue routes use the same streaming send as
-        // the composer. The release chain waits for completion, not an
-        // invented daemon admission, before dispatching the next local row.
+      const targetApprovalMode: StagedApprovalMode | undefined =
+        prompt.approvalMode !== undefined
+          ? {
+              mode: prompt.approvalMode,
+              planMode: prompt.planMode === true,
+            }
+          : undefined;
+      const confirmed =
+        confirmedApprovalModeRef.current ??
+        getConfirmedApprovalMode(undefined, undefined);
+      const modeToApply = getApprovalModeToApply(targetApprovalMode, confirmed);
+      const effectiveModeAfterThis = targetApprovalMode ?? confirmed;
+      const hasSubsequentApprovalModeChange = queuedPromptsRef.current.some(
+        (item) =>
+          item.id !== localId &&
+          item.approvalMode !== undefined &&
+          getApprovalModeToApply(
+            { mode: item.approvalMode, planMode: item.planMode === true },
+            effectiveModeAfterThis,
+          ) !== undefined,
+      );
+      const approvalModeOptions = modeToApply
+        ? {
+            approvalMode: modeToApply.mode,
+            planMode: modeToApply.planMode,
+            onApprovalModeApplied: (result: {
+              mode?: string;
+              planExecutionMode?: string;
+            }) => {
+              const applied = getConfirmedApprovalMode(
+                result.mode ||
+                  (modeToApply.planMode ? 'plan' : modeToApply.mode),
+                result.planExecutionMode ?? modeToApply.mode,
+              );
+              confirmedApprovalModeRef.current = applied;
+              onApprovalModeAppliedRef.current?.(
+                targetSessionId,
+                latestWorkspaceCwdRef.current,
+                applied,
+              );
+            },
+          }
+        : undefined;
+
+      if (
+        !canQueryPendingPromptsRef.current ||
+        modeToApply !== undefined ||
+        hasSubsequentApprovalModeChange
+      ) {
+        // Hosts without native queue routes — or queued turns that need a
+        // per-turn approval-mode transition — use the serial `sendPrompt`
+        // path so each turn applies its snapshotted mode while idle and
+        // settles before the next queued prompt dispatches.
         const removeLocalRow = () => {
           const next = queuedPromptsRef.current.filter(
             (row) => row.id !== localId,
@@ -2296,6 +2367,7 @@ export function useQueuedPrompts({
             images: prompt.images,
             files: prompt.files,
             inputAnnotations: prompt.inputAnnotations,
+            ...approvalModeOptions,
             beforeDispatch: () => {
               submitAbort.signal.throwIfAborted();
               if (
@@ -3131,6 +3203,7 @@ export function useQueuedPrompts({
       inputAnnotations?: DaemonInputAnnotation[],
       onAdmitted?: () => void,
       submittedPrompt?: string,
+      approvalModeSelection?: StagedApprovalMode,
     ) => {
       const trimmed = text.trim();
       if (!trimmed && (images?.length ?? 0) === 0 && (files?.length ?? 0) === 0)
@@ -3138,6 +3211,37 @@ export function useQueuedPrompts({
       const targetSessionId = latestSessionIdRef.current;
       const targetWorkspaceCwd = latestWorkspaceCwdRef.current;
       const ownerToken = ownerTokenRef.current;
+      const confirmed =
+        confirmedApprovalModeRef.current ??
+        getConfirmedApprovalMode(undefined, undefined);
+      // When omitted, snapshot the currently confirmed mode at enqueue time so
+      // later selector switches never retroactively modify queued prompts.
+      const capturedApprovalMode = approvalModeSelection
+        ? {
+            mode: approvalModeSelection.mode,
+            planMode: approvalModeSelection.planMode,
+          }
+        : confirmedApprovalModeRef.current
+          ? {
+              mode: confirmedApprovalModeRef.current.mode,
+              planMode: confirmedApprovalModeRef.current.planMode,
+            }
+          : undefined;
+      const needsApprovalModeChange =
+        capturedApprovalMode !== undefined &&
+        getApprovalModeToApply(capturedApprovalMode, confirmed) !== undefined;
+      const hasHeldLocalPrompts = queuedPromptsRef.current.some(
+        (item) =>
+          isLocallyHeldPrompt(item) && !item.isEditing && !item.isRemoving,
+      );
+      // Hold queued prompts with mode changes (and prompts queued behind them)
+      // locally until the active turn finishes so config writes never fire
+      // mid-turn and prompts never run under the previous mode.
+      const deferForApprovalMode =
+        latestSessionActiveRef.current &&
+        (needsApprovalModeChange || hasHeldLocalPrompts);
+      const holdLocally =
+        holdQueuedPromptsLocallyRef.current || deferForApprovalMode;
       const imageList = images ?? [];
       const fileList = files ?? [];
       const annotated = annotatedFiles(text, inputAnnotations);
@@ -3164,6 +3268,7 @@ export function useQueuedPrompts({
         workspaceFileActions !== undefined;
       const shouldInsertMidTurn =
         !hostHoldQueuedPromptsRef.current &&
+        !deferForApprovalMode &&
         latestSessionActiveRef.current &&
         (imageList.length === 0 || canSendMidTurnMedia) &&
         (fileList.length === 0 || canSendMidTurnFiles) &&
@@ -3558,10 +3663,16 @@ export function useQueuedPrompts({
         images: images ? [...images] : undefined,
         files: files ? [...files] : undefined,
         inputAnnotations: inputAnnotations ? [...inputAnnotations] : undefined,
+        ...(capturedApprovalMode
+          ? {
+              approvalMode: capturedApprovalMode.mode,
+              planMode: capturedApprovalMode.planMode,
+            }
+          : {}),
         onComplete,
         onAdmitted,
         payloadCompleteness: 'complete',
-        ...(holdQueuedPromptsLocallyRef.current
+        ...(holdLocally
           ? {}
           : shouldInsertMidTurn
             ? {
@@ -3572,7 +3683,7 @@ export function useQueuedPrompts({
       queuedPromptsRef.current = [...queuedPromptsRef.current, prompt];
       setQueuedPrompts(queuedPromptsRef.current);
 
-      if (holdQueuedPromptsLocallyRef.current) return true;
+      if (holdLocally) return true;
 
       if (!shouldInsertMidTurn) {
         // A drain is still releasing older held prompts: append to its tail

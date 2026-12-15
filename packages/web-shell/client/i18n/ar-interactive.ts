@@ -3457,6 +3457,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'mode.select': 'وضع الموافقة',
   'mode.changePending':
     'تغيير الوضع أو تأكيد الخطة معلق. حاول مرة أخرى عند انتهائه.',
+  'mode.nextPromptShort': 'في الطلب التالي',
+  'mode.nextPromptHint': 'يُطبّق في الطلب التالي',
   'mode.autoApproved': (v) =>
     v?.['tool']
       ? `تمت الموافقة تلقائيًا: ${v['tool']}`

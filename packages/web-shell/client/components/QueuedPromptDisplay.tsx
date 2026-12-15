@@ -6,7 +6,10 @@
 
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
-import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonApprovalMode,
+  DaemonInputAnnotation,
+} from '@qwen-code/sdk/daemon';
 import { Fragment, useState } from 'react';
 import deleteIconUrl from '../assets/icons/delete.svg';
 import editIconUrl from '../assets/icons/edit.svg';
@@ -132,6 +135,9 @@ export interface QueuedPrompt {
   images?: PromptImage[];
   files?: PromptFile[];
   inputAnnotations?: DaemonInputAnnotation[];
+  /** Snapshot of the approval mode selected when this prompt was queued. */
+  approvalMode?: DaemonApprovalMode;
+  planMode?: boolean;
   onComplete?: () => void;
   onAdmitted?: () => void;
   serverPromptId?: string;

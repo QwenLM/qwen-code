@@ -2552,20 +2552,20 @@ describe('approval mode allowlist', () => {
     expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
     act(() => testState.latestChatEditorProps?.onCycleMode?.());
     await flush();
-    expect(mockSessionActions.setApprovalMode).toHaveBeenLastCalledWith(
-      'default',
-      { planMode: false },
-    );
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledTimes(1);
-    mockConnection.currentMode = 'auto';
-    rerender();
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('default');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
     act(() => testState.latestChatEditorProps?.onCycleMode?.());
     await flush();
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledTimes(2);
-    expect(mockSessionActions.setApprovalMode).toHaveBeenLastCalledWith(
-      'default',
-      { planMode: false },
-    );
+    expect(testState.latestChatEditorProps?.currentMode).toBe('auto');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
+    mockConnection.currentMode = 'auto';
+    rerender({ allowedApprovalModes: ['default', 'auto'] });
+    act(() => testState.latestChatEditorProps?.onCycleMode?.());
+    await flush();
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('default');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
   });
 
   it('skips a singleton current mode and rejects hidden direct selections', async () => {
@@ -2620,9 +2620,10 @@ describe('approval mode allowlist', () => {
     renderApp({ allowedApprovalModes: [] });
     act(() => testState.latestChatEditorProps?.onTogglePlan?.());
     await flush();
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('yolo', {
-      planMode: true,
-    });
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.planMode).toBe(true);
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
   });
 
   // The two CustomFooter sites sit in different layout branches, so each is
@@ -3369,10 +3370,9 @@ describe('Managed home integration', () => {
         .click(),
     );
     await flush();
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('yolo', {
-      planMode: false,
-    });
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
     expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
     expect(mockSessionActions.submitPermission).not.toHaveBeenCalled();
   });
 
@@ -3478,43 +3478,42 @@ describe('Managed home integration', () => {
   });
 
   it.each(['Local', 'Managed'])(
-    'keeps a Local approval-mode response scoped to the active %s backend',
+    'keeps a Local staged approval-mode selection scoped to the active %s backend without auto-approving',
     async (backend) => {
       window.history.replaceState(null, '', '/?managed=0');
-      const pendingMode = deferred<{ mode: string }>();
-      mockSessionActions.setApprovalMode.mockReturnValueOnce(
-        pendingMode.promise,
-      );
       const { container, rerender } = renderApp({
         managedAgentProvider: managedProvider(),
         language: 'en',
       });
       await flush();
       act(() => testState.latestChatEditorProps?.onSelectMode?.('yolo'));
-      expect(mockSessionActions.setApprovalMode).toHaveBeenCalledOnce();
+      expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
       if (backend === 'Managed') await chooseBackend(container, 'Managed');
       const permission = autoApprovableLocalPermission();
       await act(async () => {
         testState.blocks = [permission];
         rerender();
       });
-      await act(async () => {
-        pendingMode.resolve({ mode: 'yolo' });
-        await pendingMode.promise;
-      });
       await flush();
       expect({
         modeCalls: mockSessionActions.setApprovalMode.mock.calls,
         permissionCalls: mockSessionActions.submitPermission.mock.calls,
       }).toEqual({
-        modeCalls: [['yolo', { planMode: false }]],
-        permissionCalls: backend === 'Local' ? [['req-1', 'proceed_once']] : [],
+        modeCalls: [],
+        permissionCalls: [],
       });
-      expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
 
-      if (backend === 'Managed') {
+      if (backend === 'Local') {
+        expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+        expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(
+          true,
+        );
+      } else {
         await chooseBackend(container, 'Local');
         expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+        expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(
+          true,
+        );
         expect(testState.blocks).toEqual([permission]);
         expect(
           container.querySelector('[data-testid="approval-overlay"]'),
@@ -5386,17 +5385,38 @@ describe('App main chat ChatSurface convergence (slice 2f.3)', () => {
     expect(onToast).toHaveBeenCalledWith('error', 'daemon says: plan conflict');
 
     onToast.mockClear();
-    const modeDeferred = deferred<{
-      mode: string;
-      planExecutionMode: string;
-    }>();
-    mockSessionActions.setApprovalMode.mockReturnValueOnce(
-      modeDeferred.promise,
+    const cancelDeferred = deferred<boolean>();
+    mockSessionActions.submitPermission.mockReturnValueOnce(
+      cancelDeferred.promise,
     );
+    let pendingCancel: void | Promise<void>;
+    act(() => {
+      pendingCancel = testState.latestToolApprovalOnConfirm?.(
+        'req-1',
+        'cancel',
+      );
+    });
+    // While the plan decision transition is still in flight (no requestId),
+    // another plan approval hits the mode-lock check in submitMainPermission.
+    testState.blocks = [
+      makePendingPermissionBlock({
+        requestId: 'req-2',
+        toolName: 'exit_plan_mode',
+        kind: 'switch_mode',
+        options: [
+          {
+            optionId: 'restore_previous',
+            label: 'Approve',
+            raw: { kind: 'allow_once' },
+          },
+        ],
+      }),
+    ];
+    rerender();
+    await flush();
     await act(async () => {
-      testState.latestChatEditorProps?.onSelectMode?.('yolo');
       await expect(
-        testState.latestToolApprovalOnConfirm?.('req-1', 'restore_previous'),
+        testState.latestToolApprovalOnConfirm?.('req-2', 'restore_previous'),
       ).rejects.toThrow('Approval was not accepted');
     });
     expect(onToast).toHaveBeenCalledTimes(1);
@@ -5405,7 +5425,8 @@ describe('App main chat ChatSurface convergence (slice 2f.3)', () => {
       'A mode change or plan confirmation is pending. Try again when it finishes.',
     );
     await act(async () => {
-      modeDeferred.resolve({ mode: 'plan', planExecutionMode: 'yolo' });
+      cancelDeferred.resolve(true);
+      await pendingCancel;
     });
   });
 });

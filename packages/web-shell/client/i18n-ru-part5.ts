@@ -169,6 +169,8 @@ export const RU_PART5: Record<
   'mode.select': 'Режим одобрения',
   'mode.changePending':
     'Смена режима или подтверждение плана ещё выполняется. Повторите, когда оно завершится.',
+  'mode.nextPromptShort': 'Со след. запроса',
+  'mode.nextPromptHint': 'Применится со следующего запроса',
   'mode.autoApproved': (v) =>
     v?.tool
       ? `Автоодобрено: ${v.tool}`

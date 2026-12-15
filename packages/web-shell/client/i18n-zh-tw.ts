@@ -3932,6 +3932,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mode.desc.yolo': '自動批准所有工具呼叫，適合可信任務環境',
   'mode.select': '審批模式',
   'mode.changePending': '模式切換或計劃確認尚未完成，請稍後重試。',
+  'mode.nextPromptShort': '下次提問生效',
+  'mode.nextPromptHint': '將在下次提問時生效',
   'mode.autoApproved': ((v) =>
     v?.tool
       ? `已自動批准：${v.tool}`

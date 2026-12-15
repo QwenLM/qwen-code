@@ -536,6 +536,12 @@ export interface SendPromptOptions {
    * its terminal `turn_complete` / `turn_error` settles under.
    */
   onAdmitted?: (admission: { promptId: string }) => void;
+  /** Approval mode to apply before dispatching this prompt; failure aborts dispatch. */
+  approvalMode?: DaemonApprovalMode;
+  /** Companion Plan flag paired with `approvalMode`. */
+  planMode?: boolean;
+  /** Invoked after the server confirms `approvalMode` before prompt RPC dispatch. */
+  onApprovalModeApplied?: (result: DaemonApprovalModeResult) => void;
 }
 
 export interface SubmitPromptOptions

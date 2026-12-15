@@ -2436,6 +2436,26 @@
   min-width: 0;
 }
 
+.modePendingBadge {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--chat-editor-bg-tertiary);
+  color: var(--chat-editor-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.modePendingHeader {
+  padding: 6px 10px 4px;
+  color: var(--chat-editor-text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  border-bottom: 1px solid var(--chat-editor-border-color);
+}
+
 .toolBtn:not(:disabled):not([data-disabled]):hover {
   background: var(--chat-editor-bg-tertiary);
   color: var(--chat-editor-text-primary);

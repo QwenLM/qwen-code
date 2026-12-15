@@ -2071,19 +2071,19 @@ describe('App session callbacks', () => {
   );
 
   it('refuses rewritten plan model setup after policy tightens during mode change', async () => {
-    const modeChange = deferred<{ mode: string }>();
-    mockSessionActions.setApprovalMode.mockReturnValueOnce(modeChange.promise);
+    const prepared = deferred<{ prompt: string }>();
+    const prepareSubmit = vi.fn(() => prepared.promise);
     const onToast = vi.fn();
-    const { container, rerender } = renderApp({ onToast });
+    const { container, rerender } = renderApp({ prepareSubmit, onToast });
     await flush();
     testState.prompt = '/plan /auth';
     await clickSubmit(container);
     await flush();
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledOnce();
-    rerender({ modelManagement: { allowAdd: false }, onToast });
+    expect(prepareSubmit).toHaveBeenCalledOnce();
+    rerender({ prepareSubmit, modelManagement: { allowAdd: false }, onToast });
     await act(async () => {
-      modeChange.resolve({ mode: 'plan' });
-      await modeChange.promise;
+      prepared.resolve({ prompt: '/auth' });
+      await prepared.promise;
     });
     await flush();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
@@ -2778,5 +2778,93 @@ describe('App session callbacks', () => {
     expect(
       container.querySelector('[data-testid="dialog-shell"]'),
     ).not.toBeNull();
+  });
+
+  // Verify deferred approval-mode staging: switching does not write immediately
+  // or auto-approve pending cards, consecutive switches keep the latest choice,
+  // sessions remain isolated, and failures retain the staged choice for retry.
+  it('stages approval mode per session without immediate write and applies on next prompt', async () => {
+    mockConnection.sessionId = 'session-a';
+    mockConnection.currentMode = 'default';
+    testState.blocks = [
+      makePendingPermissionBlock({
+        toolName: 'write_file',
+        kind: 'edit',
+        options: [
+          {
+            optionId: 'proceed_once',
+            label: 'Allow',
+            raw: { kind: 'allow_once' },
+          },
+        ],
+      }),
+    ];
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // Consecutive switches keep the latest choice without calling
+    // setApprovalMode or auto-approving the pending tool call.
+    act(() => {
+      testState.latestChatEditorProps?.onSelectMode?.('auto-edit');
+      testState.latestChatEditorProps?.onSelectMode?.('yolo');
+    });
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
+    expect(mockSessionActions.submitPermission).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
+
+    // Switching to another session keeps staged selections isolated.
+    act(() => {
+      testState.ownerVersion += 1;
+      mockConnection.sessionId = 'session-b';
+      mockConnection.currentMode = 'auto';
+      rerender();
+    });
+    await flush();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('auto');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(false);
+
+    // Returning to the original session restores its staged selection.
+    act(() => {
+      testState.ownerVersion += 1;
+      mockConnection.sessionId = 'session-a';
+      mockConnection.currentMode = 'default';
+      rerender();
+    });
+    await flush();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
+
+    // If applying the mode fails before confirmation, retain the staged choice.
+    mockSessionActions.sendPrompt.mockRejectedValueOnce(
+      new Error('Set approval mode failed: SESSION_BUSY'),
+    );
+    testState.prompt = 'retry me';
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      'retry me',
+      expect.objectContaining({
+        approvalMode: 'yolo',
+        planMode: false,
+        onApprovalModeApplied: expect.any(Function),
+      }),
+    );
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
+
+    // Server confirmation clears the pending indicator.
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      async (_prompt, options) => {
+        options?.onApprovalModeApplied?.({ mode: 'yolo' });
+        mockConnection.currentMode = 'yolo';
+      },
+    );
+    testState.prompt = 'second try';
+    await clickSubmit(container);
+    rerender();
+    await flush();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(false);
   });
 });

@@ -2715,4 +2715,90 @@ describe('upstream streaming-only transport reproduction', () => {
       expect.anything(),
     );
   });
+
+  it('snapshots approval mode at enqueue time, holds locally while active, and isolates queued messages from later mode changes', async () => {
+    const { actions } = createActions();
+    let resolveFirst!: (value: { stopReason: 'end_turn' }) => void;
+    actions.sendPrompt = vi
+      .fn()
+      .mockImplementationOnce(
+        async (_text, options) =>
+          await new Promise<{ stopReason: 'end_turn' }>((resolve) => {
+            options?.onApprovalModeApplied?.({
+              sessionId: 'session-1',
+              mode: options.approvalMode ?? 'default',
+            });
+            options?.onAdmitted?.({ promptId: 'p1' });
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(async (_text, options) => {
+        options?.onApprovalModeApplied?.({
+          sessionId: 'session-1',
+          mode: options.approvalMode ?? 'default',
+        });
+        options?.onAdmitted?.({ promptId: 'p2' });
+        return { stopReason: 'end_turn' };
+      });
+    const { render } = mount(
+      'responding',
+      actions,
+      false,
+      true,
+      false,
+      true,
+      '/workspace',
+      true,
+    );
+
+    // Enqueue with `auto` then `yolo` during an active turn: hold locally and isolate snapshots.
+    act(() => {
+      latest.enqueuePrompt(
+        'first queued',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'first queued',
+        { mode: 'auto', planMode: false },
+      );
+      latest.enqueuePrompt(
+        'second queued',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'second queued',
+        { mode: 'yolo', planMode: false },
+      );
+    });
+    expect(actions.submitPrompt).not.toHaveBeenCalled();
+    expect(actions.sendPrompt).not.toHaveBeenCalled();
+
+    // Once idle, drain FIFO applying each prompt's own snapshotted approval mode.
+    await act(async () => {
+      render('idle', 'session-1', false, false, false);
+      await Promise.resolve();
+    });
+    expect(actions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(actions.sendPrompt).toHaveBeenNthCalledWith(
+      1,
+      'first queued',
+      expect.objectContaining({ approvalMode: 'auto', planMode: false }),
+    );
+
+    await act(async () => {
+      resolveFirst({ stopReason: 'end_turn' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(actions.sendPrompt).toHaveBeenCalledTimes(2);
+    expect(actions.sendPrompt).toHaveBeenNthCalledWith(
+      2,
+      'second queued',
+      expect.objectContaining({ approvalMode: 'yolo', planMode: false }),
+    );
+  });
 });

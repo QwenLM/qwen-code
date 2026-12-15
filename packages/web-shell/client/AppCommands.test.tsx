@@ -18,6 +18,7 @@ import {
   clickSubmit,
   deferred,
   makePendingPermissionBlock,
+  makePlanPermissionBlock,
   mockDetailsChildActive,
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
@@ -1405,9 +1406,9 @@ describe('App session callbacks', () => {
       testState.latestChatEditorProps?.onSelectMode?.('yolo');
     });
 
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('yolo', {
-      planMode: false,
-    });
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
     expect(mockSessionActions.submitPermission).not.toHaveBeenCalled();
   });
 
@@ -1440,46 +1441,47 @@ describe('App session callbacks', () => {
     await act(async () => {
       testState.latestChatEditorProps?.onTogglePlan?.();
     });
-    expect(mockSessionActions.setApprovalMode).toHaveBeenLastCalledWith(
-      'yolo',
-      { planMode: true },
-    );
+    expect(testState.latestChatEditorProps?.currentMode).toBe('yolo');
+    expect(testState.latestChatEditorProps?.planMode).toBe(true);
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
     await act(async () => {
       testState.latestChatEditorProps?.onSubmit('/plan off');
     });
-    expect(mockSessionActions.setApprovalMode).toHaveBeenLastCalledWith(
-      'yolo',
-      { planMode: false },
-    );
+    expect(testState.latestChatEditorProps?.planMode).toBe(false);
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(false);
     await act(async () => {
       testState.latestChatEditorProps?.onSubmit('/plan on');
     });
-    expect(mockSessionActions.setApprovalMode).toHaveBeenLastCalledWith(
-      'yolo',
-      { planMode: true },
-    );
+    expect(testState.latestChatEditorProps?.planMode).toBe(true);
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(true);
     await act(async () => {
       testState.latestChatEditorProps?.onSubmit('/plan');
     });
-    expect(mockSessionActions.setApprovalMode).toHaveBeenLastCalledWith(
-      'yolo',
-      { planMode: false },
-    );
+    expect(testState.latestChatEditorProps?.planMode).toBe(false);
+    expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(false);
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
   });
 
   it.each(['/plan', '/plan on', '/plan off', '/plan exit'])(
-    'retains %s during a pending mode request and accepts it after completion',
+    'retains %s during a pending plan handoff and accepts it after completion',
     async (command) => {
-      const pendingMode = deferred<{ mode: string }>();
-      mockSessionActions.setApprovalMode.mockReturnValueOnce(
-        pendingMode.promise,
+      mockConnection.currentMode = 'plan';
+      mockConnection.planExecutionMode = 'yolo';
+      testState.blocks = [makePlanPermissionBlock()];
+      const pendingHandoff = deferred<boolean>();
+      mockSessionActions.respondToPermission.mockReturnValueOnce(
+        pendingHandoff.promise,
       );
       const onToast = vi.fn();
-      renderApp({ onToast });
+      const { rerender } = renderApp({ onToast });
       await flush();
+      let handoffSubmit: void | Promise<void>;
       act(() => {
-        testState.latestChatEditorProps?.onSelectMode?.('yolo');
+        handoffSubmit = testState.latestToolApprovalOnConfirm?.(
+          'req-1',
+          'restore_previous',
+        );
       });
       expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(true);
       onToast.mockClear();
@@ -1489,22 +1491,29 @@ describe('App session callbacks', () => {
         accepted = testState.latestChatEditorProps?.onSubmit(command);
       });
       expect(accepted).toBe(false);
-      expect(mockSessionActions.setApprovalMode).toHaveBeenCalledTimes(1);
       expect(onToast).toHaveBeenCalled();
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
 
       await act(async () => {
-        pendingMode.resolve({ mode: 'yolo' });
+        pendingHandoff.resolve(true);
+        await handoffSubmit;
       });
+      mockConnection.currentMode = 'yolo';
+      testState.blocks = [];
+      rerender({ onToast });
+      await flush();
+      expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(false);
+
       await act(async () => {
         accepted = testState.latestChatEditorProps?.onSubmit(command);
       });
       expect(accepted).toBe(true);
-      expect(mockSessionActions.setApprovalMode).toHaveBeenCalledTimes(2);
-      expect(mockSessionActions.setApprovalMode).toHaveBeenLastCalledWith(
-        'yolo',
-        { planMode: command === '/plan' || command === '/plan on' },
+      const expectedPlanMode = command === '/plan' || command === '/plan on';
+      expect(testState.latestChatEditorProps?.planMode).toBe(expectedPlanMode);
+      expect(testState.latestChatEditorProps?.modePendingNextPrompt).toBe(
+        expectedPlanMode,
       );
+      expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
     },
   );
 
@@ -1566,37 +1575,36 @@ describe('App session callbacks', () => {
     await clickSubmit(container);
     await flush();
 
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('default', {
-      planMode: true,
-    });
+    expect(mockSessionActions.setApprovalMode).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
       '@.husky/ explain',
       expect.objectContaining({
         inputAnnotations: [annotation],
+        approvalMode: 'default',
+        planMode: true,
+        onApprovalModeApplied: expect.any(Function),
       }),
     );
   });
 
   it('does not send a deferred plan prompt into a replacement owner', async () => {
-    const approval = deferred<{ mode: string; planExecutionMode: string }>();
-    mockSessionActions.setApprovalMode.mockReturnValueOnce(approval.promise);
-    const { container, rerender } = renderApp();
+    const prepared = deferred<{ prompt: string }>();
+    const prepareSubmit = vi.fn(() => prepared.promise);
+    const { container, rerender } = renderApp({ prepareSubmit });
     await flush();
 
     testState.prompt = '/plan explain the migration';
     await clickSubmit(container);
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('default', {
-      planMode: true,
-    });
+    expect(prepareSubmit).toHaveBeenCalledOnce();
 
     act(() => {
       testState.ownerVersion += 1;
       mockConnection.sessionId = 'session-2';
-      rerender();
+      rerender({ prepareSubmit });
     });
     await act(async () => {
-      approval.resolve({ mode: 'plan', planExecutionMode: 'default' });
-      await approval.promise;
+      prepared.resolve({ prompt: 'explain the migration' });
+      await prepared.promise;
     });
 
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
@@ -1604,28 +1612,26 @@ describe('App session callbacks', () => {
   });
 
   it('does not send a deferred plan prompt after an interrupted navigation', async () => {
-    const approval = deferred<{ mode: string; planExecutionMode: string }>();
-    mockSessionActions.setApprovalMode.mockReturnValueOnce(approval.promise);
-    const { container, rerender } = renderApp();
+    const prepared = deferred<{ prompt: string }>();
+    const prepareSubmit = vi.fn(() => prepared.promise);
+    const { container, rerender } = renderApp({ prepareSubmit });
     await flush();
 
     testState.prompt = '/plan explain the migration';
     await clickSubmit(container);
-    expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('default', {
-      planMode: true,
-    });
+    expect(prepareSubmit).toHaveBeenCalledOnce();
 
     act(() => {
       mockConnection.loadingTranscript = true;
-      rerender({});
+      rerender({ prepareSubmit });
     });
     act(() => {
       mockConnection.loadingTranscript = false;
-      rerender({});
+      rerender({ prepareSubmit });
     });
     await act(async () => {
-      approval.resolve({ mode: 'plan', planExecutionMode: 'default' });
-      await approval.promise;
+      prepared.resolve({ prompt: 'explain the migration' });
+      await prepared.promise;
     });
 
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
@@ -1634,9 +1640,9 @@ describe('App session callbacks', () => {
   });
 
   it('clears deferred plan preparation after a same-session reattach', async () => {
-    const approval = deferred<{ mode: string; planExecutionMode: string }>();
-    mockSessionActions.setApprovalMode.mockReturnValueOnce(approval.promise);
-    const { container, rerender } = renderApp();
+    const prepared = deferred<{ prompt: string }>();
+    const prepareSubmit = vi.fn(() => prepared.promise);
+    const { container, rerender } = renderApp({ prepareSubmit });
     await flush();
 
     testState.prompt = '/plan explain the migration';
@@ -1645,11 +1651,11 @@ describe('App session callbacks', () => {
 
     act(() => {
       testState.ownerVersion += 1;
-      rerender();
+      rerender({ prepareSubmit });
     });
     await act(async () => {
-      approval.resolve({ mode: 'plan', planExecutionMode: 'default' });
-      await approval.promise;
+      prepared.resolve({ prompt: 'explain the migration' });
+      await prepared.promise;
     });
 
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
@@ -1657,18 +1663,13 @@ describe('App session callbacks', () => {
   });
 
   it('does not let an A-to-B-to-A plan completion clear newer preparation', async () => {
-    const firstApproval = deferred<{
-      mode: string;
-      planExecutionMode: string;
-    }>();
-    const secondApproval = deferred<{
-      mode: string;
-      planExecutionMode: string;
-    }>();
-    mockSessionActions.setApprovalMode
-      .mockReturnValueOnce(firstApproval.promise)
-      .mockReturnValueOnce(secondApproval.promise);
-    const { container, rerender } = renderApp();
+    const firstPrepared = deferred<{ prompt: string }>();
+    const secondPrepared = deferred<{ prompt: string }>();
+    const prepareSubmit = vi
+      .fn()
+      .mockReturnValueOnce(firstPrepared.promise)
+      .mockReturnValueOnce(secondPrepared.promise);
+    const { container, rerender } = renderApp({ prepareSubmit });
     await flush();
 
     testState.prompt = '/plan first';
@@ -1677,13 +1678,13 @@ describe('App session callbacks', () => {
     act(() => {
       testState.ownerVersion += 1;
       mockConnection.sessionId = 'session-2';
-      rerender();
+      rerender({ prepareSubmit });
     });
     await flush();
     act(() => {
       testState.ownerVersion += 1;
       mockConnection.sessionId = 'session-1';
-      rerender();
+      rerender({ prepareSubmit });
     });
     await flush();
 
@@ -1692,14 +1693,14 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.isPreparing).toBe(true);
 
     await act(async () => {
-      firstApproval.resolve({ mode: 'plan', planExecutionMode: 'default' });
-      await firstApproval.promise;
+      firstPrepared.resolve({ prompt: 'first' });
+      await firstPrepared.promise;
     });
     expect(testState.latestChatEditorProps?.isPreparing).toBe(true);
 
     await act(async () => {
-      secondApproval.resolve({ mode: 'plan', planExecutionMode: 'default' });
-      await secondApproval.promise;
+      secondPrepared.resolve({ prompt: 'second' });
+      await secondPrepared.promise;
     });
     expect(testState.latestChatEditorProps?.isPreparing).toBe(false);
   });

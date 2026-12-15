@@ -300,6 +300,8 @@ interface ChatEditorProps {
   currentMode?: string;
   availableModes?: readonly string[];
   planMode?: boolean;
+  /** Whether a staged approval-mode switch will apply on the next prompt. */
+  modePendingNextPrompt?: boolean;
   modeControlsDisabled?: boolean;
   planControlsDisabled?: boolean;
   onTogglePlan?: () => void;
@@ -2144,6 +2146,7 @@ export const ChatEditor = memo(
       currentMode = 'default',
       availableModes = EXECUTION_APPROVAL_MODES,
       planMode = false,
+      modePendingNextPrompt = false,
       modeControlsDisabled = false,
       planControlsDisabled = modeControlsDisabled,
       onTogglePlan,
@@ -3428,6 +3431,14 @@ export const ChatEditor = memo(
 
     // Mode display label
     const modeLabel = getModeLabel(currentMode, t);
+    const modePendingShortLabel = t('mode.nextPromptShort');
+    const modePendingHintLabel = t('mode.nextPromptHint');
+    const modeTooltip = modePendingNextPrompt
+      ? `${modeLabel} · ${modePendingHintLabel}`
+      : modeLabel;
+    const modeAriaLabel = modePendingNextPrompt
+      ? `${t('status.mode')}: ${modeLabel} (${modePendingHintLabel})`
+      : t('status.mode');
     const planLabel = t('mode.label.plan');
     const planTooltip = planMode
       ? t('plan.toggle.off', { mode: modeLabel })
@@ -4156,13 +4167,26 @@ export const ChatEditor = memo(
               }}
               onSelect={handleModeSelect}
               onSelectCloseAutoFocus={core.focus}
-              tooltip={modeLabel}
+              tooltip={modeTooltip}
+              header={
+                modePendingNextPrompt ? (
+                  <div
+                    className={styles.modePendingHeader}
+                    data-web-shell-mode-pending-hint
+                  >
+                    {modePendingHintLabel}
+                  </div>
+                ) : undefined
+              }
               trigger={
                 <button
                   className={`${styles.toolBtn} ${styles.modeToolBtn} ${
                     mobileControls.showModeLabel ? '' : styles.toolBtnCompact
                   } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
                   data-web-shell-mode-button
+                  data-pending-next-prompt={
+                    modePendingNextPrompt ? '' : undefined
+                  }
                   {...touchDownGuard}
                   disabled={modeControlGone}
                   data-web-shell-toolbar-popover-trigger
@@ -4171,13 +4195,21 @@ export const ChatEditor = memo(
                     core.closeSlashMenu();
                     core.closeAtMenu();
                   }}
-                  aria-label={t('status.mode')}
+                  aria-label={modeAriaLabel}
                 >
                   <span className={styles.toolBtnModeIcon}>
                     <ModeIcon mode={currentMode} />
                   </span>
                   {mobileControls.showModeLabel && (
                     <span className={styles.toolBtnText}>{modeLabel}</span>
+                  )}
+                  {mobileControls.showModeLabel && modePendingNextPrompt && (
+                    <span
+                      className={styles.modePendingBadge}
+                      data-web-shell-mode-pending-badge
+                    >
+                      {modePendingShortLabel}
+                    </span>
                   )}
                   <span className={styles.toolBtnArrow}>
                     <ChevronDownIcon />
@@ -5712,6 +5744,11 @@ export const ChatEditor = memo(
                   <ModeIcon mode={currentMode} />
                 </span>
                 <span className={styles.toolBtnText}>{modeLabel}</span>
+                {modePendingNextPrompt && (
+                  <span className={styles.modePendingBadge}>
+                    {modePendingShortLabel}
+                  </span>
+                )}
                 <span className={styles.toolBtnArrow}>
                   <ChevronDownIcon />
                 </span>
