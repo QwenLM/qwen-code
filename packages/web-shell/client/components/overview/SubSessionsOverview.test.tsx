@@ -399,12 +399,13 @@ describe('SubSessionsOverview', () => {
         )!,
       ),
     );
-    expect(onOpenInPanel).toHaveBeenCalledWith({
-      sessionId: 'child-a1',
-      workspaceCwd: '/ws/a',
-      label: 'Child A1',
-    });
-    expect(onOpenLocalSession).not.toHaveBeenCalled();
+    expect(onOpenLocalSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'child-a1',
+        workspaceCwd: '/ws/a',
+      }),
+    );
+    expect(onOpenInPanel).not.toHaveBeenCalled();
 
     act(() =>
       click(
@@ -421,6 +422,27 @@ describe('SubSessionsOverview', () => {
       workspaceId: 'remote-ws-1',
       workspaceGeneration: 'gen-1',
     });
+  });
+
+  it('prunes a selected row that disappears when the row set refreshes', async () => {
+    renderOverview();
+    await flushAsync();
+    act(() => click(selectCheckbox('child-a1')));
+    expect(selectCheckbox('child-a1').getAttribute('data-state')).toBe(
+      'checked',
+    );
+
+    cardsState = defaultCards().filter((card) => card.sessionId !== 'child-a1');
+    renderOverview();
+    await flushAsync();
+    expect(rowBySessionId('child-a1')).toBeNull();
+
+    cardsState = defaultCards();
+    renderOverview();
+    await flushAsync();
+    expect(selectCheckbox('child-a1').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
   });
 
   it('filters by running, waiting, error, and PR states with shared search and PR badges', async () => {

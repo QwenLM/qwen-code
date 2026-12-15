@@ -382,7 +382,9 @@ test('groups cross-parent sub-sessions by workspace, filters, opens in the side 
   await panel
     .locator('[data-web-shell-subsession-open-panel="child-alpha-run"]')
     .click();
-  const sidePanel = page.getByTestId('session-panel');
+  const sidePanel = page.locator(
+    '[data-web-shell-overview-side-session-id="child-alpha-run"]',
+  );
   await expect(sidePanel).toBeVisible();
   await expect(panel).toBeVisible();
   await expect

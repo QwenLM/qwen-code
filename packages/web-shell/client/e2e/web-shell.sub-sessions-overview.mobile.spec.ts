@@ -50,7 +50,13 @@ test('sub-sessions overview is touch-usable and opens sessions in the side panel
     path: resolve(SUBSESSION_EVIDENCE_DIR, `${prefix}-before-sessions.png`),
   });
 
-  await panel.locator('[data-web-shell-overview-view="subSessions"]').tap();
+  const subSessionsTab = panel.locator(
+    '[data-web-shell-overview-view="subSessions"]',
+  );
+  const tabBox = await subSessionsTab.boundingBox();
+  expect(tabBox).not.toBeNull();
+  expect(tabBox!.height).toBeGreaterThanOrEqual(44);
+  await subSessionsTab.tap();
   await expect(panel.locator('[data-web-shell-subsessions]')).toBeVisible();
   await expect(panel.locator('[data-web-shell-subsession-row]')).toHaveCount(7);
   await expect(
@@ -87,7 +93,9 @@ test('sub-sessions overview is touch-usable and opens sessions in the side panel
   expect(openBox!.height).toBeGreaterThanOrEqual(44);
 
   await openButton.tap();
-  await expect(page.getByTestId('session-panel')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-overview-side-session-id="child-alpha-run"]'),
+  ).toBeVisible();
   await expect(page.locator('[data-web-shell-session-panel]')).toHaveCount(1);
   await page.screenshot({
     path: resolve(SUBSESSION_EVIDENCE_DIR, `${prefix}-after-right-panel.png`),

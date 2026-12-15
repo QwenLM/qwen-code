@@ -2825,33 +2825,50 @@ function SessionOverviewPanelInner({
       )}
       {managed.providerFilter !== 'managed' && (
         <div
-          className="flex flex-wrap items-center gap-1"
-          role="tablist"
-          aria-label={t('sessionsOverview.view.switchLabel')}
-          data-web-shell-overview-view-switch
+          className={cx(
+            'flex flex-wrap items-center justify-between gap-2',
+            styles.touchControlBar,
+          )}
         >
-          <Button
-            type="button"
-            role="tab"
-            size="sm"
-            variant={overviewView === 'sessions' ? 'secondary' : 'ghost'}
-            aria-selected={overviewView === 'sessions'}
-            data-web-shell-overview-view="sessions"
-            onClick={() => setOverviewViewState('sessions')}
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="tablist"
+            aria-label={t('sessionsOverview.view.switchLabel')}
+            data-web-shell-overview-view-switch
           >
-            {t('sessionsOverview.view.sessions')}
-          </Button>
-          <Button
-            type="button"
-            role="tab"
-            size="sm"
-            variant={overviewView === 'subSessions' ? 'secondary' : 'ghost'}
-            aria-selected={overviewView === 'subSessions'}
-            data-web-shell-overview-view="subSessions"
-            onClick={() => setOverviewViewState('subSessions')}
-          >
-            {t('sessionsOverview.view.subSessions')}
-          </Button>
+            <Button
+              id="sessions-overview-tab-sessions"
+              type="button"
+              role="tab"
+              size="sm"
+              variant={overviewView === 'sessions' ? 'secondary' : 'ghost'}
+              aria-selected={overviewView === 'sessions'}
+              aria-controls="sessions-overview-panel"
+              data-web-shell-overview-view="sessions"
+              onClick={() => setOverviewViewState('sessions')}
+            >
+              {t('sessionsOverview.view.sessions')}
+            </Button>
+            <Button
+              id="sessions-overview-tab-subSessions"
+              type="button"
+              role="tab"
+              size="sm"
+              variant={overviewView === 'subSessions' ? 'secondary' : 'ghost'}
+              aria-selected={overviewView === 'subSessions'}
+              aria-controls="sessions-overview-panel"
+              data-web-shell-overview-view="subSessions"
+              onClick={() => setOverviewViewState('subSessions')}
+            >
+              {t('sessionsOverview.view.subSessions')}
+            </Button>
+          </div>
+          {sideSession.supported && (
+            <OverviewSidePanelToggle
+              enabled={sideSession.sidePanelEnabled}
+              onToggle={sideSession.toggleSidePanelEnabled}
+            />
+          )}
         </div>
       )}
       {overviewView === 'sessions' && (
@@ -2897,12 +2914,6 @@ function SessionOverviewPanelInner({
                 <LayersIcon data-icon="inline-start" />
                 {t('sessionsOverview.groupByParent')}
               </Button>
-              {sideSession.supported && (
-                <OverviewSidePanelToggle
-                  enabled={sideSession.sidePanelEnabled}
-                  onToggle={sideSession.toggleSidePanelEnabled}
-                />
-              )}
             </div>
           )}
         </div>
@@ -2923,249 +2934,268 @@ function SessionOverviewPanelInner({
           {t('sessionsOverview.loadFailed')}: {error.message}
         </div>
       )}
-      {overviewView === 'subSessions' && (
-        <SubSessionsOverview
-          cards={cards}
-          excludedWorkspaceCwds={excludedWorkspaceCwds}
-          workspaceOptions={workspaceOptions}
-          searchQuery={searchQuery}
-          workspaceCwd={workspaceCwd}
-          catalogLoading={loading}
-          catalogError={error?.message}
-          canCancelCard={canCancelCard}
-          isCurrentCard={isCurrentCard}
-          onOpenLocalSession={openSession}
-          onOpenInPanel={onOpenSessionInPanel}
-          onRefreshCatalog={() => reloadData()}
-          onRefreshWorkspace={(cwd) =>
-            sessionCatalogController.refreshWorkspace(cwd)
-          }
-          refreshVersion={overviewRefreshVersion}
-        />
-      )}
-      {overviewView === 'sessions' &&
-        managed.enabled &&
-        managed.providerFilter !== 'local' && (
-          <ManagedFleetPendingQueue
-            items={managed.fleet.snapshot.pendingQueue}
+      <div
+        id="sessions-overview-panel"
+        role="tabpanel"
+        aria-labelledby={
+          managed.providerFilter !== 'managed'
+            ? overviewView === 'subSessions'
+              ? 'sessions-overview-tab-subSessions'
+              : 'sessions-overview-tab-sessions'
+            : undefined
+        }
+        className={styles.viewPanel}
+      >
+        {overviewView === 'subSessions' && (
+          <SubSessionsOverview
+            cards={cards}
+            excludedWorkspaceCwds={excludedWorkspaceCwds}
+            workspaceOptions={workspaceOptions}
             searchQuery={searchQuery}
-            statusFilter={statusFilter}
-            onOpenSession={managed.onOpenSession}
+            workspaceCwd={workspaceCwd}
+            catalogLoading={loading}
+            catalogError={error?.message}
+            canCancelCard={canCancelCard}
+            isCurrentCard={isCurrentCard}
+            onOpenLocalSession={openSession}
+            onOpenInPanel={onOpenSessionInPanel}
+            onRefreshCatalog={() => reloadData()}
+            onRefreshWorkspace={(cwd) =>
+              sessionCatalogController.refreshWorkspace(cwd)
+            }
+            refreshVersion={overviewRefreshVersion}
           />
         )}
-      {overviewView === 'sessions' && managed.providerFilter !== 'managed' && (
-        <>
-          {managed.enabled && managed.providerFilter === 'all' && (
-            <ManagedFleetSectionHeader
-              provider="local"
-              count={filteredCards.length}
+        {overviewView === 'sessions' &&
+          managed.enabled &&
+          managed.providerFilter !== 'local' && (
+            <ManagedFleetPendingQueue
+              items={managed.fleet.snapshot.pendingQueue}
+              searchQuery={searchQuery}
+              statusFilter={statusFilter}
+              onOpenSession={managed.onOpenSession}
             />
           )}
-          <TooltipProvider delayDuration={300}>
-            <DataTable
-              table={table}
-              emptyContent={
-                <span className={styles.emptyMessage}>
-                  {loading
-                    ? t('sessionsOverview.loading')
-                    : error
-                      ? `${t('sessionsOverview.loadFailed')}: ${error.message}`
-                      : cards.length ||
-                          searchQuery.trim() ||
-                          statusFilter !== 'all' ||
-                          excludedWorkspaceCwds.size
-                        ? t('sessionsOverview.noData')
-                        : t('sessionsOverview.empty')}
-                </span>
-              }
-              className={styles.tableViewport}
-              rowClassName={(row) =>
-                cx(
-                  'cursor-pointer',
-                  sideSession.activeIdentity === row.id && styles.activeRow,
-                )
-              }
-              onRowClick={(row) => {
-                if (editingCard || window.getSelection()?.isCollapsed === false)
-                  return;
-                openSession(row.original.card);
-              }}
-              data-web-shell-session-table-viewport
-            />
-          </TooltipProvider>
-
-          {displayRows.length > 0 && (
-            <div
-              className={cx(
-                'flex flex-wrap items-center gap-2',
-                styles.touchControlBar,
-                footerSticky &&
-                  'sticky bottom-0 z-30 border-t bg-background pt-3 shadow-[0_16px_0_var(--background)]',
+        {overviewView === 'sessions' &&
+          managed.providerFilter !== 'managed' && (
+            <>
+              {managed.enabled && managed.providerFilter === 'all' && (
+                <ManagedFleetSectionHeader
+                  provider="local"
+                  count={filteredCards.length}
+                />
               )}
-              data-web-shell-session-footer
-            >
-              <span className="text-xs text-muted-foreground">
-                {t(
-                  selectedCount > 0
-                    ? 'sessionsOverview.selectedRows'
-                    : 'sessionsOverview.sessionCount',
-                  {
-                    count: selectedCount,
-                    // Denominator is the selection's universe, not the rendered
-                    // rows: a collapsed group would otherwise print "2 of 1".
-                    total:
-                      selectedCount > 0
-                        ? filteredCards.length
-                        : displayRows.length,
-                  },
-                )}
-              </span>
-              {selectedCount > 0 && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={
-                      cancellableSelectedCards.length === 0 || batchBusy
-                    }
-                    onClick={() =>
-                      setControlTarget({
-                        mutation: 'cancel',
-                        cards: cancellableSelectedCards,
-                      })
-                    }
-                    title={
-                      cancellableSelectedCards.length > 0
-                        ? t('sessionsOverview.bulkStopHint', {
-                            count: cancellableSelectedCards.length,
-                          })
-                        : t('sessionsOverview.actionUnavailable')
-                    }
-                    data-web-shell-overview-bulk-stop
-                  >
-                    {cancellableSelectedCards.length > 0 &&
-                    cancellableSelectedCards.length < selectedCount
-                      ? t('sessionsOverview.bulkStopCount', {
-                          count: cancellableSelectedCards.length,
-                        })
-                      : t('sessionsOverview.bulkStop')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={releasableSelectedCards.length === 0 || batchBusy}
-                    onClick={() =>
-                      setControlTarget({
-                        mutation: 'release',
-                        cards: releasableSelectedCards,
-                      })
-                    }
-                    title={
-                      releasableSelectedCards.length > 0
-                        ? t('sessionsOverview.bulkReleaseHint', {
-                            count: releasableSelectedCards.length,
-                          })
-                        : t('sessionsOverview.actionUnavailable')
-                    }
-                    data-web-shell-overview-bulk-release
-                  >
-                    {releasableSelectedCards.length > 0 &&
-                    releasableSelectedCards.length < selectedCount
-                      ? t('sessionsOverview.bulkReleaseCount', {
-                          count: releasableSelectedCards.length,
-                        })
-                      : t('sessionsOverview.bulkRelease')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!canArchiveSelection || batchBusy}
-                    onClick={() => setArchiveTarget(selectedCards)}
-                    title={t('sessionsOverview.bulkArchiveHint', {
-                      count: selectedCount,
-                    })}
-                  >
-                    {t('sessionsOverview.bulkArchive')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!canDeleteSelection || batchBusy}
-                    onClick={() => setDeleteTarget(selectedCards)}
-                    title={t('sessionsOverview.bulkDeleteHint', {
-                      count: selectedCount,
-                    })}
-                  >
-                    {t('sessionsOverview.bulkDelete')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!canOpenSelection}
-                    onClick={() => openInNewTab(splitIds)}
-                    title={
-                      selectedCount > MAX_SPLIT_PANES
-                        ? t('sessionsOverview.splitLimit', {
-                            max: MAX_SPLIT_PANES,
-                          })
-                        : t('sessionsOverview.openInTabHint')
-                    }
-                  >
-                    {t('sessionsOverview.openInTab')}
-                  </Button>
-                  {onOpenSplit && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={!canOpenSelection}
-                      onClick={() => onOpenSplit(splitIds)}
-                      title={
-                        selectedCount > MAX_SPLIT_PANES
-                          ? t('sessionsOverview.splitLimit', {
-                              max: MAX_SPLIT_PANES,
-                            })
-                          : t('sessionsOverview.openInSplitHint')
-                      }
-                    >
-                      {t('sessionsOverview.openInSplit')}
-                    </Button>
+              <TooltipProvider delayDuration={300}>
+                <DataTable
+                  table={table}
+                  emptyContent={
+                    <span className={styles.emptyMessage}>
+                      {loading
+                        ? t('sessionsOverview.loading')
+                        : error
+                          ? `${t('sessionsOverview.loadFailed')}: ${error.message}`
+                          : cards.length ||
+                              searchQuery.trim() ||
+                              statusFilter !== 'all' ||
+                              excludedWorkspaceCwds.size
+                            ? t('sessionsOverview.noData')
+                            : t('sessionsOverview.empty')}
+                    </span>
+                  }
+                  className={styles.tableViewport}
+                  rowClassName={(row) =>
+                    cx(
+                      'cursor-pointer',
+                      sideSession.activeIdentity === row.id && styles.activeRow,
+                    )
+                  }
+                  onRowClick={(row) => {
+                    if (
+                      editingCard ||
+                      window.getSelection()?.isCollapsed === false
+                    )
+                      return;
+                    openSession(row.original.card);
+                  }}
+                  data-web-shell-session-table-viewport
+                />
+              </TooltipProvider>
+
+              {displayRows.length > 0 && (
+                <div
+                  className={cx(
+                    'flex flex-wrap items-center gap-2',
+                    styles.touchControlBar,
+                    footerSticky &&
+                      'sticky bottom-0 z-30 border-t bg-background pt-3 shadow-[0_16px_0_var(--background)]',
                   )}
+                  data-web-shell-session-footer
+                >
+                  <span className="text-xs text-muted-foreground">
+                    {t(
+                      selectedCount > 0
+                        ? 'sessionsOverview.selectedRows'
+                        : 'sessionsOverview.sessionCount',
+                      {
+                        count: selectedCount,
+                        // Denominator is the selection's universe, not the rendered
+                        // rows: a collapsed group would otherwise print "2 of 1".
+                        total:
+                          selectedCount > 0
+                            ? filteredCards.length
+                            : displayRows.length,
+                      },
+                    )}
+                  </span>
+                  {selectedCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          cancellableSelectedCards.length === 0 || batchBusy
+                        }
+                        onClick={() =>
+                          setControlTarget({
+                            mutation: 'cancel',
+                            cards: cancellableSelectedCards,
+                          })
+                        }
+                        title={
+                          cancellableSelectedCards.length > 0
+                            ? t('sessionsOverview.bulkStopHint', {
+                                count: cancellableSelectedCards.length,
+                              })
+                            : t('sessionsOverview.actionUnavailable')
+                        }
+                        data-web-shell-overview-bulk-stop
+                      >
+                        {cancellableSelectedCards.length > 0 &&
+                        cancellableSelectedCards.length < selectedCount
+                          ? t('sessionsOverview.bulkStopCount', {
+                              count: cancellableSelectedCards.length,
+                            })
+                          : t('sessionsOverview.bulkStop')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          releasableSelectedCards.length === 0 || batchBusy
+                        }
+                        onClick={() =>
+                          setControlTarget({
+                            mutation: 'release',
+                            cards: releasableSelectedCards,
+                          })
+                        }
+                        title={
+                          releasableSelectedCards.length > 0
+                            ? t('sessionsOverview.bulkReleaseHint', {
+                                count: releasableSelectedCards.length,
+                              })
+                            : t('sessionsOverview.actionUnavailable')
+                        }
+                        data-web-shell-overview-bulk-release
+                      >
+                        {releasableSelectedCards.length > 0 &&
+                        releasableSelectedCards.length < selectedCount
+                          ? t('sessionsOverview.bulkReleaseCount', {
+                              count: releasableSelectedCards.length,
+                            })
+                          : t('sessionsOverview.bulkRelease')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!canArchiveSelection || batchBusy}
+                        onClick={() => setArchiveTarget(selectedCards)}
+                        title={t('sessionsOverview.bulkArchiveHint', {
+                          count: selectedCount,
+                        })}
+                      >
+                        {t('sessionsOverview.bulkArchive')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!canDeleteSelection || batchBusy}
+                        onClick={() => setDeleteTarget(selectedCards)}
+                        title={t('sessionsOverview.bulkDeleteHint', {
+                          count: selectedCount,
+                        })}
+                      >
+                        {t('sessionsOverview.bulkDelete')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!canOpenSelection}
+                        onClick={() => openInNewTab(splitIds)}
+                        title={
+                          selectedCount > MAX_SPLIT_PANES
+                            ? t('sessionsOverview.splitLimit', {
+                                max: MAX_SPLIT_PANES,
+                              })
+                            : t('sessionsOverview.openInTabHint')
+                        }
+                      >
+                        {t('sessionsOverview.openInTab')}
+                      </Button>
+                      {onOpenSplit && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={!canOpenSelection}
+                          onClick={() => onOpenSplit(splitIds)}
+                          title={
+                            selectedCount > MAX_SPLIT_PANES
+                              ? t('sessionsOverview.splitLimit', {
+                                  max: MAX_SPLIT_PANES,
+                                })
+                              : t('sessionsOverview.openInSplitHint')
+                          }
+                        >
+                          {t('sessionsOverview.openInSplit')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  <DataTablePagination
+                    table={table}
+                    pageSizes={PAGE_SIZES}
+                    labels={{
+                      rowsPerPage: t('sessionsOverview.rowsPerPage'),
+                      previous: t('sessionsOverview.previousPage'),
+                      next: t('sessionsOverview.nextPage'),
+                      page: (page, total) =>
+                        t('sessionsOverview.pageInfo', { page, total }),
+                    }}
+                    onPageSizeChange={writePageSize}
+                  />
                 </div>
               )}
-              <DataTablePagination
-                table={table}
-                pageSizes={PAGE_SIZES}
-                labels={{
-                  rowsPerPage: t('sessionsOverview.rowsPerPage'),
-                  previous: t('sessionsOverview.previousPage'),
-                  next: t('sessionsOverview.nextPage'),
-                  page: (page, total) =>
-                    t('sessionsOverview.pageInfo', { page, total }),
-                }}
-                onPageSizeChange={writePageSize}
-              />
-            </div>
+            </>
           )}
-        </>
-      )}
 
-      {overviewView === 'sessions' &&
-        managed.enabled &&
-        managed.providerFilter !== 'local' && (
-          <ManagedFleetSection
-            fleet={managed.fleet}
-            statusFilter={statusFilter}
-            searchQuery={searchQuery}
-            showSectionHeader={managed.providerFilter === 'all'}
-            onOpenSession={managed.onOpenSession}
-          />
-        )}
+        {overviewView === 'sessions' &&
+          managed.enabled &&
+          managed.providerFilter !== 'local' && (
+            <ManagedFleetSection
+              fleet={managed.fleet}
+              statusFilter={statusFilter}
+              searchQuery={searchQuery}
+              showSectionHeader={managed.providerFilter === 'all'}
+              onOpenSession={managed.onOpenSession}
+            />
+          )}
+      </div>
 
       <AlertDialog
         open={archiveTarget !== null}

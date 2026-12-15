@@ -307,6 +307,19 @@ export function SubSessionsOverview({
     setFollowUpOpen(false);
     setPendingStopRows(null);
   }, [selectionResetKey]);
+  useEffect(() => {
+    setSelectedKeys((previous) => {
+      if (previous.size === 0) return previous;
+      const present = new Set(rows.map((row) => row.key));
+      let changed = false;
+      const next = new Set<string>();
+      for (const key of previous) {
+        if (present.has(key)) next.add(key);
+        else changed = true;
+      }
+      return changed ? next : previous;
+    });
+  }, [rows]);
 
   const connectionFeatures = connection.capabilities?.features;
   const workspaceFeatures = workspace.capabilities?.features;
@@ -407,12 +420,16 @@ export function SubSessionsOverview({
 
   const canOpenRow = useCallback(
     (row: SubSessionRow) =>
-      Boolean(onOpenInPanel) || Boolean(row.card && !row.daemonLink),
+      Boolean(row.card && !row.daemonLink) || Boolean(onOpenInPanel),
     [onOpenInPanel],
   );
 
   const openRow = useCallback(
     (row: SubSessionRow) => {
+      if (row.card && !row.daemonLink) {
+        onOpenLocalSession(row.card);
+        return;
+      }
       if (onOpenInPanel) {
         onOpenInPanel({
           sessionId: row.sessionId,
@@ -424,10 +441,6 @@ export function SubSessionsOverview({
             ? { workspaceGeneration: row.workspaceGeneration }
             : {}),
         });
-        return;
-      }
-      if (row.card && !row.daemonLink) {
-        onOpenLocalSession(row.card);
       }
     },
     [onOpenInPanel, onOpenLocalSession],

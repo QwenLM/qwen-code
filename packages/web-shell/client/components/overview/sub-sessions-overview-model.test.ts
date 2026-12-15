@@ -525,6 +525,20 @@ describe('sub-sessions-overview-model rows, isolation and grouping', () => {
     expect(
       baseRow(new Map([['/ws/a\0p1', { state: 'loading' }]]), false).task,
     ).toMatchObject({ kind: 'unknown', unknownReason: 'loading' });
+    expect(
+      baseRow(
+        new Map([
+          [
+            '/ws/a\0p1',
+            {
+              state: 'loading',
+              tasks: [makeTask({ sessionId: 'other', workspaceCwd: '/ws/a' })],
+            },
+          ],
+        ]),
+        false,
+      ).task,
+    ).toMatchObject({ kind: 'unknown', unknownReason: 'loading' });
 
     const rows = buildSubSessionRows({
       cards,
@@ -823,7 +837,11 @@ describe('sub-sessions-overview-model follow-up policy', () => {
       },
     );
     expect(
-      buildSubSessionFollowUpRequest(remote, FOLLOW_UP_POLICY, 'next'),
+      buildSubSessionFollowUpRequest(
+        remote,
+        { ...FOLLOW_UP_POLICY, callerSessionId: 'p1' },
+        'next',
+      ),
     ).toEqual({
       prompt: 'next',
       daemon: 'devbox',
@@ -884,5 +902,14 @@ describe('sub-sessions-overview-model follow-up policy', () => {
     expect(
       buildSubSessionFollowUpRequest(remote, FOLLOW_UP_POLICY, '   '),
     ).toBeUndefined();
+    expect(
+      getSubSessionFollowUpAvailability(remote, {
+        ...FOLLOW_UP_POLICY,
+        callerSessionId: 'p1',
+      }),
+    ).toEqual({ available: true });
+    expect(getSubSessionFollowUpAvailability(remote, FOLLOW_UP_POLICY)).toEqual(
+      { available: false, reason: 'remote-unavailable' },
+    );
   });
 });

@@ -323,7 +323,7 @@ afterEach(() => {
 });
 
 describe('SessionOverviewPanel SubSessions view integration', () => {
-  it('switches to grouped sub-sessions, reuses search and workspace catalog, and opens rows in the side panel', async () => {
+  it('switches to grouped sub-sessions, reuses search and workspace catalog, and opens local rows through the overview route', async () => {
     sessionsState.sessions = [
       makeSession('parent-primary', {
         displayName: 'Parent Primary',
@@ -407,12 +407,11 @@ describe('SessionOverviewPanel SubSessions view integration', () => {
         )!,
       ),
     );
-    expect(onOpenInPanel).toHaveBeenCalledWith({
-      sessionId: 'child-primary',
-      workspaceCwd: '/ws-primary',
-      label: 'Primary Child',
-    });
-    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(onOpenSession.mock.calls[0]?.slice(0, 2)).toEqual([
+      'child-primary',
+      '/ws-primary',
+    ]);
+    expect(onOpenInPanel).not.toHaveBeenCalled();
 
     act(() =>
       click(

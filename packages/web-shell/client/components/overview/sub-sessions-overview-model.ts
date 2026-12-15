@@ -377,9 +377,7 @@ function unknownTaskReason(
   if (snapshot?.state === 'unsupported') return 'unsupported';
   if (unsupported && !snapshot?.tasks) return 'unsupported';
   if (snapshot?.state === 'error') return 'unavailable';
-  if (snapshot?.state === 'loading') {
-    return snapshot.tasks ? 'not-recorded' : 'loading';
-  }
+  if (snapshot?.state === 'loading') return 'loading';
   if (snapshot?.state === 'ready') return 'not-recorded';
   if (parent.kind === 'ambiguous') return 'ambiguous-parent';
   if (parent.kind !== 'known' || !parent.key) return 'unavailable';
@@ -933,6 +931,13 @@ export function getSubSessionFollowUpAvailability(
       return { available: false, reason: 'workspace-locked' };
     }
     if (!row.workspaceCwd) {
+      return { available: false, reason: 'remote-unavailable' };
+    }
+    if (
+      row.parent.kind !== 'known' ||
+      !row.parent.sessionId ||
+      row.parent.sessionId !== policy.callerSessionId
+    ) {
       return { available: false, reason: 'remote-unavailable' };
     }
     return { available: true };
