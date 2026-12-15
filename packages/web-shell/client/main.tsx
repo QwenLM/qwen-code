@@ -12,7 +12,7 @@ import { isKnownDaemonTarget } from './config/daemon';
 import { isRemoteConnectionKnown } from './config/remote-connections';
 import { exchangePairingCode } from './config/pairing';
 import ReactDOM from 'react-dom/client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DaemonWorkspaceProvider } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   DaemonTargetProvider,
@@ -47,11 +47,9 @@ import {
 import { WebShellThemeId, type WebShellTheme } from './themeContext';
 import { DEFAULT_BRAND_NAME, type WebShellResolvedBrand } from './brandContext';
 import { inferStandaloneBasePath } from './utils/sessionPath';
-import { isDesktopShell } from './utils/externalOpen';
 import {
-  DEFAULT_FOOTER_ITEMS,
   DEFAULT_PRIMARY_NAV_ITEMS,
-  DESKTOP_DEFAULT_FOOTER_ITEMS,
+  resolveDefaultFooterItems,
 } from './components/sidebar/WebShellSidebar';
 
 import 'katex/dist/katex.min.css';
@@ -267,6 +265,7 @@ export function StandaloneApp({
   managedAgentProvider?: ManagedAgentProvider;
 }) {
   const macosOverlayTitlebar = hasMacOSOverlayTitlebar();
+  const defaultFooterItems = useMemo(() => resolveDefaultFooterItems(), []);
   // The entry's own opinion — an explicit URL param or a stored in-app
   // choice. Passed down as the `theme`/`language` host props; `undefined`
   // lets App resolve the daemon's effective settings instead (#11955).
@@ -439,9 +438,7 @@ export function StandaloneApp({
                         items: DEFAULT_PRIMARY_NAV_ITEMS,
                       },
                       footer: {
-                        items: isDesktopShell()
-                          ? DESKTOP_DEFAULT_FOOTER_ITEMS
-                          : DEFAULT_FOOTER_ITEMS,
+                        items: defaultFooterItems,
                       },
                     },
                     showToolCalls: true,

@@ -2176,8 +2176,11 @@ ${run}`;
                 ? `${sourceRepo || github.repository}-`
                 : '';
               const refPart = headRef || (isCi ? ref : github.ref_name);
+              // Only ci.yml gives each main push tip its own group; e2e.yml
+              // coalesces queued main pushes per ref to spare the macOS pool.
+              const bySha = isCi && perSha;
               expect(group).toBe(
-                `${workflow.name}-${event}-${repoPart}${perSha ? sha : refPart}`,
+                `${workflow.name}-${event}-${repoPart}${bySha ? sha : refPart}`,
               );
             }
           }
@@ -2376,7 +2379,7 @@ describe('GitHub helper tests', () => {
     // setup-node and install steps are gated on all three profiles (full,
     // docs_only, github_ci_only) to provide the lockfile's Prettier, but the
     // fast lane consumes nothing from that install, so every
-    // suite it lists must import node: builtins only. These 11 suites import
+    // suite it lists must import node: builtins only. These 12 suites import
     // the `yaml` npm package; letting the fast lane run the full list made an
     // ECS-updater-only fork PR fail closed with ERR_MODULE_NOT_FOUND on a
     // fresh hosted runner (#10548 review R6-1). The full-profile helper step
@@ -2398,6 +2401,7 @@ describe('GitHub helper tests', () => {
       '.github/scripts/assign-issue-owner.test.mjs',
       '.github/scripts/auto-minimize-spam.test.mjs',
       '.github/scripts/ci-runner-routing.test.mjs',
+      '.github/scripts/ci-runner-routing.web-shell-visuals.test.mjs',
       '.github/scripts/assign-pr-owner.test.mjs',
       '.github/scripts/ci-disk-pressure.test.mjs',
       '.github/scripts/e2e-build.test.mjs',
