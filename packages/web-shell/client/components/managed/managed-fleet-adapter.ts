@@ -50,6 +50,16 @@ export const MAX_MANAGED_FLEET_SESSIONS = 50;
 export const MAX_ENRICHED_MANAGED_SESSIONS = 24;
 export const MANAGED_FLEET_CONCURRENCY = 4;
 
+const MAX_WORKSPACE_PAGES = 10;
+const PREVIEW_KEYS = [
+  'command',
+  'file_path',
+  'path',
+  'url',
+  'query',
+  'description',
+] as const;
+
 const DEFAULT_BRANCH_NAMES = new Set([
   'main',
   'master',
@@ -76,8 +86,16 @@ export interface ManagedFleetTaskBreakdown {
   readonly backgroundShells: number;
   readonly monitors: number;
   readonly workflows: number;
+  readonly automationRuns: number;
+  readonly channelDeliveries: number;
   readonly other: number;
   readonly items: readonly ManagedFleetTaskPreview[];
+}
+
+export interface ManagedFleetRecoverySummary {
+  readonly state: NonNullable<ManagedAgentSessionSummary['recovery']>['state'];
+  readonly reasonCode: string;
+  readonly nextTurnAllowed: boolean;
 }
 
 export interface ManagedFleetPendingItem {
@@ -133,8 +151,10 @@ export interface ManagedFleetSessionItem {
   readonly pendingApprovals: readonly ManagedFleetPendingItem[];
   readonly pendingQuestions: readonly ManagedFleetPendingItem[];
   readonly tasks: ManagedFleetTaskBreakdown;
+  readonly tasksUnknown: boolean;
   readonly activity?: ManagedFleetActivitySummary;
   readonly git?: ManagedFleetGitSignal;
+  readonly recovery?: ManagedFleetRecoverySummary;
   readonly failureMessage?: string;
   readonly isCurrent: boolean;
 }
@@ -146,6 +166,7 @@ export interface ManagedFleetSnapshot {
   readonly corroboratedLocalCwdByWorkspaceId: ReadonlyMap<string, string>;
   readonly canImportLocalDirectory: boolean;
   readonly enrichedSessionCount: number;
+  readonly unenrichedSessionIds: ReadonlySet<string>;
   readonly truncated: boolean;
   readonly partialWarnings: readonly string[];
 }
@@ -174,6 +195,8 @@ export const EMPTY_MANAGED_TASK_BREAKDOWN: ManagedFleetTaskBreakdown = {
   backgroundShells: 0,
   monitors: 0,
   workflows: 0,
+  automationRuns: 0,
+  channelDeliveries: 0,
   other: 0,
   items: [],
 };
@@ -185,6 +208,7 @@ export const EMPTY_MANAGED_FLEET_SNAPSHOT: ManagedFleetSnapshot = {
   corroboratedLocalCwdByWorkspaceId: new Map(),
   canImportLocalDirectory: false,
   enrichedSessionCount: 0,
+  unenrichedSessionIds: new Set(),
   truncated: false,
   partialWarnings: [],
 };
@@ -202,56 +226,66 @@ function sanitizeSingleLine(
     : `${units.slice(0, maxChars - 1).join('')}…`;
 }
 
+function formatPreviewSummary(
+  safeTool: string,
+  snippet: string | undefined,
+): string {
+  if (!snippet) return safeTool;
+  return safeTool ? `${safeTool}: ${snippet}` : snippet;
+}
+
+function extractPreviewSnippet(previewText: string): string | undefined {
+  try {
+    const parsed = JSON.parse(previewText) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const nested =
+        record['input'] &&
+        typeof record['input'] === 'object' &&
+        !Array.isArray(record['input'])
+          ? (record['input'] as Record<string, unknown>)
+          : record;
+      for (const key of PREVIEW_KEYS) {
+        const candidate = nested[key];
+        if (typeof candidate === 'string' && candidate.trim()) {
+          return sanitizeSingleLine(candidate, 100);
+        }
+      }
+    }
+    return undefined;
+  } catch {
+    // Truncated previews are raw UTF-8 JSON prefixes; recover only a known value
+    // so the envelope itself never becomes the visible summary.
+  }
+  for (const key of PREVIEW_KEYS) {
+    const match = previewText.match(new RegExp(`"${key}"\\s*:\\s*"([^"]*)`));
+    if (match?.[1]) {
+      const snippet = sanitizeSingleLine(match[1], 100);
+      if (snippet) return snippet;
+    }
+  }
+  return undefined;
+}
+
 function summarizePermissionPreview(
   toolName: string,
   previewText?: string,
 ): string {
   const safeTool = sanitizeSingleLine(toolName, 64);
-  if (previewText) {
-    try {
-      const parsed = JSON.parse(previewText) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const record = parsed as Record<string, unknown>;
-        const nested =
-          record['input'] &&
-          typeof record['input'] === 'object' &&
-          !Array.isArray(record['input'])
-            ? (record['input'] as Record<string, unknown>)
-            : record;
-        for (const key of [
-          'command',
-          'file_path',
-          'path',
-          'url',
-          'query',
-          'description',
-        ]) {
-          const candidate = nested[key];
-          if (typeof candidate === 'string' && candidate.trim()) {
-            const snippet = sanitizeSingleLine(candidate, 100);
-            return safeTool ? `${safeTool}: ${snippet}` : snippet;
-          }
-        }
-      }
-    } catch {
-      // Ordinary truncated previews are raw UTF-8 prefixes, not guaranteed valid JSON.
-    }
-    const rawSnippet = sanitizeSingleLine(previewText, 100);
-    if (rawSnippet) {
-      return safeTool ? `${safeTool}: ${rawSnippet}` : rawSnippet;
-    }
-  }
-  return safeTool;
+  const snippet = previewText ? extractPreviewSnippet(previewText) : undefined;
+  return formatPreviewSummary(safeTool, snippet);
 }
 
 export function normalizeManagedPendingActions(
   session: ManagedAgentSessionSummary,
   resolvedWorkspaceLabel: string,
   actions: readonly ManagedAgentPendingAction[],
+  nowMs: number = Date.now(),
 ): ManagedFleetPendingItem[] {
   const sessionTitle =
     sanitizeSingleLine(session.title, 120) || session.sessionId;
   return actions
+    .filter((action) => action.expiresAt > nowMs)
     .map((action): ManagedFleetPendingItem => {
       const isQuestion = action.kind === 'question';
       const toolName = sanitizeSingleLine(action.toolName, 64) || undefined;
@@ -293,6 +327,8 @@ export function summarizeManagedTasks(
   let activeBackgroundShells = 0;
   let activeMonitors = 0;
   let activeWorkflows = 0;
+  let activeAutomationRuns = 0;
+  let activeChannelDeliveries = 0;
   let activeOther = 0;
   let failedCount = 0;
 
@@ -319,6 +355,12 @@ export function summarizeManagedTasks(
         case 'workflow':
           activeWorkflows += 1;
           break;
+        case 'automation_run':
+          activeAutomationRuns += 1;
+          break;
+        case 'channel_delivery':
+          activeChannelDeliveries += 1;
+          break;
         default:
           activeOther += 1;
           break;
@@ -341,6 +383,8 @@ export function summarizeManagedTasks(
     activeBackgroundShells +
     activeMonitors +
     activeWorkflows +
+    activeAutomationRuns +
+    activeChannelDeliveries +
     activeOther;
 
   previews.sort((a, b) => {
@@ -360,6 +404,8 @@ export function summarizeManagedTasks(
     backgroundShells: activeBackgroundShells,
     monitors: activeMonitors,
     workflows: activeWorkflows,
+    automationRuns: activeAutomationRuns,
+    channelDeliveries: activeChannelDeliveries,
     other: activeOther,
     items: previews.slice(0, 6),
   };
@@ -400,16 +446,21 @@ export function deriveManagedFleetStatus(
 ): SessionCardStatus {
   if (pendingApprovals.length > 0) return 'needsApproval';
   if (pendingQuestions.length > 0) return 'askUserQuestion';
-  if (
-    session.phase === 'failed' ||
-    session.recovery?.state === 'operator_required'
-  ) {
+  const recovery = session.recovery;
+  if (session.phase === 'failed' || recovery?.state === 'operator_required') {
     return 'error';
   }
-  if (isManagedSessionRunning(session.phase) || tasks.activeTotal > 0) {
+  if (
+    isManagedSessionRunning(session.phase) ||
+    tasks.activeTotal > 0 ||
+    (recovery !== undefined && recovery.state !== 'ready')
+  ) {
     return 'running';
   }
   if (tasks.failedCount > 0 || session.failure !== undefined) {
+    return 'error';
+  }
+  if (recovery?.nextTurnAllowed === false) {
     return 'error';
   }
   return 'idle';
@@ -422,31 +473,27 @@ export function isNonDefaultGitBranch(branch: string | undefined): boolean {
   return !DEFAULT_BRANCH_NAMES.has(trimmed.toLowerCase());
 }
 
-/**
- * Matches a Managed workspace to a trusted Local Daemon workspace only when:
- * 1. `localDirectoryImport` is supported and exact `displayName` is unique on
- *    both the Managed and Local sides (zero ambiguity); and
- * 2. When Managed worktree options and local git status are both known, git repo
- *    metadata corroborates that they refer to the same repository.
- */
-export function resolveSharedLocalWorkspace(params: {
+function findSharedLocalWorkspaceCandidate(params: {
   workspace: ManagedAgentWorkspace;
   allManagedWorkspaces: readonly ManagedAgentWorkspace[];
   localWorkspaces: readonly DaemonWorkspaceCapability[];
   canImportLocalDirectory: boolean;
+  managedWorkspaceSetComplete?: boolean;
   managedWorktreeOptions?: ManagedSessionWorktreeOptions;
-  localGitByCwd?: ReadonlyMap<string, DaemonWorkspaceGitStatus>;
 }): DaemonWorkspaceCapability | undefined {
   const {
     workspace,
     allManagedWorkspaces,
     localWorkspaces,
     canImportLocalDirectory,
+    managedWorkspaceSetComplete = true,
     managedWorktreeOptions,
-    localGitByCwd,
   } = params;
 
-  if (!canImportLocalDirectory) return undefined;
+  if (!canImportLocalDirectory || !managedWorkspaceSetComplete) {
+    return undefined;
+  }
+  if (!managedWorktreeOptions?.supported) return undefined;
   const trustedLocal = localWorkspaces.filter((item) => item.trusted);
   if (trustedLocal.length === 0) return undefined;
 
@@ -461,25 +508,39 @@ export function resolveSharedLocalWorkspace(params: {
   if (matchingManaged.length !== 1 || matchingLocal.length !== 1) {
     return undefined;
   }
-  const candidate = matchingLocal[0];
-  if (!candidate) return undefined;
+  return matchingLocal[0];
+}
 
-  if (managedWorktreeOptions) {
-    if (!managedWorktreeOptions.supported) {
-      return undefined;
-    }
-    const localGit = localGitByCwd?.get(candidate.cwd);
-    if (localGit) {
-      if (!localGit.branch) return undefined;
-      const managedBranch = managedWorktreeOptions.currentBranch?.trim();
-      const managedBranches = managedWorktreeOptions.branches ?? [];
-      const corroborated =
-        (managedBranch && managedBranch === localGit.branch) ||
-        managedBranches.includes(localGit.branch);
-      if (!corroborated) return undefined;
-    }
-  }
-
+/**
+ * Matches a Managed workspace to a trusted Local Daemon workspace only when:
+ * 1. `localDirectoryImport` is supported, the Managed workspace list is complete,
+ *    and exact `displayName` is unique on both sides (zero ambiguity);
+ * 2. Managed worktree options are supported and report a branch; and
+ * 3. Local git status has a branch that the Managed branch set corroborates.
+ *
+ * Missing options or local git status fails closed: an unmeasured match must
+ * never surface as shared-local truth.
+ */
+export function resolveSharedLocalWorkspace(params: {
+  workspace: ManagedAgentWorkspace;
+  allManagedWorkspaces: readonly ManagedAgentWorkspace[];
+  localWorkspaces: readonly DaemonWorkspaceCapability[];
+  canImportLocalDirectory: boolean;
+  managedWorkspaceSetComplete?: boolean;
+  managedWorktreeOptions?: ManagedSessionWorktreeOptions;
+  localGitByCwd?: ReadonlyMap<string, DaemonWorkspaceGitStatus>;
+}): DaemonWorkspaceCapability | undefined {
+  const { managedWorktreeOptions, localGitByCwd } = params;
+  const candidate = findSharedLocalWorkspaceCandidate(params);
+  if (!candidate || !managedWorktreeOptions) return undefined;
+  const localGit = localGitByCwd?.get(candidate.cwd);
+  if (!localGit?.branch) return undefined;
+  const managedBranch = managedWorktreeOptions.currentBranch?.trim();
+  const managedBranches = managedWorktreeOptions.branches ?? [];
+  const corroborated =
+    (Boolean(managedBranch) && managedBranch === localGit.branch) ||
+    managedBranches.includes(localGit.branch);
+  if (!corroborated) return undefined;
   return candidate;
 }
 
@@ -500,8 +561,9 @@ function collectBranchMatchedLocalPrs(
   const seenPrKeys = new Set<string>();
   for (const localSession of localSessions) {
     if (localSession.workspaceCwd !== sharedLocalWorkspaceCwd) continue;
-    if (localSession.gitBranch !== branch) continue;
     for (const pr of localSession.prs ?? []) {
+      const headBranch = (pr.headRefName ?? localSession.gitBranch)?.trim();
+      if (!headBranch || headBranch !== branch) continue;
       const key = `${pr.url || ''}:${pr.number}`;
       if (seenPrKeys.has(key)) continue;
       seenPrKeys.add(key);
@@ -698,7 +760,9 @@ export function matchesManagedFleetFilter(
       return true;
     case 'attention':
       return (
-        item.status === 'needsApproval' || item.status === 'askUserQuestion'
+        item.status === 'needsApproval' ||
+        item.status === 'askUserQuestion' ||
+        item.status === 'error'
       );
     case 'error':
       return item.status === 'error' || item.tasks.failedCount > 0;
@@ -713,6 +777,7 @@ export function matchesManagedFleetFilter(
     case 'idle':
       return (
         item.status === 'idle' &&
+        !item.tasksUnknown &&
         item.tasks.activeTotal === 0 &&
         item.tasks.failedCount === 0
       );
@@ -817,19 +882,19 @@ export async function fetchManagedFleetSnapshot(
   const clientId = options.clientId ?? getManagedClientId(provider.storageKey);
   const partialWarnings: string[] = [];
 
-  const [sessionPage, workspacePage] = await Promise.all([
+  const workspaceBinding = provider.workspaceBinding;
+  const [sessionPage, firstWorkspacePage] = await Promise.all([
     provider.listSessions({
       clientId,
       archiveState: 'unarchived',
       limit: MAX_MANAGED_FLEET_SESSIONS,
       signal,
     }),
-    provider.workspaceBinding
-      ? provider.workspaceBinding
+    workspaceBinding
+      ? workspaceBinding
           .list({ clientId, limit: 50, signal })
           .catch((error: unknown) => {
             if (isAbortError(error)) throw error;
-            partialWarnings.push('workspaces');
             return undefined;
           })
       : Promise.resolve(undefined),
@@ -840,20 +905,75 @@ export async function fetchManagedFleetSnapshot(
   for (const workspace of seededWorkspaces ?? []) {
     workspacesMap.set(workspace.workspaceId, workspace);
   }
-  if (workspacePage) {
-    for (const workspace of workspacePage.data) {
-      workspacesMap.set(workspace.workspaceId, workspace);
+
+  let workspacesIncomplete = false;
+  let canImportLocalDirectory = false;
+
+  if (workspaceBinding) {
+    if (!firstWorkspacePage) {
+      workspacesIncomplete = true;
+    } else {
+      let page = firstWorkspacePage;
+      let pagesFetched = 0;
+      const seenCursors = new Set<string>();
+      for (;;) {
+        pagesFetched += 1;
+        if (page.canImportLocalDirectory === true) {
+          canImportLocalDirectory = true;
+        }
+        for (const workspace of page.data) {
+          workspacesMap.set(workspace.workspaceId, workspace);
+        }
+        if (page.defaultWorkspace) {
+          workspacesMap.set(
+            page.defaultWorkspace.workspaceId,
+            page.defaultWorkspace,
+          );
+        }
+        const nextCursor = page.nextCursor;
+        if (!nextCursor) break;
+        if (
+          pagesFetched >= MAX_WORKSPACE_PAGES ||
+          seenCursors.has(nextCursor)
+        ) {
+          workspacesIncomplete = true;
+          break;
+        }
+        seenCursors.add(nextCursor);
+        let nextPage: typeof page | undefined;
+        try {
+          nextPage = await workspaceBinding.list({
+            clientId,
+            limit: 50,
+            cursor: nextCursor,
+            signal,
+          });
+        } catch (error: unknown) {
+          if (isAbortError(error)) throw error;
+          workspacesIncomplete = true;
+          break;
+        }
+        throwIfAborted(signal);
+        if (!nextPage) {
+          workspacesIncomplete = true;
+          break;
+        }
+        page = nextPage;
+      }
     }
-    if (workspacePage.defaultWorkspace) {
-      workspacesMap.set(
-        workspacePage.defaultWorkspace.workspaceId,
-        workspacePage.defaultWorkspace,
-      );
-    }
+    if (workspacesIncomplete) partialWarnings.push('workspaces');
   }
+
   const workspaces = [...workspacesMap.values()];
-  const canImportLocalDirectory =
-    workspacePage?.canImportLocalDirectory === true;
+  const defaultCwdRelativeForWorkspace = (workspaceId: string): string =>
+    workspacesMap.get(workspaceId)?.defaultCwdRelative?.trim() || '.';
+  const sessionCwdRelative = (session: ManagedAgentSessionSummary): string =>
+    session.workspace?.cwdRelative?.trim() ||
+    (session.workspace?.workspaceId
+      ? defaultCwdRelativeForWorkspace(session.workspace.workspaceId)
+      : '.');
+  const optionKey = (workspaceId: string, cwdRelative: string) =>
+    `${workspaceId}\0${cwdRelative}`;
 
   const activeSessions = sessionPage.sessions.filter(
     (session) =>
@@ -873,8 +993,12 @@ export async function fetchManagedFleetSnapshot(
       .slice(0, Math.max(0, maxEnrichedSessions))
       .map((session) => session.sessionId),
   );
+  const unenrichedSessionIds = new Set(
+    activeSessions
+      .filter((session) => !enrichedIds.has(session.sessionId))
+      .map((session) => session.sessionId),
+  );
 
-  // Deduplicated workspace-level worktrees & git checkout options.
   const referencedWorkspaceIds = [
     ...new Set(
       activeSessions
@@ -882,9 +1006,32 @@ export async function fetchManagedFleetSnapshot(
         .filter((id): id is string => Boolean(id)),
     ),
   ];
+  const optionRequests = new Map<
+    string,
+    { workspaceId: string; cwdRelative: string }
+  >();
+  for (const workspaceId of referencedWorkspaceIds) {
+    const cwdRelative = defaultCwdRelativeForWorkspace(workspaceId);
+    optionRequests.set(optionKey(workspaceId, cwdRelative), {
+      workspaceId,
+      cwdRelative,
+    });
+  }
+  for (const session of activeSessions) {
+    const workspaceId = session.workspace?.workspaceId;
+    if (!workspaceId) continue;
+    const cwdRelative = sessionCwdRelative(session);
+    optionRequests.set(optionKey(workspaceId, cwdRelative), {
+      workspaceId,
+      cwdRelative,
+    });
+  }
 
   const worktreeBySessionId = new Map<string, ManagedSessionWorktree>();
-  const workspaceOptionsById = new Map<string, ManagedSessionWorktreeOptions>();
+  const workspaceOptionsByKey = new Map<
+    string,
+    ManagedSessionWorktreeOptions
+  >();
 
   if (provider.sessionWorktrees && referencedWorkspaceIds.length > 0) {
     const worktreesApi = provider.sessionWorktrees;
@@ -894,25 +1041,11 @@ export async function fetchManagedFleetSnapshot(
       concurrency,
       signal,
       async (workspaceId) => {
-        const workspace = workspacesMap.get(workspaceId);
-        const cwdRelative = workspace?.defaultCwdRelative || '.';
-        const [listRes, optionsRes] = await Promise.all([
-          worktreesApi
-            .list(workspaceId, { clientId, signal })
-            .catch((error: unknown) => {
-              if (isAbortError(error)) throw error;
-              worktreeWarned = true;
-              return undefined;
-            }),
-          worktreesApi
-            .options({ workspaceId, cwdRelative }, { clientId, signal })
-            .catch((error: unknown) => {
-              if (isAbortError(error)) throw error;
-              worktreeWarned = true;
-              return undefined;
-            }),
-        ]);
-        if (listRes) {
+        try {
+          const listRes = await worktreesApi.list(workspaceId, {
+            clientId,
+            signal,
+          });
           for (const wt of listRes.data) {
             if (
               wt.state !== 'removed' ||
@@ -921,9 +1054,29 @@ export async function fetchManagedFleetSnapshot(
               worktreeBySessionId.set(wt.sessionId, wt);
             }
           }
+        } catch (error: unknown) {
+          if (isAbortError(error)) throw error;
+          worktreeWarned = true;
         }
-        if (optionsRes) {
-          workspaceOptionsById.set(workspaceId, optionsRes);
+      },
+    );
+    await runBounded(
+      [...optionRequests.values()],
+      concurrency,
+      signal,
+      async (request) => {
+        try {
+          const optionsRes = await worktreesApi.options(request, {
+            clientId,
+            signal,
+          });
+          workspaceOptionsByKey.set(
+            optionKey(request.workspaceId, request.cwdRelative),
+            optionsRes,
+          );
+        } catch (error: unknown) {
+          if (isAbortError(error)) throw error;
+          worktreeWarned = true;
         }
       },
     );
@@ -931,19 +1084,30 @@ export async function fetchManagedFleetSnapshot(
   }
   throwIfAborted(signal);
 
+  const defaultOptionsById = new Map<string, ManagedSessionWorktreeOptions>();
+  for (const workspaceId of referencedWorkspaceIds) {
+    const optionsRes = workspaceOptionsByKey.get(
+      optionKey(workspaceId, defaultCwdRelativeForWorkspace(workspaceId)),
+    );
+    if (optionsRes) defaultOptionsById.set(workspaceId, optionsRes);
+  }
+
   // Optional fusion-mode read-only local git probe, deduplicated per candidate cwd
   // and invoked ONLY for uniquely candidate-matched local workspaces (zero GitHub API).
   const localGitByCwd = new Map<string, DaemonWorkspaceGitStatus>();
+  let localGitWarned = false;
   if (readLocalWorkspaceGit && localWorkspaces.length > 0) {
     const candidateCwds = new Set<string>();
     for (const workspaceId of referencedWorkspaceIds) {
       const workspace = workspacesMap.get(workspaceId);
       if (!workspace) continue;
-      const preMatch = resolveSharedLocalWorkspace({
+      const preMatch = findSharedLocalWorkspaceCandidate({
         workspace,
         allManagedWorkspaces: workspaces,
         localWorkspaces,
         canImportLocalDirectory,
+        managedWorkspaceSetComplete: !workspacesIncomplete,
+        managedWorktreeOptions: defaultOptionsById.get(workspaceId),
       });
       if (preMatch) candidateCwds.add(preMatch.cwd);
     }
@@ -951,18 +1115,23 @@ export async function fetchManagedFleetSnapshot(
       await runBounded([...candidateCwds], concurrency, signal, async (cwd) => {
         try {
           const gitStatus = await readLocalWorkspaceGit(cwd, signal);
-          if (gitStatus) localGitByCwd.set(cwd, gitStatus);
+          if (gitStatus) {
+            localGitByCwd.set(cwd, gitStatus);
+          } else {
+            localGitWarned = true;
+          }
         } catch (error: unknown) {
           if (isAbortError(error)) throw error;
-          // Read-only git enrichment is strictly optional.
+          localGitWarned = true;
         }
       });
     }
   }
+  if (localGitWarned) partialWarnings.push('localGit');
   throwIfAborted(signal);
 
-  // Session-level bounded enrichment: pending actions, sub-tasks/background tasks,
-  // and running tool activity.
+  // Pending approvals/questions are cheap and safety-critical, so they are
+  // fetched for every active session. Tasks and activity stay capped per refresh.
   const actionsBySessionId = new Map<string, ManagedAgentPendingAction[]>();
   const tasksBySessionId = new Map<string, ManagedTaskPage>();
   const activityBySessionId = new Map<
@@ -974,29 +1143,38 @@ export async function fetchManagedFleetSnapshot(
   let tasksWarned = false;
   let activityWarned = false;
 
+  const actionSessions = activeSessions.filter(
+    (session) =>
+      provider.actions &&
+      session.lifecycleStatus !== 'closed' &&
+      session.capabilities.actions === true,
+  );
+  const actionsApi = provider.actions;
+  if (actionsApi && actionSessions.length > 0) {
+    await runBounded(actionSessions, concurrency, signal, async (session) => {
+      try {
+        const pendingActions = await actionsApi.listPending(session.sessionId, {
+          clientId,
+          ...(session.capabilities.childAgents === true
+            ? { includeChildren: true }
+            : {}),
+          signal,
+        });
+        actionsBySessionId.set(session.sessionId, pendingActions);
+      } catch (error: unknown) {
+        if (isAbortError(error)) throw error;
+        actionsWarned = true;
+      }
+    });
+  }
+  throwIfAborted(signal);
+
   const sessionsToEnrich = activeSessions.filter((session) =>
     enrichedIds.has(session.sessionId),
   );
-
   await runBounded(sessionsToEnrich, concurrency, signal, async (session) => {
     const running = isManagedSessionRunning(session.phase);
-    const closed = session.lifecycleStatus === 'closed';
-    const [pendingActions, taskPage, activityPage] = await Promise.all([
-      provider.actions && !closed && session.capabilities.actions === true
-        ? provider.actions
-            .listPending(session.sessionId, {
-              clientId,
-              ...(session.capabilities.childAgents === true
-                ? { includeChildren: true }
-                : {}),
-              signal,
-            })
-            .catch((error: unknown) => {
-              if (isAbortError(error)) throw error;
-              actionsWarned = true;
-              return undefined;
-            })
-        : Promise.resolve(undefined),
+    const [taskPage, activityPage] = await Promise.all([
       provider.tasks && session.capabilities.tasks === true
         ? provider.tasks
             .list(session.sessionId, { clientId, limit: 50, signal })
@@ -1023,9 +1201,6 @@ export async function fetchManagedFleetSnapshot(
             })
         : Promise.resolve(undefined),
     ]);
-    if (pendingActions) {
-      actionsBySessionId.set(session.sessionId, pendingActions);
-    }
     if (taskPage) {
       tasksBySessionId.set(session.sessionId, taskPage);
     }
@@ -1039,17 +1214,51 @@ export async function fetchManagedFleetSnapshot(
   if (tasksWarned) partialWarnings.push('tasks');
   if (activityWarned) partialWarnings.push('activity');
 
+  const workspaceLabelFor = (session: ManagedAgentSessionSummary): string => {
+    const workspaceId = session.workspace?.workspaceId;
+    const workspace = workspaceId ? workspacesMap.get(workspaceId) : undefined;
+    return sanitizeSingleLine(workspace?.displayName, 80) || workspaceId || '';
+  };
+  const nowMs = Date.now();
+  const normalizedActionsBySessionId = new Map<
+    string,
+    ManagedFleetPendingItem[]
+  >();
+  const actionOwnerByActionId = new Map<string, string>();
+  for (const session of activeSessions) {
+    const normalized = normalizeManagedPendingActions(
+      session,
+      workspaceLabelFor(session),
+      actionsBySessionId.get(session.sessionId) ?? [],
+      nowMs,
+    );
+    normalizedActionsBySessionId.set(session.sessionId, normalized);
+    for (const action of normalized) {
+      const currentOwner = actionOwnerByActionId.get(action.actionId);
+      if (!currentOwner) {
+        actionOwnerByActionId.set(action.actionId, session.sessionId);
+        continue;
+      }
+      if (
+        currentOwner !== action.actionSessionId &&
+        session.sessionId === action.actionSessionId
+      ) {
+        actionOwnerByActionId.set(action.actionId, session.sessionId);
+      }
+    }
+  }
+
   const pendingQueue: ManagedFleetPendingItem[] = [];
   const corroboratedLocalCwdByWorkspaceId = new Map<string, string>();
   const items: ManagedFleetSessionItem[] = activeSessions.map((session) => {
     const workspaceId = session.workspace?.workspaceId;
     const workspace = workspaceId ? workspacesMap.get(workspaceId) : undefined;
-    const resolvedWorkspaceLabel =
-      sanitizeSingleLine(workspace?.displayName, 80) || workspaceId || '';
-    const normalizedActions = normalizeManagedPendingActions(
-      session,
-      resolvedWorkspaceLabel,
-      actionsBySessionId.get(session.sessionId) ?? [],
+    const resolvedWorkspaceLabel = workspaceLabelFor(session);
+    const normalizedActions = (
+      normalizedActionsBySessionId.get(session.sessionId) ?? []
+    ).filter(
+      (action) =>
+        actionOwnerByActionId.get(action.actionId) === session.sessionId,
     );
     const pendingApprovals = normalizedActions.filter(
       (item) => item.kind === 'approval',
@@ -1059,9 +1268,10 @@ export async function fetchManagedFleetSnapshot(
     );
     pendingQueue.push(...normalizedActions);
 
-    const tasks = summarizeManagedTasks(
-      tasksBySessionId.get(session.sessionId),
-    );
+    const taskPage = tasksBySessionId.get(session.sessionId);
+    const tasks = summarizeManagedTasks(taskPage);
+    const tasksUnknown =
+      session.capabilities.tasks === true && taskPage === undefined;
     const activity = summarizeManagedActivity(
       activityBySessionId.get(session.sessionId),
     );
@@ -1072,8 +1282,12 @@ export async function fetchManagedFleetSnapshot(
       tasks,
     );
 
+    const cwdRelative = sessionCwdRelative(session);
     const workspaceOptions = workspaceId
-      ? workspaceOptionsById.get(workspaceId)
+      ? workspaceOptionsByKey.get(optionKey(workspaceId, cwdRelative))
+      : undefined;
+    const workspaceDefaultOptions = workspaceId
+      ? defaultOptionsById.get(workspaceId)
       : undefined;
     const sharedLocalWorkspace = workspace
       ? resolveSharedLocalWorkspace({
@@ -1081,7 +1295,8 @@ export async function fetchManagedFleetSnapshot(
           allManagedWorkspaces: workspaces,
           localWorkspaces,
           canImportLocalDirectory,
-          managedWorktreeOptions: workspaceOptions,
+          managedWorkspaceSetComplete: !workspacesIncomplete,
+          managedWorktreeOptions: workspaceDefaultOptions,
           localGitByCwd,
         })
       : undefined;
@@ -1104,6 +1319,14 @@ export async function fetchManagedFleetSnapshot(
       localSessions,
     });
 
+    const recovery = session.recovery
+      ? {
+          state: session.recovery.state,
+          reasonCode: sanitizeSingleLine(session.recovery.reasonCode, 80) || '',
+          nextTurnAllowed: session.recovery.nextTurnAllowed,
+        }
+      : undefined;
+
     return {
       provider: 'managed',
       sessionId: session.sessionId,
@@ -1122,8 +1345,10 @@ export async function fetchManagedFleetSnapshot(
       pendingApprovals,
       pendingQuestions,
       tasks,
+      tasksUnknown,
       activity,
       git,
+      recovery,
       failureMessage:
         sanitizeSingleLine(session.failure?.message, 140) || undefined,
       isCurrent: Boolean(
@@ -1145,6 +1370,7 @@ export async function fetchManagedFleetSnapshot(
     corroboratedLocalCwdByWorkspaceId,
     canImportLocalDirectory,
     enrichedSessionCount: sessionsToEnrich.length,
+    unenrichedSessionIds,
     truncated: Boolean(sessionPage.nextCursor),
     partialWarnings,
   };

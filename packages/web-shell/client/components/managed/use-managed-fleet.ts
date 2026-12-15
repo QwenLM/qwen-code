@@ -48,7 +48,6 @@ export interface UseManagedFleetOptions {
     signal?: AbortSignal,
   ) => Promise<DaemonWorkspaceGitStatus | undefined>;
   readonly localGitReady?: boolean;
-  readonly enabled?: boolean;
 }
 
 export interface ManagedFleetState {
@@ -66,9 +65,8 @@ export function useManagedFleet({
   localSessions,
   readLocalWorkspaceGit,
   localGitReady = true,
-  enabled = true,
 }: UseManagedFleetOptions): ManagedFleetState {
-  const active = Boolean(provider && enabled);
+  const active = Boolean(provider);
   const [snapshot, setSnapshot] = useState<ManagedFleetSnapshot>(
     EMPTY_MANAGED_FLEET_SNAPSHOT,
   );
@@ -76,6 +74,8 @@ export function useManagedFleet({
   const [error, setError] = useState<Error | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+  const loadedRef = useRef(false);
   const latestOptionsRef = useRef({
     seededWorkspaces,
     currentSessionId,
@@ -92,11 +92,12 @@ export function useManagedFleet({
   };
 
   const reload = useCallback(async () => {
-    if (!provider || !enabled) return;
+    if (!provider) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setLoading(true);
+    inFlightRef.current = true;
+    if (!loadedRef.current) setLoading(true);
     try {
       const opts = latestOptionsRef.current;
       const next = await fetchManagedFleetSnapshot(provider, {
@@ -108,6 +109,7 @@ export function useManagedFleet({
         signal: controller.signal,
       });
       if (controller.signal.aborted || abortRef.current !== controller) return;
+      loadedRef.current = true;
       setSnapshot(next);
       setError(null);
     } catch (failure: unknown) {
@@ -120,16 +122,20 @@ export function useManagedFleet({
       }
       setError(failure instanceof Error ? failure : new Error(String(failure)));
     } finally {
-      if (!controller.signal.aborted && abortRef.current === controller) {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        inFlightRef.current = false;
         setLoading(false);
       }
     }
-  }, [provider, enabled]);
+  }, [provider]);
 
   useEffect(() => {
-    if (!provider || !enabled) {
+    if (!provider) {
       abortRef.current?.abort();
       abortRef.current = null;
+      inFlightRef.current = false;
+      loadedRef.current = false;
       setSnapshot(EMPTY_MANAGED_FLEET_SNAPSHOT);
       setLoading(false);
       setError(null);
@@ -140,8 +146,9 @@ export function useManagedFleet({
 
     const timer = window.setInterval(() => {
       if (
-        typeof document === 'undefined' ||
-        document.visibilityState === 'visible'
+        (typeof document === 'undefined' ||
+          document.visibilityState === 'visible') &&
+        !inFlightRef.current
       ) {
         void reload();
       }
@@ -151,8 +158,9 @@ export function useManagedFleet({
       window.clearInterval(timer);
       abortRef.current?.abort();
       abortRef.current = null;
+      inFlightRef.current = false;
     };
-  }, [provider, enabled, reload]);
+  }, [provider, reload]);
 
   // Only trigger a network refresh when the set of trusted local workspaces
   // changes (e.g., workspace registered/trusted after initial mount). Local PR
@@ -169,11 +177,11 @@ export function useManagedFleet({
   );
   const prevWorkspacesKeyRef = useRef(trustedLocalWorkspacesKey);
   useEffect(() => {
-    if (!provider || !enabled) return;
+    if (!provider) return;
     if (prevWorkspacesKeyRef.current === trustedLocalWorkspacesKey) return;
     prevWorkspacesKeyRef.current = trustedLocalWorkspacesKey;
     void reload();
-  }, [provider, enabled, trustedLocalWorkspacesKey, reload]);
+  }, [provider, trustedLocalWorkspacesKey, reload]);
 
   const projectedSnapshot = useMemo(
     () =>
@@ -232,15 +240,36 @@ export function useOverviewManagedFleet({
     },
     [onClearLocalSelection],
   );
+  const localGitFailedRef = useRef(false);
+  const [gitReadFailure, setGitReadFailure] = useState(false);
   const gatedReadGit = useCallback(
-    async (cwd: string) =>
-      daemonAvailable
-        ? (workspaceClient
-            ?.workspaceByCwd?.(cwd)
-            ?.workspaceGit?.({ wait: false }) ?? undefined)
-        : undefined,
+    async (cwd: string) => {
+      if (!daemonAvailable || localGitFailedRef.current) return undefined;
+      const gitReader = workspaceClient?.workspaceByCwd?.(cwd);
+      if (!gitReader?.workspaceGit) return undefined;
+      try {
+        return await gitReader.workspaceGit({ wait: false });
+      } catch {
+        localGitFailedRef.current = true;
+        setGitReadFailure(true);
+        return undefined;
+      }
+    },
     [daemonAvailable, workspaceClient],
   );
+  const workspaceListKey = useMemo(
+    () =>
+      (registeredWorkspaces ?? [])
+        .filter((item) => item.trusted)
+        .map((item) => item.cwd)
+        .sort()
+        .join('\u0000'),
+    [registeredWorkspaces],
+  );
+  useEffect(() => {
+    localGitFailedRef.current = false;
+    setGitReadFailure(false);
+  }, [workspaceListKey]);
   const fleet = useManagedFleet({
     provider,
     seededWorkspaces: managedFleet?.workspaces,
@@ -249,8 +278,13 @@ export function useOverviewManagedFleet({
     localSessions: localCards,
     readLocalWorkspaceGit: gatedReadGit,
     localGitReady: daemonAvailable,
-    enabled: Boolean(provider),
   });
+  const { reload: reloadFleet } = fleet;
+  const reload = useCallback(() => {
+    localGitFailedRef.current = false;
+    setGitReadFailure(false);
+    return reloadFleet();
+  }, [reloadFleet]);
   const searchedManaged = useMemo(
     () =>
       fleet.snapshot.sessions.filter((item) =>
@@ -276,7 +310,8 @@ export function useOverviewManagedFleet({
   return {
     enabled: Boolean(provider),
     fleet,
-    reload: fleet.reload,
+    reload,
+    gitReadFailure,
     providerFilter: activeProviderFilter,
     setProviderFilter: setFilter,
     managedCount: searchedManaged.length,

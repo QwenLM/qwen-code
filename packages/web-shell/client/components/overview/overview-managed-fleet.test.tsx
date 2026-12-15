@@ -135,7 +135,7 @@ function makeManagedProvider(options: {
             },
           ],
           hasMore: false,
-          activeChildCount: 1,
+          activeChildCount: 0,
         }
       : { data: [], hasMore: false },
   );
@@ -351,7 +351,7 @@ describe('SessionOverviewPanel Managed fleet integration', () => {
             inputRevision: 1,
             policyRevision: 'p1',
             createdAt: 1_700_000_020_000,
-            expiresAt: 1_700_000_090_000,
+            expiresAt: Date.now() + 300_000,
             options: [{ id: 'allow', label: 'Allow' }],
           },
         ],
@@ -467,5 +467,131 @@ describe('SessionOverviewPanel Managed fleet integration', () => {
     await flushPromises();
     expect(listSessions.mock.calls.length).toBeGreaterThan(beforeManagedCalls);
     expect(sessionsReload).toHaveBeenCalled();
+  });
+
+  it('hides the Local workspace funnel and Local load-failure notice while viewing Managed', async () => {
+    connectionState.workspaceCwd = undefined;
+    connectionState.capabilities = {
+      ...connectionState.capabilities,
+      workspaces: [
+        {
+          id: 'w-local',
+          cwd: '/home/dev/qwen-code',
+          displayName: 'qwen-code',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'w-other',
+          cwd: '/home/dev/other',
+          displayName: 'other',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    };
+    sessionsState.error = new Error('local sessions failed');
+    const { provider } = makeManagedProvider({
+      workspaces: [
+        {
+          workspaceId: 'ws-m1',
+          displayName: 'qwen-code',
+          state: 'active',
+          canCreateSession: true,
+        },
+      ],
+      sessions: [],
+    });
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionOverviewPanel
+            onOpenSession={vi.fn()}
+            managedFleet={{ provider, onOpenSession: vi.fn() }}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushPromises();
+
+    const funnelButton = () =>
+      Array.from(container.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('All workspaces'),
+      );
+    expect(funnelButton()).toBeDefined();
+    expect(container.textContent).toContain('local sessions failed');
+
+    const managedTab = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-fleet-provider-filter="managed"]',
+    );
+    act(() => {
+      managedTab?.click();
+    });
+    expect(funnelButton()).toBeUndefined();
+    expect(container.textContent).not.toContain('local sessions failed');
+  });
+
+  it('completes a Local rename without waiting on a hanging Managed refresh', async () => {
+    const { provider, listSessions } = makeManagedProvider({
+      workspaces: [
+        {
+          workspaceId: 'ws-m1',
+          displayName: 'qwen-code',
+          state: 'active',
+          canCreateSession: true,
+        },
+      ],
+      sessions: [],
+    });
+    listSessions
+      .mockResolvedValueOnce({ sessions: [] })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionOverviewPanel
+            onOpenSession={vi.fn()}
+            managedFleet={{ provider, onOpenSession: vi.fn() }}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushPromises();
+
+    const renameButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Rename"]',
+    );
+    expect(renameButton).not.toBeNull();
+    act(() => {
+      renameButton?.click();
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Rename: Local active task"]',
+    );
+    expect(input).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    act(() => {
+      setter?.call(input, 'Renamed');
+      input?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const currentInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Rename: Local active task"]',
+    );
+    const form = currentInput?.closest('form');
+    expect(form).not.toBeNull();
+    act(() => {
+      form?.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    await flushPromises();
+    expect(workspaceActions.renameSession).toHaveBeenCalledWith('Renamed');
+    expect(
+      container.querySelector<HTMLButtonElement>('button[aria-label="Rename"]')
+        ?.disabled,
+    ).toBe(false);
   });
 });

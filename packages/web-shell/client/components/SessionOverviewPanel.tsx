@@ -1077,12 +1077,9 @@ function SessionOverviewPanelInner({
         settle(reloadOther()),
         needsFullStatusReport ? settle(statusReload()) : Promise.resolve(),
         settle(reloadStandalone()),
-        managedEnabled ? settle(reloadManaged()) : Promise.resolve(),
       ]);
     },
     [
-      managedEnabled,
-      reloadManaged,
       needsFullStatusReport,
       reload,
       reloadOther,
@@ -1094,8 +1091,11 @@ function SessionOverviewPanelInner({
     if (refreshing) return;
     setActionError(null);
     setRefreshing(true);
-    void reloadData().finally(() => setRefreshing(false));
-  }, [refreshing, reloadData]);
+    void Promise.all([
+      reloadData(),
+      managedEnabled ? reloadManaged() : Promise.resolve(),
+    ]).finally(() => setRefreshing(false));
+  }, [managedEnabled, refreshing, reloadData, reloadManaged]);
 
   // Route each batch through its owning client: workspace-qualified routes
   // per secondary workspace, the standalone client routes for no-workspace
@@ -2599,7 +2599,7 @@ function SessionOverviewPanelInner({
           aria-label={t('sessionsOverview.searchPlaceholder')}
         />
       </div>
-      {workspaceOptions.length > 1 && (
+      {managed.providerFilter !== 'managed' && workspaceOptions.length > 1 && (
         <Popover
           open={workspaceFilterOpen}
           onOpenChange={setWorkspaceFilterOpen}
@@ -2786,7 +2786,7 @@ function SessionOverviewPanelInner({
           {actionError}
         </div>
       )}
-      {error && cards.length > 0 && (
+      {error && cards.length > 0 && managed.providerFilter !== 'managed' && (
         <div className={styles.notice} role="alert">
           {t('sessionsOverview.loadFailed')}: {error.message}
         </div>

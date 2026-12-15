@@ -94,14 +94,18 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
 
   await installMockDaemon(page, scenario, { baseURL });
 
-  // Track any GitHub PR endpoints — Managed fleet reuse must trigger ZERO extra GitHub calls.
-  await page.route('**/github/prs**', async (route) => {
-    githubPrRequests += 1;
-    await route.continue();
-  });
-  await page.route('**/github/pr/resolve**', async (route) => {
-    githubPrRequests += 1;
-    await route.continue();
+  // Track GitHub PR list requests and let them fall through to the mock daemon.
+  await page.route(`${baseURL}/**`, async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (
+      request.method() === 'GET' &&
+      (/^\/workspaces\/.+\/github\/prs\/?$/.test(pathname) ||
+        /^\/workspace\/github\/prs\/?$/.test(pathname))
+    ) {
+      githubPrRequests += 1;
+    }
+    await route.fallback();
   });
 
   const now = Date.now();
@@ -286,6 +290,7 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
     },
   ];
 
+  const unmatchedManagedPaths = new Set<string>();
   await page.route('**/api/agent/web-shell/v1/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace(
@@ -357,6 +362,17 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
               state: 'running',
               createdAt: now - 20_000,
               startedAt: now - 18_000,
+              artifactRefs: [],
+              actionCapabilities: ['cancel'],
+            },
+            {
+              taskId: 'task-child-100',
+              sessionId: WORKER_SESSION_ID,
+              childSessionId: 'ms-sub-100',
+              kind: 'child_agent',
+              state: 'running',
+              createdAt: now - 19_000,
+              startedAt: now - 17_000,
               artifactRefs: [],
               actionCapabilities: ['cancel'],
             },
@@ -452,19 +468,32 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
     if (path.endsWith('/user-messages/query')) {
       return respond({ paused: false, messages: [] });
     }
-    if (path === '/recovery/query') {
+    if (path === '/session-recovery/query') {
       return respond({
         state: 'ready',
+        reasonCode: 'ready',
         nextTurnAllowed: true,
         actions: { cancel: false, retry: false, recheck: false },
       });
     }
-    if (path === '/skills/query') return respond({ skills: [] });
-    if (path === '/mcp/query') return respond({ servers: [] });
-    if (path === '/side-queries/query')
+    if (path === '/session-skills/query') return respond({ skills: [] });
+    if (path === '/session-mcp/query') return respond({ servers: [] });
+    if (path === '/session-side-queries/list')
       return respond({ data: [], hasMore: false });
     if (path === '/artifacts/query')
       return respond({ data: [], hasMore: false });
+    if (path === '/session-stats/query') {
+      return respond({
+        schemaVersion: 1,
+        sessionId: String(body['sessionId'] ?? ''),
+        readRevision: null,
+        availability: 'not_recorded',
+        coverageReasons: [],
+        sourceSequence: null,
+        statistics: null,
+      });
+    }
+    unmatchedManagedPaths.add(path);
     return respond({ data: [], hasMore: false });
   });
 
@@ -476,17 +505,16 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
 
   return {
     getGithubPrRequests: () => githubPrRequests,
+    getUnmatchedManagedPaths: () => [...unmatchedManagedPaths],
   };
 }
 
-test('unifies Local and Managed fleet in Session Overview and routes pending approvals directly to Managed chat', async ({
+test('unifies Local and Managed fleet in Session Overview and routes pending approvals directly to Managed chat @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });
-  const { getGithubPrRequests } = await installFusionFleetScenario(
-    page,
-    testInfo,
-  );
+  const { getGithubPrRequests, getUnmatchedManagedPaths } =
+    await installFusionFleetScenario(page, testInfo);
 
   const panel = page.locator('[data-web-shell-session-panel]');
   await expect(
@@ -538,10 +566,10 @@ test('unifies Local and Managed fleet in Session Overview and routes pending app
   ).toContainText('#20688');
   await expect(
     workerRow.locator('[data-web-shell-managed-task-pill="child_agent"]'),
-  ).toContainText('2 sub-agents');
+  ).toContainText('2 Child Agents');
   await expect(
     workerRow.locator('[data-web-shell-managed-task-pill="background_shell"]'),
-  ).toContainText('1 shell');
+  ).toContainText('1 Background Shell');
   await expect(
     workerRow.locator('[data-web-shell-managed-running-tool]'),
   ).toContainText('Running: run_shell_command');
@@ -611,4 +639,7 @@ test('unifies Local and Managed fleet in Session Overview and routes pending app
     .getByRole('button', { name: 'Local PR monitor', exact: true })
     .click();
   await expect(page.locator('[data-testid="managed-home"]')).toBeHidden();
+
+  expect(getGithubPrRequests()).toBe(0);
+  expect(getUnmatchedManagedPaths()).toEqual([]);
 });

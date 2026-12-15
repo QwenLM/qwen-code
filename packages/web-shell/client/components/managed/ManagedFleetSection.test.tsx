@@ -95,6 +95,7 @@ const sampleSession: ManagedFleetSessionItem = {
   createdAt: Date.now() - 60_000,
   pendingApprovals: samplePending,
   pendingQuestions: [],
+  tasksUnknown: false,
   tasks: {
     ...EMPTY_MANAGED_TASK_BREAKDOWN,
     total: 2,
@@ -331,10 +332,442 @@ describe('ManagedFleetSection components', () => {
     expect(container.textContent).toContain('本地');
     expect(container.textContent).toContain('托管');
     expect(container.textContent).toContain('前往处理');
-    expect(container.textContent).toContain('1 个子代理');
-    expect(container.textContent).toContain('1 个后台命令');
+    expect(container.textContent).toContain('1 个子 Agent');
+    expect(container.textContent).toContain('1 个后台 Shell');
     expect(container.textContent).toContain('2 处未提交');
     expect(container.textContent).not.toContain('sessionsOverview.fleet.');
+  });
+
+  it('renders localized partial-warning labels instead of raw tokens', () => {
+    const fleet: ManagedFleetState = {
+      snapshot: {
+        ...EMPTY_MANAGED_FLEET_SNAPSHOT,
+        sessions: [sampleSession],
+        partialWarnings: ['worktrees', 'localGit'],
+      },
+      loading: false,
+      error: null,
+      reload: vi.fn(async () => undefined),
+    };
+    renderWithProviders(
+      <ManagedFleetSection
+        fleet={fleet}
+        statusFilter="all"
+        searchQuery=""
+        showSectionHeader={false}
+        onOpenSession={vi.fn()}
+      />,
+      'zh-CN',
+    );
+    const warning = container.querySelector(
+      '[data-web-shell-managed-partial-warning]',
+    );
+    expect(warning?.textContent).toContain('工作树状态');
+    expect(warning?.textContent).toContain('共享本地 Git');
+    expect(warning?.textContent).not.toContain('worktrees');
+    expect(warning?.textContent).not.toContain('localGit');
+  });
+
+  it('shows only the error notice (not empty state) when loading failed with no sessions and retries on click', () => {
+    const reload = vi.fn(async () => undefined);
+    const fleet: ManagedFleetState = {
+      snapshot: EMPTY_MANAGED_FLEET_SNAPSHOT,
+      loading: false,
+      error: new Error('boom'),
+      reload,
+    };
+    renderWithProviders(
+      <ManagedFleetSection
+        fleet={fleet}
+        statusFilter="all"
+        searchQuery=""
+        showSectionHeader={false}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(
+      container.querySelector('[data-web-shell-managed-error]')?.textContent,
+    ).toContain('boom');
+    expect(
+      container.querySelector('[data-web-shell-managed-empty]'),
+    ).toBeNull();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-managed-error] button',
+        )
+        ?.click();
+    });
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies search and status filters to Managed rows and renders empty/loading/truncated states', () => {
+    const errorSession: ManagedFleetSessionItem = {
+      ...sampleSession,
+      sessionId: 'ms-error-2',
+      title: 'Managed failure case',
+      status: 'error',
+      pendingApprovals: [],
+      pendingQuestions: [],
+      tasks: EMPTY_MANAGED_TASK_BREAKDOWN,
+      activity: undefined,
+      git: undefined,
+      isCurrent: false,
+    };
+    const fleet: ManagedFleetState = {
+      snapshot: {
+        ...EMPTY_MANAGED_FLEET_SNAPSHOT,
+        sessions: [sampleSession, errorSession],
+        truncated: true,
+      },
+      loading: false,
+      error: null,
+      reload: vi.fn(async () => undefined),
+    };
+    renderWithProviders(
+      <ManagedFleetSection
+        fleet={fleet}
+        statusFilter="attention"
+        searchQuery="failure"
+        showSectionHeader={false}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-fleet-row="ms-error-2"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-fleet-row="ms-owner-1"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-managed-truncated]')
+        ?.textContent,
+    ).toContain('2');
+
+    renderWithProviders(
+      <ManagedFleetSection
+        fleet={{
+          ...fleet,
+          loading: true,
+          snapshot: EMPTY_MANAGED_FLEET_SNAPSHOT,
+        }}
+        statusFilter="all"
+        searchQuery=""
+        showSectionHeader={false}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(
+      container.querySelector('[data-web-shell-managed-loading]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-managed-empty]'),
+    ).toBeNull();
+
+    renderWithProviders(
+      <ManagedFleetSection
+        fleet={{
+          ...fleet,
+          snapshot: {
+            ...EMPTY_MANAGED_FLEET_SNAPSHOT,
+            sessions: [sampleSession],
+          },
+        }}
+        statusFilter="all"
+        searchQuery="does-not-exist"
+        showSectionHeader={false}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(
+      container.querySelector('[data-web-shell-managed-empty]')?.textContent,
+    ).toContain('No Managed sessions match');
+  });
+
+  it('routes row open clicks, child task navigation, and shows task preview overflow', () => {
+    const onOpenSession = vi.fn();
+    const manyTasks = Array.from({ length: 6 }, (_, index) => ({
+      taskId: `task-${index}`,
+      kind: 'background_shell' as const,
+      state: 'running',
+      updatedAt: Date.now() - index * 1_000,
+    }));
+    const expandedSession: ManagedFleetSessionItem = {
+      ...sampleSession,
+      tasks: {
+        ...EMPTY_MANAGED_TASK_BREAKDOWN,
+        total: 30,
+        activeTotal: 30,
+        backgroundShells: 30,
+        items: manyTasks.map((task, index) =>
+          index === 0 ? { ...task, childSessionId: 'child-99' } : task,
+        ),
+      },
+    };
+    const fleet: ManagedFleetState = {
+      snapshot: {
+        ...EMPTY_MANAGED_FLEET_SNAPSHOT,
+        sessions: [expandedSession],
+      },
+      loading: false,
+      error: null,
+      reload: vi.fn(async () => undefined),
+    };
+    renderWithProviders(
+      <ManagedFleetSection
+        fleet={fleet}
+        statusFilter="all"
+        searchQuery=""
+        showSectionHeader={false}
+        onOpenSession={onOpenSession}
+      />,
+    );
+    const openBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-managed-open="ms-owner-1"]',
+    );
+    act(() => {
+      openBtn?.click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('ms-owner-1', 'ws-1');
+
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-managed-tasks-toggle="ms-owner-1"]',
+    );
+    expect(toggle?.textContent).toContain('Show tasks (30)');
+    act(() => {
+      toggle?.click();
+    });
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-tasks-more="ms-owner-1"]',
+      )?.textContent,
+    ).toContain('24');
+    const childBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-managed-task-open-child="child-99"]',
+    );
+    expect(childBtn).not.toBeNull();
+    act(() => {
+      childBtn?.click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('child-99', 'ws-1');
+  });
+
+  it('shows distinct accessible names for Managed tab attention and Respond buttons', () => {
+    const secondPending: ManagedFleetPendingItem = {
+      ...samplePending[0]!,
+      actionId: 'act-2',
+      ownerSessionId: 'ms-owner-2',
+      sessionTitle: 'Second managed release',
+    };
+    renderWithProviders(
+      <>
+        <ManagedFleetProviderTabs
+          value="all"
+          onChange={vi.fn()}
+          localCount={1}
+          managedCount={2}
+          managedAttentionCount={2}
+        />
+        <ManagedFleetPendingQueue
+          items={[samplePending[0]!, secondPending]}
+          searchQuery=""
+          statusFilter="all"
+          onOpenSession={vi.fn()}
+        />
+      </>,
+    );
+    const managedTab = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-fleet-provider-filter="managed"]',
+    );
+    expect(managedTab?.textContent).toContain('2 needing attention');
+    const respondButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-managed-pending-open]',
+      ),
+    );
+    expect(
+      respondButtons.map((button) => button.getAttribute('aria-label')),
+    ).toEqual([
+      'Respond: Managed release build',
+      'Respond: Second managed release',
+    ]);
+  });
+
+  it('marks unenriched sessions, renders recovery reasons, and suppresses Stopping on settled tasks', () => {
+    const enriched: ManagedFleetSessionItem = {
+      ...sampleSession,
+      tasksUnknown: true,
+      recovery: {
+        state: 'operator_required',
+        reasonCode: 'recovery_evidence_unavailable',
+        nextTurnAllowed: false,
+      },
+      git: {
+        branch: 'feat/wt-clean',
+        source: 'workspace',
+        sharedLocalWorkspaceLabel: 'qwen-code',
+        sharedLocalDirtyCount: 1,
+        readOnlyPrs: [],
+        hasPrNeedsAction: false,
+        hasPrMergedPendingCleanup: false,
+      },
+      tasks: {
+        total: 1,
+        activeTotal: 0,
+        failedCount: 0,
+        childAgents: 0,
+        backgroundShells: 0,
+        monitors: 0,
+        workflows: 0,
+        automationRuns: 1,
+        channelDeliveries: 1,
+        other: 0,
+        items: [
+          {
+            taskId: 'task-done',
+            kind: 'background_shell',
+            state: 'completed',
+            stopRequested: true,
+            updatedAt: Date.now() - 1_000,
+          },
+        ],
+      },
+    };
+    const fleet: ManagedFleetState = {
+      snapshot: {
+        ...EMPTY_MANAGED_FLEET_SNAPSHOT,
+        sessions: [enriched],
+        enrichedSessionCount: 0,
+        unenrichedSessionIds: new Set(['ms-owner-1']),
+      },
+      loading: false,
+      error: null,
+      reload: vi.fn(async () => undefined),
+    };
+    renderWithProviders(
+      <>
+        <ManagedFleetPendingQueue
+          items={[]}
+          searchQuery=""
+          statusFilter="all"
+          onOpenSession={vi.fn()}
+        />
+        <ManagedFleetSection
+          fleet={fleet}
+          statusFilter="all"
+          searchQuery=""
+          showSectionHeader={false}
+          onOpenSession={vi.fn()}
+        />
+      </>,
+      'zh-CN',
+    );
+    expect(
+      container.querySelector('[data-web-shell-managed-enrichment-notice]')
+        ?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-web-shell-managed-tasks-unknown]')
+        ?.textContent,
+    ).toContain('任务未检查');
+    const recoveryPill = container.querySelector(
+      '[data-web-shell-managed-recovery="operator_required"]',
+    );
+    expect(recoveryPill?.textContent?.trim()).toBeTruthy();
+    expect(
+      recoveryPill?.getAttribute('data-web-shell-managed-recovery-reason'),
+    ).toBe('recovery_evidence_unavailable');
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-task-pill="automation_run"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-task-pill="channel_delivery"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-managed-shared-git]')
+        ?.textContent,
+    ).toContain('qwen-code');
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-managed-tasks-toggle="ms-owner-1"]',
+        )
+        ?.click();
+    });
+    const drawer = container.querySelector(
+      '[data-web-shell-managed-tasks-drawer="ms-owner-1"]',
+    );
+    expect(drawer?.textContent).not.toContain('Stopping');
+  });
+
+  it('renders reused read-only PRs without creating Managed-scoped attention ack records', () => {
+    window.localStorage.clear();
+    const observedAt = new Date(Date.now() - 5_000).toISOString();
+    const prSession: ManagedFleetSessionItem = {
+      ...sampleSession,
+      sessionId: 'ms-ephemeral-42',
+      pendingApprovals: [],
+      pendingQuestions: [],
+      tasks: EMPTY_MANAGED_TASK_BREAKDOWN,
+      git: {
+        branch: 'feat/managed-fleet-parity',
+        source: 'workspace',
+        sharedLocalWorkspaceLabel: 'qwen-code',
+        sharedLocalDirtyCount: 1,
+        readOnlyPrs: [
+          {
+            number: 20688,
+            url: 'https://github.com/QwenLM/qwen-code/pull/20688',
+            state: 'open',
+            activity: {
+              observedAt,
+              checks: 'failing',
+              failingChecksTotal: 1,
+              latestComment: {
+                id: 'comment-1',
+                author: 'reviewer',
+                body: 'Please check this',
+                createdAt: new Date(Date.now() + 1_000).toISOString(),
+              },
+            },
+          },
+        ],
+        hasPrNeedsAction: true,
+        hasPrMergedPendingCleanup: false,
+      },
+    };
+    const fleet: ManagedFleetState = {
+      snapshot: {
+        ...EMPTY_MANAGED_FLEET_SNAPSHOT,
+        sessions: [prSession],
+      },
+      loading: false,
+      error: null,
+      reload: vi.fn(async () => undefined),
+    };
+    renderWithProviders(
+      <ManagedFleetSection
+        fleet={fleet}
+        statusFilter="all"
+        searchQuery=""
+        showSectionHeader={false}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(
+      container.querySelector('[data-web-shell-managed-readonly-pr]'),
+    ).not.toBeNull();
+    expect(
+      window.localStorage.getItem('qwen.webShell.prAttentionAck.v1'),
+    ).toBeNull();
   });
 
   it('omits empty signal strip for isolated worktree rows and tolerates non-finite timestamps', () => {

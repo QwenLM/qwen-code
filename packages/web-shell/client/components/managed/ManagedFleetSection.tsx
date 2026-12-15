@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { isTerminalTaskStatus } from '../../tasks-core/task-status';
 import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { Badge } from '../ui/badge';
@@ -46,8 +47,78 @@ import {
   type ManagedFleetSessionItem,
   type ManagedFleetTaskPreview,
 } from './managed-fleet-adapter';
+import { useManagedRecoveryText } from './managed-recovery-messages';
 import type { ManagedFleetState } from './use-managed-fleet';
 import styles from './ManagedFleetSection.module.css';
+import panelStyles from '../SessionOverviewPanel.module.css';
+
+const pillTone = {
+  info: panelStyles.progressPillInfo,
+  warning: panelStyles.progressPillWarning,
+  error: panelStyles.progressPillError,
+  success: panelStyles.progressPillSuccess,
+  muted: panelStyles.progressPillMuted,
+} as const;
+
+const pillClass = (tone: keyof typeof pillTone): string =>
+  `${panelStyles.progressPill} ${pillTone[tone]}`;
+
+const noticeClass = `${panelStyles.notice} ${styles.noticeLayout}`;
+const emptyClass = `${panelStyles.empty} ${styles.emptyBox}`;
+
+const PARTIAL_WARNING_KEYS: Readonly<Record<string, string>> = {
+  workspaces: 'sessionsOverview.fleet.partialSignal.workspaces',
+  worktrees: 'sessionsOverview.fleet.partialSignal.worktrees',
+  actions: 'sessionsOverview.fleet.partialSignal.actions',
+  tasks: 'sessionsOverview.fleet.partialSignal.tasks',
+  activity: 'sessionsOverview.fleet.partialSignal.activity',
+  localGit: 'sessionsOverview.fleet.partialSignal.localGit',
+};
+
+type RecoveryState = NonNullable<ManagedFleetSessionItem['recovery']>['state'];
+
+function recoveryMessageKeys(state: RecoveryState): {
+  label:
+    | 'managed.recovery.state.recovering'
+    | 'managed.recovery.state.awaiting_evidence'
+    | 'managed.recovery.state.cleanup_pending'
+    | 'managed.recovery.state.ready'
+    | 'managed.recovery.state.operator_required';
+  detail:
+    | 'managed.recovery.explanation.recovering'
+    | 'managed.recovery.explanation.awaiting_evidence'
+    | 'managed.recovery.explanation.cleanup_pending'
+    | 'managed.recovery.explanation.ready'
+    | 'managed.recovery.explanation.operator_required';
+} {
+  switch (state) {
+    case 'recovering':
+      return {
+        label: 'managed.recovery.state.recovering',
+        detail: 'managed.recovery.explanation.recovering',
+      };
+    case 'awaiting_evidence':
+      return {
+        label: 'managed.recovery.state.awaiting_evidence',
+        detail: 'managed.recovery.explanation.awaiting_evidence',
+      };
+    case 'cleanup_pending':
+      return {
+        label: 'managed.recovery.state.cleanup_pending',
+        detail: 'managed.recovery.explanation.cleanup_pending',
+      };
+    case 'ready':
+      return {
+        label: 'managed.recovery.state.ready',
+        detail: 'managed.recovery.explanation.ready',
+      };
+    case 'operator_required':
+      return {
+        label: 'managed.recovery.state.operator_required',
+        detail: 'managed.recovery.explanation.operator_required',
+      };
+  }
+}
 
 const KNOWN_TASK_KINDS = new Set<ManagedFleetTaskPreview['kind']>([
   'child_agent',
@@ -136,7 +207,7 @@ export const ManagedFleetProviderTabs = React.forwardRef<
   return (
     <div
       ref={ref}
-      className={`${styles.providerBar} ${styles.touchControls}`}
+      className={`${styles.providerBar} ${panelStyles.touchControlBar}`}
       role="group"
       aria-label={t('sessionsOverview.fleet.providerFilterLabel')}
       data-web-shell-fleet-provider-tabs
@@ -158,12 +229,20 @@ export const ManagedFleetProviderTabs = React.forwardRef<
             {counts[filter]}
           </span>
           {filter === 'managed' && managedAttentionCount > 0 && (
-            <span
-              className={styles.providerAttentionDot}
-              data-web-shell-fleet-managed-attention-count
-            >
-              {managedAttentionCount}
-            </span>
+            <>
+              <span
+                className={styles.providerAttentionDot}
+                aria-hidden="true"
+                data-web-shell-fleet-managed-attention-count
+              >
+                {managedAttentionCount}
+              </span>
+              <span className="sr-only">
+                {t('sessionsOverview.fleet.attentionCountLabel', {
+                  count: managedAttentionCount,
+                })}
+              </span>
+            </>
           )}
         </Button>
       ))}
@@ -256,7 +335,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
   return (
     <section
       ref={ref}
-      className={`${styles.pendingQueue} ${styles.touchControls}`}
+      className={`${styles.pendingQueue} ${panelStyles.touchControlBar}`}
       aria-label={t('sessionsOverview.fleet.pendingQueueTitle', {
         count: visible.length,
       })}
@@ -287,7 +366,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
                 >
                   {t('sessionsOverview.fleet.providerBadge.managed')}
                 </Badge>
-                <Badge variant="outline" className={styles.pillWarning}>
+                <Badge variant="outline" className={pillTone.warning}>
                   {item.kind === 'question' ? (
                     <HelpCircleIcon className="size-3" aria-hidden="true" />
                   ) : (
@@ -322,6 +401,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
               size="sm"
               variant="secondary"
               disabled={!onOpenSession}
+              aria-label={`${t('sessionsOverview.fleet.respondAction')}: ${item.sessionTitle}`}
               data-web-shell-managed-pending-open={item.ownerSessionId}
               onClick={() =>
                 onOpenSession?.(item.ownerSessionId, item.workspaceId)
@@ -359,7 +439,7 @@ function ManagedStatusIndicator({
       title={label}
     >
       {status === 'running' && (
-        <span className={styles.spinner} aria-hidden="true" />
+        <span className={panelStyles.loading} aria-hidden="true" />
       )}
       {status === 'needsApproval' && (
         <ShieldAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -387,6 +467,10 @@ function ManagedFleetSessionRow({
   readonly onOpenSession?: (sessionId: string, workspaceId?: string) => void;
 }) {
   const { t } = useI18n();
+  const recoveryText = useManagedRecoveryText();
+  const recoveryKeys = item.recovery
+    ? recoveryMessageKeys(item.recovery.state)
+    : undefined;
   const hasAttention =
     item.pendingApprovals.length > 0 || item.pendingQuestions.length > 0;
   const git = item.git;
@@ -413,9 +497,12 @@ function ManagedFleetSessionRow({
     item.tasks.backgroundShells > 0 ||
     item.tasks.monitors > 0 ||
     item.tasks.workflows > 0 ||
+    item.tasks.automationRuns > 0 ||
+    item.tasks.channelDeliveries > 0 ||
     item.tasks.other > 0 ||
     item.tasks.failedCount > 0 ||
     item.tasks.items.length > 0 ||
+    item.tasksUnknown ||
     Boolean(item.activity?.latestToolName) ||
     showSharedGit ||
     (git?.readOnlyPrs.length ?? 0) > 0 ||
@@ -423,7 +510,7 @@ function ManagedFleetSessionRow({
 
   return (
     <div
-      className={`${styles.fleetRow} ${styles.touchControls}`}
+      className={`${styles.fleetRow} ${panelStyles.touchControlBar}`}
       data-web-shell-managed-fleet-row={item.sessionId}
       data-web-shell-fleet-provider="managed"
     >
@@ -451,7 +538,7 @@ function ManagedFleetSessionRow({
             {item.isCurrent && (
               <Badge
                 variant="secondary"
-                className={styles.pillSuccess}
+                className={pillTone.success}
                 data-web-shell-managed-current
               >
                 {t('sessionsOverview.current')}
@@ -499,8 +586,8 @@ function ManagedFleetSessionRow({
                 className={
                   git?.worktreeState === 'failed' ||
                   git?.worktreeState === 'blocked'
-                    ? styles.pillError
-                    : styles.pillMuted
+                    ? pillTone.error
+                    : pillTone.muted
                 }
                 data-web-shell-managed-worktree-state={git?.worktreeState}
               >
@@ -511,6 +598,17 @@ function ManagedFleetSessionRow({
         </div>
 
         <div className={styles.fleetRowRight}>
+          {item.recovery && recoveryKeys && (
+            <Badge
+              variant="outline"
+              className={pillTone.warning}
+              data-web-shell-managed-recovery={item.recovery.state}
+              data-web-shell-managed-recovery-reason={item.recovery.reasonCode}
+              title={`${recoveryText(recoveryKeys.detail)}${item.recovery.reasonCode ? ` (${item.recovery.reasonCode})` : ''}`}
+            >
+              {recoveryText(recoveryKeys.label)}
+            </Badge>
+          )}
           <ManagedStatusIndicator status={item.status} />
           <span
             className="text-xs text-muted-foreground tabular-nums whitespace-nowrap"
@@ -523,6 +621,11 @@ function ManagedFleetSessionRow({
             size="sm"
             variant={hasAttention ? 'secondary' : 'outline'}
             disabled={!onOpenSession}
+            aria-label={`${t(
+              hasAttention
+                ? 'sessionsOverview.fleet.respondAction'
+                : 'sessionsOverview.fleet.openAction',
+            )}: ${item.title}`}
             data-web-shell-managed-open={item.sessionId}
             onClick={() => onOpenSession?.(item.sessionId, item.workspaceId)}
           >
@@ -542,7 +645,7 @@ function ManagedFleetSessionRow({
         >
           {item.tasks.childAgents > 0 && (
             <span
-              className={`${styles.pill} ${styles.pillInfo}`}
+              className={pillClass('info')}
               data-web-shell-managed-task-pill="child_agent"
             >
               <BotIcon className="size-3" aria-hidden="true" />
@@ -553,7 +656,7 @@ function ManagedFleetSessionRow({
           )}
           {item.tasks.backgroundShells > 0 && (
             <span
-              className={`${styles.pill} ${styles.pillInfo}`}
+              className={pillClass('info')}
               data-web-shell-managed-task-pill="background_shell"
             >
               <TerminalIcon className="size-3" aria-hidden="true" />
@@ -564,7 +667,7 @@ function ManagedFleetSessionRow({
           )}
           {item.tasks.monitors > 0 && (
             <span
-              className={`${styles.pill} ${styles.pillInfo}`}
+              className={pillClass('info')}
               data-web-shell-managed-task-pill="monitor"
             >
               <ActivityIcon className="size-3" aria-hidden="true" />
@@ -575,7 +678,7 @@ function ManagedFleetSessionRow({
           )}
           {item.tasks.workflows > 0 && (
             <span
-              className={`${styles.pill} ${styles.pillInfo}`}
+              className={pillClass('info')}
               data-web-shell-managed-task-pill="workflow"
             >
               <LayersIcon className="size-3" aria-hidden="true" />
@@ -584,9 +687,31 @@ function ManagedFleetSessionRow({
               })}
             </span>
           )}
+          {item.tasks.automationRuns > 0 && (
+            <span
+              className={pillClass('info')}
+              data-web-shell-managed-task-pill="automation_run"
+            >
+              <LayersIcon className="size-3" aria-hidden="true" />
+              {t('sessionsOverview.fleet.tasks.automationRuns', {
+                count: item.tasks.automationRuns,
+              })}
+            </span>
+          )}
+          {item.tasks.channelDeliveries > 0 && (
+            <span
+              className={pillClass('info')}
+              data-web-shell-managed-task-pill="channel_delivery"
+            >
+              <LayersIcon className="size-3" aria-hidden="true" />
+              {t('sessionsOverview.fleet.tasks.channelDeliveries', {
+                count: item.tasks.channelDeliveries,
+              })}
+            </span>
+          )}
           {item.tasks.other > 0 && (
             <span
-              className={`${styles.pill} ${styles.pillMuted}`}
+              className={pillClass('muted')}
               data-web-shell-managed-task-pill="other"
             >
               {t('sessionsOverview.fleet.tasks.other', {
@@ -596,7 +721,7 @@ function ManagedFleetSessionRow({
           )}
           {item.tasks.failedCount > 0 && (
             <span
-              className={`${styles.pill} ${styles.pillError}`}
+              className={pillClass('error')}
               data-web-shell-managed-task-pill="failed"
             >
               <AlertCircleIcon className="size-3" aria-hidden="true" />
@@ -605,9 +730,17 @@ function ManagedFleetSessionRow({
               })}
             </span>
           )}
+          {item.tasksUnknown && (
+            <span
+              className={pillClass('warning')}
+              data-web-shell-managed-tasks-unknown
+            >
+              {t('sessionsOverview.fleet.tasksUnknown')}
+            </span>
+          )}
           {item.activity?.latestToolName && (
             <span
-              className={`${styles.pill} ${styles.pillMuted}`}
+              className={pillClass('muted')}
               data-web-shell-managed-running-tool
             >
               <WrenchIcon className="size-3" aria-hidden="true" />
@@ -620,8 +753,9 @@ function ManagedFleetSessionRow({
             <Tooltip>
               <TooltipTrigger asChild>
                 <span
-                  className={`${styles.pill} ${styles.pillMuted}`}
+                  className={pillClass('muted')}
                   data-web-shell-managed-shared-git
+                  title={`${t('sessionsOverview.fleet.sharedGitBadge')} · ${git.sharedLocalWorkspaceLabel}`}
                 >
                   <FolderGit2Icon className="size-3" aria-hidden="true" />
                   {git.sharedLocalDirtyCount !== undefined &&
@@ -651,10 +785,14 @@ function ManagedFleetSessionRow({
                     !(git.sharedLocalBehind ?? 0) && (
                       <span>{t('sessionsOverview.fleet.sharedGitBadge')}</span>
                     )}
+                  <span className="text-muted-foreground">
+                    · {git.sharedLocalWorkspaceLabel}
+                  </span>
                 </span>
               </TooltipTrigger>
               <TooltipContent>
-                {t('sessionsOverview.fleet.sharedGitBadge')}
+                {t('sessionsOverview.fleet.sharedGitBadge')} ·{' '}
+                {git.sharedLocalWorkspaceLabel}
               </TooltipContent>
             </Tooltip>
           )}
@@ -664,22 +802,19 @@ function ManagedFleetSessionRow({
               title={t('sessionsOverview.fleet.readOnlyPrHint')}
               data-web-shell-managed-readonly-pr
             >
-              <SessionPrBadge
-                prs={[...git.readOnlyPrs]}
-                sessionId={item.sessionId}
-              />
+              <SessionPrBadge prs={[...git.readOnlyPrs]} />
             </span>
           )}
           {item.failureMessage && (
             <span
-              className={`${styles.pill} ${styles.pillError}`}
+              className={pillClass('error')}
               title={item.failureMessage}
               data-web-shell-managed-failure
             >
               {item.failureMessage}
             </span>
           )}
-          {item.tasks.items.length > 0 && (
+          {item.tasks.total > 0 && (
             <Button
               type="button"
               size="xs"
@@ -696,14 +831,14 @@ function ManagedFleetSessionRow({
               {expanded
                 ? t('sessionsOverview.fleet.tasks.collapse')
                 : t('sessionsOverview.fleet.tasks.expand', {
-                    count: item.tasks.items.length,
+                    count: item.tasks.total,
                   })}
             </Button>
           )}
         </div>
       )}
 
-      {expanded && item.tasks.items.length > 0 && (
+      {expanded && item.tasks.total > 0 && (
         <div
           className={styles.taskDrawer}
           data-web-shell-managed-tasks-drawer={item.sessionId}
@@ -722,10 +857,27 @@ function ManagedFleetSessionRow({
                   status={task.state}
                   label={taskStateLabel(t, task.state)}
                 />
-                {task.stopRequested && (
+                {task.stopRequested && !isTerminalTaskStatus(task.state) && (
                   <Badge variant="outline">
                     {t('sessionsOverview.fleet.tasks.stopRequested')}
                   </Badge>
+                )}
+                {task.childSessionId && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-label={`${t('sessionsOverview.fleet.tasks.openChild')}: ${task.childSessionId}`}
+                    data-web-shell-managed-task-open-child={task.childSessionId}
+                    onClick={() => {
+                      const childSessionId = task.childSessionId;
+                      if (childSessionId) {
+                        onOpenSession?.(childSessionId, item.workspaceId);
+                      }
+                    }}
+                  >
+                    {t('sessionsOverview.fleet.tasks.openChild')}
+                  </Button>
                 )}
                 <span className="font-mono text-muted-foreground">
                   {task.taskId}
@@ -736,6 +888,16 @@ function ManagedFleetSessionRow({
               </span>
             </div>
           ))}
+          {item.tasks.total > item.tasks.items.length && (
+            <span
+              className={styles.taskDrawerRow}
+              data-web-shell-managed-tasks-more={item.sessionId}
+            >
+              {t('sessionsOverview.fleet.tasks.more', {
+                count: item.tasks.total - item.tasks.items.length,
+              })}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -780,6 +942,15 @@ export const ManagedFleetSection = React.forwardRef<
       ),
     [fleet.snapshot.sessions, searchQuery, statusFilter],
   );
+  const warningDetails = React.useMemo(
+    () =>
+      fleet.snapshot.partialWarnings
+        .map((token) => PARTIAL_WARNING_KEYS[token])
+        .filter((key): key is string => Boolean(key))
+        .map((key) => t(key))
+        .join(', '),
+    [fleet.snapshot.partialWarnings, t],
+  );
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -798,7 +969,7 @@ export const ManagedFleetSection = React.forwardRef<
 
         {fleet.error && (
           <div
-            className={styles.notice}
+            className={noticeClass}
             role="alert"
             data-web-shell-managed-error
           >
@@ -816,15 +987,29 @@ export const ManagedFleetSection = React.forwardRef<
           </div>
         )}
 
-        {fleet.snapshot.partialWarnings.length > 0 && (
+        {warningDetails && (
           <div
-            className={styles.notice}
+            className={noticeClass}
             role="status"
             data-web-shell-managed-partial-warning
           >
             <span>
               {t('sessionsOverview.fleet.partialWarning', {
-                details: fleet.snapshot.partialWarnings.join(', '),
+                details: warningDetails,
+              })}
+            </span>
+          </div>
+        )}
+
+        {fleet.snapshot.unenrichedSessionIds.size > 0 && (
+          <div
+            className={noticeClass}
+            role="status"
+            data-web-shell-managed-enrichment-notice
+          >
+            <span>
+              {t('sessionsOverview.fleet.enrichmentNotice', {
+                count: fleet.snapshot.unenrichedSessionIds.size,
               })}
             </span>
           </div>
@@ -832,19 +1017,13 @@ export const ManagedFleetSection = React.forwardRef<
 
         {fleet.loading && fleet.snapshot.sessions.length === 0 ? (
           <div
-            className={styles.empty}
+            className={emptyClass}
             role="status"
             data-web-shell-managed-loading
           >
             {t('sessionsOverview.fleet.loading')}
           </div>
-        ) : filteredSessions.length === 0 ? (
-          <div className={styles.empty} data-web-shell-managed-empty>
-            {fleet.snapshot.sessions.length > 0
-              ? t('sessionsOverview.fleet.noMatches')
-              : t('sessionsOverview.fleet.empty')}
-          </div>
-        ) : (
+        ) : filteredSessions.length > 0 ? (
           <div className={styles.fleetList} data-web-shell-managed-fleet-list>
             {filteredSessions.map((item) => (
               <ManagedFleetSessionRow
@@ -855,6 +1034,12 @@ export const ManagedFleetSection = React.forwardRef<
                 onOpenSession={onOpenSession}
               />
             ))}
+          </div>
+        ) : fleet.error && fleet.snapshot.sessions.length === 0 ? null : (
+          <div className={emptyClass} data-web-shell-managed-empty>
+            {fleet.snapshot.sessions.length > 0
+              ? t('sessionsOverview.fleet.noMatches')
+              : t('sessionsOverview.fleet.empty')}
           </div>
         )}
 

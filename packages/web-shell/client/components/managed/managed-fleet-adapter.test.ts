@@ -107,6 +107,36 @@ function makeLocalCard(overrides: Partial<SessionCard> = {}): SessionCard {
   };
 }
 
+function makeTestProvider(
+  overrides: Record<string, unknown>,
+): ManagedAgentProvider {
+  return {
+    storageKey: 'test-managed-provider',
+    canCancel: true,
+    ...overrides,
+  } as unknown as ManagedAgentProvider;
+}
+
+function futurePendingAction(
+  overrides: Partial<
+    Extract<ManagedAgentPendingAction, { options: unknown }>
+  > & {
+    actionId: string;
+    sessionId: string;
+  },
+) {
+  return {
+    functionCallId: 'fc-1',
+    toolName: 'run_shell_command',
+    inputRevision: 1,
+    policyRevision: 'p1',
+    createdAt: Date.now() - 1_000,
+    expiresAt: Date.now() + 60_000,
+    options: [{ id: 'allow', label: 'Allow' }],
+    ...overrides,
+  } satisfies ManagedAgentPendingAction;
+}
+
 const sampleOpenPr: DaemonSessionPrInfo = {
   number: 20600,
   url: 'https://github.com/QwenLM/qwen-code/pull/20600',
@@ -122,40 +152,51 @@ const sampleOpenPr: DaemonSessionPrInfo = {
 describe('managed-fleet-adapter pure helpers', () => {
   it('derives status priority across approvals, questions, errors, active tasks, and idle', () => {
     const idleSession = makeSession({ phase: 'completed' });
-    const approval = normalizeManagedPendingActions(idleSession, 'qwen-code', [
-      {
-        actionId: 'act-1',
-        sessionId: 'ms-1',
-        functionCallId: 'fc-1',
-        toolName: 'run_shell_command',
-        inputRevision: 1,
-        policyRevision: 'p1',
-        expiresAt: 1_700_000_099_000,
-        options: [{ id: 'allow', label: 'Allow' }],
-      },
-    ]);
-    const question = normalizeManagedPendingActions(idleSession, 'qwen-code', [
-      {
-        actionId: 'act-q',
-        kind: 'question',
-        sessionId: 'ms-1',
-        functionCallId: 'fc-2',
-        toolName: 'ask_user_question',
-        inputRevision: 1,
-        policyRevision: 'p1',
-        expiresAt: 1_700_000_099_000,
-        questions: [
-          {
-            id: 'q1',
-            prompt: 'Proceed with deploy?',
-            required: true,
-            multiple: false,
-            allowText: true,
-            options: [],
-          },
-        ],
-      },
-    ]);
+    const nowMs = 1_700_000_000_000;
+    const approval = normalizeManagedPendingActions(
+      idleSession,
+      'qwen-code',
+      [
+        {
+          actionId: 'act-1',
+          sessionId: 'ms-1',
+          functionCallId: 'fc-1',
+          toolName: 'run_shell_command',
+          inputRevision: 1,
+          policyRevision: 'p1',
+          expiresAt: 1_700_000_099_000,
+          options: [{ id: 'allow', label: 'Allow' }],
+        },
+      ],
+      nowMs,
+    );
+    const question = normalizeManagedPendingActions(
+      idleSession,
+      'qwen-code',
+      [
+        {
+          actionId: 'act-q',
+          kind: 'question',
+          sessionId: 'ms-1',
+          functionCallId: 'fc-2',
+          toolName: 'ask_user_question',
+          inputRevision: 1,
+          policyRevision: 'p1',
+          expiresAt: 1_700_000_099_000,
+          questions: [
+            {
+              id: 'q1',
+              prompt: 'Proceed with deploy?',
+              required: true,
+              multiple: false,
+              allowText: true,
+              options: [],
+            },
+          ],
+        },
+      ],
+      nowMs,
+    );
 
     expect(
       deriveManagedFleetStatus(
@@ -279,6 +320,7 @@ describe('managed-fleet-adapter pure helpers', () => {
       parent,
       'qwen-code',
       actions,
+      1_700_000_000_000,
     );
     expect(normalized).toHaveLength(2);
     expect(normalized[0]).toMatchObject({
@@ -671,7 +713,7 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
             inputRevision: 1,
             policyRevision: 'p1',
             createdAt: 1_700_000_020_000,
-            expiresAt: 1_700_000_090_000,
+            expiresAt: Date.now() + 60_000,
             options: [{ id: 'allow', label: 'Allow' }],
           },
         ] satisfies ManagedAgentPendingAction[];
@@ -683,6 +725,16 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
         return {
           data: [
             {
+              taskId: 'task-child-1',
+              sessionId: 'ms-running',
+              childSessionId: 'ms-sub-1',
+              kind: 'child_agent' as const,
+              state: 'running' as const,
+              createdAt: 1_700_000_014_000,
+              artifactRefs: [],
+              actionCapabilities: ['cancel' as const],
+            },
+            {
               taskId: 'task-bg-1',
               sessionId: 'ms-running',
               kind: 'background_shell' as const,
@@ -693,7 +745,7 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
             },
           ],
           hasMore: false,
-          activeChildCount: 2,
+          activeChildCount: 1,
         };
       }
       return { data: [], hasMore: false };
@@ -796,9 +848,11 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
       maxEnrichedSessions: 2,
     });
 
-    // Running sessions were prioritized for bounded enrichment (2 of 3)
+    // Running sessions were prioritized for bounded tasks/activity enrichment (2 of 3),
+    // but pending approvals are fetched for every active session.
     expect(snapshot.enrichedSessionCount).toBe(2);
-    expect(listPending).toHaveBeenCalledTimes(2);
+    expect([...snapshot.unenrichedSessionIds]).toEqual(['ms-idle']);
+    expect(listPending).toHaveBeenCalledTimes(3);
     expect(listTasks).toHaveBeenCalledTimes(2);
     // Workspace-level worktrees & local git probes were deduplicated to 1 call each
     expect(listWorktrees).toHaveBeenCalledTimes(1);
@@ -815,8 +869,9 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
     expect(snapshot.pendingQueue).toHaveLength(1);
     expect(snapshot.pendingQueue[0]?.ownerSessionId).toBe('ms-approval');
     expect(snapshot.sessions[1]?.isCurrent).toBe(true);
-    expect(snapshot.sessions[1]?.tasks.childAgents).toBe(2);
+    expect(snapshot.sessions[1]?.tasks.childAgents).toBe(1);
     expect(snapshot.sessions[1]?.tasks.backgroundShells).toBe(1);
+    expect(snapshot.sessions[2]?.tasksUnknown).toBe(true);
     expect(snapshot.sessions[1]?.git?.sharedLocalDirtyCount).toBe(4);
     expect(snapshot.sessions[1]?.git?.readOnlyPrs[0]?.number).toBe(20600);
 
@@ -827,7 +882,8 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
     expect(managedCounts.running).toBe(1);
     expect(managedCounts.background).toBe(1);
     expect(managedCounts.prAttention).toBe(3);
-    expect(managedCounts.idle).toBe(1);
+    // ms-idle sits past the task-enrichment cap, so it must not be certified idle.
+    expect(managedCounts.idle).toBe(0);
     expect(matchesManagedFleetSearch(snapshot.sessions[0]!, '#20600')).toBe(
       true,
     );
@@ -908,6 +964,898 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
       'ms-actions-no-children',
       expect.not.objectContaining({ includeChildren: true }),
     );
+  });
+
+  it('fetches pending approvals for every active session even past the enrichment cap and marks unenriched tasks unknown', async () => {
+    const sessions = Array.from({ length: 25 }, (_, index) =>
+      makeSession({
+        sessionId: `ms-${index}`,
+        title: `Session ${index}`,
+        phase: 'agent_running',
+        updatedAt: 1_700_000_000_000 + index * 1_000,
+      }),
+    );
+    const listPending = vi.fn(async (sessionId: string) =>
+      sessionId === 'ms-0'
+        ? [
+            futurePendingAction({
+              actionId: 'act-blocked',
+              sessionId: 'ms-0',
+            }),
+          ]
+        : [],
+    );
+    const listTasks = vi.fn(async () => ({ data: [], hasMore: false }));
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({ sessions })),
+      actions: { listPending, respond: vi.fn() },
+      tasks: { list: listTasks, get: vi.fn(), listEvents: vi.fn() },
+    });
+
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'cap-test',
+    });
+
+    expect(snapshot.enrichedSessionCount).toBe(24);
+    expect(snapshot.unenrichedSessionIds.has('ms-0')).toBe(true);
+    expect(listPending).toHaveBeenCalledTimes(25);
+    expect(listTasks).toHaveBeenCalledTimes(24);
+    expect(snapshot.pendingQueue).toHaveLength(1);
+    expect(snapshot.pendingQueue[0]?.ownerSessionId).toBe('ms-0');
+    const blocked = snapshot.sessions.find((item) => item.sessionId === 'ms-0');
+    expect(blocked?.status).toBe('needsApproval');
+    expect(blocked?.tasksUnknown).toBe(true);
+    expect(countManagedFleetFilters(snapshot.sessions).idle).toBe(0);
+  });
+
+  it('fails closed on shared local workspace matching when corroboration is missing', () => {
+    const ws = makeWorkspace({ workspaceId: 'ws-1', displayName: 'qwen-code' });
+    const localWs = makeLocalWorkspace({
+      cwd: '/home/dev/qwen-code',
+      displayName: 'qwen-code',
+      trusted: true,
+    });
+    const localGitByCwd = new Map<string, DaemonWorkspaceGitStatus>([
+      [
+        localWs.cwd,
+        {
+          v: 2,
+          workspaceCwd: localWs.cwd,
+          branch: 'feat/managed-fleet',
+          unstaged: 1,
+        },
+      ],
+    ]);
+    const matchingOpts: ManagedSessionWorktreeOptions = {
+      supported: true,
+      currentBranch: 'feat/managed-fleet',
+      baseCommit: '3fe1f393ad93',
+      branches: ['main', 'feat/managed-fleet'],
+    };
+    const base = {
+      workspace: ws,
+      allManagedWorkspaces: [ws],
+      localWorkspaces: [localWs],
+      canImportLocalDirectory: true,
+    };
+
+    expect(
+      resolveSharedLocalWorkspace({
+        ...base,
+        managedWorktreeOptions: undefined,
+        localGitByCwd,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveSharedLocalWorkspace({
+        ...base,
+        managedWorktreeOptions: matchingOpts,
+        localGitByCwd: undefined,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveSharedLocalWorkspace({
+        ...base,
+        managedWorkspaceSetComplete: false,
+        managedWorktreeOptions: matchingOpts,
+        localGitByCwd,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveSharedLocalWorkspace({
+        ...base,
+        localWorkspaces: [
+          localWs,
+          makeLocalWorkspace({ id: 'local-2', cwd: '/other/qwen-code' }),
+        ],
+        managedWorktreeOptions: matchingOpts,
+        localGitByCwd,
+      }),
+    ).toBeUndefined();
+  });
+
+  it('never probes local git when worktree options are unavailable or unsupported', async () => {
+    const ws = makeWorkspace();
+    const localWs = makeLocalWorkspace();
+    const readLocal = vi.fn(async () => ({
+      v: 2 as const,
+      workspaceCwd: localWs.cwd,
+      branch: 'feat/managed-fleet',
+    }));
+    const baseProvider = {
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({
+            sessionId: 'ms-1',
+            workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+          }),
+        ],
+      })),
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list: vi.fn(async () => ({
+          data: [ws],
+          supported: true,
+          canImportLocalDirectory: true,
+        })),
+        get: vi.fn(),
+        createEmpty: vi.fn(),
+      },
+    };
+    const unsupportedProvider = makeTestProvider({
+      ...baseProvider,
+      sessionWorktrees: {
+        list: vi.fn(async () => ({ data: [] })),
+        options: vi.fn(async () => ({ supported: false, branches: [] })),
+        inspect: vi.fn(),
+        cleanup: vi.fn(),
+      },
+    });
+    const unsupported = await fetchManagedFleetSnapshot(unsupportedProvider, {
+      clientId: 'c1',
+      localWorkspaces: [localWs],
+      readLocalWorkspaceGit: readLocal,
+    });
+    expect(readLocal).not.toHaveBeenCalled();
+    expect(unsupported.corroboratedLocalCwdByWorkspaceId.size).toBe(0);
+
+    const noWorktreeApi = makeTestProvider(baseProvider);
+    const noOptions = await fetchManagedFleetSnapshot(noWorktreeApi, {
+      clientId: 'c1',
+      localWorkspaces: [localWs],
+      readLocalWorkspaceGit: readLocal,
+    });
+    expect(readLocal).not.toHaveBeenCalled();
+    expect(noOptions.corroboratedLocalCwdByWorkspaceId.size).toBe(0);
+  });
+
+  it('deduplicates a child action reported by both parent and child sessions', async () => {
+    const action = futurePendingAction({
+      actionId: 'a-shared',
+      sessionId: 'child-1',
+    });
+    const listPending = vi.fn(async (sessionId: string) =>
+      sessionId === 'parent-1' || sessionId === 'child-1' ? [action] : [],
+    );
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({
+            sessionId: 'parent-1',
+            title: 'Parent',
+            phase: 'agent_running',
+            workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+            capabilities: {
+              canSend: true,
+              canCancel: false,
+              actions: true,
+              childAgents: true,
+            },
+          }),
+          makeSession({
+            sessionId: 'child-1',
+            title: 'Child',
+            phase: 'agent_running',
+            workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+            capabilities: {
+              canSend: true,
+              canCancel: false,
+              actions: true,
+            },
+          }),
+        ],
+      })),
+      actions: { listPending, respond: vi.fn() },
+    });
+
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+    });
+    expect(listPending).toHaveBeenCalledWith(
+      'parent-1',
+      expect.objectContaining({ includeChildren: true }),
+    );
+    expect(snapshot.pendingQueue).toHaveLength(1);
+    expect(snapshot.pendingQueue[0]?.ownerSessionId).toBe('child-1');
+    const parent = snapshot.sessions.find(
+      (item) => item.sessionId === 'parent-1',
+    );
+    const child = snapshot.sessions.find(
+      (item) => item.sessionId === 'child-1',
+    );
+    expect(parent?.pendingApprovals).toHaveLength(0);
+    expect(child?.pendingApprovals).toHaveLength(1);
+    expect(countManagedFleetFilters(snapshot.sessions).attention).toBe(1);
+  });
+
+  it('keeps a parent-owned child action when the child session is not listed', async () => {
+    const action = futurePendingAction({
+      actionId: 'a-child-only',
+      sessionId: 'hidden-child',
+    });
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({
+            sessionId: 'parent-1',
+            phase: 'agent_running',
+            workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+            capabilities: {
+              canSend: true,
+              canCancel: false,
+              actions: true,
+              childAgents: true,
+            },
+          }),
+        ],
+      })),
+      actions: { listPending: vi.fn(async () => [action]), respond: vi.fn() },
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+    });
+    expect(snapshot.pendingQueue).toHaveLength(1);
+    expect(snapshot.pendingQueue[0]?.ownerSessionId).toBe('parent-1');
+    expect(snapshot.pendingQueue[0]?.isChildSession).toBe(true);
+  });
+
+  it('includes errors in the attention filter and counts', async () => {
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({
+            sessionId: 'ms-error',
+            phase: 'failed',
+            capabilities: { canSend: true, canCancel: false },
+          }),
+        ],
+      })),
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+    });
+    const item = snapshot.sessions[0]!;
+    expect(item.status).toBe('error');
+    expect(matchesManagedFleetFilter(item, 'attention')).toBe(true);
+    const counts = countManagedFleetFilters(snapshot.sessions);
+    expect(counts.error).toBe(1);
+    expect(counts.attention).toBe(1);
+  });
+
+  it('pages Managed workspace listings and treats duplicate names across pages as ambiguous', async () => {
+    const list = vi.fn(async ({ cursor }: { cursor?: string }) =>
+      cursor === 'page-2'
+        ? {
+            data: [
+              makeWorkspace({
+                workspaceId: 'ws-2',
+                displayName: 'qwen-code',
+              }),
+            ],
+            supported: true,
+            canImportLocalDirectory: true,
+          }
+        : {
+            data: [
+              makeWorkspace({
+                workspaceId: 'ws-1',
+                displayName: 'qwen-code',
+              }),
+            ],
+            nextCursor: 'page-2',
+            supported: true,
+            canImportLocalDirectory: true,
+          },
+    );
+    const readLocal = vi.fn(async () => ({
+      v: 2 as const,
+      workspaceCwd: '/home/dev/qwen-code',
+      branch: 'feat/managed-fleet',
+    }));
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({ workspace: { workspaceId: 'ws-1', cwdRelative: '.' } }),
+        ],
+      })),
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list,
+        get: vi.fn(),
+        createEmpty: vi.fn(),
+      },
+      sessionWorktrees: {
+        list: vi.fn(async () => ({ data: [] })),
+        options: vi.fn(async () => ({
+          supported: true,
+          currentBranch: 'feat/managed-fleet',
+          branches: ['main', 'feat/managed-fleet'],
+        })),
+        inspect: vi.fn(),
+        cleanup: vi.fn(),
+      },
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+      localWorkspaces: [makeLocalWorkspace()],
+      readLocalWorkspaceGit: readLocal,
+    });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(snapshot.workspaces).toHaveLength(2);
+    expect(snapshot.corroboratedLocalCwdByWorkspaceId.size).toBe(0);
+    expect(readLocal).not.toHaveBeenCalled();
+  });
+
+  it('keeps fusion matching fail-closed when workspace pagination is truncated', async () => {
+    const list = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+      data: [
+        makeWorkspace({
+          workspaceId: cursor ? `ws-${cursor}` : 'ws-1',
+          displayName: cursor ? `other-${cursor}` : 'qwen-code',
+        }),
+      ],
+      nextCursor: `${cursor ? `${cursor}-` : ''}next`,
+      supported: true,
+      canImportLocalDirectory: true,
+    }));
+    const readLocal = vi.fn(async () => ({
+      v: 2 as const,
+      workspaceCwd: '/home/dev/qwen-code',
+      branch: 'feat/managed-fleet',
+    }));
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({ workspace: { workspaceId: 'ws-1', cwdRelative: '.' } }),
+        ],
+      })),
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list,
+        get: vi.fn(),
+        createEmpty: vi.fn(),
+      },
+      sessionWorktrees: {
+        list: vi.fn(async () => ({ data: [] })),
+        options: vi.fn(async () => ({
+          supported: true,
+          currentBranch: 'feat/managed-fleet',
+          branches: ['main', 'feat/managed-fleet'],
+        })),
+        inspect: vi.fn(),
+        cleanup: vi.fn(),
+      },
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+      localWorkspaces: [makeLocalWorkspace()],
+      readLocalWorkspaceGit: readLocal,
+    });
+    expect(list).toHaveBeenCalledTimes(10);
+    expect(snapshot.partialWarnings).toContain('workspaces');
+    expect(snapshot.corroboratedLocalCwdByWorkspaceId.size).toBe(0);
+    expect(readLocal).not.toHaveBeenCalled();
+  });
+
+  it('requests workspace worktree options per (workspaceId, cwdRelative) pair', async () => {
+    const options = vi.fn(
+      async (request: { workspaceId: string; cwdRelative: string }) => ({
+        supported: true,
+        currentBranch:
+          request.cwdRelative === 'packages/web-shell' ? 'feat/pkg' : 'main',
+        baseCommit: '3fe1f393ad93',
+        branches:
+          request.cwdRelative === 'packages/web-shell'
+            ? ['main', 'feat/pkg']
+            : ['main'],
+      }),
+    );
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({
+            sessionId: 'ms-main',
+            title: 'Main checkout',
+            workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+          }),
+          makeSession({
+            sessionId: 'ms-pkg',
+            title: 'Package checkout',
+            workspace: {
+              workspaceId: 'ws-1',
+              cwdRelative: 'packages/web-shell',
+            },
+          }),
+        ],
+      })),
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list: vi.fn(async () => ({
+          data: [makeWorkspace()],
+          supported: true,
+        })),
+        get: vi.fn(),
+        createEmpty: vi.fn(),
+      },
+      sessionWorktrees: {
+        list: vi.fn(async () => ({ data: [] })),
+        options,
+        inspect: vi.fn(),
+        cleanup: vi.fn(),
+      },
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+    });
+    expect(options).toHaveBeenCalledTimes(2);
+    expect(options).toHaveBeenCalledWith(
+      { workspaceId: 'ws-1', cwdRelative: 'packages/web-shell' },
+      expect.objectContaining({ clientId: 'c1' }),
+    );
+    const pkg = snapshot.sessions.find((item) => item.sessionId === 'ms-pkg');
+    const main = snapshot.sessions.find((item) => item.sessionId === 'ms-main');
+    expect(pkg?.git?.branch).toBe('feat/pkg');
+    expect(main?.git?.branch).toBe('main');
+  });
+
+  it('keeps permission preview summaries free of JSON envelopes for unknown or truncated payloads', () => {
+    const session = makeSession({ sessionId: 'ms-1' });
+    const nowMs = 1_700_000_000_000;
+    const normalized = normalizeManagedPendingActions(
+      session,
+      'qwen-code',
+      [
+        {
+          actionId: 'unknown-key',
+          sessionId: 'ms-1',
+          functionCallId: 'fc-1',
+          toolName: 'exit_plan_mode',
+          inputRevision: 1,
+          policyRevision: 'p1',
+          expiresAt: nowMs + 60_000,
+          options: [{ id: 'allow', label: 'Allow' }],
+          inputPreview: {
+            text: JSON.stringify({
+              toolName: 'exit_plan_mode',
+              input: { plan: 'hidden plan body' },
+            }),
+            truncated: false,
+            byteLength: 64,
+          },
+        },
+        {
+          actionId: 'known-key',
+          sessionId: 'ms-1',
+          functionCallId: 'fc-2',
+          toolName: 'run_shell_command',
+          inputRevision: 1,
+          policyRevision: 'p1',
+          expiresAt: nowMs + 60_000,
+          options: [{ id: 'allow', label: 'Allow' }],
+          inputPreview: {
+            text: JSON.stringify({
+              toolName: 'run_shell_command',
+              input: { command: 'npm run build' },
+            }),
+            truncated: false,
+            byteLength: 64,
+          },
+        },
+        {
+          actionId: 'truncated-key',
+          sessionId: 'ms-1',
+          functionCallId: 'fc-3',
+          toolName: 'run_shell_command',
+          inputRevision: 1,
+          policyRevision: 'p1',
+          expiresAt: nowMs + 60_000,
+          options: [{ id: 'allow', label: 'Allow' }],
+          inputPreview: {
+            text: '{"toolName":"run_shell_command","input":{"command":"npm test -- --watch"',
+            truncated: true,
+            byteLength: 64,
+          },
+        },
+        {
+          actionId: 'truncated-unknown',
+          sessionId: 'ms-1',
+          functionCallId: 'fc-4',
+          toolName: 'run_shell_command',
+          inputRevision: 1,
+          policyRevision: 'p1',
+          expiresAt: nowMs + 60_000,
+          options: [{ id: 'allow', label: 'Allow' }],
+          inputPreview: {
+            text: '{"toolName":"run_shell_command","input":{"unknown":"x"',
+            truncated: true,
+            byteLength: 48,
+          },
+        },
+      ],
+      nowMs,
+    );
+    const byId = new Map(normalized.map((item) => [item.actionId, item]));
+    expect(byId.get('unknown-key')?.summary).toBe('exit_plan_mode');
+    expect(byId.get('unknown-key')?.summary).not.toContain('{');
+    expect(byId.get('known-key')?.summary).toBe(
+      'run_shell_command: npm run build',
+    );
+    expect(byId.get('truncated-key')?.summary).toBe(
+      'run_shell_command: npm test -- --watch',
+    );
+    expect(byId.get('truncated-unknown')?.summary).toBe('run_shell_command');
+  });
+
+  it('drops expired pending actions before building the queue and status', async () => {
+    const nowMs = Date.now();
+    const session = makeSession({ sessionId: 'ms-1' });
+    const normalized = normalizeManagedPendingActions(
+      session,
+      'qwen-code',
+      [
+        {
+          actionId: 'expired',
+          sessionId: 'ms-1',
+          functionCallId: 'fc-1',
+          toolName: 'edit',
+          inputRevision: 1,
+          policyRevision: 'p1',
+          expiresAt: nowMs - 1,
+          options: [{ id: 'allow', label: 'Allow' }],
+        },
+        {
+          actionId: 'at-now',
+          sessionId: 'ms-1',
+          functionCallId: 'fc-2',
+          toolName: 'edit',
+          inputRevision: 1,
+          policyRevision: 'p1',
+          expiresAt: nowMs,
+          options: [{ id: 'allow', label: 'Allow' }],
+        },
+        {
+          actionId: 'future',
+          sessionId: 'ms-1',
+          functionCallId: 'fc-3',
+          toolName: 'edit',
+          inputRevision: 1,
+          policyRevision: 'p1',
+          expiresAt: nowMs + 60_000,
+          options: [{ id: 'allow', label: 'Allow' }],
+        },
+      ],
+      nowMs,
+    );
+    expect(normalized.map((item) => item.actionId)).toEqual(['future']);
+
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({
+            sessionId: 'ms-1',
+            capabilities: {
+              canSend: true,
+              canCancel: false,
+              actions: true,
+            },
+          }),
+        ],
+      })),
+      actions: {
+        listPending: vi.fn(async () => [
+          {
+            actionId: 'expired',
+            sessionId: 'ms-1',
+            functionCallId: 'fc-1',
+            toolName: 'edit',
+            inputRevision: 1,
+            policyRevision: 'p1',
+            expiresAt: Date.now() - 1_000,
+            options: [{ id: 'allow', label: 'Allow' }],
+          },
+        ]),
+        respond: vi.fn(),
+      },
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+    });
+    expect(snapshot.pendingQueue).toEqual([]);
+    expect(snapshot.sessions[0]?.pendingApprovals).toEqual([]);
+    expect(snapshot.sessions[0]?.status).toBe('idle');
+    expect(countManagedFleetFilters(snapshot.sessions).attention).toBe(0);
+  });
+
+  it('matches read-only PRs by PR head branch instead of the owning Local session branch', () => {
+    const localWs = makeLocalWorkspace();
+    const sharedPr: DaemonSessionPrInfo = {
+      number: 31001,
+      url: 'https://github.com/QwenLM/qwen-code/pull/31001',
+      state: 'open',
+      headRefName: 'feat/fleet-pr',
+    };
+    const mismatchedPr: DaemonSessionPrInfo = {
+      number: 31002,
+      url: 'https://github.com/QwenLM/qwen-code/pull/31002',
+      state: 'open',
+      headRefName: 'other-branch',
+    };
+    const legacyPr: DaemonSessionPrInfo = {
+      number: 31003,
+      url: 'https://github.com/QwenLM/qwen-code/pull/31003',
+      state: 'open',
+    };
+    const signal = resolveManagedGitSignal({
+      session: makeSession(),
+      workspaceOptions: {
+        supported: true,
+        currentBranch: 'feat/fleet-pr',
+        branches: ['main', 'feat/fleet-pr'],
+      },
+      sharedLocalWorkspace: localWs,
+      sharedLocalGit: {
+        v: 2,
+        workspaceCwd: localWs.cwd,
+        branch: 'feat/fleet-pr',
+      },
+      localSessions: [
+        makeLocalCard({
+          sessionId: 'local-other',
+          gitBranch: 'older-branch',
+          prs: [sharedPr],
+        }),
+        makeLocalCard({
+          sessionId: 'local-branch',
+          gitBranch: 'feat/fleet-pr',
+          prs: [mismatchedPr, legacyPr],
+        }),
+      ],
+    });
+    expect(signal?.readOnlyPrs.map((pr) => pr.number)).toEqual([31001, 31003]);
+  });
+
+  it('carries recovery verdicts and never reports recovery-blocked sessions as idle', async () => {
+    const recovering = makeSession({
+      sessionId: 'ms-recovering',
+      phase: 'completed',
+      recovery: {
+        state: 'recovering',
+        reasonCode: 'recovery_pending',
+        nextTurnAllowed: false,
+        actions: { cancel: false, retry: false, recheck: true },
+      },
+    });
+    const readyBlocked = makeSession({
+      sessionId: 'ms-ready-blocked',
+      phase: 'completed',
+      recovery: {
+        state: 'ready',
+        reasonCode: 'operator_gate',
+        nextTurnAllowed: false,
+        actions: { cancel: false, retry: false, recheck: false },
+      },
+    });
+    expect(
+      deriveManagedFleetStatus(
+        recovering,
+        [],
+        [],
+        EMPTY_MANAGED_TASK_BREAKDOWN,
+      ),
+    ).toBe('running');
+    expect(
+      deriveManagedFleetStatus(
+        readyBlocked,
+        [],
+        [],
+        EMPTY_MANAGED_TASK_BREAKDOWN,
+      ),
+    ).toBe('error');
+
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({
+            sessionId: 'ms-op',
+            phase: 'completed',
+            capabilities: { canSend: true, canCancel: false },
+            recovery: {
+              state: 'operator_required',
+              reasonCode: 'recovery_evidence_unavailable',
+              nextTurnAllowed: false,
+              actions: { cancel: false, retry: false, recheck: true },
+            },
+          }),
+        ],
+      })),
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+    });
+    const item = snapshot.sessions[0]!;
+    expect(item.status).toBe('error');
+    expect(item.failureMessage).toBeUndefined();
+    expect(item.recovery).toEqual({
+      state: 'operator_required',
+      reasonCode: 'recovery_evidence_unavailable',
+      nextTurnAllowed: false,
+    });
+  });
+
+  it('records each partial degradation token and passes includeChildren for child-agent sessions', async () => {
+    const session = makeSession({
+      sessionId: 'ms-1',
+      phase: 'agent_running',
+      workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+      capabilities: {
+        canSend: true,
+        canCancel: false,
+        actions: true,
+        tasks: true,
+        diagnostics: true,
+        childAgents: true,
+      },
+    });
+    const listPending = vi.fn(async () => {
+      throw new Error('actions down');
+    });
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({ sessions: [session] })),
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list: vi.fn(async () => {
+          throw new Error('workspaces down');
+        }),
+        get: vi.fn(),
+        createEmpty: vi.fn(),
+      },
+      sessionWorktrees: {
+        list: vi.fn(async () => {
+          throw new Error('worktrees down');
+        }),
+        options: vi.fn(async () => {
+          throw new Error('options down');
+        }),
+        inspect: vi.fn(),
+        cleanup: vi.fn(),
+      },
+      actions: { listPending, respond: vi.fn() },
+      tasks: {
+        list: vi.fn(async () => {
+          throw new Error('tasks down');
+        }),
+        get: vi.fn(),
+        listEvents: vi.fn(),
+      },
+      diagnostics: {
+        listActivity: vi.fn(async () => {
+          throw new Error('activity down');
+        }),
+        getContextUsage: vi.fn(),
+        getStatistics: vi.fn(),
+        getResources: vi.fn(),
+        listAgentTrace: vi.fn(),
+      },
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+      seededWorkspaces: [makeWorkspace()],
+    });
+    expect(snapshot.partialWarnings).toEqual([
+      'workspaces',
+      'worktrees',
+      'actions',
+      'tasks',
+      'activity',
+    ]);
+    expect(listPending).toHaveBeenCalledWith(
+      'ms-1',
+      expect.objectContaining({ includeChildren: true }),
+    );
+  });
+
+  it('bounds default action fan-out at concurrency 4', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const listPending = vi.fn(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      active -= 1;
+      return [];
+    });
+    const sessions = Array.from({ length: 8 }, (_, index) =>
+      makeSession({
+        sessionId: `ms-${index}`,
+        phase: 'completed',
+        capabilities: { canSend: true, canCancel: false, actions: true },
+      }),
+    );
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({ sessions })),
+      actions: { listPending, respond: vi.fn() },
+    });
+    await fetchManagedFleetSnapshot(provider, { clientId: 'c1' });
+    expect(listPending).toHaveBeenCalledTimes(8);
+    expect(maxActive).toBe(4);
+  });
+
+  it('orders task previews active-first and keeps automation and channel tasks distinct', () => {
+    const summary = summarizeManagedTasks({
+      data: [
+        {
+          taskId: 'done-new',
+          sessionId: 'ms-1',
+          kind: 'workflow',
+          state: 'completed',
+          createdAt: 100,
+          settledAt: 300,
+          artifactRefs: [],
+          actionCapabilities: [],
+        },
+        {
+          taskId: 'active-old',
+          sessionId: 'ms-1',
+          kind: 'automation_run',
+          state: 'running',
+          createdAt: 100,
+          startedAt: 150,
+          artifactRefs: [],
+          actionCapabilities: [],
+        },
+        {
+          taskId: 'blocked',
+          sessionId: 'ms-1',
+          kind: 'background_shell',
+          state: 'recovery_blocked',
+          createdAt: 100,
+          artifactRefs: [],
+          actionCapabilities: [],
+        },
+        {
+          taskId: 'active-new',
+          sessionId: 'ms-1',
+          kind: 'channel_delivery',
+          state: 'waiting',
+          createdAt: 100,
+          startedAt: 250,
+          artifactRefs: [],
+          actionCapabilities: [],
+        },
+      ],
+      hasMore: false,
+    });
+    expect(summary.items.map((item) => item.taskId)).toEqual([
+      'active-new',
+      'active-old',
+      'done-new',
+      'blocked',
+    ]);
+    expect(summary.automationRuns).toBe(1);
+    expect(summary.channelDeliveries).toBe(1);
+    expect(summary.workflows).toBe(0);
+    expect(summary.failedCount).toBe(1);
+    expect(summary.activeTotal).toBe(2);
   });
 
   it('rejects with AbortError when signal is already aborted', async () => {

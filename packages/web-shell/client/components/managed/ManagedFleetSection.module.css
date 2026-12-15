@@ -228,43 +228,6 @@
   gap: 6px;
 }
 
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.4;
-  white-space: nowrap;
-}
-
-.pillInfo {
-  color: var(--agent-blue-500);
-  background: color-mix(in srgb, var(--agent-blue-500) 14%, transparent);
-}
-
-.pillWarning {
-  color: var(--warning-color);
-  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
-}
-
-.pillError {
-  color: var(--destructive);
-  background: color-mix(in srgb, var(--destructive) 14%, transparent);
-}
-
-.pillSuccess {
-  color: var(--success-color);
-  background: color-mix(in srgb, var(--success-color) 14%, transparent);
-}
-
-.pillMuted {
-  color: var(--muted-foreground);
-  background: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
-}
-
 .statusCell {
   display: inline-flex;
   align-items: center;
@@ -288,23 +251,6 @@
 
 .statusIdle {
   color: var(--muted-foreground);
-}
-
-.spinner {
-  width: 11px;
-  height: 11px;
-  flex: 0 0 11px;
-  display: inline-flex;
-  border: 1.5px solid color-mix(in srgb, var(--agent-blue-500) 28%, transparent);
-  border-top-color: var(--agent-blue-500);
-  border-radius: 999px;
-  animation: managedFleetSpin 0.8s linear infinite;
-}
-
-@keyframes managedFleetSpin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .taskDrawer {
@@ -335,34 +281,15 @@
   min-width: 0;
 }
 
-.notice {
+.noticeLayout {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  color: var(--warning-color);
-  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
 }
 
-.empty {
-  padding: 18px 12px;
-  text-align: center;
-  color: var(--muted-foreground);
-  font-size: 13px;
+.emptyBox {
   border: 1px dashed var(--border);
   border-radius: 10px;
-}
-
-.touchControls :global(button) {
-  touch-action: manipulation;
-}
-
-@media (pointer: coarse) {
-  .touchControls :global(button) {
-    min-height: 44px;
-  }
 }
