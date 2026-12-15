@@ -14996,7 +14996,7 @@ export class Session implements SessionContext {
         try {
           await this.assertCanStartTurn();
           if (ac.signal.aborted) {
-            this.notificationQueue.unshift(item);
+            if (!this.disposed) this.notificationQueue.unshift(item);
             return;
           }
           if (channelTask?.signal.aborted) {
@@ -15046,7 +15046,7 @@ export class Session implements SessionContext {
           if (!channelTask) this.backgroundTurn = turn;
           if (ac.signal.aborted) {
             delete item.turn;
-            this.notificationQueue.unshift(item);
+            if (!this.disposed) this.notificationQueue.unshift(item);
             await finishBackgroundNotificationTurn('cancelled', true);
             return;
           }

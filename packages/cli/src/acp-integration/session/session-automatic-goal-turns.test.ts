@@ -196,6 +196,43 @@ function activeGoal(
 describe('Session automatic turns under a Goal', () => {
   setupSessionTests();
 
+  it.each(['the inner turn check', 'the host admission request'])(
+    'stops admitting notifications when the session is disposed during %s',
+    async (stage) => {
+      const entered = gate();
+      const release = gate();
+      const waitForDisposal = async () => {
+        entered.open();
+        await release.promise;
+      };
+      if (stage === 'the inner turn check') {
+        const check = session.assertCanStartTurn.bind(session);
+        vi.spyOn(session, 'assertCanStartTurn')
+          .mockImplementationOnce(check)
+          .mockImplementationOnce(async () => {
+            await check();
+            await waitForDisposal();
+          });
+      } else {
+        vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
+          if (method !== '_qwencode/start_turn') return {};
+          await waitForDisposal();
+          return { accepted: true };
+        });
+      }
+
+      notify();
+      await entered.promise;
+      const settled = session.waitForActiveTurnsToSettle();
+      session.dispose();
+      vi.mocked(mockConfig.getGoalRuntime).mockClear();
+      release.open();
+      await settled;
+
+      expect(mockConfig.getGoalRuntime).not.toHaveBeenCalled();
+    },
+  );
+
   it("runs a background result as the Goal's next turn without delivering it", async () => {
     const first = gate();
     mockChat.sendMessageStream = vi
