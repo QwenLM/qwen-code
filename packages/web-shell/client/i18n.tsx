@@ -4899,6 +4899,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turn.stopped': 'You cancelled this request',
   'turn.stoppedAfter': (v) =>
     `You cancelled this request after ${v?.duration ?? '0s'}`,
+  'turn.stoppedNeutral': 'Request stopped',
+  'turn.stoppedNeutralAfter': (v) =>
+    `Request stopped after ${v?.duration ?? '0s'}`,
+  'turn.stoppedPermissionTimeout':
+    'Timed out waiting for approval; request stopped',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `Timed out waiting for approval; request stopped after ${v?.duration ?? '0s'}`,
+  'turn.stoppedQuestionTimeout':
+    'Timed out waiting for your answer; request stopped',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `Timed out waiting for your answer; request stopped after ${v?.duration ?? '0s'}`,
   'message.renderError': 'This message could not be displayed.',
   'tasks.title': 'Background tasks',
   'tasks.empty': 'No tasks currently running',

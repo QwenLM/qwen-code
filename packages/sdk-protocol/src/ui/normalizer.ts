@@ -303,10 +303,12 @@ export function normalizeDaemonEvent(
       return normalizeSessionBranched(event, base);
 
     case 'prompt_cancelled': {
-      // Forward the optional `reason` (e.g. `'forward_failed'` from the
-      // bridge's C3 compensating broadcast) so consumers can distinguish a
-      // user cancel from a forward failure.
-      const reason = stringField(event.data, 'reason');
+      // Forward the optional cancellation reason (`reason` or `cancelReason`)
+      // so consumers can distinguish user-initiated stops, interaction
+      // timeouts, and forward failures.
+      const reason =
+        stringField(event.data, 'reason') ??
+        stringField(event.data, 'cancelReason');
       return [
         { ...base, type: 'prompt.cancelled', ...(reason ? { reason } : {}) },
       ];
@@ -317,6 +319,8 @@ export function normalizeDaemonEvent(
         ? normalizePromptCancellation(
             isRecord(event.data) ? event.data['promptCancelled'] : undefined,
             base,
+            stringField(event.data, 'reason') ??
+              stringField(event.data, 'cancelReason'),
           )
         : [];
 
@@ -2473,24 +2477,25 @@ function normalizeAuthDeviceFlowCancelled(
 function normalizePromptCancellation(
   value: unknown,
   base: NormalizedEventBase,
+  fallbackReason?: string,
 ): DaemonUiEvent[] {
   const elapsedMs = numberField(value, 'elapsedMs');
   const cancelledAt = numberField(value, 'cancelledAt');
   const promptId = stringField(value, 'promptId') ?? base.promptId;
-  if (
-    !promptId ||
-    elapsedMs === undefined ||
-    elapsedMs < 0 ||
-    cancelledAt === undefined
-  )
-    return [];
+  const reason =
+    stringField(value, 'reason') ??
+    stringField(value, 'cancelReason') ??
+    fallbackReason;
+  const hasTiming =
+    elapsedMs !== undefined && elapsedMs >= 0 && cancelledAt !== undefined;
+  if (!promptId || (!hasTiming && !reason)) return [];
   return [
     {
       ...base,
       type: 'prompt.cancelled',
       promptId,
-      elapsedMs,
-      serverTimestamp: cancelledAt,
+      ...(hasTiming ? { elapsedMs, serverTimestamp: cancelledAt } : {}),
+      ...(reason ? { reason } : {}),
     },
   ];
 }

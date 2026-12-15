@@ -1098,9 +1098,16 @@ export class DaemonSessionClient {
     });
   }
 
-  async cancel(): Promise<void> {
+  async cancel(options?: { cancelReason?: 'user' }): Promise<void> {
+    // Preserve the empty request body for zero-argument callers while allowing
+    // UI surfaces to pass an explicit user cancellation origin.
     const cancelling =
-      this.cancelling ?? this.client.cancel(this.sessionId, this.clientId);
+      this.cancelling ??
+      (options?.cancelReason
+        ? this.client.cancel(this.sessionId, this.clientId, {
+            cancelReason: options.cancelReason,
+          })
+        : this.client.cancel(this.sessionId, this.clientId));
     this.cancelling = cancelling;
     try {
       await cancelling;

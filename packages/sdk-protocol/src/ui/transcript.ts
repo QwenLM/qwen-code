@@ -1978,11 +1978,22 @@ function appendPromptCancelledBlock(
       )
     : undefined;
   if (existing) {
-    if (event.elapsedMs === undefined) return;
+    const existingReason =
+      existing.kind === 'prompt_cancelled' ? existing.reason : undefined;
+    const nextReason =
+      event.reason && event.reason !== existingReason
+        ? event.reason
+        : undefined;
+    if (event.elapsedMs === undefined && !nextReason) return;
     const block = getWritableBlockById(state, existing.id);
     if (block?.kind !== 'prompt_cancelled') return;
     const bytesBefore = estimateBlockBytes(block);
-    block.elapsedMs = event.elapsedMs;
+    if (event.elapsedMs !== undefined) {
+      block.elapsedMs = event.elapsedMs;
+    }
+    if (nextReason) {
+      block.reason = nextReason;
+    }
     if (event.serverTimestamp !== undefined) {
       block.serverTimestamp = event.serverTimestamp;
     }

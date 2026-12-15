@@ -878,6 +878,16 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   },
   'turn.stopped': 'لقد ألغيت هذا الطلب',
   'turn.stoppedAfter': (v) => `لقد ألغيت هذا الطلب بعد ${v?.duration ?? '0s'}`,
+  'turn.stoppedNeutral': 'تم إيقاف الطلب',
+  'turn.stoppedNeutralAfter': (v) =>
+    `تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
+  'turn.stoppedPermissionTimeout':
+    'انتهت مهلة انتظار الموافقة؛ تم إيقاف الطلب',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `انتهت مهلة انتظار الموافقة؛ تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
+  'turn.stoppedQuestionTimeout': 'انتهت مهلة انتظار إجابتك؛ تم إيقاف الطلب',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `انتهت مهلة انتظار إجابتك؛ تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
   'message.renderError': 'تعذر عرض هذه الرسالة.',
   'tasks.title': 'مهام الخلفية',
   'tasks.empty': 'لا توجد مهام قيد التشغيل حالياً',

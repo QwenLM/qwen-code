@@ -4817,8 +4817,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turn.executionSteps': (v) => `${v?.count ?? 0} 步`,
   'turn.toolCalls': (v) => `工具 ${v?.count ?? 0} 次`,
   'turn.thinkingCount': (v) => `思考 ${v?.count ?? 0} 次`,
-  'turn.stopped': '你已取消請求',
+  'turn.stopped': '你取消了請求',
   'turn.stoppedAfter': (v) => `你在 ${v?.duration ?? '0s'} 後取消了請求`,
+  'turn.stoppedNeutral': '請求已停止',
+  'turn.stoppedNeutralAfter': (v) => `請求在 ${v?.duration ?? '0s'} 後已停止`,
+  'turn.stoppedPermissionTimeout': '等待核准逾時，請求已停止',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `等待核准逾時，請求在 ${v?.duration ?? '0s'} 後已停止`,
+  'turn.stoppedQuestionTimeout': '等待回答逾時，請求已停止',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `等待回答逾時，請求在 ${v?.duration ?? '0s'} 後已停止`,
   'message.renderError': '此訊息無法顯示。',
   'tasks.title': '後臺任務',
   'tasks.empty': '當前沒有執行中的任務',

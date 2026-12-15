@@ -112,18 +112,76 @@ describe('SystemMessage — prompt_cancelled marker', () => {
     ['en', 60000, 'You cancelled this request after 1m'],
     ['en', 397000, 'You cancelled this request after 6m 37s'],
     ['en', 3723000, 'You cancelled this request after 1h 2m 3s'],
-  ] as const)('renders elapsed duration in %s', (language, elapsedMs, text) => {
-    const container = render(
-      <SystemMessage
-        content=""
-        variant="info"
-        source="prompt_cancelled"
-        data={{ elapsedMs }}
-      />,
-      language,
-    );
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(text);
-  });
+  ] as const)(
+    'renders user-cancelled elapsed duration in %s',
+    (language, elapsedMs, text) => {
+      const container = render(
+        <SystemMessage
+          content=""
+          variant="info"
+          source="prompt_cancelled"
+          data={{ reason: 'user', elapsedMs }}
+        />,
+        language,
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        text,
+      );
+    },
+  );
+
+  it.each([
+    ['zh-CN', 'permission_timeout', undefined, '等待审批超时，请求已停止'],
+    [
+      'zh-CN',
+      'permission_timeout',
+      156000,
+      '等待审批超时，请求在 2分36秒 后已停止',
+    ],
+    ['zh-CN', 'question_timeout', undefined, '等待回答超时，请求已停止'],
+    [
+      'zh-CN',
+      'question_timeout',
+      90000,
+      '等待回答超时，请求在 1分30秒 后已停止',
+    ],
+    ['zh-CN', undefined, undefined, '请求已停止'],
+    ['zh-CN', undefined, 156000, '请求在 2分36秒 后已停止'],
+    ['zh-CN', 'forward_failed', 5000, '请求在 5秒 后已停止'],
+    [
+      'en',
+      'permission_timeout',
+      156000,
+      'Timed out waiting for approval; request stopped after 2m 36s',
+    ],
+    [
+      'en',
+      'question_timeout',
+      undefined,
+      'Timed out waiting for your answer; request stopped',
+    ],
+    ['en', undefined, undefined, 'Request stopped'],
+    ['en', undefined, 156000, 'Request stopped after 2m 36s'],
+  ] as const)(
+    'distinguishes stop reason (%s, %s, %s)',
+    (language, reason, elapsedMs, text) => {
+      const container = render(
+        <SystemMessage
+          content=""
+          variant="info"
+          source="prompt_cancelled"
+          data={{
+            ...(reason !== undefined ? { reason } : {}),
+            ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+          }}
+        />,
+        language,
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        text,
+      );
+    },
+  );
 
   it.each(['1000', -1, NaN, Infinity])(
     'falls back for invalid elapsed time %s',
@@ -133,23 +191,23 @@ describe('SystemMessage — prompt_cancelled marker', () => {
           content=""
           variant="info"
           source="prompt_cancelled"
-          data={{ elapsedMs }}
+          data={{ reason: 'user', elapsedMs }}
         />,
         'zh-CN',
       );
       expect(container.querySelector('[role="status"]')?.textContent).toBe(
-        '你已取消请求',
+        '你取消了请求',
       );
     },
   );
 
-  it('renders the user-cancelled marker as a status region', () => {
+  it('renders neutral stopped marker when cancel reason is absent', () => {
     const container = render(
       <SystemMessage content="" variant="info" source="prompt_cancelled" />,
     );
     const status = container.querySelector('[role="status"]');
     expect(status).not.toBeNull();
-    expect(status?.textContent).toBe('You cancelled this request');
+    expect(status?.textContent).toBe('Request stopped');
   });
 
   it('ignores message content when rendering the cancelled marker', () => {
@@ -158,6 +216,7 @@ describe('SystemMessage — prompt_cancelled marker', () => {
         content="raw daemon text that must not leak"
         variant="info"
         source="prompt_cancelled"
+        data={{ reason: 'user' }}
       />,
     );
     expect(container.textContent).toBe('You cancelled this request');
