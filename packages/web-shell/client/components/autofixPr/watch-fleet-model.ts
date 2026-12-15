@@ -1,0 +1,711 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
+import {
+  isPrOpenForAutofix,
+  isWatchActivePhase,
+  normalizePrUrlKey,
+  parseAutofixPrInput,
+  type IndexedAutofixPrWatch,
+} from '../../utils/autofixPrWatches';
+
+export type WatchFleetMode = 'auto' | 'ask';
+
+export interface WatchFleetPreferences {
+  mode: WatchFleetMode;
+  auditOnStart: boolean;
+}
+
+export const WATCH_FLEET_PREFS_STORAGE_KEY =
+  'qwen-web-shell:autofix-pr-fleet-prefs:v1';
+
+export const DEFAULT_WATCH_FLEET_PREFERENCES: WatchFleetPreferences = {
+  mode: 'auto',
+  auditOnStart: false,
+};
+
+function resolveStorage(): Storage | null {
+  try {
+    return typeof globalThis !== 'undefined' &&
+      'localStorage' in globalThis &&
+      globalThis.localStorage
+      ? globalThis.localStorage
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadWatchFleetPreferences(
+  storage: Pick<Storage, 'getItem'> | null = resolveStorage(),
+): WatchFleetPreferences {
+  if (!storage) return { ...DEFAULT_WATCH_FLEET_PREFERENCES };
+  try {
+    const raw = storage.getItem(WATCH_FLEET_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_WATCH_FLEET_PREFERENCES };
+    const parsed = JSON.parse(raw) as Partial<Record<string, unknown>>;
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_WATCH_FLEET_PREFERENCES };
+    }
+    const mode: WatchFleetMode = parsed['mode'] === 'ask' ? 'ask' : 'auto';
+    const auditOnStart = parsed['auditOnStart'] === true;
+    return { mode, auditOnStart };
+  } catch {
+    return { ...DEFAULT_WATCH_FLEET_PREFERENCES };
+  }
+}
+
+export function saveWatchFleetPreferences(
+  prefs: WatchFleetPreferences,
+  storage: Pick<Storage, 'setItem'> | null = resolveStorage(),
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(
+      WATCH_FLEET_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        mode: prefs.mode === 'ask' ? 'ask' : 'auto',
+        auditOnStart: prefs.auditOnStart === true,
+      }),
+    );
+  } catch {
+    // Ignore storage quota or privacy-mode failures.
+  }
+}
+
+export type AutofixPrFleetItemState =
+  | 'running'
+  | 'fixing'
+  | 'queued'
+  | 'watching'
+  | 'blocked'
+  | 'failed'
+  | 'paused'
+  | 'idle'
+  | 'ended';
+
+const VALID_FLEET_ITEM_STATES = new Set<string>([
+  'running',
+  'fixing',
+  'queued',
+  'watching',
+  'blocked',
+  'failed',
+  'paused',
+  'idle',
+  'ended',
+]);
+
+export interface AutofixPrFleetItem {
+  prKey: string;
+  prNumber?: number;
+  prUrl?: string;
+  repo?: string;
+  sessionId?: string;
+  workspaceId?: string;
+  workspaceCwd?: string;
+  state?: AutofixPrFleetItemState;
+  queuePosition?: number;
+  autonomous?: boolean;
+  needsHuman?: boolean;
+  needsHumanCount?: number;
+  reason?: string;
+}
+
+export interface AutofixPrFleetSnapshot {
+  paused: boolean;
+  running: number;
+  maxConcurrent: number;
+  queued: number;
+  items: AutofixPrFleetItem[];
+  updatedAt?: string;
+}
+
+function asNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.max(0, Math.floor(value));
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parseFleetItemState(
+  value: unknown,
+): AutofixPrFleetItemState | undefined {
+  const normalized = asNonEmptyString(value)?.toLowerCase();
+  if (!normalized) return undefined;
+  if (VALID_FLEET_ITEM_STATES.has(normalized)) {
+    return normalized as AutofixPrFleetItemState;
+  }
+  return undefined;
+}
+
+function prKeyToPrUrl(prKey: string): string | undefined {
+  const match = /^([^/#\s]+)\/([^/#\s]+)\/([^#\s]+)#(\d+)$/.exec(prKey.trim());
+  if (!match) return undefined;
+  return `https://${match[1]}/${match[2]}/${match[3]}/pull/${match[4]}`;
+}
+
+function parseFleetItem(
+  raw: unknown,
+  defaults: {
+    state?: AutofixPrFleetItemState;
+    queuePosition?: number;
+  } = {},
+): AutofixPrFleetItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const explicitPrKey = asNonEmptyString(rec['prKey']);
+  const prUrl =
+    asNonEmptyString(rec['prUrl']) ??
+    asNonEmptyString(rec['url']) ??
+    (explicitPrKey ? prKeyToPrUrl(explicitPrKey) : undefined);
+  const parsedUrl = prUrl ? parseAutofixPrInput(prUrl) : null;
+  const canonicalUrl = parsedUrl?.kind === 'url' ? parsedUrl.url : undefined;
+  const repo = asNonEmptyString(rec['repo']);
+  const host = asNonEmptyString(rec['host']) ?? 'github.com';
+  const rawPrNumber = asNonNegativeInt(rec['prNumber'] ?? rec['pr']);
+  const prNumber =
+    rawPrNumber && rawPrNumber > 0
+      ? rawPrNumber
+      : parsedUrl?.kind === 'url'
+        ? parsedUrl.number
+        : undefined;
+  const prKey =
+    (canonicalUrl ? normalizePrUrlKey(canonicalUrl) : null) ??
+    (repo && prNumber
+      ? `${host.toLowerCase()}/${repo.toLowerCase()}#${prNumber}`
+      : null);
+  if (!prKey) return null;
+
+  const state =
+    parseFleetItemState(rec['state'] ?? rec['status']) ?? defaults.state;
+  const queuePosition =
+    asNonNegativeInt(rec['queuePosition'] ?? rec['position']) ??
+    defaults.queuePosition;
+  const needsHumanCount = asNonNegativeInt(rec['needsHumanCount']);
+  const needsHuman =
+    rec['needsHuman'] === true ||
+    (Array.isArray(rec['needsHuman']) && rec['needsHuman'].length > 0) ||
+    (needsHumanCount !== undefined && needsHumanCount > 0);
+  const autonomous =
+    typeof rec['autonomous'] === 'boolean'
+      ? rec['autonomous']
+      : asNonEmptyString(rec['mode'])?.toLowerCase() === 'auto'
+        ? true
+        : asNonEmptyString(rec['mode'])?.toLowerCase() === 'ask'
+          ? false
+          : undefined;
+  const sessionId = asNonEmptyString(rec['sessionId'] ?? rec['session']);
+  const workspaceId = asNonEmptyString(rec['workspaceId']);
+  const workspaceCwd = asNonEmptyString(rec['workspaceCwd']);
+  const reason = asNonEmptyString(rec['reason'] ?? rec['error']);
+
+  return {
+    prKey,
+    ...(prNumber !== undefined ? { prNumber } : {}),
+    ...(canonicalUrl ? { prUrl: canonicalUrl } : {}),
+    ...(repo ? { repo } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(workspaceCwd ? { workspaceCwd } : {}),
+    ...(state ? { state } : {}),
+    ...(queuePosition !== undefined && queuePosition > 0
+      ? { queuePosition }
+      : {}),
+    ...(autonomous !== undefined ? { autonomous } : {}),
+    ...(needsHuman ? { needsHuman: true } : {}),
+    ...(needsHumanCount !== undefined ? { needsHumanCount } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+export function parseAutofixPrFleetSnapshot(
+  raw: unknown,
+): AutofixPrFleetSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const hasSnapshotShape =
+    'running' in rec ||
+    'activeCount' in rec ||
+    'maxConcurrent' in rec ||
+    'maxConcurrentRounds' in rec ||
+    'concurrencyLimit' in rec ||
+    'limit' in rec ||
+    'queued' in rec ||
+    'queuedCount' in rec ||
+    'items' in rec ||
+    'watches' in rec;
+  if (!hasSnapshotShape) return null;
+
+  const rawItems = Array.isArray(rec['items'])
+    ? rec['items']
+    : Array.isArray(rec['watches'])
+      ? rec['watches']
+      : [];
+  const items: AutofixPrFleetItem[] = [];
+  for (const entry of rawItems) {
+    const parsed = parseFleetItem(entry);
+    if (parsed) items.push(parsed);
+  }
+  const rawRunningEntries = Array.isArray(rec['running']) ? rec['running'] : [];
+  for (const entry of rawRunningEntries) {
+    const parsed = parseFleetItem(entry, { state: 'running' });
+    if (parsed) items.push(parsed);
+  }
+  const rawQueuedEntries = Array.isArray(rec['queued']) ? rec['queued'] : [];
+  rawQueuedEntries.forEach((entry, index) => {
+    const parsed = parseFleetItem(entry, {
+      state: 'queued',
+      queuePosition: index + 1,
+    });
+    if (parsed) items.push(parsed);
+  });
+
+  const runningFromItems = items.filter(
+    (item) => item.state === 'running' || item.state === 'fixing',
+  ).length;
+  const queuedFromItems = items.filter(
+    (item) => item.state === 'queued',
+  ).length;
+
+  const paused = rec['paused'] === true || rec['isPaused'] === true;
+  const running = Array.isArray(rec['running'])
+    ? rec['running'].length
+    : (asNonNegativeInt(rec['running'] ?? rec['activeCount']) ??
+      runningFromItems);
+  const maxConcurrent =
+    asNonNegativeInt(
+      rec['maxConcurrentRounds'] ??
+        rec['maxConcurrent'] ??
+        rec['concurrencyLimit'] ??
+        rec['limit'],
+    ) ?? Math.max(running, 1);
+  const queued = Array.isArray(rec['queued'])
+    ? rec['queued'].length
+    : (asNonNegativeInt(rec['queued'] ?? rec['queuedCount']) ??
+      queuedFromItems);
+  const updatedAt = asNonEmptyString(rec['updatedAt'] ?? rec['now']);
+
+  return {
+    paused,
+    running,
+    maxConcurrent,
+    queued,
+    items,
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+export function indexFleetItemsByPrKey(
+  snapshot: AutofixPrFleetSnapshot | null | undefined,
+): ReadonlyMap<string, AutofixPrFleetItem> {
+  const map = new Map<string, AutofixPrFleetItem>();
+  if (!snapshot) return map;
+  for (const item of snapshot.items) {
+    map.set(item.prKey, item);
+  }
+  return map;
+}
+
+export type WatchFleetDecisionBucket =
+  | 'ready_to_merge'
+  | 'needs_human'
+  | 'fixing'
+  | 'queued'
+  | 'watching'
+  | 'unwatched';
+
+export type WatchFleetFilter =
+  | 'all'
+  | 'ready_to_merge'
+  | 'needs_human'
+  | 'active'
+  | 'unwatched';
+
+/**
+ * PR activity metadata compatible with both `DaemonSessionPrActivity`
+ * (lowercase literals) and uppercase GraphQL / fleet payloads.
+ */
+export interface WatchFleetPrActivityInput
+  extends Omit<
+    Partial<DaemonSessionPrActivity>,
+    'reviewDecision' | 'checks' | 'mergeable' | 'mergeStateStatus'
+  > {
+  reviewDecision?: string;
+  checks?: string;
+  mergeable?: string;
+  mergeStateStatus?: string;
+}
+
+export interface OpenPrFleetInput {
+  prNumber: number;
+  prUrl: string;
+  prState?: string;
+  repo?: string;
+  title?: string;
+  sessionId?: string;
+  workspaceId?: string;
+  workspaceCwd?: string;
+  canStart?: boolean;
+  activity?: WatchFleetPrActivityInput;
+  watchEntry?: IndexedAutofixPrWatch;
+  fleetItem?: AutofixPrFleetItem;
+  pendingStart?: boolean;
+  localQueued?: boolean;
+}
+
+export interface ClassifiedFleetPr {
+  prKey: string;
+  prNumber: number;
+  prUrl: string;
+  repo?: string;
+  title?: string;
+  sessionId?: string;
+  workspaceId?: string;
+  workspaceCwd?: string;
+  canStart: boolean;
+  bucket: WatchFleetDecisionBucket;
+  isActivelyWatched: boolean;
+  isQueued: boolean;
+  isAutonomous: boolean;
+  hasConflict: boolean;
+  needsHumanCount: number;
+  queuePosition?: number;
+  fleetState?: AutofixPrFleetItemState;
+  watchEntry?: IndexedAutofixPrWatch;
+  fleetItem?: AutofixPrFleetItem;
+  activity?: WatchFleetPrActivityInput;
+  pendingStart: boolean;
+}
+
+function normalizeLower(value: string | undefined): string {
+  return value ? value.trim().toLowerCase() : '';
+}
+
+function isApprovedDecision(value: string | undefined): boolean {
+  return normalizeLower(value) === 'approved';
+}
+
+function isChecksPassing(value: string | undefined): boolean {
+  const normalized = normalizeLower(value);
+  return normalized === 'passing' || normalized === 'success';
+}
+
+function isMergeableClean(value: string | undefined): boolean {
+  return normalizeLower(value) === 'mergeable';
+}
+
+function isMergeStateReady(value: string | undefined): boolean {
+  const normalized = normalizeLower(value);
+  return (
+    normalized === '' || normalized === 'clean' || normalized === 'has_hooks'
+  );
+}
+
+function isMergeConflicting(
+  mergeable: string | undefined,
+  mergeStateStatus: string | undefined,
+): boolean {
+  return (
+    normalizeLower(mergeable) === 'conflicting' ||
+    normalizeLower(mergeStateStatus) === 'dirty'
+  );
+}
+
+function hasZeroUnresolvedThreads(
+  activity: WatchFleetPrActivityInput | undefined,
+): boolean {
+  if (!activity || activity.unresolvedReviewThreadsTruncated === true) {
+    return false;
+  }
+  if (activity.unresolvedReviewThreads !== undefined) {
+    return activity.unresolvedReviewThreads === 0;
+  }
+  // The wire omits a zero thread count
+  // (`pr-watch-observation.ts` normalizes 0 to undefined and the persisted
+  // validators reject a literal 0), so treat absence as zero only when a
+  // comment/thread observation is fresh — the same conservative rule
+  // `getPrAttention` applies before assuming zero unresolved threads.
+  if (activity.commentsObservedAt === undefined) return false;
+  const observed = activity.observedAt ? Date.parse(activity.observedAt) : NaN;
+  const comments = Date.parse(activity.commentsObservedAt);
+  return (
+    Number.isFinite(observed) &&
+    Number.isFinite(comments) &&
+    comments >= observed
+  );
+}
+
+export function classifyPrDecisionBucket(input: {
+  activity?: WatchFleetPrActivityInput;
+  watchEntry?: IndexedAutofixPrWatch;
+  fleetItem?: AutofixPrFleetItem;
+  pendingStart?: boolean;
+  localQueued?: boolean;
+}): WatchFleetDecisionBucket {
+  const { activity, watchEntry, fleetItem, pendingStart, localQueued } = input;
+  const phase = watchEntry?.phase;
+  const fleetState = fleetItem?.state;
+
+  const needsHumanCount = Math.max(
+    watchEntry?.needsHumanCount ?? 0,
+    fleetItem?.needsHumanCount ?? 0,
+    fleetItem?.needsHuman ? 1 : 0,
+  );
+  const hasConflict = isMergeConflicting(
+    activity?.mergeable,
+    activity?.mergeStateStatus,
+  );
+  const isFleetBlockedOrFailed =
+    fleetState === 'blocked' || fleetState === 'failed';
+
+  if (
+    needsHumanCount > 0 ||
+    hasConflict ||
+    isFleetBlockedOrFailed ||
+    phase === 'abandonedFix'
+  ) {
+    return 'needs_human';
+  }
+
+  if (
+    phase === 'fixing' ||
+    fleetState === 'fixing' ||
+    fleetState === 'running'
+  ) {
+    return 'fixing';
+  }
+
+  if (
+    fleetState === 'queued' ||
+    localQueued === true ||
+    pendingStart === true
+  ) {
+    return 'queued';
+  }
+
+  const isDraft =
+    activity?.isDraft === true ||
+    normalizeLower(activity?.mergeStateStatus) === 'draft';
+
+  if (
+    !isDraft &&
+    isApprovedDecision(activity?.reviewDecision) &&
+    isChecksPassing(activity?.checks) &&
+    hasZeroUnresolvedThreads(activity) &&
+    isMergeableClean(activity?.mergeable) &&
+    isMergeStateReady(activity?.mergeStateStatus)
+  ) {
+    return 'ready_to_merge';
+  }
+
+  if (
+    phase === 'watching' ||
+    fleetState === 'watching' ||
+    fleetState === 'paused'
+  ) {
+    return 'watching';
+  }
+
+  return 'unwatched';
+}
+
+const BUCKET_SORT_ORDER: Record<WatchFleetDecisionBucket, number> = {
+  needs_human: 0,
+  ready_to_merge: 1,
+  fixing: 2,
+  queued: 3,
+  watching: 4,
+  unwatched: 5,
+};
+
+export function classifyOpenPrFleet(
+  inputs: ReadonlyArray<OpenPrFleetInput>,
+  defaultAutonomous = false,
+): ClassifiedFleetPr[] {
+  const byKey = new Map<string, ClassifiedFleetPr>();
+  for (const input of inputs) {
+    if (!isPrOpenForAutofix(input.prState)) continue;
+    const parsed = parseAutofixPrInput(input.prUrl);
+    if (!parsed || parsed.kind !== 'url') continue;
+    const prKey = normalizePrUrlKey(parsed.url);
+    if (!prKey) continue;
+
+    const watchPhaseValue = input.watchEntry?.phase;
+    if (watchPhaseValue === 'merged' || watchPhaseValue === 'closed') continue;
+
+    const fleetState = input.fleetItem?.state;
+    const needsHumanCount = Math.max(
+      input.watchEntry?.needsHumanCount ?? 0,
+      input.fleetItem?.needsHumanCount ?? 0,
+      input.fleetItem?.needsHuman ? 1 : 0,
+    );
+    const hasConflict = isMergeConflicting(
+      input.activity?.mergeable,
+      input.activity?.mergeStateStatus,
+    );
+    const bucket = classifyPrDecisionBucket({
+      activity: input.activity,
+      watchEntry: input.watchEntry,
+      fleetItem: input.fleetItem,
+      pendingStart: input.pendingStart,
+      localQueued: input.localQueued,
+    });
+
+    const isActivelyWatched =
+      (input.watchEntry !== undefined &&
+        isWatchActivePhase(input.watchEntry.phase)) ||
+      fleetState === 'running' ||
+      fleetState === 'fixing' ||
+      fleetState === 'watching' ||
+      fleetState === 'paused';
+    const isQueued = fleetState === 'queued' || input.localQueued === true;
+    const isAutonomous =
+      input.fleetItem?.autonomous ??
+      (isActivelyWatched || isQueued ? defaultAutonomous : false);
+
+    const candidate: ClassifiedFleetPr = {
+      prKey,
+      prNumber:
+        Number.isSafeInteger(input.prNumber) && input.prNumber > 0
+          ? input.prNumber
+          : parsed.number,
+      prUrl: parsed.url,
+      ...(input.repo ? { repo: input.repo } : {}),
+      ...(input.title ? { title: input.title } : {}),
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+      ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+      canStart: input.canStart !== false,
+      bucket,
+      isActivelyWatched,
+      isQueued,
+      isAutonomous,
+      hasConflict,
+      needsHumanCount,
+      ...(input.fleetItem?.queuePosition !== undefined
+        ? { queuePosition: input.fleetItem.queuePosition }
+        : {}),
+      ...(fleetState ? { fleetState } : {}),
+      ...(input.watchEntry ? { watchEntry: input.watchEntry } : {}),
+      ...(input.fleetItem ? { fleetItem: input.fleetItem } : {}),
+      ...(input.activity ? { activity: input.activity } : {}),
+      pendingStart: input.pendingStart === true,
+    };
+
+    const existing = byKey.get(prKey);
+    if (
+      !existing ||
+      BUCKET_SORT_ORDER[candidate.bucket] < BUCKET_SORT_ORDER[existing.bucket]
+    ) {
+      byKey.set(prKey, candidate);
+    }
+  }
+
+  return [...byKey.values()].sort((a, b) => {
+    const order = BUCKET_SORT_ORDER[a.bucket] - BUCKET_SORT_ORDER[b.bucket];
+    if (order !== 0) return order;
+    return b.prNumber - a.prNumber;
+  });
+}
+
+export interface WatchFleetBucketCounts {
+  all: number;
+  readyToMerge: number;
+  needsHuman: number;
+  active: number;
+  fixing: number;
+  queued: number;
+  watching: number;
+  unwatched: number;
+}
+
+export function summarizeWatchFleetBuckets(
+  items: ReadonlyArray<ClassifiedFleetPr>,
+): WatchFleetBucketCounts {
+  let readyToMerge = 0;
+  let needsHuman = 0;
+  let fixing = 0;
+  let queued = 0;
+  let watching = 0;
+  let unwatched = 0;
+
+  for (const item of items) {
+    switch (item.bucket) {
+      case 'ready_to_merge':
+        readyToMerge += 1;
+        break;
+      case 'needs_human':
+        needsHuman += 1;
+        break;
+      case 'fixing':
+        fixing += 1;
+        break;
+      case 'queued':
+        queued += 1;
+        break;
+      case 'watching':
+        watching += 1;
+        break;
+      case 'unwatched':
+        unwatched += 1;
+        break;
+    }
+  }
+
+  return {
+    all: items.length,
+    readyToMerge,
+    needsHuman,
+    active: fixing + queued + watching,
+    fixing,
+    queued,
+    watching,
+    unwatched,
+  };
+}
+
+export function matchesWatchFleetFilter(
+  bucket: WatchFleetDecisionBucket,
+  filter: WatchFleetFilter,
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'ready_to_merge':
+      return bucket === 'ready_to_merge';
+    case 'needs_human':
+      return bucket === 'needs_human';
+    case 'active':
+      return (
+        bucket === 'fixing' || bucket === 'queued' || bucket === 'watching'
+      );
+    case 'unwatched':
+      return bucket === 'unwatched';
+  }
+}
+
+/**
+ * Select all open PRs eligible for one-click "Watch all open PRs":
+ * excludes already-active watches, queued items, in-flight starts, and PRs in
+ * workspaces where watching cannot be started.
+ */
+export function selectBatchWatchTargets(
+  items: ReadonlyArray<ClassifiedFleetPr>,
+): ClassifiedFleetPr[] {
+  return items.filter(
+    (item) =>
+      item.canStart &&
+      !item.isActivelyWatched &&
+      !item.isQueued &&
+      !item.pendingStart,
+  );
+}

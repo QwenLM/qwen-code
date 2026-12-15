@@ -586,7 +586,12 @@ class ToolPublicationStoreTest {
                         String.class)).isEqualTo("RETURNED");
                 release.countDown();
                 assertThatThrownBy(() -> old.get(10, java.util.concurrent.TimeUnit.SECONDS))
-                        .hasCauseInstanceOf(ManagedAgentException.class);
+                        .satisfies(error -> {
+                            assertThat(error.getCause()).isInstanceOf(ManagedAgentException.class);
+                            ManagedAgentException api = (ManagedAgentException) error.getCause();
+                            assertThat(api.getStatus()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("managed_tool_publication_claim_lost");
+                        });
                 JsonNode receipt = terminal
                         ? verified(replacement).finish(key, "pub-1", PUBLICATION_TOKEN, "original", bytes)
                         : verified(replacement).publishSegment(key, "pub-1", PUBLICATION_TOKEN, "original", "stdout", 0, bytes, null);
