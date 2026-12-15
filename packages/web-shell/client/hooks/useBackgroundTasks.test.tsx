@@ -858,6 +858,61 @@ describe('useBackgroundTasks', () => {
     expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps polling while hasRunningBackgroundTasks stays true across sequential tasks', async () => {
+    taskActivityKey = '';
+    taskActivityActive = false;
+    hasRunningBackgroundTasks = true;
+    const runningA = monitor('bg-A', 'running');
+    const doneA = monitor('bg-A', 'completed');
+    const runningB = monitor('bg-B', 'running');
+    sdkMock.actions.getTasks
+      .mockResolvedValueOnce(snapshot('session-a', [runningA]))
+      .mockResolvedValueOnce(snapshot('session-a', [doneA]))
+      .mockResolvedValue(snapshot('session-a', [runningB]));
+
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    expect(latestTasks).toEqual([runningA]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+    expect(latestTasks).toEqual([doneA]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(3);
+    expect(latestTasks).toEqual([runningB]);
+  });
+
+  it('does not disarm the empty-poll budget while hasRunningBackgroundTasks stays true', async () => {
+    taskActivityKey = '';
+    taskActivityActive = false;
+    hasRunningBackgroundTasks = true;
+    const runningB = monitor('bg-B', 'running');
+    let calls = 0;
+    sdkMock.actions.getTasks.mockImplementation(async () => {
+      calls += 1;
+      return calls <= 4
+        ? snapshot('session-a', [])
+        : snapshot('session-a', [runningB]);
+    });
+
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    expect(latestTasks).toEqual([]);
+
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+    }
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(5);
+    expect(latestTasks).toEqual([runningB]);
+  });
+
   it('cleans up stale session responses and resumes polling cleanly across session switches and disconnects', async () => {
     taskActivityKey = '';
     taskActivityActive = false;

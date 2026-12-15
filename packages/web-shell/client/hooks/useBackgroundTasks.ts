@@ -155,7 +155,12 @@ export function useBackgroundTasks(
               ? SCHEDULED_TASK_POLL_INTERVAL_MS
               : TASKS_POLL_INTERVAL_MS;
           if (snapshot.tasks.length === 0) {
-            if (hasPendingSchedulesRef.current || active) return;
+            if (
+              hasPendingSchedulesRef.current ||
+              active ||
+              hasRunningBackgroundTasks
+            )
+              return;
             emptyPollsRef.current += 1;
             if (emptyPollsRef.current >= MAX_EMPTY_TASK_POLLS) {
               setPollingActive(false);
@@ -163,7 +168,11 @@ export function useBackgroundTasks(
             return;
           }
           emptyPollsRef.current = 0;
-          if (!active && !hasPendingSchedulesRef.current) {
+          if (
+            !active &&
+            !hasPendingSchedulesRef.current &&
+            !hasRunningBackgroundTasks
+          ) {
             setPollingActive(false);
           }
         })
