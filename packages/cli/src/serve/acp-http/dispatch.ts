@@ -1393,6 +1393,7 @@ export class AcpDispatcher {
           }),
           bridge: runtime.bridge,
           coordinator: this.archiveCoordinator,
+          runtimeWorkspaceCwd: this.boundWorkspace,
         })
       : runtime.bridge.killSession(sessionId, { requireZeroAttaches: true });
     return cleanup.catch((err) => {

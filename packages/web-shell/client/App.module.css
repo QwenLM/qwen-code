@@ -498,9 +498,9 @@
   --primary: #fafafa;
   --primary-foreground: #0a0a0b;
   --secondary: #1e1e1e;
-  --secondary-foreground: #a3a3a5;
+  --secondary-foreground: #bcc0ca;
   --muted: #161616;
-  --muted-foreground: #808598;
+  --muted-foreground: #99a0b4;
   --accent: #1e1e1e;
   --accent-foreground: #fafafa;
   --border: #2a2a2a;
@@ -523,7 +523,7 @@
   --agent-purple-600: #9a7cff;
   --agent-purple-shadow: 0 0 40px rgba(119, 85, 254, 0.28);
   --agent-gray-200: #2a2d34;
-  --agent-gray-500: #808598;
+  --agent-gray-500: #99a0b4;
   --agent-gray-800: #3b3f49;
   --success-color: #48bb78;
   --warning-color: #ecc94b;
@@ -546,8 +546,8 @@
   --chat-editor-bg-tertiary: #1e1e1e;
   --chat-editor-border-color: #2a2a2a;
   --chat-editor-text-primary: #e4e4e4;
-  --chat-editor-text-secondary: #a0a0a0;
-  --chat-editor-text-dimmed: #666;
+  --chat-editor-text-secondary: #bcc0ca;
+  --chat-editor-text-dimmed: #a1a6b4;
   --chat-editor-accent-color: #4a9eff;
   --chat-editor-selection-bg: #3d5a7a;
   --chat-editor-selection-color: #ffffff;
@@ -572,14 +572,14 @@
   --primary: #151517;
   --primary-foreground: #fafafa;
   --secondary: #f3f3f5;
-  --secondary-foreground: #747476;
+  --secondary-foreground: #484b52;
   --session-detail-foreground: color-mix(
     in srgb,
     var(--secondary-foreground) 90%,
     var(--foreground)
   );
   --muted: #f3f3f5;
-  --muted-foreground: #a3a3a5;
+  --muted-foreground: #595b63;
   --accent: #f3f3f5;
   --accent-foreground: #151517;
   --border: #e3e4e6;
@@ -602,10 +602,10 @@
   --agent-purple-600: #7755fe;
   --agent-purple-shadow: 0 0 40px rgba(203, 207, 254, 0.45);
   --agent-gray-200: #d4d7e2;
-  --agent-gray-500: #808598;
+  --agent-gray-500: #595b63;
   --agent-gray-800: #3b3f49;
   --success-color: #1f7a3a;
-  --warning-color: #9a6a00;
+  --warning-color: #8a5a00;
   --error-color: #c0362c;
   --streaming-label-color: #7b4ab8;
   --agent-logo-gradient: linear-gradient(
@@ -617,16 +617,16 @@
   --subtle-bg: rgba(32, 31, 25, 0.05);
   --subtle-bg-strong: rgba(32, 31, 25, 0.08);
   --success-bg: rgba(31, 122, 58, 0.11);
-  --warning-bg: rgba(154, 106, 0, 0.1);
-  --warning-border: rgba(154, 106, 0, 0.24);
+  --warning-bg: rgba(138, 90, 0, 0.1);
+  --warning-border: rgba(138, 90, 0, 0.24);
   --error-bg: rgba(192, 54, 44, 0.1);
   --error-border: rgba(192, 54, 44, 0.24);
   --chat-editor-bg-primary: var(--background);
   --chat-editor-bg-tertiary: #f2f2f3;
   --chat-editor-border-color: #d8d6cc;
   --chat-editor-text-primary: #22231f;
-  --chat-editor-text-secondary: #5f6259;
-  --chat-editor-text-dimmed: #8b8d84;
+  --chat-editor-text-secondary: #4c4f47;
+  --chat-editor-text-dimmed: #5d6058;
   --chat-editor-accent-color: #0b66c3;
   --chat-editor-selection-bg: rgba(11, 102, 195, 0.18);
   --chat-editor-selection-color: var(--chat-editor-text-primary);
@@ -634,7 +634,7 @@
   --scrollbar-thumb: #c7c9cc;
   --scrollbar-thumb-hover: #aeb1b5;
   --git-mode-current: #1a7a4a;
-  --git-mode-branch: #9a6a00;
+  --git-mode-branch: #8a5a00;
   --git-mode-worktree: #6b3fa0;
   --git-mode-valid: #1f7a3a;
   --git-mode-invalid: #c0362c;
