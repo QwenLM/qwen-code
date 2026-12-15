@@ -14142,6 +14142,7 @@ export class Session implements SessionContext {
             v: 1,
             sessionId,
             pr: { number: pr.number, url: pr.url },
+            ...(pr.action === 'unbind' ? { action: 'unbind' } : {}),
           })
           .catch(() => {
             // Best-effort: a dropped notification only delays the badge

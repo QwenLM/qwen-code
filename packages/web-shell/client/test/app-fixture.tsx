@@ -842,6 +842,10 @@ const {
       sessionId: 'session-1',
       prs: [],
     }),
+    unbindSessionPr: vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [],
+    }),
     recapSession: vi.fn().mockResolvedValue({
       sessionId: 'session-1',
       recap: null,

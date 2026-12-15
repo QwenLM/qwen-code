@@ -800,12 +800,13 @@ export default {
     '一致するマネージド自動メモリエントリなし: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub プルリクエストをこのセッションにバインド',
-  'Usage: /pr <number | url>': '使用法: /pr <番号 | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '使用法: /pr [番号 | url | ~番号 | unbind <番号 | url>]',
   'No PRs bound to this session.':
     'このセッションにバインドされた PR はありません。',
   'Bound PRs: {{list}}': 'バインド済み PR: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    '無効な PR 参照です。使用法: /pr <番号 | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '無効な PR 参照です。使用法: /pr [番号 | url | ~番号 | unbind <番号 | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'gh で PR #{{number}} を解決できませんでした。完全な PR URL を指定してください。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -815,6 +816,12 @@ export default {
   'Failed to bind PR #{{number}}.': 'PR #{{number}} のバインドに失敗しました。',
   'Failed to bind PR #{{number}}: {{message}}':
     'PR #{{number}} のバインドに失敗しました: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'このセッションから PR #{{number}} のバインドを解除しました：{{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} はこのセッションにバインドされていません。',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'PR #{{number}} のバインド解除に失敗しました: {{message}}',
   'Could not read the PR bindings for this session.':
     'このセッションの PR バインドを読み取れませんでした。',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

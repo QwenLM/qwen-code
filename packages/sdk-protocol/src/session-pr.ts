@@ -28,11 +28,18 @@ export const MAX_SESSION_PR_APPROVED_BY = 5;
 /** Upper bound for a bound PR's head/base branch name. */
 export const MAX_SESSION_PR_REF_NAME_LENGTH = 255;
 
+export interface SessionPrUnbindInput {
+  number: number;
+  url?: string;
+}
+
 export interface SessionMetadataInput {
   displayName?: string;
   /** Best-effort initial title for a session without a custom title. */
   initialDisplayName?: string;
   pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
+  /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
+  unbindPr?: SessionPrUnbindInput;
 }
 
 // Mirrors the bridge's hasControlCharacter (ESLint forbids control-char

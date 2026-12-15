@@ -848,6 +848,14 @@ const EN: Messages = {
   'sessionsOverview.bindPrFailed': 'Bind PR failed',
   'sessionsOverview.bindPrUnavailable':
     'This workspace is not a git repository, so PR numbers cannot be looked up. Paste the full PR URL instead.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sessionsOverview.boundPrsLabel': 'Bound PRs',
+        'sessionsOverview.unbindPrAction': (v) =>
+          `Remove PR #${v?.number ?? ''}`,
+        'sessionsOverview.unbindPrFailed': 'Unbind PR failed',
+      } satisfies Messages)),
   'workspace.paneLabel': (v) => `Workspace: ${v?.['name'] ?? ''}`,
   'about.auth': 'Auth',
   'about.baseUrl': 'Base URL',
@@ -3485,10 +3493,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'No workspace is available yet to show pull requests for.',
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
-  'prCommand.usage': 'Usage: /pr <number | url>',
+  'prCommand.usage':
+    'Usage: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.noneBound': 'No PRs bound to this session.',
   'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
-  'prCommand.invalidRef': 'Invalid PR reference. Usage: /pr <number | url>',
+  'prCommand.invalidRef':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.resolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
   'prCommand.ghUnavailable':
@@ -3500,6 +3510,20 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'prCommand.bindFailed': (v) => `Failed to bind PR #${v?.number ?? ''}.`,
   'prCommand.bindFailedWithMessage': (v) =>
     `Failed to bind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'prCommand.unbound': (v) =>
+          `Unbound PR #${v?.number ?? ''} from this session: ${v?.url ?? ''}`,
+        'prCommand.notBound': (v) =>
+          `PR #${v?.number ?? ''} is not bound to this session.`,
+        'prCommand.unbindFailed': (v) =>
+          `Failed to unbind PR #${v?.number ?? ''}.`,
+        'prCommand.unbindFailedWithMessage': (v) =>
+          `Failed to unbind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+        'prCommand.unbindUnsupported':
+          'This daemon does not support unbinding pull requests.',
+      } satisfies Messages)),
   'prCommand.readFailed': 'Could not read the PR bindings for this session.',
   'prCommand.attachmentsUnsupported': 'Remove attachments before /pr.',
   'local.agents': 'Manage subagents',

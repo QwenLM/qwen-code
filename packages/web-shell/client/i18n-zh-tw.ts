@@ -731,6 +731,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sessionsOverview.bindPrFailed': '繫結 PR 失敗',
   'sessionsOverview.bindPrUnavailable':
     '當前工作區不是 git 倉庫，無法按編號查詢 PR。請改用完整 PR URL。',
+  'sessionsOverview.boundPrsLabel': '已繫結 PR',
+  'sessionsOverview.unbindPrAction': (v) => `移除 PR #${v?.number ?? ''}`,
+  'sessionsOverview.unbindPrFailed': '取消繫結 PR 失敗',
   'workspace.paneLabel': (v) => `工作區：${v?.name ?? ''}`,
   // Tool display names (chat-stream badge labels). Keyed by `toolName.<wire>`;
   // a wire name with no entry here falls back to the English display name via
@@ -3346,10 +3349,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localCommand.logNoWorkspace': '當前還沒有可用於檢視歷史的工作區。',
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
-  'prCommand.usage': '用法：/pr <編號 | url>',
+  'prCommand.usage': '用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
   'prCommand.noneBound': '本會話尚未綁定 PR。',
   'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
-  'prCommand.invalidRef': '無效的 PR 引用。用法：/pr <編號 | url>',
+  'prCommand.invalidRef':
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
   'prCommand.resolveFailed': (v) =>
     `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -3361,6 +3365,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'prCommand.bindFailed': (v) => `綁定 PR #${v?.number ?? ''} 失敗。`,
   'prCommand.bindFailedWithMessage': (v) =>
     `綁定 PR #${v?.number ?? ''} 失敗：${v?.message ?? ''}`,
+  'prCommand.unbound': (v) =>
+    `已取消綁定本會話的 PR #${v?.number ?? ''}：${v?.url ?? ''}`,
+  'prCommand.notBound': (v) => `PR #${v?.number ?? ''} 未綁定到本會話。`,
+  'prCommand.unbindFailed': (v) => `取消綁定 PR #${v?.number ?? ''} 失敗。`,
+  'prCommand.unbindFailedWithMessage': (v) =>
+    `取消綁定 PR #${v?.number ?? ''} 失敗：${v?.message ?? ''}`,
+  'prCommand.unbindUnsupported': '當前 daemon 不支援取消綁定拉取請求。',
   'prCommand.readFailed': '無法讀取本會話的 PR 綁定。',
   'prCommand.attachmentsUnsupported': '使用 /pr 前請先移除附件。',
   'local.agents': '管理智慧體',

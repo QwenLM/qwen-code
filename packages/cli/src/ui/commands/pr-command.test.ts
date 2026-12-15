@@ -10,6 +10,7 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 
 const mocks = vi.hoisted(() => ({
   readSessionPrsDetailed: vi.fn(),
+  removeSessionPr: vi.fn(),
   upsertSessionPrs: vi.fn(),
   isValidSessionPrUrl: vi.fn(),
   fetchPullRequestByReference: vi.fn(),
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@qwen-code/qwen-code-core/services/session-pr-service.js', () => ({
   readSessionPrsDetailed: mocks.readSessionPrsDetailed,
+  removeSessionPr: mocks.removeSessionPr,
   upsertSessionPrs: mocks.upsertSessionPrs,
   isValidSessionPrUrl: mocks.isValidSessionPrUrl,
 }));
@@ -74,6 +76,12 @@ const RESOLVED = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.readSessionPrsDetailed.mockResolvedValue({ status: 'absent' });
+  mocks.removeSessionPr.mockResolvedValue({
+    status: 'ok',
+    prs: [],
+    removed: true,
+    removedPr: { ...RESOLVED, createdAt: '2026-11-11T00:00:00.000Z' },
+  });
   mocks.upsertSessionPrs.mockImplementation(
     async (
       _path: string,
@@ -110,7 +118,9 @@ describe('prCommand', () => {
     // The hint feeds ACP available_commands, the OpenTUI suggestion line and
     // terminal command metadata; square brackets mark the argument optional
     // (bare /pr lists). Reverting to the required <number | url> reds this.
-    expect(prCommand.argumentHint).toBe('[number | url]');
+    expect(prCommand.argumentHint).toBe(
+      '[number | url | ~number | unbind <number | url>]',
+    );
   });
 
   it('returns error when config is not loaded', async () => {
@@ -573,4 +583,127 @@ describe('prCommand', () => {
     const result = await prCommand.action?.(context, '');
     expect((result as { content: string }).content).toContain('#16865 (open)');
   });
+
+  it.each(['~16865', '~#16865', '~ 16865', 'unbind 16865', 'remove #16865'])(
+    'unbinds by number using %s without calling gh and emits unbind notification',
+    async (args) => {
+      const { context, sessionService } = createContext();
+      const result = await prCommand.action?.(context, args);
+      expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
+      expect(mocks.removeSessionPr).toHaveBeenCalledWith(PR_PATH, {
+        number: 16865,
+      });
+      expect(sessionService.emitSessionPrBound).toHaveBeenCalledWith(
+        SESSION_ID,
+        {
+          number: 16865,
+          url: RESOLVED.url,
+          action: 'unbind',
+        },
+      );
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'info',
+        content: `Unbound PR #16865 from this session: ${RESOLVED.url}`,
+      });
+    },
+  );
+
+  it.each([
+    '~https://github.com/QwenLM/qwen-code/pull/16865/files?w=1',
+    'unbind https://user:secret@github.com/QwenLM/qwen-code/pull/16865/',
+  ])(
+    'canonicalizes URL unbind input %s before calling removeSessionPr',
+    async (args) => {
+      const { context } = createContext();
+      const result = await prCommand.action?.(context, args);
+      expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
+      expect(mocks.removeSessionPr).toHaveBeenCalledWith(PR_PATH, {
+        number: 16865,
+        url: 'https://github.com/QwenLM/qwen-code/pull/16865',
+      });
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'info',
+        content: expect.stringContaining('Unbound PR #16865'),
+      });
+    },
+  );
+
+  it('unbinds archived sessions on the archived sidecar', async () => {
+    const { context, sessionService } = createContext();
+    sessionService.getSessionLocation.mockResolvedValue('archived');
+    const result = await prCommand.action?.(context, '~16865');
+    expect(mocks.removeSessionPr).toHaveBeenCalledWith(ARCHIVED_PR_PATH, {
+      number: 16865,
+    });
+    expect(result).toEqual({
+      type: 'message',
+      messageType: 'info',
+      content: expect.stringContaining('Unbound PR #16865'),
+    });
+  });
+
+  it('reports not bound when target PR is absent from the session', async () => {
+    mocks.removeSessionPr.mockResolvedValue({
+      status: 'ok',
+      prs: [],
+      removed: false,
+    });
+    const { context, sessionService } = createContext();
+    const result = await prCommand.action?.(context, '~999');
+    expect(result).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content: 'PR #999 is not bound to this session.',
+    });
+    expect(sessionService.emitSessionPrBound).not.toHaveBeenCalled();
+  });
+
+  it('reports unreadable instead of not bound when sidecar is corrupt or archive state is unresolved', async () => {
+    const { context, sessionService } = createContext();
+    mocks.removeSessionPr.mockResolvedValueOnce({
+      status: 'invalid',
+      prs: [],
+      removed: false,
+    });
+    const corrupt = await prCommand.action?.(context, '~16865');
+    expect(corrupt).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content: 'Could not read the PR bindings for this session.',
+    });
+
+    sessionService.getSessionLocation.mockResolvedValueOnce('conflict');
+    const conflict = await prCommand.action?.(context, '~16865');
+    expect(conflict).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content: 'Could not read the PR bindings for this session.',
+    });
+    expect(mocks.removeSessionPr).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    '~',
+    '~~42',
+    'unbind',
+    'remove',
+    'unbind ~42',
+    '~0',
+    '~abc',
+    '~https://github.com/o/r/pull/42/ https://github.com/o/r/pull/43',
+  ])(
+    'rejects malformed unbind syntax %j without touching storage',
+    async (args) => {
+      const { context } = createContext();
+      const result = await prCommand.action?.(context, args);
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'error',
+        content: expect.stringContaining('Invalid PR reference.'),
+      });
+      expect(mocks.removeSessionPr).not.toHaveBeenCalled();
+    },
+  );
 });

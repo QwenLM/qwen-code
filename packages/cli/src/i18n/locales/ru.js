@@ -1063,11 +1063,12 @@ export default {
     'Не найдено совпадающих записей автопамяти: {{query}}',
   'Bind a GitHub pull request to this session':
     'Привязать pull request GitHub к этой сессии',
-  'Usage: /pr <number | url>': 'Использование: /pr <номер | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'No PRs bound to this session.': 'К этой сессии не привязан ни один PR.',
   'Bound PRs: {{list}}': 'Привязанные PR: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Недопустимая ссылка на PR. Использование: /pr <номер | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Не удалось определить PR #{{number}} через gh. Укажите полный URL PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1077,6 +1078,12 @@ export default {
   'Failed to bind PR #{{number}}.': 'Не удалось привязать PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'Не удалось привязать PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'PR #{{number}} отвязан от этой сессии: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} не привязан к этой сессии.',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Не удалось отвязать PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'Не удалось прочитать привязки PR этой сессии.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

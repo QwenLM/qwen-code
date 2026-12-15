@@ -987,7 +987,7 @@ export class SessionService {
   private readonly transcriptReader: SessionTranscriptReader;
   private sessionPrBoundCallback?: (
     sessionId: string,
-    pr: { number: number; url: string },
+    pr: { number: number; url: string; action?: 'bind' | 'unbind' },
   ) => void;
   private sessionGoalChangedCallback?: (sessionId: string) => void;
 
@@ -1373,7 +1373,10 @@ export class SessionService {
    */
   setSessionPrBoundCallback(
     callback:
-      | ((sessionId: string, pr: { number: number; url: string }) => void)
+      | ((
+          sessionId: string,
+          pr: { number: number; url: string; action?: 'bind' | 'unbind' },
+        ) => void)
       | undefined,
   ): void {
     this.sessionPrBoundCallback = callback;
@@ -1384,14 +1387,17 @@ export class SessionService {
    * can carry it onto the replacement service when it resets this one.
    */
   getSessionPrBoundCallback():
-    | ((sessionId: string, pr: { number: number; url: string }) => void)
+    | ((
+        sessionId: string,
+        pr: { number: number; url: string; action?: 'bind' | 'unbind' },
+      ) => void)
     | undefined {
     return this.sessionPrBoundCallback;
   }
 
   emitSessionPrBound(
     sessionId: string,
-    pr: { number: number; url: string },
+    pr: { number: number; url: string; action?: 'bind' | 'unbind' },
   ): void {
     this.sessionPrBoundCallback?.(sessionId, pr);
   }

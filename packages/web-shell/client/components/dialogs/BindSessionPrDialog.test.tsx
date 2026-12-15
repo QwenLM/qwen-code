@@ -65,9 +65,21 @@ describe('BindSessionPrDialog', () => {
   });
 
   async function render(
-    props: { busy?: boolean; error?: string; workspaceCwd?: string } = {},
+    props: {
+      busy?: boolean;
+      error?: string;
+      workspaceCwd?: string;
+      boundPrs?: Array<{
+        number: number;
+        url: string;
+        state?: 'open' | 'merged' | 'closed';
+      }>;
+      unbindingPrNumber?: number | null;
+      withUnbind?: boolean;
+    } = {},
   ) {
     const onSubmit = vi.fn();
+    const onUnbind = props.withUnbind ? vi.fn() : undefined;
     const onClose = vi.fn();
     await act(async () => {
       root.render(
@@ -76,13 +88,16 @@ describe('BindSessionPrDialog', () => {
             workspaceCwd={props.workspaceCwd ?? '/repo'}
             busy={props.busy ?? false}
             error={props.error}
+            boundPrs={props.boundPrs}
+            unbindingPrNumber={props.unbindingPrNumber}
             onSubmit={onSubmit}
+            onUnbind={onUnbind}
             onClose={onClose}
           />
         </I18nProvider>,
       );
     });
-    return { onSubmit, onClose };
+    return { onSubmit, onUnbind, onClose };
   }
 
   function input() {
@@ -523,5 +538,82 @@ describe('BindSessionPrDialog', () => {
     });
     expect(event.defaultPrevented).toBe(true);
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('lists bound PRs newest-first with remove controls when onUnbind is provided', async () => {
+    const boundPrs = [
+      {
+        number: 100,
+        url: 'https://github.com/QwenLM/qwen-code/pull/100',
+        state: 'merged' as const,
+      },
+      {
+        number: 200,
+        url: 'https://github.com/QwenLM/qwen-code/pull/200',
+        state: 'open' as const,
+      },
+    ];
+    const { onSubmit, onUnbind } = await render({
+      boundPrs,
+      withUnbind: true,
+    });
+
+    const items = Array.from(document.querySelectorAll('li'));
+    expect(items).toHaveLength(2);
+    expect(items[0]!.textContent).toContain('#200');
+    expect(items[0]!.textContent).toContain('QwenLM/qwen-code');
+    expect(items[1]!.textContent).toContain('#100');
+    // Input stays first in tab order so initial dialog focus never lands on a
+    // destructive remove button.
+    expect(document.activeElement).toBe(input());
+
+    const remove200 = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove PR #200"]',
+    );
+    expect(remove200).not.toBeNull();
+    await act(async () => {
+      remove200!.click();
+    });
+    expect(onUnbind).toHaveBeenCalledWith({
+      number: 200,
+      url: 'https://github.com/QwenLM/qwen-code/pull/200',
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('omits bound PR remove controls when onUnbind is not supplied (older daemon)', async () => {
+    await render({
+      boundPrs: [
+        {
+          number: 200,
+          url: 'https://github.com/QwenLM/qwen-code/pull/200',
+          state: 'open',
+        },
+      ],
+      withUnbind: false,
+    });
+    expect(
+      document.querySelector('button[aria-label="Remove PR #200"]'),
+    ).toBeNull();
+  });
+
+  it('disables input and remove buttons while unbinding is in flight', async () => {
+    await render({
+      boundPrs: [
+        {
+          number: 200,
+          url: 'https://github.com/QwenLM/qwen-code/pull/200',
+          state: 'open',
+        },
+      ],
+      unbindingPrNumber: 200,
+      withUnbind: true,
+    });
+    expect(input().disabled).toBe(true);
+    const removeBtn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove PR #200"]',
+    )!;
+    expect(removeBtn.disabled).toBe(true);
+    expect(removeBtn.getAttribute('aria-busy')).toBe('true');
   });
 });

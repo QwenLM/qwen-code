@@ -665,6 +665,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_pr_actions: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request write actions',
   ),
+  session_pr_unbind: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request unbinding',
+  ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
   ),

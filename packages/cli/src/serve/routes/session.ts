@@ -59,11 +59,7 @@ import {
   GROUP_COLOR_OPTIONS,
   SessionOrganizationError,
 } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
-import {
-  readSessionPrs,
-  toSessionPrInfo,
-  upsertSessionPr,
-} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   SessionTranscriptChangedError,
   SessionTranscriptIdentityUnavailableError,
@@ -203,7 +199,9 @@ import {
 } from './agent-transcript.js';
 import {
   hydrateSessionPrsForStatus,
-  parseSessionPrBody,
+  parseSessionPrMetadataBody,
+  persistSessionPrMetadataMutation,
+  reconcileLiveSessionPrs,
 } from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import { registerSessionPrActionsRoutes } from './session-pr-actions-route.js';
@@ -11210,13 +11208,15 @@ export function registerSessionRoutes(
           });
           return;
         }
-        const pr = parseSessionPrBody(req, res);
-        if (pr === null) return;
+        const prMutation = parseSessionPrMetadataBody(req, res);
+        if (prMutation === null) return;
+        const { pr, bridgePr, unbindPr } = prMutation;
         const initialDisplayName = body['initialDisplayName'];
         if (
           initialDisplayName !== undefined &&
           rawDisplayName === undefined &&
-          pr === undefined
+          pr === undefined &&
+          unbindPr === undefined
         ) {
           if (typeof initialDisplayName !== 'string') {
             res.status(400).json({
@@ -11237,18 +11237,6 @@ export function registerSessionRoutes(
           res.status(200).json({ sessionId, ...effective });
           return;
         }
-        // The null role clear is sidecar semantics (upsertSessionPr); the
-        // bridge only knows set-or-preserve, and the persisted list
-        // reconciles the live entry right after the upsert anyway.
-        const bridgePr =
-          pr === undefined
-            ? undefined
-            : {
-                number: pr.number,
-                url: pr.url,
-                ...(pr.state ? { state: pr.state } : {}),
-                ...(pr.role != null ? { role: pr.role } : {}),
-              };
         const displayName =
           typeof rawDisplayName === 'string'
             ? rawDisplayName.slice(0, 256)
@@ -11278,25 +11266,29 @@ export function registerSessionRoutes(
           // Bridge first: it resolves session liveness, client trust, and
           // metadata content. Persisting the sidecar only after it succeeds
           // keeps a rejected request from leaving a durable binding behind.
+          const revBeforeBridge =
+            runtime.bridge.getSessionCatalogVersion?.().revision;
           effective = runtime.bridge.updateSessionMetadata(
             sessionId,
-            { displayName, ...(bridgePr ? { pr: bridgePr } : {}) },
+            {
+              displayName,
+              ...(bridgePr ? { pr: bridgePr } : {}),
+              ...(unbindPr ? { unbindPr } : {}),
+            },
             clientId !== undefined ? { clientId } : undefined,
           );
-          if (pr) {
-            const persistedPrs = (
-              await upsertSessionPr(
-                service.getPrSessionPathForArchiveState(sessionId, 'active'),
-                { ...pr, source: 'create' },
-              )
-            ).map(toSessionPrInfo);
-            // Reconcile the live entry to the authoritative persisted
-            // list: the bridge merge capped positionally while the
-            // sidecar caps by provenance authority — past the cap the
-            // two stores evict different entries, and every later event
-            // or rename response would serve the diverged list.
-            runtime.bridge.setSessionPrs?.(sessionId, persistedPrs);
-            effective = { ...effective, prs: persistedPrs };
+          const persisted = await persistSessionPrMetadataMutation(
+            service.getPrSessionPathForArchiveState(sessionId, 'active'),
+            prMutation,
+          );
+          if (persisted !== undefined) {
+            reconcileLiveSessionPrs(
+              runtime.bridge,
+              sessionId,
+              persisted,
+              revBeforeBridge,
+            );
+            effective = { ...effective, prs: persisted.prs };
           }
         } finally {
           invalidateSessionLists(runtime, ['active'], {
@@ -11350,21 +11342,17 @@ export function registerSessionRoutes(
         });
         return;
       }
-      const pr = parseSessionPrBody(req, res);
-      if (pr === null) return;
-      // See the primary metadata route: null clears in the sidecar only.
-      const bridgePr =
-        pr === undefined
-          ? undefined
-          : {
-              number: pr.number,
-              url: pr.url,
-              ...(pr.state ? { state: pr.state } : {}),
-              ...(pr.role != null ? { role: pr.role } : {}),
-            };
-      if (rawDisplayName === undefined && pr === undefined) {
+      const prMutation = parseSessionPrMetadataBody(req, res);
+      if (prMutation === null) return;
+      const { pr, bridgePr, unbindPr } = prMutation;
+      if (
+        rawDisplayName === undefined &&
+        pr === undefined &&
+        unbindPr === undefined
+      ) {
         res.status(400).json({
-          error: 'at least one of `displayName` or `pr` is required',
+          error:
+            'at least one of `displayName`, `pr`, or `unbindPr` is required',
           code: 'invalid_metadata',
           field: 'displayName',
         });
@@ -11396,7 +11384,13 @@ export function registerSessionRoutes(
             );
           }
         }
-        await archiveCoordinator.runExclusiveMany([sessionId], async () => {
+        // Metadata/PR edits never move session files between active and
+        // archived directories, so take the shared lane (matching
+        // `PATCH /session/:id/metadata`, `PATCH .../organization`, and ACP
+        // `_qwen/session/update_metadata`). Archive/unarchive/delete take the
+        // exclusive lane and stay mutually excluded, while concurrent live
+        // readers/prompts/PR-refreshes no longer cause spurious 409 conflicts.
+        await archiveCoordinator.runSharedMany([sessionId], async () => {
           const assertRuntimeGenerationOpen =
             captureRuntimeGenerationAssertion(runtime);
           assertRuntimeGenerationOpen?.();
@@ -11468,27 +11462,31 @@ export function registerSessionRoutes(
               // 'active' is known-correct here. Non-live sessions are
               // handled by the fallback below, which persists at the
               // located archive state.
+              const revBeforeBridge =
+                runtime.bridge.getSessionCatalogVersion?.().revision;
               effective = runtime.bridge.updateSessionMetadata(
                 sessionId,
-                { displayName, ...(bridgePr ? { pr: bridgePr } : {}) },
+                {
+                  displayName,
+                  ...(bridgePr ? { pr: bridgePr } : {}),
+                  ...(unbindPr ? { unbindPr } : {}),
+                },
                 clientId !== undefined ? { clientId } : undefined,
               );
               assertRuntimeGenerationOpen?.();
-              if (pr) {
-                const persistedPrs = (
-                  await upsertSessionPr(
-                    service.getPrSessionPathForArchiveState(
-                      sessionId,
-                      'active',
-                    ),
-                    { ...pr, source: 'create' },
-                  )
-                ).map(toSessionPrInfo);
+              const persisted = await persistSessionPrMetadataMutation(
+                service.getPrSessionPathForArchiveState(sessionId, 'active'),
+                prMutation,
+              );
+              if (persisted !== undefined) {
                 assertRuntimeGenerationOpen?.();
-                // Reconcile the live entry to the authoritative persisted
-                // list (see the primary metadata route).
-                runtime.bridge.setSessionPrs?.(sessionId, persistedPrs);
-                effective = { ...effective, prs: persistedPrs };
+                reconcileLiveSessionPrs(
+                  runtime.bridge,
+                  sessionId,
+                  persisted,
+                  revBeforeBridge,
+                );
+                effective = { ...effective, prs: persisted.prs };
               }
             } catch (err) {
               if (!(err instanceof SessionNotFoundError)) throw err;
@@ -11506,13 +11504,14 @@ export function registerSessionRoutes(
               // likely to fail (the newer sidecar path) must run first — a
               // failed sidecar write may not strand an already-persisted
               // rename that the error response never announces.
-              if (pr) {
-                const persisted = await upsertSessionPr(
-                  service.getPrSessionPathForArchiveState(sessionId, location),
-                  { ...pr, source: 'create' },
-                );
+              const persisted = await persistSessionPrMetadataMutation(
+                service.getPrSessionPathForArchiveState(sessionId, location),
+                prMutation,
+                { fallbackEmptyOnAbsent: true },
+              );
+              if (persisted !== undefined) {
                 assertRuntimeGenerationOpen?.();
-                effective.prs = persisted.map(toSessionPrInfo);
+                effective.prs = persisted.prs;
               }
               if (displayName !== undefined) {
                 const renamed = await service.renameSession(

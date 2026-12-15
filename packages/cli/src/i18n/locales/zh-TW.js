@@ -1344,11 +1344,12 @@ export default {
     '沒有匹配的託管自動記憶條目：{{query}}',
   'Bind a GitHub pull request to this session':
     '將 GitHub 提取請求綁定到本會話',
-  'Usage: /pr <number | url>': '用法：/pr <編號 | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
   'No PRs bound to this session.': '本會話尚未綁定 PR。',
   'Bound PRs: {{list}}': '已綁定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    '無效的 PR 引用。用法：/pr <編號 | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '無法透過 gh 解析 PR #{{number}}。請改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1358,6 +1359,12 @@ export default {
   'Failed to bind PR #{{number}}.': '綁定 PR #{{number}} 失敗。',
   'Failed to bind PR #{{number}}: {{message}}':
     '綁定 PR #{{number}} 失敗：{{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    '已取消綁定本會話的 PR #{{number}}：{{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} 未綁定到本會話。',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    '取消綁定 PR #{{number}} 失敗：{{message}}',
   'Could not read the PR bindings for this session.':
     '無法讀取本會話的 PR 綁定。',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

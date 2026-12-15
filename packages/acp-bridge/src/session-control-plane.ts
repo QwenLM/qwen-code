@@ -17,8 +17,9 @@ import {
   type SessionStartupConfig,
 } from './session-startup-config.js';
 import {
-  hasControlCharacter,
+  applySessionPrUnbind,
   validateSessionDisplayName,
+  validateSessionMetadataPrUpdate,
 } from './session-metadata.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
 import { createSessionChapterTitleHandler } from './session-chapter-title.js';
@@ -81,9 +82,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import {
   SESSION_PR_LIST_LIMIT,
-  SESSION_PR_URL_MAX_LENGTH,
   canonicalSessionPrUrl,
-  isSessionPrRole,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { validateSessionSourceInput } from '@qwen-code/qwen-code-core/services/session-sources.js';
@@ -14023,36 +14022,9 @@ export function createSessionControlPlane(
           ? resolveTrustedClientId(entry, context.clientId)
           : undefined;
       // Validate everything before mutating anything: a combined
-      // displayName+pr request must not partially apply when the pr is
-      // invalid.
-      if (metadata.pr !== undefined) {
-        const pr = metadata.pr as unknown;
-        if (
-          pr === null ||
-          typeof pr !== 'object' ||
-          typeof (pr as SessionPrInfo).number !== 'number' ||
-          !Number.isInteger((pr as SessionPrInfo).number) ||
-          (pr as SessionPrInfo).number <= 0 ||
-          typeof (pr as SessionPrInfo).url !== 'string' ||
-          (pr as SessionPrInfo).url.length > SESSION_PR_URL_MAX_LENGTH ||
-          !/^https?:\/\//i.test((pr as SessionPrInfo).url) ||
-          // The url is interpolated into the stderr audit line — control
-          // characters would let a client forge log lines (the displayName
-          // branch rejects them for the same reason).
-          hasControlCharacter((pr as SessionPrInfo).url) ||
-          ((pr as SessionPrInfo).state !== undefined &&
-            (pr as SessionPrInfo).state !== 'open' &&
-            (pr as SessionPrInfo).state !== 'merged' &&
-            (pr as SessionPrInfo).state !== 'closed') ||
-          ((pr as SessionPrInfo).role !== undefined &&
-            !isSessionPrRole((pr as SessionPrInfo).role))
-        ) {
-          throw new InvalidSessionMetadataError(
-            'pr',
-            `must be an object with a positive integer \`number\` and an http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters, an optional \`state\` that is one of \`open\`, \`merged\`, or \`closed\`, and an optional \`role\` that is one of \`review\`, \`verify\`, or \`fix\``,
-          );
-        }
-      }
+      // displayName+pr/unbindPr request must not partially apply when the PR
+      // payload is invalid.
+      validateSessionMetadataPrUpdate(metadata);
       if (metadata.displayName !== undefined) {
         if (
           metadata.titleSource !== undefined &&
@@ -14196,9 +14168,48 @@ export function createSessionControlPlane(
           }
         }
       }
+      if (metadata.unbindPr !== undefined) {
+        const { next, removed } = applySessionPrUnbind(
+          entry.prs ?? [],
+          metadata.unbindPr,
+        );
+        if (removed) {
+          entry.prs = next;
+          markSessionCatalogChanged();
+          writeStderrLine(
+            `qwen serve: updated session metadata ${JSON.stringify(sessionId)} ` +
+              `pr=${removed.number} unbound (${removed.url})` +
+              (context?.clientId
+                ? ` by client ${JSON.stringify(context.clientId)}`
+                : ''),
+          );
+          try {
+            entry.events.publish({
+              type: 'session_metadata_updated',
+              data: {
+                sessionId,
+                ...(entry.displayName !== undefined
+                  ? { displayName: entry.displayName }
+                  : {}),
+                prs: entry.prs,
+              },
+              ...(metadataOriginatorClientId
+                ? { originatorClientId: metadataOriginatorClientId }
+                : {}),
+            });
+          } catch {
+            /* bus already closed */
+          }
+        }
+      }
       return {
         displayName: entry.displayName,
-        ...(entry.prs && entry.prs.length > 0 ? { prs: entry.prs } : {}),
+        ...(entry.prs !== undefined &&
+        (entry.prs.length > 0 || metadata.unbindPr !== undefined)
+          ? { prs: entry.prs }
+          : metadata.unbindPr !== undefined
+            ? { prs: [] }
+            : {}),
       };
     },
 
@@ -14208,7 +14219,7 @@ export function createSessionControlPlane(
       entry.prs = prs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT);
     },
 
-    setSessionPrs(sessionId, prs) {
+    setSessionPrs(sessionId, prs, options) {
       const entry = byId.get(sessionId);
       if (!entry) return;
       const next = prs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT);
@@ -14234,7 +14245,7 @@ export function createSessionControlPlane(
             sameIssueList(p.issues, next[index]!.issues),
         );
       entry.prs = next;
-      if (unchanged) return;
+      if (unchanged && !options?.forceNotify) return;
       // The reconciled list DIVERGES from what the caller's mutation
       // already published: past the cap the positional merge above and the
       // sidecar's provenance-ranked cap evict different entries, so the

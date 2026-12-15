@@ -5693,7 +5693,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
           text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
         }),
       ]);
-      expect(catalogController.invalidateWorkspace).toHaveBeenCalledWith('/w');
+      expect(catalogController.refreshWorkspace).toHaveBeenCalledWith('/w');
     });
 
     it('echoes the user row when idle and skips it during a silent active-prompt gap', async () => {
@@ -5835,7 +5835,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             expect.objectContaining({
               type: 'status',
               clearActiveText: false,
-              text: 'Bound PRs: #7 (open)\nUsage: /pr <number | url>',
+              text: 'Bound PRs: #7 (open)\nUsage: /pr [number | url | ~number | unbind <number | url>]',
             }),
           ]);
         });

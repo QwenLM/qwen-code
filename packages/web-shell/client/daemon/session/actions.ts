@@ -3734,6 +3734,28 @@ export function createDaemonSessionActions({
       }
     },
 
+    async unbindSessionPr(unbindPr) {
+      const session = requireSessionForAction(
+        addNotice,
+        sessionRef.current,
+        'Unbind PR failed',
+        'unbind_session_pr',
+      );
+      try {
+        return await withActionTimeout(
+          session.updateMetadata({ unbindPr }),
+          'Unbind PR timed out',
+        );
+      } catch (error) {
+        throw dispatchActionError(
+          addNotice,
+          'Unbind PR failed',
+          error,
+          'unbind_session_pr',
+        );
+      }
+    },
+
     async recapSession(): Promise<DaemonSessionRecapResult> {
       const session = requireSessionForAction(
         addNotice,

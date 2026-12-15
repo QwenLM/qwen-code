@@ -408,6 +408,7 @@ export type DaemonNoticeOperation =
   | 'close_session'
   | 'rename_session'
   | 'bind_session_pr'
+  | 'unbind_session_pr'
   | 'release_session'
   | 'list_sessions'
   | 'load_context'
@@ -815,6 +816,11 @@ export interface DaemonSessionActions {
   bindSessionPr(
     pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
   ): Promise<SessionMetadataResult>;
+  /** Explicitly remove a bound GitHub PR from the current session. */
+  unbindSessionPr(target: {
+    number: number;
+    url?: string;
+  }): Promise<SessionMetadataResult>;
   recapSession(): Promise<DaemonSessionRecapResult>;
   /**
    * Report a per-turn satisfied/not-satisfied mark to telemetry.

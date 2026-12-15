@@ -4,14 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { DaemonGitHubPullRequestList } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonGitHubPullRequestList,
+  DaemonSessionPrInfo,
+  SessionMetadataResult,
+} from '@qwen-code/sdk/daemon';
+import { XIcon } from 'lucide-react';
+import type { DaemonSessionActions } from '../../daemon/session/types';
 import { useI18n } from '../../i18n';
 import { BARE_PR_NUMBER_PATTERN, canonicalPrUrl } from '../../utils/pr-command';
+import { SessionPrStateIcon, sessionPrStateLabel } from '../SessionPrStateIcon';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { DialogShell } from './DialogShell';
+
+export const SESSION_PR_UNBIND_FEATURE = 'session_pr_unbind' as const;
 
 export interface BindSessionPrPayload {
   number: number;
@@ -19,12 +29,194 @@ export interface BindSessionPrPayload {
   state?: 'open' | 'merged' | 'closed';
 }
 
+export interface UnbindSessionPrPayload {
+  number: number;
+  url?: string;
+}
+
+export function runSessionPrMetadataUpdate(params: {
+  isCurrentSession: boolean;
+  sessionId: string;
+  workspaceCwd?: string;
+  client: Pick<DaemonClient, 'workspaceByCwd' | 'updateSessionMetadata'>;
+  actions: Pick<DaemonSessionActions, 'bindSessionPr' | 'unbindSessionPr'>;
+  mutation:
+    | { kind: 'bind'; pr: BindSessionPrPayload }
+    | { kind: 'unbind'; pr: UnbindSessionPrPayload };
+}): Promise<SessionMetadataResult> {
+  const {
+    isCurrentSession,
+    sessionId,
+    workspaceCwd,
+    client,
+    actions,
+    mutation,
+  } = params;
+  if (mutation.kind === 'bind') {
+    if (isCurrentSession) return actions.bindSessionPr(mutation.pr);
+    return workspaceCwd
+      ? client
+          .workspaceByCwd(workspaceCwd)
+          .updateSessionMetadata(sessionId, { pr: mutation.pr })
+      : client.updateSessionMetadata(sessionId, { pr: mutation.pr });
+  }
+  if (isCurrentSession) return actions.unbindSessionPr(mutation.pr);
+  return workspaceCwd
+    ? client
+        .workspaceByCwd(workspaceCwd)
+        .updateSessionMetadata(sessionId, { unbindPr: mutation.pr })
+    : client.updateSessionMetadata(sessionId, { unbindPr: mutation.pr });
+}
+
+export function useSessionPrBindController<
+  TSession extends { sessionId: string; prs?: DaemonSessionPrInfo[] },
+>(params: {
+  isCurrentSession: (session: TSession) => boolean;
+  getWorkspaceCwd: (session: TSession) => string | undefined;
+  client: Pick<DaemonClient, 'workspaceByCwd' | 'updateSessionMetadata'>;
+  actions: Pick<DaemonSessionActions, 'bindSessionPr' | 'unbindSessionPr'>;
+  onSuccessRefresh: (workspaceCwd?: string) => void;
+  onErrorRefresh: (workspaceCwd?: string) => void;
+  t: (key: string) => string;
+}) {
+  const {
+    isCurrentSession,
+    getWorkspaceCwd,
+    client,
+    actions,
+    onSuccessRefresh,
+    onErrorRefresh,
+    t,
+  } = params;
+  const [candidate, setCandidate] = useState<TSession | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [unbindingPrNumber, setUnbindingPrNumber] = useState<number | null>(
+    null,
+  );
+  const [error, setError] = useState<string | undefined>();
+  const requestRef = useRef(0);
+
+  const open = useCallback((session: TSession) => {
+    setError(undefined);
+    requestRef.current++;
+    setSubmitting(false);
+    setUnbindingPrNumber(null);
+    setCandidate(session);
+  }, []);
+
+  const close = useCallback(() => {
+    requestRef.current++;
+    setCandidate(null);
+    setSubmitting(false);
+    setUnbindingPrNumber(null);
+    setError(undefined);
+  }, []);
+
+  const runMutation = useCallback(
+    (
+      mutation:
+        | { kind: 'bind'; pr: BindSessionPrPayload }
+        | { kind: 'unbind'; pr: UnbindSessionPrPayload },
+    ) => {
+      if (!candidate || submitting || unbindingPrNumber !== null) return;
+      const request = ++requestRef.current;
+      const workspaceCwd = getWorkspaceCwd(candidate);
+      if (mutation.kind === 'bind') setSubmitting(true);
+      else setUnbindingPrNumber(mutation.pr.number);
+      setError(undefined);
+      runSessionPrMetadataUpdate({
+        isCurrentSession: isCurrentSession(candidate),
+        sessionId: candidate.sessionId,
+        workspaceCwd,
+        client,
+        actions,
+        mutation,
+      })
+        .then((result) => {
+          onSuccessRefresh(workspaceCwd);
+          if (requestRef.current !== request) return;
+          if (mutation.kind === 'bind') {
+            setCandidate(null);
+            setSubmitting(false);
+          } else {
+            if (Array.isArray(result.prs)) {
+              setCandidate((prev) =>
+                prev ? { ...prev, prs: result.prs } : null,
+              );
+            } else {
+              setError(t('sessionsOverview.unbindPrFailed'));
+            }
+            setUnbindingPrNumber(null);
+          }
+        })
+        .catch((err: unknown) => {
+          onErrorRefresh(workspaceCwd);
+          if (requestRef.current !== request) return;
+          const base =
+            mutation.kind === 'bind'
+              ? t('sessionsOverview.bindPrFailed')
+              : t('sessionsOverview.unbindPrFailed');
+          setError(err instanceof Error ? `${base}: ${err.message}` : base);
+          setSubmitting(false);
+          setUnbindingPrNumber(null);
+        });
+    },
+    [
+      actions,
+      candidate,
+      client,
+      getWorkspaceCwd,
+      isCurrentSession,
+      onErrorRefresh,
+      onSuccessRefresh,
+      submitting,
+      t,
+      unbindingPrNumber,
+    ],
+  );
+
+  const submitBind = useCallback(
+    (pr: BindSessionPrPayload) => runMutation({ kind: 'bind', pr }),
+    [runMutation],
+  );
+  const submitUnbind = useCallback(
+    (pr: UnbindSessionPrPayload) => runMutation({ kind: 'unbind', pr }),
+    [runMutation],
+  );
+
+  return {
+    candidate,
+    submitting,
+    unbindingPrNumber,
+    error,
+    open,
+    close,
+    submitBind,
+    submitUnbind,
+  };
+}
+
+function prRepoLabel(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    const match = /^\/([\w.-]+\/[\w.-]+)\/pull\/\d+/i.exec(parsed.pathname);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
 interface BindSessionPrDialogProps {
   workspaceCwd: string;
   busy: boolean;
   /** Daemon-side failure surfaced by the panel; resolution errors are internal. */
   error?: string;
+  /** Currently bound PRs for the target session; shown with remove controls when `onUnbind` is supplied. */
+  boundPrs?: readonly DaemonSessionPrInfo[];
+  /** PR number currently being unbound, if any. */
+  unbindingPrNumber?: number | null;
   onSubmit: (pr: BindSessionPrPayload) => void;
+  onUnbind?: (pr: UnbindSessionPrPayload) => void;
   onClose: () => void;
 }
 
@@ -53,7 +245,10 @@ export function BindSessionPrDialog({
   workspaceCwd,
   busy,
   error,
+  boundPrs,
+  unbindingPrNumber,
   onSubmit,
+  onUnbind,
   onClose,
 }: BindSessionPrDialogProps) {
   const { client } = useWorkspace();
@@ -63,6 +258,10 @@ export function BindSessionPrDialog({
   const [resolving, setResolving] = useState(false);
   const [prList, setPrList] = useState<DaemonGitHubPullRequestList | null>(
     null,
+  );
+  const orderedBoundPrs = useMemo(
+    () => (boundPrs && boundPrs.length > 0 ? [...boundPrs].reverse() : []),
+    [boundPrs],
   );
   // A cancelled dialog must not submit the in-flight resolution: the
   // parent's guard reads a closure-captured target and runs unconditionally,
@@ -139,7 +338,8 @@ export function BindSessionPrDialog({
   // error; editing clears the local one so it never describes input the
   // user already replaced.
   const shownError = localError ?? error;
-  const disabled = busy || resolving || !value.trim();
+  const isMutating = busy || resolving || unbindingPrNumber != null;
+  const disabled = isMutating || !value.trim();
 
   // Both phases stay dismissible: the aliveRef guard already prevents a
   // closed dialog from submitting, so trapping the user behind a slow list
@@ -152,7 +352,7 @@ export function BindSessionPrDialog({
     >
       <form
         className="flex flex-col gap-4"
-        aria-busy={busy || resolving}
+        aria-busy={isMutating}
         onSubmit={(event) => {
           event.preventDefault();
           if (!disabled) void submit();
@@ -164,7 +364,7 @@ export function BindSessionPrDialog({
           placeholder={t('sessionsOverview.bindPrPlaceholder')}
           maxLength={2048}
           value={value}
-          disabled={busy || resolving}
+          disabled={isMutating}
           onChange={(event) => {
             setValue(event.target.value);
             if (localError) setLocalError(undefined);
@@ -179,6 +379,72 @@ export function BindSessionPrDialog({
             }
           }}
         />
+        {onUnbind && orderedBoundPrs.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('sessionsOverview.boundPrsLabel')}
+            </span>
+            <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+              {orderedBoundPrs.map((pr) => {
+                const stateLabel = sessionPrStateLabel(
+                  t,
+                  pr.state,
+                  pr.activity?.isDraft === true,
+                );
+                const repoLabel = prRepoLabel(pr.url);
+                const removingThis = unbindingPrNumber === pr.number;
+                return (
+                  <li
+                    key={`${pr.number}:${pr.url}`}
+                    className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 py-1 pl-2.5 pr-1 text-sm"
+                  >
+                    <span
+                      className="flex min-w-0 items-center gap-1.5"
+                      title={pr.url}
+                    >
+                      <span className="inline-flex shrink-0 items-center [&_svg]:size-3.5">
+                        <SessionPrStateIcon
+                          state={pr.state}
+                          isDraft={pr.activity?.isDraft === true}
+                        />
+                      </span>
+                      <span className="shrink-0 font-mono text-xs font-medium text-foreground">
+                        #{pr.number}
+                      </span>
+                      {stateLabel && (
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          ({stateLabel})
+                        </span>
+                      )}
+                      {repoLabel && (
+                        <span className="truncate text-xs text-muted-foreground">
+                          {repoLabel}
+                        </span>
+                      )}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
+                      disabled={isMutating}
+                      aria-label={t('sessionsOverview.unbindPrAction', {
+                        number: String(pr.number),
+                      })}
+                      aria-busy={removingThis || undefined}
+                      onClick={() => {
+                        if (localError) setLocalError(undefined);
+                        onUnbind({ number: pr.number, url: pr.url });
+                      }}
+                    >
+                      <XIcon className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {shownError && (
           <p role="alert" className="text-sm text-destructive">
             {shownError}

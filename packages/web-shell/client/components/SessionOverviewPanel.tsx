@@ -91,7 +91,10 @@ import {
 import { ErrorBoundary } from './ErrorBoundary';
 import {
   BindSessionPrDialog,
+  SESSION_PR_UNBIND_FEATURE,
+  runSessionPrMetadataUpdate,
   type BindSessionPrPayload,
+  type UnbindSessionPrPayload,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { createSessionPrWorkspaceBindings } from './sidebar/session-pr-actions';
@@ -284,6 +287,8 @@ function SessionOverviewPanelInner({
     connection.capabilities?.features?.includes('session_archive') ?? false;
   const sessionPrCapabilityFeatures =
     connection.capabilities?.features ?? workspace.capabilities?.features;
+  const sessionPrUnbindEnabled =
+    sessionPrCapabilityFeatures?.includes(SESSION_PR_UNBIND_FEATURE) ?? false;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -682,6 +687,9 @@ function SessionOverviewPanelInner({
     cards: SessionCard[];
   } | null>(null);
   const [bindPrTarget, setBindPrTarget] = useState<SessionCard | null>(null);
+  const [unbindingPrNumber, setUnbindingPrNumber] = useState<number | null>(
+    null,
+  );
   const [bindPrError, setBindPrError] = useState<string | undefined>();
   const [batchBusy, setBatchBusy] = useState(false);
   const [footerSticky, setFooterSticky] = useState(false);
@@ -1469,43 +1477,56 @@ function SessionOverviewPanelInner({
     workspace.client,
   ]);
 
+  const bindPrRequestRef = useRef(0);
   const startBindPr = useCallback((card: SessionCard) => {
+    bindPrRequestRef.current++;
     setActionError(null);
     setBindPrError(undefined);
+    setUnbindingPrNumber(null);
     setBindPrTarget(card);
   }, []);
 
-  // Supplementary PR registration — mirrors saveRename's workspace routing
-  // (current session → own session actions; other sessions → the owning
-  // workspace's metadata route; cwd-less cards → the global route). Standalone
-  // cards are excluded by the button gate (openSessionContext), not by
-  // canRenameCard — which is true for them — since their metadata route only
-  // accepts displayName.
-  const bindPrTargetRef = useRef(bindPrTarget);
-  bindPrTargetRef.current = bindPrTarget;
-  const submitBindPr = useCallback(
-    (pr: BindSessionPrPayload) => {
+  // Supplementary PR registration and removal — mirrors saveRename's workspace
+  // routing (current session → own session actions; other sessions → the owning
+  // workspace's metadata route; cwd-less cards → the global route).
+  const runBindPrMutation = useCallback(
+    (
+      mutation:
+        | { kind: 'bind'; pr: BindSessionPrPayload }
+        | { kind: 'unbind'; pr: UnbindSessionPrPayload },
+    ) => {
       const card = bindPrTarget;
-      if (!card || batchBusy) return;
+      if (!card || batchBusy || unbindingPrNumber !== null) return;
+      const request = ++bindPrRequestRef.current;
       const ownerCwd = card.workspaceCwd || primaryCwd;
       void runBusy(card, async () => {
         setBindPrError(undefined);
+        if (mutation.kind === 'unbind') {
+          setUnbindingPrNumber(mutation.pr.number);
+        }
         try {
-          if (isCurrentCard(card)) {
-            await actions.bindSessionPr(pr);
-          } else if (card.workspaceCwd) {
-            await workspace.client
-              .workspaceByCwd(card.workspaceCwd)
-              .updateSessionMetadata(card.sessionId, { pr });
-          } else {
-            await workspace.client.updateSessionMetadata(card.sessionId, {
-              pr,
-            });
-          }
-          // A late completion must not close a dialog the user has since
-          // opened for another card.
-          if (bindPrTargetRef.current === card) {
-            setBindPrTarget(null);
+          const result = await runSessionPrMetadataUpdate({
+            isCurrentSession: isCurrentCard(card),
+            sessionId: card.sessionId,
+            workspaceCwd: card.workspaceCwd,
+            client: workspace.client,
+            actions,
+            mutation,
+          });
+          // A late completion must not mutate a dismissed or reopened dialog.
+          if (bindPrRequestRef.current === request) {
+            if (mutation.kind === 'bind') {
+              setBindPrTarget(null);
+            } else {
+              if (Array.isArray(result.prs)) {
+                setBindPrTarget((prev) =>
+                  prev ? { ...prev, prs: result.prs } : null,
+                );
+              } else {
+                setBindPrError(t('sessionsOverview.unbindPrFailed'));
+              }
+              setUnbindingPrNumber(null);
+            }
           }
           if (ownerCwd) {
             sessionCatalogController.refreshWorkspace(ownerCwd);
@@ -1515,14 +1536,15 @@ function SessionOverviewPanelInner({
           if (ownerCwd) {
             sessionCatalogController.refreshWorkspace(ownerCwd);
           }
+          const base =
+            mutation.kind === 'bind'
+              ? t('sessionsOverview.bindPrFailed')
+              : t('sessionsOverview.unbindPrFailed');
           const message =
-            err instanceof Error
-              ? `${t('sessionsOverview.bindPrFailed')}: ${err.message}`
-              : t('sessionsOverview.bindPrFailed');
-          // Surface the failure on the still-open dialog, or on the panel's
-          // error row if the user already dismissed it.
-          if (bindPrTargetRef.current === card) {
+            err instanceof Error ? `${base}: ${err.message}` : base;
+          if (bindPrRequestRef.current === request) {
             setBindPrError(message);
+            setUnbindingPrNumber(null);
           } else {
             setActionError(message);
           }
@@ -1539,8 +1561,17 @@ function SessionOverviewPanelInner({
       runBusy,
       sessionCatalogController,
       t,
+      unbindingPrNumber,
       workspace.client,
     ],
+  );
+  const submitBindPr = useCallback(
+    (pr: BindSessionPrPayload) => runBindPrMutation({ kind: 'bind', pr }),
+    [runBindPrMutation],
+  );
+  const submitUnbindPr = useCallback(
+    (pr: UnbindSessionPrPayload) => runBindPrMutation({ kind: 'unbind', pr }),
+    [runBindPrMutation],
   );
 
   const editingNameRef = useRef(editingName);
@@ -3132,8 +3163,16 @@ function SessionOverviewPanelInner({
           workspaceCwd={bindPrTarget.workspaceCwd ?? ''}
           busy={busyIds.has(getSessionIdentity(bindPrTarget))}
           error={bindPrError}
+          boundPrs={bindPrTarget.prs}
+          unbindingPrNumber={unbindingPrNumber}
           onSubmit={submitBindPr}
-          onClose={() => setBindPrTarget(null)}
+          onUnbind={sessionPrUnbindEnabled ? submitUnbindPr : undefined}
+          onClose={() => {
+            bindPrRequestRef.current++;
+            setBindPrTarget(null);
+            setUnbindingPrNumber(null);
+            setBindPrError(undefined);
+          }}
         />
       )}
     </div>

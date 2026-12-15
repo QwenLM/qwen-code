@@ -1462,6 +1462,59 @@ export function moveSessionPrSidecar(
  * entry on read and declined on write so poisoned data is never persisted.
  * Resolves with the persisted list, or null when nothing changed.
  */
+export interface SessionPrUnbindTarget {
+  number: number;
+  url?: string;
+}
+
+export interface RemoveSessionPrResult {
+  status: 'ok' | 'absent' | 'invalid';
+  prs: SessionPr[];
+  removed: boolean;
+  removedPr?: SessionPr;
+}
+
+/**
+ * Remove a single PR binding from the sidecar inside the same per-path queue
+ * and cross-process file lock used by upserts. Matches by PR number, and also
+ * requires canonical URL equality when `target.url` is provided.
+ *
+ * Removing the final binding writes an explicit `{"prs": []}` tombstone so
+ * downstream PR Watch and channel-routing scans observe the unbind. Absent
+ * and invalid sidecars are left untouched (fail-closed).
+ */
+export function removeSessionPr(
+  filePath: string,
+  target: SessionPrUnbindTarget,
+): Promise<RemoveSessionPrResult> {
+  return enqueuePrMutation(filePath, async () => {
+    const detailed = await readSessionPrsDetailed(filePath);
+    if (detailed.status !== 'ok') {
+      return { status: detailed.status, prs: [], removed: false };
+    }
+    if (
+      !Number.isInteger(target.number) ||
+      target.number <= 0 ||
+      (target.url !== undefined && !isValidSessionPrUrl(target.url))
+    ) {
+      return { status: 'ok', prs: detailed.prs, removed: false };
+    }
+    const targetCanonical =
+      target.url !== undefined ? canonicalSessionPrUrl(target.url) : undefined;
+    const matches = (entry: SessionPr): boolean =>
+      entry.number === target.number &&
+      (targetCanonical === undefined ||
+        canonicalSessionPrUrl(entry.url) === targetCanonical);
+    const removedPr = detailed.prs.find(matches);
+    if (!removedPr) {
+      return { status: 'ok', prs: detailed.prs, removed: false };
+    }
+    const next = detailed.prs.filter((entry) => !matches(entry));
+    await writeSessionPrs(filePath, next);
+    return { status: 'ok', prs: next, removed: true, removedPr };
+  });
+}
+
 export function replaceSessionPrs(
   filePath: string,
   plan: (existing: SessionPr[]) => SessionPr[] | null,

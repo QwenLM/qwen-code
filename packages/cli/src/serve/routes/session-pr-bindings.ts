@@ -12,11 +12,15 @@ import {
   formatDroppedSessionPrSnapshots,
   isSessionPrRole,
   readSessionPrsDetailed,
+  removeSessionPr,
   SESSION_PR_LIST_LIMIT,
   SESSION_PR_URL_MAX_LENGTH,
+  toSessionPrInfo,
+  upsertSessionPr,
   type DroppedSessionPrSnapshot,
   type SessionPr,
   type SessionPrRole,
+  type SessionPrUnbindTarget,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { collectActivePrWatches, prWatchKey } from './session-pr-watches.js';
@@ -661,4 +665,207 @@ export function parseSessionPrBody(
     ...(state ? { state } : {}),
     ...(role !== undefined ? { role: role as SessionPrRole | null } : {}),
   };
+}
+
+export interface ParsedSessionPrMetadata {
+  pr?: {
+    number: number;
+    url: string;
+    state?: 'open' | 'merged' | 'closed';
+    role?: SessionPrRole | null;
+  };
+  bridgePr?: {
+    number: number;
+    url: string;
+    state?: 'open' | 'merged' | 'closed';
+    role?: SessionPrRole;
+  };
+  unbindPr?: SessionPrUnbindTarget;
+}
+
+export function parseSessionUnbindPrBody(
+  req: Request,
+  res: Response,
+): SessionPrUnbindTarget | null | undefined {
+  const raw: unknown = safeBody(req)['unbindPr'];
+  if (raw === undefined) return undefined;
+  const candidate = raw as Record<string, unknown> | null;
+  const number = candidate?.['number'];
+  const url = candidate?.['url'];
+  if (
+    candidate === null ||
+    typeof candidate !== 'object' ||
+    Array.isArray(candidate) ||
+    typeof number !== 'number' ||
+    !Number.isInteger(number) ||
+    number <= 0 ||
+    (url !== undefined &&
+      (typeof url !== 'string' ||
+        url.length > SESSION_PR_URL_MAX_LENGTH ||
+        !/^https?:\/\//i.test(url) ||
+        hasControlCharacter(url)))
+  ) {
+    res.status(400).json({
+      error: `\`unbindPr\` must be an object with a positive integer \`number\` and an optional http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters`,
+      code: 'invalid_metadata',
+      field: 'unbindPr',
+    });
+    return null;
+  }
+  return {
+    number,
+    ...(url !== undefined ? { url } : {}),
+  };
+}
+
+export function parseSessionPrMetadataBody(
+  req: Request,
+  res: Response,
+): ParsedSessionPrMetadata | null {
+  const pr = parseSessionPrBody(req, res);
+  if (pr === null) return null;
+  const unbindPr = parseSessionUnbindPrBody(req, res);
+  if (unbindPr === null) return null;
+  if (pr !== undefined && unbindPr !== undefined) {
+    res.status(400).json({
+      error: '`unbindPr` cannot be combined with `pr`',
+      code: 'invalid_metadata',
+      field: 'unbindPr',
+    });
+    return null;
+  }
+  const bridgePr =
+    pr === undefined
+      ? undefined
+      : {
+          number: pr.number,
+          url: pr.url,
+          ...(pr.state ? { state: pr.state } : {}),
+          ...(pr.role != null ? { role: pr.role } : {}),
+        };
+  return { pr, bridgePr, unbindPr };
+}
+
+export interface PersistedSessionPrMutation {
+  prs: Array<ReturnType<typeof toSessionPrInfo>>;
+  removed?: boolean;
+}
+
+export async function persistSessionPrMetadataMutation(
+  filePath: string,
+  parsed: Pick<ParsedSessionPrMetadata, 'pr' | 'unbindPr'>,
+  options?: { fallbackEmptyOnAbsent?: boolean },
+): Promise<PersistedSessionPrMutation | undefined> {
+  if (parsed.pr) {
+    return {
+      prs: (
+        await upsertSessionPr(filePath, { ...parsed.pr, source: 'create' })
+      ).map(toSessionPrInfo),
+    };
+  }
+  if (parsed.unbindPr) {
+    const result = await removeSessionPr(filePath, parsed.unbindPr);
+    if (result.status === 'ok') {
+      return {
+        prs: result.prs.map(toSessionPrInfo),
+        removed: result.removed,
+      };
+    }
+    if (result.status === 'absent' && options?.fallbackEmptyOnAbsent) {
+      return { prs: [], removed: false };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+export function reconcileLiveSessionPrs(
+  bridge: {
+    getSessionCatalogVersion?: () => { revision: number };
+    setSessionPrs?: (
+      sessionId: string,
+      prs: Array<ReturnType<typeof toSessionPrInfo>>,
+      options?: { forceNotify?: boolean },
+    ) => void;
+  },
+  sessionId: string,
+  persisted: PersistedSessionPrMutation,
+  revBeforeBridge: number | undefined,
+): void {
+  // If an out-of-band disk binding (e.g. from `gh pr create` or CLI `/pr`) was
+  // removed while live `entry.prs` stayed unchanged, force catalog bump and
+  // metadata broadcast so other subscribers converge immediately.
+  const forceNotify =
+    persisted.removed === true &&
+    revBeforeBridge !== undefined &&
+    bridge.getSessionCatalogVersion?.().revision === revBeforeBridge;
+  if (forceNotify) {
+    bridge.setSessionPrs?.(sessionId, persisted.prs, { forceNotify: true });
+  } else {
+    bridge.setSessionPrs?.(sessionId, persisted.prs);
+  }
+}
+
+export async function persistAcpSessionPrMetadata(
+  prFilePath: string,
+  bridge: {
+    getSessionCatalogVersion?: () => { revision: number };
+    setSessionPrs?: (
+      sessionId: string,
+      prs: Array<ReturnType<typeof toSessionPrInfo>>,
+      options?: { forceNotify?: boolean },
+    ) => void;
+  },
+  sessionId: string,
+  metadata: Record<string, unknown>,
+  revBeforeBridge: number | undefined,
+): Promise<Array<ReturnType<typeof toSessionPrInfo>> | undefined> {
+  const boundPr = metadata['pr'];
+  if (
+    boundPr !== null &&
+    typeof boundPr === 'object' &&
+    !Array.isArray(boundPr) &&
+    typeof (boundPr as Record<string, unknown>)['number'] === 'number' &&
+    typeof (boundPr as Record<string, unknown>)['url'] === 'string'
+  ) {
+    const rec = boundPr as Record<string, unknown>;
+    const state = rec['state'];
+    const role = rec['role'];
+    const persisted = await persistSessionPrMetadataMutation(prFilePath, {
+      pr: {
+        number: rec['number'] as number,
+        url: rec['url'] as string,
+        ...(state === 'open' || state === 'merged' || state === 'closed'
+          ? { state }
+          : {}),
+        ...(isSessionPrRole(role) ? { role } : {}),
+      },
+    });
+    if (persisted !== undefined) {
+      reconcileLiveSessionPrs(bridge, sessionId, persisted, revBeforeBridge);
+      return persisted.prs;
+    }
+    return undefined;
+  }
+  const unbindPr = metadata['unbindPr'];
+  if (
+    unbindPr !== null &&
+    typeof unbindPr === 'object' &&
+    !Array.isArray(unbindPr) &&
+    typeof (unbindPr as Record<string, unknown>)['number'] === 'number'
+  ) {
+    const rec = unbindPr as Record<string, unknown>;
+    const unbindUrl = rec['url'];
+    const persisted = await persistSessionPrMetadataMutation(prFilePath, {
+      unbindPr: {
+        number: rec['number'] as number,
+        ...(typeof unbindUrl === 'string' ? { url: unbindUrl } : {}),
+      },
+    });
+    if (persisted !== undefined) {
+      reconcileLiveSessionPrs(bridge, sessionId, persisted, revBeforeBridge);
+      return persisted.prs;
+    }
+  }
+  return undefined;
 }

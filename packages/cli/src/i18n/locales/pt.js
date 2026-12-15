@@ -1040,11 +1040,12 @@ export default {
     'Nenhuma entrada de memória automática gerenciada correspondeu: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincular um pull request do GitHub a esta sessão',
-  'Usage: /pr <number | url>': 'Uso: /pr <número | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Uso: /pr [número | url | ~número | unbind <número | url>]',
   'No PRs bound to this session.': 'Nenhum PR vinculado a esta sessão.',
   'Bound PRs: {{list}}': 'PRs vinculados: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Referência de PR inválida. Uso: /pr <número | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Referência de PR inválida. Uso: /pr [número | url | ~número | unbind <número | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Não foi possível resolver o PR #{{number}} via gh. Informe a URL completa do PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1054,6 +1055,12 @@ export default {
   'Failed to bind PR #{{number}}.': 'Falha ao vincular o PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'Falha ao vincular o PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'PR #{{number}} desvinculado desta sessão: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'O PR #{{number}} não está vinculado a esta sessão.',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Falha ao desvincular o PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'Não foi possível ler as vinculações de PR desta sessão.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

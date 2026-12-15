@@ -38,15 +38,18 @@ const FORK_COMMAND_REQUIRED_KEYS = [
 
 const PR_COMMAND_REQUIRED_KEYS = [
   'Bind a GitHub pull request to this session',
-  'Usage: /pr <number | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]',
   'No PRs bound to this session.',
   'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}',
   'PR #{{number}} is already bound to this session: {{url}}',
   'Failed to bind PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}',
+  'PR #{{number}} is not bound to this session.',
+  'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
 ] as const;

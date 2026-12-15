@@ -678,6 +678,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // reviews (`GET .../prs/:number/blocking-reviews`), and dismiss a specific
   // review (`POST .../prs/:number/reviews/:reviewId/dismiss`).
   session_pr_actions: { since: 'v1' },
+  // Explicit removal of a bound pull request via `unbindPr` on the session
+  // metadata PATCH routes and ACP `_qwen/session/update_metadata`. Clients
+  // gate unbind UI and `/pr` unbind commands on this tag so older daemons
+  // never receive a silent no-op request.
+  session_pr_unbind: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },

@@ -56,6 +56,7 @@ const daemonActions = {
     usage: { totalTokens: 1200, contextWindowSize: 8192 },
   })),
   bindSessionPr: vi.fn(async () => ({ sessionId: 'sess-1', prs: [] })),
+  unbindSessionPr: vi.fn(async () => ({ sessionId: 'sess-1', prs: [] })),
 };
 const paneWorkspaceClient = {
   workspaceByCwd: vi.fn(() => ({

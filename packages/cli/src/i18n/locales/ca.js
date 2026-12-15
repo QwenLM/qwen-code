@@ -1086,11 +1086,12 @@ export default {
     'Cap entrada de memòria automàtica gestionada coincideix: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincula una pull request de GitHub a aquesta sessió',
-  'Usage: /pr <number | url>': 'Ús: /pr <número | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Ús: /pr [número | url | ~número | unbind <número | url>]',
   'No PRs bound to this session.': 'Cap PR vinculat a aquesta sessió.',
   'Bound PRs: {{list}}': 'PR vinculats: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Referència de PR no vàlida. Ús: /pr <número | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Referència de PR no vàlida. Ús: /pr [número | url | ~número | unbind <número | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'No s’ha pogut resoldre el PR #{{number}} mitjançant gh. Indiqueu l’URL complet del PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1100,6 +1101,12 @@ export default {
   'Failed to bind PR #{{number}}.': 'No s’ha pogut vincular el PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'No s’ha pogut vincular el PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'PR #{{number}} desvinculat d’aquesta sessió: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'El PR #{{number}} no està vinculat a aquesta sessió.',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'No s’ha pogut desvincular el PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'No s’han pogut llegir els vincles de PR d’aquesta sessió.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
