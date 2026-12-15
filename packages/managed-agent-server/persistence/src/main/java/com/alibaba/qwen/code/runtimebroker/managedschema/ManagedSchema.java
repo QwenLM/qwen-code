@@ -138,11 +138,11 @@ public final class ManagedSchema {
     public static Set<String> canonicalTargetTables(List<MigrationScript> scripts) {
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         Set<String> baselineTables = targetTables(List.of(ordered.getFirst()));
-        if (!baselineTables.equals(ManagedSchemaContract.TABLES)) {
+        if (!baselineTables.equals(ManagedSchemaContract.TABLES_V1)) {
             throw new IllegalStateException(
-                    "V1 baseline table declarations differ from ManagedSchemaContract.TABLES");
+                    "V1 baseline table declarations differ from ManagedSchemaContract.TABLES_V1");
         }
-        return ordered.size() == 1 ? ManagedSchemaContract.TABLES : targetTables(ordered);
+        return ordered.size() == 1 ? ManagedSchemaContract.TABLES_V1 : targetTables(ordered);
     }
 
     public static Set<String> targetTables(List<MigrationScript> scripts) {

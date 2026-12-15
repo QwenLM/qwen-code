@@ -1,10 +1,12 @@
 package com.alibaba.qwen.code.runtimebroker.schema;
 
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Closed persistence domains of the fresh Managed Agent schema. */
 public final class ManagedSchemaContract {
-    public static final Set<String> TABLES =
+    public static final Set<String> TABLES_V1 =
             Set.of(
                     "ma_session",
                     "ma_session_worktree",
@@ -65,8 +67,11 @@ public final class ManagedSchemaContract {
                     "ma_acp_control_request",
                     "ma_acp_ticket",
                     "ma_hosted_cleanup_retry",
-                    "ma_wake_recovery_proof",
-                    "ma_recovery_image");
+                    "ma_wake_recovery_proof");
+
+    public static final Set<String> TABLES =
+            Stream.concat(TABLES_V1.stream(), Stream.of("ma_recovery_image"))
+                    .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}
 
