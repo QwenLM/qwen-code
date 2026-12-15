@@ -1583,7 +1583,10 @@ describe('SessionService', () => {
       expect(loaded?.conversation.messages).toHaveLength(2);
       expect(vi.mocked(jsonl.read)).toHaveBeenCalledWith(
         expect.stringContaining(`/chats/archive/${sessionIdB}.jsonl`),
-        { onIncompleteRead: expect.any(Function) },
+        {
+          maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+          onIncompleteRead: expect.any(Function),
+        },
       );
       expect(statSyncSpy).toHaveBeenCalledTimes(1);
     });
@@ -2013,8 +2016,8 @@ describe('SessionService', () => {
 
       expect(assertCanMutate).toHaveBeenCalledOnce();
       // One fence check per cleanup step: main's goal + artifact-summary +
-      // branch sidecars (11) plus prompt-time sidecar removal (1) → 12.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(12);
+      // branch sidecars (11) plus prompt-time (1) and attribution (1) → 13.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(13);
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });
@@ -4622,6 +4625,32 @@ describe('SessionService', () => {
       });
       expect(telemetry.systemPayload.uiEvent).not.toHaveProperty('promptId');
       expect(telemetry.systemPayload.uiEvent).not.toHaveProperty('prompt_id');
+    });
+
+    it('slims response_text when copying telemetry into a fork', async () => {
+      const legacy = {
+        'event.name': 'qwen-code.api_response',
+        response_text: 'legacy',
+        prompt_id: `${oldId}#Explore#0`,
+      };
+      seedSession([
+        sys('telemetry-slim', 'u2', 'ui_telemetry', 2, { uiEvent: legacy }),
+      ]);
+      const result = await fork();
+      const slimmed = readJsonl(result.filePath).find(
+        (r) => r.uuid === 'telemetry-slim',
+      );
+      expect(slimmed.systemPayload.uiEvent).not.toHaveProperty('response_text');
+      expect(slimmed.systemPayload.uiEvent.prompt_id).toBe(
+        `${newId}#Explore#0`,
+      );
+      const source = readJsonl(transcriptPath(oldId)).find(
+        (r) => r.uuid === 'telemetry-slim',
+      );
+      expect(source.systemPayload.uiEvent).toHaveProperty(
+        'response_text',
+        'legacy',
+      );
     });
 
     it('remaps record and chat_compression promptIds into the fork', async () => {

@@ -42,14 +42,16 @@ import {
   SystemOverloadedError,
   TotalSessionLimitExceededError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
-  SessionOrganizationService,
-  SessionIdCaseConflictError,
-  SessionService,
-  Storage,
   readSessionPrs,
   upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SessionIdCaseConflictError,
+  SessionService,
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   resetHomeEnvBootstrapForTesting,
   SettingScope,
@@ -745,6 +747,9 @@ class FakeBridge {
   lastArtifactListContext:
     | Parameters<HttpAcpBridge['getSessionArtifacts']>[1]
     | undefined;
+  lastArtifactListFilter:
+    | Parameters<HttpAcpBridge['getSessionArtifacts']>[2]
+    | undefined;
   lastRemovedArtifact:
     | {
         sessionId: string;
@@ -755,9 +760,11 @@ class FakeBridge {
   async getSessionArtifacts(
     sessionId: string,
     context: Parameters<HttpAcpBridge['getSessionArtifacts']>[1],
+    filter?: Parameters<HttpAcpBridge['getSessionArtifacts']>[2],
   ) {
     this.lastArtifactListSessionId = sessionId;
     this.lastArtifactListContext = context;
+    this.lastArtifactListFilter = filter;
     return {
       v: 1,
       sessionId,
@@ -9342,17 +9349,28 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
   });
 
   it('dispatches _qwen/workspace/voice', async () => {
+    const getSpy = vi.spyOn(fakeWorkspace, 'getWorkspaceVoiceStatus');
     const connId = await initialize();
     const connStream = await openStream(connId);
-    const got = takeFrames(connStream, 1);
+    const got = takeFrames(connStream, 2);
     await new Promise((r) => setTimeout(r, 50));
     await post(connId, {
       jsonrpc: '2.0',
       id: 219,
       method: '_qwen/workspace/voice',
-      params: {},
+      params: { includeModels: false },
     });
-    const frames = (await got) as Array<{ id: number; result?: unknown }>;
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 220,
+      method: '_qwen/workspace/voice',
+      params: { includeModels: 'no' },
+    });
+    const frames = (await got) as Array<{
+      id: number;
+      result?: unknown;
+      error?: { code: number; message: string };
+    }>;
     expect(frames[0]).toMatchObject({
       id: 219,
       result: {
@@ -9361,6 +9379,14 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         enabled: false,
       },
     });
+    expect(getSpy).toHaveBeenCalledWith(expect.anything(), {
+      includeModels: false,
+    });
+    expect(frames[1]).toMatchObject({
+      id: 220,
+      error: { code: -32602 },
+    });
+    getSpy.mockRestore();
   });
 
   it('dispatches _qwen/workspace/voice/set', async () => {
@@ -11124,7 +11150,11 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 58,
         method: '_qwen/session/artifacts',
-        params: { sessionId: 'sess-1' },
+        params: {
+          sessionId: 'sess-1',
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        },
       });
       const frames = await takeFrames(await streamRes, 2);
       expect(frames[1]).toMatchObject({
@@ -11139,6 +11169,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       expect(bridge.lastArtifactListContext).toEqual({
         clientId: 'client-1',
         fromLoopback: true,
+      });
+      expect(bridge.lastArtifactListFilter).toEqual({
+        turnId: 'turn-1',
+        turnIds: ['turn,2', 'turn-3'],
       });
     });
 
@@ -11166,6 +11200,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           metadata: { table: 'fact_orders' },
           retention: 'ephemeral',
           clientRetained: false,
+          turnId: 'turn-rpc-1',
           source: 'tool',
           trustedPublisher: true,
           clientId: 'forged-client',
@@ -11186,6 +11221,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         metadata: { table: 'fact_orders' },
         retention: 'ephemeral',
         clientRetained: false,
+        turnId: 'turn-rpc-1',
       });
       const artifact = bridge.lastAddedArtifact?.artifact as
         | Record<string, unknown>

@@ -18,14 +18,14 @@ workflow 里写明了它为什么不自动，理由是 **agent 预算，不是�
 
 在 `pull_request_target` 的 `opened`、`synchronize`、`reopened`、`ready_for_review` 上开一条自动 verify 车道，以 **PR 作者**持有 write 权限为闸，并跑在专用池上。
 
-闸是作者，不是推送者，也不是赞助者：这条车道执行的是作者的代码。在同仓 head 上，推送者本来就必须持有 write，所以作者这一道检查才是有约束力的那一道——而且它仍然覆盖「PR 打开之后权限被撤销」，以及根本无法推送的 bot 作者。
+闸是作者（在个人 fork head 上还包括事件发送者）：这条车道执行的是作者的代码。在同仓 head 上，推送者本来就必须持有 write，所以作者这一道检查才是有约束力的那一道——而且它仍然覆盖「PR 打开之后权限被撤销」，以及根本无法推送的 bot 作者。在个人 fork head 上，fork 写权限不等同于主仓写权限，因此条件 5 额外校验事件发送者，并由 `authorize` 把事件 head SHA 记录到 `verify_head_oid`；若排队期间 fork head 发生移动，`verify` 在保留取代策略的前提下将该轮降级为 `external` 控制集（执行前风险筛查 + 运行前后工作区清理），绝不以可信级别执行未经批准的新提交。
 
 ### 不变的部分
 
 - **triage 保持原有触发面。** 只有 `opened` 与 `ready_for_review`。一次 push 不该重跑静态分析。`should_run` 继续承载 triage 的判定；verify 车道读 `verify_lane`，由 `authorize` 单独输出。
 - **手动 `/verify` 路径完全不动**，包括它的赞助模型：有 write 的评论者可以赞助无 write 作者的代码，这会选中 `external` 控制集（钉住 head OID、执行前风险筛、运行前后各一次工作区清理）。
 - **`publish-verify` 仍留在 `ubuntu-latest`。** 它持有 `CI_BOT_PAT` 与 OSS 密钥对，不能与它所报告的代码共用同一机器类。
-- **执行时复权保留。** `verify` job 启动后会重新检查作者的 write 权限，所以排队期间被撤销权限仍会拒绝执行。自动车道原样继承这一点。
+- **执行时复权保留。** `verify` job 启动后会重新检查作者的 write 权限，所以排队期间被撤销权限仍会拒绝执行。对于自动触发的 fork 轮次（`AUTOMATIC_FORK_ROUND=true`），还会通过 `pulls/{N}` 复核实时 head 仓库仍为 `QwenLM/qwen-code` 或作者本人拥有的个人 `User` fork（接口读不到或返回异常时失败走基础设施通告；若 fork 已删除或已转移则走真实 skip），并将实时 `headRefOid` 与 `authorize` 产出的 `verify_head_oid` 比对；若 head 发生移动或 `verify_head_oid` 为空，则将 `effective_trust` 降级为 `external`（启用执行前风险筛与运行前后工作区清理）。
 
 ### 车道条件
 
@@ -34,15 +34,15 @@ workflow 里写明了它为什么不自动，理由是 **agent 预算，不是�
 1. action 是上述四者之一；
 2. `vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`；
 3. PR 不是 draft；
-4. head 仓库是 `QwenLM/qwen-code`；
-5. 作者的 collaborator 权限是 `admin`、`maintain` 或 `write`；
+4. head 仓库是 `QwenLM/qwen-code`，或是 PR 作者本人拥有的个人 `User` fork（`head.repo.owner.type == 'User'`、忽略大小写 `head.repo.owner.login == pull_request.user.login`，且 `head.repo.full_name` 以 `<owner>/` 开头；拒绝组织 fork、第三方 fork 与已删除的 fork）；
+5. 作者的 collaborator 权限是 `admin`、`maintain` 或 `write`——且对于个人 fork PR，事件发送者（`github.event.sender.login`）也必须可解析并持有 `admin`、`maintain` 或 `write`（当发送者与作者不同时通过 API 校验，防止维护者 fork 上的非写权限协作者在 push 时触发自动验证）；
 6. PR 不是「仅文档/静态资源」。`.qwen/`、`.github/workflows/`、`scripts/` 仍然豁免，因为它们是可执行指令；并且计入 `previous_filename`，所以把代码或 workflow 文件重命名成 `.md` 仍会开启车道。
 
 第 6 条按同一套路径与扩展名规则判定两次：一次在 `authorize`，赶在 verify 容器与 `ubuntu-latest` 发布 job 被拉起之前；另一次在 `verify` 的 `Resolve PR` step，对这类 PR 上的手动 `/verify` 报 `n/a`。两处都用 `--paginate` 读 `pulls/{N}/files`。`authorize` 那次读取由自己的 30s 超时（`DOCS_PRESCREEN_TIMEOUT`）兜住，远低于该 job 的 5 分钟上限；任何 API 错误、超时、空列表或 GitHub 的 3,000 文件上限都**失败放行**为 `verify_lane=true`，因此不完整的列表绝不做判定。
 
-任何一条不成立都只关闭**车道**，绝不关闭 triage：读不到权限或解析不出作者，不该把静态分析一起带下去，也绝不允许代码在未分类状态下执行。拒绝时不输出任何信任级别。
+任何一条不成立都只关闭**车道**，绝不关闭 triage：读不到权限或解析不出作者/发送者，不该把静态分析一起带下去，也绝不允许代码在未分类状态下执行。拒绝时不输出任何信任级别。
 
-fork 预检（`precheck-pr`）被收窄到 `opened`/`ready_for_review`。自动车道从不接受 fork head，所以外部 push 没有需要筛的车道；在那里跳过预检，会让 `authorize` 的 fork 分支读到空判定从而拒绝，整个 run 跳过，不必为每次外部 push 花一次预检。
+fork 预检（`precheck-pr`）在 `opened`/`ready_for_review` 时对所有 fork PR 运行（服务自动 triage 并确认维护者写权限），而在 `synchronize`/`reopened` 时**仅当** `vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`、非 draft、作者本人个人 `User` fork 且 `author_association` 为 `OWNER`/`MEMBER`/`COLLABORATOR` 时才运行。该 `author_association` 条件仅作零成本预筛，使外部贡献者的 push 继续完全跳过 `precheck-pr` 与 `authorize`，绝不用于授权或 ECS runner 路由。在 `synchronize`/`reopened` 上，`authorize` 只对 `needs.precheck-pr.outputs.verified_write_permission == 'true'`（经 `precheck-pr` API 核实的写权限）的 fork PR 放行，既让 `authorize` 留在 `ecs-qwen`，又避免只读协作者消耗 hosted runner。同时 `qwen-verify-cancel-on-close.yml` 的 Source 1 仅在 `SOURCE1_ELIGIBLE` 为真时（同仓 PR 或 `OWNER`/`MEMBER`/`COLLABORATOR` 作者本人拥有的个人 `User` fork）按精确 `display_title` 扫描 `pull_request_target` verify run，既确保维护者个人 fork PR 关闭/合入时能取消排队中的自动验证，又避免外部贡献者与非个人 fork 关闭时触发四次分页 run 列表查询。
 
 ### 取代策略
 
@@ -122,7 +122,7 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 - 循环的可信反馈扫描按 bot 登录名排除评论。verify 报告由 `qwen-code-review-bot` 发出（在该账号于 PR #18614 上的报告评论上实测），正是它过滤的 `REVIEW_BOT`。注意 `<!-- qwen-triage:verify -->` 这个 marker **不**匹配它的 `qwen-triage `（以空格结尾）模式——起作用的是登录名过滤器，所以一旦发布身份变更，每份报告都会变成「可信人类反馈」。
 - `ci-flaky-rerun.mjs` 只针对 `Qwen Code CI`。
 - `qwen-triage-finalize.yml` 的 `workflow_run` 触发清单不含 `Qwen Triage`。
-- **`qwen-verify-cancel-on-close.yml`**（`pull_request_target: closed`，持 `actions: write`；另有一个收尾 step 用评审 bot 的 PAT 运行）读取本 workflow 产出的两样东西，**并写第三样**：只要本轮**已终止**，它就替换该轮的 `running` 回执——无论是被本清扫取消（这也会取消 `publish-verify`），还是早已被其它方式置为 `completed`（手工取消、runner 死掉、上一轮清扫中途挂掉）。它绝不触碰仍在运行的轮次的回执，因为那个标记是 Source 2 唯一的归属键。该收尾 step 是同一套 header 文法的第三个解析者。Source 1 用 run 的 `display_title` 去匹配完整的 `run-name` 形状 `Qwen Triage — PR/Issue #N`，所以改动该模板——哪怕只是在 `#` 后多插一个空格——都会让排队中的轮次对清扫不可见。Source 2 读 bot 自有评论头部的 `verify-state=running` / `verify-run=` 行，用的是与发布器相同的「标记只算第一个空行之前的行」文法，所以重排该头部会让 comment run 的取消失效。它的测试把 `Resolve PR` 真实发出的正文喂进消费方自己的过滤器，并钉住 `run-name` 的组合方式，因此这两处绑定都会显式报错而不是静默失效。
+- **`qwen-verify-cancel-on-close.yml`**（`pull_request_target: closed`，持 `actions: write`；另有一个收尾 step 用评审 bot 的 PAT 运行）读取本 workflow 产出的两样东西，**并写第三样**：只要本轮**已终止**，它就替换该轮的 `running` 回执——无论是被本清扫取消（这也会取消 `publish-verify`），还是早已被其它方式置为 `completed`（手工取消、runner 死掉、上一轮清扫中途挂掉）。它绝不触碰仍在运行的轮次的回执，因为那个标记是 Source 2 唯一的归属键。该收尾 step 是同一套 header 文法的第三个解析者。Source 1 用 run 的 `display_title` 去匹配完整的 `run-name` 形状 `Qwen Triage — PR/Issue #N`，所以改动该模板——哪怕只是在 `#` 后多插一个空格——都会让排队中的轮次对清扫不可见。Source 2 读 bot 自有评论头部的 `verify-state=running` / `verify-run=` 行，用的是与发布器相同的「标记只算第一个空行之前的行」文法，所以重排该头部会让 comment run 的取消失效。发布器以及 `qwen-verify-cancel-on-close.yml` 中关闭收尾器的替换回执（盖章 `incomplete:cancelled`）都会在该头部末尾追加一行封闭枚举的 `<!-- qwen-triage:verify-verdict=<status>:<reason> -->`——永远是空行前的最后一行头部行，且 `running` 回执绝不带该行——消费方据此路由判定，而不是刮英文标题。其 status 集合（`passed`、`passed_with_findings`、`failed`、`inconclusive`、`incomplete`）、reason 集合（`merge_ready`、`findings`、`blocked`、`flaky`、`build_failed`、`cancelled`、`timeout`、`infra_error`、`skipped`、`unavailable`、`inconclusive`）以及四处刻意的 reason 折叠（`unavailable` 同时覆盖 agent 运行失败与产物下载失败；`skipped` 同时覆盖 `skipped` 与仅文档的 `n/a`；`cancelled` 同时覆盖作业被取消以及关闭收尾器在确认 run 已 `completed` 后替换遗留 running 回执——包含已完成但未发布的轮次；`build_failed` 同时覆盖构建失败、非 `infra-error` 的 `pnpm install` 失败及任何未识别的 `PREPARE_FAILURE_PHASE`）钉在 `scripts/tests/verify-publish-harness.js`；消费方存在后再拆分任一已折叠的 pair 属于 wire-format 破坏。它的测试把 `Resolve PR` 真实发出的正文喂进消费方自己的过滤器，并钉住 `run-name` 的组合方式，因此这两处绑定都会显式报错而不是静默失效。
 
 Source 1 刻意不再提供 legacy 兜底：`pull_requests[].number` 或相同 `head_branch` 不能区分同一 head 上的两个 PR——数组可能同时含两者，也可能在关闭后变空。因此没有 pin 的旧 `run-name` 轮次只准自然结束，绝不为了清扫而冒险取消另一个 PR 的活轮次。清扫与收尾遇到操作失败（列举/inspect、终止未确认、回执读不到、活轮/重跑仍阻塞收尾、PATCH 失败）时必须非零退出，不再假绿；非 verify 或关闭后新建轮次的跳过、已确认的 PR 重开、以及无 running 回执（尚未启动或已被发布器先行收尾）的轮次都不是失败。Step 1 轮询截止时仍未确认终止的已尝试取消 run 也会写入 `FINALIZE_IDS`：由 Step 2 自身的 `run_now == completed` 复核为晚落地的取消收尾，同时继续保护真正仍在运行的轮次。收尾与 Resolve PR、publisher 使用**同一个 `CI_BOT_PAT`**，每次 PATCH 前同时重读实时回执头部、该 run id 仍为 `completed`、以及 PR 仍为 `closed`。重试阶梯有界、严格校验 `gh api` 真实退出码（不吞掉非 2xx 打到 stdout 的错误正文）、限流走独立退避时长，读写均适用。检入的测试套件用有状态 fake `gh` 原样执行两个 `run:` 块，显式断言预期退出码、逐 run 调用轨迹、重复回执、重开、客户端报错后已终止、轮询后晚落地取消、重跑变活以及内嵌对照臂；并另行通过离线对抗变异逐点验证全部守卫。
 

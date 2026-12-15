@@ -1,5 +1,8 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -15,6 +18,7 @@ import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtecto
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.routing.RoutingRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.sun.net.httpserver.HttpServer;
@@ -35,7 +39,9 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -637,6 +643,56 @@ class ExternalRuntimeProvisionerTest {
         }
     }
 
+    @Test
+    void brokerTracerWiringPropagatesContextThroughExternalProvisionerConfirmAttestAndExecutor() throws Exception {
+        var api = new Provider();
+        var source = source();
+        var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
+        List<String> attestTraceparents = new CopyOnWriteArrayList<>();
+        List<String> attestTracestates = new CopyOnWriteArrayList<>();
+        var worker = worker(api, attestTraceparents, attestTracestates);
+        var spans = new SpanRecorder();
+        var observedProvisionContext = new AtomicReference<TraceContext>();
+        api.onObserve = () -> spans.tracer.currentContext().ifPresent(observedProvisionContext::set);
+
+        var brokerTransport = new HttpRuntimeTransport().withTracer(spans.tracer);
+        var provider = provisioner(api);
+        try (var provisioner = new WorkspaceRuntimeProvisioner(
+                        new RoutingRuntimeProvisioner(Map.of(provider.kind(), provider), ignored -> provider.kind()),
+                        null, null);
+                var broker = new RuntimeBrokerService(
+                        ignored -> CompletableFuture.completedFuture(request(provider).getScope()),
+                        provisioner, brokerTransport, bindings, new JdbcRuntimeSessionRepository(source),
+                        new JdbcToolExecutionRepository(source), "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            broker.configureTracer(spans.tracer);
+            TraceContext provisionParent = TraceContext.parse(
+                    "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01", "vendor=prov");
+            spans.tracer.spanBuilder("caller-provision").parent(provisionParent).call(ignored -> {
+                join(broker.warm("harness"));
+                return null;
+            });
+            assertEquals(provisionParent.traceId(), observedProvisionContext.get().traceId());
+
+            TraceContext confirmParent = TraceContext.parse(
+                    "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01", "vendor=confirm");
+            String confirmCallerSpanId = spans.tracer.spanBuilder("caller-confirm").parent(confirmParent).call(span -> {
+                join(broker.warm("harness"));
+                return span.traceContext().orElseThrow().spanId();
+            });
+
+            assertEquals(2, attestTraceparents.size());
+            var attestSpan = spans.spans("managed_agent.runtime.attest").stream().findFirst().orElseThrow();
+            assertEquals("00-" + provisionParent.traceId() + "-" + attestSpan.getSpanId() + "-01",
+                    attestTraceparents.get(0));
+            assertEquals("vendor=prov", attestTracestates.get(0));
+            assertEquals("00-" + confirmParent.traceId() + "-" + confirmCallerSpanId + "-01",
+                    attestTraceparents.get(1));
+            assertEquals("vendor=confirm", attestTracestates.get(1));
+        } finally {
+            worker.stop(0);
+        }
+    }
+
     private static void assertSameLease(RuntimeLease expected, RuntimeLease actual) {
         assertEquals(expected.getRuntimeInstanceId(), actual.getRuntimeInstanceId());
         assertEquals(expected.getLeaseId(), actual.getLeaseId());
@@ -660,8 +716,19 @@ class ExternalRuntimeProvisionerTest {
     }
 
     private static HttpServer worker(Provider api) throws Exception {
+        return worker(api, null, null);
+    }
+
+    private static HttpServer worker(Provider api, List<String> traceparents, List<String> tracestates)
+            throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/internal/managed-runtime/v2/attest", exchange -> {
+            if (traceparents != null) {
+                traceparents.add(exchange.getRequestHeaders().getFirst(TraceContext.TRACEPARENT));
+            }
+            if (tracestates != null) {
+                tracestates.add(exchange.getRequestHeaders().getFirst(TraceContext.TRACESTATE));
+            }
             exchange.getRequestBody().readAllBytes();
             var boot = (Map<?, ?>) api.provisionRequest.get("boot");
             var response = new LinkedHashMap<String, Object>();
@@ -702,6 +769,7 @@ class ExternalRuntimeProvisionerTest {
         private RuntimeBrokerException failure;
         private RuntimeBrokerException provisionFailure;
         private Runnable closing;
+        private Runnable onObserve;
         private String endpoint = "https://worker.example/";
         private String state = "RUNNING";
         private int startingLeft;
@@ -730,6 +798,9 @@ class ExternalRuntimeProvisionerTest {
         public CompletionStage<Map<String, Object>> observe(Map<String, Object> request) {
             observations++;
             observeRequest = request;
+            if (onObserve != null) {
+                onObserve.run();
+            }
             if (closing != null) {
                 closing.run();
             }

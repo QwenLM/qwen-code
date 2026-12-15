@@ -16,13 +16,17 @@ import { readSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/ses
 import {
   isReservedStandaloneSessionSource,
   readLoadableLiveConversationMetadata,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   SessionNotFoundError,
   type BridgeRestoredSession,
 } from '../acp-session-bridge.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import {
+  type DisconnectReleaseOutcome,
+  logDisconnectRelease,
+} from './disconnect-release.js';
 import {
   assertSessionRestorable,
   resolveSessionIdForRestore,
@@ -41,6 +45,7 @@ import {
   WorktreeSessionSupersededError,
 } from './worktree-reset-errors.js';
 import {
+  readDanglingPromptReconciliationTarget,
   readRecentPromptTerminals,
   reconcileDanglingPromptTerminals,
   withPromptTerminals,
@@ -51,6 +56,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
+import { hydrateSessionDisplayName } from './session-display-name.js';
 import type {
   RequestedSessionIdAdmission,
   RequestedSessionIdReservation,
@@ -75,6 +81,19 @@ function ownershipLockKeyForWorktree(recordedPath: string): string {
 
 export const ownershipLockKeyForWorktreeForTesting =
   ownershipLockKeyForWorktree;
+
+/**
+ * `isCancelled` is a general predicate — the scheduled-task drain passes
+ * "the runtime is stopping", not a disconnected caller — so these lines
+ * name the cancellation, not its cause, and a refused kill is never
+ * reported as a reap.
+ */
+const RESTORE_CLEANUP_MESSAGES: Record<DisconnectReleaseOutcome, string> = {
+  removed: 'restored session reaped (restore cancelled)',
+  kept: 'restored session kept (restore cancelled)',
+  detached: 'restored session detached (restore cancelled)',
+  failed: 'restored session cleanup failed',
+};
 
 /**
  * Refuses a restore whose worktree checks would act on a checkout this
@@ -269,6 +288,9 @@ async function reconcileRestoredSessionWorktree({
         baseCommit:
           sidecar.worktreeBase || sidecar.originalHeadCommit || undefined,
         baseBranch: sidecar.originalBranch || undefined,
+        ...(sidecar.dependsOnSessionIds
+          ? { dependsOnSessionIds: sidecar.dependsOnSessionIds }
+          : {}),
       };
       try {
         if (!session.hasActivePrompt) {
@@ -428,6 +450,9 @@ async function reconcileRestoredSessionWorktree({
         baseCommit:
           sidecar.worktreeBase || sidecar.originalHeadCommit || undefined,
         baseBranch: sidecar.originalBranch || undefined,
+        ...(sidecar.dependsOnSessionIds
+          ? { dependsOnSessionIds: sidecar.dependsOnSessionIds }
+          : {}),
       };
       // A parked deferred restore prompt reads inactive here by
       // design (the bridge's restore response excludes it), so the
@@ -793,6 +818,13 @@ export async function restoreSessionCore(options: {
           liveConversationCwd = await materialize(sessionId);
         }
         assertRuntimeGenerationOpen?.();
+        const promptReconciliationTarget =
+          action === 'load' && runtime.provenance !== 'live-conversation'
+            ? await readDanglingPromptReconciliationTarget(
+                sessionService,
+                restoredStorageSessionId,
+              )
+            : undefined;
         const restored =
           action === 'load'
             ? await runtime.bridge.loadSession({
@@ -815,6 +847,9 @@ export async function restoreSessionCore(options: {
                   : {}),
                 ...(clientId !== undefined ? { clientId } : {}),
                 ...(approvalMode !== undefined ? { approvalMode } : {}),
+                ...(promptReconciliationTarget !== undefined
+                  ? { promptReconciliationTarget }
+                  : {}),
                 ...restoreRequestMetadata,
               })
             : await runtime.bridge.resumeSession({
@@ -904,7 +939,11 @@ export async function restoreSessionCore(options: {
           runtime.provenance !== 'live-conversation'
         ) {
           try {
-            await reconcileDanglingPromptTerminals(sessionService, sessionId);
+            await reconcileDanglingPromptTerminals(
+              sessionService,
+              sessionId,
+              restored.promptTerminalReconciliation,
+            );
           } catch {
             // Best-effort: a failure leaves dangling prompts unknown
             // (fail-closed) and must never fail the load itself.
@@ -958,11 +997,12 @@ export async function restoreSessionCore(options: {
     // restored session in `byId` with no client holding its id.
     if (isCancelled()) {
       void cleanupRestoredSession().then((outcome) => {
-        daemonLog?.warn(
-          outcome === 'failed'
-            ? 'restored session cleanup failed'
-            : 'restored session reaped (caller disconnected)',
-          { sessionId, outcome },
+        logDisconnectRelease(
+          daemonLog,
+          runtime,
+          RESTORE_CLEANUP_MESSAGES,
+          sessionId,
+          outcome,
         );
       });
       return { kind: 'cancelled' };
@@ -1034,12 +1074,18 @@ export async function restoreSessionCore(options: {
         await reconcileDanglingPromptTerminals(
           createWorkspaceRuntimeSessionService(runtime),
           sessionId,
+          session.promptTerminalReconciliation,
         );
       } catch {
         // Best-effort: a failure leaves dangling prompts unknown
         // (fail-closed) and must never fail the load itself.
       }
     }
+    const hydratedDisplayName = await hydrateSessionDisplayName({
+      liveDisplayName: session.displayName,
+      storageSessionId: restoredStorageSessionId,
+      sessionService: createWorkspaceRuntimeSessionService(runtime),
+    });
     try {
       assertRuntimeGenerationOpen?.();
     } catch (error) {
@@ -1053,7 +1099,9 @@ export async function restoreSessionCore(options: {
     // The load response embeds the replay snapshot inline; redact the
     // skill bodies there just like the SSE egress does (#9234).
     const responseSession = withPromptTerminals(
-      session,
+      hydratedDisplayName && session.displayName !== hydratedDisplayName
+        ? { ...session, displayName: hydratedDisplayName }
+        : session,
       action === 'load'
         ? await readRecentPromptTerminals(
             createWorkspaceRuntimeSessionService(runtime),

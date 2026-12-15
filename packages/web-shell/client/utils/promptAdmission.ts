@@ -31,7 +31,13 @@ const DEFINITE_REJECTION_HTTP_STATUSES = new Set([
 ]);
 
 export function isDefinitelyRejectedPromptAdmission(error: unknown): boolean {
+  const rpcRejected =
+    typeof error === 'object' &&
+    error !== null &&
+    'rpcRejected' in error &&
+    (error as { rpcRejected?: unknown }).rpcRejected === true;
   return (
+    rpcRejected ||
     error instanceof PromptDispatchCancelledError ||
     error instanceof DaemonPendingPromptLimitError ||
     (error instanceof DaemonHttpError &&

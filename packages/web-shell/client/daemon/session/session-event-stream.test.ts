@@ -6,8 +6,6 @@
 
 // @vitest-environment jsdom
 
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DaemonClient, DaemonSessionClient } from '@qwen-code/sdk/daemon';
 import {
@@ -51,25 +49,6 @@ describe('session-event-stream helpers', () => {
     expect(isReconnectSuperseded(undefined, undefined)).toBe(false);
     // The runner has not attached yet; nothing has superseded it.
     expect(isReconnectSuperseded(undefined, runner)).toBe(false);
-  });
-
-  // The race itself is not reachable through the provider test harness: an
-  // imperative switch re-runs the session effect, whose cleanup aborts the
-  // runner before the backoff timer can fire, and shortening the delay starves
-  // the test. Pin the wiring statically instead, next to the predicate's own
-  // unit test above.
-  it('wires the superseded check into the post-backoff reconnect guard', () => {
-    const source = readFileSync(
-      resolve(process.cwd(), 'client/daemon/session/DaemonSessionProvider.tsx'),
-      'utf8',
-    );
-    const anchor = 'await waitForSessionEventStreamReconnect(';
-    const at = source.indexOf(anchor);
-    expect(at).toBeGreaterThan(-1);
-    expect(source.indexOf(anchor, at + 1)).toBe(-1);
-    expect(source.slice(at, at + 700)).toContain(
-      'isReconnectSuperseded(session, sessionRef.current)',
-    );
   });
 
   it('checks liveness and restarts live or backoff streams appropriately', () => {

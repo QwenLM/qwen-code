@@ -146,10 +146,11 @@ export default tseslint.config(
   },
   {
     // Import specific config
-    // Target only TS/TSX in the cli and serve packages
+    // Target only TS/TSX in the cli, serve and settings packages
     files: [
       'packages/cli/src/**/*.{ts,tsx}',
       'packages/serve/src/**/*.{ts,tsx}',
+      'packages/settings/src/**/*.{ts,tsx}',
     ],
     plugins: {
       import: importPlugin,
@@ -369,6 +370,7 @@ export default tseslint.config(
     files: [
       'packages/cli/src/**/*.{ts,tsx}',
       'packages/serve/src/**/*.{ts,tsx}',
+      'packages/settings/src/**/*.{ts,tsx}',
     ],
     ignores: [
       '**/*.{test,spec}.{ts,tsx}',
@@ -519,6 +521,7 @@ export default tseslint.config(
       'packages/core/src/**/*.ts',
       'packages/cli/src/**/*.ts',
       'packages/serve/src/**/*.ts',
+      'packages/settings/src/**/*.ts',
     ],
     ignores: legacyFilenames.flatMap((name) => [
       `**/${name}.ts`,
@@ -592,6 +595,30 @@ export default tseslint.config(
       globals: {
         ...globals.node,
         ...globals.browser,
+        process: 'readonly',
+        console: 'readonly',
+      },
+    },
+    rules: {
+      'no-console': 'off', // Allow console in scripts
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
+    },
+  },
+  {
+    // The Managed trajectory real-environment rig server runs with `node`
+    // only: browser globals stay undefined so a `window`/`document` typo is
+    // caught here instead of passing as a script global.
+    files: ['packages/web-shell/client/e2e/utils/real-managed-server.mjs'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
         process: 'readonly',
         console: 'readonly',
       },

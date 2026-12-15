@@ -21,6 +21,13 @@ export const RU_PART4: Record<
   'sidebar.loadFailed':
     'Не удалось загрузить сессии. Нажмите, чтобы повторить.',
   'sidebar.renameFailed': 'Не удалось переименовать сессию',
+  'sidebar.renameAiSuggest': 'Сгенерировать название с ИИ',
+  'sidebar.renameAiSuggesting': 'Генерация названия…',
+  'sidebar.renameAiSuggestEmpty':
+    'Недостаточно сообщений для генерации названия',
+  'sidebar.renameAiSuggestTooLarge':
+    'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
   'sidebar.switchFailed': 'Не удалось переключить сессию',
@@ -146,6 +153,9 @@ export const RU_PART4: Record<
   'queue.insertTip': 'Вставить в текущий ход',
   'queue.insertCommandDisabled': 'Команды нельзя вставить в середине хода',
   'queue.sendNow': 'Отправить сейчас',
+  'queue.sendAll': 'Отправить все',
+  'queue.thisTurn': 'Этот ход',
+  'queue.midTurnCount': (v) => `В очереди на этот ход: ${v?.count}`,
   'queue.sendNowTip':
     'Отправить сообщения из очереди сейчас. Текущий ответ или вызов инструмента может прерваться. Команды оболочки с поддержкой фонового режима продолжат работу в фоне.',
   'queue.sendNowFailed': 'Не удалось немедленно отправить сообщения из очереди',
@@ -197,6 +207,9 @@ export const RU_PART4: Record<
   'background.peer': 'Сообщение из другой сессии',
   'background.details': 'Подробности',
   'background.processing': (v) => `Обработка результатов: ${v?.label ?? ''}`,
+  'background.peerFrom': (v) => `Из другой сессии (${v?.who ?? ''})`,
+  'background.peerController': (v) => `Контроллер (${v?.who ?? ''})`,
+  'background.peerProcess': (v) => `Процесс (${v?.who ?? ''})`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
   'background.rounds.shell': (v) =>
@@ -260,6 +273,7 @@ export const RU_PART4: Record<
   'notification.agent.cancelled': (v) =>
     `Фоновый агент «${v?.description ?? ''}» отменён.`,
   'branch.failed': 'Не удалось создать ветку сессии.',
+  'branch.openFailed': 'Ветка создана. Откройте её в списке сессий.',
   'branch.stale':
     'Этот ответ больше не находится на активном пути истории. Транскрипт обновлён.',
   'branch.staleRefreshFailed':
@@ -325,7 +339,7 @@ export const RU_PART4: Record<
   'shell.result.copy': 'Копировать команду',
   'shell.result.details': 'Сведения о выполнении',
   'shell.result.directory': 'Каталог',
-  'shell.result.timeout': 'Таймаут',
+  'shell.result.timeout': 'Тайм-аут',
   'shell.result.timeoutMs': (v) => `${v?.milliseconds} мс`,
   'shell.result.defaultTimeout': 'Использовать значение по умолчанию',
   'shell.result.exitCode': 'Код выхода',
@@ -579,6 +593,7 @@ export const RU_PART4: Record<
   'local.goal': 'Задать цель и работать, пока она не будет достигнута',
   'local.recap': 'Сформировать обзор сессии',
   'recap.label': 'Обзор',
+  'recap.dismiss': 'Закрыть обзор',
   'recap.loading': 'Формирование обзора...',
   'recap.empty': 'Пока недостаточно контекста диалога для обзора.',
   'recap.failed': 'Не удалось сформировать обзор',

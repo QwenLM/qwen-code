@@ -10,24 +10,27 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
-  GitWorktreeService,
-  SessionService,
-  readWorktreeSnapshotMeta,
   readWorktreeSessionStrict,
-  WORKTREE_SESSION_FILE,
   writeWorktreeSession,
-  writeWorktreeSessionMarker,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
   getCronFilePath,
   type DurableCronTask,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
-import { worktreeHasPopulatedGitlink } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
+  worktreeHasPopulatedGitlink,
+  GitWorktreeService,
+  WORKTREE_SESSION_FILE,
+  writeWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  WORKTREE_SNAPSHOT_SCHEMA_VERSION,
   selectWorktreeSnapshot,
   verifyRestoredWorktreeSnapshot,
+  readWorktreeSnapshotMeta,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import { writeRuntimeStatus } from '@qwen-code/qwen-code-core/utils/runtimeStatus.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -359,7 +362,7 @@ async function expectRetainedSnapshot(
     archive.replace(/\.tar\.gz$/, '.json'),
   );
   await expect(fs.promises.lstat(archive)).resolves.toBeDefined();
-  expect(header.version).toBe(2);
+  expect(header.version).toBe(WORKTREE_SNAPSHOT_SCHEMA_VERSION);
   expect(header.sessionId).toBe(session.id);
   expect(header.slug).toBe(session.sidecar.slug);
   expect(header.headCommit).toBe(target.head);

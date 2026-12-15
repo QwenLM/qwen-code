@@ -279,6 +279,7 @@ export function validateSettingValue(
  */
 export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'general', key: 'displayLanguage' },
+  { section: 'ide', key: 'enabled' },
   { section: 'memory', key: 'mem0' },
   { section: 'memory', key: 'agentMaxTurns' },
   { section: 'memory', key: 'agentTimeoutMinutes' },
@@ -297,6 +298,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   // A repository must not spend daemon-wide gh budget or inject prompts into
   // sessions across workspaces; the trust-gated channel alias is its path.
   { section: 'serve', key: 'sessionPrWatch' },
+  { section: 'serve', key: 'oauth' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;
@@ -528,22 +530,45 @@ export function setNestedPropertySafe(
 export function deleteNestedPropertySafe(
   obj: Record<string, unknown>,
   path: string | readonly string[],
+  options?: { pruneEmptyParents?: boolean },
 ): void {
   const keys = typeof path === 'string' ? path.split('.') : [...path];
   if (pathHasUnsafeSegment(keys)) return;
   const lastKey = keys.pop();
   if (!lastKey) return;
 
+  const parents: Array<{ parent: Record<string, unknown>; key: string }> = [];
   let current: Record<string, unknown> = obj;
   for (const key of keys) {
     const next = current[key];
     if (typeof next !== 'object' || next === null) {
       return;
     }
+    parents.push({ parent: current, key });
     current = next as Record<string, unknown>;
   }
 
+  if (!Object.prototype.hasOwnProperty.call(current, lastKey)) {
+    return;
+  }
   delete current[lastKey];
+
+  if (options?.pruneEmptyParents) {
+    for (let i = parents.length - 1; i >= 0; i--) {
+      const { parent, key } = parents[i];
+      const child = parent[key];
+      if (
+        typeof child === 'object' &&
+        child !== null &&
+        !Array.isArray(child) &&
+        Object.keys(child as Record<string, unknown>).length === 0
+      ) {
+        delete parent[key];
+      } else {
+        break;
+      }
+    }
+  }
 }
 
 /**

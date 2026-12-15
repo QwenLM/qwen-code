@@ -53,7 +53,13 @@ import {
 } from './hosted-file-history.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { HostedToolSpanTracker } from './hosted-workspace-tool-tracing.js';
+import {
+  HostedToolSpanTracker,
+  extractHostedMcpSpanMeta,
+  resolveHostedToolSpanMeta,
+  type HostedToolSpanMeta,
+} from './hosted-workspace-tool-tracing.js';
+import { buildHostedDiagnosticObservation } from './hosted-tool-diagnostics.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   HOSTED_PAGED_READ_FILE_TOOL,
@@ -76,12 +82,15 @@ import {
   hostedTodoInstructions,
   writeHostedTodos,
 } from './hosted-todo-session.js';
+import { checkHostedTodoWriteInput } from './hosted-workspace-tool-input.js';
 import {
-  checkHostedTodoWriteInput,
-  HOSTED_TODO_CONTENT_MAX_CHARS,
-  HOSTED_TODO_MAX_DEPENDENCIES,
-  HOSTED_TODO_MAX_ITEMS,
-} from './hosted-workspace-tool-input.js';
+  HOSTED_GLOB_TOOL,
+  HOSTED_TODO_WRITE_TOOL,
+  HOSTED_WEB_FETCH_TOOL,
+  HOSTED_WORKSPACE_EXTERNAL_SHELL_TOOLS,
+  HOSTED_WORKSPACE_SHELL_TOOLS,
+  hostedForegroundShellTool,
+} from './hosted-workspace-tool-declarations.js';
 import {
   CONFINED_SHELL_PROFILE,
   CONFINEMENT_DENIED,
@@ -134,7 +143,6 @@ import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/conf
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
-import { hostedSkillDiagnostic } from './hosted-skill-diagnostics.js';
 import type { DurableToolResultResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/resource-tool-result-store.js';
 import {
   convertToFunctionResponse as baseFunctionResponse,
@@ -144,7 +152,6 @@ import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/m
 import {
   getManagedExecutionDiagnostics,
   executionDiagnosticDigest,
-  isManagedDiagnosticPath,
   observeManagedToolResponse,
   type ManagedInvocationObservation,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-execution-diagnostics.js';
@@ -205,7 +212,6 @@ import {
   hostedShellHookInputError,
   hostedShellInputError,
 } from './hosted-shell-input.js';
-import { MANAGED_WORKSPACE_CONTEXT_FILES } from './managed-runtime-provider-protocol.js';
 import type { HostedMcpSession } from './hosted-mcp-session.js';
 import type { HostedClientFilesSession } from './hosted-client-files-session.js';
 import { clientFilesResultParts } from './hosted-client-files-result.js';
@@ -341,7 +347,6 @@ import {
   HOSTED_TOOL_APPROVAL_POLICY,
   hostedActionAllowed,
   hostedApprovalAsks,
-  hostedLiveApprovalPoll,
   readHostedActionOptions,
   type HostedActionOptions,
   type HostedApprovalSettings,
@@ -424,21 +429,6 @@ export interface HostedShellTurnOptions {
  * Workspace has none. Written once per fetch; `invalidate` returns the slot
  * to undefined so the next native tool turn fetches again.
  */
-export interface HostedWorkspaceContextSlot {
-  read(): string | undefined;
-  write(context: string): void;
-  invalidate(): void;
-}
-
-/**
- * Whether any Session-relative path names a file the Workspace context read
- * returns, so a change to it must invalidate the cached text (#13564).
- */
-export function touchesWorkspaceContext(paths: readonly string[]): boolean {
-  return paths.some((file) =>
-    (MANAGED_WORKSPACE_CONTEXT_FILES as readonly string[]).includes(file),
-  );
-}
 
 function shellHistoryId(executionCallId: string): string {
   const bytes = createHash('sha1')
@@ -582,160 +572,10 @@ export const HOSTED_CHILD_MOUNT_REFUSALS = {
   turn: 'this Turn holds the Workspace mount',
 } as const;
 
-const HOSTED_WEB_FETCH_TOOL: FunctionDeclaration = {
-  name: 'web_fetch',
-  description:
-    'Fetch a public HTTPS web page from the Session Runtime. Returns bounded text and HTTP metadata; HTML is converted to Markdown. Use prompt to describe what to extract and answer using the returned content. Private networks, authenticated URLs and binary downloads are unavailable. Cross-host redirects require a new call. Outbound requests require approval in default and auto-edit modes.',
-  parametersJsonSchema: {
-    type: 'object',
-    properties: {
-      url: { type: 'string', description: 'The public HTTPS URL to fetch.' },
-      prompt: {
-        type: 'string',
-        description: 'Information to extract from the page.',
-      },
-      format: { type: 'string', enum: ['auto', 'markdown', 'html', 'text'] },
-    },
-    required: ['url', 'prompt'],
-    additionalProperties: false,
-  },
-};
-
-export const HOSTED_WORKSPACE_SHELL_TOOLS: FunctionDeclaration[] = [
-  ...HOSTED_WORKSPACE_FILE_TOOLS,
-  HOSTED_WEB_FETCH_TOOL,
-  {
-    name: 'run_shell_command',
-    description:
-      'Run a command in the saved Workspace working directory. Complete stdout and stderr are retained; the model receives a bounded preview. With is_background the command runs detached: the call returns a durable handle at once, the process outlives the turn and holds its Runtime until it exits, and its output lands as a task Artifact. Shell file mutations are not backed up. Changing tracked file content or permissions can cause subsequent Write/Edit and undo conflicts.',
-    parametersJsonSchema: {
-      type: 'object',
-      properties: {
-        command: { type: 'string' },
-        timeout: { type: 'integer', minimum: 1, maximum: 600000 },
-        description: { type: 'string' },
-        is_background: { type: 'boolean' },
-      },
-      required: ['command'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'monitor',
-    description:
-      'Watch a shell command in the saved Workspace working directory and receive its stdout lines as observations while it runs. Observations aggregate by one-second-or-longer debounce windows, so `max_events` counts windows, not lines; `idle_timeout_ms` bounds the silent stretch between windows ending the watch. The watch is admitted only on Sessions whose Monitor path is enabled.',
-    parametersJsonSchema: {
-      type: 'object',
-      properties: {
-        command: { type: 'string' },
-        idle_timeout_ms: { type: 'integer', minimum: 1, maximum: 600000 },
-        max_events: { type: 'integer', minimum: 1, maximum: 10000 },
-        description: { type: 'string' },
-      },
-      required: ['command'],
-      additionalProperties: false,
-    },
-  },
-];
-
-const HOSTED_FOREGROUND_SHELL_DESCRIPTION =
-  'Run one foreground shell command in the saved Session working directory. Timeout is 1..600000 ms. Shell file mutations are not backed up. Changing tracked file content or permissions can cause subsequent Write/Edit and undo conflicts.';
-
-/**
- * The one foreground Shell declaration: the shared declaration without
- * `is_background`, so both lanes tell the model the same thing about the same
- * schema.
- */
-function hostedForegroundShellTool(): FunctionDeclaration {
-  const shell = HOSTED_WORKSPACE_SHELL_TOOLS.find(
-    (tool) => tool.name === 'run_shell_command',
-  )!;
-  const schema = structuredClone(shell.parametersJsonSchema) as {
-    properties?: Record<string, unknown>;
-  };
-  delete schema.properties?.['is_background'];
-  return {
-    ...shell,
-    description: HOSTED_FOREGROUND_SHELL_DESCRIPTION,
-    parametersJsonSchema: schema,
-  };
-}
-
-/**
- * The external placement's whole tool set (#15512 slice C). Foreground Shell
- * only — no `is_background`, no `monitor` and no `web_fetch`, because this
- * placement's drain can only prove one worker's foreground captures, and
- * `web_fetch` would need an egress lane it does not have.
- */
-export const HOSTED_WORKSPACE_EXTERNAL_SHELL_TOOLS: FunctionDeclaration[] = [
-  ...HOSTED_WORKSPACE_FILE_TOOLS,
-  hostedForegroundShellTool(),
-];
-
-const HOSTED_GLOB_TOOL: FunctionDeclaration = {
-  name: 'glob',
-  description:
-    'Find files by name pattern in the remote Workspace, for example "**/*.ts". Returns paths relative to the saved Session working directory, sorted by modification time (newest first).',
-  parametersJsonSchema: {
-    type: 'object',
-    properties: {
-      pattern: { type: 'string' },
-      path: {
-        type: 'string',
-        description:
-          'Directory to search, relative to the saved Session working directory. Omit to search the whole working directory.',
-      },
-    },
-    required: ['pattern'],
-    additionalProperties: false,
-  },
-};
-// `todo_write` is declared on `files/3` and `shell/1`. The Harness persists
-// the Session list without writing a Workspace file. `web_fetch` is not part
-// of this declaration: `main` adds it to the same files lane under its own argument
-// and destination checks, so this array appends only the todo tool.
-export const HOSTED_TODO_WRITE_TOOL: FunctionDeclaration = {
-  name: 'todo_write',
-  description:
-    'Create or replace the task list of this Session for complex or multi-step work. Send the whole list each time: the call replaces the stored list, and while the plan has unfinished items an omitted `blockedBy` is preserved for an id that already exists.',
-  parametersJsonSchema: {
-    type: 'object',
-    properties: {
-      todos: {
-        type: 'array',
-        description:
-          'The complete updated task list. Keep the whole list under about 16,000 bytes of JSON; prefer fewer, shorter items.',
-        maxItems: HOSTED_TODO_MAX_ITEMS,
-        items: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', minLength: 1, maxLength: 500 },
-            content: {
-              type: 'string',
-              minLength: 1,
-              maxLength: HOSTED_TODO_CONTENT_MAX_CHARS,
-            },
-            status: {
-              type: 'string',
-              enum: ['pending', 'in_progress', 'completed'],
-            },
-            blockedBy: {
-              type: 'array',
-              items: { type: 'string', maxLength: 500 },
-              uniqueItems: true,
-              maxItems: HOSTED_TODO_MAX_DEPENDENCIES,
-              description:
-                'Task IDs that must finish before this item. While the plan has unfinished items, omitted dependencies are preserved for existing ids; send [] to remove them.',
-            },
-          },
-          required: ['id', 'content', 'status'],
-          additionalProperties: false,
-        },
-      },
-    },
-    required: ['todos'],
-    additionalProperties: false,
-  },
+export {
+  HOSTED_TODO_WRITE_TOOL,
+  HOSTED_WORKSPACE_EXTERNAL_SHELL_TOOLS,
+  HOSTED_WORKSPACE_SHELL_TOOLS,
 };
 // Self-paced /loop: schedule the next wakeup of a self-paced loop. The
 // continuation is future model input, so the arm is vetted by the turn's
@@ -1879,6 +1719,7 @@ interface HostedPreparedRequest {
   cronList?: boolean;
   cronDelete?: boolean;
   memory?: boolean;
+  spanMeta?: HostedToolSpanMeta;
 }
 
 function skipsRuntimeBroker(request: HostedPreparedRequest): boolean {
@@ -2035,7 +1876,6 @@ export class HostedWorkspaceToolTurn {
   private clientFilesDeclaredNames: ReadonlySet<string> = new Set();
   private readonly hooks?: HostedHookSession;
   private readonly profile?: string;
-  private readonly context?: HostedWorkspaceContextSlot;
   private readonly foregroundOnly: boolean;
   private readonly childRuns?: HostedChildRunSession;
   private readonly monitors?: HostedMonitorSession;
@@ -2129,7 +1969,6 @@ export class HostedWorkspaceToolTurn {
       clientFiles?: HostedClientFilesSession;
       hooks?: HostedHookSession;
       profile?: string;
-      context?: HostedWorkspaceContextSlot;
       foregroundOnly?: boolean;
       childDepth?: number;
       childRuns?: HostedChildRunSession;
@@ -2234,7 +2073,6 @@ export class HostedWorkspaceToolTurn {
     this.clientFiles = this.foregroundOnly ? undefined : extras?.clientFiles;
     this.hooks = this.foregroundOnly ? undefined : extras?.hooks;
     this.profile = extras?.profile;
-    this.context = extras?.context;
     this.childRuns = this.foregroundOnly ? undefined : extras?.childRuns;
     this.monitors = this.foregroundOnly ? undefined : extras?.monitors;
     this.loops = this.foregroundOnly ? undefined : extras?.loops;
@@ -3100,11 +2938,6 @@ export class HostedWorkspaceToolTurn {
         if (original === this.broker) {
           this.acquired = true;
           this.uncertain = false;
-          // The acquire() path this bypasses is the context slot's writer: a
-          // takeover-built Session holds no text yet, so read once here under
-          // the same latch. A read failure never blocks the turn.
-          if (this.context?.read() === undefined && signal)
-            await this.fetchWorkspaceContext(signal);
           return;
         }
       } catch (cause) {
@@ -3237,9 +3070,9 @@ export class HostedWorkspaceToolTurn {
           // turn-execution path queues (it passes the turn's AbortSignal, so
           // cancellation and the prompt deadline still apply); recovery
           // acquisitions and the workspace_unavailable refusal keep the
-          // fast, classified refusal. Recovery carries a signal too — it
-          // bounds the Workspace context read — so `recovering`, not the
-          // signal's presence, is what selects the queue.
+          // fast, classified refusal. Recovery carries a signal too, so
+          // `recovering`, not the signal's presence, is what selects the
+          // queue.
           if (
             recovering ||
             signal === undefined ||
@@ -3291,15 +3124,6 @@ export class HostedWorkspaceToolTurn {
             cause.reason ?? cause.message,
           );
         }
-        // The Workspace is reachable exactly here, before the first dispatch:
-        // read its project instructions once, so this turn's later requests
-        // and every later turn start with them. A read failure never blocks
-        // the tool turn it rode in on. The latch alone gates the read: a
-        // recovered attachment whose slot is still undefined (a takeover
-        // builds a fresh one) reads here too, while an attachment already
-        // holding text never re-reads.
-        if (this.context?.read() === undefined && signal)
-          await this.fetchWorkspaceContext(signal);
       }
     } catch (cause) {
       if (
@@ -3311,39 +3135,6 @@ export class HostedWorkspaceToolTurn {
         throw cause;
       }
       throw new HostedToolRecoveryRequiredError(cause);
-    }
-  }
-
-  /**
-   * Reads the Workspace's project instruction files through the acquired
-   * Runtime and offers them to the Session's context slot. The read is a
-   * Runtime control, not a tool execution: it reserves nothing in the
-   * execution ledger, so a failure leaves nothing to cancel or recover.
-   * Best-effort: any failure leaves the slot untouched and is logged, never
-   * thrown into the turn.
-   */
-  private async fetchWorkspaceContext(signal: AbortSignal): Promise<void> {
-    const slot = this.context;
-    if (this.confined || !slot) return;
-    try {
-      const files = await waitForTurn(this.broker.workspaceContext(), signal);
-      // `''` means "the Workspace has none", so an aborted turn must not
-      // latch it: the slot stays undefined and a later turn retries.
-      if (signal.aborted) return;
-      slot.write(
-        files
-          .map(({ name, text }) => ({ name, text: text.trim() }))
-          .filter(({ text }) => text)
-          .map(
-            ({ name, text }) =>
-              `--- Context from: ${name} ---\n${text}\n--- End of Context from: ${name} ---`,
-          )
-          .join('\n\n'),
-      );
-    } catch (cause) {
-      writeStderrLineSafe(
-        'qwen serve: Hosted Workspace context read failed: ' + String(cause),
-      );
     }
   }
 
@@ -4020,81 +3811,18 @@ export class HostedWorkspaceToolTurn {
   private diagnosticObservation(
     callId: string,
   ): ManagedInvocationObservation | undefined {
-    const fact = getManagedExecutionDiagnostics(
-      this.session.authority,
-    )?.observation(callId);
-    if (!fact) return undefined;
-    const batch =
-      this.nativeBatch?.messageId === fact.assistantMessageId
-        ? this.nativeBatch
-        : undefined;
-    const requests = batch?.requests ?? this.diagnosticRejectedRequests;
-    const index =
-      requests?.findIndex((request) => request.call.callId === callId) ?? -1;
-    const request = index >= 0 ? requests![index] : undefined;
-    if (request) {
-      fact.providerCallId = request.call.providerCallId ?? null;
-      fact.toolKind = request.mcp
-        ? 'mcp'
-        : skipsRuntimeBroker(request)
-          ? 'hosted'
-          : 'builtin';
-      if (request.mcp && request.payloadJson) {
-        const route = JSON.parse(request.payloadJson) as {
-          input?: { serverId?: unknown };
-        };
-        if (typeof route.input?.serverId === 'string')
-          fact.serverId = route.input.serverId;
-      }
-      fact.admission = request.validationError
-        ? request.validationAdmission
-        : batch?.refusals[index] !== undefined
-          ? 'denied'
-          : 'allowed';
-      if (fact.admission === 'denied' || fact.admission === 'invalid')
-        fact.execution = 'not_started';
-      if (
-        ['read_file', 'write_file', 'edit'].includes(request.call.name) &&
-        !request.mcp
-      ) {
-        const raw = request.input['file_path'];
-        const path =
-          typeof raw === 'string' &&
-          isManagedDiagnosticPath(raw) &&
-          !/[\u007f\ud800-\udfff]/u.test(raw)
-            ? raw
-            : null;
-        const cwd = this.diagnosticWorkspaceContext?.cwdRelative;
-        const rooted =
-          path !== null && cwd !== undefined
-            ? cwd === '.'
-              ? path
-              : `${cwd}/${path}`
-            : null;
-        fact.file ??= {
-          operation:
-            request.call.name === 'read_file'
-              ? 'read'
-              : request.call.name === 'write_file'
-                ? 'write'
-                : 'edit',
-          path:
-            rooted !== null && Buffer.byteLength(rooted) <= 4096
-              ? rooted
-              : null,
-          cwdRelative: cwd ?? null,
-        };
-      }
-      if (request.skill && this.skills && !request.validationError) {
-        fact.skill = hostedSkillDiagnostic(
-          this.skills,
-          request.call.args,
-          request.call.isClientInitiated ? 'user' : 'model',
-          this.extensionConfig?.revision,
-        );
-      }
-    }
-    return { ...fact, ...this.diagnosticOverrides.get(callId) };
+    return buildHostedDiagnosticObservation({
+      session: this.session,
+      callId,
+      nativeBatch: this.nativeBatch,
+      rejectedRequests: this.diagnosticRejectedRequests,
+      skipsRuntimeBroker: (request) =>
+        skipsRuntimeBroker(request as HostedPreparedRequest),
+      workspaceContext: this.diagnosticWorkspaceContext,
+      skills: this.skills,
+      extensionRevision: this.extensionConfig?.revision,
+      override: this.diagnosticOverrides.get(callId),
+    });
   }
 
   private async commit(
@@ -4172,6 +3900,13 @@ export class HostedWorkspaceToolTurn {
           execution: 'not_started',
         });
       await this.commit('tool_result', responses, model);
+      this.toolSpans.finishRefusedBatch(
+        calls,
+        errors,
+        admissions,
+        APPROVAL_REFUSALS.cancelled,
+        prepared,
+      );
       this.uncertain = false;
       return responses;
     } catch (cause) {
@@ -4196,6 +3931,7 @@ export class HostedWorkspaceToolTurn {
     saved: RestoredHostedApprovalContinuation,
     nextApprovalOrdinal: number,
     signal: AbortSignal,
+    onToolStart?: () => void,
   ): Promise<Part[]> {
     const plan = saved.plan;
     if (plan.publicChildModel) this.childModelRoute = plan.publicChildModel;
@@ -4226,6 +3962,15 @@ export class HostedWorkspaceToolTurn {
         'Unsupported saved batch owner.',
       );
     this.uncertain = true;
+    const refuseCancelled = () =>
+      this.refuseBatch(
+        plan.calls.map((item) => item.call),
+        plan.calls.map(() => APPROVAL_REFUSALS.cancelled),
+        plan.calls.map(() => 'denied'),
+        undefined,
+        plan.model,
+        undefined,
+      );
     try {
       // An occurrence with a record but no result, or one that ran after the
       // capture, makes the saved decisions uncertain.
@@ -4274,18 +4019,10 @@ export class HostedWorkspaceToolTurn {
               signal,
             ))
           )
-            return this.refuseBatch(
-              plan.calls.map((item) => item.call),
-              plan.calls.map(() => APPROVAL_REFUSALS.cancelled),
-              plan.calls.map(() => 'denied'),
-              undefined,
-              plan.model,
-              undefined,
-            );
+            return refuseCancelled();
           if (this.childDepth === 1) this.questionChild = true;
           if (!this.questionsAdmitted())
             throw new Error('Original question Session is not qualified.');
-          this.context?.invalidate();
         } else {
           await this.broker.acquire({
             runtimeBindingId: plan.runtime.bindingId,
@@ -4299,8 +4036,6 @@ export class HostedWorkspaceToolTurn {
             plan.runtime.workspaceGeneration
         )
           throw new Error('Original Workspace generation changed.');
-        if (this.context?.read() === undefined)
-          await this.fetchWorkspaceContext(signal);
       }
       const declarations =
         plan.runtime === null
@@ -4391,6 +4126,7 @@ export class HostedWorkspaceToolTurn {
         });
       }
       this.logicalRound = plan.round;
+      onToolStart?.();
       return await this.executeNative(
         plan.calls.map((item) => item.call),
         saved.parts,
@@ -4406,14 +4142,7 @@ export class HostedWorkspaceToolTurn {
         signal.aborted &&
         cause === signal.reason
       )
-        return this.refuseBatch(
-          plan.calls.map((item) => item.call),
-          plan.calls.map(() => APPROVAL_REFUSALS.cancelled),
-          plan.calls.map(() => 'denied'),
-          undefined,
-          plan.model,
-          undefined,
-        );
+        return refuseCancelled();
       throw new HostedToolRecoveryRequiredError(cause);
     }
   }
@@ -5571,6 +5300,7 @@ export class HostedWorkspaceToolTurn {
           isShell,
           inputDigest,
           mcp: mcpInput !== undefined,
+          spanMeta: extractHostedMcpSpanMeta(mcpInput?.input),
           clientFiles: clientFilesTool !== undefined,
           ...encoded,
           argsDigest,
@@ -5902,6 +5632,7 @@ export class HostedWorkspaceToolTurn {
             undefined,
             model,
             skillOrigin,
+            requests,
           );
         await startPublisher(
           requests.filter((_, index) => decided[index] === undefined),
@@ -6004,10 +5735,6 @@ export class HostedWorkspaceToolTurn {
         paths.length = 0;
       }
     }
-    // A Write/Edit about to change an instruction file makes the cached
-    // context stale whatever its outcome; the next turn reads it again. A
-    // refused batch emptied `paths` above and changes nothing.
-    if (touchesWorkspaceContext(paths)) this.context?.invalidate();
     if (refusals.every((reason) => reason !== undefined)) {
       const responses = requests.flatMap((_, index) => refusal(index)!);
       try {
@@ -6020,11 +5747,11 @@ export class HostedWorkspaceToolTurn {
         throw new HostedToolRecoveryRequiredError(cause);
       }
       for (const [index, request] of requests.entries())
-        this.toolSpans.finishToolSpan(request.call.callId, {
-          success: false,
-          cancelled: signal.aborted,
-          error: refusals[index],
-        });
+        this.toolSpans.finishRefusedRequest(
+          request,
+          refusals[index],
+          signal.aborted,
+        );
       this.uncertain = false;
       signal.throwIfAborted();
       return responses;
@@ -6565,11 +6292,11 @@ export class HostedWorkspaceToolTurn {
           const response = skillBatch?.[index].responseParts ?? refused;
           await this.commit('tool_result', response, model);
           responses.push(...response);
-          this.toolSpans.finishToolSpan(request.call.callId, {
-            success: false,
-            cancelled: signal.aborted,
-            error: refusals[index],
-          });
+          this.toolSpans.finishRefusedRequest(
+            request,
+            refusals[index],
+            signal.aborted,
+          );
           continue;
         }
         const startResponses = responses.length;
@@ -6592,6 +6319,7 @@ export class HostedWorkspaceToolTurn {
               loopState,
             ),
           () => responses.slice(startResponses),
+          resolveHostedToolSpanMeta(request),
         );
       }
       if (paths.length) {
@@ -6827,6 +6555,7 @@ export class HostedWorkspaceToolTurn {
             model,
             (index) =>
               capturing.includes(index) ? captureReason : otherReason,
+            signal.aborted,
           );
         } catch (answerCause) {
           throw new HostedToolRecoveryRequiredError(answerCause);
@@ -6865,6 +6594,7 @@ export class HostedWorkspaceToolTurn {
               paths,
               model,
               () => failureReason,
+              signal.aborted,
             );
           } catch (answerCause) {
             throw new HostedToolRecoveryRequiredError(answerCause);
@@ -7599,6 +7329,7 @@ export class HostedWorkspaceToolTurn {
     paths: readonly string[],
     model: string,
     reason: (index: number) => string,
+    cancelled: boolean,
   ): Promise<Part[]> {
     const responses: Part[] = [];
     for (const [index, request] of requests.entries()) {
@@ -7633,6 +7364,13 @@ export class HostedWorkspaceToolTurn {
         await this.commit('tool_result', parts, model);
         await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
       }
+      this.toolSpans.finishUnstartedCall(
+        request.call,
+        parts,
+        reason(index),
+        cancelled,
+        resolveHostedToolSpanMeta(request),
+      );
       responses.push(...parts);
     }
     if (paths.length) {
@@ -8463,21 +8201,6 @@ export class HostedWorkspaceToolTurn {
         return refused;
       }
     }
-    const launched = await children.admit({
-      childRunId,
-      ownerScopeId: key.sessionId,
-      rootSessionId: key.sessionId,
-      completion: request.agentBackground ? 'sent' : 'tool',
-      description,
-      prompt: launchPrompt,
-      sentPrompt: prompt,
-      definition,
-      workspaceMode,
-      workingDirectory: '.',
-      executionCallId: childRunId,
-      ...(publicLaunch ? { publicLaunch } : {}),
-    });
-    this.agentDispatched.add(request.call.callId);
     const traceOpts = {
       childRunId,
       subagentName:
@@ -8490,12 +8213,31 @@ export class HostedWorkspaceToolTurn {
       sessionId: key.sessionId,
       ...(childModel?.modelId ? { modelOverride: childModel.modelId } : {}),
     };
+    const admit = async () => {
+      const admitted = await children.admit({
+        childRunId,
+        ownerScopeId: key.sessionId,
+        rootSessionId: key.sessionId,
+        completion: request.agentBackground ? 'sent' : 'tool',
+        description,
+        prompt: launchPrompt,
+        sentPrompt: prompt,
+        definition,
+        workspaceMode,
+        workingDirectory: '.',
+        executionCallId: childRunId,
+        ...(publicLaunch ? { publicLaunch } : {}),
+      });
+      this.agentDispatched.add(request.call.callId);
+      return admitted;
+    };
     if (!request.agentBackground) {
       return await this.toolSpans.traceForegroundSubagent(
         traceOpts,
         signal,
-        () =>
-          this.harness.commitAwaitAgent(
+        async () => {
+          const launched = await admit();
+          await this.harness.commitAwaitAgent(
             [
               {
                 childRunId,
@@ -8507,7 +8249,8 @@ export class HostedWorkspaceToolTurn {
             ],
             { turnId: this.promptId, promptId: this.promptId },
             { attemptId: modelMessageId, routeRef: launched.inputRef },
-          ),
+          );
+        },
         () =>
           this.awaitChildToolResult(
             children,
@@ -8519,7 +8262,7 @@ export class HostedWorkspaceToolTurn {
         () => children.record(childRunId)?.run.state,
       );
     }
-    this.toolSpans.recordBackgroundSubagent(traceOpts);
+    await this.toolSpans.traceBackgroundSubagent(traceOpts, signal, admit);
     const taskId = managedChildTaskId(key.sessionId, childRunId);
     this.noteDiagnostic(request.call.callId, {
       taskId,
@@ -10092,7 +9835,10 @@ export class HostedWorkspaceToolTurn {
         ) ?? hostedShellHookInputError(request.call.name, output);
       if (unicode[index] !== undefined) continue;
       refusals[index] = preToolUseRefusal(output, request.skill);
-      if (refusals[index] !== undefined) continue;
+      if (refusals[index] !== undefined) {
+        this.toolSpans.recordHookBlock(request.call.callId, 'pre');
+        continue;
+      }
       const replacement = preToolUseReplacement(output, request.skill);
       if (replacement) inputs[index] = { ...request.call, args: replacement };
       if (output && new PreToolUseHookOutput(output).isAsk()) asks.add(index);
@@ -10138,15 +9884,30 @@ export class HostedWorkspaceToolTurn {
         continue;
       }
       refusals[index] = decision.refusal;
-      if (decision.allowed) this.hookAllowed.add(request.call.callId);
+      if (decision.refusal !== undefined)
+        this.toolSpans.recordHookBlock(request.call.callId, 'permission');
+      if (decision.allowed) {
+        this.hookAllowed.add(request.call.callId);
+        this.toolSpans.recordApproval(
+          request.call.callId,
+          'auto_approved',
+          'hook',
+        );
+      }
       if (decision.input)
         inputs[index] = { ...request.call, args: decision.input };
     }
     if (permissionRan) requests = admit();
     if (!this.approval)
-      for (const index of asks)
-        refusals[index] ??=
+      for (const index of asks) {
+        if (refusals[index] !== undefined) continue;
+        refusals[index] =
           'Hook requires approval, but no approval policy is available.';
+        this.toolSpans.recordHookBlock(
+          requests[index].call.callId,
+          'no_policy',
+        );
+      }
     return { requests, unicode };
   }
 
@@ -10179,6 +9940,7 @@ export class HostedWorkspaceToolTurn {
       if (decision === 'deny') {
         refusals[index] =
           'The Session permission rules denied this tool call, so it was not run.';
+        this.toolSpans.recordPermissionDeny(request.call.callId, 'policy');
         continue;
       }
       const humanOnly =
@@ -10201,8 +9963,18 @@ export class HostedWorkspaceToolTurn {
           request.loop ||
           request.cronCreate ||
           !hostedApprovalAsks(settings, request.call.name, globProfile)
-        )
+        ) {
+          this.toolSpans.recordApproval(
+            request.call.callId,
+            'auto_approved',
+            decision === 'allow'
+              ? 'policy'
+              : this.hookAllowed.has(request.call.callId)
+                ? 'hook'
+                : 'auto',
+          );
           continue;
+        }
         if (
           settings.mode === 'auto' &&
           !request.call.name.startsWith('mcp_') &&
@@ -10214,9 +9986,17 @@ export class HostedWorkspaceToolTurn {
           );
           signal.throwIfAborted();
           if (!result.unavailable) {
-            if (result.shouldBlock)
+            if (result.shouldBlock) {
               refusals[index] =
                 `Auto approval blocked this tool call: ${result.reason}`;
+              this.toolSpans.recordPermissionDeny(request.call.callId, 'auto');
+            } else {
+              this.toolSpans.recordApproval(
+                request.call.callId,
+                'auto_approved',
+                'auto',
+              );
+            }
             continue;
           }
         }
@@ -10225,6 +10005,11 @@ export class HostedWorkspaceToolTurn {
       if (signal.aborted) break;
       if (this.unanswered) {
         refusals[index] = APPROVAL_REFUSALS.unanswered;
+        this.toolSpans.recordPermissionDeny(
+          request.call.callId,
+          'system',
+          'expired',
+        );
         continue;
       }
       const inputRef = await this.session.resources.publish(
@@ -10240,6 +10025,7 @@ export class HostedWorkspaceToolTurn {
         signal,
         !humanOnly && request.call.name !== 'exit_plan_mode',
         humanOnly,
+        resolveHostedToolSpanMeta(request),
       );
     }
     return asked && signal.aborted
@@ -10298,7 +10084,7 @@ export class HostedWorkspaceToolTurn {
         decide: async (id, name, input) => {
           await waitForTurn(this.warmed, signal);
           if (!this.acquired) await this.acquire(false, signal);
-          return this.commandPermission(id, name, input, signal, call.callId);
+          return this.commandPermission(id, name, input, signal, call);
         },
         completed: async (id, name, input, result) => {
           const failed = result['executionStatus'] !== 'success';
@@ -10364,7 +10150,7 @@ export class HostedWorkspaceToolTurn {
     toolName: 'read_file' | 'shell',
     initial: Record<string, unknown>,
     signal: AbortSignal,
-    outerCallId: string,
+    outerCall: ToolCallRequestInfo,
   ): Promise<HostedCommandPermission> {
     const name = toolName === 'shell' ? 'run_shell_command' : toolName;
     const settings = await this.readApprovalSettings();
@@ -10489,7 +10275,7 @@ export class HostedWorkspaceToolTurn {
           const createdAt = Date.now();
           const ordinal =
             this.nativeBatch?.requests.findIndex(
-              (request) => request.call.callId === outerCallId,
+              (request) => request.call.callId === outerCall.callId,
             ) ?? -1;
           if (ordinal < 0)
             throw new HostedToolRecoveryRequiredError(
@@ -10517,7 +10303,7 @@ export class HostedWorkspaceToolTurn {
             inputRef,
             requestId: actionRequestId,
             turnId: this.promptId,
-            functionCallId: outerCallId,
+            functionCallId: outerCall.callId,
             toolName: name,
             policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
             inputRevision: 1,
@@ -10556,40 +10342,40 @@ export class HostedWorkspaceToolTurn {
           globProfile: this.globProfile,
           freeze: () => this.toolSpans.parked(waiters.park(requestId)),
         });
-        try {
-          await this.approval.waiters.wait(
-            actionRequestId,
-            options.expiresAt,
-            signal,
-            () =>
-              authority.action(actionRequestId!)?.state !== 'requested' ||
-              authority.writesStopped,
-            this.approval.readSettings
-              ? hostedLiveApprovalPoll(
-                  this.session,
-                  this.approval.waiters,
-                  options,
-                  () => this.readApprovalSettings(),
-                  signal,
-                  this.globProfile,
-                  this.approval.isBlocked,
-                )
-              : undefined,
-          );
-        } finally {
-          registerHostedActionPark(this.session, undefined);
-        }
-        if (authority.action(actionRequestId)?.state === 'requested')
+        await this.toolSpans.runApprovalWait({
+          call: outerCall,
+          blockedToolName: name,
+          session: this.session,
+          waiters,
+          requestId: actionRequestId,
+          options,
+          signal,
+          ...(this.approval.readSettings
+            ? {
+                livePoll: {
+                  readSettings: () => this.readApprovalSettings(),
+                  globProfile: this.globProfile,
+                  isBlocked: this.approval.isBlocked,
+                },
+              }
+            : {}),
+          onFinally: () => registerHostedActionPark(this.session, undefined),
+        });
+        if (authority.action(actionRequestId)?.state === 'requested') {
           await endHostedAction(
             this.session,
             actionRequestId,
             signal.aborted ? 'cancelled' : 'expired',
           );
+        }
         await this.harness.resolveDurableWait();
         approvedInputRef = 'inputRef' in options ? options.inputRef : undefined;
-        allowed = hostedActionAllowed(
-          authority.action(actionRequestId)!,
-          options.policyRevision,
+        const resolvedAction = authority.action(actionRequestId)!;
+        allowed = hostedActionAllowed(resolvedAction, options.policyRevision);
+        this.toolSpans.recordAskOutcome(
+          outerCall.callId,
+          resolvedAction.state,
+          allowed,
         );
       }
     }
@@ -10611,6 +10397,7 @@ export class HostedWorkspaceToolTurn {
     signal: AbortSignal,
     liveApproval: boolean,
     requiresHumanDecision = false,
+    meta?: HostedToolSpanMeta,
   ): Promise<string | undefined> {
     const authority = this.session.authority;
     const question = call.name === 'ask_user_question';
@@ -10735,94 +10522,86 @@ export class HostedWorkspaceToolTurn {
         : () => this.toolSpans.parked(approval.waiters.park(requestId)),
     };
     registerHostedActionPark(this.session, parkRegistration);
-    return await this.toolSpans.runBlockedOnUser(call, async (setDecision) => {
-      try {
-        if (originalRuntime) {
-          try {
-            await waitForHostedQuestion({
-              session: this.session,
-              broker: this.broker,
-              brokerOptions: this.options,
-              waiters: approval.waiters,
-              requestId,
-              expiresAt: options.expiresAt,
-              signal,
-              released: () => {
-                this.acquired = false;
-              },
-              registerFreeze: (freeze) => {
-                if (!parkRegistration.refusal)
-                  parkRegistration.freeze = () =>
-                    this.toolSpans.parked(freeze());
-              },
-            });
-          } catch (cause) {
-            throw new HostedToolRecoveryRequiredError(cause);
+    await this.toolSpans.runApprovalWait({
+      call,
+      meta,
+      session: this.session,
+      waiters: approval.waiters,
+      requestId,
+      options,
+      signal,
+      ...(liveApproval && approval.readSettings
+        ? {
+            livePoll: {
+              readSettings: () => this.readApprovalSettings(),
+              globProfile: this.globProfile,
+              isBlocked: approval.isBlocked,
+            },
           }
-        } else
-          await approval.waiters.wait(
-            requestId,
-            options.expiresAt,
-            signal,
-            () =>
-              authority.action(requestId)?.state !== 'requested' ||
-              authority.writesStopped,
-            liveApproval && approval.readSettings
-              ? hostedLiveApprovalPoll(
-                  this.session,
-                  approval.waiters,
-                  options,
-                  () => this.readApprovalSettings(),
+        : {}),
+      ...(originalRuntime
+        ? {
+            customWait: async () => {
+              try {
+                await waitForHostedQuestion({
+                  session: this.session,
+                  broker: this.broker,
+                  brokerOptions: this.options,
+                  waiters: approval.waiters,
+                  requestId,
+                  expiresAt: options.expiresAt,
                   signal,
-                  this.globProfile,
-                  approval.isBlocked,
-                )
-              : undefined,
-          );
-      } finally {
-        registerHostedActionPark(this.session, undefined);
-      }
-      if (authority.action(requestId)?.state === 'requested')
-        await endHostedAction(
-          this.session,
-          requestId,
-          signal.aborted ? 'cancelled' : 'expired',
-        );
-      await this.harness.resolveDurableWait();
-      const action = authority.action(requestId)!;
-      if (action.state === 'decided' && options.v === 4) {
-        await readHostedQuestionDecision(this.session, action, options);
-        if (originalRuntime && !signal.aborted) {
-          try {
-            const acquired = await acquireHostedQuestionRuntime(
-              this.broker,
-              originalRuntime,
-              signal,
-            );
-            if (!acquired) {
-              setDecision('aborted');
-              return APPROVAL_REFUSALS.cancelled;
-            }
-            this.acquired = true;
-            this.context?.invalidate();
-            await this.fetchWorkspaceContext(signal);
-          } catch (cause) {
-            throw new HostedToolRecoveryRequiredError(cause);
+                  released: () => {
+                    this.acquired = false;
+                  },
+                  registerFreeze: (freeze) => {
+                    if (!parkRegistration.refusal)
+                      parkRegistration.freeze = () =>
+                        this.toolSpans.parked(freeze());
+                  },
+                });
+              } catch (cause) {
+                throw new HostedToolRecoveryRequiredError(cause);
+              }
+            },
           }
-        }
-        setDecision('proceed_once');
-        return undefined;
-      }
-      if (action.state === 'decided') {
-        const allowed = hostedActionAllowed(action, options.policyRevision);
-        setDecision(allowed ? 'proceed_once' : 'cancel');
-        return allowed ? undefined : APPROVAL_REFUSALS.denied;
-      }
-      setDecision('aborted');
-      if (action.state !== 'expired') return APPROVAL_REFUSALS.cancelled;
-      this.unanswered = true;
-      return APPROVAL_REFUSALS.expired;
+        : {}),
+      onFinally: () => registerHostedActionPark(this.session, undefined),
     });
+    if (authority.action(requestId)?.state === 'requested')
+      await endHostedAction(
+        this.session,
+        requestId,
+        signal.aborted ? 'cancelled' : 'expired',
+      );
+    await this.harness.resolveDurableWait();
+    const action = authority.action(requestId)!;
+    if (action.state === 'decided' && options.v === 4) {
+      await readHostedQuestionDecision(this.session, action, options);
+      if (originalRuntime && !signal.aborted) {
+        try {
+          const acquired = await acquireHostedQuestionRuntime(
+            this.broker,
+            originalRuntime,
+            signal,
+          );
+          if (!acquired) return APPROVAL_REFUSALS.cancelled;
+          this.acquired = true;
+        } catch (cause) {
+          throw new HostedToolRecoveryRequiredError(cause);
+        }
+      }
+      return undefined;
+    }
+    const allowed =
+      action.state === 'decided' &&
+      hostedActionAllowed(action, options.policyRevision);
+    this.toolSpans.recordAskOutcome(call.callId, action.state, allowed);
+    if (action.state === 'decided')
+      return allowed ? undefined : APPROVAL_REFUSALS.denied;
+    if (action.state !== 'expired') return APPROVAL_REFUSALS.cancelled;
+    this.unanswered = true;
+    return APPROVAL_REFUSALS.expired;
   }
 
   /**

@@ -71,7 +71,7 @@ final class RuntimeBindingProvisioning {
     private final RuntimeProvisionTracing provisionTracing = new RuntimeProvisionTracing();
 
     void configureTracer(ManagedTracer tracer) {
-        provisionTracing.configureTracer(tracer);
+        provisionTracing.configureTracer(tracer, provisioner);
     }
 
     /** The Broker's tracing helper, which its other coordinators reach through this owner. */

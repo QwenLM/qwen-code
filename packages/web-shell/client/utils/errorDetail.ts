@@ -16,9 +16,22 @@ export function extractErrorDetail(error: unknown): string {
 }
 
 export function formatError(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0
-    ? error.message
-    : fallback;
+  const base =
+    error instanceof Error && error.message.length > 0
+      ? error.message
+      : fallback;
+  const requestId =
+    error &&
+    typeof error === 'object' &&
+    'requestId' in error &&
+    typeof (error as { requestId?: unknown }).requestId === 'string' &&
+    (error as { requestId: string }).requestId.trim().length > 0
+      ? (error as { requestId: string }).requestId.trim()
+      : undefined;
+  if (requestId && base.length > 0 && !base.includes(requestId)) {
+    return `${base} · Request ID: ${requestId}`;
+  }
+  return base;
 }
 
 export function isAbortError(error: unknown): boolean {

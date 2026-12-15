@@ -27,7 +27,7 @@ const execFileAsync = promisify(execFile);
 
 export const FLAG_THRESHOLD = 2000;
 
-export const PACKAGES = ['core', 'cli', 'serve', 'web-shell'];
+export const PACKAGES = ['core', 'cli', 'serve', 'settings', 'web-shell'];
 
 // Test code: test and spec files, test helpers, fixtures, mocks, snapshots.
 const TEST_PATTERNS = [

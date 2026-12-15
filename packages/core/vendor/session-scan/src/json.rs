@@ -653,7 +653,7 @@ pub(crate) fn p_scan_number_strict(b: &[u8], mut i: usize) -> Option<usize> {
 }
 
 // Strict iterative JSON value validator reusing `stack` (bounded depth 256).
-fn p_skip_val_strict_with_stack(b: &[u8], start: usize, stack: &mut Vec<bool>) -> Option<usize> {
+pub(crate) fn p_skip_val_strict_with_stack(b: &[u8], start: usize, stack: &mut Vec<bool>) -> Option<usize> {
     stack.clear();
     let mut i = p_skip_ws(b, start);
     if i >= b.len() {

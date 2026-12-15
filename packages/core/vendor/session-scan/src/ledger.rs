@@ -9,8 +9,6 @@ use std::io::{Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
-#[cfg(unix)]
-use std::thread;
 
 use crate::json::{
     contains_bytes_anchored, find_line_break, has_duplicate_or_valid_tail,
@@ -20,6 +18,8 @@ use crate::json::{
 use crate::platform::open_nonblock_following_symlinks;
 #[cfg(unix)]
 use crate::platform::{find_next_newline_at, pread_at_unix};
+#[cfg(unix)]
+use crate::thread_pool::parallel_workers;
 
 const MAX_LEDGER_LINE_BYTES: usize = 16 * 1024 * 1024;
 const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
@@ -855,7 +855,16 @@ pub(crate) fn cmd_aggregate_token_ledger(
     since: &str,
     threads: usize,
 ) -> io::Result<()> {
-    let mut out = BufWriter::with_capacity(64 * 1024, io::stdout());
+    cmd_aggregate_token_ledger_to(file_path, since, threads, io::stdout())
+}
+
+pub(crate) fn cmd_aggregate_token_ledger_to<W: Write>(
+    file_path: &str,
+    since: &str,
+    threads: usize,
+    sink: W,
+) -> io::Result<()> {
+    let mut out = BufWriter::with_capacity(64 * 1024, sink);
     if !since.is_ascii() {
         out.write_all(b"{\"version\":1,\"status\":\"fallback\"}\n")?;
         out.flush()?;
@@ -900,21 +909,21 @@ pub(crate) fn cmd_aggregate_token_ledger(
                         (0..chunk_count).map(|_| None).collect();
                     let results_mutex: Vec<Mutex<Option<io::Result<LedgerChunkAccum>>>> =
                         results.drain(..).map(Mutex::new).collect();
-                    thread::scope(|s| {
-                        for ci in 0..chunk_count {
-                            let f_ref = &file;
-                            let start = bounds[ci];
-                            let end = bounds[ci + 1];
-                            let sh_ref = &shared;
-                            let fb_ref = &fallback_flag;
-                            let slot = &results_mutex[ci];
-                            s.spawn(move || {
-                                let r = scan_ledger_chunk_unix(
-                                    f_ref, start, end, since, sh_ref, fb_ref,
-                                );
-                                *slot.lock().unwrap() = Some(r);
-                            });
+                    let next_chunk = AtomicUsize::new(0);
+                    parallel_workers(chunk_count, || loop {
+                        let ci = next_chunk.fetch_add(1, Ordering::Relaxed);
+                        if ci >= chunk_count {
+                            break;
                         }
+                        let r = scan_ledger_chunk_unix(
+                            &file,
+                            bounds[ci],
+                            bounds[ci + 1],
+                            since,
+                            &shared,
+                            &fallback_flag,
+                        );
+                        *results_mutex[ci].lock().unwrap() = Some(r);
                     });
                     let mut merged = LedgerChunkAccum::default();
                     let mut io_err: Option<io::Error> = None;

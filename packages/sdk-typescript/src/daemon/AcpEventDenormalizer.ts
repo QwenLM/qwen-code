@@ -126,11 +126,23 @@ export function denormalizeAcpNotification(
         ? params['type']
         : params['kind'];
     if (typeof type !== 'string' || type.length === 0) return undefined;
+    let data: unknown = params['data'] ?? params;
+    if (
+      isRecord(params['data']) &&
+      typeof params['sessionId'] === 'string' &&
+      params['sessionId'].length > 0 &&
+      // Approval changes carry the initiating session separately from the recipient.
+      (typeof params['data']['sessionId'] !== 'string' ||
+        (type === 'approval_mode_changed' &&
+          typeof params['data']['originSessionId'] === 'string'))
+    ) {
+      data = { ...params['data'], sessionId: params['sessionId'] };
+    }
     return {
       id: nextSyntheticId++,
       v: 1,
       type,
-      data: withEnvelopeSessionId(params['data'] ?? params, params),
+      data,
       _meta: isRecord(params['_meta']) ? params['_meta'] : undefined,
       originatorClientId:
         typeof params['originatorClientId'] === 'string'

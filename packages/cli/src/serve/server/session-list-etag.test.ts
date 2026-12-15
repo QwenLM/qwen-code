@@ -10,16 +10,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionOrganizationService,
-  SessionService,
-  Storage,
   WORKTREE_SESSION_FILE,
   createWorktreeSessionMarkerExclusive,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
-  writeWorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-artifact-summary-sidecar.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
@@ -161,6 +163,44 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it.each(['', '&view=organized'])(
+    'isolates creation sorting from activity ETags and cursors (%s)',
+    async (view) => {
+      await writeTranscript(sessionA, 'older');
+      await writeTranscript(sessionB, 'newer', '2026-06-01T00:02:00.000Z');
+      liveSessions = [
+        {
+          sessionId: sessionA,
+          workspaceCwd,
+          createdAt: '2026-06-01T00:00:00.000Z',
+          recencyAt: '2026-06-01T00:10:00.000Z',
+          clientCount: 1,
+          hasActivePrompt: false,
+        },
+      ];
+      const { get } = makeApp();
+      const base = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=1${view}`;
+      const creation = `${base}&sortBy=createdAt`;
+      const activity = await get(`${base}&sortBy=recencyAt`).expect(200);
+      expect(activity.body.sessions[0].sessionId).toBe(sessionA);
+      const created = await get(creation)
+        .set('If-None-Match', activity.headers['etag'])
+        .expect(200);
+      expect(created.body.sessions[0].sessionId).toBe(sessionB);
+      await get(creation)
+        .set('If-None-Match', created.headers['etag'])
+        .expect(304);
+      for (const [url, cursor] of [
+        [creation, activity.body.nextCursor],
+        [`${base}&sortBy=recencyAt`, created.body.nextCursor],
+      ]) {
+        expect(cursor).toBeTruthy();
+        const response = await get(`${url}&cursor=${cursor}`).expect(400);
+        expect(response.body.code).toBe('invalid_cursor');
+      }
+    },
+  );
+
   it('accepts recency sorting and invalidates conditional responses on a new live turn', async () => {
     await writeTranscript(sessionA, 'older', '2026-06-01T00:01:00.000Z');
     await writeTranscript(sessionB, 'newer', '2026-06-01T00:02:00.000Z');
@@ -181,7 +221,16 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     expect(
       initial.body.sessions.map((row: BridgeSessionSummary) => row.sessionId),
     ).toEqual([sessionB, sessionA]);
+    const creationUrl = url.replace('recencyAt', 'createdAt');
+    const created = await get(creationUrl).expect(200);
     liveSessions[0]!.recencyAt = '2026-06-01T00:20:00.000Z';
+    const refreshed = await get(creationUrl)
+      .set('If-None-Match', created.headers['etag'])
+      .expect(200);
+    expect(refreshed.body.sessions).toMatchObject([
+      { sessionId: sessionB },
+      { sessionId: sessionA, recencyAt: liveSessions[0]!.recencyAt },
+    ]);
     const updated = await get(url)
       .set('If-None-Match', initial.headers['etag'])
       .expect(200);
@@ -227,6 +276,7 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     const etag = initial.headers['etag'];
     expect(typeof etag).toBe('string');
     expect(etag).toMatch(/^W\/"sl-[0-9a-f]{24}"$/);
+    expect(initial.headers['cache-control']).toBe('private, no-cache');
     expect(initial.headers['content-encoding']).toBe('gzip');
     expect(listSpy).toHaveBeenCalledTimes(1);
 
@@ -235,12 +285,13 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     // and once settled the next conditional request must hit the pre-scan 304
     // short-circuit without entering PersistedSessionListCache.lookup at all.
     await new Promise((r) => setTimeout(r, 80));
-    await get(
+    const slowNotModified = await get(
       `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
     )
       .set('Accept-Encoding', 'gzip')
       .set('If-None-Match', etag as string)
       .expect(304);
+    expect(slowNotModified.headers['cache-control']).toBe('private, no-cache');
     await new Promise((r) => setTimeout(r, 80));
     listSpy.mockClear();
     promptSpy.mockClear();
@@ -255,6 +306,7 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       .set('If-None-Match', etag as string)
       .expect(304);
     expect(notModified.headers['etag']).toBe(etag);
+    expect(notModified.headers['cache-control']).toBe('private, no-cache');
     expect(lookupSpy).not.toHaveBeenCalled();
     expect(listSpy).not.toHaveBeenCalled();
     expect(promptSpy).not.toHaveBeenCalled();
@@ -1786,6 +1838,20 @@ describe('resolveUsePersistedForSessionList', () => {
         signal,
       }),
     ).toBe(false);
+
+    // An opaque creation cursor must stay on the merged path on a secondary.
+    expect(
+      await resolveUsePersistedForSessionList({
+        readOnlySecondary: false,
+        liveOnly: false,
+        isPrimary: false,
+        workspaceCwd,
+        runtimeBaseDir,
+        worktreeRoot: undefined,
+        options: { sortBy: 'createdAt', cursor: 'opaque' },
+        signal,
+      }),
+    ).toBe(true);
 
     // Secondary with a persisted cursor uses persisted path.
     expect(

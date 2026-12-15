@@ -368,8 +368,12 @@ export type {
   DaemonCapabilities,
   /** Daemon status report envelope from `GET /daemon/status`. */
   DaemonStatusReport,
-  /** Status report detail level: `'summary' | 'full'`. */
+  /** Compact health envelope returned by `GET /daemon/status?detail=health`. */
+  DaemonStatusHealthReport,
+  /** Status report detail level: `'health' | 'summary' | 'full'`. */
   DaemonStatusReportDetail,
+  /** Request options for `GET /daemon/status`. */
+  DaemonStatusRequestOptions,
   /** One triage finding in the daemon status rollup. */
   DaemonStatusReportIssue,
   /** Overall daemon health rollup: `'ok' | 'warning' | 'error'`. */
@@ -382,6 +386,12 @@ export type {
   DaemonMetricsSeriesBucket,
   /** One recent slow normalized HTTP route summary for overload diagnostics. */
   DaemonSlowRouteSummary,
+  /** Disk-space severity level reported by the daemon disk monitor. */
+  DaemonDiskSpaceLevel,
+  /** Per-filesystem disk-space reading reported on `runtime.diskSpace.mounts`. */
+  DaemonDiskSpaceMountSnapshot,
+  /** Cached daemon disk-space health snapshot on `runtime.diskSpace`. */
+  DaemonDiskSpaceSnapshot,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */

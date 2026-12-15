@@ -80,13 +80,6 @@ public interface ManagedTracer {
         return Runnable::run;
     }
 
-    default Executor wrap(Executor executor) {
-        if (executor == null || !isEnabled()) {
-            return executor;
-        }
-        return command -> executor.execute(wrap(command));
-    }
-
     default ExecutorService wrap(ExecutorService executor) {
         if (executor == null || !isEnabled()) {
             return executor;
@@ -144,8 +137,6 @@ public interface ManagedTracer {
 
         SpanHandle setError(String errorType, String message);
 
-        SpanHandle setOk();
-
         Optional<TraceContext> traceContext();
 
         Scope makeCurrent();
@@ -183,11 +174,6 @@ public interface ManagedTracer {
 
             @Override
             public SpanHandle setError(String errorType, String message) {
-                return this;
-            }
-
-            @Override
-            public SpanHandle setOk() {
                 return this;
             }
 
