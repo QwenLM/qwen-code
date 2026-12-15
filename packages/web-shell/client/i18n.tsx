@@ -5888,6 +5888,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localControl.disabledHint':
     'Local Control is off. Turn it on in Settings to pair a phone on the same network.',
   'localControl.openSettings': 'Open Settings',
+  'localControl.guide': 'HTTPS and home screen setup',
   'welcome.changeModel': '(/model to change)',
   'welcome.defaultModel': 'unknown model',
   'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',

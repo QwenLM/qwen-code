@@ -1010,6 +1010,7 @@ export const RU_PART6: Record<
   'localControl.disabledHint':
     'Локальное управление выключено. Включите его в настройках, чтобы сопрячь телефон в той же сети.',
   'localControl.openSettings': 'Открыть настройки',
+  'localControl.guide': 'HTTPS и установка на главный экран',
   'welcome.changeModel': '(/model — сменить)',
   'welcome.defaultModel': 'неизвестная модель',
   'welcome.exitShellForSuggestion':
