@@ -94,6 +94,21 @@ describe('composerTaskHelpers', () => {
     expect(
       formatShellTaskSummary('cd /repo && node scripts/if.mjs && echo done'),
     ).toBe('node scripts/if.mjs');
+    expect(
+      formatShellTaskSummary('export A=${B:-foo;bar} && node watch.mjs'),
+    ).toBe('node watch.mjs');
+    expect(
+      formatShellTaskSummary('export FOO="a|b" && cd /repo 2>&1 && npm test'),
+    ).toBe('npm test');
+    expect(
+      formatShellTaskSummary('export FOO=1 && npm test | tee out.log'),
+    ).toBe('npm test | tee out.log');
+    expect(
+      formatShellTaskSummary('cd /tmp || node fallback.mjs; echo done'),
+    ).toBe('cd /tmp || node fallback.mjs');
+    expect(formatShellTaskSummary('cd /tmp & node bg.mjs\nwait')).toBe(
+      'cd /tmp & node bg.mjs',
+    );
   });
 
   it('fails closed to the whole command for grouping, loops, and line continuations it cannot model', () => {

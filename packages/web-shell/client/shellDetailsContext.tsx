@@ -30,6 +30,7 @@ export type OpenShellDetails = (
 export interface ShellDetailsContextValue {
   onOpen: OpenShellDetails;
   getTask: (taskId: string) => DaemonSessionShellTaskStatus | undefined;
+  canOpen?: boolean;
 }
 
 export type ShellDetailsOpener = (
@@ -49,9 +50,13 @@ const ShellDetailsOpenerContext = createContext<ShellDetailsOpener | undefined>(
 export function ShellDetailsProvider({
   onOpen,
   getTask,
+  canOpen,
   children,
 }: PropsWithChildren<ShellDetailsContextValue>) {
-  const value = useMemo(() => ({ onOpen, getTask }), [getTask, onOpen]);
+  const value = useMemo(
+    () => ({ onOpen, getTask, canOpen }),
+    [canOpen, getTask, onOpen],
+  );
   return (
     <ShellDetailsContext.Provider value={value}>
       {children}
@@ -193,6 +198,6 @@ export function useShellDetailsValue({
 
   return useMemo(() => {
     if (!onOpenShell && taskMap.size === 0) return undefined;
-    return { onOpen, getTask };
+    return { onOpen, getTask, canOpen: Boolean(onOpenShell) };
   }, [getTask, onOpen, onOpenShell, taskMap.size]);
 }

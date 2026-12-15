@@ -451,7 +451,12 @@ export function SubagentDetail({
       }
     };
     const triggerRefresh = () => {
-      void refresh();
+      if (refreshTimer) clearTimeout(refreshTimer);
+      if (inFlight) {
+        refreshOnRecovery = true;
+      } else {
+        void refresh();
+      }
     };
     refreshResolutionRef.current = triggerRefresh;
     let wasAvailable = availability?.getSnapshot() === 'available';
@@ -526,8 +531,16 @@ export function SubagentDetail({
   const handleAbandon =
     resolvedAgentTask && host?.onCancelAgentTask
       ? async () => {
-          await host.onCancelAgentTask!(resolvedAgentTask.id);
-          markCancelled();
+          try {
+            await host.onCancelAgentTask!(resolvedAgentTask.id);
+            markCancelled();
+          } catch (error) {
+            const code = error instanceof Error ? error.message.trim() : '';
+            if (code === 'not_running' || code === 'not_found') {
+              refreshResolutionRef.current?.();
+            }
+            throw error;
+          }
         }
       : isWorkflowRoot
         ? undefined
@@ -537,6 +550,7 @@ export function SubagentDetail({
               rootToolCallId,
             );
             if (!result.cancelled) {
+              refreshResolutionRef.current?.();
               throw new Error(t('tasks.alreadyStopped'));
             }
             markCancelled();

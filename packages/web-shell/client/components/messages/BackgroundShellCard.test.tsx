@@ -587,14 +587,47 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     act(() => {
       root!.render(
         <I18nProvider language="en">
-          <TranscriptRenderModeProvider value="document">
-            <BackgroundShellCard tool={makeBgShellTool()} />
-          </TranscriptRenderModeProvider>
+          <ShellDetailsProvider
+            onOpen={vi.fn().mockResolvedValue(true)}
+            getTask={() => makeLiveShellTask()}
+          >
+            <TranscriptRenderModeProvider value="document">
+              <BackgroundShellCard tool={makeBgShellTool()} />
+            </TranscriptRenderModeProvider>
+          </ShellDetailsProvider>
         </I18nProvider>,
       );
     });
     expect(container.querySelector('button')).toBeNull();
+    expect(
+      container
+        .querySelector('[data-testid="bg-shell-card"]')
+        ?.getAttribute('data-bg-shell-mode'),
+    ).toBe('document');
     expect(container.textContent).toContain('Shell · bg_watch01 · PID 98765');
+
+    // A read-only shell details context (live tasks, canOpen=false) keeps live
+    // status without rendering a dead Open details button.
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ShellDetailsProvider
+            onOpen={vi.fn().mockResolvedValue(false)}
+            getTask={() => makeLiveShellTask()}
+            canOpen={false}
+          >
+            <BackgroundShellCard tool={makeBgShellTool()} />
+          </ShellDetailsProvider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="bg-shell-status-badge"]')
+        ?.textContent,
+    ).toContain('Running');
+    expect(
+      container.querySelector('[data-testid="bg-shell-open-details"]'),
+    ).toBeNull();
 
     // Verify transcript stub renders lightweight static output without boilerplate.
     act(() => {
@@ -728,6 +761,20 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
       );
     });
     expect(container.textContent).toBe('Shell · bg_1');
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StubBackgroundShellCard
+            tool={makeBgShellTool({
+              rawOutput:
+                'Background shell bg_2 started.\nworker spawned (pid 999) retrying',
+            })}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toBe('Shell · bg_2');
   });
 
   it('does not let lookalike output lines become metadata and keeps snapshot parsing linear', () => {
@@ -751,6 +798,18 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
         }),
       ),
     ).toEqual({ taskId: 'bg_2', pid: undefined, outputFile: undefined });
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput: [
+            'Background shell started.',
+            'id: bg_x',
+            'Output snapshot pending',
+            'foo: bar',
+          ].join('\n'),
+        }),
+      ),
+    ).toEqual({ taskId: 'bg_x', pid: undefined, outputFile: undefined });
     const raw = [
       'Background shell started.',
       'id: bg_slow',

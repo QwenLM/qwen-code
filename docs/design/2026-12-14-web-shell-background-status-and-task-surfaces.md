@@ -55,13 +55,13 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 - **`SessionDetailsTooltip.tsx`**:
   - Keep existing status precedence and dot classes intact (`Background tasks running`, `Running · Background tasks running`, `Needs approval · ...`, etc.).
   - When `hasRunningBackgroundTasks` is true, explicitly separate the main-chat time basis from live background status:
-    - Display a dedicated `data-web-shell-session-last-chat-time` row when a conversation timestamp is present: prefer the resolved `lastUserPromptAt`/`recencyAt` value and fall back to the caller's `time` only when neither semantic timestamp exists, labeled `Last chat · <time>` (with `Main chat idle` context in `background-only` mode, never containing capitalized `Running` or `Finished` to avoid confusion and preserve precedence contracts).
+    - Display a dedicated `data-web-shell-session-last-chat-time` row when a conversation timestamp is present: prefer the resolved `lastUserPromptAt`/`recencyAt` value and fall back to the caller's `time` only when neither semantic timestamp exists, labeled `Last chat · <time>` (with `Main chat idle` context in `background-only` mode when not waiting for approval/input, never containing capitalized `Running` or `Finished` to avoid confusion and preserve precedence contracts).
     - Keep the background task status row distinct so operators immediately see "last conversation 2h ago" vs "background tasks still running".
 
 ### 2. `ComposerTaskChips`: Single-Task Summary, Live Ticker, and Inline Quick Stop
 
 - **New helper module** `packages/web-shell/client/components/composer/composerTaskHelpers.ts`:
-  - `formatShellTaskSummary(command, description)`: prefers trimmed `description` when distinct from raw command; otherwise strips leading blank/comment lines and shell boilerplate (`export ...`, `set -...`, `shopt ...`, `umask ...`, leading `cd ... &&`, leading `KEY=val` assignments) using a quote-, escape-, `${...}`-, and `$(...)`-aware segment scanner so commands such as `echo $(date; uptime)`, `echo a\;b`, and `export PATH=${HOME}/bin:$PATH && node script.js --case sensitive` are preserved cleanly. Unmodeled grouping, command-position control keywords/loops, or backslash line continuations fail closed to the whitespace-collapsed whole command. Bare argument-less `set -` / `shopt +` lines are skipped like other single-segment boilerplate before later command lines, falling back to the original text only when nothing else remains.
+  - `formatShellTaskSummary(command, description)`: prefers trimmed `description` when distinct from raw command; otherwise strips leading blank/comment lines and shell boilerplate (`export ...`, `set -...`, `shopt ...`, `umask ...`, leading `cd ... &&`, leading `KEY=val` assignments) using a quote-, escape-, `${...}`-, and `$(...)`-aware segment scanner (never stripping segments containing unquoted pipes/OR-lists or background `&` while allowing fd redirections like `2>&1`) so commands such as `echo $(date; uptime)`, `echo a\;b`, `export A=${B:-foo;bar} && node watch.mjs`, `cd /tmp || node fallback.mjs; echo done`, and `export PATH=${HOME}/bin:$PATH && node script.js --case sensitive` are preserved cleanly. Unmodeled grouping, command-position control keywords/loops, or backslash line continuations fail closed to the whitespace-collapsed whole command. Bare argument-less `set -` / `shopt +` lines are skipped like other single-segment boilerplate before later command lines, falling back to the original text only when nothing else remains.
   - `getComposerTaskTitle(task)`: resolves human-readable summary across shell, monitor, agent, workflow, sub-session, and remote-run tasks.
   - `canStopComposerTask(task)` & `requiresStopConfirmation(task)`: identifies stoppable tasks (`running` shell/monitor, `running`/`paused` agent, `running`/`pausing`/`paused` workflow) and flags blocking foreground agents/workflows (`(kind === 'agent' || kind === 'workflow') && isBackgrounded === false`).
   - `isBackgroundChipTask(task)`: identifies genuinely backgrounded single-task chips (`shell`, `monitor`, or `isBackgrounded === true` agent/workflow) so their compact `BG` badge stays fixed-width across idle/streaming transitions while shifting to amber highlight when `mainPromptIdle` is true and the task is actively moving (`running`/`pausing`).
@@ -82,7 +82,7 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 
 - **New context** `packages/web-shell/client/shellDetailsContext.tsx`:
   - Mirrors `monitorDetailsContext.tsx`: exports `ShellDetailsProvider`, `useShellDetails`, `ShellDetailsOpenerProvider`, `useShellDetailsOpener`, and `useShellDetailsValue`.
-  - `ShellDetailsContextValue` provides `onOpen({ taskId }) => Promise<boolean>` and `getTask(taskId) => DaemonSessionShellTaskStatus | undefined`.
+  - `ShellDetailsContextValue` provides `onOpen({ taskId }) => Promise<boolean>`, `getTask(taskId) => DaemonSessionShellTaskStatus | undefined`, and optional `canOpen?: boolean` (`useShellDetailsValue` sets `canOpen: Boolean(onOpenShell)` so hosts with live task snapshots but no opener omit the action button instead of rendering an always-unavailable button).
   - `useShellDetailsValue` resolves a task from the live snapshot map first, falls back to `sessionActions.getTasks()` if absent, and enforces session-owner guards across session switches.
   - `ShellDetailsOpenerProvider` lets `App.tsx` pass `openShellPanel` down to nested `ChatPane` instances (including inside `SplitView`) without modifying `SplitView.tsx`.
 - **New component** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx` (+ `.module.css` + `.transcript-stub.tsx`) and shared parser `backgroundShellMeta.ts`:
@@ -102,7 +102,7 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 - **`ToolGroup.tsx` (net `<= 35` lines)**, **`ChatPane.tsx`**, **`App.tsx` (net `<= 18` lines)**:
   - `ToolGroup.tsx` integrates `BackgroundShellSummaryBadge` once in `SingleToolSummary` / row header and `BackgroundShellCard` in `ToolLine` for shell calls with a `backgroundShellTaskId`.
   - `ChatPane.tsx` mounts `OptionalShellDetailsProvider` backed by its `sessionTasks` + `actions` + inherited `useShellDetailsOpener()`.
-  - `App.tsx` mounts `ShellDetailsOpenerProvider` and `SessionShellDetailsProvider` around the main chat pane.
+  - `App.tsx` mounts `BackgroundStatusHost` (wrapping `ShellDetailsOpenerProvider` and `SubagentDetailHostProvider`) at the root and `SessionDetailsHost` (wrapping `SessionShellDetailsProvider` and `MonitorDetailsProvider`) around the main chat pane.
 
 ### 4. `SubagentDetail` Top Overview Bar, `paused` Closure, and Locate in Chat
 
@@ -125,7 +125,7 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 
 - All new interactive strings live in `packages/web-shell/client/components/background-status-messages.ts` covering `en`, `zh-CN`, `zh-TW`, `ru`, and `ar`, wired into `i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`, `i18n-ru.ts`, and `i18n-ar.ts`.
 - `packages/web-shell/client/components/background-status-messages.transcript-stub.ts` exports empty objects for `--mode transcript` and is registered in `packages/web-shell/vite.lib.config.ts` alongside `BackgroundShellCard.transcript-stub.tsx`.
-- Document export mode reuses existing transcript-safe keys (`tasks.kind.shell`, `tasks.detail.pid`, `tasks.detail.outputFile`) and a compact local stub parser so `@qwen-code/web-templates` document export JS stays within the hard ceiling without modifying `packages/web-templates`.
+- Document export mode reuses existing transcript-safe keys (`tasks.kind.shell`, `tasks.detail.pid`, `tasks.detail.outputFile`) and shares `parseBackgroundShellMeta` from `backgroundShellMeta.ts` with zero interactive dependencies so `@qwen-code/web-templates` document export JS stays below the warning threshold and hard ceiling without modifying `packages/web-templates`.
 
 ## Verification Plan and Acceptance Criteria
 

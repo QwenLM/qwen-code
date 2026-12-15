@@ -21,7 +21,8 @@ function splitChainedSegments(line: string): string[] {
   let current = '';
   let quote: '"' | "'" | '`' | null = null;
   let substitutionDepth = 0;
-  let expectSubstitution = false;
+  let braceDepth = 0;
+  let expectExpansion = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
     if (quote) {
@@ -35,36 +36,50 @@ function splitChainedSegments(line: string): string[] {
     }
     if (ch === '\\' && i + 1 < line.length) {
       current += ch + line[++i]!;
-      expectSubstitution = false;
+      expectExpansion = false;
       continue;
     }
     if (ch === '$') {
       current += ch;
-      expectSubstitution = true;
+      expectExpansion = true;
       continue;
     }
     if (ch === '(') {
-      if (expectSubstitution || substitutionDepth > 0) {
+      if (expectExpansion || substitutionDepth > 0) {
         substitutionDepth += 1;
       }
-      expectSubstitution = false;
+      expectExpansion = false;
       current += ch;
       continue;
     }
     if (ch === ')' && substitutionDepth > 0) {
       substitutionDepth -= 1;
-      expectSubstitution = false;
+      expectExpansion = false;
+      current += ch;
+      continue;
+    }
+    if (ch === '{') {
+      if (expectExpansion || braceDepth > 0) {
+        braceDepth += 1;
+      }
+      expectExpansion = false;
+      current += ch;
+      continue;
+    }
+    if (ch === '}' && braceDepth > 0) {
+      braceDepth -= 1;
+      expectExpansion = false;
       current += ch;
       continue;
     }
     if (ch === '"' || ch === "'" || ch === '`') {
       quote = ch;
-      expectSubstitution = false;
+      expectExpansion = false;
       current += ch;
       continue;
     }
-    expectSubstitution = false;
-    if (substitutionDepth === 0) {
+    expectExpansion = false;
+    if (substitutionDepth === 0 && braceDepth === 0) {
       if (ch === '&' && line[i + 1] === '&') {
         segments.push(current.trim());
         current = '';
@@ -81,6 +96,70 @@ function splitChainedSegments(line: string): string[] {
   }
   if (current.trim()) segments.push(current.trim());
   return segments.filter(Boolean);
+}
+
+function hasUnquotedPipeOrBackground(segment: string): boolean {
+  let quote: '"' | "'" | '`' | null = null;
+  let substitutionDepth = 0;
+  let braceDepth = 0;
+  let expectExpansion = false;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < segment.length) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < segment.length) {
+      i += 1;
+      expectExpansion = false;
+      continue;
+    }
+    if (ch === '$') {
+      expectExpansion = true;
+      continue;
+    }
+    if (ch === '(') {
+      if (expectExpansion || substitutionDepth > 0) substitutionDepth += 1;
+      expectExpansion = false;
+      continue;
+    }
+    if (ch === ')' && substitutionDepth > 0) {
+      substitutionDepth -= 1;
+      expectExpansion = false;
+      continue;
+    }
+    if (ch === '{') {
+      if (expectExpansion || braceDepth > 0) braceDepth += 1;
+      expectExpansion = false;
+      continue;
+    }
+    if (ch === '}' && braceDepth > 0) {
+      braceDepth -= 1;
+      expectExpansion = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      expectExpansion = false;
+      continue;
+    }
+    expectExpansion = false;
+    if (substitutionDepth === 0 && braceDepth === 0) {
+      if (ch === '|') return true;
+      if (ch === '&') {
+        const prev = i > 0 ? segment[i - 1] : '';
+        const next = i + 1 < segment.length ? segment[i + 1] : '';
+        if (prev !== '>' && prev !== '<' && next !== '>') {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function collapseSpaces(value: string): string {
@@ -215,10 +294,16 @@ export function formatShellTaskSummary(
     }
     const segments = splitChainedSegments(rawLine);
     const meaningful = segments.find(
-      (segment) => !LEADING_BOILERPLATE_SEGMENT_RE.test(segment),
+      (segment) =>
+        hasUnquotedPipeOrBackground(segment) ||
+        !LEADING_BOILERPLATE_SEGMENT_RE.test(segment),
     );
     if (!meaningful) continue;
-    if (segments.length === 1 && SHELL_BOILERPLATE_LINE_RE.test(meaningful)) {
+    if (
+      segments.length === 1 &&
+      !hasUnquotedPipeOrBackground(meaningful) &&
+      SHELL_BOILERPLATE_LINE_RE.test(meaningful)
+    ) {
       continue;
     }
     const stripped = meaningful.replace(LEADING_ENV_ASSIGNMENT_RE, '').trim();

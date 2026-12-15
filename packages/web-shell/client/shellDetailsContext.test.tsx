@@ -208,4 +208,37 @@ describe('shellDetailsContext', () => {
     expect(readOpener).toBe(opener);
     expect(readDetails).toBeUndefined();
   });
+
+  it('sets canOpen=false when live tasks exist without an opener callback', () => {
+    const task = makeShellTask('bg_ro');
+    let latest: ReturnType<typeof useShellDetails>;
+
+    function Probe() {
+      latest = useShellDetails();
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <SessionShellDetailsProvider
+          tasks={[task]}
+          sessionId="sess-ro"
+          sessionActions={
+            {
+              getTasks: vi.fn(),
+            } as unknown as DaemonSessionActions
+          }
+          onOpenShell={undefined}
+        >
+          <Probe />
+        </SessionShellDetailsProvider>,
+      );
+    });
+
+    expect(latest?.getTask('bg_ro')).toBe(task);
+    expect(latest?.canOpen).toBe(false);
+  });
 });

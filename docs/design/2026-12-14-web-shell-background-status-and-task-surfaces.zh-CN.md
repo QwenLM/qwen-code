@@ -55,13 +55,13 @@
 - **`SessionDetailsTooltip.tsx`**：
   - 保持既有状态优先级与圆点类名契约不变（`Background tasks running`、`Running · Background tasks running`、`Needs approval · ...` 等）。
   - 当 `hasRunningBackgroundTasks` 为真时，清晰拆分主对话时间基准与后台运行状态：
-    - 当存在主对话时间戳时，渲染独立的 `data-web-shell-session-last-chat-time` 行：优先使用解析出的语义时间戳 `lastUserPromptAt`/`recencyAt`，仅当二者均不存在时才回退到调用方传入的 `time`，标明 `上次对话 · <time>`（英语 `Last chat · <time>`），在 `background-only` 态附带「主对话空闲」语境（英文中不包含大写 `Running`/`Finished` 以维持既有语义契约）。
+    - 当存在主对话时间戳时，渲染独立的 `data-web-shell-session-last-chat-time` 行：优先使用解析出的语义时间戳 `lastUserPromptAt`/`recencyAt`，仅当二者均不存在时才回退到调用方传入的 `time`，标明 `上次对话 · <time>`（英语 `Last chat · <time>`），在 `background-only` 且未等待审批/输入时附带「主对话空闲」语境（英文中不包含大写 `Running`/`Finished` 以维持既有语义契约）。
     - 将后台运行状态行与之分离呈现，让用户一眼区分“对话结束于 2h40m 前”与“后台任务仍在运行”。
 
 ### 2. `ComposerTaskChips` 升级：单任务摘要、实时走秒与行内快捷停止
 
 - **新建辅助模块** `packages/web-shell/client/components/composer/composerTaskHelpers.ts`：
-  - `formatShellTaskSummary(command, description)`：优先使用与原始命令不同的 `description.trim()`；否则以支持引号、转义、`${...}` 参数展开与 `$(...)` 命令替换的片段扫描器剥离前导空行、注释行与 `export ...`、`set -...`、`shopt ...`、`umask ...`、`cd ... &&`、前导环境变量赋值等样板片段，完整保留 `echo $(date; uptime)`、`echo a\;b` 与 `export PATH=${HOME}/bin:$PATH && node script.js --case sensitive` 这类命令；未建模的分组、命令首词控制关键字/循环或反斜杠续行按 fail-closed 返回折叠空白后的完整命令；无参数的裸 `set -` / `shopt +` 行与其他单段样板一样跳过并继续分析后续命令行，仅当再无其他内容时才回退原始文本。
+  - `formatShellTaskSummary(command, description)`：优先使用与原始命令不同的 `description.trim()`；否则以支持引号、转义、`${...}` 参数展开与 `$(...)` 命令替换的片段扫描器剥离前导空行、注释行与 `export ...`、`set -...`、`shopt ...`、`umask ...`、`cd ... &&`、前导环境变量赋值等样板片段（绝不剥离包含未引号管道/或列表与后台 `&` 的片段，同时兼容 `2>&1` 等描述符重定向），完整保留 `echo $(date; uptime)`、`echo a\;b`、`export A=${B:-foo;bar} && node watch.mjs`、`cd /tmp || node fallback.mjs; echo done` 与 `export PATH=${HOME}/bin:$PATH && node script.js --case sensitive` 这类命令；未建模的分组、命令首词控制关键字/循环或反斜杠续行按 fail-closed 返回折叠空白后的完整命令；无参数的裸 `set -` / `shopt +` 行与其他单段样板一样跳过并继续分析后续命令行，仅当再无其他内容时才回退原始文本。
   - `getComposerTaskTitle(task)`：统一计算 shell、monitor、agent、workflow、跨会话与远端运行任务的可读摘要。
   - `canStopComposerTask(task)` 与 `requiresStopConfirmation(task)`：判定可停止任务（运行中的 shell/monitor、running/paused 的 agent、running/pausing/paused 的 workflow）与阻塞主回合的前台子代理/工作流（`(kind === 'agent' || kind === 'workflow') && isBackgrounded === false`）。
   - `isBackgroundChipTask(task)`：识别后台任务单胶囊（shell、monitor 或 `isBackgrounded === true` 的 agent/workflow），使其紧凑 `后台 / BG` 徽标在空闲与流式回合切换时保持等宽零水平位移，并在 `mainPromptIdle` 为真且任务实际运动中（`running`/`pausing`）时切换为醒目琥珀高亮。
@@ -82,7 +82,7 @@
 
 - **新建上下文** `packages/web-shell/client/shellDetailsContext.tsx`：
   - 镜像 `monitorDetailsContext.tsx`，导出 `ShellDetailsProvider`、`useShellDetails`、`ShellDetailsOpenerProvider`、`useShellDetailsOpener`、`useShellDetailsValue`。
-  - `ShellDetailsContextValue` 提供 `onOpen({ taskId }) => Promise<boolean>` 与 `getTask(taskId) => DaemonSessionShellTaskStatus | undefined`。
+  - `ShellDetailsContextValue` 提供 `onOpen({ taskId }) => Promise<boolean>`、`getTask(taskId) => DaemonSessionShellTaskStatus | undefined` 与可选的 `canOpen?: boolean`（`useShellDetailsValue` 按 `Boolean(onOpenShell)` 设置 `canOpen`，确保无 opener 的只读宿主仅展示实时状态而不渲染必败按钮）。
   - `useShellDetailsValue` 优先读实时任务快照，缺失时回退调用 `sessionActions.getTasks()`，并在会话切换时做 owner 守卫校验。
   - `ShellDetailsOpenerProvider` 使 `App.tsx` 可将 `openShellPanel` 向下提供给 `SplitView` 内的 `ChatPane`，无需修改 `SplitView.tsx`。
 - **新建组件** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx`（含 `.module.css` 与 `.transcript-stub.tsx`）及共享解析模块 `backgroundShellMeta.ts`：
@@ -97,7 +97,7 @@
 - **`ToolGroup.tsx`（净增 `<= 35` 行）、`ChatPane.tsx`、`App.tsx`（净增 `<= 18` 行）**：
   - `ToolGroup.tsx` 对带 `backgroundShellTaskId` 的 Shell 工具在 `SingleToolSummary` / 行头接入一次 `BackgroundShellSummaryBadge`，并在 `ToolLine` 中接入 `BackgroundShellCard`。
   - `ChatPane.tsx` 基于自身 `sessionTasks` + `actions` + 继承自 `useShellDetailsOpener()` 的 opener 挂载 `OptionalShellDetailsProvider`。
-  - `App.tsx` 挂载 `ShellDetailsOpenerProvider` 并在主对话区挂载 `SessionShellDetailsProvider`。
+  - `App.tsx` 在根部挂载 `BackgroundStatusHost`（包裹 `ShellDetailsOpenerProvider` 与 `SubagentDetailHostProvider`），并在主对话区挂载 `SessionDetailsHost`（包裹 `SessionShellDetailsProvider` 与 `MonitorDetailsProvider`）。
 
 ### 4. `SubagentDetail` 顶部概览指标条、`paused` 态闭环与返回发起处
 
@@ -120,7 +120,7 @@
 
 - 新增交互文案全部放在 `packages/web-shell/client/components/background-status-messages.ts`（同步覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar`），接入 5 份 `i18n*.ts`。
 - 新建 `packages/web-shell/client/components/background-status-messages.transcript-stub.ts` 并在 `packages/web-shell/vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 注册，与 `BackgroundShellCard.transcript-stub.tsx` 一同保障 `--mode transcript` 导出包体不膨胀。
-- 文档导出态仅复用既有 transcript-safe 词条（`tasks.kind.shell`、`tasks.detail.pid`、`tasks.detail.outputFile`）并使用紧凑本地 stub 解析器，确保 `@qwen-code/web-templates` 导出文档 JS 字节体积保持在硬上限内且不改动 `packages/web-templates`。
+- 文档导出态仅复用既有 transcript-safe 词条（`tasks.kind.shell`、`tasks.detail.pid`、`tasks.detail.outputFile`）并与交互式卡片共享零交互依赖的 `backgroundShellMeta.ts`，确保 `@qwen-code/web-templates` 导出文档 JS 字节体积低于告警线与硬上限且不改动 `packages/web-templates`。
 
 ## 验证计划与验收标准
 

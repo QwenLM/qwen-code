@@ -365,4 +365,114 @@ describe('SubagentDetail overview host integration', () => {
       workspaceClient.resolveSubagentSession.mock.calls.length,
     ).toBeGreaterThanOrEqual(2);
   });
+
+  it('queues a follow-up resolve when host task status changes while a resolve is already in flight', async () => {
+    const pausedTask = makeAgentTask();
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    workspaceClient.resolveSubagentSession
+      .mockResolvedValueOnce({
+        sessionId: 'subagent.cGFyZW50.task-paused',
+        taskId: 'task-paused',
+        status: 'paused',
+        title: 'Explore',
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const view = await renderDetail({ agentTasks: [pausedTask] });
+    expect(workspaceClient.resolveSubagentSession).toHaveBeenCalledTimes(1);
+
+    // First transition kicks off an in-flight resolve (call #2).
+    const runningTask = makeAgentTask({
+      status: 'running',
+      resumeBlockedReason: undefined,
+    });
+    await renderDetail({ agentTasks: [runningTask] });
+    expect(workspaceClient.resolveSubagentSession).toHaveBeenCalledTimes(2);
+
+    // A second transition arrives while call #2 is still in flight; it must queue call #3.
+    const completedTask = makeAgentTask({
+      status: 'completed',
+      resumeBlockedReason: undefined,
+    });
+    await renderDetail({ agentTasks: [completedTask] });
+    expect(workspaceClient.resolveSubagentSession).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveFirst({
+        sessionId: 'subagent.cGFyZW50.task-paused',
+        taskId: 'task-paused',
+        status: 'running',
+        title: 'Explore',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.resolveSubagentSession).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      resolveSecond({
+        sessionId: 'subagent.cGFyZW50.task-paused',
+        taskId: 'task-paused',
+        status: 'completed',
+        title: 'Explore',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      view.querySelector('[data-testid="subagent-paused-callout"]'),
+    ).toBeNull();
+  });
+
+  it('refreshes resolution immediately when Abandon hits a benign not_running race', async () => {
+    const pausedTask = makeAgentTask();
+    const onCancelAgentTask = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('not_running'));
+    workspaceClient.resolveSubagentSession
+      .mockResolvedValueOnce({
+        sessionId: 'subagent.cGFyZW50.task-paused',
+        taskId: 'task-paused',
+        status: 'paused',
+        title: 'Explore',
+      })
+      .mockResolvedValue({
+        sessionId: 'subagent.cGFyZW50.task-paused',
+        taskId: 'task-paused',
+        status: 'cancelled',
+        title: 'Explore',
+      });
+
+    const view = await renderDetail({
+      agentTasks: [pausedTask],
+      onCancelAgentTask,
+    });
+    expect(workspaceClient.resolveSubagentSession).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      view
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="subagent-abandon-button"]',
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.resolveSubagentSession).toHaveBeenCalledTimes(2);
+    expect(
+      view.querySelector('[data-testid="subagent-abandon-error"]'),
+    ).toBeNull();
+  });
 });

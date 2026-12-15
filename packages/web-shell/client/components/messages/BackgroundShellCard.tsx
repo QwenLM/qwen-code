@@ -399,7 +399,7 @@ export function BackgroundShellCard({
         </pre>
       )}
 
-      {shellDetails && (
+      {shellDetails && shellDetails.canOpen !== false && (
         <div className={styles.actions}>
           <button
             type="button"

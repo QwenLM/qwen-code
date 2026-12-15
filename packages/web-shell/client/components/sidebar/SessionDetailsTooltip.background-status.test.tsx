@@ -144,4 +144,24 @@ describe('SessionDetailsContent background status and time-basis split', () => {
     );
     expect(concurrentBadge?.textContent).toContain('+BG');
   });
+
+  it('omits Main chat idle when a background-only session is waiting for approval', () => {
+    renderDetails(
+      makeSession({
+        hasActivePrompt: false,
+        hasRunningBackgroundTasks: true,
+        isWaitingForPermission: true,
+      }),
+      { time: '5m ago' },
+    );
+
+    const lastChatRow = container!.querySelector(
+      '[data-web-shell-session-last-chat-time]',
+    );
+    expect(lastChatRow?.textContent).toBe('Last chat · 5m ago');
+    expect(lastChatRow?.textContent).not.toContain('Main chat idle');
+    expect(
+      container!.querySelector('[data-web-shell-session-main-chat-idle]'),
+    ).toBeNull();
+  });
 });

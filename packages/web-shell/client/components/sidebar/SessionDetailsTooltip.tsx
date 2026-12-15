@@ -591,7 +591,9 @@ export function SessionDetailsContent({
           <Clock3Icon aria-hidden="true" />
           <span>
             {t('bgStatus.details.lastChat', { time: lastChatTimeText })}
-            {backgroundOnly ? ` · ${t('bgStatus.details.mainChatIdle')}` : ''}
+            {backgroundOnly && !waiting
+              ? ` · ${t('bgStatus.details.mainChatIdle')}`
+              : ''}
           </span>
         </div>
       ) : (
