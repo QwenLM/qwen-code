@@ -1720,6 +1720,17 @@ function settleUserShellBlock(
   writable.updatedAt = state.now;
   if (event.eventId !== undefined) writable.eventId = event.eventId;
 }
+function appendUserShellText(
+  state: DaemonTranscriptState,
+  block: DaemonUserShellTranscriptBlock,
+  text: string,
+): void {
+  if (block.text.length + text.length > MAX_TEXT_BLOCK_LENGTH) {
+    block.truncated = true;
+  }
+  block.text = appendBoundedText(state, block, text);
+}
+
 function appendUserShellBlock(
   state: DaemonTranscriptState,
   event: Extract<DaemonUiEvent, { type: 'user.shell.output' }>,
@@ -1738,7 +1749,7 @@ function appendUserShellBlock(
     }
     const writable = getWritableBlockById(state, candidate.id);
     if (writable?.kind === 'user_shell') {
-      writable.text = appendBoundedText(state, writable, event.text);
+      appendUserShellText(state, writable, event.text);
       writable.updatedAt = state.now;
       if (event.eventId !== undefined) writable.eventId = event.eventId;
     }
@@ -1753,7 +1764,7 @@ function appendUserShellBlock(
   ) {
     const writable = getWritableBlockById(state, last.id);
     if (writable?.kind === 'user_shell') {
-      writable.text = appendBoundedText(state, writable, event.text);
+      appendUserShellText(state, writable, event.text);
       writable.updatedAt = state.now;
       if (event.eventId !== undefined) writable.eventId = event.eventId;
     }
@@ -1768,6 +1779,7 @@ function appendUserShellBlock(
     text: truncateText(state, blockId, undefined, event.text),
     command: previous?.command ?? '',
     ...(previous?.cwd ? { cwd: previous.cwd } : {}),
+    ...(event.text.length > MAX_TEXT_BLOCK_LENGTH ? { truncated: true } : {}),
     clientReceivedAt: state.now,
     createdAt: state.now,
     updatedAt: state.now,

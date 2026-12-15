@@ -1153,6 +1153,7 @@ it.each([
       timedOut,
       aborted,
       truncated: true,
+      durationMs: 1234,
     });
     const [message] = managedEventsToMessages([userShell], '[truncated]');
     expect(message).toMatchObject({

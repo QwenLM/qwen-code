@@ -219,6 +219,7 @@ import {
 import {
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
+  SHELL_COMMAND_TIMEOUT_MS,
   ACTIVE_WORK_HOLD_CATEGORIES,
   ACTIVE_WORK_MAX_SESSION_HOLDS,
   ACTIVE_WORK_STALE_INTERVALS,
@@ -2472,7 +2473,6 @@ const GENERATION_STREAM_QUEUE_CAPACITY = 128;
 const SESSION_BTW_TIMEOUT_MS = 60_000;
 const SESSION_TRANSCRIPT_TIMEOUT_MS = 60_000;
 const MAX_EMPTY_TRANSCRIPT_PAGES = 20;
-const SHELL_COMMAND_TIMEOUT_MS = 120_000;
 const MAX_SHELL_OUTPUT_FOR_HISTORY = 10_000;
 // Per-session cap on undrained mid-turn messages: a busy turn with no drain
 // point (a long tool-free generation) must not let a client pin unbounded
@@ -16861,7 +16861,7 @@ export function createSessionControlPlane(
       assertSessionAdmitsSideRequest(entry);
 
       if (signal?.aborted) {
-        return { exitCode: null, output: '', aborted: true };
+        return { exitCode: null, output: '', aborted: true, timedOut: false };
       }
 
       // Race the cwd queue against the caller's abort signal so a shell
@@ -16882,7 +16882,7 @@ export function createSessionControlPlane(
         signal?.removeEventListener('abort', onAbort);
       }
       if (signal?.aborted) {
-        return { exitCode: null, output: '', aborted: true };
+        return { exitCode: null, output: '', aborted: true, timedOut: false };
       }
       assertSessionAdmitsSideRequest(entry);
       const cwd = entry.effectiveCwd;
@@ -16987,7 +16987,7 @@ export function createSessionControlPlane(
           );
         }
 
-        return { exitCode, output, aborted };
+        return { exitCode, output, aborted, timedOut: shellTimedOut };
       } catch (err) {
         entry.events.publish({
           type: 'user_shell_result',

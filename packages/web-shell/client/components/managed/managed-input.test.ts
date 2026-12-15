@@ -36,6 +36,7 @@ describe('Managed composer input snapshots', () => {
       hasAttachments: vi.fn(() => false),
       hasInput: vi.fn(() => false),
       isShellMode: vi.fn(() => false),
+      editShellCommand: vi.fn(),
       retryLast: vi.fn(),
       restoreImages: vi.fn(),
       restoreFiles: vi.fn(),

@@ -1320,6 +1320,9 @@ export function transcriptBlocksToDaemonMessages(
           ...(shellBlock.timedOut !== undefined
             ? { timedOut: shellBlock.timedOut }
             : {}),
+          ...(shellBlock.truncated !== undefined
+            ? { truncated: shellBlock.truncated }
+            : {}),
           ...(shellBlock.error !== undefined
             ? { error: shellBlock.error }
             : {}),

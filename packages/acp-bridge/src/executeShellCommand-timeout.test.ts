@@ -7,9 +7,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import { SHELL_COMMAND_TIMEOUT_MS } from './bridgeTypes.js';
 import type { BridgeEvent } from './eventBus.js';
-
-const SHELL_COMMAND_TIMEOUT_MS = 120_000;
 
 afterEach(() => {
   vi.useRealTimers();
@@ -94,17 +93,26 @@ describe('executeShellCommand timedOut flag', () => {
       exitCode: null,
       output: '',
       aborted: true,
+      timedOut: true,
     });
 
     abort.abort();
     await done;
-    expect(
-      events.find((event) => event.type === 'user_shell_result')?.data,
-    ).toMatchObject({
+    const commandEvent = events.find(
+      (event) => event.type === 'user_shell_command',
+    );
+    const resultEvent = events.find(
+      (event) => event.type === 'user_shell_result',
+    );
+    expect(commandEvent?.data).toMatchObject({
+      command: 'sleep 100',
+      executionId: expect.any(String),
+    });
+    expect(resultEvent?.data).toMatchObject({
       exitCode: null,
       aborted: true,
       timedOut: true,
-      executionId: expect.any(String),
+      executionId: (commandEvent?.data as { executionId: string }).executionId,
     });
     await bridge.shutdown();
   });
@@ -114,10 +122,12 @@ describe('executeShellCommand timedOut flag', () => {
     const resultPromise = new Promise<ReturnType<typeof result>>((resolve) => {
       finish = resolve;
     });
-    vi.spyOn(ShellExecutionService, 'execute').mockImplementation(async () => ({
-      pid: 123,
-      result: resultPromise,
-    }));
+    vi.spyOn(ShellExecutionService, 'execute').mockImplementation(
+      async (_command, _cwd, onEvent) => {
+        onEvent?.({ type: 'data', chunk: 'ok\n' });
+        return { pid: 123, result: resultPromise };
+      },
+    );
     const handle = makeChannel();
     const bridge = makeBridge({
       sessionShellCommandEnabled: true,
@@ -134,16 +144,110 @@ describe('executeShellCommand timedOut flag', () => {
       { clientId: session.clientId },
     );
     finish(result('ok\n'));
-    await pending;
+    await expect(pending).resolves.toEqual({
+      exitCode: 0,
+      output: 'ok\n',
+      aborted: false,
+      timedOut: false,
+    });
 
     abort.abort();
     await done;
+    const commandEvent = events.find(
+      (event) => event.type === 'user_shell_command',
+    );
+    const executionId = (commandEvent?.data as { executionId: string })
+      .executionId;
+    expect(commandEvent?.data).toMatchObject({
+      command: 'echo ok',
+      executionId: expect.any(String),
+    });
+    expect(
+      events.find((event) => event.type === 'session_update')?.data,
+    ).toMatchObject({
+      sessionId: session.sessionId,
+      update: {
+        sessionUpdate: 'shell_output',
+        output: 'ok\n',
+        _meta: { source: 'user-shell', executionId },
+      },
+    });
     expect(
       events.find((event) => event.type === 'user_shell_result')?.data,
     ).toMatchObject({
       exitCode: 0,
       aborted: false,
       timedOut: false,
+      executionId,
+    });
+    await bridge.shutdown();
+  });
+
+  it('publishes timedOut false when the caller aborts the running command', async () => {
+    let finish!: (value: ReturnType<typeof result>) => void;
+    const resultPromise = new Promise<ReturnType<typeof result>>((resolve) => {
+      finish = resolve;
+    });
+    let execSignal: AbortSignal | undefined;
+    vi.spyOn(ShellExecutionService, 'execute').mockImplementation(
+      async (_command, _cwd, _onEvent, signal) => {
+        execSignal = signal;
+        signal?.addEventListener(
+          'abort',
+          () =>
+            finish({
+              ...result(),
+              exitCode: null,
+              aborted: true,
+            }),
+          { once: true },
+        );
+        return { pid: 123, result: resultPromise };
+      },
+    );
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      sessionShellCommandEnabled: true,
+      channelFactory: async () => handle.channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const eventsAbort = new AbortController();
+    const { events, done } = collectEvents(
+      bridge,
+      session.sessionId,
+      eventsAbort,
+    );
+    const caller = new AbortController();
+
+    const pending = bridge.executeShellCommand(
+      session.sessionId,
+      'sleep 100',
+      caller.signal,
+      { clientId: session.clientId },
+    );
+    await vi.waitFor(() => expect(execSignal).toBeDefined());
+    caller.abort();
+    await expect(pending).resolves.toEqual({
+      exitCode: null,
+      output: '',
+      aborted: true,
+      timedOut: false,
+    });
+
+    eventsAbort.abort();
+    await done;
+    const commandEvent = events.find(
+      (event) => event.type === 'user_shell_command',
+    );
+    const executionId = (commandEvent?.data as { executionId: string })
+      .executionId;
+    expect(
+      events.find((event) => event.type === 'user_shell_result')?.data,
+    ).toMatchObject({
+      exitCode: null,
+      aborted: true,
+      timedOut: false,
+      executionId,
     });
     await bridge.shutdown();
   });

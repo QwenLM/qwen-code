@@ -15,20 +15,39 @@ export function getShellPromptKey(sessionId: string): string {
   return `${sessionId}:shell`;
 }
 
+let shellPromptSlot = 0;
+
+export function getNextShellPromptKey(sessionId: string): string {
+  shellPromptSlot += 1;
+  return `${getShellPromptKey(sessionId)}:${shellPromptSlot}`;
+}
+
+export function hasActiveShellPrompt(
+  activePrompts: ReadonlyMap<string, ActivePrompt>,
+  sessionId: string,
+): boolean {
+  const base = getShellPromptKey(sessionId);
+  for (const key of activePrompts.keys()) {
+    if (key === base || key.startsWith(`${base}:`)) return true;
+  }
+  return false;
+}
+
 export function cancelActiveShellCommand(
   activePrompts: ReadonlyMap<string, ActivePrompt>,
   sessionId: string | undefined,
   command?: string,
 ): void {
   if (!sessionId) return;
-  const active = activePrompts.get(getShellPromptKey(sessionId));
-  if (!active) return;
-  if (
-    command !== undefined &&
-    active.command !== undefined &&
-    active.command !== command
-  ) {
-    return;
+  const wanted = command?.trim();
+  for (const [key, active] of activePrompts) {
+    if (
+      key !== getShellPromptKey(sessionId) &&
+      !key.startsWith(`${getShellPromptKey(sessionId)}:`)
+    ) {
+      continue;
+    }
+    if (wanted !== undefined && active.command?.trim() !== wanted) continue;
+    active.controller.abort();
   }
-  active.controller.abort();
 }

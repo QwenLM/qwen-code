@@ -1665,7 +1665,12 @@ interface FakeBridgeOpts {
     command: string,
     signal?: AbortSignal,
     context?: BridgeClientRequestContext,
-  ) => Promise<{ exitCode: number | null; output: string; aborted: boolean }>;
+  ) => Promise<{
+    exitCode: number | null;
+    output: string;
+    aborted: boolean;
+    timedOut: boolean;
+  }>;
   workspaceMemoryRememberImpl?: (request: {
     content: string;
     contextMode: 'workspace' | 'clean';
@@ -2708,6 +2713,7 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       exitCode: 0,
       output: `$ ${command}`,
       aborted: false,
+      timedOut: false,
     }));
   const daemonStatusSnapshotImpl =
     opts.daemonStatusSnapshotImpl ??
@@ -33656,6 +33662,7 @@ describe('createServeApp', () => {
         exitCode: 0,
         output: '$ pwd',
         aborted: false,
+        timedOut: false,
       });
       expect(bridge.shellCalls).toEqual([
         {

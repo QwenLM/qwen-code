@@ -4706,7 +4706,12 @@ describe('DaemonClient', () => {
         throw new Error('native REST fetch must not handle ACP shell');
       }) as unknown as typeof globalThis.fetch;
       const transportFetch = vi.fn(async () =>
-        jsonResponse(200, { exitCode: 0, output: '/work/b', aborted: false }),
+        jsonResponse(200, {
+          exitCode: 0,
+          output: '/work/b',
+          aborted: false,
+          timedOut: false,
+        }),
       );
       const transport: DaemonTransport = {
         type: 'acp-http',

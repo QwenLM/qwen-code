@@ -24295,8 +24295,7 @@ export function App({
       onEditCommand: (command: string) => {
         expandMobileComposerIfCollapsed();
         const editor = editorRef.current;
-        editor?.saveCurrentDraftToHistory?.();
-        editor?.setText(editor.isShellMode?.() ? command : `!${command}`);
+        editor?.editShellCommand(command);
         editor?.focus();
       },
       onCancelCommand: (command?: string) =>

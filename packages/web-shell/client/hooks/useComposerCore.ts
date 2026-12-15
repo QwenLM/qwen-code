@@ -776,6 +776,7 @@ export interface EditorHandle extends WebShellComposerApi {
   hasAttachments(): boolean;
   hasInput(): boolean;
   isShellMode(): boolean;
+  editShellCommand(command: string): void;
   retryLast(): void;
   /**
    * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
@@ -3720,6 +3721,8 @@ export function useComposerCore(
       inputHistoryTarget.workspaceId === undefined) ||
       shellHistoryStorageKey ===
         getShellHistoryStorageKey(inputHistoryTarget.workspaceCwd));
+  const shellRemoteHistoryEnabledRef = useRef(shellRemoteHistoryEnabled);
+  shellRemoteHistoryEnabledRef.current = shellRemoteHistoryEnabled;
   const promptHistory = useInputHistory(
     promptHistoryStorageKey,
     promptHistoryFallbackStorageKey,
@@ -6276,32 +6279,44 @@ export function useComposerCore(
     return viewRef.current?.state.doc.toString() ?? '';
   }, [isTouchComposer]);
 
-  const saveCurrentDraftToHistory = useCallback(() => {
-    if (!composerMountedRef.current || shellModeRef.current) return;
-    const text = getText().trim();
-    if (!text) return;
-    historyActionsRef.current.push(text, {
-      keepLocalOnRemoteMiss: true,
-      recordUsage: false,
-    });
+  const saveDraftToHistory = useCallback(
+    (kind: 'prompt' | 'shell') => {
+      if (!composerMountedRef.current) return;
+      const text = getText().trim();
+      if (!text) return;
+      const history =
+        kind === 'shell'
+          ? shellHistoryActionsRef.current
+          : historyActionsRef.current;
+      history.push(text, {
+        keepLocalOnRemoteMiss: true,
+        recordUsage: false,
+      });
 
-    if (
-      !remoteHistoryEnabledRef.current ||
-      text.length > MAX_INPUT_HISTORY_ENTRY_CHARS
-    ) {
-      return;
-    }
-    const target = inputHistoryTargetRef.current;
-    const recordInputHistory =
-      workspaceRef.current?.actions?.recordInputHistory;
-    if (!target || typeof recordInputHistory !== 'function') return;
-    void recordInputHistory({
-      kind: 'prompt',
-      entry: text,
-      workspaceId: target.workspaceId,
-      recordUsage: false,
-    }).catch(() => {});
-  }, [getText]);
+      const remoteEnabled =
+        kind === 'shell'
+          ? shellRemoteHistoryEnabledRef.current
+          : remoteHistoryEnabledRef.current;
+      if (!remoteEnabled || text.length > MAX_INPUT_HISTORY_ENTRY_CHARS) {
+        return;
+      }
+      const target = inputHistoryTargetRef.current;
+      const recordInputHistory =
+        workspaceRef.current?.actions?.recordInputHistory;
+      if (!target || typeof recordInputHistory !== 'function') return;
+      void recordInputHistory({
+        kind,
+        entry: text,
+        workspaceId: target.workspaceId,
+        recordUsage: false,
+      }).catch(() => {});
+    },
+    [getText],
+  );
+
+  const saveCurrentDraftToHistory = useCallback(() => {
+    saveDraftToHistory(shellModeRef.current ? 'shell' : 'prompt');
+  }, [saveDraftToHistory]);
 
   const setText = useCallback(
     (text: string) => {
@@ -7168,6 +7183,18 @@ export function useComposerCore(
     },
     [draftAttachmentStore],
   );
+  const editShellCommand = useCallback(
+    (command: string) => {
+      const shellMode = shellModeEnabledRef.current;
+      saveDraftToHistory(shellModeRef.current ? 'shell' : 'prompt');
+      composerTagsRef.current = [];
+      setComposerTags([]);
+      if (shellMode) setShellMode(true);
+      setText(shellMode ? command : `!${command}`);
+    },
+    [saveDraftToHistory, setComposerTags, setShellMode, setText],
+  );
+
   const handle = useMemo<EditorHandle>(() => {
     return {
       clearText,
@@ -7177,6 +7204,7 @@ export function useComposerCore(
       hasAttachments,
       hasInput,
       isShellMode: () => shellModeRef.current,
+      editShellCommand,
       setText,
       saveCurrentDraftToHistory,
       addTags,
@@ -7196,6 +7224,7 @@ export function useComposerCore(
     carryDraftToWorkspace,
     clear,
     clearText,
+    editShellCommand,
     focus,
     getText,
     hasAttachments,

@@ -69,7 +69,8 @@ import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import {
   cancelActiveShellCommand,
-  getShellPromptKey,
+  getNextShellPromptKey,
+  hasActiveShellPrompt,
 } from './shell-command-cancel.js';
 import {
   applyConfigOptions,
@@ -4167,7 +4168,7 @@ export function createDaemonSessionActions({
         'Shell command failed',
         'send_shell_command',
       );
-      const shellKey = getShellPromptKey(session.sessionId);
+      const shellKey = getNextShellPromptKey(session.sessionId);
       setPromptStatus('waiting');
       const ctrl = new AbortController();
       activePromptsRef.current.set(shellKey, { controller: ctrl, command });
@@ -4175,7 +4176,12 @@ export function createDaemonSessionActions({
         return await session.shellCommand(command, ctrl.signal);
       } catch (error) {
         if (ctrl.signal.aborted) {
-          return { exitCode: null, output: '', aborted: true };
+          return {
+            exitCode: null,
+            output: '',
+            aborted: true,
+            timedOut: false,
+          };
         }
         publishStandaloneWorkingDirectoryError(session.sessionId, error);
         throw dispatchActionError(
@@ -4837,7 +4843,7 @@ export function hasLocallySubmittedPrompt(
 ): boolean {
   return (
     activePrompts.has(sessionId) ||
-    activePrompts.has(getShellPromptKey(sessionId))
+    hasActiveShellPrompt(activePrompts, sessionId)
   );
 }
 

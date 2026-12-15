@@ -2202,20 +2202,19 @@ function ManagedSessionsContent({
       {diagnosticsText('title')}
     </Button>
   ) : null;
+  const terminalAvailable =
+    currentSummary?.capabilities.terminal === true && !!provider.terminal;
   const terminalPanelOpen =
     outputPanelVisible &&
     outputTarget?.kind === 'terminal' &&
-    currentSummary?.capabilities.terminal === true &&
-    !!provider.terminal;
+    terminalAvailable;
   function toggleTerminal() {
-    if (!sessionId || !currentSummary || !provider.terminal) return;
+    if (!sessionId || !currentSummary || !terminalAvailable) return;
     ensureTerminalId();
     openRightPanel({ sessionId, kind: 'terminal' });
   }
   const terminalButton =
-    interactive &&
-    currentSummary?.capabilities.terminal === true &&
-    provider.terminal ? (
+    interactive && terminalAvailable ? (
       <Button
         ref={terminalTriggerRef}
         variant="outline"
@@ -2722,6 +2721,8 @@ function ManagedSessionsContent({
   );
   const runUserShellCommandRef = useRef(runUserShellCommand);
   runUserShellCommandRef.current = runUserShellCommand;
+  const toggleTerminalRef = useRef(toggleTerminal);
+  toggleTerminalRef.current = toggleTerminal;
   const userShellActions = useMemo(() => {
     if (!composerVisible) return undefined;
     return {
@@ -2731,12 +2732,14 @@ function ManagedSessionsContent({
       onEditCommand: (command: string) => {
         const editor = composerRef.current;
         if (!editor) return;
-        editor.saveCurrentDraftToHistory?.();
-        editor.setText(editor.isShellMode?.() ? command : `!${command}`);
+        editor.editShellCommand(command);
         editor.focus();
       },
+      ...(terminalAvailable
+        ? { onOpenTerminal: () => toggleTerminalRef.current() }
+        : {}),
     };
-  }, [composerVisible]);
+  }, [composerVisible, terminalAvailable]);
   if (hostSessionOnly && !sessionId) {
     return (
       <section

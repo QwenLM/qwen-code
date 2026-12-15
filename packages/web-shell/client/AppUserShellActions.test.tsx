@@ -7,7 +7,9 @@ import {
   editorFocus,
   editorSaveDraftHistory,
   flush,
+  mockConnection,
   mockSessionActions,
+  mockWorkspace,
   renderApp,
   testState,
 } from './test/app-fixture';
@@ -16,6 +18,8 @@ type ShellActions = {
   clientId?: string;
   onRerunCommand?: (command: string) => void;
   onEditCommand?: (command: string) => void;
+  onCancelCommand?: (command?: string) => void;
+  onOpenTerminal?: () => void;
 };
 
 function latestShellActions(): ShellActions | undefined {
@@ -65,9 +69,102 @@ describe('App user shell card actions', () => {
     });
 
     expect(editorSaveDraftHistory).toHaveBeenCalledOnce();
-    expect(testState.prompt).toBe('!make test');
+    expect(testState.promptDraftHistory).toEqual(['unsent prompt']);
+    expect(testState.prompt).toBe('make test');
+    expect(testState.chatEditorShellMode).toBe(true);
     expect(testState.promptImages).toHaveLength(1);
     expect(editorFocus).toHaveBeenCalledOnce();
     expect(editorCommit).not.toHaveBeenCalled();
+  });
+
+  it('clears staged top tags so editing a command still runs it', async () => {
+    const { container } = renderApp();
+    const actions = latestShellActions();
+    testState.prompt = 'unsent prompt';
+    testState.chatEditorTags = [{ id: 'tag-1' }];
+
+    await act(async () => {
+      actions?.onEditCommand?.('make test');
+      await flush();
+    });
+
+    expect(testState.chatEditorTags).toEqual([]);
+    expect(testState.chatEditorShellMode).toBe(true);
+    expect(testState.prompt).toBe('make test');
+    expect(testState.promptDraftHistory).toContain('unsent prompt');
+
+    const submit = container.querySelector<HTMLButtonElement>(
+      '[data-testid="submit"]',
+    );
+    expect(submit).not.toBeNull();
+    await act(async () => {
+      submit!.click();
+      await flush();
+    });
+    expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+      'make test',
+    );
+    expect(testState.promptDraftHistory).toContain('unsent prompt');
+  });
+
+  it('stashes a shell-mode draft in the shell history bucket before editing', async () => {
+    const { container } = renderApp();
+    const actions = latestShellActions();
+    testState.chatEditorShellMode = true;
+    testState.prompt = 'unsent shell command';
+
+    await act(async () => {
+      actions?.onEditCommand?.('make test');
+      await flush();
+    });
+
+    expect(testState.shellDraftHistory).toEqual(['unsent shell command']);
+    expect(testState.promptDraftHistory).toEqual([]);
+    expect(testState.prompt).toBe('make test');
+    expect(testState.chatEditorShellMode).toBe(true);
+    expect(editorSaveDraftHistory).toHaveBeenCalledOnce();
+
+    const submit = container.querySelector<HTMLButtonElement>(
+      '[data-testid="submit"]',
+    );
+    await act(async () => {
+      submit!.click();
+      await flush();
+    });
+    expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+      'make test',
+    );
+    expect(testState.shellDraftHistory).toEqual(['unsent shell command']);
+  });
+
+  it('forwards card cancellation and terminal opening to the host', async () => {
+    mockConnection.capabilities.features = ['web_terminal'];
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const { container } = renderApp({
+      rightPanel: { items: ['terminal'] },
+    });
+    await flush();
+    const actions = latestShellActions();
+    expect(actions?.onCancelCommand).toEqual(expect.any(Function));
+    expect(actions?.onOpenTerminal).toEqual(expect.any(Function));
+
+    await act(async () => {
+      actions?.onCancelCommand?.('make test');
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.cancelShellCommand).toHaveBeenCalledWith(
+      'make test',
+    );
+
+    expect(container.querySelector('[data-terminal-id]')).toBeNull();
+    act(() => {
+      actions?.onOpenTerminal?.();
+    });
+    expect(container.querySelector('[data-terminal-id]')).not.toBeNull();
   });
 });

@@ -691,6 +691,7 @@ export const ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM = 'onlyIfUnheld';
  *  longer buys nothing — an unanswered request is simply left for the next
  *  snapshot to settle. */
 export const ACTIVE_WORK_CLOSE_TIMEOUT_MS = 10_000;
+export const SHELL_COMMAND_TIMEOUT_MS = 120_000;
 
 /**
  * The child's drain budget for a `sessionClose` round trip: strictly under
@@ -3944,6 +3945,7 @@ export interface ShellCommandResult {
   exitCode: number | null;
   output: string;
   aborted: boolean;
+  timedOut: boolean;
 }
 
 /** @deprecated Use `AcpSessionBridge` instead. */

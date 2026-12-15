@@ -76,7 +76,7 @@ describe('MessageItem user_shell integration', () => {
     );
     expect(container.textContent).toContain('exit 7');
     expect(container.textContent).toContain('spawn failed');
-    expect(container.textContent).toContain('signal 9');
+    expect(container.textContent).toContain('Signal 9');
     expect(container.textContent).toContain('…/worktrees/shell-card');
     act(() => buttonByText(container, 'Run again').click());
     expect(actions.onRerunCommand).toHaveBeenCalledWith('make test');
@@ -84,6 +84,90 @@ describe('MessageItem user_shell integration', () => {
     expect(actions.onEditCommand).toHaveBeenCalledWith('make test');
     act(() => buttonByText(container, 'Open in terminal').click());
     expect(actions.onOpenTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-renders when shell ownership, signal, error, and truncation change', () => {
+    const actions = {
+      clientId: 'client-1',
+      onCancelCommand: vi.fn(),
+    };
+    const message = shellMessage({
+      status: 'running',
+      originatorClientId: 'client-2',
+    });
+    const { root, container } = render(
+      <I18nProvider language="en">
+        <MessageItem message={message} userShellActions={actions} />
+      </I18nProvider>,
+    );
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === 'Stop',
+      ),
+    ).toBe(false);
+
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <MessageItem
+            message={{ ...message, originatorClientId: 'client-1' }}
+            userShellActions={actions}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === 'Stop',
+      ),
+    ).toBe(true);
+
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <MessageItem
+            message={{ ...message, status: 'failed', signal: 9 }}
+            userShellActions={actions}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toContain('Signal 9');
+
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <MessageItem
+            message={{
+              ...message,
+              status: 'failed',
+              signal: 9,
+              error: 'spawn failed',
+            }}
+            userShellActions={actions}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toContain('spawn failed');
+
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <MessageItem
+            message={{
+              ...message,
+              status: 'failed',
+              signal: 9,
+              error: 'spawn failed',
+              truncated: true,
+            }}
+            userShellActions={actions}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toContain('Output preview truncated');
   });
 
   it('re-renders when structured status fields change on the same message', () => {

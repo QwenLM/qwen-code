@@ -228,6 +228,100 @@ describe('useComposerCore cross-device input history sync', () => {
     expect(latest!.searchState.searchMatches).toEqual([]);
   });
 
+  it('stashes a shell-mode draft into shell history before editing a command', async () => {
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    const loadInputHistory = vi.fn(async ({ kind }: { kind?: string }) => ({
+      notModified: false,
+      kind: kind ?? 'prompt',
+      entries: [],
+      revision: 'rev1',
+    }));
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: ['workspace_input_history', 'workspace_qualified_rest_core'],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      actions: { loadInputHistory, recordInputHistory },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
+    await act(async () => {
+      latest!.setShellMode(true);
+    });
+    await act(async () => {
+      latest!.handle.setText('unsent shell');
+      latest!.handle.addTags([{ id: 'file:@a', kind: 'file', value: '@a' }]);
+    });
+    expect(latest!.composerTags).toHaveLength(1);
+
+    await act(async () => {
+      latest!.handle.editShellCommand('make test');
+      await Promise.resolve();
+    });
+
+    expect(latest!.handle.getText()).toBe('make test');
+    expect(latest!.shellMode).toBe(true);
+    expect(latest!.composerTags).toEqual([]);
+    expect(recordInputHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'shell',
+        entry: 'unsent shell',
+      }),
+    );
+    expect(recordInputHistory).not.toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'prompt' }),
+    );
+
+    await act(async () => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toContain('unsent shell');
+  });
+
+  it('clears prompt tags and saves the prompt draft when editing a command in prompt mode', async () => {
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: ['workspace_input_history', 'workspace_qualified_rest_core'],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      actions: {
+        loadInputHistory: vi.fn().mockResolvedValue({
+          notModified: false,
+          kind: 'prompt',
+          entries: [],
+          revision: 'rev1',
+        }),
+        recordInputHistory,
+      },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
+    await act(async () => {
+      latest!.handle.setText('unsent prompt');
+      latest!.handle.addTags([{ id: 'file:@a', kind: 'file', value: '@a' }]);
+    });
+
+    await act(async () => {
+      latest!.handle.editShellCommand('make test');
+      await Promise.resolve();
+    });
+
+    expect(latest!.shellMode).toBe(true);
+    expect(latest!.handle.getText()).toBe('make test');
+    expect(latest!.composerTags).toEqual([]);
+    expect(recordInputHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'prompt',
+        entry: 'unsent prompt',
+      }),
+    );
+  });
+
   it('shows desktop history in mobile Input history panel and live-updates while open', async () => {
     let resolveOpenRefresh!: (value: DaemonInputHistoryResult) => void;
     const loadInputHistory = vi

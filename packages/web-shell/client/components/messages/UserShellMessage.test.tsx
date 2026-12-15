@@ -40,10 +40,14 @@ function render(
   options: {
     language?: WebShellLanguage;
     mode?: TranscriptRenderMode;
+    dir?: 'rtl' | 'ltr';
   } = {},
 ): HTMLElement {
+  const host = document.createElement('div');
+  if (options.dir) host.setAttribute('dir', options.dir);
   const container = document.createElement('div');
-  document.body.appendChild(container);
+  host.appendChild(container);
+  document.body.appendChild(host);
   const root = createRoot(container);
   act(() => {
     root.render(
@@ -54,7 +58,7 @@ function render(
       </I18nProvider>,
     );
   });
-  mounted.push({ root, container });
+  mounted.push({ root, container: host });
   return container;
 }
 
@@ -82,6 +86,10 @@ describe('UserShellMessage', () => {
       container.querySelector('[data-shell-card-status="completed"]'),
     ).not.toBeNull();
     expect(container.textContent).not.toContain('✗');
+    const completedLabel = Array.from(container.querySelectorAll('span')).find(
+      (span) => span.textContent === 'Completed' && span.children.length === 0,
+    );
+    expect(completedLabel?.className).toContain('srOnly');
   });
 
   it.each([
@@ -142,6 +150,24 @@ describe('UserShellMessage', () => {
       badge: 'exit 7',
       glyph: '✗',
     },
+    {
+      label: 'derived completed from zero exit code only',
+      exitCode: 0,
+      aborted: false,
+      timedOut: false,
+      expectedStatus: 'completed',
+      badge: 'Completed',
+      glyph: '✓',
+    },
+    {
+      label: 'derived failed from null exit code only',
+      exitCode: null,
+      aborted: false,
+      timedOut: false,
+      expectedStatus: 'failed',
+      badge: 'Failed',
+      glyph: '✗',
+    },
   ])(
     'renders structured terminal state: $label',
     ({ status, exitCode, aborted, timedOut, expectedStatus, badge, glyph }) => {
@@ -160,7 +186,11 @@ describe('UserShellMessage', () => {
       ).not.toBeNull();
       expect(container.textContent).toContain(glyph);
       expect(container.textContent).toContain(badge);
-      expect(container.textContent).not.toContain('✓');
+      if (expectedStatus === 'completed') {
+        expect(container.textContent).not.toContain('✗');
+      } else {
+        expect(container.textContent).not.toContain('✓');
+      }
     },
   );
 
@@ -196,18 +226,32 @@ describe('UserShellMessage', () => {
         signal={9}
       />,
     );
-    expect(signalled.textContent).toContain('signal 9');
+    expect(signalled.textContent).toContain('Signal 9');
+
+    const localizedSignal = render(
+      <UserShellMessage
+        command="kill"
+        output="out"
+        status="failed"
+        exitCode={null}
+        signal={9}
+      />,
+      { language: 'zh-CN' },
+    );
+    expect(localizedSignal.textContent).toContain('信号 9');
+    expect(localizedSignal.textContent).not.toContain('signal 9');
   });
 
   it('does not force dir=ltr on localized placeholders in RTL', () => {
     const container = render(
       <UserShellMessage command="sleep 1" output="" status="running" />,
-      { language: 'ar' },
+      { language: 'ar', dir: 'rtl' },
     );
-    container.setAttribute('dir', 'rtl');
     const placeholder = container.querySelector('[data-shell-placeholder]');
     expect(placeholder).not.toBeNull();
-    expect(placeholder?.getAttribute('dir')).not.toBe('ltr');
+    expect(placeholder?.getAttribute('dir')).toBeNull();
+    expect(placeholder?.closest('[dir="ltr"]')).toBeNull();
+    expect(placeholder?.closest('[dir]')?.getAttribute('dir')).toBe('rtl');
     expect(placeholder?.textContent).toContain('في انتظار المخرجات');
   });
 
@@ -263,6 +307,22 @@ describe('UserShellMessage', () => {
     );
     expect(
       Array.from(legacyUnknownOrigin.querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === 'Stop',
+      ),
+    ).toBe(false);
+
+    const finished = render(
+      <UserShellMessage
+        command="sleep 100"
+        output="done"
+        status="completed"
+        exitCode={0}
+        originatorClientId="client-a"
+        actions={{ clientId: 'client-a', onCancelCommand }}
+      />,
+    );
+    expect(
+      Array.from(finished.querySelectorAll('button')).some(
         (button) => button.textContent?.trim() === 'Stop',
       ),
     ).toBe(false);

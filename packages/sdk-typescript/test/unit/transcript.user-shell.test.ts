@@ -10,6 +10,7 @@ import {
   daemonUiEventToTerminalText,
   normalizeDaemonEvent,
   reduceDaemonTranscriptEvents,
+  transcriptBlockToTerminalText,
 } from '../../src/daemon/ui/index.js';
 import type { DaemonUiEvent } from '../../src/daemon/ui/index.js';
 
@@ -322,6 +323,149 @@ describe('user shell transcript projection', () => {
       status: 'completed',
       exitCode: 0,
     });
+  });
+
+  it('settles the earlier command when its execution id result arrives first', () => {
+    let state = createDaemonTranscriptState({ now: 10 });
+    state = reduceDaemonTranscriptEvents(
+      state,
+      [
+        ...commandEvents(1, 'cmd-A', {
+          executionId: 'exec-A',
+          timestamp: 1000,
+        }),
+        ...commandEvents(2, 'cmd-B', {
+          executionId: 'exec-B',
+          timestamp: 1010,
+        }),
+        ...resultEvents(3, {
+          exitCode: 1,
+          executionId: 'exec-A',
+          _meta: { serverTimestamp: 1200 },
+        }),
+        ...resultEvents(4, {
+          exitCode: 0,
+          executionId: 'exec-B',
+          _meta: { serverTimestamp: 1300 },
+        }),
+      ],
+      { now: 20 },
+    );
+    expect(state.blocks).toHaveLength(2);
+    expect(state.blocks[0]).toMatchObject({
+      kind: 'user_shell',
+      command: 'cmd-A',
+      status: 'failed',
+      exitCode: 1,
+      executionId: 'exec-A',
+    });
+    expect(state.blocks[1]).toMatchObject({
+      kind: 'user_shell',
+      command: 'cmd-B',
+      status: 'completed',
+      exitCode: 0,
+      executionId: 'exec-B',
+    });
+  });
+
+  it('drops output whose execution id matches no running command', () => {
+    let state = createDaemonTranscriptState({ now: 10 });
+    state = reduceDaemonTranscriptEvents(
+      state,
+      [
+        ...commandEvents(1, 'cmd-A', {
+          executionId: 'exec-A',
+          timestamp: 1000,
+        }),
+        ...commandEvents(2, 'cmd-B', {
+          executionId: 'exec-B',
+          timestamp: 1010,
+        }),
+        ...outputEvents(3, 'A-out\n', 'exec-A'),
+        ...outputEvents(4, 'B-out\n', 'exec-B'),
+        ...outputEvents(5, 'UNKNOWN-OUT\n', 'exec-unknown'),
+      ],
+      { now: 20 },
+    );
+    expect(state.blocks).toHaveLength(2);
+    expect(state.blocks[0]).toMatchObject({
+      kind: 'user_shell',
+      text: 'A-out\n',
+    });
+    expect(state.blocks[1]).toMatchObject({
+      kind: 'user_shell',
+      text: 'B-out\n',
+    });
+  });
+
+  it('marks a user shell block truncated when output hits the text cap', () => {
+    const huge = 'x'.repeat(100_005);
+    let state = createDaemonTranscriptState({ now: 10 });
+    state = reduceDaemonTranscriptEvents(
+      state,
+      [
+        ...commandEvents(1, 'seq 1 100000', { timestamp: 1000 }),
+        ...outputEvents(2, huge),
+      ],
+      { now: 20 },
+    );
+    expect(state.blocks[0]).toMatchObject({
+      kind: 'user_shell',
+      truncated: true,
+    });
+    const block = state.blocks[0];
+    expect(block?.kind).toBe('user_shell');
+    if (block?.kind === 'user_shell') {
+      expect(block.text.length).toBeLessThanOrEqual(100_000);
+      expect(block.text).toContain('[truncated]');
+    }
+  });
+
+  it('renders terminal events and blocks with command, outcome, and precedence', () => {
+    const command = commandEvents(1, 'echo hi')[0]!;
+    expect(daemonUiEventToTerminalText(command)).toContain('echo hi');
+
+    const timedOut = resultEvents(2, {
+      exitCode: null,
+      signal: 15,
+      aborted: true,
+      timedOut: true,
+    })[0]!;
+    const timedOutText = daemonUiEventToTerminalText(timedOut);
+    expect(timedOutText).toContain('timed out');
+    expect(timedOutText).not.toContain('killed by signal');
+
+    const aborted = resultEvents(3, {
+      exitCode: null,
+      aborted: true,
+    })[0]!;
+    expect(daemonUiEventToTerminalText(aborted)).toContain('was aborted');
+
+    const signalled = resultEvents(4, {
+      exitCode: null,
+      signal: 15,
+    })[0]!;
+    expect(daemonUiEventToTerminalText(signalled)).toContain(
+      'killed by signal 15',
+    );
+
+    let state = createDaemonTranscriptState({ now: 10 });
+    state = reduceDaemonTranscriptEvents(
+      state,
+      [
+        ...commandEvents(5, 'make test', { timestamp: 1000 }),
+        ...outputEvents(6, 'boom\n'),
+        ...resultEvents(7, {
+          exitCode: 7,
+          _meta: { serverTimestamp: 1200 },
+        }),
+      ],
+      { now: 20 },
+    );
+    const block = state.blocks[0]!;
+    const blockText = transcriptBlockToTerminalText(block);
+    expect(blockText).toContain('make test');
+    expect(blockText).toContain('exited with code 7');
   });
 
   it('keeps legacy output-only and status-less blocks working', () => {

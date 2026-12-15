@@ -76,6 +76,7 @@ function makeBridge(): HttpAcpBridge {
       exitCode: 0,
       output: 'ok',
       aborted: false,
+      timedOut: false,
     })),
     isWorkspaceMemoryRememberAvailable: vi.fn(async () => true),
     runWorkspaceMemoryRemember: vi.fn(async () => ({

@@ -123,7 +123,9 @@ export const UserShellMessage = memo(function UserShellMessage({
   const detail =
     [
       error,
-      signal !== undefined && signal !== null ? `signal ${signal}` : undefined,
+      signal !== undefined && signal !== null
+        ? `${t('shell.result.signal')} ${signal}`
+        : undefined,
     ]
       .filter(Boolean)
       .join(' · ') || undefined;

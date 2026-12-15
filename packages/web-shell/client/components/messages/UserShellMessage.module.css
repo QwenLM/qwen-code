@@ -196,8 +196,7 @@
   border-color: var(--border);
 }
 
-.toggleButton:hover,
-.actionButton:hover {
+.toggleButton:hover {
   color: var(--foreground);
 }
 
@@ -263,5 +262,11 @@
   .actionButton {
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
   }
 }

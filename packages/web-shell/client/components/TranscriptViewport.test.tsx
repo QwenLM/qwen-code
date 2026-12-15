@@ -210,6 +210,7 @@ async function setup(supported = true, cursorOnly = false, turnCount = 4) {
     ],
     sourceSessionId: 'session',
     onSourceOpen: vi.fn(),
+    userShellActions: { onRerunCommand: vi.fn() },
     sessionViewportComponent: DaemonTranscriptViewport,
   };
   act(() => root!.render(<TranscriptViewport {...props} ref={ref} />));
@@ -516,6 +517,7 @@ describe('TranscriptViewport', () => {
     expect(observed.props?.sourceSessionId).toBeUndefined();
     expect(observed.props?.hookStatisticsSessionId).toBe('session');
     expect(observed.props?.onSourceOpen).toBeUndefined();
+    expect(observed.props?.userShellActions).toBeUndefined();
     const historical = observed.props?.messages;
     const nextLive: Message[] = [
       ...live,
@@ -533,6 +535,7 @@ describe('TranscriptViewport', () => {
     expect(observed.props?.sourceEntries).toBe(props.sourceEntries);
     expect(observed.props?.sourceSessionId).toBe('session');
     expect(observed.props?.onSourceOpen).toBe(props.onSourceOpen);
+    expect(observed.props?.userShellActions).toBe(props.userShellActions);
   });
 
   it('preserves the original loader with turn navigation enabled', async () => {

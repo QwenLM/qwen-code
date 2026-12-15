@@ -1235,6 +1235,7 @@ export interface DaemonUserShellTranscriptBlock
   signal?: number | string | null;
   aborted?: boolean;
   timedOut?: boolean;
+  truncated?: boolean;
   error?: string;
   startedAt?: number;
   completedAt?: number;

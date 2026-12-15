@@ -139,6 +139,38 @@ describe('getBlockCopyText', () => {
   });
 });
 
+describe('user shell copy status', () => {
+  it('appends the shell result outcome line', () => {
+    const failed: DaemonTranscriptBlock = {
+      ...userShellBlock('us-1', 'make test', 'boom'),
+      status: 'failed',
+      exitCode: 7,
+    };
+    expect(getBlockCopyText(failed)).toBe(
+      'make test\nboom\nShell command exited with code 7',
+    );
+
+    const timedOut: DaemonTranscriptBlock = {
+      ...userShellBlock('us-2', 'sleep 100', 'partial'),
+      status: 'timed_out',
+      exitCode: 0,
+      timedOut: true,
+      signal: 15,
+    };
+    expect(getBlockCopyText(timedOut)).toBe(
+      'sleep 100\npartial\nShell command timed out',
+    );
+
+    const aborted: DaemonTranscriptBlock = {
+      ...userShellBlock('us-3', 'sleep 100', ''),
+      aborted: true,
+    };
+    expect(getBlockCopyText(aborted)).toBe(
+      'sleep 100\nShell command was aborted',
+    );
+  });
+});
+
 describe('formatBlocksForCopyAll', () => {
   it('labels conversation blocks like the pre-PR timeline, including tool and shell output', () => {
     const blocks = [

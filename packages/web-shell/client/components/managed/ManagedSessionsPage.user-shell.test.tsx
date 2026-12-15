@@ -32,6 +32,8 @@ const mocks = vi.hoisted(() => ({
       >
     | undefined,
   clearEditor: vi.fn(),
+  editShellCommand: vi.fn(),
+  focusEditor: vi.fn(),
   editorProps: undefined as
     | ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>
     | undefined,
@@ -179,7 +181,14 @@ vi.mock('../ChatEditor', async () => {
               update('');
             },
             getText: () => input.current?.value ?? '',
-            focus: () => input.current?.focus(),
+            editShellCommand: (command: string) => {
+              mocks.editShellCommand(command);
+              update(command);
+            },
+            focus: () => {
+              mocks.focusEditor();
+              input.current?.focus();
+            },
           }) as EditorHandle,
       );
       return (
@@ -435,4 +444,61 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.commitAccepted).not.toHaveBeenCalled();
     expect(mocks.clearEditor).not.toHaveBeenCalled();
   });
+
+  it('edits a shell card command into the managed composer', async () => {
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    const edit = mocks.messageListProps?.userShellActions?.onEditCommand;
+    expect(edit).toEqual(expect.any(Function));
+    await act(async () => {
+      edit!('make test');
+      await flush();
+    });
+    expect(mocks.editShellCommand).toHaveBeenCalledWith('make test');
+    expect(mocks.focusEditor).toHaveBeenCalled();
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea')?.value,
+    ).toBe('make test');
+  });
+
+  it.each([
+    { terminal: true, withProvider: true, expected: true },
+    { terminal: true, withProvider: false, expected: false },
+    { terminal: false, withProvider: true, expected: false },
+  ])(
+    'offers Open in terminal on shell actions only with capability+provider ($terminal, provider: $withProvider)',
+    async ({ terminal, withProvider, expected }) => {
+      provider = {
+        ...provider,
+        ...(withProvider
+          ? {
+              terminal: {
+                ticket: vi.fn(),
+                webSocketUrl: () => 'ws://managed-test/terminal',
+              },
+            }
+          : {}),
+      };
+      mocks.client.getSession.mockResolvedValue(
+        summary('s1', {
+          activeTurnId: undefined,
+          capabilities: {
+            canSend: true,
+            canCancel: false,
+            userShell: true,
+            terminal,
+          },
+        }),
+      );
+      await render('s1');
+      const onOpenTerminal =
+        mocks.messageListProps?.userShellActions?.onOpenTerminal;
+      expect(onOpenTerminal !== undefined).toBe(expected);
+    },
+  );
 });
