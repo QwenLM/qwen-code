@@ -102,6 +102,11 @@ import {
   withTranscriptAutoCompact,
 } from './session-transcript-compactor.js';
 import {
+  SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+  SessionTranscriptTooLargeError,
+  type SessionTranscriptLimitDimension,
+} from './session-transcript-limits.js';
+import {
   ManagedSessionProjectionLimitError,
   readManagedSessionRecordsAndTitle,
 } from '../managed-runtime/managed-session-message-projection.js';
@@ -280,7 +285,6 @@ export type {
 export const SESSION_TRANSCRIPT_DEFAULT_LIMIT = 100;
 export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
 export const SESSION_TRANSCRIPT_TURN_INDEX_VERSION = 1 as const;
-export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES = 256 * 1024 * 1024;
 const SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES = 256 * 1024 * 1024;
@@ -319,45 +323,8 @@ export class SessionTranscriptSnapshotUnavailableError extends Error {
 
 class EmptySessionTranscriptError extends SessionTranscriptSnapshotUnavailableError {}
 
-export type SessionTranscriptLimitDimension =
-  | 'snapshot'
-  | 'line'
-  | 'index'
-  | 'replay'
-  | 'artifact_library';
-
-export class SessionTranscriptTooLargeError extends Error {
-  readonly dimension: SessionTranscriptLimitDimension;
-  readonly measuredBytes?: number;
-  readonly retryable?: boolean;
-
-  constructor(
-    readonly sessionId: string,
-    readonly snapshotSize: number,
-    readonly maxBytes: number,
-    details?: {
-      dimension?: SessionTranscriptLimitDimension;
-      measuredBytes?: number;
-      retryable?: boolean;
-    },
-  ) {
-    const dimension = details?.dimension ?? 'snapshot';
-    const measuredBytes = details?.measuredBytes;
-    const message =
-      dimension === 'snapshot'
-        ? `Transcript snapshot for session ${sessionId} is too large to index (${snapshotSize} bytes, max ${maxBytes} bytes)`
-        : `Transcript ${dimension} for session ${sessionId} exceeds limit (${measuredBytes ?? snapshotSize} bytes, max ${maxBytes} bytes; file size ${snapshotSize} bytes)`;
-    super(message);
-    this.name = 'SessionTranscriptTooLargeError';
-    this.dimension = dimension;
-    if (measuredBytes !== undefined) {
-      this.measuredBytes = measuredBytes;
-    }
-    if (details?.retryable !== undefined) {
-      this.retryable = details.retryable;
-    }
-  }
-}
+export { SESSION_TRANSCRIPT_MAX_INDEX_BYTES, SessionTranscriptTooLargeError };
+export type { SessionTranscriptLimitDimension };
 
 export class SessionTranscriptPageTooLargeError extends Error {
   constructor(

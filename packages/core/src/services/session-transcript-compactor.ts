@@ -20,13 +20,10 @@ import {
   sessionAttributionSidecarPath,
   writeSessionAttributionSidecarAsync,
 } from './session-attribution-sidecar.js';
-// The reader imports the heal helpers below; both sides only touch the other
-// module's bindings inside function bodies, so the cycle never observes a
-// partially initialized class or constant.
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptTooLargeError,
-} from './session-transcript-reader.js';
+} from './session-transcript-limits.js';
 import {
   SessionWriterLease,
   type SessionWriterProcessKind,
