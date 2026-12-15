@@ -19,6 +19,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/ma
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
+import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
@@ -7250,6 +7251,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...READ_ALOUD_MESSAGES_ZH_TW,
+  ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
