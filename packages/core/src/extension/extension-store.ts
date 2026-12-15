@@ -2527,78 +2527,99 @@ export class ExtensionStore {
     workspacePath: string,
     options?: ClearWorkspaceActivationOptions,
   ): Promise<ExtensionStoreSnapshot> {
-    const snapshot = await this.readSnapshot();
     const workspace = canonicalizeWorkspacePath(workspacePath);
-    const declared = snapshot.extensions[id];
-    // The declared artifact can already be absent (a declaration whose source
-    // was removed); still detach a sibling slot's stale binding using the
-    // declaration name so an older host-local version cannot resurrect.
-    const declaredName = (declared?.name ?? name).toLowerCase();
-    // Detach the declaration's own host-local activation binding, plus any
-    // sibling slot's host-local 'enabled' binding (which would otherwise
-    // resurrect an older version). A sibling's deliberate 'disabled' override
-    // is preserved.
-    const staleBindings = Object.entries(snapshot.extensions)
-      .filter(([pid, policy]) => {
-        if (pid === id)
-          return Object.hasOwn(policy.workspaceOverrides, workspace);
-        if (policy.name.toLowerCase() !== declaredName) return false;
-        return policy.workspaceOverrides[workspace] === 'enabled';
-      })
-      .map(([pid, policy]) => ({
-        id: pid,
-        name: policy.name,
-        ...(policy.versionSlot ? { versionSlot: policy.versionSlot } : {}),
-      }));
-    // Skill overrides and source digests are only detached for the
-    // declaration's own slot; a sibling slot's skill state is not a
-    // resurrection risk.
-    const staleDeclaredMetadata =
-      declared &&
-      (Object.hasOwn(declared.skillWorkspaceOverrides ?? {}, workspace) ||
-        Object.hasOwn(declared.workspaceSourceDigests ?? {}, workspace))
-        ? [{ id, name: declared.name }]
-        : [];
-    let mutated = false;
-    if (staleBindings.length > 0) {
-      await this.clearWorkspaceActivations(
-        staleBindings,
-        workspacePath,
-        options,
-      );
-      mutated = true;
-    }
-    if (staleDeclaredMetadata.length > 0) {
-      await this.mutateMany(
-        staleDeclaredMetadata,
-        (policy) => {
-          clearSkillWorkspaceOverrides(policy, workspace);
-          setWorkspaceSourceDigest(policy, workspace);
+    const suppressGlobalFallback = options?.suppressGlobalFallback === true;
+    const preserveSourceDigest = options?.preserveSourceDigest === true;
+    const collectMutations = (snapshot: ExtensionStoreSnapshot) => {
+      const declared = snapshot.extensions[id];
+      // The declared artifact can already be absent (a declaration whose source
+      // was removed); still detach a sibling slot's stale binding using the
+      // declaration name so an older host-local version cannot resurrect.
+      const declaredName = (declared?.name ?? name).toLowerCase();
+      // Detach the declaration's own host-local activation binding, plus any
+      // sibling slot's host-local 'enabled' binding (which would otherwise
+      // resurrect an older version). A sibling's deliberate 'disabled' override
+      // is preserved.
+      const staleBindings = Object.entries(snapshot.extensions).filter(
+        ([pid, policy]) => {
+          if (pid === id) {
+            return Object.hasOwn(policy.workspaceOverrides, workspace);
+          }
+          if (policy.name.toLowerCase() !== declaredName) return false;
+          return policy.workspaceOverrides[workspace] === 'enabled';
         },
-        false,
-        workspace,
       );
-      mutated = true;
+      // Skill overrides and source digests are only detached for the
+      // declaration's own slot; a sibling slot's skill state is not a
+      // resurrection risk.
+      const hasStaleDeclaredMetadata =
+        !!declared &&
+        (Object.hasOwn(declared.skillWorkspaceOverrides ?? {}, workspace) ||
+          (!preserveSourceDigest &&
+            Object.hasOwn(declared.workspaceSourceDigests ?? {}, workspace)));
+      const primariesToSuppress = suppressGlobalFallback
+        ? Object.values(snapshot.extensions).filter(
+            (policy) =>
+              !policy.versionSlot &&
+              policy.name.toLowerCase() === declaredName &&
+              policy.workspaceOverrides[workspace] !== 'disabled',
+          )
+        : [];
+      return {
+        declared,
+        staleBindings,
+        hasStaleDeclaredMetadata,
+        primariesToSuppress,
+      };
+    };
+
+    const existing = await this.readSnapshot();
+    const preview = collectMutations(existing);
+    if (
+      preview.staleBindings.length === 0 &&
+      !preview.hasStaleDeclaredMetadata &&
+      preview.primariesToSuppress.length === 0
+    ) {
+      return existing;
     }
-    if (options?.suppressGlobalFallback) {
-      const current = mutated ? await this.readSnapshot() : snapshot;
-      const primary = Object.entries(current.extensions).find(
-        ([, policy]) =>
-          !policy.versionSlot &&
-          policy.name.toLowerCase() === declaredName &&
-          policy.workspaceOverrides[workspace] !== 'disabled',
-      );
-      if (primary) {
-        const [primaryId, primaryPolicy] = primary;
-        await this.setWorkspaceActivation(
-          { id: primaryId, name: primaryPolicy.name },
-          workspacePath,
-          'disabled',
-        );
-        mutated = true;
+
+    return await this.withWritableLock(async () => {
+      const snapshot =
+        (await this.readSnapshotUnlocked()) ?? this.emptySnapshot();
+      const {
+        declared,
+        staleBindings,
+        hasStaleDeclaredMetadata,
+        primariesToSuppress,
+      } = collectMutations(snapshot);
+      if (
+        staleBindings.length === 0 &&
+        !hasStaleDeclaredMetadata &&
+        primariesToSuppress.length === 0
+      ) {
+        return snapshot;
       }
-    }
-    return mutated ? await this.readSnapshot() : snapshot;
+      for (const [, policy] of staleBindings) {
+        clearWorkspaceActivation(
+          policy,
+          workspacePath,
+          workspace,
+          preserveSourceDigest,
+        );
+      }
+      if (declared && hasStaleDeclaredMetadata) {
+        clearSkillWorkspaceOverrides(declared, workspace);
+        if (!preserveSourceDigest) {
+          setWorkspaceSourceDigest(declared, workspace);
+        }
+      }
+      for (const primary of primariesToSuppress) {
+        setWorkspaceOverride(primary, workspace, 'disabled');
+      }
+      snapshot.generation += 1;
+      await this.writeSnapshotUnlocked(snapshot, workspace);
+      return snapshot;
+    }, workspace);
   }
 
   async setLegacyPathActivation(

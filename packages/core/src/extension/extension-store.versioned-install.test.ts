@@ -139,6 +139,199 @@ describe('ExtensionStore versioned install ownership and idempotent clear', () =
     } finally {
       await releaseB();
     }
+
+    // Legacy unscoped turn-reader lease must still block batch workspace writes.
+    const releaseLegacy = await createExtensionTurnReader(storeDir);
+    try {
+      await expect(
+        store.setWorkspaceActivations([slotA], wsA, 'enabled'),
+      ).rejects.toBeInstanceOf(ExtensionStoreInUseError);
+      await expect(
+        store.clearWorkspaceActivations([slotA], wsA),
+      ).rejects.toBeInstanceOf(ExtensionStoreInUseError);
+    } finally {
+      await releaseLegacy();
+    }
+  });
+
+  it('widens batch workspace writes to unscoped turn-reader checks when importing a newer legacy projection', async () => {
+    const store = makeStore();
+    const primary = { id: '1'.repeat(64), name: 'legacy-demo' };
+    const slotA = { id: '2'.repeat(64), name: 'alpha', versionSlot: '1.0.0-a' };
+    const wsA = workspacePath('a');
+    const wsB = workspacePath('b');
+    await store.ensureInitialized([primary, slotA]);
+
+    // Write a newer legacy enablement projection so mutateMany imports it.
+    await writeProjection({
+      'legacy-demo': rules(`!${legacyWorkspaceRule(wsB)}`),
+    });
+    const future = new Date(Date.now() + 10_000);
+    await fsp.utimes(enablementPath, future, future);
+
+    // Sibling workspace wsB holds a live turn reader; because importing the
+    // newer legacy projection mutates cross-workspace policies, the write must
+    // be blocked even though wsA is the batch target.
+    const releaseB = await createExtensionTurnReader(
+      storeDir,
+      canonicalizeWorkspacePath(wsB),
+    );
+    try {
+      await expect(
+        store.setWorkspaceActivations([slotA], wsA, 'enabled'),
+      ).rejects.toBeInstanceOf(ExtensionStoreInUseError);
+    } finally {
+      await releaseB();
+    }
+
+    // Once the sibling reader releases, the same batch succeeds and imports the projection.
+    const committed = await store.setWorkspaceActivations(
+      [slotA],
+      wsA,
+      'enabled',
+    );
+    expect(committed.extensions[slotA.id]?.workspaceOverrides[wsA]).toBe(
+      'enabled',
+    );
+    expect(
+      store.getActivation(committed, primary.id, primary.name, wsB).effective,
+    ).toBe('disabled');
+  });
+
+  it('atomically clears declaration metadata and suppresses same-named installed or declarationOnly globals in one transaction', async () => {
+    const store = makeStore();
+    const primary = { id: '3'.repeat(64), name: 'demo' };
+    const slot = { id: '4'.repeat(64), name: 'demo', versionSlot: '2.0.0-d' };
+    const dest = store.resolveVersionedDirectory(slot.name, slot.versionSlot);
+    const wsA = workspacePath('a');
+    const wsB = workspacePath('b');
+    await store.ensureInitialized([primary]);
+
+    const staging = await store.createStagingDirectory();
+    await fsp.writeFile(path.join(staging, 'marker.txt'), 'ok');
+    await store.commitArtifact({
+      operation: 'install',
+      identity: slot,
+      stagingDirectory: staging,
+      destinationDirectory: dest,
+      versionSlot: slot.versionSlot,
+      idempotent: true,
+      initialActivation: { scope: 'workspace', workspacePath: wsA },
+      sourceDigest: 'sha256:declared-a',
+    });
+    await store.setSkillWorkspaceOverrides(
+      slot,
+      wsA,
+      { review: false },
+      (await store.readSnapshot()).extensions[slot.id]!.artifactGeneration!,
+    );
+    await store.markDeclarationOwned(slot, wsA);
+    // Simulate post-adoption state: override cleared while digest is preserved.
+    const postAdoption = await store.clearWorkspaceActivation(slot, wsA, {
+      preserveSourceDigest: true,
+    });
+    expect(
+      postAdoption.extensions[slot.id]?.workspaceOverrides[wsA],
+    ).toBeUndefined();
+    expect(
+      postAdoption.extensions[slot.id]?.workspaceSourceDigests?.[wsA],
+    ).toBe('sha256:declared-a');
+
+    // Target workspace turn reader rejects atomically before clearing digest or primary.
+    const releaseA = await createExtensionTurnReader(
+      storeDir,
+      canonicalizeWorkspacePath(wsA),
+    );
+    try {
+      await expect(
+        store.clearDeclarationWorkspaceOverrides(slot.id, slot.name, wsA, {
+          suppressGlobalFallback: true,
+        }),
+      ).rejects.toBeInstanceOf(ExtensionStoreInUseError);
+      const untouched = await store.readSnapshot();
+      expect(untouched.generation).toBe(postAdoption.generation);
+      expect(untouched.extensions[slot.id]?.workspaceSourceDigests?.[wsA]).toBe(
+        'sha256:declared-a',
+      );
+      expect(
+        untouched.extensions[primary.id]?.workspaceOverrides[wsA],
+      ).toBeUndefined();
+    } finally {
+      await releaseA();
+    }
+
+    // Sibling turn reader does not block, and all mutations land in one generation.
+    const releaseB = await createExtensionTurnReader(
+      storeDir,
+      canonicalizeWorkspacePath(wsB),
+    );
+    try {
+      const cleared = await store.clearDeclarationWorkspaceOverrides(
+        slot.id,
+        slot.name,
+        wsA,
+        { suppressGlobalFallback: true },
+      );
+      expect(cleared.generation).toBe(postAdoption.generation + 1);
+      expect(
+        cleared.extensions[slot.id]?.workspaceSourceDigests,
+      ).toBeUndefined();
+      expect(
+        cleared.extensions[slot.id]?.skillWorkspaceOverrides,
+      ).toBeUndefined();
+      expect(cleared.extensions[primary.id]?.workspaceOverrides[wsA]).toBe(
+        'disabled',
+      );
+    } finally {
+      await releaseB();
+    }
+
+    // Same-named global declarationOnly policy must also be suppressed without
+    // throwing ExtensionConflictError.
+    const declOnlyId = '5'.repeat(64);
+    const declSlot = {
+      id: '6'.repeat(64),
+      name: 'future-global',
+      versionSlot: '1.0.0-f',
+    };
+    await store.setDefaultActivations(
+      [{ id: declOnlyId, name: 'future-global' }],
+      'enabled',
+    );
+    const declDest = store.resolveVersionedDirectory(
+      declSlot.name,
+      declSlot.versionSlot,
+    );
+    const declStaging = await store.createStagingDirectory();
+    await fsp.writeFile(path.join(declStaging, 'marker.txt'), 'ok');
+    await store.commitArtifact({
+      operation: 'install',
+      identity: declSlot,
+      stagingDirectory: declStaging,
+      destinationDirectory: declDest,
+      versionSlot: declSlot.versionSlot,
+      idempotent: true,
+      initialActivation: { scope: 'workspace', workspacePath: wsA },
+      sourceDigest: 'sha256:future-a',
+    });
+    const beforeDeclOnly = await store.clearWorkspaceActivation(declSlot, wsA, {
+      preserveSourceDigest: true,
+    });
+    expect(beforeDeclOnly.extensions[declOnlyId]?.declarationOnly).toBe(true);
+
+    const afterDeclOnly = await store.clearDeclarationWorkspaceOverrides(
+      declSlot.id,
+      declSlot.name,
+      wsA,
+      { suppressGlobalFallback: true },
+    );
+    expect(afterDeclOnly.generation).toBe(beforeDeclOnly.generation + 1);
+    expect(
+      afterDeclOnly.extensions[declSlot.id]?.workspaceSourceDigests,
+    ).toBeUndefined();
+    expect(afterDeclOnly.extensions[declOnlyId]?.workspaceOverrides[wsA]).toBe(
+      'disabled',
+    );
   });
 
   it('persists sourceDigest per workspace across idempotent slot reuse and clears it on unbind', async () => {

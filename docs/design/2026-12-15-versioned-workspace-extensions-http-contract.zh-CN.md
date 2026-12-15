@@ -44,7 +44,7 @@
 
 - `POST /extensions/install` 接收可选的不透明 `sourceDigest`（非空字符串、最多 256 字节 UTF-8、禁止 ASCII 控制字符），并在终态操作结果中回显。
 - 对于 workspace 作用域安装（包括版本化槽位的幂等复用），`ExtensionStore` 将 `sourceDigest` 持久化在 `ExtensionPolicy.workspaceSourceDigests[canonicalWorkspace]`，即使两个 workspace 复用了同一个去重内容槽位，各自调用方的摘要也保持独立。版本化安装不会将 `sourceDigest` 写入共享槽位的 `.qwen-extension-install.json`。对于 user 作用域安装，`sourceDigest` 写入 `ExtensionInstallMetadata.sourceDigest`。
-- 当 workspace 切换槽位、清除 workspace 激活或被 `prune` 移除引用时，同步清理对应的 `workspaceSourceDigests[canonicalWorkspace]`。
+- 当 workspace 在未提供 `sourceDigest` 的情况下重新安装或幂等复用槽位、切换槽位、清除 workspace 激活或被 `prune` 移除引用时，同步清理对应的 `workspaceSourceDigests[canonicalWorkspace]`。
 - `GET /workspaces/:workspace/extensions` 返回 `versionKey`（安装元数据中存在时）、`versionSlot`（版本化槽位时）和 `sourceDigest`（优先读取 `policy.workspaceSourceDigests[canonicalWorkspace]`，非版本化条目回退读取 `installMetadata.sourceDigest`）。
 
 ### 3. Workspace 作用域批量激活

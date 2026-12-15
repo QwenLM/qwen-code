@@ -1482,6 +1482,160 @@ describe('extension management v2 REST versioned installs', () => {
           ],
         },
       });
+
+      // 10. Body-only DELETE suppressGlobalFallback (no query param) works for
+      // both declaration-owned and host-bound versioned extensions.
+      const globalDeclaredSrc = await makeLocalSource(
+        'src-global-declared',
+        'declared-ext',
+        '0.9.0',
+      );
+      const installGlobalDeclared = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: globalDeclaredSrc,
+            consent: true,
+            activation: { scope: 'user' },
+          }),
+      );
+      expect(installGlobalDeclared.status).toBe(202);
+      expect(
+        await pollOperation(h.app, installGlobalDeclared.body.operationId),
+      ).toMatchObject({ status: 'succeeded' });
+
+      const unbindDeclaredViaBody = await auth(
+        request(h.app)
+          .delete(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/${declaredId}/activation`,
+          )
+          .send({ suppressGlobalFallback: true }),
+      );
+      expect(unbindDeclaredViaBody.status).toBe(202);
+      expect(
+        await pollOperation(h.app, unbindDeclaredViaBody.body.operationId),
+      ).toMatchObject({ status: 'succeeded', result: { status: 'disabled' } });
+
+      const afterUnbindDeclared = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(afterUnbindDeclared.status).toBe(200);
+      expect(afterUnbindDeclared.body.extensions).toContainEqual(
+        expect.objectContaining({
+          name: 'declared-ext',
+          version: '0.9.0',
+          workspaceActivation: 'disabled',
+          effectiveActivation: 'disabled',
+        }),
+      );
+
+      // 11. Discriminating test for cross-workspace declaration protection in
+      // POST /extensions/prune: install a slot with declarationOwned: false,
+      // disable it, and declare it in secondary's .qwen/extensions.json.
+      // Because policy.declarationOwned is NOT set, only additionalProtectedIds
+      // protects it from pruneDisabled; removing the manifest allows reclamation.
+      const manifestProtectedSrc = await makeLocalSource(
+        'src-manifest-protected',
+        'manifest-protected',
+        '1.0.0',
+      );
+      const installProtected = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: manifestProtectedSrc,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+              declarationOwned: false,
+            },
+          }),
+      );
+      expect(installProtected.status).toBe(202);
+      const protectedOp = await pollOperation(
+        h.app,
+        installProtected.body.operationId,
+      );
+      expect(protectedOp.status).toBe('succeeded');
+      const protectedId: string = protectedOp.result.extensionId;
+      const protectedVersionKey: string = protectedOp.result.versionKey;
+      const protectedVersionSlot: string = protectedOp.result.versionSlot;
+
+      const disableProtected = await auth(
+        request(h.app)
+          .put(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/${protectedId}/activation`,
+          )
+          .send({ state: 'disabled' }),
+      );
+      expect(disableProtected.status).toBe(202);
+      expect(
+        await pollOperation(h.app, disableProtected.body.operationId),
+      ).toMatchObject({ status: 'succeeded' });
+
+      const secondaryManifestDir = path.join(h.secondary.workspaceCwd, '.qwen');
+      const secondaryManifestPath = path.join(
+        secondaryManifestDir,
+        'extensions.json',
+      );
+      await fsp.mkdir(secondaryManifestDir, { recursive: true });
+      await fsp.writeFile(
+        secondaryManifestPath,
+        JSON.stringify({
+          version: 1,
+          extensions: {
+            'manifest-protected': {
+              source: { type: 'local', source: manifestProtectedSrc },
+              versionKey: protectedVersionKey,
+              enabled: false,
+            },
+          },
+        }),
+      );
+
+      const pruneWhileDeclared = await auth(
+        request(h.app).post('/extensions/prune').send({ pruneDisabled: true }),
+      );
+      expect(pruneWhileDeclared.status).toBe(202);
+      expect(
+        await pollOperation(h.app, pruneWhileDeclared.body.operationId),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'pruned',
+          pruned: [],
+          removedWorkspaceRefs: 0,
+        },
+      });
+
+      // Control run: once secondary's manifest no longer declares the slot,
+      // POST /extensions/prune { pruneDisabled: true } reclaims it.
+      await fsp.rm(secondaryManifestPath, { force: true });
+      const pruneAfterManifestRemoved = await auth(
+        request(h.app).post('/extensions/prune').send({ pruneDisabled: true }),
+      );
+      expect(pruneAfterManifestRemoved.status).toBe(202);
+      expect(
+        await pollOperation(h.app, pruneAfterManifestRemoved.body.operationId),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'pruned',
+          dryRun: false,
+          removedWorkspaceRefs: 1,
+          pruned: [
+            {
+              extensionId: protectedId,
+              name: 'manifest-protected',
+              versionSlot: protectedVersionSlot,
+            },
+          ],
+        },
+      });
     } finally {
       vi.unstubAllEnvs();
       await fsp.rm(h.scratch, { recursive: true, force: true });

@@ -44,7 +44,7 @@ Register `versioned_workspace_extensions: { since: 'v1' }` as an unconditional b
 
 - `POST /extensions/install` accepts an optional opaque `sourceDigest` (non-empty string, up to 256 UTF-8 bytes, no ASCII control characters) and echoes it in the terminal operation result.
 - For workspace-scoped installs (including idempotent versioned slot reuse), `ExtensionStore` persists `sourceDigest` in `ExtensionPolicy.workspaceSourceDigests[canonicalWorkspace]`, keeping distinct caller digests isolated per workspace even when two workspaces share the same deduplicated content slot. For versioned installs, `sourceDigest` is omitted from the shared slot's `.qwen-extension-install.json`. For user-scoped installs, `sourceDigest` is stored in `ExtensionInstallMetadata.sourceDigest`.
-- `workspaceSourceDigests[canonicalWorkspace]` is cleared when a workspace switches slots, clears its workspace activation, or has its reference removed by `prune`.
+- `workspaceSourceDigests[canonicalWorkspace]` is cleared when a workspace re-installs or idempotently reuses the slot without supplying `sourceDigest`, switches slots, clears its workspace activation, or has its reference removed by `prune`.
 - `GET /workspaces/:workspace/extensions` includes `versionKey` (when present in install metadata), `versionSlot` (when versioned), and `sourceDigest` (from `policy.workspaceSourceDigests[canonicalWorkspace]`, or `installMetadata.sourceDigest` for non-versioned entries).
 
 ### 3. Workspace-Scoped Batch Activation
