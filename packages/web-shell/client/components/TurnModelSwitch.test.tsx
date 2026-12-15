@@ -6,6 +6,7 @@ import { I18nProvider } from '../i18n';
 import { getRetryableTurnError } from '../utils/promptAdmission';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
 import { isModelTurnError, TurnModelSwitch } from './TurnModelSwitch';
+import { buildRecoveryModels } from './recoveryModels';
 
 const state = vi.hoisted(() => ({
   current: true,
@@ -131,6 +132,18 @@ it('only offers model retry for recognized turn failures', () => {
       text: 'tool failed',
     }),
   ).toBe(false);
+});
+it('builds recovery models only when enabled and ignores refresh failures', async () => {
+  const client = {} as Parameters<typeof buildRecoveryModels>[1];
+  const lock = { current: false };
+  const ok = vi.fn().mockResolvedValue(undefined);
+  expect(buildRecoveryModels(false, client, [], lock, ok)).toBeUndefined();
+  buildRecoveryModels(true, client, [], lock, ok)?.refreshContext?.();
+  expect(ok).toHaveBeenCalledOnce();
+  const failed = vi.fn().mockRejectedValue(new Error('unavailable'));
+  buildRecoveryModels(true, client, [], lock, failed)?.refreshContext?.();
+  await Promise.resolve();
+  expect(failed).toHaveBeenCalledOnce();
 });
 it('preserves the original error only through hidden model status', () => {
   const status = {

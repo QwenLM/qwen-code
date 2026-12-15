@@ -314,6 +314,7 @@ import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
 import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
 import { withModelRetry } from './components/TurnModelSwitch';
+import { buildRecoveryModels } from './components/recoveryModels';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
 import { GoalEditDialog } from './components/dialogs/GoalEditDialog';
 import { StreamingStatus } from './components/StreamingStatus';
@@ -24408,11 +24409,6 @@ export function App({
   );
 
   const recoveryLock = useRef(false);
-  const refreshRecoveryModelContext = useCallback(() => {
-    void sessionActions
-      .refreshModels(undefined, { reloadProviders: false })
-      .catch(() => undefined);
-  }, [sessionActions]);
   const handleRetry = useCallback(() => {
     if (
       recoveryLock.current ||
@@ -26394,23 +26390,21 @@ export function App({
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
     (collaborationAvailable && agentChatEntry.pending);
-  const recoveryModels =
+  const recoveryModels = buildRecoveryModels(
     !tailDisabled &&
-    !modelActionBusy &&
-    !hasQueuedPrompts &&
-    !sessionHasActivePrompt &&
-    connected &&
-    streamingState === 'idle' &&
-    !connection.runtimeStopped &&
-    !connection.loadingTranscript &&
-    !connection.catchingUp
-      ? {
-          client: workspace.client,
-          models: availableModels,
-          lock: recoveryLock,
-          refreshContext: refreshRecoveryModelContext,
-        }
-      : undefined;
+      !modelActionBusy &&
+      !hasQueuedPrompts &&
+      !sessionHasActivePrompt &&
+      connected &&
+      streamingState === 'idle' &&
+      !connection.runtimeStopped &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
+    workspace.client,
+    availableModels,
+    recoveryLock,
+    () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
+  );
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: withModelRetry(

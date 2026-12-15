@@ -174,6 +174,7 @@ import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
+import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
@@ -2180,18 +2181,13 @@ export function ChatPane({
   );
   const recoveryModels = useMemo(
     () =>
-      !readOnly && !connection.runtimeStopped
-        ? {
-            client: workspace.client,
-            models: availableModels,
-            lock: recoveryLock,
-            refreshContext: () => {
-              void actions
-                .refreshModels(undefined, { reloadProviders: false })
-                .catch(() => undefined);
-            },
-          }
-        : undefined,
+      buildRecoveryModels(
+        !readOnly && !connection.runtimeStopped,
+        workspace.client,
+        availableModels,
+        recoveryLock,
+        () => actions.refreshModels(undefined, { reloadProviders: false }),
+      ),
     [
       actions,
       availableModels,
