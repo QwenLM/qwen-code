@@ -893,11 +893,7 @@ export class ManagedToolExecutor {
       if (
         !samePath ||
         escapesSession(path.relative(boundary, resolvedDir)) ||
-        (await this.ownsAnotherSessionDir?.(
-          tools.sessionId,
-          resolvedDir,
-          boundary,
-        ))
+        (await this.ownsAnotherSessionDir?.(sessionId, resolvedDir, boundary))
       ) {
         return { status: 'outside_workspace' };
       }
