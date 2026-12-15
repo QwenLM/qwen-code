@@ -11,12 +11,12 @@ import {
   CommandKind,
   type SlashCommandActionReturn,
 } from './types.js';
+import { getProjectSummaryPrompt } from '@qwen-code/qwen-code-core/core/prompts.js';
 import {
-  getProjectSummaryPrompt,
   isSubpath,
   resolvePath,
-  runSideQuery,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/paths.js';
+import { runSideQuery } from '@qwen-code/qwen-code-core/utils/sideQuery.js';
 import {
   appendAutoMemoryContext,
   withoutAutoMemorySnapshots,

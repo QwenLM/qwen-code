@@ -24,12 +24,12 @@ import {
   LoopReason,
   LoopType,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
-import {
-  ToolConfirmationOutcome,
-  type Config,
-  type Logger,
-  type ServerLlmStreamEvent,
+import type {
+  Config,
+  Logger,
+  ServerLlmStreamEvent,
 } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   LivePromptOptions,
   OpenTuiSteeringSubmission,
