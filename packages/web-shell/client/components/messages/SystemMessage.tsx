@@ -37,6 +37,8 @@ import { StatusMessage, parseStatusMessage } from './StatusMessage';
 import { useDaemonStatusCards } from './daemon-status-cards-context';
 import { GoalStatusMessage, parseGoalStatusMessage } from './GoalStatusMessage';
 import { Markdown } from './Markdown';
+import { ManualRecapDetails } from './ManualRecapDetails';
+import { ManualRecap } from './manual-recap';
 import { UserMessage } from './UserMessage';
 import { Button } from '../ui/button';
 import styles from './SystemMessage.module.css';
@@ -609,7 +611,19 @@ export const SystemMessage = memo(function SystemMessage({
       } ${isRecap ? styles.recap : ''}`}
     >
       <div className={styles.content}>
-        {renderedContent}
+        {import.meta.env.MODE !== 'transcript' && isRecap ? (
+          <div
+            dir="auto"
+            className="whitespace-pre-wrap [overflow-wrap:anywhere]"
+          >
+            {content}
+          </div>
+        ) : (
+          renderedContent
+        )}
+        {import.meta.env.MODE !== 'transcript' &&
+          isRecap &&
+          data instanceof ManualRecap && <ManualRecapDetails recap={data} />}
         {showRetryHint && onRetryClick && (
           <div className={styles.retryHint}>
             <button

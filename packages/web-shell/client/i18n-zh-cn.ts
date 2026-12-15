@@ -3463,6 +3463,23 @@ export const ZH: Messages = {
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'recap.unavailable': '暂无可用摘要。',
+        'recap.modelUnavailable': '摘要模型暂不可用。',
+        'recap.cancelled': '已取消生成摘要。',
+        'recap.goal': '目标（请求摘录）',
+        'recap.done': '已完成',
+        'recap.blocked': '阻塞',
+        'recap.next': '下一步',
+        'recap.unknown': '未知',
+        'recap.request': '定位请求',
+        'recap.answer': '定位回复',
+        'recap.draft': '将下一步填入草稿',
+        'recap.sourceMissing': '来源已不可用，请重新运行 /recap。',
+        'recap.draftBlocked': '草稿未改动。请核对来源，并使用空白消息输入框。',
+      }),
   'rewind.action': '回退',
   'rewind.confirm': '确认回退',
   'rewind.empty': '当前会话没有可回退的快照。',

@@ -3637,6 +3637,24 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'recap.unavailable': 'No recap available.',
+        'recap.modelUnavailable': 'The recap model is unavailable.',
+        'recap.cancelled': 'Recap cancelled.',
+        'recap.goal': 'Goal (request)',
+        'recap.done': 'Completed',
+        'recap.blocked': 'Blockers',
+        'recap.next': 'Next step',
+        'recap.unknown': 'Unknown',
+        'recap.request': 'Show request',
+        'recap.answer': 'Show answer',
+        'recap.draft': 'Draft next step',
+        'recap.sourceMissing': 'Source no longer available. Run /recap again.',
+        'recap.draftBlocked':
+          'Draft unchanged. Check the source and use an empty message box.',
+      }),
   'rewind.action': 'Rewind',
   'rewind.confirm': 'Confirm rewind',
   'rewind.empty': 'No rewind snapshots are available for this session.',

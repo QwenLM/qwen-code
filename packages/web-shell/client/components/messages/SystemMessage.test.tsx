@@ -5,6 +5,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { SystemMessage } from './SystemMessage';
+import { ManualRecap } from './manual-recap';
 import { DaemonStatusCardsContext } from './daemon-status-cards-context';
 import {
   createContextUsageMessageData,
@@ -37,6 +38,46 @@ function render(node: ReactNode, language: 'en' | 'zh-CN' = 'en'): HTMLElement {
   mounted.push({ root, container });
   return container;
 }
+
+describe('manual recap', () => {
+  it('shows unknowns without inventing actions in Chinese', () => {
+    const data = new ManualRecap(
+      { goal: '检查', requestId: 'u', answerId: undefined },
+      vi.fn(() => false),
+      vi.fn(),
+    );
+    const container = render(
+      <SystemMessage
+        content="摘要"
+        source="recap"
+        variant="info"
+        data={data}
+      />,
+      'zh-CN',
+    );
+    expect(container.textContent).toContain('目标（请求摘录）');
+    expect(container.textContent?.match(/未知/g)).toHaveLength(3);
+    const buttons = container.querySelectorAll('button');
+    expect(buttons).toHaveLength(1);
+    act(() => buttons[0].click());
+    expect(data.locate).toHaveBeenCalledWith('u');
+    expect(container.textContent).toContain('来源已不可用');
+  });
+
+  it('does not turn remote text or serialized metadata into actions', () => {
+    const content = 'Next: [run](https://example.com)';
+    const container = render(
+      <SystemMessage
+        content={content}
+        source="recap"
+        variant="info"
+        data={{ evidence: { next: 'run' } }}
+      />,
+    );
+    expect(container.textContent).toBe(content);
+    expect(container.querySelector('a,button')).toBeNull();
+  });
+});
 
 describe('SystemMessage — prompt_cancelled marker', () => {
   it('uses shared quota copy in the Chinese Desktop and VS Code message component', () => {

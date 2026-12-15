@@ -429,6 +429,13 @@ import {
 } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
 import { AutoRecapHint } from './components/composer/AutoRecapHint';
+import {
+  fillRecapDraft,
+  hasRecapSource,
+  ManualRecap,
+  recapEvidence,
+  recapFailureKey,
+} from './components/messages/manual-recap';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import {
   CollapsedComposerBar,
@@ -15941,6 +15948,7 @@ export function App({
     currentSessionIdRef.current = connection.sessionId;
     btwAbortControllerRef.current?.abort();
     btwAbortControllerRef.current = null;
+    recapRequestRef.current += 1;
     setRecapMessage(null);
     setBtwMessage(null);
     closeTasksPanel();
@@ -15964,32 +15972,6 @@ export function App({
 
   const recapRequestRef = useRef(0);
 
-  const showRecapMessage = useCallback(
-    (
-      requestId: number,
-      content: string,
-      anchor: {
-        messageId: string;
-        anchorAfterId?: string;
-        anchorIndex: number;
-      },
-    ) => {
-      if (requestId !== recapRequestRef.current) return;
-      setRecapMessage({
-        anchorAfterId: anchor.anchorAfterId,
-        anchorIndex: anchor.anchorIndex,
-        message: {
-          id: anchor.messageId,
-          role: 'system',
-          content,
-          variant: 'info',
-          source: 'recap',
-        },
-      });
-    },
-    [],
-  );
-
   const runVisibleRecap = useCallback(() => {
     if (sessionWriteBlocked) return;
     if (!requireActiveSessionForLocalCommand()) return;
@@ -15997,42 +15979,68 @@ export function App({
     recapRequestRef.current += 1;
     const requestId = recapRequestRef.current;
     const messageId = `local-recap-${nextRecapMessageIdRef.current++}`;
-    const currentMessages = messagesRef.current;
-    const anchor = {
-      messageId,
-      anchorIndex: currentMessages.length,
-      anchorAfterId: currentMessages.at(-1)?.id,
-    };
+    const anchorIndex = messagesRef.current.length;
+    const anchorAfterId = messagesRef.current.at(-1)?.id;
+    const evidence = recapEvidence(messagesRef.current);
     const sessionId = connection.sessionId;
     const workspaceCwd = connection.workspaceCwd;
-    showRecapMessage(
-      requestId,
-      `※ ${t('recap.label')}: ${t('recap.loading')}`,
-      anchor,
-    );
+    const current = () =>
+      requestId === recapRequestRef.current &&
+      connectionRef.current.sessionId === sessionId &&
+      connectionRef.current.workspaceCwd === workspaceCwd;
+    const show = (content: string, data?: ManualRecap) => {
+      if (!current()) return;
+      setRecapMessage({
+        anchorIndex,
+        anchorAfterId,
+        message: {
+          id: messageId,
+          role: 'system',
+          content,
+          variant: 'info',
+          source: 'recap',
+          data,
+        },
+      });
+    };
+    show(`※ ${t('recap.label')}: ${t('recap.loading')}`);
     sessionActions.recapSession().then(
       (result) => {
-        if (
-          currentSessionIdRef.current !== sessionId ||
-          connectionRef.current.workspaceCwd !== workspaceCwd
-        )
+        if (!current()) return;
+        if (result.sessionId !== sessionId) {
+          show(t('recap.unavailable'));
           return;
-        showRecapMessage(
-          requestId,
-          result.recap
-            ? `※ ${t('recap.label')}: ${result.recap}`
-            : t('recap.empty'),
-          anchor,
-        );
+        }
+        if (!result.recap?.trim()) {
+          show(
+            t(
+              recapFailureKey('outcome' in result ? result.outcome : undefined),
+            ),
+          );
+          return;
+        }
+        const valid = (id: string) =>
+          current() &&
+          !!evidence &&
+          hasRecapSource(messagesRef.current, evidence, id);
+        const data =
+          evidence &&
+          new ManualRecap(
+            evidence,
+            (id) => valid(id) && !!messageListRef.current?.scrollToMessage(id),
+            () =>
+              !!evidence.answerId &&
+              valid(evidence.answerId) &&
+              !sessionWriteBlockedRef.current &&
+              !promptPreparationOwnerRef.current &&
+              !!evidence.next &&
+              fillRecapDraft(editorRef.current, evidence.next),
+          );
+        show(`※ ${t('recap.label')}: ${result.recap}`, data);
       },
       (error: unknown) => {
-        if (
-          currentSessionIdRef.current !== sessionId ||
-          connectionRef.current.workspaceCwd !== workspaceCwd
-        )
-          return;
-        // A stale failure must not clear a newer recap.
-        if (requestId === recapRequestRef.current) setRecapMessage(null);
+        if (!current()) return;
+        show(t(isAbortError(error) ? 'recap.cancelled' : 'recap.failed'));
         if (!isAbortError(error) && !isAlreadyDispatched(error)) {
           console.warn('[web-shell] unhandled recap failure', error);
         }
@@ -16045,7 +16053,6 @@ export function App({
     requireActiveSessionForLocalCommand,
     sessionWriteBlocked,
     sessionActions,
-    showRecapMessage,
     t,
   ]);
 
