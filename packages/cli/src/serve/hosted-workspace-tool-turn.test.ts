@@ -389,6 +389,7 @@ afterEach(async () => {
   enablement.monitorRun = true;
   await turn?.close();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   // A Session whose writes stopped cannot record its own close.
   if (expectWritesStopped)
     await expect(session.close()).rejects.toThrow(/writes stopped/);
@@ -13547,6 +13548,33 @@ it('admits a background Shell through its child_run orchestrator and lands the d
     manifestRef: null,
   });
   expect(savedOutcome['envelope']).toEqual(detached);
+});
+
+it('does not renew a settled Shell grant while its receipt is pending', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { call, parts } = backgroundCall();
+  const rig = backgroundTurnRig({
+    executionStatus: 'success',
+    responseParts: [{ text: 'started' }],
+    capture: {
+      captureStatus: 'detached',
+      captureReason: null,
+      manifest: null,
+      previewTruncated: false,
+      deliveryStatus: 'pending',
+    },
+  });
+  let release!: () => void;
+  broker.acknowledgeV3.mockImplementation(
+    () => new Promise<void>((resolve) => (release = resolve)),
+  );
+  const signal = new AbortController().signal;
+  const pending = rig.turn.execute([call], parts, 'model', signal);
+  await vi.waitFor(() => expect(broker.acknowledgeV3).toHaveBeenCalled());
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(rig.order).not.toContain('renew');
+  release();
+  await pending;
 });
 
 it('registers the Session capture lane for a background turn in publication mode', async () => {

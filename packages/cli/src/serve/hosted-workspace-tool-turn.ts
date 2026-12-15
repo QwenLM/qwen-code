@@ -5494,6 +5494,7 @@ export class HostedWorkspaceToolTurn {
         modelCallId: string;
         captureId: string;
         originalBinding?: ToolPublicationBinding;
+        settled?: boolean;
       }
     >();
     let renewTimer: NodeJS.Timeout | undefined;
@@ -6168,19 +6169,34 @@ export class HostedWorkspaceToolTurn {
         renewGrants = () =>
           (renewInFlight ??= (async () => {
             const writer = await this.publication!.owner.owner();
+            let firstError: unknown;
             for (const saved of shellBindings.values()) {
-              await this.publication!.owner.request(
-                '/grants',
-                {
-                  publication: 'managed-tool-publication/1',
-                  operation: 'renew',
-                  sessionKey: key,
-                  owner: writer,
-                  publicationId: saved.publicationId,
-                },
-                saved.publicationToken,
-              );
+              if (saved.settled) continue;
+              try {
+                await this.publication!.owner.request(
+                  '/grants',
+                  {
+                    publication: 'managed-tool-publication/1',
+                    operation: 'renew',
+                    sessionKey: key,
+                    owner: writer,
+                    publicationId: saved.publicationId,
+                  },
+                  saved.publicationToken,
+                );
+              } catch (cause) {
+                if (
+                  cause instanceof ManagedSessionStoreHttpError &&
+                  cause.status === 400 &&
+                  cause.remoteCode === 'invalid_request'
+                ) {
+                  saved.settled = true;
+                  continue;
+                }
+                firstError ??= cause;
+              }
             }
+            if (firstError !== undefined) throw firstError;
             lastGrantRenewedAt = Date.now();
           })().finally(() => {
             renewInFlight = null;
@@ -6638,6 +6654,7 @@ export class HostedWorkspaceToolTurn {
         modelCallId: string;
         captureId: string;
         originalBinding?: ToolPublicationBinding;
+        settled?: boolean;
       }
     >,
     renewGrants: (() => Promise<void>) | undefined,
@@ -7120,6 +7137,7 @@ export class HostedWorkspaceToolTurn {
           throw new Error('Finished publication binding changed.');
         result = parseToolResultEnvelope(finished['result']);
       }
+      saved.settled = true;
       if (request.monitoring) {
         responses.push(
           ...(await this.acceptMonitor(
