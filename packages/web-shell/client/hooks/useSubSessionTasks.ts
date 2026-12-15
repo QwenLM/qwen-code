@@ -1,14 +1,29 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSubSessionTaskStatus,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import {
   useActions,
   useDaemonSessionOwnerGuard,
+  useWorkspace,
   useWorkspaceEventSignals,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { SESSION_SUB_SESSION_SEND_FEATURE } from '../constants/sessions';
+import { useI18n } from '../i18n';
+import { useWebShellPortalRoot } from '../portalRoot';
+import { requestToast } from '../components/ToastHost';
+import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
 
 // The daemon pushes a change event; this only backs it up if one is missed.
 const RUNNING_POLL_INTERVAL_MS = 10_000;
+const EMPTY_SUMMARIES: ReadonlyMap<string, DaemonSessionSummary> = new Map();
 
 /**
  * The launches this session made that the daemon lists for it: a person's
@@ -81,9 +96,10 @@ function useSubSessionTasks(
 
 /**
  * The environment panel's whole sub-session surface: the launches to list, the
- * workspace their locations are compared against, and the row opener. A row
- * preserves the panel across an initial right-panel open only once a local or
- * resolved remote launch actually opens a tab for the same session.
+ * workspace their locations are compared against, fleet catalog enrichment,
+ * inline stop control, banner props, and the row opener. A row preserves the
+ * panel across an initial right-panel open only once a local or resolved
+ * remote launch actually opens a tab for the same session.
  */
 export function useEnvironmentSubSessions(deps: {
   connection: {
@@ -107,7 +123,28 @@ export function useEnvironmentSubSessions(deps: {
     toggle: boolean,
     options: { beforeOpen: () => void },
   ) => void;
+  setEnvironmentPanelOpen?: (open: boolean) => void;
+  persistEnvironmentPanelOpen?: (open: boolean) => void;
 }) {
+  const workspace = useWorkspace();
+  const client = workspace?.client;
+  const { t } = useI18n();
+  const toastScope = useWebShellPortalRoot();
+  const [cancelRefreshNonce, setCancelRefreshNonce] = useState(0);
+  const [catalogSummaries, setCatalogSummaries] =
+    useState<ReadonlyMap<string, DaemonSessionSummary>>(EMPTY_SUMMARIES);
+  const [cancellingIds, setCancellingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const cancellingRef = useRef(new Set<string>());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const {
     connection,
     refreshKey,
@@ -119,6 +156,8 @@ export function useEnvironmentSubSessions(deps: {
     preserveEnvironmentPanelRef,
     openLocal,
     openRemote,
+    setEnvironmentPanelOpen,
+    persistEnvironmentPanelOpen,
   } = deps;
   const tasks = useSubSessionTasks(
     connection.sessionId,
@@ -126,9 +165,11 @@ export function useEnvironmentSubSessions(deps: {
       connection.capabilities?.features.includes(
         SESSION_SUB_SESSION_SEND_FEATURE,
       ) === true,
-    refreshKey,
+    refreshKey + cancelRefreshNonce,
     lockedWorkspaceCwd,
   );
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
   const onOpenSubSession = useCallback(
     (task: DaemonSessionSubSessionTaskStatus) => {
       const preserveIfEnvOpen = () => {
@@ -156,15 +197,148 @@ export function useEnvironmentSubSessions(deps: {
       preserveEnvironmentPanelRef,
     ],
   );
+
+  const localWorkspaceCwdsKey = useMemo(() => {
+    const cwds = new Set<string>();
+    for (const task of tasks) {
+      if (!task.daemonLink && task.workspaceCwd) cwds.add(task.workspaceCwd);
+    }
+    return JSON.stringify([...cwds].sort());
+  }, [tasks]);
+
+  const readSummaries = useCallback(() => {
+    if (!client) {
+      setCatalogSummaries(EMPTY_SUMMARIES);
+      return;
+    }
+    const store = getSessionCatalogStore(client);
+    if (typeof store.peekSessionSummary !== 'function') {
+      setCatalogSummaries(EMPTY_SUMMARIES);
+      return;
+    }
+    const map = new Map<string, DaemonSessionSummary>();
+    for (const task of tasksRef.current) {
+      if (task.daemonLink) continue;
+      const summary = store.peekSessionSummary(
+        task.sessionId,
+        task.workspaceCwd || workspaceCwd,
+      );
+      if (summary) map.set(task.sessionId, summary);
+    }
+    setCatalogSummaries((prev) => {
+      if (map.size === 0) {
+        return prev.size === 0 ? prev : EMPTY_SUMMARIES;
+      }
+      if (prev.size === map.size) {
+        let unchanged = true;
+        for (const [sessionId, summary] of map) {
+          if (prev.get(sessionId) !== summary) {
+            unchanged = false;
+            break;
+          }
+        }
+        if (unchanged) return prev;
+      }
+      return map;
+    });
+  }, [client, workspaceCwd]);
+
+  useEffect(() => {
+    readSummaries();
+  }, [readSummaries, tasks]);
+
+  useEffect(() => {
+    if (!client) return;
+    const cwds = JSON.parse(localWorkspaceCwdsKey) as string[];
+    if (cwds.length === 0) return;
+    const store = getSessionCatalogStore(client);
+    if (typeof store.subscribeWorkspacePages !== 'function') return;
+    const unsubs = cwds.map((cwd) =>
+      store.subscribeWorkspacePages(cwd, readSummaries),
+    );
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [client, localWorkspaceCwdsKey, readSummaries]);
+
+  const cancelSubSession = useCallback(
+    async (task: DaemonSessionSubSessionTaskStatus) => {
+      if (
+        task.daemonLink ||
+        !client ||
+        typeof client.cancel !== 'function' ||
+        cancellingRef.current.has(task.sessionId)
+      ) {
+        return;
+      }
+      cancellingRef.current.add(task.sessionId);
+      setCancellingIds(new Set(cancellingRef.current));
+      try {
+        await client.cancel(task.sessionId, undefined, {
+          cancelReason: 'user',
+        });
+        if (mountedRef.current) setCancelRefreshNonce((n) => n + 1);
+      } catch {
+        if (mountedRef.current) {
+          requestToast('error', t('subSessionFleet.stopFailed'), toastScope);
+        }
+      } finally {
+        cancellingRef.current.delete(task.sessionId);
+        if (mountedRef.current) {
+          setCancellingIds(new Set(cancellingRef.current));
+        }
+      }
+    },
+    [client, t, toastScope],
+  );
+
+  const onCancelSubSession =
+    client && typeof client.cancel === 'function'
+      ? cancelSubSession
+      : undefined;
+
+  const onOpenPanel = useMemo(
+    () =>
+      setEnvironmentPanelOpen
+        ? () => {
+            persistEnvironmentPanelOpen?.(true);
+            setEnvironmentPanelOpen(true);
+          }
+        : undefined,
+    [persistEnvironmentPanelOpen, setEnvironmentPanelOpen],
+  );
+
   return useMemo(
     () => ({
       tasks,
       props: {
         subSessions: tasks,
         subSessionWorkspaceCwd: workspaceCwd,
+        subSessionCatalogSummaries: catalogSummaries,
         onOpenSubSession,
+        onCancelSubSession,
+        cancellingSubSessionIds: cancellingIds,
+      },
+      banner: {
+        sessionKey: connection.sessionId,
+        subSessions: tasks,
+        baseWorkspaceCwd: workspaceCwd,
+        catalogSummaries,
+        onOpenSubSession,
+        onCancelSubSession,
+        cancellingSubSessionIds: cancellingIds,
+        onOpenPanel,
       },
     }),
-    [onOpenSubSession, tasks, workspaceCwd],
+    [
+      cancellingIds,
+      catalogSummaries,
+      connection.sessionId,
+      onCancelSubSession,
+      onOpenPanel,
+      onOpenSubSession,
+      tasks,
+      workspaceCwd,
+    ],
   );
 }
