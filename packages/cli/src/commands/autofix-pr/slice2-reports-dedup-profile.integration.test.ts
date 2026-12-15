@@ -773,5 +773,51 @@ describe.skipIf(process.platform === 'win32')(
         ),
       ).toEqual([]);
     });
+
+    it('passes operator trustedBotReportMarkers from settings.json through runGate', async () => {
+      writeFileSync(
+        join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          autofixPr: { trustedBotReportMarkers: ['<!-- acme-gate-verify'] },
+        }),
+        'utf8',
+      );
+      await cli('prepare', '7', '--repo', 'o/r', '--host', 'ghe.example.com');
+      updateWorld((w) => {
+        w['comments'] = [
+          {
+            id: 'IC_acme_custom',
+            databaseId: 150,
+            author: 'acme-bot[bot]',
+            authorType: 'Bot',
+            authorAssociation: 'NONE',
+            body: '<!-- acme-gate-verify -->\n## Findings\n- FAIL: custom gate report',
+            updatedAt: '2026-12-15T01:05:00Z',
+          },
+        ];
+        (w['pr'] as Record<string, unknown>)['updatedAt'] =
+          '2026-12-15T01:05:00Z';
+      });
+      const wake = await cli(
+        'snapshot',
+        '7',
+        '--gate',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+      );
+      expect(wake).toHaveLength(1);
+      expect(wake[0]).toMatchObject({
+        action: 'fix',
+        events: [
+          expect.objectContaining({
+            type: 'issue_comment',
+            id: 'IC_acme_custom',
+            trust: 'bot',
+          }),
+        ],
+      });
+    });
   },
 );

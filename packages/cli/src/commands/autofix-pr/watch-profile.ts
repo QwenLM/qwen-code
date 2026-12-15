@@ -87,8 +87,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Sanitize default instructions identically to `schedule.ts` (`readInstructions`)
- * so values persisted into `state.watch.instructions` always pass `stateDefect`.
+ * Strip control/format characters, collapse whitespace to one line, and
+ * silently truncate to `<= MAX_INSTRUCTIONS_CHARS` so default instructions
+ * persisted into `state.watch.instructions` always pass `stateDefect` (unlike
+ * `schedule.ts` `readInstructions`, which throws on over-length explicit files).
  */
 export function sanitizeDefaultInstructions(raw: string): string {
   const cleaned = raw

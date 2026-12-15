@@ -78,10 +78,26 @@ describe('needsHumanKey & extractNeedsHumanCheckName', () => {
         `Unit Tests (Linux, shard 1/2)@${SHA1}@#42: failed`,
       ),
     ).toBe('unit tests (linux, shard 1/2)');
-    const known = new Set(['lint & static', 'test']);
+    const known = new Set(['lint & static', 'test', 'lint: eslint', 'build']);
     expect(
       extractNeedsHumanCheckName('Lint & Static: runner image issue', known),
     ).toBe('lint & static');
+    expect(
+      extractNeedsHumanCheckName(`lint: eslint@${SHA1}@1 failed`, known),
+    ).toBe('lint: eslint');
+    expect(
+      extractNeedsHumanCheckName(
+        `Re-run requested: lint: eslint@${SHA1}@1`,
+        known,
+      ),
+    ).toBe('lint: eslint');
+    expect(
+      extractNeedsHumanCheckName('lint: eslint: runner image issue', known),
+    ).toBe('lint: eslint');
+    // Word-boundary guard: `mybuild` must not match known check `build`.
+    expect(extractNeedsHumanCheckName(`mybuild@${SHA1}@1 failed`, known)).toBe(
+      'mybuild',
+    );
     expect(
       extractNeedsHumanCheckName('Waiting on `Test` after re-run', known),
     ).toBe('test');
@@ -527,5 +543,74 @@ describe('pruneNeedsHuman & pruneNeedsHumanIfChanged', () => {
       },
     ];
     expect(pruneNeedsHuman(items, ctx)).toEqual([]);
+  });
+
+  it('keeps a failing colon-named check escalation across pushes and prunes it once green', () => {
+    const failingPr = basePr({
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid: SHA2,
+              statusCheckRollup: {
+                contexts: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [
+                    {
+                      __typename: 'CheckRun',
+                      name: 'lint: eslint',
+                      status: 'COMPLETED',
+                      conclusion: 'FAILURE',
+                      databaseId: 601,
+                    },
+                  ],
+                },
+              },
+              status: null,
+            },
+          },
+        ],
+      },
+    });
+    const failingCtx = buildNeedsHumanPruneContext(failingPr, {
+      lastKnownHeadSha: SHA2,
+      pushedShas: [SHA2],
+    });
+    const items: NeedsHumanItem[] = [
+      { sha: SHA1, at: 't1', text: `lint: eslint@${SHA1}@1 failed` },
+    ];
+    expect(pruneNeedsHuman(items, failingCtx)).toEqual(items);
+
+    const passingPr = basePr({
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid: SHA2,
+              statusCheckRollup: {
+                contexts: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [
+                    {
+                      __typename: 'CheckRun',
+                      name: 'lint: eslint',
+                      status: 'COMPLETED',
+                      conclusion: 'SUCCESS',
+                      databaseId: 602,
+                    },
+                  ],
+                },
+              },
+              status: null,
+            },
+          },
+        ],
+      },
+    });
+    const passingCtx = buildNeedsHumanPruneContext(passingPr, {
+      lastKnownHeadSha: SHA2,
+      pushedShas: [SHA2],
+    });
+    expect(pruneNeedsHuman(items, passingCtx)).toEqual([]);
   });
 });

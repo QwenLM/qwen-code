@@ -16,6 +16,7 @@ const REVIEW_COMMENT_ID_RE = /\b(PRRC_[A-Za-z0-9_-]+)\b/;
 const ISSUE_COMMENT_ID_RE = /\b(IC_[A-Za-z0-9_-]+)\b/;
 const REVIEW_ID_RE = /\b(PRR_[A-Za-z0-9_-]+)\b/;
 const DISCUSSION_ID_RE = /#discussion_r(\d+)\b/;
+const ATTEMPT_AT_SHA_RE = /@([0-9a-f]{40,64})@([^\s:;,)`"']+)/i;
 const CHECK_ATTEMPT_KEY_RE =
   /(?:^|[\s`(["'])([^@\r\n`"'[\]:]+?)@([0-9a-f]{40,64})@([^\s:;,)`"']+)/i;
 const CONFLICT_RE = /(?:^|\b)(?:merge[\s-]+)?conflict\b/i;
@@ -112,27 +113,66 @@ function matchCheckAttemptKey(text: string): RegExpExecArray | null {
   return CHECK_ATTEMPT_KEY_RE.exec(text);
 }
 
+function isCheckBoundaryBefore(text: string, idx: number): boolean {
+  if (idx === 0) return true;
+  const prev = text[idx - 1];
+  return prev !== undefined && /[\s`(["']/.test(prev);
+}
+
 /**
  * Extract a check name referenced by a `needsHuman` item when present:
- * either an explicit `<check>@<sha>@<attempt>` key or a `<CheckName>:` prefix
- * matching a known check name on the PR.
+ * either an explicit `<check>@<sha>@<attempt>` key (preferring the longest
+ * known check name ending at the `@<sha>@` boundary so colon-bearing names
+ * like `lint: eslint` match cleanly) or a `<CheckName>:` prefix matching a
+ * known check name on the PR.
  */
 export function extractNeedsHumanCheckName(
   text: string,
   knownCheckNames?: ReadonlySet<string>,
 ): string | null {
+  const shaMatch = ATTEMPT_AT_SHA_RE.exec(text);
+  if (shaMatch && knownCheckNames && knownCheckNames.size > 0) {
+    const normalizedBefore = text
+      .slice(0, shaMatch.index)
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
+    let best: string | null = null;
+    for (const name of knownCheckNames) {
+      const startIdx = normalizedBefore.length - name.length;
+      if (
+        startIdx >= 0 &&
+        normalizedBefore.endsWith(name) &&
+        isCheckBoundaryBefore(normalizedBefore, startIdx) &&
+        (best === null || name.length > best.length)
+      ) {
+        best = name;
+      }
+    }
+    if (best !== null) return best;
+  }
+
   const attemptMatch = matchCheckAttemptKey(text);
   if (attemptMatch) {
     return normalizeCheckName(attemptMatch[1]);
   }
   if (!knownCheckNames || knownCheckNames.size === 0) return null;
-  const colonIdx = text.indexOf(':');
-  if (colonIdx > 0) {
-    const prefix = normalizeCheckName(
-      text.slice(0, colonIdx).replace(/^`|`$/g, ''),
-    );
-    if (knownCheckNames.has(prefix)) return prefix;
+
+  const normalizedLeading = text
+    .replace(/^\s*`?/, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  let bestPrefix: string | null = null;
+  for (const name of knownCheckNames) {
+    if (
+      (normalizedLeading.startsWith(`${name}:`) ||
+        normalizedLeading.startsWith(`${name}\`:`)) &&
+      (bestPrefix === null || name.length > bestPrefix.length)
+    ) {
+      bestPrefix = name;
+    }
   }
+  if (bestPrefix !== null) return bestPrefix;
+
   for (const match of text.matchAll(/`([^`]{2,120})`/g)) {
     const candidate = normalizeCheckName(match[1]);
     if (knownCheckNames.has(candidate)) return candidate;
@@ -476,7 +516,7 @@ export function pruneNeedsHuman(
     // 4. Superseded by a newer pushed fix head (not pinned to an open thread or
     //    active check above). Without check data a check-linked entry is kept:
     //    its failure is not disproved.
-    const checkLinked = matchCheckAttemptKey(item.text) !== null;
+    const checkLinked = checkName !== null || ATTEMPT_AT_SHA_RE.test(item.text);
     if (
       item.sha !== ctx.headSha &&
       pushedCurrentHead &&
