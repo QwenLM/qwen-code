@@ -71,6 +71,36 @@
             }
           }
         },
+        "cleanup": {
+          "description": "Automatic background cleanup for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies. Re-read on every pass, so changes take effect without restarting the daemon.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Run periodic safe cleanup in qwen serve (expired tool-result payloads, unreferenced managed npm update versions, and stale clean agent worktrees). Session-scoped sweeps such as file-history, debug logs, subagents, and empty project directories belong to the daemon housekeeping engine and are not controlled by this key.",
+              "type": "boolean",
+              "default": true
+            },
+            "intervalHours": {
+              "description": "Hours between scheduled daemon cleanup passes, measured from the previous pass completion. An integer from 1 through 596 — the largest whole hour below the Node 32-bit timer maximum; invalid values fall back to the default.",
+              "type": "integer",
+              "default": 6,
+              "minimum": 1,
+              "maximum": 596
+            },
+            "keepUpdateVersions": {
+              "description": "Number of newest managed npm update versions to retain per launcher, in addition to the active version, the pinned running version, versions held by a live cross-process lease, and versions modified within the last 24 hours.",
+              "type": "integer",
+              "default": 2,
+              "minimum": 1
+            },
+            "staleAgentWorktreeDays": {
+              "description": "Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon. Dirty or unmerged worktrees and registered workspace roots are always preserved.",
+              "type": "integer",
+              "default": 7,
+              "minimum": 1
+            }
+          }
+        },
         "oauth": {
           "description": "Built-in third-party OAuth (GitHub and standard OIDC) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
           "type": "object",
