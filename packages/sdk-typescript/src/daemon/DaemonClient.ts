@@ -29,9 +29,13 @@ import type {
   DaemonSessionTitleSuggestionResult,
 } from './titleSuggestionTypes.js';
 import {
+  dismissWorkspaceSessionPrReview as dismissPrReview,
   isDaemonSessionPrInfo,
+  listWorkspaceSessionPrBlockingReviews as listPrBlockingReviews,
   refreshWorkspaceSessionPr as refreshPr,
   updateWorkspaceSessionMetadata,
+  updateWorkspaceSessionPrBranch as updatePrBranch,
+  type DaemonSessionPrArgs,
 } from './session-pr.js';
 import {
   buildSessionArtifactsPath,
@@ -48,6 +52,7 @@ import {
   type DaemonSessionTasksOptions,
 } from './query-suffixes.js';
 import type { DaemonStatusRequestOptions } from './query-suffixes.js';
+import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 import {
@@ -1648,17 +1653,30 @@ export class DaemonClient {
    * window (default ~6 months, server-clamped to 1..366).
    */
   async usageDashboard(
-    opts: { range?: DaemonUsageRange; heatmapDays?: number } = {},
+    opts: {
+      range?: DaemonUsageRange;
+      heatmapDays?: number;
+      refresh?: boolean;
+      timeoutMs?: number;
+    } = {},
   ): Promise<DaemonUsageDashboard> {
     const params = new URLSearchParams();
     if (opts.range !== undefined) params.set('range', opts.range);
     if (opts.heatmapDays !== undefined) {
       params.set('heatmapDays', String(opts.heatmapDays));
     }
+    if (opts.refresh) params.set('refresh', '1');
     const query = params.toString();
+    const timeoutOpt =
+      opts.timeoutMs !== undefined
+        ? { timeoutMs: opts.timeoutMs }
+        : this.hasExplicitFetchTimeout
+          ? {}
+          : { timeoutMs: 60_000 };
     return await this.jsonRequest<DaemonUsageDashboard>(
       `/usage/dashboard${query ? `?${query}` : ''}`,
       'GET /usage/dashboard',
+      timeoutOpt,
     );
   }
 
@@ -4618,9 +4636,14 @@ export class DaemonClient {
     sessionId: string,
     taskId: string,
     clientId?: string,
+    options?: DaemonSessionTaskRuntimeOptions,
   ): Promise<DaemonSessionTaskRuntimeStatus> {
+    const query =
+      options?.tailBytes !== undefined
+        ? `?tailBytes=${encodeURIComponent(String(options.tailBytes))}`
+        : '';
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks/${urlEncode(taskId)}/runtime`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks/${urlEncode(taskId)}/runtime${query}`,
       { headers: this.headers({}, clientId) },
       async (res) => {
         if (!res.ok) {
@@ -10260,6 +10283,20 @@ export class WorkspaceDaemonClient {
 
   refreshSessionPr(...args: [sessionId: string, prNumber: number]) {
     return refreshPr(this.client, this.workspaceSelector, ...args);
+  }
+
+  updateSessionPrBranch(...args: DaemonSessionPrArgs['updateBranch']) {
+    return updatePrBranch(this.client, this.workspaceSelector, ...args);
+  }
+
+  listSessionPrBlockingReviews(
+    ...args: DaemonSessionPrArgs['blockingReviews']
+  ) {
+    return listPrBlockingReviews(this.client, this.workspaceSelector, ...args);
+  }
+
+  dismissSessionPrReview(...args: DaemonSessionPrArgs['dismissReview']) {
+    return dismissPrReview(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {
