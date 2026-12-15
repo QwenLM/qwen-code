@@ -62,6 +62,7 @@ import {
 } from '../../utils/clipboard';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
+import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -1026,6 +1027,7 @@ function DaemonStatusDialogInner({
   const summary = useStatusReport({
     autoLoad: !connectionsOnly,
     detail: 'summary',
+    incrementalMetrics: true,
   });
   const full = useStatusReport({
     autoLoad: !connectionsOnly,
@@ -1651,6 +1653,7 @@ function DaemonStatusDialogInner({
     return (
       <div className={styles.dialog}>
         <RemoteAccessSettingsCard />
+        <OAuthSessionCard />
         {connectionCard}
       </div>
     );
@@ -2317,6 +2320,8 @@ function DaemonStatusDialogInner({
               channelRecoveryState={channelRecoveryState}
               onRestartChannelTarget={handleRestartChannelTarget}
             />
+
+            {security.oauthEnabled === true && <OAuthSessionCard />}
 
             {connectionCard}
           </div>
