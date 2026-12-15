@@ -1,7 +1,10 @@
 .view {
   margin: 0;
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .stats {
@@ -10,7 +13,11 @@
   padding: 3px 8px;
   background: var(--subtle-bg);
   border-bottom: 1px solid var(--border);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
 }
 
 .statAdd {
@@ -48,8 +55,8 @@
   direction: ltr;
   display: flex;
   padding: 0 8px;
-  min-height: 18px;
-  line-height: 18px;
+  min-height: calc(18px * var(--web-shell-font-scale, 1));
+  line-height: 1.5;
 }
 
 .lineAdd {
@@ -71,7 +78,7 @@
 }
 
 .lineNo {
-  width: 36px;
+  width: calc(36px * var(--web-shell-font-scale, 1));
   flex-shrink: 0;
   text-align: right;
   padding-right: 6px;
@@ -81,7 +88,7 @@
 }
 
 .marker {
-  width: 14px;
+  width: calc(14px * var(--web-shell-font-scale, 1));
   flex-shrink: 0;
   user-select: none;
   color: var(--muted-foreground);
