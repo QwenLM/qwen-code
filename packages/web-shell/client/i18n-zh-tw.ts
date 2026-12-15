@@ -22,6 +22,7 @@ import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
@@ -1558,6 +1559,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'markdownTable.closeRowDetailsAria': (v) => `收起第 ${v?.index ?? ''} 行詳情`,
   'markdownTable.detailsHeader': '單行詳情',
   'markdownTable.cellDialogTitle': '當前欄位值',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `當前欄位值 · ${v.column}` : '當前欄位值',
   'markdownTable.copyCell': '複製',
   'markdownTable.close': '關閉',
   'markdownTable.actions': '操作',
@@ -1632,6 +1635,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': '系統提示詞',
   'contextUsage.title': '上下文使用情況',
+  'contextUsage.sampledAt': (v) => `讀取於 ${v?.time}`,
+  'contextUsage.samples': (v) => `最近 ${v?.count} 次讀數`,
+  'contextUsage.beforeCompression': '距自動壓縮還剩',
+  'contextUsage.composition': '估算明細',
+  'contextUsage.ofUsed': '佔已用量',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
@@ -2984,6 +2992,53 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `正在重新整理 PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': '重新整理失敗，仍顯示上一份快照。',
+  'sidebar.sessionPrActionsMenu': 'PR 操作',
+  'sidebar.sessionPrActionsMenuFor': (v) => `PR #${v?.['number'] ?? ''} 操作`,
+  'sidebar.sessionPrUpdateBranch': '更新分支',
+  'sidebar.sessionPrUpdatingBranch': '正在更新…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `更新 PR #${v?.['number'] ?? ''} 分支`,
+  'sidebar.sessionPrUpdateBranchConflictHint': '存在合併衝突，請先在本地解決',
+  'sidebar.sessionPrUpdateBranchSucceeded': '分支已更新。',
+  'sidebar.sessionPrUpdateBranchFailed': '更新分支失敗。',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `確認更新 PR #${v?.['number'] ?? ''} 分支？`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    '在 GitHub 上合併目標分支會觸發新一輪 CI，並可能依儲存庫規則使現有核准失效。',
+  'sidebar.sessionPrUpdateBranchConfirmAction': '確認更新',
+  'sidebar.sessionPrDismissReview': '解除修改要求…',
+  'sidebar.sessionPrDismissReviewMenu': '解除修改要求…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `解除 PR #${v?.['number'] ?? ''} 的修改要求`,
+  'sidebar.sessionPrDismissReviewDesc':
+    '勾選要解除的阻擋審核，並填寫將記錄於 GitHub 上的原因。',
+  'sidebar.sessionPrDismissReviewLoading': '正在載入阻擋審核…',
+  'sidebar.sessionPrDismissReviewLoadFailed': '無法載入阻擋審核。',
+  'sidebar.sessionPrDismissReviewRetry': '重試',
+  'sidebar.sessionPrDismissReviewEmpty':
+    '目前已無處於「需要修改」狀態的阻擋審核。',
+  'sidebar.sessionPrDismissReviewTerminal': '此 PR 已不再處於開啟狀態。',
+  'sidebar.sessionPrDismissReviewTruncated': '僅顯示最近 50 筆意見審核。',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `基於舊提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `基於目前提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `將以 @${v?.['login'] ?? ''} 身分在 GitHub 上執行`,
+  'sidebar.sessionPrDismissReviewReasonLabel': '解除原因',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder': '說明為何解除該修改要求…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': '已在最新提交中修復',
+  'sidebar.sessionPrDismissReviewPresetOutdated': '審核意見已過時',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking': '不再阻擋合併',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    `解除 ${v?.['count'] ?? 0} 筆審核`,
+  'sidebar.sessionPrDismissReviewSubmitting': '正在解除…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    `已解除 ${v?.['count'] ?? 0} 筆修改要求。`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `已解除 ${v?.['dismissed'] ?? 0} 筆，另有 ${v?.['failed'] ?? 0} 筆失敗。`,
+  'sidebar.sessionPrDismissReviewFailed': '解除審核失敗。',
+  'sidebar.sessionPrActionCancel': '取消',
   'sidebar.sessionPrCiPendingCount': (v) => `檢查待完成（${v?.count ?? 0}）`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `${v?.count ?? 0} 則未解決行內留言`,
@@ -3388,6 +3443,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'auth.step.apiKey': 'API Key',
   'auth.step.models': '模型 ID',
   'auth.step.advanced': '高階配置',
+  'auth.format': '介面格式',
+  'auth.optionalAdvanced': '高階配置（選填）',
+  'auth.reviewConfig': '核對配置',
   'auth.protocol.openai': 'OpenAI 相容',
   'auth.protocol.openaiDesc': '標準 OpenAI API 格式（最常用）',
   'auth.protocol.anthropic': 'Anthropic 相容',
@@ -3397,7 +3455,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key 不能為空。',
-  'auth.baseUrlInvalid': 'Base URL 必須以 http:// 或 https:// 開頭。',
+  'auth.baseUrlInvalid':
+    '請輸入不含使用者名稱與密碼的有效 HTTP 或 HTTPS 網址。',
   'auth.baseUrlPrompt': '輸入此協議的 API endpoint。',
   'auth.baseUrlRequired': 'Base URL 不能為空。',
   'auth.documentation': '文件',
@@ -5048,10 +5107,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'welcome.changeModel': '(/model 切換)',
   'welcome.defaultModel': '未知模型',
   'sessionsOverview.current': '當前',
-  'sessionsOverview.empty': '暫無會話',
+  'sessionsOverview.empty': '傳送訊息開始對話，在這裡查看對話狀態。',
+  'changeOverview.emptyUncommitted':
+    '修改工作區檔案後，重新整理即可查看尚未提交的變更。',
   'sessionsOverview.loadFailed': '載入會話失敗',
   'sessionsOverview.loading': '正在載入會話…',
-  'sessionsOverview.noData': '暫無資料',
+  'sessionsOverview.noData': '沒有符合條件的對話',
   'sessionsOverview.openInSplit': '分屏開啟',
   'sessionsOverview.openInSplitHint': '在本視窗內並排顯示選中的會話',
   'sessionsOverview.splitLimit': (v) =>
@@ -5901,11 +5962,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.disabledHint':
     '本地控制未開啟。請在設定中開啟後，配對同一網路下的手機。',
   'localControl.openSettings': '開啟設定',
+  'localControl.guide': '設定 HTTPS 與加入主畫面',
   'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.placeholder': '描述任務，或用 @ 引用檔案',
   'welcome.prompt': '你想構建什麼？',
   'welcome.taskSuggestions': '任務建議',
+  'welcome.explore': '瞭解專案',
+  'welcome.explorePrompt':
+    '請介紹這個專案的用途，指出主要檔案並說明它們的作用。不要修改檔案。',
+  'welcome.run': '如何執行',
+  'welcome.runPrompt':
+    '請查看專案文件和設定，告訴我如何在本機啟動專案。不要執行命令或修改檔案。',
   'welcome.titlePrefix': '歡迎使用',
   'welcome.tipLabel': '提示：',
   'browserNotifications.label': '任務通知',
@@ -7267,6 +7335,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,

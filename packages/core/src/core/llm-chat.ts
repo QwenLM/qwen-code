@@ -73,6 +73,7 @@ import {
   tryRecoverXmlToolCalls,
 } from './xml-tool-call-fallback.js';
 import { parseAndFormatApiError } from '../utils/errorParsing.js';
+import * as rr from './llm-chat-repetitive-recovery.js';
 import {
   getRateLimitErrorDetails,
   getRateLimitRetryDelayMs,
@@ -247,6 +248,7 @@ import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
 import {
   clearApiHistoryDirectoryContext,
   isApiHistoryDirectoryContext,
+  markApiHistoryDeliveredNotificationTurn,
 } from '../utils/api-history-metadata.js';
 
 export { InvalidStreamError };
@@ -746,6 +748,12 @@ export interface LlmChatSendOptions {
   /** Internal identity for the user prompt added to model history. */
   promptId?: string;
   /**
+   * Marks the pushed user entry as an admitted notification turn that was
+   * actually sent to the model, so live recovery does not trim it as a cold
+   * pre-admission notification record.
+   */
+  deliveredNotificationTurn?: boolean;
+  /**
    * The consumer retracts already-delivered output when a retry restarts, so
    * a cut that already delivered content replays the original request instead
    * of asking the model to continue from it. The Hosted Harness sets this:
@@ -802,7 +810,7 @@ export const userContentPushSnapshotKey = Symbol(
   'LlmChat.userContentPushSnapshot',
 );
 
-interface TryCompressOptions {
+interface TryCompressOptions extends rr.RepetitiveCompactionOptions {
   /**
    * Explicit original token count for this attempt, with its provenance.
    * Only a provider-reported count (e.g. `actualTokens` parsed from a
@@ -2512,6 +2520,8 @@ export class LlmChat {
    * post-compression hard-limit guard still rejects the send.
    */
   private hardRescueFailureCount = 0;
+  /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
+  private repetitiveToolCallsRecoveryBlocked = false;
 
   /**
    * Partial-push markers — index of the in-memory `model[partial fc]`
@@ -3137,6 +3147,10 @@ export class LlmChat {
         `originalTokenCount=${originalTokenCount}, ` +
         `estimated=${originalTokenCountIsEstimated}`,
     );
+    const excludeTrailing = rr.shouldExcludeTrailingUserForCompaction(
+      this.history,
+      options,
+    );
     const service = new ChatCompressionService();
     const { newHistory, info } = await service.compress(this, {
       promptId,
@@ -3158,6 +3172,10 @@ export class LlmChat {
       trigger: options?.trigger,
       customInstructions: options?.customInstructions,
       requestPayloadTooLarge: options?.requestPayloadTooLarge,
+      repetitiveToolCalls: options?.repetitiveToolCalls,
+      sourceHistory: excludeTrailing
+        ? extractCuratedHistory(this.curatedBaseHistory().slice(0, -1))
+        : undefined,
       signal,
       restoreRecentFiles: this.compressionObserverOptions?.restoreRecentFiles,
       getExistingTranscriptPath:
@@ -3179,24 +3197,24 @@ export class LlmChat {
     // attribution (#9506).
     this.adoptTokenCountsForRoute(options?.requestRouteKey);
 
+    signal?.throwIfAborted();
     if (info.compressionStatus === CompressionStatus.COMPRESSED && newHistory) {
       // ChatCompressionService owns provenance. Keep a conservative fallback
       // for older/custom implementations that omit the field, but preserve an
       // explicit authoritative `false`.
       info.newTokenCountIsEstimated ??= true;
+      const { committedHistory, recordedHistory } =
+        rr.buildRepetitiveHistoryCommit(newHistory, options, excludeTrailing);
       if (!options?.deferChatCompressionRecord) {
-        // Resume replaces history with this snapshot, so include the pending
-        // question and do not share the live array mutated later in the turn.
         await this.recordCompression({
           info,
-          compressedHistory: options?.pendingUserMessage
-            ? [...newHistory, options.pendingUserMessage]
-            : newHistory,
+          compressedHistory: recordedHistory,
           summaryPrefixLength: info.summaryPrefixLength ?? newHistory.length,
           completedToolCallIds: this.completedToolCallIds,
         });
       }
-      this.setHistory(newHistory, this.completedToolCallIds);
+      this.setHistory(committedHistory, this.completedToolCallIds);
+      this.repetitiveToolCallsRecoveryBlocked = false;
       if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
       this.config.getFileReadCache().clear();
@@ -4117,6 +4135,9 @@ export class LlmChat {
 
         // Compression derives prompt ids before the user content is pushed.
         markApiHistoryPrompt(userContent, options?.promptId);
+        if (options?.deliveredNotificationTurn) {
+          markApiHistoryDeliveredNotificationTurn(userContent);
+        }
         if (exactRoute || (isHardTier && !shouldForceFromHard)) {
           compressionInfo = {
             originalTokenCount: effectiveTokens,
@@ -4728,6 +4749,7 @@ export class LlmChat {
             }
 
             lastError = null;
+            self.repetitiveToolCallsRecoveryBlocked = false;
             // The merge itself now happens inside `processStreamResponse`,
             // which folds the prefix into the parts before it writes either
             // the JSONL record or the history turn (issue #8094). Merging
@@ -4864,6 +4886,10 @@ export class LlmChat {
             const contextOverflow = getContextLengthExceededInfo(retryError);
             const requestPayloadOverflow =
               getRequestPayloadTooLargeInfo(retryError);
+            const repetitiveToolCalls = rr.detectRepetitiveToolCallsRejection(
+              retryError,
+              error instanceof InvalidStreamError || Boolean(toolArgumentStall),
+            );
 
             // HTTP establishment failures already exhausted retryWithBackoff;
             // only server errors raised while reading the stream join replay.
@@ -4888,7 +4914,8 @@ export class LlmChat {
               isRetryableStreamTransportError(classification) ||
               (isRetryableStatuslessUpstreamError(classification) &&
                 !contextOverflow.isExceeded &&
-                !requestPayloadOverflow.isTooLarge);
+                !requestPayloadOverflow.isTooLarge &&
+                !repetitiveToolCalls.isRepetitiveToolCalls);
             // Replay admits one class more than continuation does: a server
             // error raised while reading an established stream (#11634) is
             // worth re-sending from scratch, but is not a cut this branch may
@@ -5119,7 +5146,8 @@ export class LlmChat {
             // status-less upstream failure could be kept out of them.
             if (
               contextOverflow.isExceeded ||
-              requestPayloadOverflow.isTooLarge
+              requestPayloadOverflow.isTooLarge ||
+              repetitiveToolCalls.isRepetitiveToolCalls
             ) {
               // Server-limit fallback for omni media (server-feedback-driven
               // transport guard): a request carrying oss:// media that the
@@ -5194,7 +5222,19 @@ export class LlmChat {
               let attemptedPayloadRecovery = false;
               let reactiveInfo: ChatCompressionInfo | undefined;
               let payloadRecoveryThrew = false;
-              if (!exactRoute && !reactiveCompressionAttempted) {
+              const safeRepetitiveRetry =
+                !streamYieldedContentChunk &&
+                !streamYieldedFunctionCall &&
+                transportContinuationText.trim().length === 0;
+              const canAttemptReactive = rr.canAttemptReactiveCompaction({
+                exactRoute,
+                reactiveCompressionAttempted,
+                isRepetitiveToolCalls:
+                  repetitiveToolCalls.isRepetitiveToolCalls,
+                recoveryBlocked: self.repetitiveToolCallsRecoveryBlocked,
+                safeRepetitiveRetry,
+              });
+              if (canAttemptReactive) {
                 reactiveCompressionAttempted = true;
                 attemptedPayloadRecovery = requestPayloadOverflow.isTooLarge;
                 // Only the provider-reported actual count is authoritative.
@@ -5216,7 +5256,8 @@ export class LlmChat {
                 const reactiveOriginalTokenCount =
                   contextOverflow.actualTokens ??
                   contextOverflow.limitTokens ??
-                  (requestPayloadOverflow.isTooLarge
+                  (requestPayloadOverflow.isTooLarge ||
+                  repetitiveToolCalls.isRepetitiveToolCalls
                     ? estimateContentTokens(
                         self.getHistoryShallow(true),
                         resolveSlimmingConfig(self.config.getChatCompression())
@@ -5224,9 +5265,11 @@ export class LlmChat {
                       )
                     : (cgConfig?.contextWindowSize ?? DEFAULT_TOKEN_LIMIT));
                 debugLogger.warn(
-                  requestPayloadOverflow.isTooLarge
-                    ? 'Request body rejected with HTTP 413; attempting reactive compression.'
-                    : 'Context length exceeded; attempting reactive compression.',
+                  repetitiveToolCalls.isRepetitiveToolCalls
+                    ? 'Provider rejected request for repetitive tool calls; attempting reactive compression.'
+                    : requestPayloadOverflow.isTooLarge
+                      ? 'Request body rejected with HTTP 413; attempting reactive compression.'
+                      : 'Context length exceeded; attempting reactive compression.',
                 );
                 // The failed text stream no longer owns cancellation recording.
                 if (!streamYieldedFunctionCall) {
@@ -5255,6 +5298,11 @@ export class LlmChat {
                       requestRouteKey,
                       trigger: 'auto',
                       requestPayloadTooLarge: requestPayloadOverflow.isTooLarge,
+                      ...rr.buildRepetitiveCompactionOptions(
+                        repetitiveToolCalls.isRepetitiveToolCalls,
+                        currentUserContent,
+                        self.history,
+                      ),
                     },
                   );
 
@@ -5267,51 +5315,28 @@ export class LlmChat {
                     // other retry branches in case a future in-place
                     // tryCompress stops resetting it.
                     self.popPendingPartialAssistantTurn();
-
-                    // Reactive compression replaces the committed user turn.
-                    // Keep its one-shot notice in the rebuilt retry request.
-                    const noticeText = manualPlanExitNoticeText;
-                    if (
-                      noticeText &&
-                      !self.history.some((content) =>
-                        content.parts?.some((part) =>
-                          part.text?.includes(noticeText),
-                        ),
-                      )
-                    ) {
-                      const lastContent = self.history.at(-1);
-                      if (lastContent?.role === 'user') {
-                        lastContent.parts = [
-                          ...(lastContent.parts ?? []),
-                          { text: noticeText },
-                        ];
-                      } else {
-                        self.history.push(
-                          createUserContent([{ text: noticeText }]),
-                        );
-                      }
-                    }
-
-                    // Same one-copy problem for a suppressed hook block: the
-                    // compaction replaced the history entry that held it.
-                    if (options?.suppressedHookContext) {
-                      const lastContent = self.history.at(-1);
-                      const hookContextPart = createUserPromptSubmitContextPart(
-                        options.suppressedHookContext,
-                      );
-                      if (lastContent?.role === 'user') {
-                        lastContent.parts = [
-                          ...(lastContent.parts ?? []),
-                          hookContextPart,
-                        ];
-                      } else {
-                        self.history.push(createUserContent([hookContextPart]));
-                      }
-                    }
+                    rr.restoreReactiveCompressionNotices(
+                      self.history,
+                      manualPlanExitNoticeText,
+                      options?.suppressedHookContext,
+                    );
                     requestContents = self.getRequestHistoryForRoute(
                       currentUserContent,
                       requestModalities,
                     );
+                    if (repetitiveToolCalls.isRepetitiveToolCalls) {
+                      const maxOutputTokens = rr.recompressedRetryOutputTokens(
+                        outputCeiling,
+                        contextWindowForClamp,
+                        promptTokensForClamp,
+                        reactiveInfo,
+                      );
+                      self.lastRequestMaxOutputTokens = maxOutputTokens;
+                      params = {
+                        ...params,
+                        config: { ...params.config, maxOutputTokens },
+                      };
+                    }
                     debugLogger.info(
                       `Reactive compression succeeded: ` +
                         `${reactiveInfo.originalTokenCount} -> ` +
@@ -5435,6 +5460,17 @@ export class LlmChat {
                   }
                   lastError = actionableError;
                 }
+              }
+              if (repetitiveToolCalls.isRepetitiveToolCalls && !exactRoute) {
+                if (safeRepetitiveRetry)
+                  self.repetitiveToolCallsRecoveryBlocked = true;
+                lastError = rr.createRepetitiveRecoveryError(
+                  repetitiveToolCalls,
+                  error,
+                  reactiveInfo,
+                  canAttemptReactive,
+                  safeRepetitiveRetry,
+                );
               }
               break;
             }
@@ -6088,6 +6124,7 @@ export class LlmChat {
                   // Fallback succeeded
                   lastError = null;
                   fallbackSucceeded = true;
+                  self.repetitiveToolCallsRecoveryBlocked = false;
                   availability?.markHealthy(fallbackRouteKey);
                   debugLogger.info(
                     `[FALLBACK] Successfully completed request with ` +
@@ -6932,6 +6969,7 @@ export class LlmChat {
     this.historyReplacementRevision++;
     this.history = [];
     this.completedToolCallIds = [];
+    this.repetitiveToolCallsRecoveryBlocked = false;
     if (!this.isForkedChat) {
       this.config.getToolRegistry()?.clearReviewedDeclarations?.();
     }

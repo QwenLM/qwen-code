@@ -394,7 +394,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // merged-tree measurement. The four dismissal keys remain this PR's only delta
 // in the inlined EN/ZH-CN catalogs; RestartRecoveryPanel code stays outside the
 // document entry and FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_149_997;
+// Merging main 8bc317c6b625 on top of the table readability slice (which adds
+// the 5-locale markdownTable.readability.cellDialogTitle key and the
+// table-value-format module) measures 2,153,787 injected JS bytes on Node
+// 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
+// with the same 713 / 1,713 margins so the hard ceiling clears.
+// Merging main bb2af3d31e61 (#20775/#20346/#20770/#20730/#20074 and the table
+// readability slice) on top of the 41a636d24b95 + dismissal-keys row plus this
+// PR's restart-recovery dismissal keys measures 2,154,158 injected JS bytes on
+// a Node 26.12.1 full workspace build (component CSS 1,981,932), +371 over the
+// 2,153,787 main row above. The four dismissal keys remain this PR's only delta
+// in the inlined EN/ZH-CN catalogs; RestartRecoveryPanel code stays outside the
+// document entry and FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_154_158;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
