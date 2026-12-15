@@ -111,17 +111,20 @@ export function substituteHookVariables(
         typeof hookDef === 'object' &&
         !options?.preserveDisplayFields
       ) {
-        delete (hookDef as Record<string, unknown>)[HOOK_ORIGINAL_VALUES];
+        delete (hookDef as unknown as Record<string, unknown>)[
+          HOOK_ORIGINAL_VALUES
+        ];
       }
       if (!Array.isArray(hookDef.hooks)) continue;
       for (const hook of hookDef.hooks) {
         if (!hook || typeof hook !== 'object') continue;
         if (!options?.preserveDisplayFields) {
-          delete hook.commandForDisplay;
-          delete hook.argsForDisplay;
-          delete (hook as Record<string, unknown>)['urlForDisplay'];
-          delete (hook as Record<string, unknown>)['promptForDisplay'];
-          delete (hook as Record<string, unknown>)[HOOK_ORIGINAL_VALUES];
+          const record = hook as unknown as Record<string, unknown>;
+          delete record['commandForDisplay'];
+          delete record['argsForDisplay'];
+          delete record['urlForDisplay'];
+          delete record['promptForDisplay'];
+          delete record[HOOK_ORIGINAL_VALUES];
         }
         if (hook.type !== 'command' || !hook.command) continue;
         hook.command = hook.command.replace(
