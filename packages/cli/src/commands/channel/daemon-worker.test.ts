@@ -3097,6 +3097,35 @@ describe('runChannelDaemonWorker', () => {
       await handle.close();
     });
 
+    it.each([
+      'worktree_checkout_missing',
+      'worktree_sidecar_missing',
+      'worktree_sidecar_foreign_workspace',
+      'worktree_sidecar_invalid',
+      'worktree_sidecar_path_invalid',
+      'worktree_marker_invalid',
+    ])('maps a %s wake conflict to BoundSessionGoneError', async (code) => {
+      const sdk = createSdk();
+      sdk.DaemonSessionClient.resume.mockRejectedValue({
+        status: 409,
+        body: { code },
+      });
+      sdk.client.requestRest
+        .mockResolvedValueOnce(jsonResponse(404, { code: 'session_not_found' }))
+        .mockResolvedValueOnce(boundSessionResponse());
+
+      const { handle, boundSessions } = await startBoundWorker(sdk);
+
+      // A broken worktree state is not repairable by retrying resume;
+      // treating it as gone lets the worker fall back instead of
+      // dead-lettering the event at the horizon.
+      await expect(
+        boundSessions.deliverPrompt('bound-1', 'x'),
+      ).rejects.toBeInstanceOf(BoundSessionGoneError);
+      expect(sdk.client.requestRest).toHaveBeenCalledTimes(2);
+      await handle.close();
+    });
+
     it('maps a workspace-mismatch wake failure to BoundSessionUnavailableError', async () => {
       const sdk = createSdk();
       sdk.DaemonSessionClient.resume.mockRejectedValue({

@@ -37,6 +37,7 @@ export interface ServeCapabilityDescriptor {
 }
 
 export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
+export const SESSION_PR_ACTIONS_CAPABILITY = 'session_pr_actions' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -631,6 +632,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   extension_git_credentials: { since: 'v1' },
   extension_local_path_install: { since: 'v1' },
   local_extension_atomic_update_v1: { since: 'v1' },
+  // Versioned workspace extension HTTP contract: versioned installs with
+  // workspace-scoped turn-reader isolation, versionKey/versionSlot/sourceDigest
+  // on workspace extension projections, workspace-scoped batch activation,
+  // suppressGlobalFallback on unbind, and POST /extensions/prune.
+  versioned_workspace_extensions: { since: 'v1' },
   // Workspace-qualified, daemon-local persisted transcript paging. The tag is
   // unconditional because the route also serves a trusted single-workspace
   // primary; authorization is evaluated for the selected runtime per request.
@@ -668,6 +674,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // advertise that tag without implementing this route or with PR refresh
   // disabled, so clients must pre-flight `session_pr_refresh` directly.
   session_pr_refresh: { since: 'v1' },
+  // Workspace-qualified GitHub PR actions on a session's bound pull request:
+  // update branch (`POST .../prs/:number/update-branch`), list live blocking
+  // reviews (`GET .../prs/:number/blocking-reviews`), and dismiss a specific
+  // review (`POST .../prs/:number/reviews/:reviewId/dismiss`).
+  session_pr_actions: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },

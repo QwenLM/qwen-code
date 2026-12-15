@@ -28,7 +28,7 @@ interface Group {
   channels: Set<string>;
 }
 
-function canonicalKey(key: string) {
+export function canonicalKey(key: string) {
   return key
     .replace(/^([^/:]+)\.(?=[:/])/, '$1')
     .replace(/^www\.github\.com\//, 'github.com/');
