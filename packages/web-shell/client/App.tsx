@@ -313,6 +313,7 @@ import {
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
 import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
+import { withModelRetry } from './components/TurnModelSwitch';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
 import { GoalEditDialog } from './components/dialogs/GoalEditDialog';
 import { StreamingStatus } from './components/StreamingStatus';
@@ -24337,8 +24338,13 @@ export function App({
     [],
   );
 
+  const recoveryLock = useRef(false);
   const handleRetry = useCallback(() => {
-    if (sessionWriteBlockedRef.current || promptPreparationOwnerRef.current) {
+    if (
+      recoveryLock.current ||
+      sessionWriteBlockedRef.current ||
+      promptPreparationOwnerRef.current
+    ) {
       return;
     }
     if (
@@ -26308,9 +26314,30 @@ export function App({
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
     (collaborationAvailable && agentChatEntry.pending);
+  const recoveryModels =
+    !tailDisabled &&
+    !modelActionBusy &&
+    !hasQueuedPrompts &&
+    !sessionHasActivePrompt &&
+    connected &&
+    streamingState === 'idle' &&
+    !connection.runtimeStopped &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp
+      ? {
+          client: workspace.client,
+          models: availableModels,
+          lock: recoveryLock,
+        }
+      : undefined;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
-      leadingTail: sessionAgentTail,
+      leadingTail: withModelRetry(
+        sessionAgentTail,
+        showCurrentRetryHint ? transcriptSummary.retryableTurnError : undefined,
+        recoveryModels,
+        handleRetry,
+      ),
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
       disabled: tailDisabled,
@@ -30740,6 +30767,7 @@ export function App({
                           />
                         )}
                         <SessionRecoveryBanner
+                          recoveryModels={recoveryModels}
                           blocked={
                             isDisabled ||
                             isStartingNewSessionSuggestion ||

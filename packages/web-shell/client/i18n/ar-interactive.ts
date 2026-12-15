@@ -1108,6 +1108,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'session.recovery.degraded_history':
     'سجل المحادثة غير مكتمل. لا يمكن متابعة المهمة المتقطعة.',
   'session.recovery.continue': 'متابعة التنفيذ',
+  'session.recovery.switchRetry': 'تبديل النموذج وإعادة المحاولة',
+  'session.recovery.switchContinue': 'تبديل النموذج والمتابعة',
+  'session.recovery.switchConfirm': (v) =>
+    `استخدام ${v?.['model']} لهذه الجلسة فقط؟ ربما نُفّذت بعض الإجراءات بالفعل وقد تتكرر.`,
+  'session.recovery.switchFailed':
+    'توقف الاسترداد. تحقق من النموذج الحالي وحالة الجلسة قبل إعادة المحاولة.',
   'session.recovery.confirmContinue': 'تأكيد ومتابعة',
   'session.recovery.continuing': 'جارٍ المتابعة…',
   'session.recovery.failed': 'تعذرت متابعة المحادثة.',

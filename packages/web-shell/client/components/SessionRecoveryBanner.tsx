@@ -8,11 +8,14 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
 import { Button } from './ui/button';
+import { TurnModelSwitch, type RecoveryModels } from './TurnModelSwitch';
 
 export function SessionRecoveryBanner({
   blocked = false,
+  recoveryModels,
 }: {
   blocked?: boolean;
+  recoveryModels?: RecoveryModels;
 }) {
   const connection = useConnection();
   const actions = useActions();
@@ -54,7 +57,7 @@ export function SessionRecoveryBanner({
   }
 
   const continueSession = async () => {
-    if (pendingRef.current) return;
+    if (pendingRef.current || recoveryModels?.lock.current) return;
     const confirmCancellation = recovery?.cancellationConfirmationId;
     if (confirmCancellation) {
       // Re-check identity after the blocking dialog; only when one was shown.
@@ -85,7 +88,7 @@ export function SessionRecoveryBanner({
 
   return (
     <div
-      className="mb-2 flex items-center justify-between gap-3 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-foreground"
+      className="mb-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-foreground"
       role="status"
       data-testid="session-recovery-banner"
     >
@@ -115,6 +118,17 @@ export function SessionRecoveryBanner({
           )}
         </Button>
       )}
+      {recoveryModels &&
+        !pending &&
+        recovery?.canContinue &&
+        (recovery.kind === 'interrupted_prompt' ||
+          recovery.kind === 'interrupted_turn') && (
+          <TurnModelSwitch
+            {...recoveryModels}
+            action="continue"
+            onRecover={() => void continueSession()}
+          />
+        )}
     </div>
   );
 }

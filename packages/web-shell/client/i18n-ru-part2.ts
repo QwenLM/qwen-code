@@ -360,6 +360,12 @@ export const RU_PART2: Record<
   'session.recovery.degraded_history':
     'История разговора неполная. Прерванную задачу продолжить нельзя.',
   'session.recovery.continue': 'Продолжить выполнение',
+  'session.recovery.switchRetry': 'Сменить модель и повторить',
+  'session.recovery.switchContinue': 'Сменить модель и продолжить',
+  'session.recovery.switchConfirm': (v) =>
+    `Использовать ${v?.model} только в этом сеансе? Некоторые действия уже могли выполниться и могут повториться.`,
+  'session.recovery.switchFailed':
+    'Восстановление остановлено. Проверьте текущую модель и состояние сеанса перед повтором.',
   'session.recovery.confirmContinue': 'Подтвердить и продолжить',
   'session.recovery.continuing': 'Продолжение…',
   'session.recovery.failed': 'Не удалось продолжить разговор.',
