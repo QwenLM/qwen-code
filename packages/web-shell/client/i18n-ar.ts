@@ -18,6 +18,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_AR } from './components/managed/managed
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive.js';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_AR } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
@@ -51,6 +52,7 @@ export const AR: Messages = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
+  ...CARE_MODE_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
