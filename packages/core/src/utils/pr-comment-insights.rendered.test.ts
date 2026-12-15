@@ -193,6 +193,11 @@ describe('extractCommentExcerpt rendered semantics', () => {
         '<details>\n<summary>\n\nLogs\n</summary>\nhidden\n</details>',
       ),
     ).toBe('Logs');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\nLogs</summary></details>',
+      ),
+    ).toBe('Logs');
   });
 
   it('keeps Markdown code-span semantics for a multi-block summary paragraph', () => {

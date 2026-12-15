@@ -1196,11 +1196,34 @@ function extractFirstLineFromBlockTokens(
     if (state.detailsStack.includes(false)) {
       // Non-HTML tokens inside a collapsed region still carry summary text
       // (e.g. a multi-block `<summary>` whose text is its own paragraph token).
-      const tokenRaw = typeof token.raw === 'string' ? token.raw : '';
-      if (tokenRaw.length > 0) {
-        state.regionInner.push(tokenRaw);
-        state.regionMaskInner.push(maskNonContent(tokenRaw));
-        state.regionContextInner.push('m'.repeat(tokenRaw.length));
+      // Process inline HTML children so a closing `</summary>`/`</details>`
+      // inside the paragraph updates the details stack and collects the summary.
+      const childTokens = (token as { tokens?: Token[] }).tokens;
+      if (Array.isArray(childTokens) && childTokens.length > 0) {
+        for (const child of childTokens) {
+          if (child.type === 'html') {
+            removeCollapsedDetails(
+              (child as Tokens.HTML).raw,
+              state,
+              summaryFallbacks,
+            );
+            continue;
+          }
+          if (!state.detailsStack.includes(false)) break;
+          const childRaw = typeof child.raw === 'string' ? child.raw : '';
+          if (childRaw.length > 0) {
+            state.regionInner.push(childRaw);
+            state.regionMaskInner.push(maskNonContent(childRaw));
+            state.regionContextInner.push('m'.repeat(childRaw.length));
+          }
+        }
+      } else {
+        const tokenRaw = typeof token.raw === 'string' ? token.raw : '';
+        if (tokenRaw.length > 0) {
+          state.regionInner.push(tokenRaw);
+          state.regionMaskInner.push(maskNonContent(tokenRaw));
+          state.regionContextInner.push('m'.repeat(tokenRaw.length));
+        }
       }
       continue;
     }
