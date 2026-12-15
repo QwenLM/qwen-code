@@ -29,7 +29,7 @@ import {
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
-import { getPathComparisonVariants } from '../config/path-comparison.js';
+import { getPathComparisonVariants } from '@qwen-code/settings/config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
   resolveTrustDecision,
