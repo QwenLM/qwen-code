@@ -53,6 +53,7 @@ import type {
   OpenTuiComposerHandle,
   OpenTuiComposerSlot,
 } from './input-submission.js';
+import { useOpenTuiLiveTurn, type OpenTuiLiveTurn } from './live-turn.js';
 import { cpLen, cpSlice, getCachedStringWidth } from '../utils/textUtils.js';
 import {
   codePointIndexToDisplayCol,
@@ -606,6 +607,189 @@ describe('OpenTuiInputPrompt session title border', () => {
     );
     expect(currentEditor()).toBe(editor);
   });
+});
+
+describe('OpenTuiInputPrompt queued source restoration', () => {
+  beforeEach(() => {
+    mocks.state.inputHandlers.length = 0;
+    mocks.state.keyboardHandlers.length = 0;
+    mocks.state.editors.length = 0;
+    mocks.state.pasteHandlers.length = 0;
+    mocks.state.slashCommands = [];
+    mocks.state.liveTurns.length = 0;
+    mocks.state.liveWaiters.length = 0;
+  });
+
+  it('recalls a completed pasted turn as editable full text without granting human origin', async () => {
+    const config = {} as Config;
+    const body = 'workflow pasted body'.padEnd(1200, 'x');
+    const placeholder = '[Pasted Content 1200 chars]';
+    let currentLive: OpenTuiLiveTurn = null!;
+    function Harness() {
+      const live = useOpenTuiLiveTurn({ config });
+      currentLive = live;
+      return (
+        <OpenTuiInputPrompt
+          onSubmit={(text, images, metadata) =>
+            live.submit(text, images, metadata)
+          }
+          userMessages={live.items.flatMap((item) =>
+            item.kind === 'user' ? [item.recallText ?? item.text] : [],
+          )}
+          streaming={live.streaming}
+        />
+      );
+    }
+    const press = async (name: string, sequence: string) => {
+      await act(async () => {
+        lastKeyboardHandler()(baseKeyEvent({ name, sequence }));
+      });
+    };
+    render(<Harness />);
+    const paste = mocks.state.pasteHandlers.at(-1);
+    if (!paste) throw new Error('no paste handler registered');
+    await act(async () => {
+      paste({ bytes: new TextEncoder().encode(body), preventDefault: vi.fn() });
+    });
+    expect(currentEditor().plainText).toBe(placeholder);
+    await press('return', '\r');
+    expect(mocks.state.liveTurns[0]?.prompt).toBe(
+      `${clipboardBlockOracle(body)}\n${clipboardFramingOracle}`,
+    );
+    expect(mocks.state.liveTurns[0]?.options['humanInput']).toEqual({
+      text: body,
+    });
+    await act(async () => {
+      for (const wake of mocks.state.liveWaiters.splice(0)) wake();
+    });
+    expect(currentLive.streaming).toBe(false);
+    expect(currentLive.items).toContainEqual(
+      expect.objectContaining({ kind: 'user', text: placeholder }),
+    );
+    await press('up', '\x1b[A');
+    expect(currentEditor().plainText).toBe(body);
+    await typeText('edited instruction ');
+    const edited = currentEditor().plainText;
+    expect(edited).toBe(`edited instruction ${body}`);
+    await press('return', '\r');
+    expect(mocks.state.liveTurns[1]?.prompt).toBe(edited);
+    expect(edited).toContain(body);
+    expect(edited).not.toContain(placeholder);
+    expect(mocks.state.liveTurns[1]?.options['humanInput']).toBeUndefined();
+  });
+
+  it.each([
+    ['unknown', 'edit'],
+    ['mixed', 'edit'],
+    ['known', 'edit'],
+    ['mixed', 'unchanged'],
+    ['mixed', 'repop-edit'],
+    ['unknown', 'clear'],
+    ['mixed', 'clear'],
+    ['known', 'clear'],
+    ['unknown', 'remount'],
+    ['known', 'recall'],
+  ] as const)(
+    'retains the %s source after pop and %s through the actual composer and live queue',
+    async (source, action) => {
+      const unknown = 'workflow recalled unknown';
+      const known =
+        action === 'recall' ? 'workflow known human' : 'known human';
+      const config = {} as Config;
+      let currentLive: OpenTuiLiveTurn = null!;
+      let setComposerVisible: (visible: boolean) => void = () => {};
+      function Harness() {
+        const live = useOpenTuiLiveTurn({ config });
+        const [visible, setVisible] = useState(true);
+        currentLive = live;
+        setComposerVisible = setVisible;
+        if (!visible) return null;
+        return (
+          <OpenTuiInputPrompt
+            onSubmit={(text, images, metadata) =>
+              live.submit(text, images, metadata)
+            }
+            userMessages={[action === 'recall' ? known : unknown]}
+            streaming={live.streaming}
+            queueLength={live.messageQueue.length}
+            onPopQueue={live.popQueue}
+          />
+        );
+      }
+      const press = async (name: string, sequence: string, ctrl = false) => {
+        await act(async () => {
+          lastKeyboardHandler()(baseKeyEvent({ name, sequence, ctrl }));
+        });
+      };
+      render(<Harness />);
+      act(() => currentLive.submit('active turn'));
+      if (source !== 'known') {
+        await press('up', '\x1b[A');
+        expect(currentEditor().plainText).toBe(unknown);
+        await press('return', '\r');
+      }
+      if (source !== 'unknown') {
+        await typeText(known);
+        await press('return', '\r');
+      }
+      expect(currentEditor().plainText).toBe('');
+      await press('up', '\x1b[A');
+      const popped =
+        source === 'mixed'
+          ? `${unknown}\n\n${known}`
+          : source === 'known'
+            ? known
+            : unknown;
+      expect(currentEditor().plainText).toBe(popped);
+      if (action === 'repop-edit') {
+        await press('return', '\r');
+        await press('up', '\x1b[A');
+        expect(currentEditor().plainText).toBe(popped);
+      }
+      if (action === 'clear' || action === 'remount') {
+        if (action === 'remount') {
+          act(() => setComposerVisible(false));
+          act(() => setComposerVisible(true));
+        } else {
+          await press('c', '\x03', true);
+        }
+        expect(currentEditor().plainText).toBe('');
+        await act(async () => {
+          currentBuffer().insert(popped);
+        });
+      } else if (action === 'edit' || action === 'repop-edit') {
+        await typeText(' append instruction');
+      } else if (action === 'recall') {
+        await act(async () => currentBuffer().moveToOffset(0));
+        await press('up', '\x1b[A');
+        expect(currentEditor().plainText).toBe(popped);
+      }
+      const submitted = currentEditor().plainText;
+      await press('return', '\r');
+      await act(async () => {
+        for (const wake of mocks.state.liveWaiters.splice(0)) wake();
+      });
+      expect(mocks.state.liveTurns).toHaveLength(2);
+      const expectedHuman =
+        action === 'recall'
+          ? undefined
+          : action === 'clear' || action === 'remount' || source === 'known'
+            ? { text: submitted }
+            : action === 'unchanged' && source === 'mixed'
+              ? { text: known }
+              : undefined;
+      expect(mocks.state.liveTurns[1]?.prompt).toBe(submitted);
+      expect(mocks.state.liveTurns[1]?.options['humanInput']).toEqual(
+        expectedHuman,
+      );
+      expect(mocks.state.liveTurns[1]?.options).not.toHaveProperty(
+        'restoredDraft',
+      );
+      expect(mocks.state.liveTurns[1]?.options).not.toHaveProperty(
+        'hasUnknownInput',
+      );
+    },
+  );
 });
 
 describe('OpenTuiInputPrompt raw Backspace wiring', () => {
@@ -3584,6 +3768,9 @@ describe('composer admission and attachment ownership', () => {
         report?.();
         return false;
       });
+    mocks.state.readClipboardText
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('fallback text');
     render(
       <OpenTuiInputPrompt
         onSubmit={() => true}
@@ -3592,33 +3779,13 @@ describe('composer admission and attachment ownership', () => {
       />,
     );
     await press('v', true);
+    await press('v', true);
+    expect(currentEditor().plainText).toBe('fallback text');
     expect(onNotice).not.toHaveBeenCalled();
     await press('v', true);
     await press('v', true);
     expect(onNotice).toHaveBeenCalledTimes(1);
     expect(mocks.state.saveClipboardImage).not.toHaveBeenCalled();
-  });
-
-  it('stays silent when the image backend is unavailable but text is readable', async () => {
-    const onNotice = vi.fn();
-    mocks.state.clipboardHasImage.mockImplementation(async (report) => {
-      report?.();
-      return false;
-    });
-    mocks.state.readClipboardText.mockResolvedValue('fallback text');
-    render(
-      <OpenTuiInputPrompt
-        onSubmit={() => true}
-        onNotice={onNotice}
-        userMessages={[]}
-      />,
-    );
-
-    await press('v', true);
-
-    expect(mocks.state.readClipboardText).toHaveBeenCalledOnce();
-    expect(currentEditor().plainText).toBe('fallback text');
-    expect(onNotice).not.toHaveBeenCalled();
   });
 
   it('retains a rejected submit-on-accept completion and its attachment for retry', async () => {
@@ -3790,36 +3957,27 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
     },
   );
 
-  it('pastes clipboard text through the mounted handle (shell right-click)', async () => {
-    mocks.state.clipboardHasImage.mockResolvedValue(false);
-    mocks.state.readClipboardText.mockResolvedValue('pasted via handle');
-    const composerHandle: OpenTuiComposerSlot = { current: null };
-    renderPrompt({ composerHandle });
-    await waitFor(() => expect(composerHandle.current).not.toBeNull());
+  it.each([
+    { image: false, text: 'pasted via handle', reads: 1, saves: 0 },
+    { image: true, text: '', reads: 0, saves: 1 },
+  ])(
+    'runs the Ctrl+V clipboard path through the mounted handle (image: $image)',
+    async ({ image, text, reads, saves }) => {
+      mocks.state.clipboardHasImage.mockResolvedValue(image);
+      mocks.state.readClipboardText.mockResolvedValue('pasted via handle');
+      const composerHandle: OpenTuiComposerSlot = { current: null };
+      renderPrompt({ composerHandle });
+      await waitFor(() => expect(composerHandle.current).not.toBeNull());
 
-    act(() => composerHandle.current!.pasteClipboard!());
+      act(() => composerHandle.current!.pasteClipboard!());
 
-    await waitFor(() =>
-      expect(currentEditor().plainText).toBe('pasted via handle'),
-    );
-    expect(mocks.state.readClipboardText).toHaveBeenCalledTimes(1);
-  });
-
-  it('handles clipboard images before text through the mounted handle', async () => {
-    mocks.state.clipboardHasImage.mockResolvedValue(true);
-    mocks.state.readClipboardText.mockResolvedValue('should not paste');
-    const composerHandle: OpenTuiComposerSlot = { current: null };
-    renderPrompt({ composerHandle });
-    await waitFor(() => expect(composerHandle.current).not.toBeNull());
-
-    act(() => composerHandle.current!.pasteClipboard!());
-
-    await waitFor(() =>
-      expect(mocks.state.saveClipboardImage).toHaveBeenCalledOnce(),
-    );
-    expect(mocks.state.readClipboardText).not.toHaveBeenCalled();
-    expect(currentEditor().plainText).toBe('');
-  });
+      await waitFor(() => {
+        expect(currentEditor().plainText).toBe(text);
+        expect(mocks.state.saveClipboardImage).toHaveBeenCalledTimes(saves);
+      });
+      expect(mocks.state.readClipboardText).toHaveBeenCalledTimes(reads);
+    },
+  );
 
   it('puts a prompt handed back through the mounted handle ahead of the draft', async () => {
     const composerHandle: OpenTuiComposerSlot = { current: null };

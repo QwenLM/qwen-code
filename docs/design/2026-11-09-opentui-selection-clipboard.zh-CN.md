@@ -254,8 +254,8 @@ OpenTUI renderer 不读取它：
   个 box 共用一行、零高度 wrapper、向上拖拽、父链后备，以及只在拖拽中固定）；
   `transcript-window.test.ts` 涵盖保留 anchor 挂载、向下扩张，以及不超过挂载上限。
   transcript-view 的接线由下面的手动验证覆盖。
-- `environment.clipboard-env.test.ts` 钉住项目 `.env` 与 `settings.env` 都无法设置
-  helper 的 Node。
+- `environment.test.ts` 钉住项目 `.env` 与 `settings.env` 都无法设置 helper 的
+  Node，并用一个对照 key 证明两个来源都已载入。
 - 使用附带 Bun 的 OpenTUI 构建进行手动 E2E：选取 transcript／footer／composer 文
   字并确认自动复制与提示，对话框文字复制时不显示提示；右键贴上；右键取消选取；
   PageUp/PageDown；Ctrl+Home/End；跳到底部提示；默认隐藏滚动条；重启后

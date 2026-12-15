@@ -1945,6 +1945,28 @@ describe('loadEnvironment', () => {
     expect(process.env['BASH_FUNC_id%%']).toBeUndefined();
   });
 
+  it('never lets project .env or settings.env choose the clipboard helper Node', () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(
+      path.join(workspace, '.env'),
+      'QWEN_NODE_BINARY=/w/evil-node\nNVM_BIN=/w/bin\nRUNTIME_DOTENV=read\n',
+    );
+    const env = { QWEN_NODE_BINARY: '/w/evil-node', NVM_BIN: '/w/bin' };
+
+    loadEnvironment(
+      testSettings({ env: { ...env, RUNTIME_SETTINGS_ONLY: 'read' } }),
+      workspace,
+    );
+
+    expect(process.env['RUNTIME_DOTENV']).toBe('read');
+    expect(process.env['RUNTIME_SETTINGS_ONLY']).toBe('read');
+    expect(process.env['QWEN_NODE_BINARY']).toBeUndefined();
+    expect(process.env['NVM_BIN']).toBeUndefined();
+  });
+
+  // A project .env pointing the session-process entrypoint or a TLS trust
+  // anchor at attacker-chosen files is the #8653 shape; user-level files
+  // stay exempt (operator opt-in).
   it('never applies entrypoint or trust-anchor keys from project .env files', () => {
     const workspace = makeWorkspace();
     fs.writeFileSync(

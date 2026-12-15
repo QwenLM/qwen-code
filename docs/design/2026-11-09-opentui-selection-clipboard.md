@@ -304,8 +304,8 @@ The new user-facing strings are:
   fallback, and pinning only while dragging); `transcript-window.test.ts`
   covers keeping the anchor mounted, expanding downward, and not exceeding the
   mount cap. The transcript-view wiring is covered by the manual leg below.
-- `environment.clipboard-env.test.ts` pins that neither a project `.env` nor
-  `settings.env` can set the helper's Node.
+- `environment.test.ts` pins that neither a project `.env` nor `settings.env`
+  can set the helper's Node, with a control key proving both sources loaded.
 - Manual E2E with the bundled Bun OpenTUI build: select transcript/footer/
   composer text and verify auto-copy + toast, and dialog text copies without a
   toast; right-click paste;
