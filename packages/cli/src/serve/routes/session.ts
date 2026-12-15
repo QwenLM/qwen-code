@@ -179,6 +179,7 @@ import {
 } from './session-chapter-title.js';
 import {
   parseOptionalApprovalMode,
+  parseOptionalAutomaticMemory,
   parseOptionalPlanMode,
   parseReplayMode,
   parseRequestedSessionSource,
@@ -3024,6 +3025,12 @@ export function registerSessionRoutes(
       res,
     );
     if (planMode === null) return;
+    const automaticMemory = parseOptionalAutomaticMemory(
+      body,
+      sessionScope,
+      res,
+    );
+    if (automaticMemory === null) return;
     const source = parseRequestedSessionSource(body, res);
     if (source === null) return;
     const clientId = parseClientIdHeader(req, res);
@@ -3461,9 +3468,9 @@ export function registerSessionRoutes(
         // existing single-scope session that lives in the main checkout.
         sessionScope = 'thread';
       }
-      // A caller-supplied sessionId implies a new, distinct session —
-      // never coalesce onto an existing single-scope session.
-      if (requestedSessionId !== undefined) {
+      // A caller-supplied sessionId or automaticMemory opt-out implies a new,
+      // distinct session — never coalesce onto an existing single-scope session.
+      if (requestedSessionId !== undefined || automaticMemory === 'off') {
         sessionScope = 'thread';
       }
 
@@ -3486,6 +3493,7 @@ export function registerSessionRoutes(
         ...(sessionScope !== undefined ? { sessionScope } : {}),
         ...(approvalMode !== undefined ? { approvalMode } : {}),
         ...(planMode !== undefined ? { planMode } : {}),
+        ...(automaticMemory !== undefined ? { automaticMemory } : {}),
         ...(source.sourceType !== undefined
           ? { sourceType: source.sourceType }
           : {}),

@@ -2803,13 +2803,18 @@ function SessionOverviewPanelInner({
             <DataTable
               table={table}
               emptyContent={
-                cards.length > 0
-                  ? t('sessionsOverview.noData')
-                  : loading
+                <span className={styles.emptyMessage}>
+                  {loading
                     ? t('sessionsOverview.loading')
                     : error
                       ? `${t('sessionsOverview.loadFailed')}: ${error.message}`
-                      : t('sessionsOverview.empty')
+                      : cards.length ||
+                          searchQuery.trim() ||
+                          statusFilter !== 'all' ||
+                          excludedWorkspaceCwds.size
+                        ? t('sessionsOverview.noData')
+                        : t('sessionsOverview.empty')}
+                </span>
               }
               className={styles.tableViewport}
               rowClassName="cursor-pointer"
