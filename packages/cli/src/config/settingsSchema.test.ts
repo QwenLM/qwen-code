@@ -262,6 +262,31 @@ describe('SettingsSchema', () => {
       });
     });
 
+    it('registers the autofixPr watch profile section with bounds', () => {
+      const section = getSettingsSchema().autofixPr;
+      expect(section).toMatchObject({
+        type: 'object',
+        requiresRestart: false,
+        properties: {
+          defaultInstructions: { type: 'string', default: '' },
+          auditOnStart: { type: 'boolean', default: false },
+          maxPushes: {
+            type: 'integer',
+            default: 20,
+            minimum: 1,
+            maximum: 100,
+          },
+          autoCompressContextRatio: {
+            type: 'number',
+            default: 0.65,
+            minimum: 0.2,
+            maximum: 0.95,
+          },
+          trustedBotReportMarkers: { type: 'array' },
+        },
+      });
+    });
+
     it('should have correct nested setting structure', () => {
       const nestedSettings: Array<keyof Settings> = [
         'general',
