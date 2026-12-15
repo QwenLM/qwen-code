@@ -11,8 +11,17 @@ import {
   useMemo,
   useReducer,
 } from 'react';
+import {
+  parseDaemonBackgroundTurn,
+  parseQwenAgentMessageMeta,
+  QWEN_AGENT_MESSAGE_META_KEY,
+} from '@qwen-code/sdk-protocol';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import type { DaemonTranscriptHistory } from '@qwen-code/web-shell/daemon-react-sdk';
+import {
+  assistantBlockRendersAsSystemNotice,
+  transcriptBlocksToDaemonMessages,
+} from '../adapters/transcriptToMessages';
 import { WEB_SHELL_HISTORICAL_MAX_PAGES } from '../constants/sessions';
 import type { DaemonConnectionState } from '../daemon/session/types';
 import type {
@@ -76,11 +85,114 @@ export class RecentSessions {
   }
 }
 
+function backgroundPromptIds(blocks: readonly DaemonTranscriptBlock[]) {
+  const ids = new Set<string>();
+  for (const block of blocks) {
+    const meta =
+      block.kind === 'user' ||
+      block.kind === 'assistant' ||
+      block.kind === 'thought'
+        ? block.meta
+        : undefined;
+    const turn =
+      block.backgroundTurn ??
+      parseDaemonBackgroundTurn(meta?.['backgroundTurn']);
+    if (!turn) continue;
+    ids.add(turn.turnId);
+    if (block.promptId) ids.add(block.promptId);
+  }
+  return ids;
+}
+
+function ordinaryAssistantRecord(
+  block: DaemonTranscriptBlock,
+  backgroundPrompts: ReadonlySet<string>,
+): string | undefined {
+  if (block.kind !== 'assistant') return undefined;
+  const ids = block.sourceRecordIds;
+  // Replay can expose the away reply with `streaming` still set until
+  // replay_complete; the recap panel itself only quotes settled replies.
+  if (
+    block.parentToolCallId ||
+    block.backgroundTurn ||
+    (block.promptId !== undefined && backgroundPrompts.has(block.promptId)) ||
+    ids?.length !== 1 ||
+    assistantBlockRendersAsSystemNotice(block) ||
+    !block.text.trim()
+  )
+    return undefined;
+  const meta = block.meta;
+  if (typeof meta?.['source'] === 'string' && meta['source'].length > 0)
+    return undefined;
+  if (parseQwenAgentMessageMeta(meta?.[QWEN_AGENT_MESSAGE_META_KEY]))
+    return undefined;
+  const author = (block as DaemonTranscriptBlock & { author?: unknown }).author;
+  if (
+    author &&
+    typeof author === 'object' &&
+    typeof (author as Record<string, unknown>)['name'] === 'string' &&
+    (author as { name: string }).name.trim()
+  )
+    return undefined;
+  const local = meta?.['localCommandId'];
+  if (
+    (typeof local === 'string' && local.length > 0) ||
+    block.promptId?.startsWith('local-command:')
+  )
+    return undefined;
+  return ids[0];
+}
+
+const SUFFIX_TAIL_LIMIT = 6;
+
+/**
+ * Live daemon events do not carry persisted record ids, so a snapshot taken
+ * after live input has no `tailRecordId`. Replay restores record ids; match
+ * the snapshot's trailing messages against the replay to recover the boundary.
+ */
+function suffixTailRecord(
+  blocks: readonly DaemonTranscriptBlock[],
+  snapshotMessages: readonly { role: string; content?: string }[],
+): string | undefined {
+  if (!blocks.length || !snapshotMessages.length) return undefined;
+  const projected = transcriptBlocksToDaemonMessages(blocks);
+  const max = Math.min(snapshotMessages.length, SUFFIX_TAIL_LIMIT);
+  for (let len = max; len >= 1; len--) {
+    const suffix = snapshotMessages.slice(-len);
+    const matches: number[] = [];
+    for (let end = len - 1; end < projected.length; end++) {
+      let same = true;
+      for (let index = 0; index < len; index++) {
+        const expected = suffix[index]!;
+        const actual = projected[end - len + 1 + index]!;
+        const actualContent =
+          'content' in actual && typeof actual.content === 'string'
+            ? actual.content
+            : undefined;
+        if (
+          typeof expected.content !== 'string' ||
+          expected.role !== actual.role ||
+          expected.content !== actualContent
+        ) {
+          same = false;
+          break;
+        }
+      }
+      if (same) matches.push(end);
+    }
+    if (matches.length === 0) continue;
+    if (matches.length > 1) return undefined;
+    return projected[matches[0]!]?.sourceRecordIds?.at(-1);
+  }
+  return undefined;
+}
+
 export function returnedReplyRecord(
   blocks: readonly DaemonTranscriptBlock[],
   tail: string | undefined,
 ) {
   if (!tail) return undefined;
+  const backgroundPrompts = backgroundPromptIds(blocks);
   let found = false;
   let reply: string | undefined;
   for (const block of blocks) {
@@ -88,17 +200,9 @@ export function returnedReplyRecord(
     if (ids?.includes(tail)) {
       if (found) return undefined;
       found = true;
-    } else if (
-      found &&
-      block.kind === 'assistant' &&
-      !block.streaming &&
-      !block.parentToolCallId &&
-      !block.backgroundTurn &&
-      !block.meta?.['source'] &&
-      ids?.length === 1 &&
-      block.text.trim()
-    ) {
-      reply = ids[0];
+    } else if (found) {
+      const record = ordinaryAssistantRecord(block, backgroundPrompts);
+      if (record) reply = record;
     }
   }
   return reply;
@@ -174,10 +278,15 @@ export function useRecentSession(
   }, [history, needsHistory, visit]);
 
   const showPreview = !ready || needsHistory;
-  const replyOnReturn =
-    visit?.preview && !showPreview
-      ? returnedReplyRecord(blocks, visit.preview.tailRecordId)
-      : visit?.replyOnReturn;
+  let replyOnReturn = visit?.replyOnReturn;
+  if (visit?.preview && !showPreview) {
+    const tail =
+      visit.preview.tailRecordId ??
+      (visit.preview.atTail
+        ? suffixTailRecord(blocks, visit.preview.messages)
+        : undefined);
+    replyOnReturn = returnedReplyRecord(blocks, tail);
+  }
   useLayoutEffect(() => {
     if (!visit?.preview || !sessionId) return;
     if (showPreview) {

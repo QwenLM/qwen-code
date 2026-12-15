@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { transcriptBlocksToDaemonMessages } from '../adapters/transcriptToMessages';
 import type { Message } from '../adapters/types';
 import { returnedReplyRecord } from '../hooks/useRecentSession';
 import { getTranslator, I18nProvider, loadLanguage } from '../i18n';
@@ -29,6 +31,7 @@ it('excludes injected, nested, local and unfinished content', () => {
       { ...user, source: 'cron', content: 'schedule' },
       { ...user, source: 'background_notification', content: 'notification' },
       { ...user, source: 'goal_runtime', content: 'goal' },
+      { ...user, source: 'slash_command', content: 'command' },
       { ...user, author: { name: 'other' }, content: 'agent' },
       { ...answer, parentToolCallId: 'parent', content: 'nested' },
       { ...answer, localCommandId: 'cmd', content: 'local' },
@@ -49,9 +52,54 @@ it('excludes injected, nested, local and unfinished content', () => {
   expect(quickRecap([{ ...user, content: '😀'.repeat(300) }]).request).toBe(
     '😀'.repeat(280) + '…',
   );
+  expect(quickRecap([{ ...user, content: '😀'.repeat(280) }]).request).toBe(
+    '😀'.repeat(280),
+  );
 });
 
-it('requires a unique durable boundary and settled evidence beyond it', () => {
+it('keeps ordinary live echoes, voice records and forwarded requests', () => {
+  const forwarded = {
+    type: 'source' as const,
+    sessionId: 'parent',
+    workspaceCwd: '/work',
+  };
+  expect(
+    quickRecap([user, { ...user, source: 'bridge-echo', content: 'peer goal' }])
+      .request,
+  ).toBe('peer goal');
+  expect(
+    quickRecap([
+      { ...user, source: 'realtime_voice', content: 'voice ask' },
+      {
+        ...answer,
+        source: 'realtime_voice',
+        content: 'voice reply',
+        sourceRecordIds: ['voice-reply'],
+      },
+    ]),
+  ).toMatchObject({
+    request: 'voice ask',
+    reply: { content: 'voice reply' },
+  });
+  expect(
+    quickRecap([{ ...user, sentFrom: forwarded, content: 'forwarded task' }])
+      .request,
+  ).toBe('forwarded task');
+  const projected = transcriptBlocksToDaemonMessages([
+    {
+      id: 'peer-echo',
+      kind: 'user',
+      text: 'peer prompt',
+      clientReceivedAt: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      meta: { source: 'bridge-echo' },
+    } as DaemonTranscriptBlock,
+  ]);
+  expect(quickRecap(projected).request).toBe('peer prompt');
+});
+
+it('requires a unique durable boundary and ordinary assistant evidence beyond it', () => {
   const block = {
     id: 'b',
     kind: 'assistant',
@@ -68,13 +116,95 @@ it('requires a unique durable boundary and settled evidence beyond it', () => {
   expect(returnedReplyRecord([tail, block, tail], 'tail')).toBeUndefined();
   expect(
     returnedReplyRecord([tail, { ...block, streaming: true }], 'tail'),
-  ).toBeUndefined();
+  ).toBe('answer');
   expect(
     returnedReplyRecord(
       [tail, { ...block, sourceRecordIds: undefined }],
       'tail',
     ),
   ).toBeUndefined();
+  const main = { ...block, id: 'main', sourceRecordIds: ['answer'] };
+  const extra = (overrides: Record<string, unknown>) =>
+    ({ ...block, ...overrides }) as DaemonTranscriptBlock;
+  expect(
+    returnedReplyRecord(
+      [
+        tail,
+        main,
+        extra({
+          id: 'agent',
+          sourceRecordIds: ['agent-reply'],
+          meta: {
+            qwenAgentMessage: {
+              kind: 'agent_message',
+              author: { agentId: 'a1', name: 'agent' },
+            },
+          },
+        }),
+      ],
+      'tail',
+    ),
+  ).toBe('answer');
+  expect(
+    returnedReplyRecord(
+      [
+        tail,
+        main,
+        extra({
+          id: 'local',
+          sourceRecordIds: ['local-reply'],
+          meta: { localCommandId: 'local-command:1' },
+        }),
+      ],
+      'tail',
+    ),
+  ).toBe('answer');
+  expect(
+    returnedReplyRecord(
+      [
+        tail,
+        main,
+        extra({
+          id: 'bg',
+          sourceRecordIds: ['bg-reply'],
+          backgroundTurn: {
+            turnId: 'bg-turn',
+            taskId: 'task',
+            kind: 'agent',
+            startedAt: 1,
+          },
+        }),
+      ],
+      'tail',
+    ),
+  ).toBe('answer');
+  expect(
+    returnedReplyRecord(
+      [
+        tail,
+        main,
+        extra({
+          id: 'bg-start',
+          kind: 'status',
+          text: 'background started',
+          sourceRecordIds: ['bg-start-record'],
+          promptId: 'bg-turn',
+          backgroundTurn: {
+            turnId: 'bg-turn',
+            taskId: 'task',
+            kind: 'agent',
+            startedAt: 1,
+          },
+        }),
+        extra({
+          id: 'bg-late',
+          sourceRecordIds: ['bg-late-reply'],
+          promptId: 'bg-turn',
+        }),
+      ],
+      'tail',
+    ),
+  ).toBe('answer');
 });
 
 it('localizes every recap label', async () => {

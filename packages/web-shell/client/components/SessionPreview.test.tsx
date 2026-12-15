@@ -99,11 +99,11 @@ function Chat({
 }) {
   const { reading, preview, replyOnReturn } = useRecentSession(
     connection,
-    rows.map(({ id, sourceRecordIds, role }) => ({
+    rows.map(({ id, content, sourceRecordIds, role }) => ({
       id,
       sourceRecordIds,
       kind: role === 'assistant' ? 'assistant' : 'user',
-      text: id,
+      text: content,
       clientReceivedAt: 1,
       createdAt: 1,
       updatedAt: 1,
@@ -252,6 +252,66 @@ describe('switching with a read-only preview', () => {
         content: 'new',
         sourceRecordIds: ['new'],
       },
+    ]);
+    expect(container.querySelector('[data-returned-reply]')).toBeNull();
+  });
+
+  it('recovers the departure boundary for a live tail without record ids', () => {
+    const reply = (id: string, content: string): Message => ({
+      role: 'assistant',
+      id,
+      content,
+      sourceRecordIds: [id],
+    });
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    show('a', [{ role: 'assistant', id: 'live-tail', content: 'live answer' }]);
+    show('b');
+    show('a', [
+      reply('old-record', 'live answer'),
+      message('Away prompt', 'away-prompt'),
+      reply('new-record', 'new answer'),
+    ]);
+    expect(evidence()).toBe('new-record');
+  });
+
+  it('recovers an optimistic user tail and the reply that settled while away', () => {
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    show('a', [{ role: 'user', id: 'local-user', content: 'pending prompt' }]);
+    show('b');
+    show('a', [
+      {
+        role: 'user',
+        id: 'saved-user',
+        content: 'pending prompt',
+        sourceRecordIds: ['user-record'],
+      },
+      {
+        role: 'assistant',
+        id: 'saved-reply',
+        content: 'late answer',
+        sourceRecordIds: ['reply-record'],
+      },
+    ]);
+    expect(evidence()).toBe('reply-record');
+  });
+
+  it('withholds attribution when the live tail suffix is ambiguous', () => {
+    const reply = (id: string, content: string): Message => ({
+      role: 'assistant',
+      id,
+      content,
+      sourceRecordIds: [id],
+    });
+    show('a', [{ role: 'assistant', id: 'live', content: 'same' }]);
+    show('b');
+    show('a', [
+      reply('first-record', 'same'),
+      message('first prompt', 'first-prompt'),
+      reply('second-record', 'same'),
+      message('second prompt', 'second-prompt'),
+      reply('new-record', 'new'),
     ]);
     expect(container.querySelector('[data-returned-reply]')).toBeNull();
   });

@@ -15,10 +15,19 @@ interface QuickRecapProps {
   replyOnReturn?: string;
 }
 
+const EXCERPT_CHARS = 280;
+// Two UTF-16 units per astral code point, plus one more to detect truncation.
+const EXCERPT_SCAN_UNITS = EXCERPT_CHARS * 2 + 2;
+// Peer clients see the live prompt echo as `bridge-echo`; voice records are
+// ordinary conversation too. Other sources stay excluded as synthetic rows.
+const ORDINARY_SOURCES = new Set(['bridge-echo', 'realtime_voice']);
+
 function excerpt(text: string) {
   const clean = text.trim();
-  const chars = Array.from(clean.slice(0, 562));
-  return chars.length <= 280 ? clean : `${chars.slice(0, 280).join('')}…`;
+  const chars = Array.from(clean.slice(0, EXCERPT_SCAN_UNITS));
+  return chars.length <= EXCERPT_CHARS
+    ? clean
+    : `${chars.slice(0, EXCERPT_CHARS).join('')}…`;
 }
 
 export function quickRecap(messages: readonly Message[]) {
@@ -34,9 +43,9 @@ export function quickRecap(messages: readonly Message[]) {
       }
     }
     if (row.role !== 'user' && row.role !== 'assistant') continue;
-    if (row.source || row.agentMessage || row.author || !row.content.trim())
-      continue;
-    if (row.role === 'user' && !row.sentFrom) {
+    if (row.source && !ORDINARY_SOURCES.has(row.source)) continue;
+    if (row.agentMessage || row.author || !row.content.trim()) continue;
+    if (row.role === 'user') {
       request = excerpt(row.content);
       break;
     }

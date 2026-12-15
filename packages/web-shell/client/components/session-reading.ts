@@ -18,6 +18,7 @@ interface ReadingPosition {
 
 export interface SessionSnapshot {
   tailRecordId?: string;
+  atTail?: boolean;
   messages: Message[];
   position: ReadingPosition;
 }
@@ -87,6 +88,7 @@ function capture(
   }
   return {
     tailRecordId: atTail ? messages.at(-1)?.sourceRecordIds?.at(-1) : undefined,
+    atTail,
     messages: messages.slice(start, start + READING_MESSAGES),
     position: { anchor, folds },
   };
