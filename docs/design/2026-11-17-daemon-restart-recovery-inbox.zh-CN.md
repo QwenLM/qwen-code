@@ -153,7 +153,7 @@ chats 目录且不设文件数上限，因此 `truncated` 仅反映 200 条可�
 ### 只读批量路由
 
 沿用 `POST /sessions/live-state` 已有的 workspace 批量形状
-（`packages/cli/src/serve/routes/session.ts`）：1–20 个 workspace 选择器、
+（`packages/cli/src/serve/routes/session.ts`）：1–100 个 workspace 选择器（经 `limits.maxSessionLiveStateBatchWorkspaces` 广播；旧版 daemon 上限为 20）、
 逐成员结果，以及相同的 `workspace_not_found`、`untrusted_workspace`、
 `workspace_runtime_unavailable` 错误。该路由由 `restart_recovery` 能力标签公布，
 该标签同时覆盖续接路由。

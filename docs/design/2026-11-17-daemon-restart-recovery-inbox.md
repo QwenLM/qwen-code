@@ -209,7 +209,7 @@ still come from the existing classifier after a load.
 
 Mirror the existing workspace-scoped batch shape used by
 `POST /sessions/live-state` (`packages/cli/src/serve/routes/session.ts`):
-1–20 workspace selectors, per-member results, and the same
+1–100 workspace selectors (advertised via `limits.maxSessionLiveStateBatchWorkspaces`; older daemons cap at 20), per-member results, and the same
 `workspace_not_found` / `untrusted_workspace` / `workspace_runtime_unavailable`
 errors. The route is advertised by the `restart_recovery` capability tag, which
 also covers the continuation route.
