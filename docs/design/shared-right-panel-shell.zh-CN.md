@@ -2,7 +2,8 @@
 
 [English](shared-right-panel-shell.md) | [简体中文](shared-right-panel-shell.zh-CN.md)
 
-状态：已在本 PR 实现（Managed/Daemon 界面统一工程的 S1 切片）。
+状态：已经 #20197 合入 `main`（squash `24ca329d1ad3`，2026-12-13）。Managed/Daemon
+界面统一工程的 S1 切片；堆叠切片向 `main` rebase。
 
 ## 问题陈述与现状
 
@@ -160,7 +161,7 @@ export interface ManagedRightPanelHost {
 ```
 
 门控通过在贡献列表里条件性加入条目表达，如
-`...(provider.trajectory ? [trajectoryContribution] : [])` 或
+`...(provider.getTranscript ? [trajectoryContribution] : [])` 或
 `...(capabilities?.diagnostics && provider.diagnostics ? [usageContribution] : [])`；
 门控输入必须加入列表 `useMemo` 的依赖。规则：
 
@@ -190,8 +191,10 @@ export interface ManagedRightPanelHost {
   携带/持久化是统一工程的后续项，不是回归。
 - **Managed 会话内保活标签上限 20（LRU）。** 每个打开的标签体都保持挂载，长会话
   否则会在会话内无界累积产物列表与分页字节。超过 20 个打开标签时淘汰最久未使用的
-  非活动标签（打开与选中时更新最近使用序）；活动标签永不淘汰。这是 Daemon 跨会话
-  LRU 20 的会话内对应物，不引入跨会话携带。
+  非活动标签；活动标签永不淘汰。打开（含宿主对已打开标签的再次打开）、选中、以及
+  关闭活动标签后落到邻标签时都更新最近使用序。最近使用序存于 `setBoundedMapEntry`
+  map（插入序即使用序），淘汰在 state updater 之外执行以保持 updater 纯净。这是
+  Daemon 跨会话 LRU 20 的会话内对应物，不引入跨会话携带。
 - **停靠 grid 在 home/gateway 下省去侧栏轨。** 侧栏 grid 子节点在 home 与 gateway
   模式渲染 null，故停靠右栏模板在这两种模式用两轨——与 floating 分支既有规则一致。
   三轨模板会把对话挤进 180–240px 侧栏轨（standalone gateway 入口）。

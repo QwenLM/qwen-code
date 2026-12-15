@@ -38,6 +38,26 @@ function render(node: ReactNode, language: 'en' | 'zh-CN' = 'en'): HTMLElement {
   return container;
 }
 
+describe('SystemMessage — recap', () => {
+  it('shows a localized heading and a list with the next step highlighted', () => {
+    const container = render(
+      <SystemMessage
+        variant="info"
+        source="recap"
+        content={'图表已完成；缺少数据源。\n下一步：选择工作空间。'}
+      />,
+      'zh-CN',
+    );
+    const card = container.querySelector('[role="status"]')!;
+    expect(card.textContent).toMatch(/^上轮回顾/);
+    expect(
+      Array.from(card.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual(['图表已完成；', '缺少数据源。', '下一步：选择工作空间。']);
+    expect(card.querySelector('li span')?.textContent).toBe('下一步：');
+    expect(card.querySelector('button')).toBeNull();
+  });
+});
+
 describe('SystemMessage — prompt_cancelled marker', () => {
   it('uses shared quota copy in the Chinese Desktop and VS Code message component', () => {
     const container = render(

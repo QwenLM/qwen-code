@@ -15,16 +15,18 @@ import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import express from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionService,
-  SessionTranscriptChangedError,
-  Storage,
-  createDebugLogger,
   readSessionPrs,
+  writeSessionPrs,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  createDebugLogger,
   resetDebugLoggingState,
   setDebugLogSession,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
@@ -8838,7 +8840,7 @@ describe('batch workspace session live-state route', () => {
     const { app, primaryBridge } = makeHarness();
     for (const body of [
       { workspaces: [] },
-      { workspaces: Array.from({ length: 21 }, () => 'primary-id') },
+      { workspaces: Array.from({ length: 101 }, () => 'primary-id') },
       { workspaces: ['primary-id'], extra: true },
       { workspaces: [42] },
       { workspaces: ['x'.repeat(4097)] },
@@ -8857,11 +8859,11 @@ describe('batch workspace session live-state route', () => {
     const { app } = makeHarness();
     const res = await batch(
       app,
-      Array.from({ length: 20 }, () => 'primary-id'),
+      Array.from({ length: 100 }, () => 'primary-id'),
     ).expect(200);
-    expect(res.body.workspaces).toHaveLength(20);
+    expect(res.body.workspaces).toHaveLength(100);
     // The route answers a valid batch with 200 and per-member error objects,
-    // so the count alone cannot tell twenty snapshots from twenty failures.
+    // so the count alone cannot tell one hundred snapshots from failures.
     for (const member of res.body.workspaces) {
       expect(member).toMatchObject({
         workspaceId: 'primary-id',

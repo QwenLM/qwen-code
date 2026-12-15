@@ -34,9 +34,13 @@ bin/qwen-managed-agent-bootstrap
 bin/qwen-managed-agent-bootstrap.mjs
 bin/qwen-managed-agent-upgrade
 bin/qwen-managed-agent-upgrade.mjs
+bin/managed-web-upgrade.mjs
+bin/managed-upgrade-runner.mjs
 config/application.example.yml
 systemd/qwen-hosted-harness.service
 systemd/qwen-managed-agent-server.service
+systemd/qwen-managed-upgrade.socket
+systemd/qwen-managed-upgrade.service
 systemd/harness.env.example
 systemd/server.env.example
 systemd/README.md

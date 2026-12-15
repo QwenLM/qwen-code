@@ -556,6 +556,8 @@ export interface BridgeSession {
   sourceType?: string;
   /** Optional source-specific identifier paired with `sourceType`. */
   sourceId?: string;
+  /** Live or persisted session display title when known at attach/restore time. */
+  displayName?: string;
   /** True iff the source metadata was durably written to the transcript. */
   sourcePersisted?: boolean;
   /**
@@ -583,6 +585,8 @@ export interface BridgeSession {
     branch: string;
     baseCommit?: string;
     baseBranch?: string;
+    /** Read-only stack metadata persisted with the worktree binding. */
+    dependsOnSessionIds?: readonly string[];
   };
   /** Set by the daemon route after durable worktree ownership is verified. */
   worktreeState?: 'persisted-v1';
@@ -1050,7 +1054,7 @@ export interface BridgePersistedBranchedSession {
 }
 
 export interface BridgeBranchedSession
-  extends BridgeRestoredSession,
+  extends Omit<BridgeRestoredSession, 'displayName'>,
     BridgePersistedBranchedSession {}
 
 export type BridgeBranchSessionResult =
@@ -1330,6 +1334,8 @@ export interface BridgeSessionSummary {
   sourceType?: string;
   /** Optional source-specific identifier paired with `sourceType`. */
   sourceId?: string;
+  /** List-only hint for bound controllers still awaiting their first run. */
+  scheduledTaskPending?: boolean;
   clientCount: number;
   hasActivePrompt: boolean;
   /** Prompts admitted but not yet finished (running + queued). Flips
@@ -1379,9 +1385,16 @@ export interface BridgeSessionSummary {
     branch: string;
     baseCommit?: string;
     baseBranch?: string;
+    dependsOnSessionIds?: readonly string[];
     worktreeRemoved?: { archiveKey: string };
     canRestore?: boolean;
   };
+  /**
+   * Read-only stack metadata: the sessions this one builds on, lifted from
+   * the worktree binding so a list surface does not have to reach into it.
+   * Absent when the session declares no dependencies. Never orders execution.
+   */
+  dependsOnSessionIds?: readonly string[];
   /** Present when the session was created with a new branch. */
   branch?: { name: string; baseBranch: string; baseCommit?: string };
   /**
@@ -1529,6 +1542,10 @@ export interface SessionPrInfo {
   role?: 'review' | 'verify' | 'fix';
   /** Issues the PR closes, snapshotted by the daemon refresh; optional. */
   issues?: SessionPrIssueInfo[];
+  /** Head branch name of the PR, derived by daemon refresh; optional. */
+  headRefName?: string;
+  /** Target base branch name of the PR, derived by daemon refresh; optional. */
+  baseRefName?: string;
 }
 
 export interface SessionPrIssueInfo {
@@ -2474,6 +2491,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
       branch: string;
       baseCommit?: string;
       baseBranch?: string;
+      /**
+       * Read-only stack metadata. Populated here rather than at spawn: the
+       * new session's own id is only known after spawn, and a stack must not
+       * record a self-edge.
+       */
+      dependsOnSessionIds?: readonly string[];
     },
   ): void;
 
@@ -3001,7 +3024,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   /** Read the live background task snapshot for a live session. */
   getSessionTasksStatus(
     sessionId: string,
-    opts?: { includeWorkflows?: boolean },
+    opts?: { includeWorkflows?: boolean; includeMonitorEvents?: boolean },
   ): Promise<ServeSessionTasksStatus>;
 
   /**
@@ -3012,6 +3035,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionTaskRuntime(
     sessionId: string,
     taskId: string,
+    options?: { tailBytes?: number },
   ): Promise<ServeSessionTaskRuntimeStatus>;
 
   /** Read persisted and live subagents for a live session. */
@@ -3335,6 +3359,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     context?: BridgeClientRequestContext,
   ): Promise<{ sessionId: string; recap: string | null }>;
+
+  generateSessionChapterTitle?(
+    sessionId: string,
+    chapter: { cacheKey: string; dialogue: string },
+    context?: BridgeClientRequestContext,
+  ): Promise<string | null>;
 
   /**
    * Generate a suggested title for a live or persisted (active/archived)

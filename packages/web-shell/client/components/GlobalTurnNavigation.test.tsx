@@ -8,8 +8,13 @@ import { TurnOutline } from './TurnOutline';
 
 vi.mock('../i18n', () => ({
   useI18n: () => ({
-    t: (key: string, values?: { index: number }) =>
-      values ? `Turn ${values.index}` : key,
+    language: 'en-US',
+    isRtl: false,
+    t: (key: string, values?: { index?: number; count?: number }) => {
+      if (values?.index !== undefined) return `Turn ${values.index}`;
+      if (values?.count !== undefined) return `${values.count} turns`;
+      return key;
+    },
   }),
 }));
 let root: Root;
@@ -69,6 +74,47 @@ async function setup(count = 5000, cachedTail = true) {
   return { load, select, state, store };
 }
 
+it('shows a single total and groups prompts by local calendar day', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 2, 9, 0, 15));
+    const { state, store, select } = await setup(5);
+    const page = state.indexPages.get(0)!;
+    const dates = [
+      new Date(2025, 11, 31),
+      new Date(2026, 0, 1),
+      new Date(2026, 2, 8, 23),
+      new Date(),
+      new Date(),
+    ];
+    page.turns.forEach((turn, index) =>
+      Object.assign(turn, { timestamp: dates[index].toISOString() }),
+    );
+    await act(async () =>
+      root.render(
+        <TurnOutline store={store} state={state} onSelect={select} />,
+      ),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-turn-outline-trigger]')!
+        .click(),
+    );
+    const outline = document.querySelector('[data-turn-outline]')!;
+    expect(outline.textContent).toContain('5 turns');
+    expect(
+      Array.from(outline.querySelectorAll('li > div'), (el) => el.textContent),
+    ).toEqual([
+      'activity.today',
+      'activity.yesterday',
+      'Jan 1',
+      'Dec 31, 2025',
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('opens at the current page and selects a provisional turn by ordinal', async () => {
   const { state, store, select, load } = await setup(30);
   await act(async () =>
@@ -98,6 +144,9 @@ it('opens at the current page and selects a provisional turn by ordinal', async 
       .querySelector('[data-outline-ordinal="2"]')
       ?.getAttribute('aria-current'),
   ).toBe('location');
+  expect(document.querySelector('[data-turn-outline]')?.textContent).toContain(
+    '1–6 / 31',
+  );
   expect(document.querySelectorAll('[data-outline-ordinal]')).toHaveLength(6);
   await click('[aria-label="common.previous"]');
   expect(document.querySelectorAll('[data-outline-ordinal]')).toHaveLength(25);
@@ -192,9 +241,9 @@ it('waits for Retry after a metadata failure even when the store republishes its
 
 it('represents all turns while bounding DOM rows and loading only visible metadata', async () => {
   const { load } = await setup();
-  expect(container.querySelectorAll('[data-turn-ordinal]').length).toBeLessThan(
-    40,
-  );
+  expect(
+    container.querySelectorAll('[data-turn-ordinal]').length,
+  ).toBeLessThanOrEqual(45);
   expect(container.querySelector('[aria-setsize="5000"]')).not.toBeNull();
   expect(container.querySelector('[data-turn-ordinal="4999"]')).not.toBeNull();
   expect(load).not.toHaveBeenCalled();
@@ -409,7 +458,7 @@ it('falls back to the settled selection when no follow range is reported', async
 it('edge-scrolls the rail to keep the current tick visible instead of centering it', async () => {
   const { state, store, select } = await setup(500);
   const scroll = container.querySelector<HTMLElement>('nav > div')!;
-  expect(scroll.scrollTop).toBe(500 * 16 - 360);
+  expect(scroll.scrollTop).toBe(500 * 10 - 360);
   await act(async () =>
     root.render(
       <GlobalTurnNavigation
@@ -420,7 +469,7 @@ it('edge-scrolls the rail to keep the current tick visible instead of centering 
       />,
     ),
   );
-  expect(scroll.scrollTop).toBe(160);
+  expect(scroll.scrollTop).toBe(100);
   await act(async () =>
     root.render(
       <GlobalTurnNavigation
@@ -431,5 +480,172 @@ it('edge-scrolls the rail to keep the current tick visible instead of centering 
       />,
     ),
   );
-  expect(scroll.scrollTop).toBe(160);
+  expect(scroll.scrollTop).toBe(100);
+});
+
+it('renders collapsed chapters as 3-bar stacks with 8px edge spacing and interactive popover selection', async () => {
+  vi.useFakeTimers();
+  try {
+    const { state, store, select } = await setup(50);
+    const getChapterTitle = vi
+      .spyOn(store, 'getChapterTitle')
+      .mockResolvedValue('Fix reconnect snapshot loss');
+    const chapters = [
+      {
+        start: 0,
+        endExclusive: 20,
+        firstTurnId: 'turn-0',
+        lastTurnId: 'turn-19',
+        startTime: '2026-12-08T10:12:00.000Z',
+        endTime: '2026-12-08T11:40:00.000Z',
+        closed: true,
+      },
+      {
+        start: 20,
+        endExclusive: 40,
+        firstTurnId: 'turn-20',
+        lastTurnId: 'turn-39',
+        startTime: '2026-12-09T14:05:00.000Z',
+        endTime: '2026-12-09T16:28:00.000Z',
+        closed: true,
+      },
+      {
+        start: 40,
+        endExclusive: 50,
+        firstTurnId: 'turn-40',
+        lastTurnId: 'turn-49',
+        startTime: '2026-12-10T09:30:00.000Z',
+        endTime: '2026-12-10T11:15:00.000Z',
+        closed: false,
+      },
+    ];
+    await act(async () =>
+      root.render(
+        <GlobalTurnNavigation
+          state={{ ...state, chapters }}
+          store={store}
+          follow={{ start: 44, end: 49, current: 48 }}
+          onSelect={select}
+        />,
+      ),
+    );
+
+    const chapterRows = container.querySelectorAll<HTMLLIElement>(
+      '[data-turn-rail-row]',
+    );
+    expect(chapterRows.length).toBe(12);
+    expect(chapterRows[0]?.style.top).toBe('0px');
+    expect(chapterRows[0]?.style.height).toBe('18px');
+    expect(chapterRows[1]?.style.top).toBe('18px');
+    expect(chapterRows[1]?.style.height).toBe('18px');
+    expect(chapterRows[2]?.style.top).toBe('36px');
+    expect(chapterRows[2]?.style.height).toBe('10px');
+
+    const firstChapterBtn = container.querySelector<HTMLButtonElement>(
+      '[data-turn-chapter="turn-0"]',
+    )!;
+    expect(firstChapterBtn).not.toBeNull();
+    expect(firstChapterBtn.textContent).toBe('');
+    const stack = firstChapterBtn.firstElementChild;
+    expect(stack?.children.length).toBe(3);
+
+    await act(async () =>
+      firstChapterBtn.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+      ),
+    );
+    expect(select).toHaveBeenLastCalledWith(0);
+    select.mockClear();
+
+    await act(async () => {
+      firstChapterBtn.focus();
+      firstChapterBtn.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    const preview = document.querySelector('[data-turn-chapter-preview]');
+    expect(preview).not.toBeNull();
+    expect(preview?.textContent).toContain('20 turns');
+    expect(select).not.toHaveBeenCalled();
+
+    await act(async () => {
+      firstChapterBtn.dispatchEvent(
+        Object.assign(new MouseEvent('pointerout', { bubbles: true }), {
+          pointerType: 'mouse',
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(getChapterTitle).toHaveBeenCalledExactlyOnceWith(
+      'turn-0',
+      'turn-19',
+    );
+    expect(preview?.textContent).toContain('Fix reconnect snapshot loss');
+
+    const targetTurn = document.querySelector<HTMLButtonElement>(
+      '[data-chapter-turn-ordinal="7"]',
+    )!;
+    expect(targetTurn).not.toBeNull();
+    await act(async () => targetTurn.click());
+    expect(select).toHaveBeenLastCalledWith(7);
+    expect(document.querySelector('[data-turn-chapter-preview]')).toBeNull();
+
+    await act(async () => {
+      firstChapterBtn.dispatchEvent(
+        Object.assign(new MouseEvent('pointerdown', { bubbles: true }), {
+          pointerType: 'touch',
+        }),
+      );
+      firstChapterBtn.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+      );
+    });
+    expect(
+      document.querySelector('[data-turn-chapter-preview]'),
+    ).not.toBeNull();
+    expect(select).toHaveBeenCalledTimes(1);
+
+    await act(async () => firstChapterBtn.focus());
+    await act(async () =>
+      root.render(
+        <GlobalTurnNavigation
+          state={{ ...state, chapters }}
+          store={store}
+          follow={{ start: 0, end: 5, current: 0 }}
+          onSelect={select}
+        />,
+      ),
+    );
+    const firstTurn = container.querySelector('[data-turn-ordinal="0"]');
+    expect(firstTurn).not.toBeNull();
+    expect(document.activeElement).toBe(firstTurn);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps individual marks when chapter stacks would use more space', async () => {
+  const { state, store, select } = await setup(40);
+  const chapters = Array.from({ length: 40 }, (_, ordinal) => ({
+    start: ordinal,
+    endExclusive: ordinal + 1,
+    firstTurnId: `turn-${ordinal}`,
+    lastTurnId: `turn-${ordinal}`,
+    closed: ordinal < 39,
+  }));
+  await act(async () =>
+    root.render(
+      <GlobalTurnNavigation
+        state={{ ...state, chapters }}
+        store={store}
+        onSelect={select}
+      />,
+    ),
+  );
+  expect(container.querySelector('[data-turn-chapter]')).toBeNull();
+  expect(container.querySelector('ol')?.style.height).toBe('400px');
 });

@@ -523,7 +523,7 @@
   height: auto;
 }
 
-.navigationGroup {
+.navigationPair {
   display: flex;
   flex-wrap: wrap;
   column-gap: 8px;
@@ -536,14 +536,21 @@
   border-top: 1px solid var(--border);
 }
 
-.navigationSheet .navigationGroup .footerButton {
+.navigationPair > div {
+  display: contents;
+}
+
+.navigationSheet .navigationPair button {
   flex: 1 0 max-content;
   width: auto;
-  min-width: min(100%, max(156px, 50% - 4px));
+  min-width: calc(50% - 4px);
   max-width: 100%;
 }
 
-.navigationSheet .navigationGroup .footerButtonLabel {
+.navigationSheet .navigationPair .footerButtonLabel,
+.navigationSheet .navigationPair .collapseButton > span,
+.navigationSheet .navigationPair .moreLocalFiles::after,
+.navigationSheet .navigationPair .version {
   flex-basis: auto;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -1216,6 +1223,14 @@ button.livePendingSession:hover {
   pointer-events: none;
 }
 
+.sessionRow:where([data-session-reorder]) {
+  background: var(--session-reorder-bg, var(--sidebar-background));
+}
+
+.sessionRow:where([data-session-reorder='promoted']) {
+  z-index: 1;
+}
+
 .sessionRow[data-pressing='true'] {
   background: var(--sidebar-accent);
   transform: scale(0.99);
@@ -1354,6 +1369,25 @@ button.livePendingSession:hover {
   background: currentColor;
 }
 
+/* Stacked-child position. A permanent structural indicator like the parent
+   toggle, not a transient status marker, so it stays put on hover and lives
+   outside the meta slot the row actions overlay. Non-interactive: the jump
+   lives in the details card and the chat header. */
+.sessionStackBadge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
 .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
   animation: sidebarPulse 1.6s ease-in-out infinite;
 }
@@ -1365,6 +1399,7 @@ button.livePendingSession:hover {
 }
 
 .collapsedSessionPopover {
+  --session-reorder-bg: var(--popover);
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
   width: min(
@@ -1600,6 +1635,16 @@ button.livePendingSession:hover {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.sessionDetailsPrRow {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.sessionDetailsPrRow a {
+  flex: 0 0 auto;
+  max-width: 100%;
 }
 
 .sessionDetailsPrAttention {
@@ -2196,7 +2241,7 @@ button.livePendingSession:hover {
   line-height: 18px;
 }
 
-.detailedRow:not(.currentSession):has(
+.detailedRow:not(.currentSession, [data-session-reorder='promoted']):has(
     + .detailedRow:not(.currentSession)
   )::before {
   content: '';
@@ -2238,12 +2283,53 @@ button.livePendingSession:hover {
 }
 
 .detailedRow .sessionWorktreeBadge {
+  container-type: inline-size;
   order: 1;
   flex: 1 1 0;
   min-width: 0;
+  max-width: none;
+  /* A filled badge otherwise ends 3px from the time, reading as a collision. */
+  margin-inline-end: 3px;
   padding: 0;
   overflow: hidden;
   background: none;
+}
+
+/* Clip from the start without reversing punctuation in the branch name. */
+.detailedRow .sessionWorktreeBadgeText {
+  direction: rtl;
+  text-align: end;
+}
+
+/* The clipper forces rtl, so logical values resolve against it, not the
+   locale; start keeps short labels beside the mirrored icon in RTL. */
+:global([dir='rtl']) .detailedRow .sessionWorktreeBadgeText {
+  text-align: start;
+}
+
+/* The filled position pill needs the same breathing room as the branch badge.
+   Its neighbour is the PR number (2px of inline padding, so 8px of ink) or,
+   without a PR, the branch badge (no padding, so exactly 6px). */
+.detailedRow .sessionStackBadge {
+  margin-inline-end: 3px;
+}
+
+@container (max-width: 70px) {
+  .detailedRow .sessionWorktreeBadge > svg {
+    display: none;
+  }
+}
+
+@container (min-width: 100px) {
+  .sessionWorktreeBadgeText > bdi {
+    display: flex;
+  }
+
+  .branchTail {
+    direction: rtl;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .detailedRow time {
@@ -2274,6 +2360,17 @@ button.livePendingSession:hover {
   background: none;
   font-weight: 400;
   color: var(--session-detail-foreground, var(--muted-foreground));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover {
+    padding-inline: 2px;
+    background: color-mix(
+      in srgb,
+      var(--muted-foreground, #6b7280) 16%,
+      transparent
+    );
+  }
 }
 
 .sidebar[data-action-sheet] .detailedRow:not(.currentSession)::before {
@@ -2310,7 +2407,7 @@ button.livePendingSession:hover {
 }
 
 .sidebar[data-action-sheet] .detailedRow .sessionStatusSlot {
-  top: 10px;
+  top: 12px;
 }
 
 .sidebar[data-action-sheet] .detailedRow .sessionMetaSlot {

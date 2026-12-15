@@ -113,6 +113,11 @@ import {
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { MAX_WORKSPACE_PATH_LENGTH } from '../fs/paths.js';
 import {
+  parseOptionalPositiveInteger,
+  parseOptionalSafeIntegerInRange,
+} from './parse-optional-integer.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
+import {
   MAX_READ_BYTES,
   MAX_TEXT_CURSOR_CHARS,
   type WorkspaceFileSystemFactory,
@@ -582,40 +587,6 @@ class RequestedSessionIdNotHonoredError extends Error {
       `The ACP agent returned session "${actualSessionId}" instead of requested session "${requestedSessionId}".`,
     );
   }
-}
-
-function parseOptionalPositiveInteger(
-  value: unknown,
-  fallback: number,
-  max: number,
-): number | null {
-  if (value === undefined) return fallback;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
-}
-
-function parseOptionalSafeIntegerInRange(
-  value: unknown,
-  min: number,
-  max: number,
-): number | null | undefined {
-  if (value === undefined) return undefined;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < min ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
 }
 
 /**
@@ -1378,6 +1349,10 @@ export class AcpDispatcher {
       sessionRuntimeBaseDir,
     }),
     private readonly standaloneSessionService?: LegacyStandaloneSessionRestorer,
+    private readonly isClaimWorkspaceActive: (
+      workspaceCwd: string,
+    ) => boolean = () => false,
+    private readonly workspaceRegistry?: WorkspaceRegistry,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
@@ -1594,6 +1569,15 @@ export class AcpDispatcher {
     if (value === undefined) return false;
     if (typeof value !== 'boolean') {
       throw new AcpParamError('`requireIdle` must be a boolean');
+    }
+    return value;
+  }
+
+  private parseIncludeModels(params: Record<string, unknown>): boolean {
+    const value = params['includeModels'];
+    if (value === undefined) return true;
+    if (typeof value !== 'boolean') {
+      throw new AcpParamError('`includeModels` must be a boolean');
     }
     return value;
   }
@@ -4062,8 +4046,10 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/voice`: {
+          const includeModels = this.parseIncludeModels(params);
           const result = await this.workspace.getWorkspaceVoiceStatus(
             this.wsCtx(conn, method),
+            includeModels ? undefined : { includeModels: false },
           );
           assertGenerationOpen?.();
           this.replyConn(conn, id, result as unknown);
@@ -4362,6 +4348,9 @@ export class AcpDispatcher {
             // supported-commands surface on an untrusted workspace.
             includeWorkflows:
               this.isWorkspaceTrusted() && params['includeWorkflows'] === true,
+            ...(params['includeMonitorEvents'] === true
+              ? { includeMonitorEvents: true }
+              : {}),
           });
           this.replyConn(conn, id, result as unknown);
           return;
@@ -4371,6 +4360,7 @@ export class AcpDispatcher {
           const sessionId = String(params['sessionId'] ?? '');
           if (!this.requireOwned(conn, sessionId, id)) return;
           const taskId = params['taskId'];
+          const tailBytes = params['tailBytes'];
           if (typeof taskId !== 'string' || taskId.length === 0) {
             if (id !== undefined) {
               conn.sendConn(
@@ -4379,10 +4369,29 @@ export class AcpDispatcher {
             }
             return;
           }
-          const result = await this.bridge.getSessionTaskRuntime(
-            sessionId,
-            taskId,
-          );
+          if (
+            tailBytes !== undefined &&
+            (typeof tailBytes !== 'number' ||
+              !Number.isSafeInteger(tailBytes) ||
+              tailBytes <= 0)
+          ) {
+            if (id !== undefined) {
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  '`tailBytes` must be a positive integer',
+                ),
+              );
+            }
+            return;
+          }
+          const result =
+            tailBytes !== undefined
+              ? await this.bridge.getSessionTaskRuntime(sessionId, taskId, {
+                  tailBytes,
+                })
+              : await this.bridge.getSessionTaskRuntime(sessionId, taskId);
           this.replyConn(conn, id, result as unknown);
           return;
         }
@@ -5644,6 +5653,8 @@ export class AcpDispatcher {
                 requireIdle,
                 assertCanMutate: assertGenerationOpen,
                 runtimeWorkspaceCwd: this.boundWorkspace,
+                isClaimWorkspaceActive: this.isClaimWorkspaceActive,
+                workspaceRegistry: this.workspaceRegistry,
                 onError: ({ phase, sessionId, error }) => {
                   const safeSessionId = logSafe(sessionId.slice(0, 8));
                   const safeMessage = logSafe(error);

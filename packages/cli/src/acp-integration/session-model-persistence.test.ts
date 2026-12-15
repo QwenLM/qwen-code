@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { AuthType } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import type {
   Config,
   SessionRestoreProjection,
@@ -1271,5 +1271,42 @@ describe('session-model-persistence', () => {
       'qwen3-coder-plus',
       undefined,
     );
+  });
+
+  it('filters authRequired authMethods by enforcedType on subscription rollback failure', async () => {
+    let currentAuth = AuthType.QWEN_SUBSCRIPTION;
+    let currentModel = 'legacy-api-model';
+    const switchModel = vi.fn(async (authType: AuthType, modelId: string) => {
+      currentAuth = authType;
+      currentModel = modelId;
+    });
+    const config = {
+      getModel: () => currentModel,
+      getAuthType: () => currentAuth,
+      switchModel,
+      getAvailableModelsForAuthType: () => [
+        { id: 'qwen3.8-plus', authType: AuthType.QWEN_SUBSCRIPTION },
+      ],
+    } as unknown as Config;
+
+    await expect(
+      restoreSessionModelThenAuthenticate(
+        config,
+        recordingProjection({
+          lastCompletedUuid: 'leaf',
+          turnParentUuids: [],
+          sessionModel: {
+            modelId: 'recorded-api-model',
+            authType: AuthType.USE_OPENAI,
+          },
+        }),
+        vi.fn().mockRejectedValue(new Error('Missing API key')),
+        'qwen3.8-max',
+        AuthType.QWEN_SUBSCRIPTION,
+      ),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { authMethods: [] },
+    });
   });
 });

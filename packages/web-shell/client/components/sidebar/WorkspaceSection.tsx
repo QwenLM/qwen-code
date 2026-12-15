@@ -893,7 +893,9 @@ export function WorkspaceSection({
   );
   const searchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const scoped = sessions.map((session) => mapSession?.(session) ?? session);
+    const scoped = sessions
+      .filter((session) => !session.scheduledTaskPending)
+      .map((session) => mapSession?.(session) ?? session);
     if (!query) return scoped;
     const localMatches = scoped.filter((session) => {
       const label = (session.displayName || '').toLowerCase();

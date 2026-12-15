@@ -419,6 +419,68 @@ describe('LoggingContentGenerator model failure_reason end-to-end (default redac
     await stream.return?.(undefined);
   });
 
+  it('times a streaming span out 5 minutes after the last chunk with one timer per stream', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    let releaseStream: (() => void) | undefined;
+    const streamBlocker = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+    const wrapped: ContentGenerator = {
+      generateContent: vi.fn(),
+      generateContentStream: vi.fn(async () =>
+        (async function* () {
+          yield createResponse('first');
+          await new Promise((resolve) => setTimeout(resolve, 4 * 60_000));
+          yield createResponse('second');
+          await new Promise((resolve) => setTimeout(resolve, 4 * 60_000));
+          yield createResponse('third');
+          await streamBlocker;
+        })(),
+      ),
+      embedContent: vi.fn(),
+    } as unknown as ContentGenerator;
+    const generator = new LoggingContentGenerator(
+      wrapped,
+      createConfig(),
+      DEFAULT_GENERATOR_CONFIG,
+    );
+    const llmSpan = () => nativeSpans.find((s) => s.name === SPAN_LLM_REQUEST);
+
+    try {
+      const stream = await generator.generateContentStream(
+        makeRequest(),
+        'prompt-idle-after-last-chunk',
+      );
+      expect((await stream.next()).done).toBe(false);
+      const second = stream.next();
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect((await second).done).toBe(false);
+      const third = stream.next();
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect((await third).done).toBe(false);
+      const end = stream.next();
+
+      // The last chunk arrived at 8 minutes, so the span stays open until 13.
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      expect(llmSpan()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(llmSpan()?.attributes).toMatchObject({
+        'stream.timed_out': true,
+      });
+      expect(
+        setTimeoutSpy.mock.calls.filter(([, ms]) => ms === 5 * 60_000),
+      ).toHaveLength(1);
+
+      releaseStream?.();
+      await end;
+      await stream.return?.(undefined);
+    } finally {
+      // Restore before afterEach swaps the fake timers back out.
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it('records failure_reason=cancelled without error status or api_error on user abort', async () => {
     const config = createConfig();
     const wrapped: ContentGenerator = {

@@ -1,0 +1,194 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as acpBridge from '@qwen-code/acp-bridge/bridge';
+import type {
+  BridgeDaemonStatusSnapshot,
+  HttpAcpBridge,
+} from '@qwen-code/acp-bridge/bridgeTypes';
+import { canonicalizeWorkspace } from '@qwen-code/acp-bridge/workspacePaths';
+import * as qwenCore from '@qwen-code/qwen-code-core';
+import { runQwenServe } from './run-qwen-serve.js';
+import * as createSubSessionModule from './create-sub-session.js';
+import type { SubSessionLauncher } from './create-sub-session.js';
+import * as settingsRuntime from '../config/settings.js';
+import * as trustedFoldersRuntime from '../config/trustedFolders.js';
+import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
+
+// Topic sibling of run-qwen-serve.test.ts: pins all three onQuerySubSessions
+// wirings (boot primary, boot secondary, dynamic POST /workspaces runtime) to
+// the launcher bound to that same workspace. At the dynamic site the primary
+// `subSessionLauncher` is still in lexical scope, so a cross-wire compiles —
+// only a per-workspace identity assertion catches it.
+
+const BASE_BRIDGE_SNAPSHOT: BridgeDaemonStatusSnapshot = {
+  limits: {
+    maxSessions: 20,
+    maxPendingPromptsPerSession: 5,
+    eventRingSize: 8_000,
+    eventRingMaxBytes: 8 * 1024 * 1024,
+    compactedReplayMaxBytes: 4 * 1024 * 1024,
+    maxJournalEvents: 10_000,
+    maxJournalBytes: 8 * 1024 * 1024,
+    journalGrowth: null,
+    channelIdleTimeoutMs: 0,
+    sessionIdleTimeoutMs: 1_800_000,
+    sessionPromptSettledCloseGraceMs: 0,
+  },
+  sessionCount: 0,
+  pendingPermissionCount: 0,
+  channelLive: true,
+  permissionPolicy: 'first-responder',
+  sessions: [],
+};
+
+function makeFakeBridge(): HttpAcpBridge {
+  return {
+    mandatoryLeaseAttested: true,
+    spawnOrAttach: vi.fn(),
+    shutdown: vi.fn().mockResolvedValue(undefined),
+    killAllSync: vi.fn(),
+    getSession: vi.fn(),
+    getAllSessions: vi.fn().mockReturnValue([]),
+    publishWorkspaceEvent: vi.fn(),
+    getEventRing: vi.fn().mockReturnValue({ getAll: () => [] }),
+    resume: vi.fn(),
+    preheat: vi.fn().mockResolvedValue(undefined),
+    getDaemonStatusSnapshot: vi.fn().mockReturnValue(BASE_BRIDGE_SNAPSHOT),
+    isChannelLive: vi.fn().mockReturnValue(true),
+  } as unknown as HttpAcpBridge;
+}
+
+describe('runQwenServe onQuerySubSessions wiring', () => {
+  let tmpDir: string | undefined;
+  let previousQwenHome: string | undefined;
+  let previousQwenRuntimeDir: string | undefined;
+
+  beforeEach(() => {
+    previousQwenHome = process.env['QWEN_HOME'];
+    previousQwenRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-query-wiring-')),
+    );
+    process.env['QWEN_HOME'] = path.join(tmpDir, 'qwen-home');
+    delete process.env['QWEN_RUNTIME_DIR'];
+    resetServeFastPathHomeEnvBootstrapForTesting();
+    settingsRuntime.resetHomeEnvBootstrapForTesting();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      tmpDir = undefined;
+    }
+    if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+    else process.env['QWEN_HOME'] = previousQwenHome;
+    previousQwenHome = undefined;
+    if (previousQwenRuntimeDir === undefined)
+      delete process.env['QWEN_RUNTIME_DIR'];
+    else process.env['QWEN_RUNTIME_DIR'] = previousQwenRuntimeDir;
+    previousQwenRuntimeDir = undefined;
+    resetServeFastPathHomeEnvBootstrapForTesting();
+    settingsRuntime.resetHomeEnvBootstrapForTesting();
+  });
+
+  it('routes each workspace bridge to its own launcher querier', async () => {
+    const root = tmpDir!;
+    const primary = path.join(root, 'ws-primary');
+    const secondary = path.join(root, 'ws-secondary');
+    const tertiary = path.join(root, 'ws-tertiary');
+    for (const cwd of [primary, secondary, tertiary]) {
+      fs.mkdirSync(cwd, { recursive: true });
+    }
+    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+      enabled: false,
+      sensitiveSpanAttributeMaxLength: 1024 * 1024,
+    });
+    vi.spyOn(trustedFoldersRuntime, 'getWorkspaceTrustStatus').mockReturnValue({
+      effective: { state: 'trusted' },
+    } as ReturnType<typeof trustedFoldersRuntime.getWorkspaceTrustStatus>);
+    const createBridge = vi
+      .spyOn(acpBridge, 'createAcpSessionBridge')
+      .mockImplementation(() => makeFakeBridge());
+    // Wrap the real factory so each launcher keeps production behavior while
+    // the test can match it to the bridge options by bound workspace.
+    const launchers = new Map<string, SubSessionLauncher>();
+    const realCreateLauncher = createSubSessionModule.createSubSessionLauncher;
+    vi.spyOn(
+      createSubSessionModule,
+      'createSubSessionLauncher',
+    ).mockImplementation((options) => {
+      const launcher = realCreateLauncher(options);
+      launchers.set(options.boundWorkspace, launcher);
+      return launcher;
+    });
+    const querierFor = (cwd: string) => {
+      const launcher = launchers.get(canonicalizeWorkspace(cwd));
+      expect(launcher, `launcher bound to ${cwd}`).toBeDefined();
+      return launcher!.queryOutgoing;
+    };
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: [primary, secondary],
+        token: 'query-wiring-token',
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        daemonLogBaseDir: path.join(root, 'debug'),
+      },
+    );
+    try {
+      // Boot wires the primary and the secondary runtime bridges.
+      expect(createBridge).toHaveBeenCalledTimes(2);
+      const [primaryOpts, secondaryOpts] = createBridge.mock.calls.map(
+        ([options]) => options,
+      );
+      expect(primaryOpts!.boundWorkspace).toBe(canonicalizeWorkspace(primary));
+      expect(secondaryOpts!.boundWorkspace).toBe(
+        canonicalizeWorkspace(secondary),
+      );
+      expect(primaryOpts!.onQuerySubSessions).toBe(querierFor(primary));
+      expect(secondaryOpts!.onQuerySubSessions).toBe(querierFor(secondary));
+      expect(primaryOpts!.onQuerySubSessions).not.toBe(
+        secondaryOpts!.onQuerySubSessions,
+      );
+
+      // A dynamically added workspace must query through its own launcher,
+      // not the primary one that is still in lexical scope at that site.
+      const added = await fetch(`${handle.url}/workspaces`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer query-wiring-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ cwd: tertiary, persist: false }),
+      });
+      expect(added.status).toBe(201);
+      expect(createBridge).toHaveBeenCalledTimes(3);
+      const dynamicOpts = createBridge.mock.calls[2]![0];
+      expect(dynamicOpts.boundWorkspace).toBe(canonicalizeWorkspace(tertiary));
+      expect(dynamicOpts.onQuerySubSessions).toBe(querierFor(tertiary));
+      expect(dynamicOpts.onQuerySubSessions).not.toBe(
+        primaryOpts!.onQuerySubSessions,
+      );
+      expect([...launchers.keys()].sort()).toEqual(
+        [primary, secondary, tertiary].map(canonicalizeWorkspace).sort(),
+      );
+    } finally {
+      await handle.close();
+    }
+  }, 45_000);
+});

@@ -149,6 +149,7 @@ let fullState: HookState = {
 };
 const seenDetails: Array<string | undefined> = [];
 const seenAutoLoads: Array<boolean | undefined> = [];
+const seenIncrementalMetrics: Array<boolean | undefined> = [];
 const usagePrefetch = vi.fn(async () => undefined);
 const workspaceActionsState = {
   loadUsageDashboard: usagePrefetch,
@@ -172,9 +173,16 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     error: undefined,
     reload: vi.fn(async () => undefined),
   }),
-  useStatusReport: (options: { autoLoad?: boolean; detail?: string } = {}) => {
+  useStatusReport: (
+    options: {
+      autoLoad?: boolean;
+      detail?: string;
+      incrementalMetrics?: boolean;
+    } = {},
+  ) => {
     seenDetails.push(options.detail);
     seenAutoLoads.push(options.autoLoad);
+    seenIncrementalMetrics.push(options.incrementalMetrics);
     if (options.detail === 'full') {
       return { ...fullState, data: fullState.report, reload: fullReload };
     }
@@ -188,6 +196,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 
 vi.mock('../RemoteAccessSettingsCard', () => ({
   RemoteAccessSettingsCard: () => null,
+}));
+
+vi.mock('../OAuthSessionCard', () => ({
+  OAuthSessionCard: () => null,
 }));
 
 const { DaemonConnectionsSettings, DaemonStatusDialog } = await import(
@@ -310,6 +322,7 @@ beforeEach(() => {
   fullState = { report: fullReport, loading: false, error: undefined };
   seenDetails.length = 0;
   seenAutoLoads.length = 0;
+  seenIncrementalMetrics.length = 0;
   summaryReload.mockReset();
   summaryReload.mockImplementation(async () => undefined);
   fullReload.mockReset();
@@ -1064,6 +1077,12 @@ describe('DaemonStatusDialog', () => {
     // Diagnostics, not a detail selector).
     expect(seenDetails).toContain('summary');
     expect(seenDetails).toContain('full');
+    const summaryIndex = seenDetails.indexOf('summary');
+    expect(summaryIndex).toBeGreaterThanOrEqual(0);
+    expect(seenIncrementalMetrics[summaryIndex]).toBe(true);
+    const fullIndex = seenDetails.indexOf('full');
+    expect(fullIndex).toBeGreaterThanOrEqual(0);
+    expect(seenIncrementalMetrics[fullIndex]).toBeUndefined();
     const buttonLabels = Array.from(container!.querySelectorAll('button')).map(
       (el) => el.textContent,
     );
@@ -2018,12 +2037,23 @@ describe('DaemonStatusDialog', () => {
       '[data-overload-metric="event-loop-lag"]',
     );
     expect(loadRatioTile?.textContent).toContain('0.39');
-    expect(loadRatioTile?.textContent).toContain('≥ 3.5');
-    expect(loadRatioTile?.textContent).toContain('< 1.5 或 p99 < 120 ms');
-    expect(loadRatioTile?.textContent).toContain('连续 4 次采样（约 8 秒）');
     expect(eventLoopTile?.textContent).toContain('1102 ms');
-    expect(eventLoopTile?.textContent).toContain('≥ 1500 ms');
-    expect(eventLoopTile?.textContent).toContain('连续 4 次采样（约 8 秒）');
+    for (const [tile, expected] of [
+      [
+        loadRatioTile,
+        '触发 ≥ 3.5 (p99 ≥ 300 ms) · 恢复 < 1.5 或 p99 < 120 ms · 需连续 4 次采样（约 8 秒）',
+      ],
+      [
+        eventLoopTile,
+        '触发 ≥ 1500 ms · 恢复 < 300 ms · 需连续 4 次采样（约 8 秒）',
+      ],
+    ] as const) {
+      const lines = Array.from(
+        tile!.querySelectorAll('span'),
+        (line) => line.textContent,
+      );
+      expect(lines.filter((line) => line === expected)).toEqual([expected]);
+    }
     expect(cardText).toContain('GET /workspaces/:workspace/autofix-pr/watches');
     expect(cardText).toContain('2271 ms');
     expect(cardText).toContain('825 ms');
@@ -4845,6 +4875,24 @@ describe('DaemonStatusDialog', () => {
     expect(container!.textContent ?? '').toContain('640ms');
     expect(container!.textContent ?? '').toContain('succeeded');
     expect(container!.textContent ?? '').toContain('(210ms)');
+
+    act(() => root!.unmount());
+    summaryState = {
+      report: {
+        ...summaryReport,
+        security: {
+          ...summaryReport.security,
+          tokenConfigured: false,
+          requireAuth: false,
+          oauthEnabled: true,
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    expect(container!.textContent ?? '').toContain('OAuth login');
+    expect(container!.textContent ?? '').not.toContain('Auth optional');
   });
 
   // R1-2: both conjuncts of the toggle gate must be pinned by ABSENCE, not by

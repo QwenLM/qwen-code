@@ -19,11 +19,9 @@ import {
   type AcpSessionBridge,
   type BridgeSessionExecutionSnapshot,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  SessionOrganizationService,
-  SessionService,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { CreateSubSessionTool } from '@qwen-code/qwen-code-core/tools/create-sub-session.js';
 import { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';
@@ -4008,7 +4006,11 @@ describe('following up a sub-session', () => {
   it('first-turn: queues the prompt on its own sub-session and returns only that turn', async () => {
     const { fake, launcher } = ownChild();
     const res = await followUp(launcher);
-    expect(res).toMatchObject({ sessionId: 'kid', result: 'follow-up answer' });
+    expect(res).toMatchObject({
+      sessionId: 'kid',
+      taskId: `kid:${fake.prompts[0]!.promptId}`,
+      result: 'follow-up answer',
+    });
     expect(fake.spawns).toEqual([]);
     expect(fake.resumes).toEqual([
       expect.objectContaining({
@@ -4665,6 +4667,7 @@ describe('following up a sub-session', () => {
     });
     expect(a.notifications[0]!.notification).toMatchObject({
       taskId: res.taskId,
+      modelText: expect.stringContaining(`<task-id>${res.taskId}</task-id>`),
       status: 'completed',
     });
   });
