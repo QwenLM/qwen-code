@@ -125,7 +125,14 @@ describe('Telegram collect replay route', () => {
       const second = channel.handleInbound(
         envelope({ threadId: '43', text: 'second topic' }),
       );
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await vi.waitFor(() => {
+        const buffers = (
+          channel as unknown as {
+            collectBuffers: Map<string, unknown[]>;
+          }
+        ).collectBuffers;
+        expect([...buffers.values()].flat().length).toBeGreaterThan(0);
+      });
 
       gate.resolve();
       await first;
