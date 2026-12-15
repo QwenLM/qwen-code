@@ -131,6 +131,10 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await expect(controls).toBeVisible();
   await page.keyboard.press('Tab');
   await expect(thinking).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(effort).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(thinking).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(lastModel).toBeFocused();
   await effort.press('Enter');

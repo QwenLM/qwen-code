@@ -25,29 +25,48 @@ export function reasoningPreviewSupports(
   );
 }
 
+const EFFORT_VALUES: readonly ReasoningSelection[] = [
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'none',
+  'default',
+];
+
 function readChoices(key: string): Choice[] {
   if (!key) return [];
   try {
     const data: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
-    return Array.isArray(data)
-      ? data
-          .filter(
-            (item) =>
-              typeof item?.id === 'string' &&
-              [
-                'low',
-                'medium',
-                'high',
-                'xhigh',
-                'max',
-                'none',
-                'default',
-              ].includes(item.effort),
-          )
-          .slice(0, 4)
-      : [];
+    if (!Array.isArray(data)) return [];
+    const seen = new Set<string>();
+    const choices: Choice[] = [];
+    for (const item of data) {
+      if (
+        typeof item?.id !== 'string' ||
+        !item.id ||
+        !EFFORT_VALUES.includes(item.effort)
+      ) {
+        continue;
+      }
+      const combo = JSON.stringify([item.id, item.effort]);
+      if (seen.has(combo)) continue;
+      seen.add(combo);
+      choices.push({ id: item.id, effort: item.effort });
+      if (choices.length === 4) break;
+    }
+    return choices;
   } catch {
     return [];
+  }
+}
+
+function writeChoices(key: string, choices: Choice[]) {
+  try {
+    localStorage.setItem(key, JSON.stringify(choices));
+  } catch {
+    // The picker also works when browser storage is blocked.
   }
 }
 
@@ -56,11 +75,23 @@ function remember(key: string, choice: Choice) {
   const others = readChoices(key).filter(
     (item) => item.id !== choice.id || item.effort !== choice.effort,
   );
-  try {
-    localStorage.setItem(key, JSON.stringify([choice, ...others.slice(0, 3)]));
-  } catch {
-    // The picker also works when browser storage is blocked.
+  writeChoices(key, [choice, ...others.slice(0, 3)]);
+}
+
+function forget(key: string, choice: Choice) {
+  if (!key) return;
+  const remaining = readChoices(key).filter(
+    (item) => item.id !== choice.id || item.effort !== choice.effort,
+  );
+  if (remaining.length === 0) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // The picker also works when browser storage is blocked.
+    }
+    return;
   }
+  writeChoices(key, remaining);
 }
 
 export function useComposerEffort({
@@ -165,14 +196,23 @@ export function useComposerEffort({
     request.current = null;
     setPending(undefined);
     setBusy(false);
-    if (currentModel !== pending.id || !reasoning || disabled) return;
-    if (pending.effort) void selectEffort(pending.effort);
-    else
-      remember(key, {
-        id: currentModel,
-        effort: reasoning.enabled ? reasoning.effort : 'none',
-      });
-  }, [pending, currentModel, reasoning, disabled, selectEffort, key]);
+    if (currentModel !== pending.id || disabled) return;
+    if (!pending.effort) {
+      if (reasoning) {
+        remember(key, {
+          id: currentModel,
+          effort: reasoning.enabled ? reasoning.effort : 'none',
+        });
+      }
+      return;
+    }
+    if (!reasoning || !reasoningPreviewSupports(reasoning, pending.effort)) {
+      forget(key, { id: currentModel, effort: pending.effort });
+      close();
+      return;
+    }
+    void selectEffort(pending.effort);
+  }, [pending, currentModel, reasoning, disabled, selectEffort, key, close]);
   const active = reasoning?.enabled ? reasoning.effort : 'none';
   return {
     busy,

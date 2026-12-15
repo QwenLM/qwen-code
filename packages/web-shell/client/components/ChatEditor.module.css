@@ -581,6 +581,11 @@
   align-items: center;
 }
 
+.splitModel .toolBtn:first-child {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
 .splitModel .toolBtn:last-child {
   border-inline-start: 1px solid var(--border);
   border-start-start-radius: 0;
@@ -2348,7 +2353,11 @@
   overflow-wrap: anywhere;
 }
 
-.reasoningEffortRow:hover:not(:disabled, [aria-disabled='true']) {
+.reasoningEffortRow:hover:not(
+    :disabled,
+    [aria-disabled='true'],
+    .reasoningEffortRowActive
+  ) {
   background: var(--accent);
 }
 

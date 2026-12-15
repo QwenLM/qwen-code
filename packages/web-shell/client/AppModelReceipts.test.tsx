@@ -44,6 +44,48 @@ describe('composer selection receipts', () => {
     },
   );
 
+  it('rejects a reasoning receipt when the model changed mid-write', async () => {
+    mockConnection.context = {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      state: {},
+    };
+    mockConnection.currentModel = 'model-a';
+    renderApp();
+    await flush();
+    mockSessionActions.setReasoningEffort.mockImplementationOnce(async () => {
+      mockConnection.currentModel = 'model-b';
+    });
+    await act(async () => {
+      expect(
+        await testState.latestChatEditorProps?.onSelectReasoningEffort?.('low'),
+      ).toBe(false);
+    });
+  });
+
+  it('returns false without writing while session writes are blocked', async () => {
+    mockConnection.context = {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      state: {},
+    };
+    mockConnection.loadingTranscript = true;
+    renderApp();
+    await flush();
+    await act(async () => {
+      expect(
+        await testState.latestChatEditorProps?.onSelectModel?.('next-model'),
+      ).toBe(false);
+      expect(
+        await testState.latestChatEditorProps?.onSelectReasoningEffort?.('low'),
+      ).toBe(false);
+    });
+    expect(mockSessionActions.setModel).not.toHaveBeenCalled();
+    expect(mockSessionActions.setReasoningEffort).not.toHaveBeenCalled();
+  });
+
   it('confirms draft choices only when the preview supports them', async () => {
     mockConnection.sessionId = undefined;
     mockConnection.models = [
@@ -56,6 +98,26 @@ describe('composer selection receipts', () => {
           efforts: ['low', 'high'],
           defaultEffort: 'high',
           canDisable: false,
+        },
+      },
+      {
+        id: 'draft-locked',
+        label: 'Locked',
+        reasoningPreview: {
+          enabled: false,
+          effort: 'none',
+          efforts: ['low'],
+          canEnable: false,
+        },
+      },
+      {
+        id: 'draft-fixed',
+        label: 'Fixed',
+        reasoningPreview: {
+          enabled: true,
+          effort: 'high',
+          efforts: ['low', 'high'],
+          enableValue: 'default',
         },
       },
     ];
@@ -73,6 +135,18 @@ describe('composer selection receipts', () => {
       expect(select?.('max')).toBe(false);
     });
     expect(testState.latestChatEditorProps?.reasoning?.effort).toBe('low');
+    for (const modelId of ['draft-locked', 'draft-fixed']) {
+      act(() => {
+        expect(testState.latestChatEditorProps?.onSelectModel?.(modelId)).toBe(
+          true,
+        );
+      });
+      act(() => {
+        expect(
+          testState.latestChatEditorProps?.onSelectReasoningEffort?.('low'),
+        ).toBe(false);
+      });
+    }
     expect(mockSessionActions.setReasoningEffort).not.toHaveBeenCalled();
   });
 });

@@ -265,6 +265,8 @@ async function openReasoning(page: Page) {
 async function closeReasoningPicker(page: Page) {
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-web-shell-model-reasoning]')).toBeHidden();
+  await expect(page.locator('[data-web-shell-toolbar-popover]')).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-model-button]')).toBeFocused();
 }
 
 test('keeps mandatory qwen3.8-max effort switchable after messages and while running @smoke', async ({

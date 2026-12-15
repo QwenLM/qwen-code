@@ -78,11 +78,66 @@ describe('composer model and effort choices', () => {
         write.resolve(reason !== 'failed');
       });
       expect(initialProps.onEffort).not.toHaveBeenCalled();
-      expect(initialProps.close).not.toHaveBeenCalled();
+      if (reason === 'unsupported') {
+        expect(initialProps.close).toHaveBeenCalledOnce();
+      } else {
+        expect(initialProps.close).not.toHaveBeenCalled();
+      }
       expect(result.current.busy).toBe(false);
       expect(localStorage.length).toBe(0);
     },
   );
+
+  it('drops empty ids and duplicate stored combinations', () => {
+    localStorage.setItem(
+      `qwen:composer-effort:${JSON.stringify([undefined, undefined, '/one'])}`,
+      JSON.stringify([
+        { id: 'b', effort: 'high' },
+        { id: 'b', effort: 'high' },
+        { id: '', effort: 'low' },
+        { id: 'b', effort: 'nope' },
+        { id: 'c', effort: 'low' },
+        { id: 'd', effort: 'medium' },
+        { id: 'e', effort: 'max' },
+        { id: 'f', effort: 'low' },
+      ]),
+    );
+    const { result } = setup();
+    expect(result.current.recent).toEqual([
+      { id: 'b', effort: 'high' },
+      { id: 'c', effort: 'low' },
+      { id: 'd', effort: 'medium' },
+      { id: 'e', effort: 'max' },
+    ]);
+  });
+
+  it('prunes a stored combination the target model cannot apply', async () => {
+    const key = `qwen:composer-effort:${JSON.stringify([undefined, undefined, '/one'])}`;
+    localStorage.setItem(
+      key,
+      JSON.stringify([
+        { id: 'b', effort: 'high' },
+        { id: 'c', effort: 'low' },
+      ]),
+    );
+    const { result, rerender, write, initialProps } = setup();
+    act(() => {
+      void result.current.selectModel('b', 'high');
+    });
+    rerender({
+      ...initialProps,
+      currentModel: 'b',
+      reasoning: undefined,
+    });
+    await act(async () => {
+      write.resolve(true);
+    });
+    expect(initialProps.onEffort).not.toHaveBeenCalled();
+    expect(initialProps.close).toHaveBeenCalledOnce();
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual([
+      { id: 'c', effort: 'low' },
+    ]);
+  });
   it.each([{ canEnable: false as const }, { enableValue: 'default' as const }])(
     'rejects advertised but locked tiers: %j',
     async (restriction) => {
@@ -103,6 +158,30 @@ describe('composer model and effort choices', () => {
       expect(initialProps.close).not.toHaveBeenCalled();
     },
   );
+  it('ignores a second effort write while the first is pending', async () => {
+    const write = Promise.withResolvers<boolean>();
+    const onEffort = vi.fn(() => write.promise);
+    const { result, rerender, initialProps } = setup();
+    rerender({
+      ...initialProps,
+      reasoning: { enabled: true, effort: 'low', efforts: ['low', 'high'] },
+      onEffort,
+    });
+    let first: Promise<void> | undefined;
+    await act(async () => {
+      first = result.current.selectEffort('high');
+      void result.current.selectEffort('low');
+    });
+    expect(onEffort.mock.calls).toEqual([['high']]);
+    expect(result.current.busy).toBe(true);
+    await act(async () => {
+      write.resolve(true);
+      await first;
+    });
+    expect(initialProps.close).toHaveBeenCalledOnce();
+    expect(result.current.busy).toBe(false);
+  });
+
   it('does not remember or dismiss on failed effort writes', async () => {
     const { result, rerender, initialProps } = setup();
     rerender({ ...initialProps, onEffort: () => false });

@@ -80,6 +80,7 @@ async function openReasoning(page: Page) {
 async function closeReasoningPicker(page: Page) {
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-web-shell-model-reasoning]')).toBeHidden();
+  await expect(page.locator('[data-web-shell-model-button]')).toBeFocused();
 }
 
 test('changes desktop effort in two clicks without refreshing models @smoke', async ({
@@ -115,6 +116,55 @@ test('changes desktop effort in two clicks without refreshing models @smoke', as
 
   await openReasoning(page);
   await expect.poll(() => reloads).toBe(1);
+});
+
+test('keeps model, effort and approval mode popovers mutually exclusive', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    currentModel: 'qwen3.8-max',
+    state: { configOptions: qwen38ReasoningConfigOptions() },
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+  const model = page.locator('[data-web-shell-model-button]');
+  const effort = page.locator('[data-web-shell-effort-button]');
+  const mode = page.locator('[data-web-shell-mode-button]');
+  const popovers = page.locator('[data-web-shell-toolbar-popover]');
+  const controls = page.locator('[data-web-shell-model-reasoning]');
+
+  await effort.click();
+  await expect(controls).toBeVisible();
+  await expect(popovers).toHaveCount(1);
+
+  await model.click();
+  await expect(page.locator('[data-model-id]').first()).toBeVisible();
+  await expect(popovers).toHaveCount(1);
+  await expect(controls).toHaveCount(1);
+
+  await effort.click();
+  await expect(page.locator('[data-model-id]')).toHaveCount(0);
+  await expect(popovers).toHaveCount(1);
+  await expect(controls).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(popovers).toHaveCount(0);
+  await expect(effort).toBeFocused();
+
+  await effort.click();
+  await expect(controls).toBeVisible();
+  await mode.click();
+  await expect(popovers).toHaveCount(1);
+  await expect(controls).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(popovers).toHaveCount(0);
+  await expect(mode).toBeFocused();
+
+  const originalViewport = page.viewportSize()!;
+  await effort.click();
+  await expect(controls).toBeVisible();
+  await page.setViewportSize({ width: 400, height: 800 });
+  await page.setViewportSize(originalViewport);
+  await expect(popovers).toHaveCount(0);
 });
 
 test('restores a recent model and effort in two clicks @smoke', async ({
@@ -188,6 +238,11 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   await expect(thumb).toHaveCSS('width', '16px');
   await expect(thumb).toHaveCSS('height', '16px');
   await expect(xhigh).toHaveAttribute('aria-pressed', 'true');
+  const activeBackground = await xhigh.evaluate(
+    (element) => getComputedStyle(element).backgroundColor,
+  );
+  await xhigh.hover();
+  await expect(xhigh).toHaveCSS('background-color', activeBackground);
   await medium.click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
   expect(

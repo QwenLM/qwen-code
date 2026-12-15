@@ -1089,6 +1089,7 @@ function ToolbarPopover({
     useState<HTMLElement | null>(null);
   const selectionRef = useRef(false);
   const handoffRef = useRef(false);
+  const escapeRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const sheetBodyRef = useRef<HTMLDivElement>(null);
   const sheetFooterRef = useRef<HTMLDivElement>(null);
@@ -1326,6 +1327,7 @@ function ToolbarPopover({
         if (nextOpen) {
           selectionRef.current = false;
           handoffRef.current = false;
+          escapeRef.current = false;
           setCollisionBoundary(
             triggerRef.current?.closest<HTMLElement>('[data-web-shell-root]') ??
               null,
@@ -1359,6 +1361,7 @@ function ToolbarPopover({
         onClick={(event) => event.stopPropagation()}
         onEscapeKeyDown={(event) => {
           if (isHostOverlayEvent(event)) event.preventDefault();
+          else escapeRef.current = true;
         }}
         onOpenAutoFocus={(event) => {
           if (!pickerContext) return;
@@ -1396,6 +1399,7 @@ function ToolbarPopover({
           if (handoffRef.current) {
             event.preventDefault();
             handoffRef.current = false;
+            escapeRef.current = false;
             return;
           }
           if (
@@ -1403,11 +1407,25 @@ function ToolbarPopover({
             document.activeElement.closest('[data-web-shell-toolbar-popover]')
           ) {
             event.preventDefault();
+            selectionRef.current = false;
+            if (escapeRef.current) triggerRef.current?.focus();
+            escapeRef.current = false;
             return;
           }
-          if (!selectionRef.current) return;
+          if (!selectionRef.current) {
+            escapeRef.current = false;
+            return;
+          }
           event.preventDefault();
           selectionRef.current = false;
+          if (
+            !(document.activeElement instanceof HTMLElement) ||
+            document.activeElement === document.body ||
+            document.activeElement === document.documentElement
+          ) {
+            triggerRef.current?.focus();
+          }
+          escapeRef.current = false;
         }}
       >
         {list}
@@ -2844,6 +2862,7 @@ export const ChatEditor = memo(
     const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
     const mobileModelSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
     const [effortOpen, setEffortOpen] = useState(false);
+    const effortHandoffRef = useRef(false);
     const choices = useComposerEffort({
       scope: pickerContext,
       currentModel,
@@ -3719,6 +3738,10 @@ export const ChatEditor = memo(
       mobileBelowContextRowVisible,
       showMobileControlsRow,
     } = mobileControls;
+    const effortShortcutVisible = splitModel && mobileControls.showModelLabel;
+    useEffect(() => {
+      if (!effortShortcutVisible) setEffortOpen(false);
+    }, [effortShortcutVisible]);
     useRestoreMovedSessionControlFocus({
       containerRef,
       pendingFocusSelectorRef,
@@ -4129,7 +4152,11 @@ export const ChatEditor = memo(
               activeId={currentMode}
               onOpenChange={(open) => {
                 setModeDropdownOpen(open);
-                if (open) setModelDropdownOpen(false);
+                if (open) {
+                  if (effortOpen) effortHandoffRef.current = true;
+                  setModelDropdownOpen(false);
+                  setEffortOpen(false);
+                }
               }}
               onSelect={handleModeSelect}
               onSelectCloseAutoFocus={core.focus}
@@ -4384,6 +4411,8 @@ export const ChatEditor = memo(
               onOpenChange={(open) => {
                 setModelDropdownOpen(open);
                 if (open) {
+                  if (effortOpen) effortHandoffRef.current = true;
+                  setEffortOpen(false);
                   setModeDropdownOpen(false);
                   void modelRefresh?.refresh?.();
                 }
@@ -4435,12 +4464,13 @@ export const ChatEditor = memo(
                 </button>
               }
             />
-            {splitModel && mobileControls.showModelLabel && (
+            {effortShortcutVisible && (
               <Popover
                 open={effortOpen}
                 onOpenChange={(open) => {
                   setEffortOpen(open);
                   if (open) {
+                    effortHandoffRef.current = false;
                     setModelDropdownOpen(false);
                     setModeDropdownOpen(false);
                     core.closeSlashMenu();
@@ -4469,6 +4499,12 @@ export const ChatEditor = memo(
                   data-web-shell-toolbar-popover
                   aria-label={t('reasoning.effort')}
                   onClick={(event) => event.stopPropagation()}
+                  onCloseAutoFocus={(event) => {
+                    if (effortHandoffRef.current) {
+                      effortHandoffRef.current = false;
+                      event.preventDefault();
+                    }
+                  }}
                 >
                   {reasoningControls}
                 </PopoverContent>

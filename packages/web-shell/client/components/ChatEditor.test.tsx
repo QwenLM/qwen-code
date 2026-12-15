@@ -4983,6 +4983,33 @@ describe('ChatEditor toolbar popovers', () => {
     },
   );
 
+  it('keeps the model and effort popovers mutually exclusive', () => {
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'reasoning-model',
+      availableModels: [{ id: 'reasoning-model', label: 'Reasoning Model' }],
+      reasoning: { enabled: true, effort: 'high', efforts: ['low', 'high'] },
+      onSelectReasoningEffort: vi.fn(),
+    });
+    const modelButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-model-button]',
+    )!;
+    const effortButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-effort-button]',
+    )!;
+    const popovers = () =>
+      document.querySelectorAll('[data-web-shell-toolbar-popover]');
+    act(() => effortButton.click());
+    expect(popovers()).toHaveLength(1);
+    expect(document.querySelector('[data-model-id]')).toBeNull();
+    act(() => modelButton.click());
+    expect(popovers()).toHaveLength(1);
+    expect(document.querySelector('[data-model-id]')).not.toBeNull();
+    act(() => effortButton.click());
+    expect(popovers()).toHaveLength(1);
+    expect(document.querySelector('[data-model-id]')).toBeNull();
+  });
+
   it('localizes every fixed effort tier after a runtime language change', () => {
     const props: ChatEditorRenderProps = {
       visibleToolbarActions: ['model'],
@@ -5726,9 +5753,6 @@ describe('ChatEditor model picker host content', () => {
       });
       expect(sheet.contains(document.activeElement)).toBe(true);
       expect(document.activeElement).not.toBe(sheet.querySelector('input'));
-      expect(
-        document.querySelector('[data-web-shell-model-submenu]'),
-      ).toBeNull();
       const controls = sheet.querySelector('[data-web-shell-model-reasoning]')!;
       expect(controls.querySelectorAll('[data-web-shell-effort]')).toHaveLength(
         2,
