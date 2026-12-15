@@ -355,7 +355,7 @@ describe('GitHubPrsContent', () => {
     expect(startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/43',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #43',
+      sessionTitle: 'Watch PR #43',
     });
 
     await act(async () => {

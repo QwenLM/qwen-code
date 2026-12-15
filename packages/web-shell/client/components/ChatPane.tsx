@@ -193,6 +193,7 @@ import {
 import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import { useTouchSidebarActions } from './sidebar/use-touch-sidebar-actions';
 import { openableSessionPrs } from './SessionPrBadge';
 import { SessionPrStateIcon } from './SessionPrStateIcon';
 import {
@@ -427,6 +428,7 @@ export function ChatPane({
   planControlVisible = false,
 }: ChatPaneProps) {
   const { t, language } = useI18n();
+  const { isTouchActions } = useTouchSidebarActions();
   const parentSurfaceVisible = useContext(McpAppVisibilityContext);
   const {
     renderComposerFooter: CustomComposerFooter,
@@ -2567,9 +2569,23 @@ export function ChatPane({
               workspaceLabel={workspaceLabel}
               readOnly={connection.sessionContext?.kind === 'standalone'}
               onRefreshPr={headerPrRefreshAction}
+              openOnClick={isTouchActions}
               side="bottom"
             >
-              <span className={styles.title}>{headerLabel}</span>
+              {isTouchActions ? (
+                <button
+                  type="button"
+                  className={`${styles.title} ${styles.titleButton}`}
+                  aria-label={t('sessionsOverview.details', {
+                    name: headerLabel,
+                  })}
+                  data-web-shell-pane-title-trigger=""
+                >
+                  <span className={styles.titleText}>{headerLabel}</span>
+                </button>
+              ) : (
+                <span className={styles.title}>{headerLabel}</span>
+              )}
             </SessionDetailsTooltip>
           ) : (
             <span className={styles.title} title={headerLabel}>
