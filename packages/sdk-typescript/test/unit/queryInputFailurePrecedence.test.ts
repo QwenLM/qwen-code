@@ -45,6 +45,36 @@ class Transport {
 }
 
 describe('input failure precedence after asynchronous transport teardown', () => {
+  it('keeps the consumer open until an in-flight close finishes', async () => {
+    const transport = new Transport();
+    let finishClose!: () => void;
+    const closingGate = new Promise<void>((resolve) => {
+      finishClose = resolve;
+    });
+    transport.close = async () => {
+      await closingGate;
+      transport.messages.done();
+    };
+    const q = new Query(transport, { timeout: { streamClose: 5 } });
+    await q.initialized;
+    const prompts = new Stream<SDKUserMessage>();
+    const streaming = q.streamInput(prompts).catch((error: unknown) => error);
+    await tick();
+    const consumer = q.next().catch((error: unknown) => error);
+    const closing = q.close();
+    try {
+      const writeError = new Error('write failed during close');
+      transport.failure = writeError;
+      prompts.enqueue(userMessage);
+      expect(await streaming).toBe(writeError);
+      expect(await Promise.race([consumer, tick()])).toBeUndefined();
+    } finally {
+      finishClose();
+      await closing;
+    }
+    expect(await consumer).toMatchObject({ done: true });
+  });
+
   it.each([
     'fresh-error',
     'transport-error',
