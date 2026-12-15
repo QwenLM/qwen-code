@@ -2,6 +2,8 @@
 
 [English](2026-12-15-issue-followup-credential-isolation.md) | [简体中文](2026-12-15-issue-followup-credential-isolation.zh-CN.md)
 
+规划器在清空后的工作目录中写入计划。只有规划成功才上传，缺少计划时任务失败。演练发布只使用任务的只读令牌，仅明确开启真实写入时才使用写入 PAT。
+
 状态：已实现（#19346 Batch 3 切片 2；对应 #20563）
 日期：2026-12-15
 

@@ -341,8 +341,8 @@ jobs:
           fi
 
           rm -rf "${QWEN_HOME}"
-          mkdir -p "${QWEN_HOME}" "${RUNNER_TEMP}/issue-followup-work/.qwen"
-          printf '%s\n' "${SETTINGS_JSON}" > "${RUNNER_TEMP}/issue-followup-work/.qwen/settings.json"
+          mkdir -p "${QWEN_HOME}" "${RUNNER_TEMP}/issue-followup-out/.qwen"
+          printf '%s\n' "${SETTINGS_JSON}" > "${RUNNER_TEMP}/issue-followup-out/.qwen/settings.json"
 
           umask 077
           proxy_state="${PROXY_STATE_DIR}"
@@ -397,7 +397,7 @@ jobs:
             model_args=(--model "${OPENAI_MODEL}")
           fi
 
-          cd "${RUNNER_TEMP}/issue-followup-work"
+          cd "${RUNNER_TEMP}/issue-followup-out"
           env \
             -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
             OPENAI_API_KEY="${proxy_token}" \
@@ -408,12 +408,11 @@ jobs:
             qwen --approval-mode yolo "${model_args[@]}" --prompt "${PROMPT_TEXT}"
 
       - name: 'Upload follow-up plan'
-        if: 'always()'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: 'issue-followup-plan'
           path: '${{ runner.temp }}/issue-followup-out/followup-plan.json'
-          if-no-files-found: 'warn'
+          if-no-files-found: 'error'
           retention-days: 7
 
       # Covers a job that fails between staging and the agent step, whose own
@@ -439,6 +438,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: 'read'
+      issues: 'read'
     steps:
       - name: 'Checkout publisher script'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -458,7 +458,7 @@ jobs:
 
       - name: 'Validate and publish follow-up actions'
         env:
-          GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}'
+          GH_TOKEN: "${{ needs.follow-up-issues.outputs.dry_run != 'false' && github.token || secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}"
           REPOSITORY: '${{ github.repository }}'
           DRY_RUN: '${{ needs.follow-up-issues.outputs.dry_run }}'
           SCHEDULED_LIMIT: '${{ needs.follow-up-issues.outputs.scheduled_limit }}'

@@ -2,6 +2,8 @@
 
 [English](2026-12-15-issue-followup-credential-isolation.md) | [简体中文](2026-12-15-issue-followup-credential-isolation.zh-CN.md)
 
+The planner writes the plan in its clean working directory. Only a successful planner can upload it, and a missing plan fails the job. Dry-run publishing uses the read-only job token. Only an explicit live run receives a write PAT.
+
 Status: Implemented (Batch 3 Slice 2 of #19346; tracks #20563)
 Date: 2026-12-15
 

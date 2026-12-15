@@ -93,6 +93,13 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
     expect(runStep.env?.OPENAI_BASE_URL).toBeUndefined();
 
     const script = runStep.run;
+    expect(script).toContain('cd "${RUNNER_TEMP}/issue-followup-out"');
+    const upload = planner.steps.find(
+      (step) => step.name === 'Upload follow-up plan',
+    );
+    expect(upload.if).toBeUndefined();
+    expect(upload.with.path).toBe(runStep.env.PLAN_FILE);
+    expect(upload.with['if-no-files-found']).toBe('error');
     expect(script).toContain('review-openai-proxy.cjs');
     expect(script).toContain('rm -f -- "${proxy_key}"');
     expect(script).toContain('OPENAI_API_KEY="${proxy_token}"');
@@ -109,7 +116,7 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
     expect(publisher).toBeDefined();
     expect(publisher.needs).toBe('follow-up-issues');
     expect(publisher['runs-on']).toBe('ubuntu-latest');
-    expect(publisher.permissions).toEqual({ contents: 'read' });
+    expect(publisher.permissions).toEqual({ contents: 'read', issues: 'read' });
 
     const publisherText = JSON.stringify(publisher);
     expect(publisherText).not.toContain('OPENAI_API_KEY');
@@ -121,7 +128,7 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
     );
     expect(publishStep).toBeDefined();
     expect(publishStep.env?.GH_TOKEN).toBe(
-      '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}',
+      "${{ needs.follow-up-issues.outputs.dry_run != 'false' && github.token || secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}",
     );
     expect(publishStep.run).toContain(
       'node .github/scripts/ci/issue-followup-publish.mjs',
