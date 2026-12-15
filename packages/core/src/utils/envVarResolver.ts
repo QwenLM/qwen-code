@@ -18,6 +18,8 @@ export interface ResolveEnvVarsOptions {
   readonly processEnvFallback?: boolean;
   /** Applies exec-form settings semantics to a hooks block. */
   readonly resolveCommandHooks?: boolean;
+  /** @internal Leave Qoder command paths for the installed plugin to bind. */
+  readonly preserveQoderPluginRoot?: boolean;
 }
 
 /**
@@ -190,10 +192,13 @@ function resolveEnvVarsInObjectInternal<T>(
     }
     if (isCommandHook) {
       const hook = newObj as Record<string, unknown>;
+      const commandEnv = options.preserveQoderPluginRoot
+        ? { ...customEnv, QODER_PLUGIN_ROOT: '${QODER_PLUGIN_ROOT}' }
+        : customEnv;
       if (typeof raw['command'] === 'string') {
         const resolved = resolveEnvVarsInString(
           raw['command'],
-          customEnv,
+          commandEnv,
           options,
           isExecHook,
         );
@@ -204,7 +209,7 @@ function resolveEnvVarsInObjectInternal<T>(
       }
       if (isExecHook) {
         const expand = (value: string) =>
-          resolveEnvVarsInString(value, customEnv, options, true);
+          resolveEnvVarsInString(value, commandEnv, options, true);
         hook['args'] = args.map(expand);
         hook['argsForDisplay'] = [...args];
       }
