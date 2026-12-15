@@ -1692,11 +1692,39 @@ function SlashCommandPanel({
     });
   }, [menu.items, menu.selectedIndex, mobile]);
 
-  // A rebuild is not the pointer leaving: keep the detail if its row survives.
+  // Opening the card and refreshing it after a rebuild must agree on what there
+  // is to show. `side` is excluded: it comes from row geometry at hover time.
+  const hoverPayload = useCallback(
+    (item: SlashMenuState['items'][number] | undefined) => {
+      if (!item) return null;
+      const display = resolveSlashItemDisplay(
+        item,
+        menu.kind,
+        commandsByName,
+        skillsByName,
+      );
+      const detail = item.detail?.trim() ? item.detail : undefined;
+      if (!detail && !display.extensionName) return null;
+      return {
+        label: display.detailLabel,
+        extensionName: display.extensionName,
+        detail,
+      };
+    },
+    [menu.kind, commandsByName, skillsByName],
+  );
+
+  // A rebuild is not the pointer leaving: keep the card while its row survives,
+  // with its payload re-derived so it cannot show pre-rebuild text.
   useEffect(() => {
-    if (!itemRefs.current.includes(hoverAnchorRef.current))
-      setHoverDetail(null);
-  }, [menu.items]);
+    const payload = hoverPayload(
+      menu.items[itemRefs.current.indexOf(hoverAnchorRef.current)],
+    );
+    setHoverDetail((current) => {
+      if (!payload || stacked) return null;
+      return current ? { ...current, ...payload } : current;
+    });
+  }, [menu.items, hoverPayload, stacked]);
 
   useLayoutEffect(() => {
     setCollisionBoundary(
@@ -1942,10 +1970,8 @@ function SlashCommandPanel({
                         onMouseEnter={(event) => {
                           if (mobile) return;
                           onSelect(index);
-                          const detail = item.detail?.trim()
-                            ? item.detail
-                            : undefined;
-                          if ((!detail && !display.extensionName) || stacked) {
+                          const payload = hoverPayload(item);
+                          if (!payload || stacked) {
                             setHoverDetail(null);
                             return;
                           }
@@ -1969,12 +1995,7 @@ function SlashCommandPanel({
                                 : rowRect.top - top >= bottom - rowRect.bottom
                                   ? 'top'
                                   : 'bottom';
-                          setHoverDetail({
-                            label: display.detailLabel,
-                            extensionName: display.extensionName,
-                            detail,
-                            side,
-                          });
+                          setHoverDetail({ ...payload, side });
                         }}
                         onMouseDown={(event) => {
                           onPanelInteractStart?.();

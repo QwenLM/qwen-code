@@ -1,0 +1,577 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { DaemonAutofixPrWatch } from '@qwen-code/web-shell/daemon-react-sdk';
+import {
+  indexAutofixPrWatches,
+  type IndexedAutofixPrWatch,
+} from '../../utils/autofixPrWatches';
+import {
+  DEFAULT_WATCH_FLEET_PREFERENCES,
+  WATCH_FLEET_PREFS_STORAGE_KEY,
+  classifyOpenPrFleet,
+  classifyPrDecisionBucket,
+  indexFleetItemsByPrKey,
+  loadWatchFleetPreferences,
+  matchesWatchFleetFilter,
+  parseAutofixPrFleetSnapshot,
+  saveWatchFleetPreferences,
+  selectBatchWatchTargets,
+  summarizeWatchFleetBuckets,
+} from './watch-fleet-model';
+
+function makeWatchEntry(
+  over: Partial<DaemonAutofixPrWatch> = {},
+): IndexedAutofixPrWatch {
+  const watch: DaemonAutofixPrWatch = {
+    pr: 42,
+    repo: 'acme/widgets',
+    host: 'github.com',
+    url: 'https://github.com/acme/widgets/pull/42',
+    headRefName: 'fix/ci',
+    headSha: 'a'.repeat(40),
+    pushes: 1,
+    maxPushes: 10,
+    session: 'sess-1',
+    preparedAt: null,
+    lastCheck: '2026-12-15T00:00:00Z',
+    checkedRecently: true,
+    lastRound: null,
+    stopped: null,
+    watch: { every: 2, reply: true, instructions: '', task: 'feedc0ffee12' },
+    ended: null,
+    needsHuman: [],
+    worktreeExists: true,
+    fix: null,
+    ...over,
+  };
+  const lists = new Map([['', { available: true, watches: [watch] }]]);
+  const indexed = indexAutofixPrWatches(lists, new Map([['', '/repo']]));
+  return [...indexed.values()][0]!;
+}
+
+describe('watch-fleet-model preferences persistence', () => {
+  it('defaults to auto mode without auditOnStart and round-trips through storage', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+    };
+
+    expect(loadWatchFleetPreferences(storage)).toEqual(
+      DEFAULT_WATCH_FLEET_PREFERENCES,
+    );
+
+    saveWatchFleetPreferences({ mode: 'ask', auditOnStart: true }, storage);
+    expect(store.get(WATCH_FLEET_PREFS_STORAGE_KEY)).toBe(
+      JSON.stringify({ mode: 'ask', auditOnStart: true }),
+    );
+    expect(loadWatchFleetPreferences(storage)).toEqual({
+      mode: 'ask',
+      auditOnStart: true,
+    });
+  });
+
+  it('recovers gracefully from malformed JSON or throwing storage', () => {
+    expect(
+      loadWatchFleetPreferences({
+        getItem: () => '{invalid-json',
+      }),
+    ).toEqual(DEFAULT_WATCH_FLEET_PREFERENCES);
+
+    expect(
+      loadWatchFleetPreferences({
+        getItem: () => {
+          throw new Error('SecurityError');
+        },
+      }),
+    ).toEqual(DEFAULT_WATCH_FLEET_PREFERENCES);
+
+    expect(() =>
+      saveWatchFleetPreferences(
+        { mode: 'auto', auditOnStart: false },
+        {
+          setItem: () => {
+            throw new Error('QuotaExceededError');
+          },
+        },
+      ),
+    ).not.toThrow();
+  });
+});
+
+describe('parseAutofixPrFleetSnapshot', () => {
+  it('parses valid Slice 3 fleet snapshots and indexes items by canonical PR key', () => {
+    const parsed = parseAutofixPrFleetSnapshot({
+      paused: false,
+      running: 2,
+      maxConcurrent: 4,
+      queued: 1,
+      updatedAt: '2026-12-15T01:00:00Z',
+      items: [
+        {
+          prUrl: 'https://github.com/Acme/Widgets/pull/101/files',
+          prNumber: 101,
+          state: 'fixing',
+          autonomous: true,
+          sessionId: 'sess-101',
+        },
+        {
+          repo: 'acme/widgets',
+          pr: 102,
+          status: 'queued',
+          queuePosition: 1,
+          mode: 'ask',
+        },
+        {
+          prUrl: 'https://github.com/acme/widgets/pull/103',
+          state: 'blocked',
+          needsHuman: true,
+          reason: 'Merge conflict requires manual resolution',
+        },
+      ],
+    });
+
+    expect(parsed).toEqual({
+      paused: false,
+      running: 2,
+      maxConcurrent: 4,
+      queued: 1,
+      updatedAt: '2026-12-15T01:00:00Z',
+      items: [
+        {
+          prKey: 'github.com/acme/widgets#101',
+          prNumber: 101,
+          prUrl: 'https://github.com/Acme/Widgets/pull/101',
+          state: 'fixing',
+          autonomous: true,
+          sessionId: 'sess-101',
+        },
+        {
+          prKey: 'github.com/acme/widgets#102',
+          prNumber: 102,
+          repo: 'acme/widgets',
+          state: 'queued',
+          queuePosition: 1,
+          autonomous: false,
+        },
+        {
+          prKey: 'github.com/acme/widgets#103',
+          prNumber: 103,
+          prUrl: 'https://github.com/acme/widgets/pull/103',
+          state: 'blocked',
+          needsHuman: true,
+          reason: 'Merge conflict requires manual resolution',
+        },
+      ],
+    });
+
+    const indexed = indexFleetItemsByPrKey(parsed);
+    expect(indexed.get('github.com/acme/widgets#102')?.queuePosition).toBe(1);
+    expect(indexed.get('github.com/acme/widgets#103')?.needsHuman).toBe(true);
+  });
+
+  it('normalizes the real Slice 3 gate snapshot shape', () => {
+    const parsed = parseAutofixPrFleetSnapshot({
+      v: 1,
+      paused: true,
+      maxConcurrentRounds: 2,
+      centralDriverEnabled: true,
+      running: [
+        {
+          prKey: 'github.com/Acme/Widgets#9',
+          sessionId: 'sess-9',
+          workspaceCwd: '/ws',
+          startedAt: '2026-12-15T01:00:00Z',
+        },
+      ],
+      queued: [
+        {
+          prKey: 'github.com/acme/widgets#10',
+          sessionId: 'sess-10',
+          workspaceCwd: '/ws',
+          enqueuedAt: '2026-12-15T01:00:01Z',
+          reason: 'ci_failure',
+        },
+        {
+          prKey: 'github.com/acme/widgets#11',
+          sessionId: 'sess-11',
+          workspaceCwd: '/ws',
+          enqueuedAt: '2026-12-15T01:00:02Z',
+          reason: 'merge_conflict',
+        },
+      ],
+    });
+    expect(parsed).toEqual({
+      paused: true,
+      running: 1,
+      maxConcurrent: 2,
+      queued: 2,
+      items: [
+        {
+          prKey: 'github.com/acme/widgets#9',
+          prNumber: 9,
+          prUrl: 'https://github.com/Acme/Widgets/pull/9',
+          sessionId: 'sess-9',
+          workspaceCwd: '/ws',
+          state: 'running',
+        },
+        {
+          prKey: 'github.com/acme/widgets#10',
+          prNumber: 10,
+          prUrl: 'https://github.com/acme/widgets/pull/10',
+          sessionId: 'sess-10',
+          workspaceCwd: '/ws',
+          state: 'queued',
+          queuePosition: 1,
+          reason: 'ci_failure',
+        },
+        {
+          prKey: 'github.com/acme/widgets#11',
+          prNumber: 11,
+          prUrl: 'https://github.com/acme/widgets/pull/11',
+          sessionId: 'sess-11',
+          workspaceCwd: '/ws',
+          state: 'queued',
+          queuePosition: 2,
+          reason: 'merge_conflict',
+        },
+      ],
+    });
+  });
+
+  it('rejects unrelated or non-object payloads cleanly', () => {
+    expect(parseAutofixPrFleetSnapshot(null)).toBeNull();
+    expect(parseAutofixPrFleetSnapshot('<html>404</html>')).toBeNull();
+    expect(parseAutofixPrFleetSnapshot({})).toBeNull();
+    expect(parseAutofixPrFleetSnapshot({ error: 'Not found' })).toBeNull();
+    expect(parseAutofixPrFleetSnapshot({ ok: true, paused: true })).toBeNull();
+    expect(parseAutofixPrFleetSnapshot({ paused: true })).toBeNull();
+  });
+});
+
+describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
+  it('classifies Ready to Merge only when every merge-readiness gate holds (case-insensitive)', () => {
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt: '2026-12-15T00:00:00Z',
+          isDraft: false,
+          reviewDecision: 'APPROVED',
+          checks: 'passing',
+          unresolvedReviewThreads: 0,
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('ready_to_merge');
+
+    // Lowercase daemon enum form also qualifies, even while actively watching.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt: '2026-12-15T00:00:00Z',
+          reviewDecision: 'approved',
+          checks: 'passing',
+          unresolvedReviewThreads: 0,
+          mergeable: 'MERGEABLE',
+        },
+        watchEntry: makeWatchEntry(),
+      }),
+    ).toBe('ready_to_merge');
+
+    // Missing or disqualifying gates never mark ready_to_merge.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          isDraft: true,
+          reviewDecision: 'APPROVED',
+          checks: 'passing',
+          unresolvedReviewThreads: 0,
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          reviewDecision: 'APPROVED',
+          checks: 'passing',
+          unresolvedReviewThreads: 0,
+          unresolvedReviewThreadsTruncated: true,
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          reviewDecision: 'APPROVED',
+          checks: 'pending',
+          unresolvedReviewThreads: 0,
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          reviewDecision: 'APPROVED',
+          checks: 'passing',
+          unresolvedReviewThreads: 1,
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+  });
+
+  it('requires a clean mergeStateStatus when the wire provides one', () => {
+    const baseActivity = {
+      observedAt: '2026-12-15T00:00:00Z',
+      reviewDecision: 'approved' as const,
+      checks: 'passing' as const,
+      unresolvedReviewThreads: 0,
+      mergeable: 'mergeable' as const,
+    };
+    for (const mergeStateStatus of ['clean', 'has_hooks', 'CLEAN']) {
+      expect(
+        classifyPrDecisionBucket({
+          activity: { ...baseActivity, mergeStateStatus },
+        }),
+      ).toBe('ready_to_merge');
+    }
+    for (const mergeStateStatus of ['behind', 'blocked', 'dirty', 'unstable']) {
+      expect(
+        classifyPrDecisionBucket({
+          activity: { ...baseActivity, mergeStateStatus },
+        }),
+      ).not.toBe('ready_to_merge');
+    }
+  });
+
+  it('treats wire-omitted unresolvedReviewThreads as zero only with a fresh commentsObservedAt', () => {
+    const observedAt = '2026-12-15T00:00:00Z';
+    // Wire shape: a zero thread count is omitted; a fresh comment observation
+    // certifies none are unresolved.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt,
+          commentsObservedAt: observedAt,
+          isDraft: false,
+          reviewDecision: 'approved',
+          checks: 'passing',
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('ready_to_merge');
+
+    // Without any fresh comment observation, absence stays conservative.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt,
+          isDraft: false,
+          reviewDecision: 'approved',
+          checks: 'passing',
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+
+    // Stale comment observation is not fresh.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt,
+          commentsObservedAt: '2026-12-14T23:59:00Z',
+          isDraft: false,
+          reviewDecision: 'approved',
+          checks: 'passing',
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+
+    // A non-zero unresolved thread count disqualifies even with fresh comments.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          observedAt,
+          commentsObservedAt: observedAt,
+          isDraft: false,
+          reviewDecision: 'approved',
+          checks: 'passing',
+          unresolvedReviewThreads: 2,
+          mergeable: 'mergeable',
+        },
+      }),
+    ).toBe('unwatched');
+  });
+
+  it('prioritizes needs_human over ready_to_merge, fixing, and watching', () => {
+    // Conflict overrides approved + passing.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          reviewDecision: 'APPROVED',
+          checks: 'passing',
+          unresolvedReviewThreads: 0,
+          mergeable: 'conflicting',
+        },
+      }),
+    ).toBe('needs_human');
+
+    // Pending needsHuman on watch overrides fixing.
+    expect(
+      classifyPrDecisionBucket({
+        watchEntry: makeWatchEntry({
+          fix: { attempt: '1', startedAt: null, fresh: true },
+          needsHuman: [
+            { sha: 'a', at: '2026-12-15T00:00:00Z', text: 'Pick A/B' },
+          ],
+        }),
+      }),
+    ).toBe('needs_human');
+
+    // Fleet blocked or failed lands in needs_human.
+    expect(
+      classifyPrDecisionBucket({
+        fleetItem: {
+          prKey: 'github.com/acme/widgets#42',
+          state: 'failed',
+        },
+      }),
+    ).toBe('needs_human');
+
+    // Actively fixing takes precedence over ready_to_merge so mid-push PRs aren't merged.
+    expect(
+      classifyPrDecisionBucket({
+        activity: {
+          reviewDecision: 'approved',
+          checks: 'passing',
+          unresolvedReviewThreads: 0,
+          mergeable: 'mergeable',
+        },
+        watchEntry: makeWatchEntry({
+          fix: { attempt: '1', startedAt: null, fresh: true },
+        }),
+      }),
+    ).toBe('fixing');
+
+    // Queued via fleet or local pending start lands in queued.
+    expect(
+      classifyPrDecisionBucket({
+        fleetItem: { prKey: 'github.com/acme/widgets#42', state: 'queued' },
+      }),
+    ).toBe('queued');
+    expect(classifyPrDecisionBucket({ pendingStart: true })).toBe('queued');
+  });
+
+  it('orders fleet items by decision priority, summarizes counts, and selects batch targets accurately', () => {
+    const fleet = classifyOpenPrFleet(
+      [
+        {
+          prNumber: 10,
+          prUrl: 'https://github.com/acme/widgets/pull/10',
+          prState: 'merged',
+        },
+        {
+          prNumber: 11,
+          prUrl: 'https://github.com/acme/widgets/pull/11',
+          prState: 'open',
+          workspaceCwd: '/repo',
+        },
+        {
+          prNumber: 12,
+          prUrl: 'https://github.com/acme/widgets/pull/12',
+          prState: 'open',
+          workspaceCwd: '/repo',
+          activity: {
+            reviewDecision: 'APPROVED',
+            checks: 'passing',
+            unresolvedReviewThreads: 0,
+            mergeable: 'mergeable',
+          },
+        },
+        {
+          prNumber: 13,
+          prUrl: 'https://github.com/acme/widgets/pull/13',
+          prState: 'open',
+          workspaceCwd: '/repo',
+          watchEntry: makeWatchEntry({
+            pr: 13,
+            url: 'https://github.com/acme/widgets/pull/13',
+          }),
+        },
+        {
+          prNumber: 14,
+          prUrl: 'https://github.com/acme/widgets/pull/14',
+          prState: 'open',
+          workspaceCwd: '/repo',
+          fleetItem: {
+            prKey: 'github.com/acme/widgets#14',
+            state: 'queued',
+            queuePosition: 2,
+          },
+        },
+        {
+          prNumber: 15,
+          prUrl: 'https://github.com/acme/widgets/pull/15',
+          prState: 'open',
+          workspaceCwd: '/repo',
+          fleetItem: {
+            prKey: 'github.com/acme/widgets#15',
+            state: 'blocked',
+            needsHuman: true,
+          },
+        },
+        {
+          prNumber: 16,
+          prUrl: 'https://github.com/acme/widgets/pull/16',
+          prState: 'open',
+          workspaceCwd: '/untrusted',
+          canStart: false,
+        },
+      ],
+      true,
+    );
+
+    expect(fleet.map((item) => [item.prNumber, item.bucket])).toEqual([
+      [15, 'needs_human'],
+      [12, 'ready_to_merge'],
+      [14, 'queued'],
+      [13, 'watching'],
+      [16, 'unwatched'],
+      [11, 'unwatched'],
+    ]);
+
+    expect(summarizeWatchFleetBuckets(fleet)).toEqual({
+      all: 6,
+      readyToMerge: 1,
+      needsHuman: 1,
+      active: 2,
+      fixing: 0,
+      queued: 1,
+      watching: 1,
+      unwatched: 2,
+    });
+
+    expect(matchesWatchFleetFilter('fixing', 'active')).toBe(true);
+    expect(matchesWatchFleetFilter('queued', 'active')).toBe(true);
+    expect(matchesWatchFleetFilter('watching', 'active')).toBe(true);
+    expect(matchesWatchFleetFilter('ready_to_merge', 'active')).toBe(false);
+
+    // Batch targets exclude watched (#13), queued (#14), and non-startable (#16).
+    const targets = selectBatchWatchTargets(fleet);
+    expect(targets.map((item) => item.prNumber)).toEqual([15, 12, 11]);
+  });
+});

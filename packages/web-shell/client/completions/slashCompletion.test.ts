@@ -453,6 +453,51 @@ describe('getSlashCommandArgumentHint progressive skill hints', () => {
 });
 
 describe('getSlashCommandCompletionResult', () => {
+  it('ranks equal-scoring query matches by name so re-sourcing cannot move rows', () => {
+    const skill = (name: string): CommandInfo => ({
+      name,
+      description: 'Published Skill',
+      source: 'skill',
+    });
+    const ids = (commands: CommandInfo[]) =>
+      getSlashCommandCompletionResult('/d', 2, commands, [])?.items.map(
+        (item) => item.id,
+      );
+    // Same Skill set, two source orders: the session catalog sends daemon
+    // order, the workspace snapshot that replaces it mid-menu sends name order.
+    const sessionOrder = [
+      skill('docs-update-from-diff'),
+      skill('deflake'),
+      skill('docs-audit-and-refresh'),
+    ];
+    const workspaceOrder = [
+      skill('deflake'),
+      skill('docs-audit-and-refresh'),
+      skill('docs-update-from-diff'),
+    ];
+    expect(ids(sessionOrder)).toEqual([
+      'deflake',
+      'docs-audit-and-refresh',
+      'docs-update-from-diff',
+    ]);
+    expect(ids(workspaceOrder)).toEqual(ids(sessionOrder));
+  });
+
+  it('keeps curated order for tied non-Skill matches, which decides what Enter runs', () => {
+    // Row 0 is pre-selected, so a tie-break that reordered these would change
+    // which command Enter accepts — `/c` would pre-select the destructive
+    // `clear` instead of `copy`. Only Skills are re-sourced mid-menu.
+    const commands: CommandInfo[] = [
+      { name: 'copy', description: 'Copy', source: 'builtin-command' },
+      { name: 'clear', description: 'Clear', source: 'builtin-command' },
+    ];
+    expect(
+      getSlashCommandCompletionResult('/c', 2, commands, [])?.items.map(
+        (item) => item.id,
+      ),
+    ).toEqual(['copy', 'clear']);
+  });
+
   it('ranks browsing Skills by name so re-sourcing the catalog cannot move rows', () => {
     const skill = (name: string): CommandInfo => ({
       name,
