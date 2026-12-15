@@ -137,6 +137,10 @@ export const RU_PART3: Record<
   'editor.historyUnpin': 'Открепить',
   'editor.historySend': 'Отправить',
   'editor.historyDelete': 'Удалить из истории',
+  'editor.historyMore': 'Ещё действия',
+  'editor.historyCancel': 'Отмена',
+  'editor.historyDeletePrompt': 'Удалить эту запись из истории?',
+  'editor.historyDeleteConfirm': 'Удалить',
   'editor.newSessionSuggestionTitle': 'Похоже на новую тему',
   'editor.newSessionSuggestionStart': 'Отправить в новой сессии',
   'editor.btwSuggestionTitle': 'Похоже на побочный вопрос',
@@ -522,7 +526,7 @@ export const RU_PART3: Record<
   'autofixPr.action.needsHuman': (v) => `Ждёт вас (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `Открыть наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
-  'autofixPr.sessionTitle': (v) => `Автоисправление PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Наблюдение за PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': 'Отслеживать пулл-реквест',
   'autofixPr.dialog.workspace': 'Рабочая область',
   'autofixPr.dialog.prLabel': 'Пулл-реквест',
@@ -543,7 +547,7 @@ export const RU_PART3: Record<
   'autofixPr.dialog.instructionsPlaceholder':
     'например: Не менять публичный API',
   'autofixPr.dialog.cancel': 'Отмена',
-  'autofixPr.dialog.submit': 'Запустить автоисправление',
+  'autofixPr.dialog.submit': 'Начать наблюдение',
   'autofixPr.dialog.openWatch': 'Открыть наблюдение',
   'autofixPr.dialog.alreadyWatched':
     'Для этого пулл-реквеста уже идёт активное наблюдение.',
