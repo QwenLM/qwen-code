@@ -567,6 +567,26 @@ interface ProviderFitSlot {
  * output. When `display` is a shell result its `truncated` flag flips on any
  * cut; other consumers read the notice marker in the text itself.
  */
+function providerConfirmationFitSlots(
+  target: Record<string, unknown>,
+): ProviderFitSlot[] {
+  if (target['type'] !== 'edit') return [];
+  const slots: ProviderFitSlot[] = [];
+  const collect = (key: 'fileDiff' | 'originalContent' | 'newContent') => {
+    if (typeof target[key] !== 'string') return;
+    slots.push({
+      get: () => target[key] as string,
+      set: (next) => {
+        target[key] = next;
+      },
+    });
+  };
+  collect('fileDiff');
+  collect('originalContent');
+  collect('newContent');
+  return slots;
+}
+
 function providerFitSlots(target: Record<string, unknown>): ProviderFitSlot[] {
   const slots: ProviderFitSlot[] = [];
   const collect = (
@@ -729,11 +749,11 @@ function providerFitLevel(
 }
 
 /**
- * Shrinks an `execute`/`status`/`cancel` result until its JSON fits the wire
- * budget, so a legitimately large tool result stays observable instead of
- * turning the route's size gate into a 400 that strands the execution as
- * UNKNOWN. Oldest progress events are evicted first (the client is told
- * through `firstAvailableSeq`/`progressGap`), then bulk text fields are cut
+ * Shrinks an `execute`/`status`/`cancel` result or an `edit` confirmation until
+ * its JSON fits the wire budget, so a legitimately large result or pending edit
+ * stays observable instead of turning the route's size gate into a 400. Oldest
+ * progress events are evicted first (the client is told through
+ * `firstAvailableSeq`/`progressGap`), then bulk text fields are cut
  * head-and-tail with an inline notice; `truncated` is set on shell displays.
  * Mutates and returns `value`; the caller owns a JSON-round-tripped copy.
  * Invalid or unadmitted media is refused before fitting. An impossible media
@@ -747,13 +767,35 @@ export function fitManagedRuntimeProviderResult(
   if (
     operation.kind !== 'execute' &&
     operation.kind !== 'status' &&
-    operation.kind !== 'cancel'
+    operation.kind !== 'cancel' &&
+    operation.kind !== 'confirmation'
   )
     return value;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const root = value as Record<string, unknown>;
   const fits = () =>
     Buffer.byteLength(JSON.stringify(root), 'utf8') <= budgetBytes;
+  if (operation.kind === 'confirmation') {
+    if (fits()) return value;
+    const slots = providerConfirmationFitSlots(root).map((slot) => ({
+      slot,
+      bytes: jsonTextBytes(slot.get()),
+      floor: jsonTextBytes(providerFitNotice(slot.get().length, budgetBytes)),
+    }));
+    if (slots.length > 0) {
+      const level = providerFitLevel(
+        slots,
+        Buffer.byteLength(JSON.stringify(root), 'utf8') - budgetBytes,
+      );
+      for (const { slot, bytes } of slots)
+        if (bytes > level) cutProviderFitSlot(slot, level, budgetBytes);
+    }
+    if (!fits())
+      throw new ManagedRuntimeProviderProtocolError(
+        'Managed Runtime provider confirmation exceeds its wire budget.',
+      );
+    return value;
+  }
   const status = operation.kind === 'execute' ? undefined : root;
   const execution = (
     operation.kind === 'execute' ? root : status?.['result']
