@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { applyWorkspaceMcpProvenance } from './run-qwen-serve-mcp-provenance.js';
-import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '../config/shared-env-keys.js';
+import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '@qwen-code/settings/config/shared-env-keys.js';
 
 function workspaceMarks(env: NodeJS.ProcessEnv): string[] {
   const raw = env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
