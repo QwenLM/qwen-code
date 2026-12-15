@@ -7256,4 +7256,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
+  'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
+  'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
+  'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,
+  'runningCommands.history.unknown': (v) => `未知 ${v?.count}`,
+  'runningCommands.history.first': '前往第一個失敗的指令',
+  'runningCommands.history.poll': (v) =>
+    `等待 ${v?.waits} 次 · 檢查 ${v?.checks} 次`,
 };

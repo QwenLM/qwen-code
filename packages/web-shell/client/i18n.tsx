@@ -2734,6 +2734,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       : 'Local files need to be reconnected. Open Local files to grant access again.',
   ...FILES_MESSAGES_EN,
   ...ACTIVITY_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'runningCommands.history.succeeded': (v) => `${v?.count} succeeded`,
+        'runningCommands.history.failed': (v) => `${v?.count} failed`,
+        'runningCommands.history.cancelled': (v) => `${v?.count} cancelled`,
+        'runningCommands.history.unknown': (v) => `${v?.count} unknown`,
+        'runningCommands.history.first': 'Go to first failed command',
+        'runningCommands.history.poll': (v) =>
+          `${v?.waits} ${v?.waits === 1 ? 'wait' : 'waits'} · ${v?.checks} ${v?.checks === 1 ? 'check' : 'checks'}`,
+      } satisfies Messages)),
   'rightPanel.add': 'Add panel',
   'attachment.showPreview': 'Preview',
   'attachment.showSource': 'Source',

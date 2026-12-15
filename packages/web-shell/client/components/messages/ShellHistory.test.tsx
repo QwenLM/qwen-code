@@ -1,0 +1,326 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ACPToolCall } from '../../adapters/types';
+import { getTranslator, I18nProvider } from '../../i18n';
+import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import { projectShellHistory } from './ShellHistory';
+import { ToolGroup } from './ToolGroup';
+
+vi.mock('../../WebShellContexts', async () => {
+  const { createContext } = await import('react');
+  return {
+    TodoTimelineContext: createContext(new Map()),
+    TodoDetailContext: createContext(new Map()),
+  };
+});
+
+const result = {
+  type: 'shell_result',
+  version: 1,
+  text: 'ok',
+  output: 'ok',
+  directory: '/project',
+  exitCode: 0,
+  signal: null,
+  pid: 1,
+  error: null,
+  outcome: 'completed',
+  notices: [],
+  truncated: false,
+  outputFiles: [],
+};
+function shell(
+  callId: string,
+  command = 'sleep 60',
+  overrides: Partial<ACPToolCall> = {},
+): ACPToolCall {
+  return {
+    callId,
+    toolName: 'run_shell_command',
+    status: 'completed',
+    args: { command, description: 'Wait for the build' },
+    rawOutput: result,
+    ...overrides,
+  };
+}
+
+const cleanups: Array<() => void> = [];
+function mount(node: ReactNode) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const div = document.createElement('div');
+  document.body.append(div);
+  const root = createRoot(div);
+  cleanups.push(() => {
+    act(() => root.unmount());
+    div.remove();
+  });
+  act(() => root.render(node));
+  return div;
+}
+afterEach(() => {
+  cleanups.splice(0).forEach((fn) => fn());
+  vi.unstubAllGlobals();
+});
+
+it('uses terminal evidence, not completion, descriptions or launch receipts', () => {
+  const tools = [
+    shell('ok'),
+    shell('cancel', 'sleep 5', { status: 'failed', wasCancelled: true }),
+    shell('failed', 'build', { status: 'failed' }),
+    shell('other', '', { toolName: 'ReadFile', status: 'failed' }),
+    ...[
+      { exitCode: 3 },
+      { signal: 9 },
+      { error: 'oops' },
+      { outcome: 'failed' },
+      { outcome: 'timed_out' },
+      { outcome: 'cancelled', exitCode: 1 },
+      { exitCode: null },
+      { version: 2 },
+    ].map((patch, i) =>
+      shell(`r${i}`, 'test', { rawOutput: { ...result, ...patch } }),
+    ),
+    ...[
+      { rawOutput: 'Exit code: 0' },
+      { rawOutput: 'Background shell started.\nid: bg_a' },
+      { executionMode: 'background' as const },
+      { backgroundResultPending: true },
+      { args: { is_background: true } },
+      { args: { run_in_background: true } },
+    ].map((patch, i) => shell(`b${i}`, 'test', patch)),
+  ];
+  expect(projectShellHistory(tools)).toMatchObject({
+    counts: { succeeded: 1, failed: 6, cancelled: 2, unknown: 8 },
+    firstFailure: 'failed',
+  });
+});
+
+it('opens the first failure from a closed group and restores all 30 calls in order', () => {
+  const tools = Array.from({ length: 30 }, (_, i) =>
+    shell(
+      String(i),
+      i < 18
+        ? i % 2
+          ? 'tail -n 10 build.log'
+          : `sleep ${i + 1}`
+        : 'echo ok >>build.log',
+      i === 19 || i === 28 ? { status: 'failed' } : {},
+    ),
+  );
+  const original = structuredClone(tools);
+  const div = mount(
+    <I18nProvider language="zh-CN">
+      <ToolGroup tools={tools} />
+    </I18nProvider>,
+  );
+  const rows = () =>
+    Array.from(
+      div.querySelectorAll<HTMLElement>('[data-transcript-tool-call-id]'),
+      (row) => row.dataset.transcriptToolCallId,
+    );
+  const click = (button: HTMLButtonElement) => act(() => button.click());
+  expect(rows()).toEqual([]);
+  const failure = div.querySelector<HTMLButtonElement>(
+    'button[aria-label*="定位首个失败"]',
+  )!;
+  expect(failure.textContent).toBe('失败 2');
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
+    frames.push(cb),
+  );
+  click(failure);
+  const first = div.querySelector<HTMLElement>(
+    '[data-transcript-tool-call-id="19"]',
+  )!;
+  first.scrollIntoView = vi.fn();
+  frames.forEach((cb) => cb(0));
+  expect(first.scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+  expect(first.contains(document.activeElement)).toBe(true);
+  expect(first.querySelector('[data-shell-command-card]')).not.toBeNull();
+  expect(
+    div.querySelector(
+      '[data-transcript-tool-call-id="28"] [data-shell-command-card]',
+    ),
+  ).toBeNull();
+  expect(rows()).toEqual(tools.slice(18).map((t) => t.callId));
+  const fold = Array.from(div.querySelectorAll('button')).find((b) =>
+    b.textContent?.includes('等待 9 次 · 检查 9 次'),
+  )!;
+  click(fold);
+  expect(rows()).toEqual(tools.map((t) => t.callId));
+  click(fold);
+  expect(rows()).toHaveLength(12);
+  expect(tools).toEqual(original);
+});
+
+it.each([
+  'sleep 1; touch x',
+  'sleep 1\necho a',
+  'sleep 2 > log',
+  'sleep $(touch x)',
+  'git status && git add .',
+  'tail -n 2 log | tee x',
+  'gh run view 3 --log > x',
+  'gh pr merge 4',
+  'ps -p 1 &',
+  '',
+])('does not fold %s despite identical wait descriptions', (command) => {
+  const tools = [shell('a', command), shell('b', command)];
+  expect(projectShellHistory(tools).renderRows((t) => [t.callId])).toEqual([
+    'a',
+    'b',
+  ]);
+});
+
+it.each([
+  'sleep 1.5s',
+  'ps -p 42 -o etime,stat',
+  'git status --short',
+  'gh pr checks 42',
+  'gh run view 42 --json status',
+  'tail -n 3 build.log',
+])('folds repeated %s', (command) => {
+  const tools = [shell('a', command), shell('b', command)];
+  expect(projectShellHistory(tools).renderRows((t) => [t.callId])).toHaveLength(
+    1,
+  );
+});
+
+it('breaks on context, status, thought, tool and probe changes', () => {
+  const a = shell('a');
+  for (const patch of [
+    { parentToolCallId: 'parent' },
+    { agentPath: '/child' },
+    { args: { command: 'sleep 60', cwd: '/other' } },
+    { args: { command: 'sleep 60', directory: '/other' } },
+    { args: { command: 'sleep 60', env: {} } },
+    { rawOutput: { ...result, directory: '/other' } },
+    { rawOutput: undefined },
+    { status: 'failed' as const },
+    { wasCancelled: true },
+    { toolName: 'ReadFile' },
+  ]) {
+    const history = projectShellHistory([
+      a,
+      shell('b', 'sleep 60', patch),
+      shell('c'),
+    ]);
+    expect(history.renderRows((t) => [t.callId])).toEqual(['a', 'b', 'c']);
+  }
+  expect(
+    projectShellHistory(
+      [a, shell('b')],
+      [{ content: 'reason', beforeToolCallId: 'b' }],
+    ).renderRows((t) => [t.callId]),
+  ).toEqual(['a', 'b']);
+  expect(
+    projectShellHistory([
+      shell('a', 'tail one'),
+      shell('b', 'tail two'),
+    ]).renderRows((t) => [t.callId]),
+  ).toEqual(['a', 'b']);
+});
+
+it('keeps a one-off check and the row bearing a thought visible', () => {
+  const tools = [
+    shell('a'),
+    shell('b'),
+    shell('check', 'git status'),
+    shell('d'),
+    shell('e'),
+    shell('f'),
+  ];
+  const history = projectShellHistory(tools, [
+    { content: 'switch', beforeToolCallId: 'd' },
+  ]);
+  expect(history.renderRows((t) => [t.callId])).toEqual([
+    expect.any(Object),
+    'check',
+    'd',
+    expect.any(Object),
+  ]);
+});
+
+it('leaves active, approval and document presentations alone', () => {
+  const tools = [shell('a'), shell('b')];
+  const active = mount(
+    <ToolGroup
+      tools={[...tools, shell('c', 'sleep 3', { status: 'pending' })]}
+    />,
+  );
+  const approval = mount(
+    <ToolGroup
+      tools={tools}
+      pendingApproval={{ id: 'p', toolCallId: 'b', options: [], content: [] }}
+    />,
+  );
+  const doc = mount(
+    <TranscriptRenderModeProvider value="document">
+      <ToolGroup tools={tools} />
+    </TranscriptRenderModeProvider>,
+  );
+  for (const div of [active, approval, doc])
+    expect(div.textContent).not.toMatch(/succeeded|waits/);
+  for (const div of [approval, doc])
+    expect(div.querySelectorAll('[data-transcript-tool-call-id]')).toHaveLength(
+      2,
+    );
+});
+
+it.each([
+  [
+    'en',
+    '2 succeeded',
+    '2 failed',
+    '2 cancelled',
+    '2 unknown',
+    'Go to first failed command',
+    '9 waits · 4 checks',
+  ],
+  [
+    'zh-CN',
+    '成功 2',
+    '失败 2',
+    '取消 2',
+    '未知 2',
+    '定位首个失败的命令',
+    '等待 9 次 · 检查 4 次',
+  ],
+  [
+    'zh-TW',
+    '成功 2',
+    '失敗 2',
+    '取消 2',
+    '未知 2',
+    '前往第一個失敗的指令',
+    '等待 9 次 · 檢查 4 次',
+  ],
+  [
+    'ar',
+    'نجح: 2',
+    'فشل: 2',
+    'أُلغي: 2',
+    'غير معروف: 2',
+    'الانتقال إلى أول أمر فشل',
+    'مرات الانتظار: 9 · عمليات الفحص: 4',
+  ],
+  [
+    'ru',
+    'Успешно: 2',
+    'Ошибок: 2',
+    'Отменено: 2',
+    'Неизвестно: 2',
+    'Перейти к первой команде с ошибкой',
+    'Ожиданий: 9 · Проверок: 4',
+  ],
+] as const)('localizes the complete history in %s', (language, ...expected) => {
+  const t = getTranslator(language);
+  expect(
+    ['succeeded', 'failed', 'cancelled', 'unknown', 'first', 'poll'].map(
+      (key) =>
+        t(`runningCommands.history.${key}`, { count: 2, waits: 9, checks: 4 }),
+    ),
+  ).toEqual(expected);
+});
