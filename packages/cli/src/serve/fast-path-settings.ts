@@ -22,14 +22,14 @@ import {
   isPrivateProvenanceEnvKey,
   keepsEmptyHomeEnvValue,
   reportRejectedLoaderKeys,
-} from '../config/shared-env-keys.js';
+} from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   getGlobalQwenDirLite,
   getSystemDefaultsPath,
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
-import { getPathComparisonVariants } from '../config/path-comparison.js';
+import { getPathComparisonVariants } from '@qwen-code/settings/config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
   resolveTrustDecision,
