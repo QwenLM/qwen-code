@@ -353,7 +353,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // transcript lib rebuilt on this merged tree). Main alone was not re-measured.
 // Both rows above are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_149_697;
+// Merging main 3ebf4c61851e (#20524 session previews, #20560 visuals installs,
+// #20598 core barrel imports, #20638 ACP settle, #20607 managed-local launcher,
+// #20620 #20327 follow-ups, #20605 V1–V4 parity, #20597 Goal verifier, #20639
+// async question blocks, #20516, #20586 ETag, #20626, #20616, #20539, #20602,
+// #20603, #20403 spreadsheet preview) on top of both rows above measures
+// 2,150,762 injected JS bytes on Node 22.23.4 x64 (component CSS 1,971,368,
+// separate; transcript lib rebuilt on this merged tree): +1,065 JS over the
+// 2,149,697 row above, all main's own. Main alone was not re-measured. Both
+// sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_762;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
