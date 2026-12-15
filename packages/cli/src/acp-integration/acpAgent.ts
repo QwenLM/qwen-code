@@ -16463,7 +16463,9 @@ class QwenAgent implements Agent {
           this.config.getTargetDir(),
           cwd,
           merged,
-          this.settings.workspace?.settings?.env,
+          this.settings.isTrusted
+            ? this.settings.workspace?.settings?.env
+            : undefined,
         );
         const providerProtocol = merged.providerProtocol ?? {};
         let configsRefreshed = 0;
@@ -16581,7 +16583,9 @@ class QwenAgent implements Agent {
           this.config.getTargetDir(),
           cwd,
           newMerged,
-          this.settings.workspace?.settings?.env,
+          this.settings.isTrusted
+            ? this.settings.workspace?.settings?.env
+            : undefined,
         );
 
         const changed = diffSettingsKeys(oldMerged, newMerged);
@@ -18706,7 +18710,9 @@ class QwenAgent implements Agent {
               this.config.getTargetDir(),
               config.getTargetDir(),
               settings.merged,
-              settings.workspace?.settings?.env,
+              settings.isTrusted
+                ? settings.workspace?.settings?.env
+                : undefined,
             );
           } else {
             debugLogger.warn(
@@ -18786,7 +18792,7 @@ class QwenAgent implements Agent {
             this.config.getTargetDir(),
             config.getTargetDir(),
             settings.merged,
-            settings.workspace?.settings?.env,
+            settings.isTrusted ? settings.workspace?.settings?.env : undefined,
           );
           const providerSettingsChanged =
             !isDeepStrictEqual(
