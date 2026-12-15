@@ -223,6 +223,10 @@
 
 /* Loading / error / empty */
 .state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
   padding: 24px 12px;
   text-align: center;
   color: var(--muted-foreground);
@@ -313,7 +317,7 @@
 }
 
 .skillTable th {
-  text-align: left;
+  text-align: start;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -332,7 +336,7 @@
 }
 
 .right {
-  text-align: right;
+  text-align: end;
 }
 
 /* Daily sessions bar chart */

@@ -18,27 +18,36 @@
 
 .prRow {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 10px;
   width: 100%;
   padding: 8px 10px;
-  background: transparent;
-  border: 0;
   border-bottom: 1px solid var(--border);
-  cursor: pointer;
-  font: inherit;
-  text-align: left;
-  color: inherit;
-  text-decoration: none;
 }
 
 .prRow:hover {
   background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
 }
 
-.prRow:focus-visible {
+.prMain {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+  color: inherit;
+  text-decoration: none;
+}
+
+.prMain:focus-visible {
   outline: 2px solid var(--agent-blue-500);
   outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .prLine {
@@ -58,6 +67,16 @@
   color: var(--muted-foreground);
 }
 
+.stateMerged {
+  flex-shrink: 0;
+  color: var(--agent-purple-500, #8b5cf6);
+}
+
+.stateClosed {
+  flex-shrink: 0;
+  color: var(--error-color);
+}
+
 .prTitle {
   flex: 1 1 auto;
   min-width: 0;
@@ -73,6 +92,16 @@
   font-size: 10px;
   line-height: 16px;
   white-space: nowrap;
+}
+
+.badgeMerged {
+  background: rgba(139, 92, 246, 0.14);
+  color: var(--agent-purple-500, #8b5cf6);
+}
+
+.badgeClosed {
+  background: var(--error-bg, rgba(244, 67, 54, 0.12));
+  color: var(--error-color);
 }
 
 .badgeApproved {
@@ -109,10 +138,127 @@
 }
 
 .prMeta {
-  padding-left: 20px;
+  padding-inline-start: 20px;
   font-size: 11px;
   color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.stackedBranch {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.rowActions {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.linkedSessionBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 150px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.08));
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.linkedSessionBadge:hover {
+  border-color: var(--agent-blue-500);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.linkedSessionLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linkedSessionExtra {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--muted-foreground);
+}
+
+.moreBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.moreBtn:hover {
+  border-color: var(--border);
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.12));
+  color: inherit;
+}
+
+.moreMenu {
+  min-width: 268px;
+  max-width: 340px;
+}
+
+.moreMenuItem {
+  white-space: nowrap;
+}
+
+.moreMenuIcon {
+  flex-shrink: 0;
+}
+
+.moreMenuText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowFeedback {
+  font-size: 11px;
+  color: var(--success-color);
+  white-space: nowrap;
+}
+
+.rowFeedbackError {
+  color: var(--error-color);
+}
+
+.emptyFiltered {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.resetFiltersBtn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.resetFiltersBtn:hover {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.1));
 }

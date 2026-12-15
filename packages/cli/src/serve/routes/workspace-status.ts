@@ -483,16 +483,16 @@ export function registerWorkspaceDiagnosticStatusRoutes(
   });
 
   // GET /workspace/hooks — read-only hook configuration status.
-  app.get('/workspace/hooks', async (_req, res) => {
+  app.get('/workspace/hooks', async (req, res) => {
     try {
       const ctx = buildWorkspaceCtx('GET /workspace/hooks');
-      res
-        .status(200)
-        .json(
-          await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
-            workspace.getWorkspaceHooksStatus(ctx),
-          ),
-        );
+      res.status(200).json(
+        await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
+          workspace.getWorkspaceHooksStatus(ctx, {
+            includeHealth: req.query['includeHealth'] === 'true',
+          }),
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route: 'GET /workspace/hooks' });
     }
@@ -565,7 +565,14 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
     ['hooks', 'getWorkspaceHooksStatus'],
   ] as const) {
     app.get(`/workspaces/:workspace/${pathSuffix}`, async (req, res) => {
-      const runtime = resolveTrustedRuntime(workspaceRegistry, req, res);
+      // The hooks status reports the pending trust decision, so it must
+      // stay readable exactly when the workspace is untrusted — same
+      // posture as the qualified approve POST. Env/preflight keep the
+      // trusted gate.
+      const runtime =
+        methodName === 'getWorkspaceHooksStatus'
+          ? resolveWorkspaceRuntimeFromParam(workspaceRegistry, req, res)
+          : resolveTrustedRuntime(workspaceRegistry, req, res);
       if (!runtime) return;
       const route = `GET /workspaces/:workspace/${pathSuffix}`;
       const ctx = createBuildWorkspaceCtx(runtime.workspaceCwd)(route);
@@ -584,7 +591,9 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
             break;
           case 'getWorkspaceHooksStatus':
             result = await runInRuntimeGeneration(runtime, () =>
-              runtime.workspaceService.getWorkspaceHooksStatus(ctx),
+              runtime.workspaceService.getWorkspaceHooksStatus(ctx, {
+                includeHealth: req.query['includeHealth'] === 'true',
+              }),
             );
             break;
           default:

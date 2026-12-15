@@ -65,13 +65,15 @@ jobs:
       - name: 'Checkout owner map'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
-          # A directory, not file entries; see assign-pr-owner.yml.
-          sparse-checkout: '.github/scripts'
+          # All of .github/, not file entries or a narrower subdirectory;
+          # see assign-pr-owner.yml for the reused-workspace mode hazard.
+          sparse-checkout: '.github'
           persist-credentials: false
 
       - name: 'Assign area owner'
         env:
           GH_TOKEN: '${{ github.token }}'
+          CI_DEV_BOT_PAT: "${{ !inputs.dry_run && secrets.CI_DEV_BOT_PAT || '' }}"
           ISSUE_NUMBER: '${{ github.event.issue.number || inputs.number }}'
           DRY_RUN: "${{ inputs.dry_run || 'false' }}"
         run: 'node .github/scripts/assign-issue-owner.mjs'

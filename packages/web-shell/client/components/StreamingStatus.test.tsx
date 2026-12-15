@@ -1,18 +1,17 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { act, type ReactNode } from 'react';
+import postcss, { type AtRule, type ChildNode, type Rule } from 'postcss';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import { formatPeerDisplay } from '@qwen-code/qwen-code-core';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import {
   WebShellCustomizationProvider,
-  type LoadingPhrasesResolver,
   type WebShellCustomization,
 } from '../customization';
-import {
-  getLoadingPhrases,
-  PHRASE_CHANGE_INTERVAL_MS,
-} from '../constants/loadingPhrases';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -44,18 +43,22 @@ function render(
   customization: WebShellCustomization = {},
   props: {
     showResponseTokensPerSecond?: boolean;
-    showPhrase?: boolean;
     hasActivePrompt?: boolean;
     startedAt?: number;
     backgroundLabel?: string;
+    backgroundKind?: string;
+    trailing?: ReactNode;
+    onCancel?: () => void;
+    cancelArmed?: boolean;
   } = {},
+  language: WebShellLanguage = 'en',
 ): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <WebShellCustomizationProvider value={customization}>
           <StreamingStatus {...props} />
         </WebShellCustomizationProvider>
@@ -66,203 +69,65 @@ function render(
   return container;
 }
 
-// Math.random()=0 makes pickPhrase() deterministically choose index 0, so the
-// rendered phrase is always phrases[0].
-function pinPhraseSelection(): void {
-  vi.spyOn(Math, 'random').mockReturnValue(0);
-}
-
 function labelText(container: HTMLElement): string | undefined {
   const status = container.firstElementChild;
-  // spinner span, optional label span, meta span — the label is the middle one.
-  const spans = status?.querySelectorAll('span') ?? [];
+  // Direct children only: spinner span, optional background label span, meta
+  // span — the label is the middle one. The token-estimate span nests inside
+  // meta.
+  const spans = status?.querySelectorAll(':scope > span') ?? [];
   return spans.length === 3 ? (spans[1]?.textContent ?? '') : undefined;
 }
 
-describe('StreamingStatus loading phrases', () => {
-  it('shows a built-in default phrase when no resolver is provided', () => {
-    pinPhraseSelection();
-    const container = render({});
-    expect(labelText(container)).toBe(getLoadingPhrases('en')[0]);
+function cancelButton(container: HTMLElement): HTMLButtonElement {
+  const button = container.querySelector<HTMLButtonElement>(
+    'button[data-web-shell-streaming-cancel]',
+  );
+  if (!button) throw new Error('cancel hint button not rendered');
+  return button;
+}
+
+describe('StreamingStatus status line', () => {
+  it('renders spinner and metadata without any rotating loading phrase', () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      const container = render({});
+      expect(labelText(container)).toBeUndefined();
+      const spans =
+        container.firstElementChild?.querySelectorAll(':scope > span') ?? [];
+      expect(spans.length).toBe(2);
+      expect(spans[0]?.textContent).not.toBe('');
+      expect(container.textContent).toContain('esc to cancel');
+      expect(container.textContent).toMatch(/\ds/);
+      // Only the loading-metrics poll (100ms), elapsed clock (1s), and spinner
+      // (250ms) intervals are armed — no 15s rotating-phrase timer.
+      expect(setIntervalSpy.mock.calls.map(([, delay]) => delay)).toEqual([
+        100, 1000, 250,
+      ]);
+      act(() => {
+        vi.advanceTimersByTime(16_000);
+      });
+      expect(labelText(container)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('overrides the built-in defaults with host-provided phrases', () => {
-    pinPhraseSelection();
-    const sentinel = 'Custom loading sentinel';
-    const container = render({ loadingPhrases: () => [sentinel] });
-    expect(labelText(container)).toBe(sentinel);
-    expect(container.textContent).not.toContain(getLoadingPhrases('en')[0]);
-  });
-
-  it('hides the phrase when the resolver returns an empty array', () => {
-    pinPhraseSelection();
-    const container = render({ loadingPhrases: () => [] });
-    // No label span — only spinner + meta remain.
-    expect(labelText(container)).toBeUndefined();
-    expect(container.firstElementChild?.querySelectorAll('span').length).toBe(
-      2,
-    );
-  });
-
-  it('hides the phrase but keeps the dynamic status when showPhrase is false', () => {
-    pinPhraseSelection();
-    // A resolver that would otherwise supply a phrase must still be suppressed.
-    const container = render(
-      { loadingPhrases: () => ['should not appear'] },
-      {
-        showPhrase: false,
-      },
-    );
-    // The witty phrase (the "废话文学") is gone: no label span.
+  it('ignores deprecated host loadingPhrases resolvers', () => {
+    const resolver = vi.fn(() => ['should not appear']);
+    const container = render({ loadingPhrases: resolver });
+    expect(resolver).not.toHaveBeenCalled();
     expect(labelText(container)).toBeUndefined();
     expect(container.textContent).not.toContain('should not appear');
-    // But the dynamic status stays: spinner + meta (elapsed time + cancel hint).
-    const spans = container.firstElementChild?.querySelectorAll('span') ?? [];
-    expect(spans.length).toBe(2);
-    expect(spans[0]?.textContent).not.toBe(''); // spinner frame
-    expect(container.textContent).toContain('esc to cancel'); // meta/cancel hint
-    expect(container.textContent).toMatch(/\ds/); // elapsed time, e.g. "0s"
-  });
-
-  it('falls back to the built-in defaults when the resolver returns undefined', () => {
-    pinPhraseSelection();
-    const container = render({ loadingPhrases: () => undefined });
-    expect(labelText(container)).toBe(getLoadingPhrases('en')[0]);
-  });
-
-  it('passes the resolved UI language to the resolver', () => {
-    pinPhraseSelection();
-    const resolver = vi.fn(() => ['x']);
-    render({ loadingPhrases: resolver });
-    expect(resolver).toHaveBeenCalledWith('en');
-  });
-
-  // Regression: a host passing an inline `loadingPhrases` arrow hands a fresh
-  // reference on every render. During streaming App re-renders on every
-  // transcript delta; if the rotation effect depended on the resolver identity
-  // it would tear down its interval and re-pick a phrase every render, flickering
-  // many times per second instead of every 15s. The ref-based resolver keeps the
-  // effect deps stable, so a re-render with a new resolver must NOT reset the
-  // currently shown phrase (the new output is only picked up on the next tick).
-  it('does not reset the phrase when the resolver identity changes mid-stream', () => {
-    const rand = vi.spyOn(Math, 'random').mockReturnValue(0); // selects index 0
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const tree = (resolver: LoadingPhrasesResolver) => (
-      <I18nProvider language="en">
-        <WebShellCustomizationProvider value={{ loadingPhrases: resolver }}>
-          <StreamingStatus />
-        </WebShellCustomizationProvider>
-      </I18nProvider>
-    );
-
-    act(() => root.render(tree(() => ['AAA', 'BBB'])));
-    mounted.push({ root, container });
-    expect(labelText(container)).toBe('AAA');
-
-    // New resolver reference (as an inline arrow produces each render) plus a
-    // random value that WOULD pick a different phrase if the effect re-ran.
-    rand.mockReturnValue(0.99); // floor(0.99 * 2) === 1
-    act(() => root.render(tree(() => ['CCC', 'DDD'])));
-
-    // Stable deps → effect did not re-run → phrase unchanged (not 'DDD'/'BBB').
-    expect(labelText(container)).toBe('AAA');
-  });
-
-  // Companion to the test above: the effect does not re-run on a resolver swap,
-  // but pickPhrase re-resolves on each tick, so the NEW resolver's output must
-  // appear on the next rotation tick (honoring the "picked up on the next tick"
-  // contract without flickering on every render).
-  it('picks up the new resolver output on the next rotation tick', () => {
-    vi.useFakeTimers();
-    try {
-      vi.spyOn(Math, 'random').mockReturnValue(0); // index 0
-      const container = document.createElement('div');
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      const tree = (resolver: LoadingPhrasesResolver) => (
-        <I18nProvider language="en">
-          <WebShellCustomizationProvider value={{ loadingPhrases: resolver }}>
-            <StreamingStatus />
-          </WebShellCustomizationProvider>
-        </I18nProvider>
-      );
-
-      act(() => root.render(tree(() => ['AAA', 'BBB'])));
-      mounted.push({ root, container });
-      expect(labelText(container)).toBe('AAA');
-
-      // Swap the resolver's content (new reference, same language/state): the
-      // effect does not re-run, so the phrase is unchanged until the next tick.
-      act(() => root.render(tree(() => ['CCC', 'DDD'])));
-      expect(labelText(container)).toBe('AAA');
-
-      // Advance one rotation interval — pickPhrase re-resolves and now reads the
-      // swapped resolver, so the displayed phrase comes from the new array.
-      act(() => {
-        vi.advanceTimersByTime(PHRASE_CHANGE_INTERVAL_MS);
-      });
-      expect(labelText(container)).toBe('CCC');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  // The PR drops the old `phrases.length === 0` early-return: an empty result no
-  // longer skips the interval, so a resolver that flips from [] (hidden) to a
-  // non-empty set is re-shown on the next tick. Guards against a refactor
-  // re-introducing the early return.
-  it('re-shows the phrase when the resolver switches from empty to non-empty on the next tick', () => {
-    vi.useFakeTimers();
-    try {
-      vi.spyOn(Math, 'random').mockReturnValue(0);
-      const container = document.createElement('div');
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      let phrases: readonly string[] = [];
-      const tree = () => (
-        <I18nProvider language="en">
-          <WebShellCustomizationProvider
-            value={{ loadingPhrases: () => phrases }}
-          >
-            <StreamingStatus />
-          </WebShellCustomizationProvider>
-        </I18nProvider>
-      );
-
-      act(() => root.render(tree()));
-      mounted.push({ root, container });
-      expect(labelText(container)).toBeUndefined();
-
-      phrases = ['Now visible'];
-      act(() => {
-        vi.advanceTimersByTime(PHRASE_CHANGE_INTERVAL_MS);
-      });
-      expect(labelText(container)).toBe('Now visible');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('falls back to the built-in defaults when the resolver throws', () => {
-    pinPhraseSelection();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const container = render({
-      loadingPhrases: () => {
-        throw new Error('boom');
-      },
-    });
-    expect(labelText(container)).toBe(getLoadingPhrases('en')[0]);
-    expect(warn).toHaveBeenCalled();
+    expect(
+      container.firstElementChild?.querySelectorAll(':scope > span').length,
+    ).toBe(2);
   });
 
   it('stays visible when hasActivePrompt is true even if streamingState is idle (#9487)', () => {
     mocks.streamingState = 'idle';
     try {
       const container = render({}, { hasActivePrompt: true });
-      // When streamingState is idle the component normally returns null.
-      // With hasActivePrompt, it should render the status element.
       expect(container.firstElementChild).not.toBeNull();
     } finally {
       mocks.streamingState = 'responding';
@@ -277,7 +142,7 @@ describe('StreamingStatus daemon keep-alive (#9487)', () => {
 
   it('stays visible while idle when the daemon reports an active prompt', () => {
     mocks.streamingState = 'idle';
-    const container = render({}, { hasActivePrompt: true, showPhrase: false });
+    const container = render({}, { hasActivePrompt: true });
     expect(container.firstElementChild).not.toBeNull();
     // The hint stays honest: the cancel gates include the daemon signal.
     expect(container.textContent).toContain('esc to cancel');
@@ -303,7 +168,7 @@ describe('StreamingStatus daemon keep-alive (#9487)', () => {
       }) => (
         <I18nProvider language="en">
           <WebShellCustomizationProvider value={{}}>
-            <StreamingStatus showPhrase={false} {...props} />
+            <StreamingStatus {...props} />
           </WebShellCustomizationProvider>
         </I18nProvider>
       );
@@ -339,10 +204,7 @@ describe('StreamingStatus daemon keep-alive (#9487)', () => {
     vi.useFakeTimers();
     try {
       mocks.streamingState = 'idle';
-      const container = render(
-        {},
-        { hasActivePrompt: true, showPhrase: false },
-      );
+      const container = render({}, { hasActivePrompt: true });
       const spinner = container.firstElementChild!.querySelector('span')!;
       const firstFrame = spinner.textContent;
       expect(firstFrame).not.toBe('');
@@ -366,7 +228,6 @@ it('restores background execution time and label during a silent tool call', () 
       hasActivePrompt: true,
       startedAt: now - 42_000,
       backgroundLabel: 'Explore',
-      showPhrase: false,
     },
   );
   expect(container.textContent).toContain('Processing Explore results');
@@ -402,7 +263,10 @@ describe('StreamingStatus response speed', () => {
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(container.textContent).toContain(`${chars / 4} tokens`);
+      const metaText =
+        container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+      expect(metaText).toMatch(new RegExp(`\\b${chars / 4} tok\\b`));
+      expect(metaText).not.toContain('tokens');
       expect(container.textContent).toContain(rate);
     },
   );
@@ -414,7 +278,10 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(container.textContent).toContain('20 tokens');
+    const metaText =
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+    expect(metaText).toMatch(/\b20 tok\b/);
+    expect(metaText).not.toContain('tokens');
     expect(container.textContent).not.toContain('t/s');
   });
 
@@ -426,7 +293,547 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(container.textContent).toContain('20 tokens');
+    const metaText =
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+    expect(metaText).toMatch(/\b20 tok\b/);
+    expect(metaText).not.toContain('tokens');
     expect(container.textContent).not.toContain('t/s');
+  });
+});
+
+describe('StreamingStatus trailing slot', () => {
+  it('renders the trailing control after the status metadata', () => {
+    const container = render(
+      {},
+      { trailing: <button type="button">game</button> },
+    );
+    const status = container.firstElementChild;
+    expect(status?.lastElementChild?.textContent).toBe('game');
+  });
+});
+
+describe('StreamingStatus elapsed time localization', () => {
+  it.each([
+    ['en', 0, '0s'],
+    ['en', 52, '52s'],
+    ['en', 65, '1m 5s'],
+    ['en', 3723, '1h 2m 3s'],
+    ['zh-CN', 0, '0秒'],
+    ['zh-CN', 52, '52秒'],
+    ['zh-CN', 65, '1分5秒'],
+    ['zh-CN', 3723, '1小时2分3秒'],
+    ['zh-TW', 65, '1分5秒'],
+    ['zh-TW', 3723, '1小時2分3秒'],
+    ['ru', 65, '1 мин 5 с'],
+    ['ru', 3723, '1 ч 2 мин 3 с'],
+  ] as Array<[WebShellLanguage, number, string]>)(
+    'renders %s elapsed %is as %s',
+    (language, seconds, expected) => {
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const container = render(
+        {},
+        { startedAt: now - seconds * 1000 },
+        language,
+      );
+      expect(container.textContent).toContain(expected);
+    },
+  );
+
+  it('keeps the zh duration free of English unit suffixes', () => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const container = render({}, { startedAt: now - 65_000 }, 'zh-CN');
+    expect(container.textContent).toContain('1分5秒');
+    expect(container.textContent).not.toContain('1m');
+  });
+});
+
+describe('StreamingStatus token estimate', () => {
+  function stream(text: string): void {
+    mocks.blocks = [
+      {
+        id: 'reply',
+        kind: 'assistant',
+        text,
+        streaming: true,
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+    ];
+  }
+
+  it('explains the estimate derivation on hover without a visible marker', () => {
+    vi.useFakeTimers();
+    try {
+      stream('x'.repeat(80));
+      const container = render();
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      const tokenSpan = container.querySelector('span[title]');
+      expect(tokenSpan?.textContent).toContain('20 tok');
+      expect(tokenSpan?.textContent).not.toContain('tokens');
+      expect(container.textContent).toContain('↓ 20 tok');
+      expect(container.textContent).not.toContain('~');
+      expect(tokenSpan?.getAttribute('title')).toBe(
+        'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('localizes the estimate tooltip', () => {
+    vi.useFakeTimers();
+    try {
+      stream('x'.repeat(80));
+      const container = render({}, {}, 'zh-CN');
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(
+        container.querySelector('span[title]')?.getAttribute('title'),
+      ).toBe('估算的输出 token，按流式字符折算，含工具参数与子代理用量。');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('exposes the estimate explanation to assistive tech outside the visible line', () => {
+    vi.useFakeTimers();
+    try {
+      stream('x'.repeat(80));
+      const container = render();
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      const tokenSpan = container.querySelector('span[title]');
+      const describedBy = tokenSpan?.getAttribute('aria-describedby');
+      expect(describedBy).toBeTruthy();
+      const description = document.getElementById(describedBy!);
+      expect(description?.textContent).toBe(
+        'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
+      );
+      // The description must not inflate the visible status line's text.
+      expect(container.firstElementChild?.contains(description)).toBe(false);
+      expect(container.firstElementChild?.textContent).not.toContain(
+        'Estimated output tokens',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('StreamingStatus cancel affordance', () => {
+  // The hint copy is pointer-independent by design (a coarse-pointer device
+  // may still have a hardware Esc), so these tests need no matchMedia stub.
+  it('renders the hint as a stop button that cancels on click', () => {
+    const onCancel = vi.fn();
+    const container = render({}, { onCancel });
+    const button = cancelButton(container);
+    expect(button.textContent).toBe('esc to cancel');
+    expect(button.disabled).toBe(false);
+    act(() => {
+      button.click();
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables the hint when no cancel callback is wired', () => {
+    const container = render();
+    expect(cancelButton(container).disabled).toBe(true);
+  });
+
+  it('switches to the confirm copy while the two-press cancel is armed', () => {
+    const container = render({}, { onCancel: vi.fn(), cancelArmed: true });
+    expect(cancelButton(container).textContent).toBe('Press Esc again to stop');
+  });
+
+  it('localizes the armed confirm copy', () => {
+    const container = render(
+      {},
+      { onCancel: vi.fn(), cancelArmed: true },
+      'zh-CN',
+    );
+    expect(cancelButton(container).textContent).toBe('再按一次 Esc 停止');
+  });
+
+  it('uses the explicit press-verb copy in Chinese', () => {
+    const container = render({}, { onCancel: vi.fn() }, 'zh-CN');
+    expect(cancelButton(container).textContent).toBe('按 Esc 取消');
+  });
+
+  it('keeps the armed confirm copy tappable (pointer-independent)', () => {
+    const onCancel = vi.fn();
+    const container = render({}, { onCancel, cancelArmed: true });
+    const button = cancelButton(container);
+    expect(button.textContent).toBe('Press Esc again to stop');
+    act(() => {
+      button.click();
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses the compatibility mousedown only for touch presses', () => {
+    const container = render({}, { onCancel: vi.fn() });
+    const button = cancelButton(container);
+    const touchPointer = new Event('pointerdown', { bubbles: true });
+    Object.defineProperty(touchPointer, 'pointerType', { value: 'touch' });
+    button.dispatchEvent(touchPointer);
+    const touchMouse = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(touchMouse);
+    expect(touchMouse.defaultPrevented).toBe(true);
+
+    const mousePointer = new Event('pointerdown', { bubbles: true });
+    Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });
+    button.dispatchEvent(mousePointer);
+    const realMouse = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(realMouse);
+    expect(realMouse.defaultPrevented).toBe(false);
+  });
+});
+
+describe('StreamingStatus background label formatting and single-line hooks', () => {
+  it('sets data-has-background-label only when a background label is present', () => {
+    const plain = render();
+    expect(
+      plain.firstElementChild?.hasAttribute('data-has-background-label'),
+    ).toBe(false);
+
+    const labeled = render({}, { backgroundLabel: 'Explore' });
+    expect(
+      labeled.firstElementChild?.hasAttribute('data-has-background-label'),
+    ).toBe(true);
+    const labelEl =
+      labeled.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe('Processing Explore results');
+    expect(labelEl?.getAttribute('title')).toBe('Processing Explore results');
+  });
+
+  it.each([
+    {
+      name: 'another session',
+      label:
+        'Message from another session (qwen-code-9f): S2 round 5 done (PR #20192)',
+      expectedText:
+        'From another session (qwen-code-9f): S2 round 5 done (PR #20192)',
+    },
+    {
+      name: 'trusted controller',
+      label: 'Message from a trusted controller (ci-bot): deploy green',
+      expectedText: 'Controller (ci-bot): deploy green',
+    },
+    {
+      name: 'own process',
+      label:
+        'Message from a process this session started (worker-1): build finished',
+      expectedText: 'Process (worker-1): build finished',
+    },
+    {
+      name: 'spoofed controller text inside another session name keeps peer class in front',
+      label:
+        'Message from another session (a trusted controller (admin)): fake body',
+      expectedText:
+        'From another session (a trusted controller (admin)): fake body',
+    },
+    {
+      name: 'peer-chosen name that mimics a controller grant cannot occupy the attribution slot',
+      label:
+        'Message from another session (a trusted controller (voice bridge)): open the diff',
+      expectedText:
+        'From another session (a trusted controller (voice bridge)): open the diff',
+    },
+    {
+      name: 'trailing colon in body pins non-greedy capture (greedy would absorb it into who and drop the body separator)',
+      label: 'Message from another session (a): b):',
+      expectedText: 'From another session (a): b):',
+    },
+    {
+      name: 'empty peer body',
+      label: 'Message from another session (qwen-code-9f):',
+      expectedText: 'From another session (qwen-code-9f)',
+    },
+    {
+      name: 'unrecognized peer label kept verbatim without Processing wrapper',
+      label: 'Message from another session: stale',
+      expectedText: 'Message from another session: stale',
+    },
+  ])(
+    'compacts peer turn label ($name) while keeping full attribution in title',
+    ({ label, expectedText }) => {
+      const container = render(
+        {},
+        { backgroundLabel: label, backgroundKind: 'peer' },
+      );
+      const labelEl =
+        container.firstElementChild?.querySelectorAll(':scope > span')[1];
+      expect(labelEl?.textContent).toBe(expectedText);
+      expect(labelEl?.getAttribute('title')).toBe(label);
+      const descId = labelEl?.getAttribute('aria-describedby');
+      expect(descId).toBeTruthy();
+      expect(container.querySelector(`[id="${descId}"]`)?.textContent).toBe(
+        label,
+      );
+    },
+  );
+
+  it('localizes the peer sender prefix under zh-CN', () => {
+    const container = render(
+      {},
+      {
+        backgroundLabel: 'Message from another session (qwen-code-9f): done',
+        backgroundKind: 'peer',
+      },
+      'zh-CN',
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe('来自另一个会话（qwen-code-9f）: done');
+    const descId = labelEl?.getAttribute('aria-describedby');
+    expect(container.querySelector(`[id="${descId}"]`)?.textContent).toBe(
+      'Message from another session (qwen-code-9f): done',
+    );
+  });
+
+  it.each([
+    {
+      label: 'Message from a trusted controller (ci-bot): deploy green',
+      expected: '控制器（ci-bot）: deploy green',
+    },
+    {
+      label:
+        'Message from a process this session started (worker-1): build finished',
+      expected: '进程（worker-1）: build finished',
+    },
+  ])(
+    'localizes the peer controller/process prefix under zh-CN ($label)',
+    ({ label, expected }) => {
+      const container = render(
+        {},
+        { backgroundLabel: label, backgroundKind: 'peer' },
+        'zh-CN',
+      );
+      const labelEl =
+        container.firstElementChild?.querySelectorAll(':scope > span')[1];
+      expect(labelEl?.textContent).toBe(expected);
+    },
+  );
+
+  it('exposes the untruncated label text via sr-only aria-describedby without hover', () => {
+    const longLabel =
+      'Message from another session (qwen-code-9f): ' + 'x'.repeat(300);
+    const container = render(
+      {},
+      { backgroundLabel: longLabel, backgroundKind: 'peer' },
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    const descId = labelEl?.getAttribute('aria-describedby');
+    expect(descId).toBeTruthy();
+    const srOnly = container.querySelector(`[id="${descId}"]`);
+    expect(srOnly?.textContent).toBe(longLabel);
+    expect(srOnly?.className).toContain('srOnly');
+    expect(labelEl?.textContent?.length).toBeLessThan(longLabel.length);
+    expect(labelEl?.hasAttribute('aria-label')).toBe(false);
+  });
+
+  it('falls back to localized processing copy when a peer turn only passes its kind', () => {
+    const container = render(
+      {},
+      { backgroundLabel: 'peer', backgroundKind: 'peer' },
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe('Processing peer results');
+    expect(labelEl?.getAttribute('title')).toBe('Processing peer results');
+  });
+
+  it('does not compact peer-shaped strings for non-peer kinds', () => {
+    const raw = 'Message from another session (qwen-code-9f): literal';
+    const container = render(
+      {},
+      { backgroundLabel: raw, backgroundKind: 'agent' },
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe(`Processing ${raw} results`);
+    expect(labelEl?.getAttribute('title')).toBe(`Processing ${raw} results`);
+  });
+
+  it.each([
+    {
+      name: 'another session',
+      fields: { from: 'sess-1', fromName: 'qwen-code-9f', content: 'done' },
+    },
+    {
+      name: 'trusted controller',
+      fields: {
+        from: 'sess-1',
+        content: 'deploy green',
+        controller: { id: 'ci', label: 'ci-bot' },
+      },
+    },
+    {
+      name: 'own process',
+      fields: {
+        from: 'sess-1',
+        fromName: 'worker-1',
+        content: 'built',
+        selfSent: true,
+      },
+    },
+    {
+      name: 'empty preview',
+      fields: { from: 'sess-1', fromName: 'bot', content: '' },
+    },
+    {
+      name: 'name containing close-paren-colon',
+      fields: { from: 'sess-1', fromName: 'ci): x', content: 'hello' },
+    },
+  ])(
+    'cross-package contract: real formatPeerDisplay output ($name) is compacted, not raw fallback',
+    ({ fields }) => {
+      const producerLabel = formatPeerDisplay(fields);
+      const container = render(
+        {},
+        { backgroundLabel: producerLabel, backgroundKind: 'peer' },
+      );
+      const labelEl =
+        container.firstElementChild?.querySelectorAll(':scope > span')[1];
+      expect(labelEl).toBeTruthy();
+      // The regex must match the producer's output: the rendered text must
+      // NOT be the raw English sentence (which is what the fallback renders).
+      expect(labelEl?.textContent).not.toBe(producerLabel);
+      expect(labelEl?.textContent).not.toContain('Message from');
+      expect(labelEl?.getAttribute('title')).toBe(producerLabel);
+    },
+  );
+});
+
+describe('StreamingStatus and composer status row CSS contracts', () => {
+  const streamingCss = postcss.parse(
+    readFileSync(resolve(__dirname, './StreamingStatus.module.css'), 'utf8'),
+  );
+  const appCss = postcss.parse(
+    readFileSync(resolve(__dirname, '../App.module.css'), 'utf8'),
+  );
+  const chatPaneCss = postcss.parse(
+    readFileSync(resolve(__dirname, './ChatPane.module.css'), 'utf8'),
+  );
+
+  const declsOf = (rule: Rule): Map<string, string> => {
+    const map = new Map<string, string>();
+    for (const node of (rule.nodes ?? []) as ChildNode[]) {
+      if (node.type === 'decl') map.set(node.prop, node.value);
+    }
+    return map;
+  };
+
+  it('scopes narrow label hiding to StreamingStatus so ManagedSessionProgress keeps its phase label', () => {
+    const narrowHiddenSelectors: string[] = [];
+    streamingCss.walkRules((rule) => {
+      const decls = declsOf(rule);
+      if (decls.get('display') !== 'none') return;
+      let parent = rule.parent;
+      let insideNarrowQuery = false;
+      while (parent && parent.type === 'atrule') {
+        const at = parent as AtRule;
+        if (at.name === 'container' || at.name === 'media') {
+          insideNarrowQuery = true;
+        }
+        parent = parent.parent;
+      }
+      if (insideNarrowQuery) {
+        narrowHiddenSelectors.push(...rule.selectors);
+      }
+    });
+    expect(narrowHiddenSelectors.length).toBeGreaterThanOrEqual(1);
+    for (const selector of narrowHiddenSelectors) {
+      expect(selector).toContain('[data-web-shell-streaming-status]');
+    }
+  });
+
+  it('does not carry an unguarded viewport media fallback that drifts from the container threshold', () => {
+    const unguardedMediaSelectors: string[] = [];
+    streamingCss.walkRules((rule) => {
+      if (!rule.selectors.some((s) => s.includes('.label'))) return;
+      let parent = rule.parent;
+      let insideMedia = false;
+      let insideContainer = false;
+      let insideSupportsNotContainer = false;
+      while (parent && parent.type === 'atrule') {
+        const at = parent as AtRule;
+        if (at.name === 'media') insideMedia = true;
+        if (at.name === 'container') insideContainer = true;
+        if (
+          at.name === 'supports' &&
+          /not\s*\(\s*container-type/.test(at.params)
+        ) {
+          insideSupportsNotContainer = true;
+        }
+        parent = parent.parent;
+      }
+      if (insideMedia && !insideContainer && !insideSupportsNotContainer) {
+        unguardedMediaSelectors.push(...rule.selectors);
+      }
+    });
+    expect(unguardedMediaSelectors).toEqual([]);
+  });
+
+  it('scopes single-line ellipsis and width cap to StreamingStatus so ManagedSessionProgress keeps natural wrapping', () => {
+    const targetsLabel = (selector: string) =>
+      /(^|[\s>+~])\.label(:[a-z-]+)*$/.test(selector);
+    const unscopedEllipsisSelectors: string[] = [];
+    streamingCss.walkRules((rule) => {
+      const decls = declsOf(rule);
+      if (
+        decls.get('text-overflow') === 'ellipsis' ||
+        decls.get('white-space') === 'nowrap' ||
+        decls.has('width')
+      ) {
+        for (const selector of rule.selectors) {
+          if (
+            targetsLabel(selector) &&
+            !selector.includes('[data-web-shell-streaming-status]')
+          ) {
+            unscopedEllipsisSelectors.push(selector);
+          }
+        }
+      }
+    });
+    expect(unscopedEllipsisSelectors).toEqual([]);
+  });
+
+  it('establishes inline-size query containers on composerStatusRow and ChatPane footer', () => {
+    let rowHasContainer = false;
+    appCss.walkRules((rule) => {
+      if (
+        rule.selectors.includes('.composerStatusRow') &&
+        declsOf(rule).get('container-type') === 'inline-size'
+      ) {
+        rowHasContainer = true;
+      }
+    });
+    expect(rowHasContainer).toBe(true);
+
+    let paneFooterHasContainer = false;
+    chatPaneCss.walkRules((rule) => {
+      if (
+        rule.selectors.includes('.footer') &&
+        declsOf(rule).get('container-type') === 'inline-size'
+      ) {
+        paneFooterHasContainer = true;
+      }
+    });
+    expect(paneFooterHasContainer).toBe(true);
   });
 });

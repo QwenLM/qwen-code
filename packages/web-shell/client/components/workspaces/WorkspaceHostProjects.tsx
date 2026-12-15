@@ -24,13 +24,17 @@ import {
 import { useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import { WorkspaceSection } from '../sidebar/WorkspaceSection';
+import {
+  resolveSessionSortState,
+  type SessionSort,
+} from '../sidebar/SessionSortMenu';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { HostLabel } from './HostLabel';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
 
 const GROUP_LABEL_CLASS =
-  'flex w-full min-w-0 items-center gap-1.5 px-2 pb-1 pt-3 text-left text-[11px] font-medium text-muted-foreground';
+  'flex w-full min-w-0 items-center gap-1.5 px-2 pb-1 pt-3 text-start text-[11px] font-medium text-muted-foreground';
 
 function useCurrentHostOrigin(): string {
   const workspace = useWorkspace();
@@ -191,8 +195,11 @@ function FanoutHostGroup({
   order?: number;
 }) {
   const { t } = useI18n();
-  const { workspaces, status, generation, refresh } =
+  const { workspaces, features, status, generation, refresh } =
     useHostCapabilities(origin);
+  // The sidebar's preference is per host, so a group must read its own value
+  // and only ask for a non-default ordering when that host advertises it.
+  const { requestSort: sortBy } = resolveSessionSortState(origin, features);
   const openHostWorkspace = useOpenHostedWorkspaceFlow();
   // Workspace removal runs over the host's own client: it is catalog
   // management with the user's own per-origin token, distinct from the
@@ -260,6 +267,7 @@ function FanoutHostGroup({
               origin={origin}
               workspace={workspace}
               generation={generation}
+              sortBy={sortBy}
               onOpenHostSession={onOpenHostSession}
               onRemoveWorkspace={removal.request}
             />
@@ -292,12 +300,14 @@ function LiveHostWorkspace({
   origin,
   workspace,
   generation,
+  sortBy,
   onOpenHostSession,
   onRemoveWorkspace,
 }: {
   origin: string;
   workspace: DaemonWorkspaceCapability;
   generation: number;
+  sortBy?: SessionSort;
   onOpenHostSession?: OpenHostSessionHandler;
   onRemoveWorkspace?: (workspace: DaemonWorkspaceCapability) => void;
 }) {
@@ -323,6 +333,8 @@ function LiveHostWorkspace({
       trustToOpenLabel={t('sidebar.workspaceTrustToOpen')}
       noSessionsLabel={t('sidebar.noSessions')}
       loadErrorLabel={t('sidebar.loadFailed')}
+      untitledSessionLabel={t('sidebar.untitledSession')}
+      sortBy={sortBy}
       organizationEnabled={false}
       channelGroupingEnabled={false}
       ungroupedLabel={t('sidebar.groupUngrouped')}
@@ -408,13 +420,20 @@ function FanoutSessionRow({
   session: DaemonSessionSummary;
   onOpen: () => void;
 }) {
-  const label = session.displayName?.trim() || session.sessionId.slice(0, 8);
+  const { t } = useI18n();
+  const displayName = session.displayName?.trim();
+  const label = displayName || t('sidebar.untitledSession');
+  // No visible id and no details tooltip on this row: two nameless sessions
+  // must still be distinguishable by the one surface that can carry the id.
+  const title = displayName
+    ? label
+    : `${label} · ${session.sessionId.slice(0, 8)}`;
   return (
     <div
       className={sidebarStyles.sessionRow}
       role="button"
       tabIndex={0}
-      title={label}
+      title={title}
       onClick={onOpen}
       onKeyDown={(event) => {
         if (event.key === 'Enter') onOpen();

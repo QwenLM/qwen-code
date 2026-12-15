@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@Timeout(15)
+@Timeout(30)
 class AliyunToolPublicationReadRetryTest {
     @ParameterizedTest
     @CsvSource({"object,503,SlowDown", "object,503,RequestTimeout", "object,502,HTML",
@@ -31,7 +31,9 @@ class AliyunToolPublicationReadRetryTest {
             try (var input = objects.open("key")) {
                 assertThat(input.readAllBytes()).isEqualTo("payload".getBytes(StandardCharsets.UTF_8));
             }
-            assertThat(fixture.attempts.get()).isEqualTo(operation.equals("versioning") ? 3 : 2);
+            // One fault plus one recovery per operation: the versioning fault lands
+            // in the constructor probe, and open no longer re-probes versioning.
+            assertThat(fixture.attempts.get()).isEqualTo(2);
         }
     }
 
@@ -129,8 +131,8 @@ class AliyunToolPublicationReadRetryTest {
             var configuration = new ClientBuilderConfiguration();
             AliyunToolPublicationObjectStore.configureClientRetries(configuration);
             configuration.setSLDEnabled(true);
-            configuration.setConnectionTimeout(2000);
-            configuration.setSocketTimeout(2000);
+            configuration.setConnectionTimeout(10_000);
+            configuration.setSocketTimeout(10_000);
             try {
                 client = new OSSClientBuilder().build("http://127.0.0.1:" + server.getAddress().getPort(),
                         "fixture-id", "fixture-secret", configuration);

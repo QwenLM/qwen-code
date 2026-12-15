@@ -6,6 +6,10 @@
 
 import { createHash } from 'node:crypto';
 import type { FunctionDeclaration } from '@google/genai';
+import {
+  MANAGED_SKILL_BODY_MAX_BYTES,
+  parseManagedSkillAllowedTools,
+} from '@qwen-code/qwen-code-core/extension/managed-skill-content.js';
 import { validateSkillName } from '@qwen-code/qwen-code-core/skills/types.js';
 import { renderAvailableSkillsBlock } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import type { ManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
@@ -29,6 +33,10 @@ export interface HostedSkill {
   readonly model_invocable?: boolean;
   readonly user_invocable?: boolean;
   readonly asset_directory?: string;
+  readonly allowed_tools?: readonly string[];
+  readonly extension_id?: string;
+  readonly package_revision?: number;
+  readonly package_digest?: string;
 }
 
 export interface HostedCommand {
@@ -107,11 +115,15 @@ export function parseHostedSkills(value: unknown): readonly HostedSkill[] {
               'model_invocable',
               'user_invocable',
               'asset_directory',
+              'allowed_tools',
+              'extension_id',
+              'package_revision',
+              'package_digest',
             ].includes(key),
         ) ||
         !boundedText(skill['name'], 128) ||
         !boundedText(skill['description'], 4096) ||
-        !boundedText(skill['body'], 512 * 1024)
+        !boundedText(skill['body'], MANAGED_SKILL_BODY_MAX_BYTES)
       )
         invalid();
       for (const field of ['model_invocable', 'user_invocable']) {
@@ -128,6 +140,41 @@ export function parseHostedSkills(value: unknown): readonly HostedSkill[] {
         (typeof asset !== 'string' ||
           !/^extension:\/\/[A-Za-z0-9._:-]+\/(?:[^\\\s]*\/?)$/u.test(asset) ||
           asset.split('/').some((part) => part === '..' || part === '.'))
+      )
+        invalid();
+      const hasExtensionGrantFields =
+        skill['allowed_tools'] !== undefined ||
+        skill['extension_id'] !== undefined ||
+        skill['package_revision'] !== undefined ||
+        skill['package_digest'] !== undefined;
+      if (hasExtensionGrantFields && asset === undefined) invalid();
+      let allowedTools: readonly string[] | undefined;
+      if (skill['allowed_tools'] !== undefined) {
+        try {
+          allowedTools = parseManagedSkillAllowedTools(skill['allowed_tools']);
+        } catch {
+          invalid();
+        }
+        if (!allowedTools) invalid();
+      }
+      const extensionId = skill['extension_id'];
+      const packageRevision = skill['package_revision'];
+      const packageDigest = skill['package_digest'];
+      const pinFieldCount = [
+        extensionId !== undefined,
+        packageRevision !== undefined,
+        packageDigest !== undefined,
+      ].filter(Boolean).length;
+      if (pinFieldCount !== 0 && pinFieldCount !== 3) invalid();
+      if (
+        pinFieldCount === 3 &&
+        (typeof extensionId !== 'string' ||
+          !/^[A-Za-z0-9._:-]{1,128}$/u.test(extensionId) ||
+          typeof packageRevision !== 'number' ||
+          !Number.isSafeInteger(packageRevision) ||
+          packageRevision < 1 ||
+          typeof packageDigest !== 'string' ||
+          !/^[a-f0-9]{64}$/u.test(packageDigest))
       )
         invalid();
       if (base !== undefined) {
@@ -159,6 +206,16 @@ export function parseHostedSkills(value: unknown): readonly HostedSkill[] {
         ...(skill['user_invocable'] === undefined
           ? {}
           : { user_invocable: skill['user_invocable'] as boolean }),
+        ...(allowedTools === undefined
+          ? {}
+          : { allowed_tools: Object.freeze([...allowedTools]) }),
+        ...(pinFieldCount === 3
+          ? {
+              extension_id: extensionId as string,
+              package_revision: packageRevision as number,
+              package_digest: packageDigest as string,
+            }
+          : {}),
       });
     }),
   );
@@ -209,6 +266,13 @@ export class HostedSkillCatalog {
 
   entries(): readonly HostedSkill[] {
     return this.skills;
+  }
+
+  skill(args: unknown): HostedSkill | undefined {
+    if (!args || typeof args !== 'object') return undefined;
+    return this.skills.find(
+      (skill) => skill.name === (args as { skill?: unknown }).skill,
+    );
   }
 
   command(args: unknown): HostedCommand | undefined {
@@ -272,7 +336,7 @@ export class HostedSkillCatalog {
     return {
       name: 'skill',
       description:
-        'Load the instructions of a published skill in a separate batch before calling other tools. Loading does not run scripts or change tool permissions.',
+        'Load the instructions of a published skill in a separate batch before calling other tools.',
       parametersJsonSchema: {
         type: 'object',
         properties: {
@@ -327,8 +391,12 @@ export class HostedSkillCatalog {
         'Extension commands require the durable command expansion pipeline.',
       );
     const skill = this.skills.find((entry) => entry.name === name)!;
-    return skill.asset_directory
-      ? `Base directory for this skill: ${skill.asset_directory}\nResolve asset paths relative to this directory with the Workspace tools.\n\n${skill.body}\n`
-      : `Base directory for this skill relative to the Session working directory: ${skill.base_directory ?? '.'}\nResolve asset paths relative to this directory with the Workspace tools.\n\n${skill.body}\n`;
+    if (skill.asset_directory) {
+      const [, extensionId, relative] = /^extension:\/\/([^/]+)\/(.*)$/u.exec(
+        skill.asset_directory,
+      )!;
+      return `Base directory for this skill: ${skill.asset_directory}\nFor read_file/glob, select the exact extension_source pin for ${extensionId} and resolve package-relative paths from this directory. For run_shell_command, select the same pin in extension_context; the skill directory is $QWEN_EXTENSION_ROOT/${relative}. Use this runtime path in place of installation paths shown in the skill instructions (such as ~/.qwen/extensions). The Shell working directory remains the Session workspace.\n\n${skill.body}\n`;
+    }
+    return `Base directory for this skill relative to the Session working directory: ${skill.base_directory ?? '.'}\nResolve asset paths relative to this directory with the Workspace tools.\n\n${skill.body}\n`;
   }
 }

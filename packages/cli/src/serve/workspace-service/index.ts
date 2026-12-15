@@ -33,6 +33,7 @@ import {
   type ServeWorkspacePreflightStatus,
   type ServeWorkspaceSkillsRefreshResult,
   type ServeWorkspaceSkillsStatus,
+  type ServeWorkspaceProvidersStatus,
 } from '@qwen-code/acp-bridge/status';
 
 import {
@@ -52,7 +53,13 @@ import {
   WORKSPACE_SKILLS_REVALIDATE_TIMEOUT_MS,
 } from '../workspace-skills-refresh-policy.js';
 
-import { loadSettings } from '../../config/settings.js';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
+import {
+  SUBSCRIPTION_MODELS_CACHED,
+  SUBSCRIPTION_MODELS_UNAVAILABLE,
+} from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { loadSettings, type LoadedSettings } from '../../config/settings.js';
 import {
   getProjectHooksApprovalState,
   getProjectHooksForApprovalFromRawWorkspace,
@@ -78,15 +85,11 @@ import {
   WorkspaceVoiceError,
   type WorkspaceVoiceSettingsWrite,
 } from '../../services/voice-service.js';
+import { WorkspaceVoiceStatusCache } from '../voice/voice-status-cache.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
 } from '../../utils/stdioHelpers.js';
-import {
-  deleteWorkspaceSkill,
-  installWorkspaceSkill,
-  WorkspaceSkillManagementError,
-} from '../workspace-skill-management.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
@@ -110,6 +113,7 @@ import type {
   WorkspaceSkillToggleResult,
   WorkspaceSkillToggleActivation,
   PersistDisabledSkillsBatchResult,
+  WorkspaceSkillInstallOptions,
   WorkspaceSkillInstallRequest,
   WorkspaceSkillMutationResult,
   WorkspaceSkillScope,
@@ -266,6 +270,7 @@ export function createDaemonWorkspaceService(
     contextFilename,
     statusProvider,
     workspaceProvidersStatusProvider,
+    workspaceModelPreferences = false,
     workspaceSkillsStatusProvider,
     isChannelLive,
     persistDisabledTools,
@@ -273,6 +278,7 @@ export function createDaemonWorkspaceService(
     persistDisabledSkillsBatch,
     persistSetting,
     persistSettings,
+    getVoiceCacheVersion,
     skillInstallEnv,
     voiceEnv,
     voiceSettingsScope,
@@ -292,6 +298,10 @@ export function createDaemonWorkspaceService(
     });
   };
   const assertActiveGeneration = () => assertGenerationOpen?.();
+  const voiceStatusCache = new WorkspaceVoiceStatusCache();
+  let subscriptionModelCatalog:
+    | { identity: string; available: boolean }
+    | undefined;
   const loggedPreheatFailures = new WeakSet<object>();
   const logPreheatFailure = (err: unknown) => {
     if (typeof err === 'object' && err !== null) {
@@ -604,10 +614,48 @@ export function createDaemonWorkspaceService(
 
     async getWorkspaceProvidersStatus(_ctx: WorkspaceRequestContext) {
       if (workspaceProvidersStatusProvider) {
-        return workspaceProvidersStatusProvider(
+        const local = await workspaceProvidersStatusProvider(
           boundWorkspace,
           isChannelLive?.() ?? false,
         );
+        const identity = new QwenSubscriptionSession().getIdentity();
+        if (!identity || subscriptionModelCatalog?.identity !== identity)
+          return local;
+        const providers = local.providers.filter(
+          ({ authType }) => authType !== AuthType.QWEN_SUBSCRIPTION,
+        );
+        if (!subscriptionModelCatalog.available) return { ...local, providers };
+        try {
+          const child =
+            await queryWorkspaceStatus<ServeWorkspaceProvidersStatus>(
+              SERVE_STATUS_EXT_METHODS.workspaceProviders,
+              () => createIdleWorkspaceProvidersStatus(boundWorkspace),
+              {
+                workspaceModelPreferences:
+                  workspaceModelPreferences && isWorkspaceTrusted(),
+              },
+            );
+          assertActiveGeneration();
+          if (new QwenSubscriptionSession().getIdentity() !== identity)
+            return local;
+          providers.push(
+            ...child.providers
+              .filter(({ authType }) => authType === AuthType.QWEN_SUBSCRIPTION)
+              .map((provider) => ({
+                ...provider,
+                current: local.current?.authType === provider.authType,
+                models: provider.models.map((model) => ({
+                  ...model,
+                  isCurrent:
+                    local.current?.authType === provider.authType &&
+                    local.current.modelId === model.modelId,
+                })),
+              })),
+          );
+        } catch {
+          assertActiveGeneration();
+        }
+        return { ...local, providers };
       }
       return queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceProviders,
@@ -784,10 +832,14 @@ export function createDaemonWorkspaceService(
       } as ServeWorkspacePreflightStatus;
     },
 
-    async getWorkspaceHooksStatus(_ctx: WorkspaceRequestContext) {
+    async getWorkspaceHooksStatus(
+      _ctx: WorkspaceRequestContext,
+      options?: { includeHealth?: boolean },
+    ) {
       const status = await queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
+        options,
       );
       // The approval prompt must appear on a cold daemon too: no live ACP
       // child means the idle placeholder, which knows nothing about the
@@ -886,11 +938,26 @@ export function createDaemonWorkspaceService(
       return buildPermissionSettings(loadBoundSettings());
     },
 
-    async getWorkspaceVoiceStatus(_ctx: WorkspaceRequestContext) {
-      return buildWorkspaceVoiceStatus(
-        boundWorkspace,
-        loadBoundSettings(Boolean(voiceEnv)),
-      );
+    async getWorkspaceVoiceStatus(
+      _ctx: WorkspaceRequestContext,
+      opts?: { includeModels?: boolean },
+    ) {
+      assertActiveGeneration();
+      const includeModels = opts?.includeModels !== false;
+      const workspaceTrusted = isWorkspaceTrusted();
+      return voiceStatusCache.read({
+        workspaceCwd: boundWorkspace,
+        workspaceTrusted,
+        includeModels,
+        externalVersion: getVoiceCacheVersion?.(),
+        compute: () =>
+          buildWorkspaceVoiceStatus(
+            boundWorkspace,
+            loadBoundSettings(Boolean(voiceEnv)),
+            undefined,
+            { includeModels },
+          ),
+      });
     },
 
     // -- Mutations --
@@ -923,6 +990,7 @@ export function createDaemonWorkspaceService(
         TrustLevel.TRUST_FOLDER,
         true,
       );
+      voiceStatusCache.invalidate();
       // Workspace settings cannot establish bootstrap trust. Check the
       // reconciler's host policy before checking the status we report.
       const snapshot = await readDaemonTrustPolicySnapshot();
@@ -1005,10 +1073,6 @@ export function createDaemonWorkspaceService(
 
       const settings = loadBoundSettings(Boolean(voiceEnv));
       validateWorkspaceVoiceState(settings, request, { env: voiceEnv });
-      const writes = buildWorkspaceVoiceSettingsWrites(settings, request, {
-        workspaceTrusted: isWorkspaceTrusted(),
-        ...(voiceSettingsScope ? { scopeOverride: voiceSettingsScope } : {}),
-      });
 
       const publishWrite = (write: WorkspaceVoiceSettingsWrite) => {
         publishWorkspaceEvent({
@@ -1022,12 +1086,36 @@ export function createDaemonWorkspaceService(
         });
       };
 
+      let plannedWrites: WorkspaceVoiceSettingsWrite[] = [];
+      let persistedSettings: LoadedSettings | undefined;
       if (persistSettings) {
         try {
-          await persistSettings(boundWorkspace, writes, assertGenerationOpen);
+          await persistSettings(
+            boundWorkspace,
+            (fresh) => {
+              persistedSettings = fresh;
+              validateWorkspaceVoiceState(fresh, request, { env: voiceEnv });
+              plannedWrites = buildWorkspaceVoiceSettingsWrites(
+                fresh,
+                request,
+                {
+                  workspaceTrusted: isWorkspaceTrusted(),
+                  ...(voiceSettingsScope
+                    ? { scopeOverride: voiceSettingsScope }
+                    : {}),
+                  skipUnchanged: true,
+                },
+              );
+              return plannedWrites;
+            },
+            assertGenerationOpen,
+          );
         } catch (err) {
           if (err instanceof WorkspaceSettingsPartialPersistError) {
             assertActiveGeneration();
+            if (err.committedWrites.length > 0) {
+              voiceStatusCache.invalidate();
+            }
             for (const write of err.committedWrites) {
               publishWrite(write);
             }
@@ -1035,12 +1123,19 @@ export function createDaemonWorkspaceService(
           throw err;
         }
         assertActiveGeneration();
-        for (const write of writes) {
-          publishWrite(write);
+        if (plannedWrites.length > 0) {
+          voiceStatusCache.invalidate();
+          for (const write of plannedWrites) {
+            publishWrite(write);
+          }
         }
       } else {
+        plannedWrites = buildWorkspaceVoiceSettingsWrites(settings, request, {
+          workspaceTrusted: isWorkspaceTrusted(),
+          ...(voiceSettingsScope ? { scopeOverride: voiceSettingsScope } : {}),
+        });
         const committed: WorkspaceVoiceSettingsWrite[] = [];
-        for (const write of writes) {
+        for (const write of plannedWrites) {
           try {
             await persistSetting!(
               boundWorkspace,
@@ -1052,15 +1147,18 @@ export function createDaemonWorkspaceService(
           } catch (err) {
             assertActiveGeneration();
             writeStderrLine(
-              `qwen serve: workspace voice partial persist error (workspace=${boundWorkspace}, committed=${committed.length}/${writes.length}, failedKey=${write.key}, failedScope=${voiceSettingsScopeToWire(write.scope)}): ${
+              `qwen serve: workspace voice partial persist error (workspace=${boundWorkspace}, committed=${committed.length}/${plannedWrites.length}, failedKey=${write.key}, failedScope=${voiceSettingsScopeToWire(write.scope)}): ${
                 err instanceof Error ? err.message : String(err)
               }`,
             );
+            if (committed.length > 0) {
+              voiceStatusCache.invalidate();
+            }
             for (const committedWrite of committed) {
               publishWrite(committedWrite);
             }
             throw new WorkspaceSettingsPartialPersistError(
-              `Voice settings partial persist failed: committed=${committed.length}/${writes.length}`,
+              `Voice settings partial persist failed: committed=${committed.length}/${plannedWrites.length}`,
               committed,
               err,
             );
@@ -1069,9 +1167,19 @@ export function createDaemonWorkspaceService(
           committed.push(write);
         }
         assertActiveGeneration();
-        for (const write of committed) {
-          publishWrite(write);
+        if (committed.length > 0) {
+          voiceStatusCache.invalidate();
+          for (const write of committed) {
+            publishWrite(write);
+          }
         }
+      }
+
+      if (plannedWrites.length === 0) {
+        return buildWorkspaceVoiceStatus(
+          boundWorkspace,
+          persistedSettings ?? settings,
+        );
       }
 
       return buildWorkspaceVoiceStatus(
@@ -1308,14 +1416,18 @@ export function createDaemonWorkspaceService(
     async installWorkspaceSkill(
       _ctx: WorkspaceRequestContext,
       request: WorkspaceSkillInstallRequest,
-      opts?: { refreshRuntime?: boolean },
+      opts?: WorkspaceSkillInstallOptions & { refreshRuntime?: boolean },
     ): Promise<WorkspaceSkillMutationResult> {
       assertActiveGeneration();
+      const { installWorkspaceSkill } = await import(
+        '../workspace-skill-management.js'
+      );
       const result = await installWorkspaceSkill(
         boundWorkspace,
         request,
         skillInstallEnv?.['GH_TOKEN'] ?? skillInstallEnv?.['GITHUB_TOKEN'],
         assertGenerationOpen,
+        opts,
       );
       assertActiveGeneration();
       if (opts?.refreshRuntime === false) invalidateWorkspaceSkillsInventory();
@@ -1331,6 +1443,8 @@ export function createDaemonWorkspaceService(
       opts?: { refreshRuntime?: boolean },
     ): Promise<WorkspaceSkillMutationResult> {
       assertActiveGeneration();
+      const { deleteWorkspaceSkill, WorkspaceSkillManagementError } =
+        await import('../workspace-skill-management.js');
       const normalizedName = requestedSkillName.trim().toLowerCase();
       const exactName = requestedSkillName.trim();
       if (opts?.refreshRuntime === false) invalidateWorkspaceSkillsInventory();
@@ -1685,6 +1799,7 @@ export function createDaemonWorkspaceService(
             `qwen serve: daemon reload failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+        voiceStatusCache.invalidate();
       }
       assertActiveGeneration();
 
@@ -1763,12 +1878,29 @@ export function createDaemonWorkspaceService(
       };
     },
 
-    async reloadModelProviders(_ctx: WorkspaceRequestContext) {
+    async reloadModelProviders(_ctx: WorkspaceRequestContext, options) {
       assertActiveGeneration();
+      const refreshIdentity = options?.refreshModels
+        ? new QwenSubscriptionSession().getIdentity()
+        : undefined;
+      let preheatWarning: string | undefined;
+      if (options?.subscriptionSignedOut || refreshIdentity) {
+        subscriptionModelCatalog = refreshIdentity
+          ? { identity: refreshIdentity, available: false }
+          : undefined;
+        try {
+          await deps.preheatAcpChild?.();
+        } catch (error) {
+          assertActiveGeneration();
+          if (options?.subscriptionSignedOut) throw error;
+          preheatWarning = SUBSCRIPTION_MODELS_UNAVAILABLE;
+        }
+        assertActiveGeneration();
+      }
       let failed = false;
       const reloadModelProvidersDaemonEnv =
         deps.reloadModelProvidersDaemonEnv ?? deps.reloadDaemonEnv;
-      if (reloadModelProvidersDaemonEnv) {
+      if (reloadModelProvidersDaemonEnv && !options?.subscriptionSignedOut) {
         try {
           const result = await reloadModelProvidersDaemonEnv(
             boundWorkspace,
@@ -1782,26 +1914,56 @@ export function createDaemonWorkspaceService(
             'qwen serve: model-provider parent environment sync failed',
           );
         }
+        voiceStatusCache.invalidate();
       }
       assertActiveGeneration();
 
       try {
         const child = await invokeWorkspaceCommand<{
           configsFailed?: number;
+          modelCatalogWarning?: string;
         }>(
           SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
-          { cwd: boundWorkspace },
+          {
+            cwd: boundWorkspace,
+            ...(options?.refreshModels ? { refreshModels: true } : {}),
+            ...(options?.subscriptionSignedOut
+              ? { subscriptionSignedOut: true }
+              : {}),
+          },
           { timeoutMs: 30_000 },
         );
         if ((child.configsFailed ?? 0) > 0) failed = true;
-        return { status: failed ? 'failed' : 'applied' };
+        if (
+          refreshIdentity &&
+          !failed &&
+          new QwenSubscriptionSession().getIdentity() === refreshIdentity
+        )
+          subscriptionModelCatalog = {
+            identity: refreshIdentity,
+            available:
+              !child.modelCatalogWarning ||
+              child.modelCatalogWarning === SUBSCRIPTION_MODELS_CACHED,
+          };
+        if (options?.subscriptionSignedOut) {
+          assertActiveGeneration();
+        }
+        return {
+          status: failed ? 'failed' : 'applied',
+          ...(child.modelCatalogWarning
+            ? { modelCatalogWarning: child.modelCatalogWarning }
+            : {}),
+        };
       } catch (err) {
         assertActiveGeneration();
         if (
           err instanceof SessionNotFoundError ||
           err instanceof BridgeChannelClosedError
         ) {
-          return { status: failed ? 'failed' : 'deferred' };
+          return {
+            status: failed ? 'failed' : 'deferred',
+            ...(preheatWarning ? { modelCatalogWarning: preheatWarning } : {}),
+          };
         }
         writeStderrLine('qwen serve: model-provider ACP child sync failed');
         return { status: 'failed' };

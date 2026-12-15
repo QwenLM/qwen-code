@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
@@ -37,6 +38,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTaskPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTaskQueryRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscript;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscriptRequest;
+import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ContextCompressionService;
@@ -50,6 +52,8 @@ import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,6 +61,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/agent/web-shell/v1")
@@ -69,7 +75,7 @@ public class WebShellAgentController {
     private final SessionRecoveryService recovery;
     private ContextCompressionService compressions;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     void setCompressions(ContextCompressionService compressions) {
         this.compressions = compressions;
     }
@@ -148,7 +154,7 @@ public class WebShellAgentController {
     @PostMapping("/session-recovery/query")
     public ResponseEntity<SessionRecovery> recovery(TenantContext tenant,
             @Valid @RequestBody WebShellSessionRequest request) {
-        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(recovery.query(tenant.tenantId(), tenant.actorId(), request.sessionId()));
     }
 
@@ -223,9 +229,8 @@ public class WebShellAgentController {
             tenant.requireActorId();
         }
         if (selection == null && (request.approvalMode() != null || request.planMode() != null)) {
-            throw new ManagedAgentException(400,
-                    "unsupported_approval_mode",
-                    "Approval mode selection requires a bound Workspace.");
+            throw WorkspaceToolProfiles.unsupportedApprovalMode(
+                    "Approval mode selection requires a bound Workspace.", List.of());
         }
         if (selection == null && request.modelId() != null) {
             throw new ManagedAgentException(400, "unsupported_feature",
@@ -242,26 +247,31 @@ public class WebShellAgentController {
         if (selection == null && worktree != null) {
             throw new ManagedAgentException(400, "unsupported_feature", "Session worktrees require a bound Workspace.");
         }
+        if (selection == null && request.toolProfile() != null) {
+            throw new ManagedAgentException(400, "invalid_tool_profile",
+                    "A requested tool profile requires a bound Workspace.");
+        }
         // The WebShell handlers forward no metadata at all (null in its
         // slot): whatever the client sends is accepted and ignored, so no
         // clientId-only contract is asserted here and immediately
         // discarded. The Session title travels in the title field.
         WebShellAdmission admission = webShell(selection == null
-                ? service.createSession(tenant.tenantId(), tenant.actorId(),
+                ? service.createSession(tenant.tenantId(), tenant.requireActorId(),
                         request.idempotencyKey(), request.agentId(), null,
                         request.title(), null, request.input(),
-                        com.alibaba.qwen.code.managedagent.model.SessionModelConfig.parse(request.modelConfig()))
+                        SessionModelConfig.parse(request.modelConfig()), request.memoryStoreId())
                 : service.createWorkspaceSession(tenant.tenantId(), tenant.requireActorId(), request.idempotencyKey(),
                         request.agentId(), null, request.title(), null, request.input(), selection,
                         request.approvalMode(), request.planMode(), request.skills(), request.modelId(), request.extensionPins(), worktree,
-                        com.alibaba.qwen.code.managedagent.model.SessionModelConfig.parse(request.modelConfig())));
+                        SessionModelConfig.parse(request.modelConfig()),
+                        request.memoryStoreId(), request.toolProfile()));
         return ResponseEntity.accepted().body(admission);
     }
 
     @PostMapping("/session-options/query")
     public ResponseEntity<WebShellSessionOptions> sessionOptions(TenantContext tenant,
             @Valid @RequestBody WebShellSessionOptionsRequest request) {
-        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(service.queryWebShellSessionOptions(tenant.tenantId(),
                         tenant.requireActorId(), request.agentId()));
     }

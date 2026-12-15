@@ -13,7 +13,6 @@ import {
 } from './goal-evidence.js';
 import {
   GOAL_DEFAULT_TOKEN_BUDGET,
-  GOAL_INFEASIBLE_NEXT_STEP,
   GOAL_NO_PROGRESS_TURN_LIMIT,
   GOAL_PAUSE_REASON_NO_PROGRESS,
   goalPauseReasonForVerifierFailure,
@@ -200,12 +199,16 @@ export interface GoalRuntime {
    * Every host resolves `startGoalTurn` at enqueue time, before the model
    * sees the prompt, so acceptance is not delivery. A continuation dropped
    * after this call keeps its announcement; one dropped before it leaves
-   * its notice owed to the replacement continuation.
+   * its notice, and any verifier feedback it carried, owed to the
+   * replacement continuation.
    */
   markTurnDelivered(turnKey: string): void;
   permitForTurn(turnKey: string): GoalTurnPermit | undefined;
   getVerifierFeedback(permit: GoalTurnPermit): string | undefined;
-  finishTurn(permit: GoalTurnPermit): Promise<void>;
+  finishTurn(
+    permit: GoalTurnPermit,
+    settlement?: { interruptedForUserInput: boolean },
+  ): Promise<void>;
   getGoalForWorker(permit: GoalTurnPermit): Promise<GoalWorkerView>;
   recordTerminalProposal(
     permit: GoalTurnPermit,
@@ -831,10 +834,10 @@ export function createGoalRuntime(
           ...meteredGoal,
           activeTimeMs: elapsedActiveTime(snapshot.goal, now),
           updatedAt: now,
-          lastReason:
-            attempt.proposal.blockerKind === 'infeasible'
-              ? `${outcome.result.reason} ${GOAL_INFEASIBLE_NEXT_STEP}`
-              : outcome.result.reason,
+          // The reason stays exactly what the verifier wrote: for an accepted
+          // infeasible blocker its prompt already spells the next step into the
+          // (localized) reason, so the runtime appends nothing of its own.
+          lastReason: outcome.result.reason,
         };
         const acceptedSnapshot: GoalSnapshotV2 = {
           v: GOAL_STATE_VERSION,
@@ -1245,7 +1248,7 @@ export function createGoalRuntime(
       }
       return currentTurnFeedback;
     },
-    finishTurn(permit: GoalTurnPermit): Promise<void> {
+    finishTurn(permit, settlement): Promise<void> {
       const finish = enqueue(
         async (): Promise<{ verification?: VerificationAttempt }> => {
           assertOperational();
@@ -1256,7 +1259,8 @@ export function createGoalRuntime(
           // prompt was sent under it: a system message or a direct user
           // query can claim a queued continuation's permit and send its own
           // text instead. Only the host's delivery mark says the model saw
-          // the objective; without it the notice stays owed.
+          // the objective and any verifier feedback; without it both stay
+          // owed.
           const delivered = currentTurnDelivered;
           settleCurrentTurnAnnouncement(delivered);
           const recordUuid = randomUUID();
@@ -1272,14 +1276,17 @@ export function createGoalRuntime(
           // (a turn carrying the user's text is the user steering, and the
           // streak restarts from there), recorded no evidence-bearing tool
           // result, and proposed no terminal state. The hand-off turn is
-          // exempt: it is asked to hand off, not to work.
+          // exempt: it is asked to hand off, not to work. Send now can cut
+          // work short before the host can submit the queued input.
           const turnToolResults = takeTurnToolResults(permit.turnId);
-          const noProgressTurns =
-            turnToolResults === undefined || heldWindDown
-              ? undefined
-              : !delivered || turnToolResults > 0 || currentProposal
-                ? 0
-                : (snapshot.goal.noProgressTurns ?? 0) + 1;
+          let noProgressTurns: number | undefined;
+          if (turnToolResults !== undefined && !heldWindDown) {
+            if (!delivered || turnToolResults > 0 || currentProposal) {
+              noProgressTurns = 0;
+            } else if (!settlement?.interruptedForUserInput) {
+              noProgressTurns = (snapshot.goal.noProgressTurns ?? 0) + 1;
+            }
+          }
           const nextGoal = reduceGoalTurnFinished(snapshot.goal, {
             now: Date.now(),
             tokensUsed: takeTurnTokens(permit.turnId),
@@ -1383,6 +1390,9 @@ export function createGoalRuntime(
           currentPermit = undefined;
           currentPermitHost = undefined;
           currentTurnKey = undefined;
+          if (!delivered && currentTurnFeedback !== undefined) {
+            nextVerifierFeedback ??= currentTurnFeedback;
+          }
           currentTurnFeedback = undefined;
           queuedTurnKey = verifying ? nextTurnKey : undefined;
           continuationQueued = false;

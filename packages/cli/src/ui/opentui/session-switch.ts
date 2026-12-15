@@ -45,6 +45,7 @@ import {
   resetBackgroundStateForSessionSwitch,
 } from '../utils/backgroundWorkUtils.js';
 import { waitForGoalRuntime } from '../utils/goal-runtime.js';
+import { flushRunUsageOnSessionSwap } from '../../utils/usage-persistence.js';
 import { projectHistoryToStreamEvents } from './item-projection.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
 
@@ -140,7 +141,9 @@ export async function handleResumeSession(
   try {
     oldWorkflowMode = await config.captureWorkflowModeState?.();
     const cwd = config.getTargetDir();
-    const sessionService = new SessionService(cwd);
+    const sessionService = new SessionService(cwd, {
+      worktreeRoot: config.getWorktreeRoot?.(),
+    });
     sessionService.assertLegacySessionExecution(sessionId);
     const sessionData = await sessionService.loadSession(sessionId);
     if (!sessionData) {
@@ -209,6 +212,14 @@ export async function handleResumeSession(
       );
     }
     uiSwapped = true;
+    // Past the commit point: a failed switch rolls back before here,
+    // so the session it returns to keeps its watch tasks.
+    // A resume onto the session already current is not a transition: its
+    // watch is still its own, so there is nothing to drop.
+    if (oldSessionId !== sessionId) {
+      config.dropSessionWatchTasks(oldSessionId);
+    }
+    flushRunUsageOnSessionSwap(config, oldSessionId);
     config.getLlmClient()?.commitTelemetrySwap?.();
     await getInteractiveModSession(config)?.syncSession('resume');
   } catch (error) {
@@ -405,10 +416,19 @@ export async function handleBranchSession(
       projectHistoryToStreamEvents(uiHistoryItems, { config }),
     );
     uiSwapped = true;
-    resetBackgroundStateForSessionSwitch(config);
+    // Past the commit point: a failed switch rolls back before here,
+    // so the session it returns to keeps its watch tasks.
+    // Mirrors `Config.startNewSession`'s `isSessionTransition`: a branch
+    // always mints a fresh id, so this holds, and the guard keeps the four
+    // switch sites reading alike.
+    if (oldSessionId !== newSessionId) {
+      config.dropSessionWatchTasks(oldSessionId);
+    }
     // The UI re-key commits the swap: from here on a failure keeps the
     // replay — it belongs to the session the user is on.
+    flushRunUsageOnSessionSwap(config, oldSessionId);
     config.getLlmClient()?.commitTelemetrySwap?.();
+    resetBackgroundStateForSessionSwitch(config);
 
     await getInteractiveModSession(config)?.syncSession('resume');
 

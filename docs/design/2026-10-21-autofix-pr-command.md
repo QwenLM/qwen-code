@@ -14,7 +14,12 @@ bundled `/autofix-pr` skill, with `--once` and watch mode. Step 4 has begun
 `/autofix-pr resume`, and the `autofix_pr` tool that runs the helpers. The reviewer watch, the rest of step 4 and the
 follow-ups of step 5 are still proposals. The four product decisions in
 [Resolved decisions](#11-resolved-decisions) were made on 2026-10-21; the
-fourth is revised there.
+fourth is revised there. Later extensions (2026-11-28,
+[`2026-11-28-autofix-pr-audit-and-resolve.md`](2026-11-28-autofix-pr-audit-and-resolve.md))
+add built-in undirected/adversarial audit and local real-environment
+verification, proactive `--audit`, fail-closed review thread resolution in
+`reply` (`--no-resolve`), and raised budgets (20 pushes, 240/250/255 min fix
+attempt bounds).
 
 ## 1. Problem
 
@@ -70,7 +75,10 @@ Non-goals (first version):
 
 - Running when no Qwen Code session is open (no cloud runner, no webhooks).
 - PRs in repositories without a matching local remote.
-- Resolving review threads. Reviewers keep that decision.
+- Unresolving review threads, or resolving review threads outside
+  `autofix-pr reply`'s fail-closed verified-push path (extended in
+  [`2026-11-28-autofix-pr-audit-and-resolve.md`](2026-11-28-autofix-pr-audit-and-resolve.md);
+  v1 left all resolution to reviewers).
 - Opening new PRs or rewriting PR titles and descriptions.
 - Approving, merging or closing the PR, changing its review state, or turning
   on auto-merge. Getting the PR ready to merge is the whole job; the
@@ -356,10 +364,11 @@ Event rules:
   `postedCommentIds`, and it is not one of the tool's replies: a comment by
   the viewer whose body ends with the reply marker (Section 9). A marker
   anywhere else — someone quoting a reply — does not hide a comment.
-  Resolved threads, empty or pending reviews, approvals (their body accepts
-  the PR; their inline comments still arrive as threads) and dismissed
-  reviews (a dismissed review was withdrawn) are skipped; outdated threads
-  are kept with `outdated: true`.
+  Resolved threads, empty or pending reviews, plain approvals (their body
+  accepts the PR; their inline comments still arrive as threads, while
+  approvals carrying a deferred checklist surface as `review` events with
+  `deferredOnly: true`) and dismissed reviews (a dismissed review was
+  withdrawn) are skipped; outdated threads are kept with `outdated: true`.
 - A head SHA that differs from `lastKnownHeadSha` is `head_moved_externally`
   when the branch itself (`git ls-remote` on the push target) has left the
   known head too — a rollback to a head the watch pushed earlier included;
@@ -413,7 +422,7 @@ Event rules:
   it re-ran), not listed while other checks of the commit still run (a job
   that needs another, a status posted once CI ends), or no answer from
   GitHub or past a read's 4 commits — stays
-  on the entry (`unanswered`, at most 10, as many as a watch's pushes) and
+  on the entry (`unanswered`, at most 20, as many as a watch's pushes) and
   is asked about again on its next push: a pass found there then leaves
   only the pushes counted since a round next saw the check fail, and a
   failure found there spends nothing — only a result known when a push is
@@ -428,8 +437,8 @@ Event rules:
   it back. A pass someone saw only on a head the watch counted (a re-run
   started by hand there) is not asked about. The entry stays with the
   watch through a take-over, a resume and a recreated worktree; a new start
-  begins without it, as the push budget does, and so does every
-  `--in-place` start (one round each).
+  begins without it, as the push budget does, and so does a fresh
+  `--in-place` start (a resume or take-over of an in-place watch keeps it).
 - A comment of a review not submitted yet (`PENDING`) is a draft only its
   author sees, and is skipped. A bot asks in the comment that opens a
   thread (and in a review); its replies answer someone and are not
@@ -646,7 +655,7 @@ equal the ones the state file recorded, so an edited state file cannot
 redirect a push. Every value of the state file that reaches git — the
 remote, the push target, the head ref, the SHAs — is checked when the file
 is read; one starting with `-` would be taken as an option. A watch that has
-used its pushes (10, Section 10) answers `stop` without asking anything. A
+used its pushes (20, Section 10) answers `stop` without asking anything. A
 `HEAD` equal to the known head has nothing to push.
 
 Then it runs
@@ -684,15 +693,24 @@ A push also records the PR's base branch as GitHub names it then, as `sync`
 does: a PR can be retargeted while a watch runs, and the round's brief
 merges the recorded base.
 
-### 6.5 `reply <pr> <plan.json> [--no-post]`
+### 6.5 `reply <pr> <plan.json> [--no-post] [--no-resolve]`
 
-Posts the replies in a plan the skill writes (Section 9) and records what the
-round handled. The plan:
+Posts the replies in a plan the skill writes (Section 9), resolves threads
+marked `"resolve": true` fail-closed when posting and resolving are enabled
+(reporting `resolvedThreads` and `resolveSkipped`; `--no-post`/`--no-reply`
+skip resolution before `--no-resolve`; see
+[`2026-11-28-autofix-pr-audit-and-resolve.md`](2026-11-28-autofix-pr-audit-and-resolve.md)),
+and records what the round handled. The plan:
 
 ```json
 {
   "replies": [
-    { "replyTo": 1001, "body": "Fixed in 3f2a1c0: ...", "handled": ["PRRC_x"] }
+    {
+      "replyTo": 1001,
+      "body": "Fixed in 3f2a1c0: ...",
+      "handled": ["PRRC_x"],
+      "resolve": true
+    }
   ],
   "summary": { "body": "...", "handled": ["IC_y"] },
   "handled": ["PRR_z"],
@@ -813,8 +831,12 @@ is a refusal, unless `--take-over` first moves the watch to this session, as
 `prepare --take-over` does: `/autofix-pr stop <n>` passes it, so a watch
 another session left behind can be stopped without discarding its work.
 `--force` overrides these checks and also discards an
-unreadable state file. A branch that cannot be deleted is an error, and the
-state file stays. Running `cleanup` from inside the worktree it would remove
+unreadable state file. A branch another checkout has (`git worktree list`)
+cannot be deleted, `--force` or not: all three are kept and the watch ends
+as above, and the report names that checkout (`heldBy`) and says how to
+free it, before anything is removed — removing the worktree first would
+leave the watch with its state file and branch and no worktree. Any other
+branch that cannot be deleted is an error, and the state file stays. Running `cleanup` from inside the worktree it would remove
 is a refusal. The gate cursor is not removed: it belongs to the scheduled
 task, which outlives a watch, and without it the next fire would report
 everything again. Delete the task to stop the gate. The report names the
@@ -1163,11 +1185,14 @@ the PR.
   lock, waits for none, and a call cancelled while it waits returns at once;
   the helpers' lock covers other processes.
 - The result is the helper's JSON line. A non-zero exit is the helper's
-  refusal, returned with its message.
+  refusal, returned with its coded line first (Section 6.16).
 - `snapshot --gate` and `cleanup --force` are not offered: the gate runs
   outside the model, and only the user discards a worktree's work.
-- Only the main session has it: subagents, forks, teammates and workspace
-  agents do not, and code mode's `exec` cannot call it.
+- Only the main session has it, and it is registered on demand when the
+  bundled `/autofix-pr` skill activates (and unregistered at session
+  transitions) so ordinary sessions do not carry it in their tool list:
+  subagents, forks, teammates and workspace agents do not have it, and code
+  mode's `exec` cannot call it.
 - Before any git command in the worktree, `push`, `sync`, `status` and
   `cleanup` check its `.git` from the files: it must name this clone's own
   admin entry for a worktree, which must point back at it. The file is read
@@ -1425,7 +1450,7 @@ a stop and a claim wait so themselves, and the session's own writes into
 the worktree ask until then. The heartbeat counts no refresh as
 late before it starts. A helper takes the marker as
 fresh when it was refreshed within the last 90 seconds and its attempt
-started neither more than a minute ahead of the clock nor more than 45
+started neither more than a minute ahead of the clock nor more than 255
 minutes ago. While it
 is fresh:
 
@@ -1441,7 +1466,7 @@ is fresh:
   whose `status` shows a fresh one ends without a message.
 
 The session stops the agent when it runs past the attempt time limit
-(Section 10, 30 minutes from when the attempt opened); such an attempt stays
+(Section 10, 240 minutes from when the attempt opened); such an attempt stays
 the round's to claim, as an agent that was stopped. When the grant ends
 (Section 6.13: `attended`, a failed launch check) it stops the agent and
 drops the attempt: the next round redoes the fix in the foreground, asking
@@ -1451,7 +1476,7 @@ seconds for its body to settle (outside the helpers' queue; also when the
 agent had ended already, as its grace can end it first), ends the attempt
 and then cleans up; a refusal of the helper that ends it keeps the attempt
 for the next stop. The session drops the
-attempt, and with it the marker's refreshes, when no claim came within 40
+attempt, and with it the marker's refreshes, when no claim came within 250
 minutes of the attempt's opening — a notification waits for the session to
 be idle, so the deadline does not run from the agent's end — and when the
 session or its process ends, or its conversation is reset (`/clear`,
@@ -1490,9 +1515,8 @@ that attempt only and prints the snapshot the attempt took, its brief and
 the head it started from; the tool adds how the agent ended, its report and
 the watch's options, from memory, which the turn uses whatever the
 follow-up said. A refusal of the helper leaves the attempt to claim again; one that says
-the round's snapshot is gone drops it, to go stale. The tool reads a
-helper's refusal from the line of the CLI's error that names it, not from
-the stack printed after it.
+the round's snapshot is gone drops it, to go stale. The tool passes a
+helper's coded refusal on verbatim (Section 6.16).
 The brief lists, besides the agent's items, the round's own — the re-runs
 and the items needing a human that the round decided before the fix — so
 the turn answers them too. Then it goes on with Section 7's re-runs, push
@@ -1521,7 +1545,16 @@ watch of the workspaces it reaches.
 **What the daemon serves.** `GET /autofix-pr/watches` (the primary
 workspace) and `GET /workspaces/:workspace/autofix-pr/watches` (a registered,
 trusted one), advertised as `autofix_pr_watches`, answer what `status`
-lists for the workspace's clone. One `git worktree list` finds every
+lists for the workspace's clone. `POST /autofix-pr/watches` (advertised as
+`autofix_pr_watches_batch` and charged to the read rate-limit tier) accepts an
+explicit list of workspace selectors, validates registration, runtime
+currency, and trust independently per workspace, groups trusted workspaces
+sharing the same git clone via async spawn-free `.git`/`commondir` resolution,
+runs `git worktree list` and the clone scan once per group (verifying each
+member lies inside the clone's reported worktrees and falling back
+individually otherwise), and returns a deduplicated `{ clones, workspaces }`
+payload so linked checkouts neither spawn duplicate `git` processes nor
+repeat the same watch list on the wire. One `git worktree list` finds every
 worktree of the clone, so a workspace that is a linked worktree or a
 subdirectory reads the clone's watches; the answer still names the main
 worktree as `root` (for display). `runStatus` takes that set of worktrees
@@ -1585,9 +1618,74 @@ there; the page says so. Any other — ended, with no task, or checked by
 nothing lately — is cleaned up or started again with `/autofix-pr stop <n>`
 or `resume <n>` in a session of its workspace, which the page names.
 
-**Refresh.** The page and the cards read the watches again every 15
-seconds while shown. The cards read them only while a watch's task is
-listed, and only from a daemon advertising the tag.
+**Refresh.** While the PR watches or scheduled-tasks page is shown, the
+watches refresh every 15 seconds; while chatting in other views, background
+badge polling slows to 60 seconds, and polling pauses whenever the browser
+tab is hidden (`document.hidden`), catching up when the tab becomes visible
+again. When polling multiple workspaces against a daemon advertising
+`autofix_pr_watches_batch`, the Web Shell sends one
+`POST /autofix-pr/watches` request per up-to-100 workspaces (one request for
+the common multi-workspace daemon) and falls back to per-workspace `GET`
+calls on older daemons. The cards read them only while a watch's task
+is listed, and only from a daemon advertising the tag. Unreadable state-file
+notices on the page are deduplicated per clone alongside the watch rows.
+
+### 6.16 Refusals
+
+A helper that refuses exits 1 and prints, as its last line on stderr, one
+JSON object: `{"refused": "<code>", "next": "<step>", "message": "<why>"}`.
+No stack follows it: the CLI's handler of an unexpected error, which prints
+one, never sees a helper's refusal. Whatever else fails in a helper — git or
+`gh` failing, a file that cannot be read — is a refusal too, with the code
+`failed`. The skill acts on `next`, never on the wording of `message`, which
+says why, for the report.
+
+| Code                                             | Raised by                                                                                                                                                                                                                                | `next`                                                                                                                                                                   |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `busy`                                           | every helper that takes the watch's lock, when another holds it                                                                                                                                                                          | `retry`                                                                                                                                                                  |
+| `partial`                                        | `snapshot`: a round's eight minutes spent asking GitHub about bot threads it did not know yet, the answers kept                                                                                                                          | `retry`                                                                                                                                                                  |
+| `pr_closed`                                      | `prepare`, `sync`, `reply`, `rerun`: the PR was merged or closed                                                                                                                                                                         | `stop`; `report` from `prepare`                                                                                                                                          |
+| `not_prepared`, `watch_stopped`, `task_replaced` | the watch checks every helper runs                                                                                                                                                                                                       | `end_task` from a round's helper (`sync`, `snapshot`, `ci-log`, `push`, `reply`, `rerun`), `report` from the others                                                      |
+| `watched_elsewhere`                              | the same                                                                                                                                                                                                                                 | as above, but `take_over` from `prepare`                                                                                                                                 |
+| `fix_in_flight`                                  | a fix agent works in the worktree, or `fix-start` finds an attempt in flight                                                                                                                                                             | `report`                                                                                                                                                                 |
+| `worktree_dirty`                                 | `sync`, `push`, and every helper that checks the worktree's branch: uncommitted changes, or another branch (a switch back `sync --discard` asked for and git refused is no refusal: `sync` answers `synced: false`, and the round stops) | `discard` from `sync`, `needs_human` from `push`, `report` from the others                                                                                               |
+| `no_failed_job`                                  | `ci-log`: no finished job of the run failed or timed out                                                                                                                                                                                 | `rerun`                                                                                                                                                                  |
+| `no_background_fix`                              | `fix-start`: no round's snapshot to fix from, an in-place watch, or no task                                                                                                                                                              | `foreground`                                                                                                                                                             |
+| `rerun_failed`                                   | `rerun`: GitHub refused the re-run, or its answer was lost                                                                                                                                                                               | `needs_human`                                                                                                                                                            |
+| `push_failed`                                    | `push`: git refused the push (a pre-push hook, the remote)                                                                                                                                                                               | `needs_human`                                                                                                                                                            |
+| `plan_invalid`                                   | `reply`: the plan cannot be read, is no JSON, is not shaped as a plan, names what the round may not answer, or posts under `--no-reply`                                                                                                  | `fix_plan`                                                                                                                                                               |
+| `failed`                                         | anything else                                                                                                                                                                                                                            | `needs_human` from `push` and `rerun`, `retry` from `reply` (a post that failed is still owed, and the second run skips what the first posted), `report` from the others |
+
+The steps are the skill's (Section "Refusals" there): `retry` runs the call
+again, once — `busy` after the other helper, `partial` up to three times a
+round; `stop` stops the watch; `end_task` deletes the task that woke the
+round and ends it; `take_over` asks whether this session takes the watch
+over; `discard` runs `sync --discard` in its place; `foreground` runs the
+fix in the foreground; `rerun` answers the run's checks with a re-run;
+`needs_human` answers the call's items as needing a person; `fix_plan`
+corrects the reply plan; `report` reports the message and ends the start or
+the round. The step depends on the helper as well as the code, so that one
+code can mean what the step that called the helper needs. The `autofix_pr`
+tool returns a coded refusal with that line first, verbatim —
+`autofix-pr <command> refused: {…}` — followed by the rest of what the
+helper printed (git's or `gh`'s output). It takes the line only from a
+helper that exited 1, and only the last coded line with nothing but Node's
+warnings after it: a line a hook printed before the helper crashed is not
+its refusal. The tool runs its helpers with Node's warnings off
+(`NODE_NO_WARNINGS=1`), so a warning Node flushes after the line, which may
+run over several lines, cannot hide it. A message carries at most 8,000 characters as JSON, its head
+and its tail, with terminal controls dropped, so the line fits the 16 KiB
+of stderr the tool keeps. A refusal without the line — one of the tool's own, which
+says why in words, arguments yargs refused, or a CLI older than the codes
+— keeps the form the tool gave every refusal before the codes: the result
+starts `autofix-pr <command> refused (exit <n>).`, followed by the whole of
+the helper's stderr and what it printed on stdout, and a background fix's
+launch reads it as the last stderr line that names an error (`Error: …`,
+prefix stripped), or the last line. The skill handles it as the calling
+step says, and otherwise reports it. A defect in a helper rather than a
+refusal (an error that is no `AutofixPrRefusal`) prints its stack frames
+before the coded line, so where it happened is kept and the line stays
+last.
 
 ## 7. One check (`tick`)
 
@@ -1723,7 +1821,11 @@ Replies are on by default; `--no-reply` turns them off.
 - Replies use the language of the comment they answer; the summary uses the
   language of the PR's title, which `snapshot` reports (`title`).
 - Every body ends with `<!-- qwen-autofix-pr:v1 -->`.
-- Review threads are never resolved by the tool.
+- Review threads are resolved only by `autofix-pr reply`, fail-closed after a
+  verified round push (skipped under `--no-post`/`--no-reply` or
+  `--no-resolve`), and the tool never unresolves (reopens) a review thread
+  (see
+  [`2026-11-28-autofix-pr-audit-and-resolve.md`](2026-11-28-autofix-pr-audit-and-resolve.md)).
 
 ## 10. Scheduling, budgets and lifecycle
 
@@ -1782,9 +1884,9 @@ Budgets, stored in the state file:
 | Fix pushes per failing check without turning green | 3       | left for a person until it passes or someone else pushes |
 | Re-runs per check per head SHA                     | 1       | treat the next failure as real                           |
 | Fix attempts per review comment                    | 1       | never offered again                                      |
-| Pushes per start                                   | 10      | stop the loop                                            |
+| Pushes per start                                   | 20      | stop the loop                                            |
 | Consecutive external head moves                    | 2       | stop the loop                                            |
-| Minutes one background fix may run                 | 30      | stop its agent, discard it                               |
+| Minutes one background fix may run                 | 240     | stop its agent, discard it                               |
 
 Stop conditions: the PR is merged or closed; `/autofix-pr stop`; a budget in
 the table says stop; the cron job expires. Every stop but the scheduled task's expiry (7 days by default: `experimental.cronRecurringMaxAgeDays`, or `QWEN_CODE_CRON_MAX_AGE_DAYS`), which ends the watch without a round, runs `cleanup` and
@@ -1903,7 +2005,7 @@ Delivery plan:
    `allowedTools` name a round's helpers and those run without asking;
    `unattended` (Section 6.13) lets the fix agent of a confirmed watch run
    its commands without asking too, and such a watch's fix agent runs in the
-   background (Section 6.14), stopped at the 30-minute limit of Section 10.
+   background (Section 6.14), stopped at the 240-minute limit of Section 10.
    The Web Shell shows each watch on its task's card and on a PR watches
    page, and stops one in the session that owns it (Section 6.15).
    Delivered later (2026-10-31): the budget of fix pushes per failing check

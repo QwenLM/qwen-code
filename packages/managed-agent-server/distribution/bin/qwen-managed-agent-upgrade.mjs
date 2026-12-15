@@ -107,11 +107,13 @@ Options:
   --runtime-state <dir>    check, backup: the Runtime state directory, or none,
                            instead of the one the server's configuration resolves to
   --server-url <url>       start, verify: control-plane URL (default: the listener
-                           the server's configuration resolves to)
+                           the server's configuration resolves to); check refuses
+                           a URL they would refuse, as its plan repeats it
   --timeout <seconds>      stop, start, verify: how long to wait
   --actor <id>             verify: read Sessions as this actor, through the server's
                            trusted actor header
-  --turn                   verify: create a Session and run one Turn, which calls the model`;
+  --turn                   verify: in open mode, run one Turn using --actor,
+                           which calls the model. In signed mode, report SKIP`;
 
 class Refusal extends Error {}
 
@@ -533,27 +535,30 @@ export function fetchRefusal(url) {
 }
 
 /**
- * `url` as a refusal may print it: its user information, a password or a
- * token in the user-name position, shows as `***`.
+ * `url` as a refusal or report row may print it: its user information, a
+ * password or a token in the user-name position, shows as `***`.
  */
 export function withoutCredentials(url) {
+  let shown = url;
   if (URL.canParse(url)) {
     const parsed = new URL(url);
     if (parsed.username || parsed.password) {
       parsed.username = '***';
       parsed.password = '';
-      return parsed.href;
-    }
-    // An authority without user information: an @ after it is in the path.
-    if (parsed.host) {
-      return url;
+      shown = parsed.href;
     }
   }
-  // A value the parser rejects, or reads without an authority, may still
-  // spell user information before an @, and a password may hold a / ? or #
-  // that would end it: everything up to the last @ shows as ***, which only
-  // ever hides more of a value that is refused anyway.
-  return url.replace(
+  // Past what the parser reads as user information, a value may still spell
+  // some before an @: one the parser rejects or reads without an authority,
+  // and one whose password holds a / ? or # that ends the authority early.
+  // Such a value does not parse, unless the password starts with digits, as
+  // in http://svc:2024#Secret@harness:4170, which the parser and
+  // java.net.URI both read as port 2024 with the rest of the password in
+  // the fragment. So everything up to the last @ shows as ***: of a URL
+  // dialled with an @ in its path, as a base path the configuration sets
+  // may give one, the host and port too, which could as well be the front
+  // of such a password.
+  return shown.replace(
     /^([a-zA-Z][a-zA-Z0-9+.-]*:(?:\/\/)?|\/\/)?[\s\S]*@/,
     '$1***@',
   );
@@ -1050,13 +1055,20 @@ async function operatorConfigFiles(root) {
 
 const row = (name, status, detail, fix) => ({ name, status, detail, fix });
 
+// Row text is display text: each control byte shows as U+FFFD, without the
+// length bound printable() also applies, which a long path must not hit.
+function rowText(text) {
+  // eslint-disable-next-line no-control-regex -- matching control bytes is the point
+  return text.replace(/[\x00-\x1F\x7F-\x9F]/g, '\uFFFD');
+}
+
 function printRows(system, title, rows) {
   system.out(title);
   system.out(`${'STATUS'.padEnd(6)} ${'CHECK'.padEnd(14)} DETAIL`);
   for (const { name, status, detail, fix } of rows) {
-    system.out(`${status.padEnd(6)} ${name.padEnd(14)} ${detail}`);
+    system.out(`${status.padEnd(6)} ${name.padEnd(14)} ${rowText(detail)}`);
     if (fix) {
-      system.out(`${''.padEnd(6)} ${''.padEnd(14)} fix: ${fix}`);
+      system.out(`${''.padEnd(6)} ${''.padEnd(14)} fix: ${rowText(fix)}`);
     }
   }
   const count = (status) =>
@@ -1794,9 +1806,27 @@ async function backupRows(system, deployment, options) {
 }
 
 function shellWord(word) {
-  return /^[\w@%+=:,./-]+$/.test(word)
-    ? word
-    : `'${word.replaceAll("'", `'\\''`)}'`;
+  if (/^[\w@%+=:,./-]+$/.test(word)) {
+    return word;
+  }
+  // Quoted, a control character would still reach the terminal; $'...'
+  // spells each as the three-digit octal escapes of its UTF-8 bytes, which
+  // bash, zsh and ksh turn back into it. ksh would read a \x escape on
+  // through a hex digit after it.
+  // eslint-disable-next-line no-control-regex -- matching control bytes is the point
+  if (/[\u0000-\u001F\u007F-\u009F]/.test(word)) {
+    return `$'${word.replace(
+      // eslint-disable-next-line no-control-regex -- as above
+      /[\\'\u0000-\u001F\u007F-\u009F]/g,
+      (character) =>
+        character === '\\' || character === "'"
+          ? `\\${character}`
+          : [...Buffer.from(character)]
+              .map((byte) => `\\${byte.toString(8).padStart(3, '0')}`)
+              .join(''),
+    )}'`;
+  }
+  return `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
 /** The options a phase was given that the printed plan must repeat. */
@@ -1811,6 +1841,7 @@ function planFlags(options, names) {
       options.mysqldump !== 'mysqldump' ? options.mysqldump : undefined,
     'skip-database': options.skipDatabase || undefined,
     'runtime-state': options.runtimeState,
+    // check has refused a --server-url that would print a password.
     'server-url': options.serverUrl,
   };
   return names
@@ -1824,6 +1855,11 @@ function planFlags(options, names) {
 }
 
 async function phaseCheck(system, deployment, options) {
+  // The plan repeats --server-url, so check judges it as start and verify
+  // will, an empty one too, as "$CONTROL_PLANE" leaves with it unset.
+  if (options.serverUrl !== undefined) {
+    refuseServerUrl(options.serverUrl);
+  }
   const rows = await compatibilityRows(system, deployment);
   const backup =
     deployment.problems.length === 0
@@ -1854,7 +1890,7 @@ async function phaseCheck(system, deployment, options) {
     ...manual('harness-env'),
     ...manual('unit-files'),
     `${self} start${planFlags(options, [...units, 'server-url'])}`,
-    `${self} verify --tenant <tenant> [--turn]${planFlags(options, [...units, 'server-url'])}, then reopen ingress (manual).`,
+    `${self} verify --tenant <tenant> [--actor <id>] [--turn]${planFlags(options, [...units, 'server-url'])}, then reopen ingress (manual).`,
   ];
   system.out('');
   if (failed(rows)) {
@@ -2592,10 +2628,11 @@ async function listeners(
   system,
   deployment,
   options,
-  { reachesHarness = true, readsApi = false } = {},
+  { readsApi = false } = {},
 ) {
   let urls = {};
-  if (reachesHarness || !options.serverUrl) {
+  const named = options.serverUrl !== undefined;
+  if (!named) {
     const resolved = await resolvedConfiguration(system, deployment);
     if (resolved.error) {
       const environment = deployment.serverEnvironment;
@@ -2603,25 +2640,19 @@ async function listeners(
       urls = {
         server,
         health: `${server}/actuator/health`,
-        harness:
-          environment.get('QWEN_MANAGED_AGENT_HARNESS_BASE_URL') ??
-          'http://127.0.0.1:4170',
       };
       system.out(
-        `Cannot resolve the server's listeners: ${resolved.error}; ${options.serverUrl ? 'using the Harness URL server.env names' : 'using the URLs server.env names, or pass --server-url'}.`,
+        `Cannot resolve the server's listeners: ${resolved.error}; using the URLs server.env names, or pass --server-url.`,
       );
     } else {
       urls = {
         server: resolved.serverUrl,
         health: resolved.healthUrl,
-        harness: resolved.harnessBaseUrl,
-        // 'false' when the server would refuse the Harness URL, 'skip' when
-        // it does not read it.
-        harnessOrigin: resolved.harnessOrigin,
       };
     }
   }
-  if (options.serverUrl) {
+  if (named) {
+    refuseServerUrl(options.serverUrl);
     urls.server = options.serverUrl;
     urls.health = `${options.serverUrl}/actuator/health`;
   }
@@ -2640,26 +2671,47 @@ async function listeners(
     }
   }
   // fetch would fail on each probe until the timeout, so say why up front.
+  // --server-url has been judged already.
   for (const [name, url] of dialled) {
     const refusal = fetchRefusal(url);
     if (refusal) {
       throw new Refusal(
-        options.serverUrl
-          ? `--server-url ${JSON.stringify(withoutCredentials(options.serverUrl))} ${refusal}.`
-          : `The server's configuration puts ${name} at ${JSON.stringify(withoutCredentials(url))}, which ${refusal}. Bind it where fetch can reach it, or pass --server-url <${serves}>.`,
+        `The server's configuration puts ${name} at ${quoted(withoutCredentials(url))}, which ${refusal}. Bind it where fetch can reach it, or pass --server-url <${serves}>.`,
       );
     }
   }
-  // The paths are appended to --server-url, so a query or a fragment there
-  // would take them in: http://proxy.test/?a probes /?a/actuator/health, and
-  // fetch drops a fragment with the path after it. Past fetchRefusal the URL
-  // carries no user information, so a ? or # can only start one of them.
-  if (options.serverUrl && /[?#]/.test(options.serverUrl)) {
+  return urls;
+}
+
+/**
+ * Refuses a --server-url no phase can dial as given, as check does for the
+ * later phases it prints. Past fetchRefusal the URL parser reads no user
+ * information, so a ? or # starts a query or a fragment, which would take in
+ * the paths appended to the URL: http://proxy.test/?a probes
+ * /?a/actuator/health, and fetch drops a fragment with the path after it.
+ * An @ left after that can be the rest of a password that starts with
+ * digits, as in https://svc:12/s3cret@cp.example.com, which the parser reads
+ * as host svc and port 12: dialling it would reach the wrong host, and
+ * naming it would print the password. Such an @ cannot be told from one a
+ * path holds, which the operator writes as %40.
+ */
+function refuseServerUrl(serverUrl) {
+  // The value itself first: https:, which --server-url "https://$HOST"
+  // leaves with HOST unset, is no URL, though https:/actuator/health is one,
+  // of host actuator.
+  const reason =
+    fetchRefusal(serverUrl) ??
+    fetchRefusal(`${serverUrl}/actuator/health`) ??
+    (/[?#]/.test(serverUrl)
+      ? 'carries a query or a fragment, where the /actuator/health and API paths appended to it would land'
+      : serverUrl.includes('@')
+        ? 'carries an @, as a user name or password would before its host; write an @ in a path as %40'
+        : undefined);
+  if (reason) {
     throw new Refusal(
-      `--server-url ${JSON.stringify(options.serverUrl)} carries a query or a fragment, where the /actuator/health and API paths appended to it would land.`,
+      `--server-url ${quoted(withoutCredentials(serverUrl))} ${reason}.`,
     );
   }
-  return urls;
 }
 
 /**
@@ -2734,6 +2786,18 @@ function printable(text) {
   return points > PRINTABLE_LIMIT ? `${flat}… (${points} characters)` : flat;
 }
 
+/** A URL as a report prints it: user information masked, controls neutralized. */
+function shown(url) {
+  return printable(withoutCredentials(url));
+}
+
+// A value a refusal or a row quotes, as JSON, which escapes C0 controls but
+// not DEL or C1 bytes, such as the CSI introducer U+009B: printable() takes
+// those, and bounds the text.
+function quoted(value) {
+  return printable(JSON.stringify(value));
+}
+
 // Why fetch rejected: fetch itself words every failure as "fetch failed", and
 // the cause says why, or, for a connection refused on each address of a name,
 // only its code.
@@ -2773,13 +2837,19 @@ async function health(system, url, budgetMs, capMs = PROBE_TIMEOUT_MS) {
       timedOut: error.name === 'TimeoutError',
     };
   }
-  return response.ok && body?.status === 'UP'
+  // Any status the body carries is shown, 0, false or an empty string too,
+  // which a test of its truth would drop; an empty one shows as its JSON, so
+  // the row does not end in a bare "status". A null one, like none, names
+  // nothing.
+  const answered = body?.status ?? undefined;
+  return response.ok && answered === 'UP'
     ? { up: true }
     : {
         up: false,
-        answer: body?.status
-          ? `${status}, status ${printable(body.status)}`
-          : status,
+        answer:
+          answered === undefined
+            ? status
+            : `${status}, status ${answered === '' ? '""' : printable(answered)}`,
       };
 }
 
@@ -2805,43 +2875,6 @@ async function phaseStart(system, deployment, options) {
     );
   }
   const urls = await listeners(system, deployment, options);
-  const harnessUrl = URL.canParse(urls.harness)
-    ? new URL(urls.harness)
-    : undefined;
-  // start waits for the Harness at this URL, so it takes only an http(s) URL,
-  // which has a host: an opaque value such as proxy.test:8443 names none to
-  // wait on. A value that does not parse gets fetchRefusal's reason, which
-  // names an IPv6 zone as --server-url's refusal does.
-  // Past those, the server's verdict, which the resolver passes on: its
-  // Harness connector takes only an http(s) URL with a host and without user
-  // information, a query or a fragment, read untrimmed as java.net.URI reads
-  // it. The preflight fails any other after the Harness restarts, and a
-  // pool, whose row the preflight skips, drops each member over it. 'true'
-  // and 'skip', for a disabled Harness that nothing reads, ask nothing more.
-  // Without a verdict, as when the configuration did not resolve, start
-  // still refuses user information, a query or a fragment, which the server
-  // refuses wherever it reads the value: a disabled Harness's value may then
-  // be refused for nothing, which costs an edit, where letting it through
-  // could start a pool that accepts no Session. The preflight judges the
-  // rest.
-  const unusable = !harnessUrl
-    ? fetchRefusal(urls.harness)
-    : !['http:', 'https:'].includes(harnessUrl.protocol)
-      ? 'is not an http or https URL'
-      : ['true', 'skip'].includes(urls.harnessOrigin)
-        ? undefined
-        : harnessUrl.username || harnessUrl.password
-          ? 'carries a user name or password'
-          : urls.harness.includes('?') || urls.harness.includes('#')
-            ? 'carries a query or a fragment'
-            : urls.harnessOrigin === 'false'
-              ? 'the server does not take as an http or https base URL, reading it untrimmed as java.net.URI does'
-              : undefined;
-  if (unusable) {
-    throw new Refusal(
-      `The control plane reaches ${harness.name} at ${JSON.stringify(withoutCredentials(urls.harness))}, which ${unusable}; correct qwen.managed-agent.harness.base-url.`,
-    );
-  }
 
   // An earlier start that the preflight stopped left the Harness running,
   // and systemctl start would leave it as it was: restart it, so it reads
@@ -2856,31 +2889,12 @@ async function phaseStart(system, deployment, options) {
     runChecked(system, 'systemctl', ['restart', harness.name]);
   }
   const harnessStarted = await showUnit(system, harness.name);
-  const harnessPort =
-    Number(harnessUrl.port) || (harnessUrl.protocol === 'https:' ? 443 : 80);
-  const harnessHost = harnessUrl.hostname.replace(/^\[|\]$/g, '');
-  const listening = await waitFor(
-    system,
-    system.now() + options.timeout * 1000,
-    async () => {
-      if (
-        exitedSinceStart(await showUnit(system, harness.name), harnessStarted)
-      ) {
-        return false;
-      }
-      return (await system.connect(harnessHost, harnessPort))
-        ? true
-        : undefined;
-    },
-  );
-  if (listening === false) {
+  if (
+    ['failed', 'inactive'].includes(harnessStarted.activeState) ||
+    harnessStarted.subState === 'auto-restart'
+  ) {
     throw new Refusal(
-      `${harness.name} exited before it listened on ${harnessUrl.host}; see journalctl -u ${harness.name}, then run start again.`,
-    );
-  }
-  if (!listening) {
-    throw new Refusal(
-      `${harness.name} is not listening on ${harnessUrl.host} after ${options.timeout}s; see journalctl -u ${harness.name}.`,
+      `${harness.name} exited during start; see journalctl -u ${harness.name}, then run start again.`,
     );
   }
 
@@ -2919,17 +2933,17 @@ async function phaseStart(system, deployment, options) {
     // Ends the restarts systemd would go on with, so start can run again.
     runChecked(system, 'systemctl', ['stop', server.name]);
     throw new Refusal(
-      `${server.name} exited before it reported UP at ${urls.health}, and is stopped now; see journalctl -u ${server.name}, then run start again.`,
+      `${server.name} exited before it reported UP at ${shown(urls.health)}, and is stopped now; see journalctl -u ${server.name}, then run start again.`,
     );
   }
   if (!healthy) {
     // Left running: the journal may show a start that is merely slow.
     throw new Refusal(
-      `${server.name} did not report UP at ${urls.health} within ${options.timeout}s${answer ? ` (the last answer: ${answer})` : ''} and keeps running; see journalctl -u ${server.name}, then run verify, or run stop to start it again.`,
+      `${server.name} did not report UP at ${shown(urls.health)} within ${options.timeout}s${answer ? ` (the last answer: ${answer})` : ''} and keeps running; see journalctl -u ${server.name}, then run verify, or run stop to start it again.`,
     );
   }
   system.out(
-    `${server.name} is UP at ${urls.health}${urls.server ? `; its API is at ${urls.server}` : ''}. Run verify before reopening ingress.`,
+    `${server.name} is UP at ${shown(urls.health)}${urls.server ? `; its API is at ${shown(urls.server)}` : ''}. Run verify before reopening ingress.`,
   );
   return 0;
 }
@@ -3006,10 +3020,11 @@ function sessionRoute(session) {
     );
   }
   // fetch resolves a dot segment, so "." or ".." would read another route,
-  // and an empty id would read the list.
-  if (['', '.', '..'].includes(session.id)) {
+  // and an empty id would read the list. A lone surrogate has no UTF-8 to
+  // percent-encode, so encodeURIComponent() would throw "URI malformed".
+  if (['', '.', '..'].includes(session.id) || !session.id.isWellFormed()) {
     throw new Error(
-      `the API answered a Session whose id ${JSON.stringify(session.id)} names no route`,
+      `the API answered a Session whose id ${quoted(session.id)} names no route`,
     );
   }
   return `/v1/agents/sessions/${encodeURIComponent(session.id)}`;
@@ -3185,16 +3200,20 @@ async function phaseVerify(system, deployment, options) {
         : `the API's auth mode is ${resolved.authMode}`,
       ingress,
     );
+  } else if (options.turn && !options.actor?.trim()) {
+    system.err(
+      '--turn needs --actor <id> to create a Session in open auth mode.',
+    );
+    return 2;
   } else if (options.actor && !resolved.trustedActorHeader) {
     unread = row(
       'session',
       'FAIL',
       '--actor needs a trusted actor header, which the server does not name',
-      'set QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER, or leave --actor out',
+      `set QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER, or omit ${options.turn ? '--actor and --turn' : '--actor'}`,
     );
   }
   const urls = await listeners(system, deployment, options, {
-    reachesHarness: false,
     readsApi: !unread,
   });
   const rows = [];
@@ -3217,8 +3236,12 @@ async function phaseVerify(system, deployment, options) {
   const probe = await health(system, urls.health, budget, budget);
   rows.push(
     probe.up
-      ? row('health', 'PASS', `${urls.health} is UP`)
-      : row('health', 'FAIL', `${urls.health} is not UP: ${probe.answer}`),
+      ? row('health', 'PASS', `${shown(urls.health)} is UP`)
+      : row(
+          'health',
+          'FAIL',
+          `${shown(urls.health)} is not UP: ${probe.answer}`,
+        ),
   );
   if (unread) {
     rows.push(unread);

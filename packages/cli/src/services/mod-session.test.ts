@@ -17,6 +17,8 @@ import {
   MOD_MAX_BYTES,
   type ModCommand,
   type ModLog,
+  type ModHostReads,
+  type ModModelHost,
   type ModPromptSubmit,
   type ModPromptSubmitted,
   type ModQueuedPrompt,
@@ -35,6 +37,8 @@ import {
   LlmEventType,
   type ServerLlmStreamEvent,
 } from '@qwen-code/qwen-code-core/core/turn.js';
+import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
+import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import {
   getRuntimeContentGenerator,
@@ -46,6 +50,7 @@ import type { JsonOutputAdapterInterface } from '../nonInteractive/io/BaseJsonOu
 import {
   MOD_PROMPT_TURN_LIMIT,
   ModSession,
+  type ModAcpHost,
   type ModTerminalHost,
 } from './mod-session.js';
 import { CommandService } from '../services/CommandService.js';
@@ -70,7 +75,8 @@ describe('Mod session ownership', () => {
   const tempDirs: string[] = [];
   const setup = (
     overrides: Record<string, unknown> = {},
-    terminal?: ModTerminalHost,
+    terminal?: ModTerminalHost | ModAcpHost,
+    reads?: Omit<ModHostReads, 'messages'>,
   ) => {
     const extension = {
       id: 'id',
@@ -145,6 +151,9 @@ describe('Mod session ownership', () => {
     const session = new ModSession(
       config as unknown as Config,
       terminal ?? adapter,
+      undefined,
+      undefined,
+      reads,
     );
     sessions.push(session);
     return { config, adapter, runtime, session, extension };
@@ -188,6 +197,119 @@ describe('Mod session ownership', () => {
     expect(next).toHaveBeenCalledTimes(2);
     expect(repeat).toHaveBeenCalledTimes(1);
   });
+
+  it('aborts old session.end model calls during a session switch', async () => {
+    const generateText = vi.fn().mockResolvedValue({ text: 'current answer' });
+    const { session, runtime, config } = setup({
+      getModel: () => 'current-model',
+      getContentGeneratorConfig: () => ({ authType: 'openai' }),
+      getAllConfiguredModels: () => [],
+      getBaseLlmClient: () => ({ generateText }),
+    });
+    const signal = new AbortController().signal;
+    await session.initialize(signal);
+    const runModel = mocks.create.mock.calls[0][12] as ModModelHost;
+    const input = { model: 'sonnet', prompt: 'test request' };
+    let ending: Awaited<ReturnType<ModModelHost>> | undefined;
+    runtime.end.mockImplementationOnce(async () => {
+      ending = await runModel(input, signal);
+    });
+
+    config.getSessionId.mockReturnValue('session-2');
+    await session.syncSession('clear');
+    expect(ending).toMatchObject({ isAnswered: false, reason: 'aborted' });
+    expect(generateText).not.toHaveBeenCalled();
+
+    await expect(runModel(input, signal)).resolves.toMatchObject({
+      isAnswered: true,
+      text: 'current answer',
+    });
+    expect(generateText).toHaveBeenCalledOnce();
+  });
+
+  const hostReads = {
+    env: () => undefined,
+    settings: () => ({ layers: [], merged: {} }),
+  };
+
+  it.each(['clear', 'resume'] as const)(
+    'reads the outgoing transcript in session.end during %s',
+    async (reason) => {
+      const makeRecorder = (uuid: string, text: string) => ({
+        getUserTurnCount: () => 1,
+        getTranscriptCursor: () => ({ recordId: uuid }),
+        readActiveTranscriptChain: async () => [
+          {
+            uuid,
+            type: 'user',
+            message: { role: 'user', parts: [{ text }] },
+          },
+        ],
+      });
+      const recorder = vi.fn(() => makeRecorder('old-row', 'old prompt'));
+      const { session, runtime, config } = setup(
+        {
+          getChatRecordingService: recorder,
+          getProjectRoot: () => '/workspace',
+          getModel: () => 'fixture',
+        },
+        undefined,
+        hostReads,
+      );
+      await session.initialize(new AbortController().signal);
+      const facts = mocks.create.mock.calls[0][7] as () => ModSessionFacts;
+      const reads = mocks.create.mock.calls[0][15] as ModHostReads;
+      expect(facts().id).toBe('session-1');
+      let ending: Awaited<ReturnType<ModHostReads['messages']>> | undefined;
+      runtime.end.mockImplementationOnce(async () => {
+        ending = await reads.messages({ last: 1 });
+      });
+
+      config.getSessionId.mockReturnValue('session-2');
+      recorder.mockReturnValue(makeRecorder('new-row', 'new prompt'));
+      await session.syncSession(reason);
+
+      expect(runtime.end).toHaveBeenCalledExactlyOnceWith(
+        'session-1',
+        reason,
+        expect.any(AbortSignal),
+      );
+      await expect(reads.messages({ last: 1 })).resolves.toEqual([
+        { role: 'user', text: 'new prompt', toolUses: [], uuid: 'new-row' },
+      ]);
+      expect(ending).toEqual([
+        { role: 'user', text: 'old prompt', toolUses: [], uuid: 'old-row' },
+      ]);
+    },
+  );
+
+  it.each(['fresh session', 'recording off'])(
+    'denies an unknown transcript cursor with %s',
+    async (state) => {
+      const readActiveTranscriptChain = vi.fn(async () => []);
+      const { session } = setup(
+        {
+          getChatRecordingService: () =>
+            state === 'fresh session'
+              ? {
+                  getTranscriptCursor: () => ({ recordId: null }),
+                  readActiveTranscriptChain,
+                }
+              : undefined,
+        },
+        undefined,
+        hostReads,
+      );
+      await session.initialize(new AbortController().signal);
+      const reads = mocks.create.mock.calls[0][15] as ModHostReads;
+
+      await expect(reads.messages({})).resolves.toEqual([]);
+      await expect(reads.messages({ after: 'missing' })).resolves.toEqual({
+        deny: 'No row missing to read on from.',
+      });
+      expect(readActiveTranscriptChain).not.toHaveBeenCalled();
+    },
+  );
 
   it('serializes roots and refuses a queued call after group invalidation', async () => {
     const { session, runtime, extension } = setup();
@@ -304,6 +426,90 @@ describe('Mod session ownership', () => {
     );
     expect(mocks.load).not.toHaveBeenCalled();
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('loads in an ACP session for the ACP host only, raising no prompts or tool events', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write');
+    const log = vi.fn();
+    const acp = { getExperimentalZedIntegration: () => true };
+    const { session, adapter } = setup(acp, { surface: null, log });
+    await session.initialize(new AbortController().signal);
+    session.flushLogs();
+    const args = mocks.create.mock.calls[0]!;
+    // surface, prompts, queuePrompt and tools.
+    expect([args[5], args[10], args[11], args[14]]).toEqual([
+      null,
+      false,
+      undefined,
+      false,
+    ]);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ to: 'transcript', text: 'startup log' }),
+      'hello-mod',
+      'session-1',
+    );
+    expect(adapter.emitSystemMessage).not.toHaveBeenCalled();
+    expect(stderr).not.toHaveBeenCalled();
+    stderr.mockRestore();
+
+    // The ACP host outside ACP mode loads nothing.
+    mocks.create.mockClear();
+    const outside = setup({}, { surface: null, log }).session;
+    await outside.initialize(new AbortController().signal);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('lets each open Mod session listen to telemetry without a leak warning', async () => {
+    const before = uiTelemetryService.getMaxListeners();
+    const { session } = setup();
+    expect(uiTelemetryService.getMaxListeners()).toBe(before + 1);
+    await session.close();
+    expect(uiTelemetryService.getMaxListeners()).toBe(before);
+  });
+
+  it("reads an ACP session's context without changing telemetry", async () => {
+    let catalog = '';
+    const chat = new LlmChat(
+      { getAutoMemoryContext: () => catalog } as Config,
+      {},
+      [{ role: 'user', parts: [getAutoMemorySnapshot([], 'catalog')!] }],
+      undefined,
+      uiTelemetryService,
+    );
+    chat.seedResumeTokenCounts(250, 0);
+    const { session } = setup(
+      {
+        getExperimentalZedIntegration: () => true,
+        getContentGeneratorConfig: () => ({ contextWindowSize: 1000 }),
+        getProjectRoot: () => '/workspace',
+        getModel: () => 'fixture',
+        getLlmClient: () => ({
+          isInitialized: () => true,
+          getChat: () => chat,
+        }),
+      },
+      { surface: null, log: vi.fn() },
+    );
+    // Another session in the process answered last.
+    uiTelemetryService.setLastPromptTokenCount(900);
+    await session.initialize(new AbortController().signal);
+    const facts = mocks.create.mock.calls[0]![7] as () => ModSessionFacts;
+    expect(facts().usage.context).toEqual({
+      tokens: 250,
+      window: 1000,
+      percent: 25,
+    });
+
+    // Reading the newly visible catalog from the telemetry listener used to
+    // invalidate the counts and synchronously enter the same listener again.
+    catalog = 'catalog';
+    uiTelemetryService.setLastPromptTokenCount(900);
+    expect(facts().usage.context).toEqual({
+      tokens: 0,
+      window: 1000,
+      percent: 0,
+    });
+    expect(uiTelemetryService.getLastPromptTokenCount()).toBe(900);
   });
 
   it('initializes once, buffers logs behind init, and uses the command signal', async () => {
@@ -427,6 +633,35 @@ describe('Mod session ownership', () => {
     },
   );
 
+  it.each([false, true])(
+    'keeps aliases and offers a terminal-only command in the terminal alone (terminal: %s)',
+    async (terminal) => {
+      const { session, runtime } = setup(
+        terminal ? { isInteractive: () => true } : {},
+        terminal
+          ? {
+              surface: 'terminal',
+              log: vi.fn(),
+              presentation: () => ({ isFullscreen: false, columns: 80 }),
+            }
+          : undefined,
+      );
+      runtime.getCommands.mockReturnValue([
+        { name: 'hello', description: 'Hello', aliases: ['hi'] },
+        { name: 'pane', description: 'Pane', isTerminalOnly: true },
+      ]);
+      const [hello, pane] = await session.loadCommands(
+        new AbortController().signal,
+      );
+      expect(hello.altNames).toEqual(['hi']);
+      expect(pane).not.toHaveProperty('altNames');
+      const mode = terminal ? 'interactive' : 'non_interactive';
+      expect(hello.supportedModes).toEqual([mode]);
+      // A headless run still knows it, so typing it is refused, not prompted.
+      expect(pane.supportedModes).toEqual(['interactive']);
+    },
+  );
+
   it('waits for cancellation to settle before dispatching the next command', async () => {
     const { session, runtime } = setup();
     const [command] = await session.loadCommands(new AbortController().signal);
@@ -499,11 +734,15 @@ describe('Mod session ownership', () => {
         startTime: '2026-10-20T08:00:00.000Z',
       },
     }));
+    const generator = vi.fn<() => unknown>(() => ({
+      contextWindowSize: 1_000,
+      authType: 'openai',
+    }));
     const { session, runtime, config } = setup({
       getProjectRoot: () => '/project',
       getModel: () => 'qwen-max',
       getChatRecordingService: recorder,
-      getContentGeneratorConfig: () => ({ contextWindowSize: 1_000 }),
+      getContentGeneratorConfig: generator,
       getResumedSessionData: resumed,
     });
     await session.loadCommands(new AbortController().signal);
@@ -520,7 +759,18 @@ describe('Mod session ownership', () => {
         context: { tokens: 304, window: 1_000, percent: 30 },
         rateLimits: [],
       },
+      // How, never who: an API key names no account.
+      identity: { kind: 'api-key', isVerified: false },
     });
+    for (const [authType, kind] of [
+      ['vertex-ai', 'vertex'],
+      ['qwen-oauth', 'qwen-oauth'],
+      [undefined, 'none'],
+    ]) {
+      generator.mockReturnValue({ contextWindowSize: 1_000, authType });
+      expect(facts().identity).toEqual({ kind, isVerified: false });
+    }
+    generator.mockReturnValue({ contextWindowSize: 1_000 });
 
     // The last response can arrive after the last dispatch: only the
     // telemetry listener sees it before the config moves on.
@@ -822,18 +1072,92 @@ describe('Mod session ownership', () => {
       expect(session.takeSubmittedPrompt()?.text).toBe('after');
     });
 
-    it('offers no queue to a terminal yet', async () => {
-      const { session } = setup(
+    it('refuses the Mods’ prompts after the person stops a turn, until they send one', async () => {
+      const { session, config } = setup();
+      await session.initialize(new AbortController().signal);
+      const queue = queueOf()!;
+      expect(queue(prompt('queued'))).toBeUndefined();
+      const taken = session.takeSubmittedPrompt()!;
+      expect(queue(prompt('waiting'))).toBeUndefined();
+      session.stopSubmittedPrompts();
+      expect(session.hasSubmittedPrompts).toBe(false);
+      // What a stopped turn's hooks submit, awaited or not, does not run.
+      expect(queue(prompt('from turn.complete'))).toBe(
+        'the person stopped a turn and has not sent a prompt since',
+      );
+      session.returnSubmittedPrompt(taken);
+      expect(session.takeSubmittedPrompt()).toBeUndefined();
+      session.notePersonPrompt();
+      expect(queue(prompt('after'))).toBeUndefined();
+      expect(session.takeSubmittedPrompt()?.text).toBe('after');
+      // A new session starts unstopped.
+      session.stopSubmittedPrompts();
+      config.getSessionId.mockReturnValue('session-2');
+      await session.syncSession('clear');
+      expect(queue(prompt('fresh'))).toBeUndefined();
+    });
+
+    const terminal = (runsPrompts?: boolean, promptQueued = vi.fn()) =>
+      setup(
         { isInteractive: () => true },
         {
           surface: 'terminal',
           log: vi.fn(),
           presentation: () => ({ isFullscreen: false, columns: 80 }),
           prompts: () => true,
+          ...(runsPrompts === undefined
+            ? {}
+            : { runsPrompts: () => runsPrompts }),
+          promptQueued,
         },
       );
+
+    it('offers a terminal a queue only once it runs the prompts', async () => {
+      for (const runs of [undefined, false]) {
+        mocks.create.mockClear();
+        const { session } = terminal(runs);
+        await session.initialize(new AbortController().signal);
+        expect(queueOf()).toBeUndefined();
+      }
+      mocks.create.mockClear();
+      const promptQueued = vi.fn();
+      const { session } = terminal(true, promptQueued);
       await session.initialize(new AbortController().signal);
-      expect(queueOf()).toBeUndefined();
+      expect(queueOf()!(prompt('one'))).toBeUndefined();
+      // The terminal hears each prompt queued, to run it once idle.
+      expect(promptQueued).toHaveBeenCalledTimes(1);
+      expect(session.takeSubmittedPrompt()).toEqual(prompt('one'));
+    });
+
+    it('puts back a prompt whose turn could not start, uncounted', async () => {
+      const { session, config } = setup();
+      await session.initialize(new AbortController().signal);
+      const queue = queueOf()!;
+      for (let index = 0; index < MOD_PROMPT_TURN_LIMIT - 1; index++)
+        queue(prompt(`p${index}`));
+      const first = session.takeSubmittedPrompt()!;
+      queue(prompt('last'));
+      expect(queue(prompt('over'))).toBeDefined();
+      session.returnSubmittedPrompt(first);
+      // A prompt is put back once.
+      session.returnSubmittedPrompt(first);
+      expect(queue(prompt('over'))).toBeDefined();
+      expect(session.takeSubmittedPrompt()).toEqual(prompt('p0'));
+      expect(session.takeSubmittedPrompt()).toEqual(prompt('p1'));
+      // A session that ended since takes nothing back.
+      const taken = session.takeSubmittedPrompt()!;
+      config.getSessionId.mockReturnValue('session-2');
+      session.returnSubmittedPrompt(taken);
+      config.getSessionId.mockReturnValue('session-1');
+      expect(session.takeSubmittedPrompt()).toEqual(prompt('p3'));
+      // Put back, it counts as queued, not as started too.
+      session.discardSubmittedPrompts();
+      session.notePersonPrompt();
+      queue(prompt('again'));
+      session.returnSubmittedPrompt(session.takeSubmittedPrompt()!);
+      session.discardSubmittedPrompts();
+      for (let index = 0; index < MOD_PROMPT_TURN_LIMIT; index++)
+        expect(queue(prompt(`n${index}`))).toBeUndefined();
     });
   });
 
@@ -1717,16 +2041,19 @@ describe('Mod session ownership', () => {
         experimental: { mods: true },
         pluginConfigs: { 'hello-mod': { options: { value: 'workspace' } } },
       },
-      systemDefaults: { settings: {} },
+      systemDefaults: { settings: {}, originalSettings: {} },
       user: {
         settings: {
           pluginConfigs: { 'hello-mod@inline': { options: { value: 'user' } } },
         },
+        originalSettings: {},
       },
+      workspace: { settings: {}, originalSettings: {} },
       system: {
         settings: {
           pluginConfigs: { 'hello-mod': { options: { value: 'system' } } },
         },
+        originalSettings: {},
       },
     } as unknown as LoadedSettings;
     const session = ModSession.create(
@@ -1739,6 +2066,33 @@ describe('Mod session ownership', () => {
     expect(mocks.create.mock.calls[0][0][0].options).toEqual({
       value: 'system',
     });
+    // Mods read the session's environment and settings.
+    const reads = mocks.create.mock.calls[0][15] as ModHostReads;
+    expect(reads.env('PATH')).toBe(process.env['PATH']);
+    // ...and its transcript, once it holds a record.
+    const cursor = vi.fn(() => ({ recordId: null as string | null }));
+    const readActiveTranscriptChain = vi.fn(async () => [
+      {
+        uuid: 'u1',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      },
+    ]);
+    Object.assign(config, {
+      getChatRecordingService: () => ({
+        getTranscriptCursor: cursor,
+        readActiveTranscriptChain,
+      }),
+    });
+    expect(await reads.messages({})).toEqual([]);
+    expect(readActiveTranscriptChain).not.toHaveBeenCalled();
+    cursor.mockReturnValue({ recordId: 'u1' });
+    expect(await reads.messages({ last: 1 })).toEqual([
+      { role: 'user', text: 'hi', toolUses: [], uuid: 'u1' },
+    ]);
+    // After the config moves on, the old session reads no transcript.
+    config.getSessionId.mockReturnValue('session-2');
+    expect(await reads.messages({})).toEqual([]);
   });
 
   it.each([

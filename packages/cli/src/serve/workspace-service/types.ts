@@ -43,12 +43,14 @@ import type { WorkspaceProvidersStatusProvider } from '../workspace-providers-st
 import type { WorkspaceSkillsStatusProvider } from '../workspace-skills-status.js';
 import type { ServeModelProviderRuntimeSyncResult } from '../types.js';
 import type {
+  WorkspaceSkillInstallOptions,
   WorkspaceSkillInstallRequest,
   WorkspaceSkillMutationResult,
   WorkspaceSkillScope,
 } from '../workspace-skill-management.js';
 
 export type {
+  WorkspaceSkillInstallOptions,
   WorkspaceSkillInstallRequest,
   WorkspaceSkillMutationResult,
   WorkspaceSkillScope,
@@ -92,6 +94,7 @@ export interface WorkspaceRequestContext {
 export type QueryWorkspaceStatusFn = <T>(
   method: string,
   idle: () => T,
+  params?: Record<string, unknown>,
 ) => Promise<T>;
 
 /**
@@ -164,6 +167,7 @@ export interface DaemonWorkspaceService {
   /** Hook configuration status for the bound workspace. */
   getWorkspaceHooksStatus(
     ctx: WorkspaceRequestContext,
+    options?: { includeHealth?: boolean },
   ): Promise<ServeWorkspaceHooksStatus>;
 
   /**
@@ -211,6 +215,7 @@ export interface DaemonWorkspaceService {
   /** Voice settings and selectable transcription models for the workspace. */
   getWorkspaceVoiceStatus(
     ctx: WorkspaceRequestContext,
+    opts?: { includeModels?: boolean },
   ): Promise<WorkspaceVoiceStatus>;
 
   // -- Workspace mutations --
@@ -271,7 +276,7 @@ export interface DaemonWorkspaceService {
   installWorkspaceSkill(
     ctx: WorkspaceRequestContext,
     request: WorkspaceSkillInstallRequest,
-    opts?: { refreshRuntime?: boolean },
+    opts?: WorkspaceSkillInstallOptions & { refreshRuntime?: boolean },
   ): Promise<WorkspaceSkillMutationResult>;
 
   /** Delete a managed project- or user-level Skill. */
@@ -301,6 +306,7 @@ export interface DaemonWorkspaceService {
   /** Reload only the runtime model-provider registry and spawn environment. */
   reloadModelProviders(
     ctx: WorkspaceRequestContext,
+    options?: { subscriptionSignedOut?: boolean; refreshModels?: boolean },
   ): Promise<ServeModelProviderRuntimeSyncResult>;
 
   /** Drop cached skill status so extension skill changes are re-enumerated. */
@@ -362,6 +368,10 @@ export interface WorkspaceSettingsWrite {
   key: string;
   value: unknown;
 }
+
+export type WorkspaceSettingsWrites =
+  | WorkspaceSettingsWrite[]
+  | ((settings: LoadedSettings) => WorkspaceSettingsWrite[]);
 
 export class WorkspaceSettingsPartialPersistError extends Error {
   readonly committedWrites: WorkspaceSettingsWrite[];
@@ -509,6 +519,14 @@ export interface PersistDisabledSkillsBatchResult {
   }>;
 }
 
+export interface PersistUserSkillsActivationResult {
+  outcomes: PersistDisabledSkillsBatchOutcome[];
+  settingsChanges: Array<{
+    key: 'skills.disabled' | 'skills.defaultDisabled' | 'skills.enabled';
+    value: string[] | undefined;
+  }>;
+}
+
 export class WorkspaceSkillNotFoundError extends Error {
   constructor(readonly skillName: string) {
     super(`Skill not found: ${skillName}`);
@@ -589,6 +607,7 @@ export interface DaemonWorkspaceServiceDeps {
    * instead of querying the ACP child.
    */
   workspaceProvidersStatusProvider?: WorkspaceProvidersStatusProvider;
+  workspaceModelPreferences?: boolean;
 
   /**
    * Daemon-local skill enumeration. Used as a fallback for
@@ -640,9 +659,12 @@ export interface DaemonWorkspaceServiceDeps {
 
   persistSettings?: (
     workspace: string,
-    writes: WorkspaceSettingsWrite[],
+    writes: WorkspaceSettingsWrites,
     assertGenerationOpen?: () => void,
   ) => Promise<void>;
+
+  /** Monotonic invalidation version bumped on daemon-wide settings/trust changes. */
+  getVoiceCacheVersion?: () => number;
 
   /** Runtime-local environment used by workspace Voice operations. */
   voiceEnv?: Readonly<Record<string, string | undefined>>;

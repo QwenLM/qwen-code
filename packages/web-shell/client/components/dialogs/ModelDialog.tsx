@@ -13,6 +13,7 @@ import styles from './ModelDialog.module.css';
 export type ModelDialogMode =
   | 'main'
   | 'fast'
+  | 'compaction'
   | 'voice'
   | 'vision'
   | 'advisor'
@@ -44,6 +45,7 @@ export interface ModelDialogModel {
   baseUrl?: string;
   envKey?: string;
   isRuntime?: boolean;
+  disabled?: boolean;
 }
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
@@ -118,13 +120,27 @@ export function ModelDialog({
   const { t } = useI18n();
   const listRef = useRef<HTMLDivElement>(null);
   const isFastMode = mode === 'fast';
+  const isCompactionMode = mode === 'compaction';
   const isVoiceMode = mode === 'voice';
   const isVisionMode = mode === 'vision';
-  const currentIdx = availableModels.findIndex((m) => m.id === currentModel);
+  const currentIdx = availableModels.findIndex(
+    (m) =>
+      m.id === currentModel ||
+      (isVoiceMode &&
+        currentModel?.split('\0')[0] === `${getAuthType(m)}:${m.id}` &&
+        (!currentModel.includes('\0') ||
+          currentModel.split('\0')[1] === m.baseUrl)),
+  );
   const initialIndex =
     currentIdx >= 0
       ? currentIdx
-      : (isFastMode || mode === 'advisor' || mode === 'image') && currentModel
+      : (isFastMode ||
+            isCompactionMode ||
+            isVoiceMode ||
+            isVisionMode ||
+            mode === 'advisor' ||
+            mode === 'image') &&
+          currentModel
         ? -1
         : 0;
   const [activeIndex, setActiveIndex] = useState(initialIndex);
@@ -156,7 +172,7 @@ export function ModelDialog({
 
   const confirm = (index: number) => {
     const model = availableModels[index];
-    if (model && !loading && !error) onSelect(model.id);
+    if (model && !model.disabled && !loading && !error) onSelect(model.id);
   };
 
   const { keyboardMode } = useListboxKeyboard({
@@ -188,15 +204,17 @@ export function ModelDialog({
         aria-label={
           isFastMode
             ? t('model.setFast')
-            : isVoiceMode
-              ? t('model.setVoice')
-              : isVisionMode
-                ? t('model.setVision')
-                : mode === 'advisor'
-                  ? t('model.setAdvisor')
-                  : mode === 'image'
-                    ? t('model.setImage')
-                    : t('model.select')
+            : isCompactionMode
+              ? t('model.setCompaction')
+              : isVoiceMode
+                ? t('model.setVoice')
+                : isVisionMode
+                  ? t('model.setVision')
+                  : mode === 'advisor'
+                    ? t('model.setAdvisor')
+                    : mode === 'image'
+                      ? t('model.setImage')
+                      : t('model.select')
         }
         data-web-shell-model-dialog
       >
@@ -223,6 +241,7 @@ export function ModelDialog({
               // keyboard highlight is conveyed by aria-activedescendant + the
               // visual `.selected` class, not by aria-selected.
               aria-selected={isCurrent}
+              aria-disabled={model.disabled || undefined}
               className={`${styles.row} ${selected ? styles.selected : ''} ${
                 isCurrent ? dp('dialog-current') : ''
               }`}
@@ -236,6 +255,11 @@ export function ModelDialog({
                 <span className={styles.provider}>[{authType}]</span>
               ) : null}
               <span className={styles.label}>{getModelName(model)}</span>
+              {model.disabled ? (
+                <span className={styles.badge}>
+                  {t('environment.unavailable')}
+                </span>
+              ) : null}
               {model.isRuntime ? (
                 <span className={styles.badge}>{t('common.runtime')}</span>
               ) : null}
@@ -244,7 +268,13 @@ export function ModelDialog({
         })}
       </div>
 
-      {selectedModel ? (
+      {/* A disabled row is a pinned stored value the catalogue no longer offers:
+          it carries no verified modality or context facts, so claiming "text
+          only / unknown" would describe the opposite of what is configured.
+          Image and compaction modes also hide them for their empty-id default rows. */}
+      {selectedModel &&
+      !selectedModel.disabled &&
+      ((mode !== 'image' && mode !== 'compaction') || selectedModel.id) ? (
         <>
           <div className={styles.divider} />
           <div className={styles.detail}>
@@ -256,7 +286,8 @@ export function ModelDialog({
               label={t('model.contextWindow')}
               value={formatContextWindow(selectedModel.contextWindow, t)}
             />
-            {getAuthType(selectedModel) !== 'qwen-oauth' ? (
+            {getAuthType(selectedModel) !== 'qwen-oauth' &&
+            getAuthType(selectedModel) !== 'qwen-subscription' ? (
               <>
                 <DetailRow
                   label={t('model.baseUrl')}

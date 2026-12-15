@@ -16,7 +16,7 @@ import {
   AUTO_MEMORY_INDEX_FILENAME,
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/memory/paths.js';
 import { MemoryDialog } from './MemoryDialog.js';
 import { useConfig } from '../contexts/ConfigContext.js';
 import { useSettings } from '../contexts/SettingsContext.js';
@@ -127,6 +127,7 @@ describe('MemoryDialog', () => {
     mockedUseConfig.mockReturnValue({
       getWorkingDir: vi.fn(() => '/tmp/project'),
       getProjectRoot: vi.fn(() => '/tmp/project'),
+      getProjectAutoMemoryRoot: () => getAutoMemoryRoot('/tmp/project'),
       getBareMode: vi.fn(() => false),
       isSafeMode: vi.fn(() => false),
       // Stale snapshot getters — the dialog must NOT read its toggle state
@@ -166,6 +167,10 @@ describe('MemoryDialog', () => {
     expect(lastFrame()).toContain('2. Project memory');
     expect(lastFrame()).toContain(`${path.sep}memories`);
     expect(lastFrame()).toContain(`${path.sep}memory`);
+    expect(lastFrame()).toContain(
+      'Memories are advisory context, not enforced rules.',
+    );
+    expect(lastFrame()).toContain('/permissions');
     expect(lastFrame()).not.toContain('QWEN.md');
     expect(lastFrame()).not.toContain('Open auto-memory folder');
   });
@@ -526,6 +531,7 @@ describe('MemoryDialog', () => {
     mockedUseConfig.mockReturnValue({
       getWorkingDir: vi.fn(() => '/tmp/project'),
       getProjectRoot: vi.fn(() => '/tmp/project'),
+      getProjectAutoMemoryRoot: () => getAutoMemoryRoot('/tmp/project'),
       getBareMode: vi.fn(() => true),
       isSafeMode: vi.fn(() => false),
       getManagedAutoMemoryEnabled: vi.fn(() => false),
@@ -562,6 +568,7 @@ describe('MemoryDialog', () => {
     mockedUseConfig.mockReturnValue({
       getWorkingDir: vi.fn(() => '/tmp/project'),
       getProjectRoot: vi.fn(() => '/tmp/project'),
+      getProjectAutoMemoryRoot: () => getAutoMemoryRoot('/tmp/project'),
       getBareMode: vi.fn(() => true),
       isSafeMode: vi.fn(() => false),
       getManagedAutoMemoryEnabled: vi.fn(() => false),

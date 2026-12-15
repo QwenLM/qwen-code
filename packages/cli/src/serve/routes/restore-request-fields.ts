@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ApprovalMode } from '@qwen-code/qwen-code-core';
+import type { Response } from 'express';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+
 /**
  * Body fields accepted by `POST /session/:id/load` and
  * `POST /session/:id/resume`. The restore handler parses exactly these
@@ -18,6 +22,7 @@ export const RESTORE_SHARED_REQUEST_FIELDS = [
   'cwd',
   'sourceId',
   'sourceType',
+  'workspaceGeneration',
 ] as const;
 
 /**
@@ -40,3 +45,35 @@ export const RESTORE_LOAD_REQUEST_FIELDS: readonly string[] = [
 export const RESTORE_RESUME_REQUEST_FIELDS: readonly string[] = [
   ...RESTORE_SHARED_REQUEST_FIELDS,
 ].sort();
+
+export interface ParsedSessionRestoreFields {
+  approvalMode: ApprovalMode | undefined;
+  historyPageSize: number | undefined;
+  liveReplayMode: 'full' | 'summary' | undefined;
+  compactedReplayMode: 'full' | 'summary' | undefined;
+  restoreSource: { sourceType?: string; sourceId?: string };
+  clientId: string | undefined;
+}
+
+/**
+ * Refuses a restore that names a workspace generation other than the open
+ * one of the runtime it resolved, as a browser opening a sub-session another
+ * daemon started does. Returns whether it answered.
+ */
+export function refuseStaleWorkspaceGeneration(
+  body: Record<string, unknown>,
+  runtime: WorkspaceRuntime,
+  res: Response,
+): boolean {
+  const expected = body['workspaceGeneration'];
+  if (expected === undefined) return false;
+  const guard = runtime.generationGuard;
+  if (guard?.id !== undefined && guard.id === expected && !guard.closed) {
+    return false;
+  }
+  res.status(409).json({
+    error: 'This workspace was registered again since the session started.',
+    code: 'workspace_changed',
+  });
+  return true;
+}

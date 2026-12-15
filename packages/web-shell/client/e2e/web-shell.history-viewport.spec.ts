@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -62,7 +62,7 @@ async function historyScenario(
     'session_transcript_pagination',
   );
   const daemon = await installMockDaemon(page, scenario, { baseURL });
-  const requests: Array<{ start: number; end: number; anchored: boolean }> = [];
+  const requests: Array<{ limit: number; anchored: boolean }> = [];
   let hold = false;
   let release: (() => void) | undefined;
   await page.route(`${baseURL}/**`, async (route) => {
@@ -123,7 +123,10 @@ async function historyScenario(
       const end = backward
         ? boundary
         : Math.min(count + 40, start + pageRecords);
-      requests.push({ start, end, anchored: !!at });
+      requests.push({
+        limit: Number(url.searchParams.get('limit')),
+        anchored: !!at,
+      });
       if (hold && !at)
         await new Promise<void>((resolve) => {
           release = resolve;
@@ -166,11 +169,45 @@ async function historyScenario(
   };
 }
 
-test('continuous history preserves the original upward loader with global navigation enabled @smoke', async ({
+test('transcript keeps native arrow scrolling and text selection when the host focuses its root @smoke', async ({
   page,
   baseURL,
 }) => {
-  const { requests } = await historyScenario(page, baseURL, 16);
+  const { count } = await historyScenario(page, baseURL, 16);
+  const list = page.locator('[data-web-shell-message-list]');
+  const text = list.getByText(`LIVE ${count + 37}`, { exact: true });
+  await text.evaluate(() => {
+    // Mirror the VS Code companion's selection-preserving copy workaround.
+    const root = document.getElementById('root')!;
+    root.tabIndex = -1;
+    document.addEventListener(
+      'pointerdown',
+      () => root.focus({ preventScroll: true }),
+      true,
+    );
+  });
+  await text.click();
+  await expect(list).toBeFocused();
+  const scrollTop = () => list.evaluate((el) => el.scrollTop);
+  const start = await scrollTop();
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(scrollTop).toBeLessThan(start);
+  const above = await scrollTop();
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(scrollTop).toBeGreaterThan(above);
+
+  await text.dblclick({ position: { x: 5, y: 5 } });
+  await expect(list).toBeFocused();
+  expect(
+    await page.evaluate(() => window.getSelection()?.toString()),
+  ).toContain('LIVE');
+});
+
+test('continuous history prefetches one page at a time without displaying it @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const { count, requests } = await historyScenario(page, baseURL, 16);
   const scroll = page.locator('[data-web-shell-message-list]');
   await expect(page.locator('[data-global-turn-navigation]')).toBeVisible();
   await expect(
@@ -178,11 +215,13 @@ test('continuous history preserves the original upward loader with global naviga
       /Historical snapshot|历史快照|Open earlier history|打开更早历史/,
     ),
   ).toHaveCount(0);
+  await expect.poll(() => requests).toEqual([{ anchored: false, limit: 40 }]);
+  await expect(scroll).not.toContainText('HISTORY');
   await scroll.hover();
   await page.mouse.wheel(0, -100000);
-  await expect
-    .poll(() => requests.filter((request) => !request.anchored).length)
-    .toBeGreaterThan(0);
+  await expect(scroll).toContainText(`HISTORY ${count - 1}`);
+  await expect(scroll).not.toContainText(`HISTORY ${count - 17}`);
+  await expect.poll(() => requests).toHaveLength(2);
   await expect(page.locator('[data-history-viewport="live"]')).toBeVisible();
 });
 
@@ -191,15 +230,21 @@ for (const pageRecords of [16, 200]) {
     page,
     baseURL,
   }) => {
+    let restoreCPUThrottle: () => Promise<unknown> = async () => {};
     if (pageRecords === 200) {
       // 4x CPU throttling over a 2,400-record fixture ran at 75-91% of the
       // shared 60s budget and timed out on all 3 attempts on CI (#11736); the
       // 120s budget held on hosted runners but not on the loaded ECS pool —
       // on 2026-10-26 it timed out on all attempts of three unrelated PR runs
       // (40285903183, 40297391221, 40337428619), each 367/368 green otherwise.
+      // The budget only moved because the throttle also covered the final
+      // click-to-live phase, where it buys no realism and the 20s expect
+      // window is what actually expires (#15697).
       test.setTimeout(300_000);
       const client = await page.context().newCDPSession(page);
       await client.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+      restoreCPUThrottle = () =>
+        client.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     }
     const fixture = await historyScenario(page, baseURL, pageRecords);
     const ordinal = (fixture.count - 2 * pageRecords) / 2;
@@ -218,8 +263,8 @@ for (const pageRecords of [16, 200]) {
     const viewport = page.locator('[data-history-viewport="historical"]');
     await expect(viewport).toBeVisible();
     await expect
-      .poll(() => fixture.requests.filter((request) => request.anchored).length)
-      .toBe(1);
+      .poll(() => fixture.requests.filter((request) => request.anchored))
+      .toEqual([{ anchored: true, limit: 200 }]);
     const scroll = viewport.locator('[data-web-shell-message-list]');
     await expect(scroll).toContainText(`HISTORY ${ordinal * 2}`);
     for (const direction of [
@@ -292,11 +337,18 @@ for (const pageRecords of [16, 200]) {
     await page.waitForTimeout(250);
     expect(await readingAnchor(viewport)).toEqual(anchor);
     await expect(viewport).not.toContainText('BACKGROUND LIVE answer');
+    // The live locator matches nothing until React commits the returnToLive()
+    // transition, so the assertion below carries its own window.
+    await restoreCPUThrottle();
     await page
       .getByRole('button', { name: /Scroll to bottom|回到底部/ })
       .click();
-    await expect(page.locator('[data-history-viewport="live"]')).toContainText(
-      'BACKGROUND LIVE answer',
-    );
+    const liveViewport = page.locator('[data-history-viewport="live"]');
+    // Only the throttled iteration raises the test budget to 300s, so only it
+    // can afford the 120s window. The 16-record iteration keeps Playwright's
+    // 60s budget and must stay inside it (#15697).
+    await expect(liveViewport).toContainText('BACKGROUND LIVE answer', {
+      timeout: pageRecords === 200 ? 120_000 : undefined,
+    });
   });
 }

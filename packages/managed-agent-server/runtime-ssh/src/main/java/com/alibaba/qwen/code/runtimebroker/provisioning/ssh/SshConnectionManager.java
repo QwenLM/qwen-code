@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.ssh;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -7,6 +8,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.host.HostCommandRunner;
 import com.alibaba.qwen.code.runtimebroker.host.HostCommandRunner.Result;
 import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
+import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
 
 import java.io.IOException;
@@ -31,17 +33,24 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /** Owns SSH control sockets and ephemeral forwarding addresses, never remote workers. */
-public final class SshConnectionManager implements com.alibaba.qwen.code.runtimebroker.spi.SshConnections {
+public final class SshConnectionManager implements SshConnections {
     private static final System.Logger LOG = System.getLogger(SshConnectionManager.class.getName());
+    private static final String ATTR_SSH_ROUTE_KIND = "managed_agent.runtime.ssh.route_kind";
+    private static final String ATTR_SSH_CONNECTION_MS = "managed_agent.runtime.ssh.connection_ms";
+    private static final String ATTR_SSH_FORWARD_REUSED = "managed_agent.runtime.ssh.forward_reused";
+    private static final String ATTR_SSH_FORWARD_MS = "managed_agent.runtime.ssh.forward_ms";
     private static final int RECORD_LIMIT = 64 * 1024;
     private static final Duration COMMAND_TIMEOUT = Duration.ofSeconds(60);
     private final URI publicationEndpoint;
@@ -52,9 +61,11 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
     private final Map<String, Connection> connections = new ConcurrentHashMap<>();
     private final Map<List<Object>, Route> routes = new ConcurrentHashMap<>();
     private final Set<List<Object>> direct = ConcurrentHashMap.newKeySet();
-    private final Map<String, Object> nodeLocks = new ConcurrentHashMap<>();
+    private final Map<String, ReentrantLock> nodeLocks = new ConcurrentHashMap<>();
+    private final ReentrantLock stateLock = new ReentrantLock();
     private final ReentrantReadWriteLock bootstraps = new ReentrantReadWriteLock();
     private final Thread exitHook;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private volatile boolean closed;
 
     public SshConnectionManager(URI publicationEndpoint) {
@@ -169,8 +180,11 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
 
     public void register(RuntimeLease lease, SshRuntimeNode node) {
         requireRemoteEndpoint(lease.getEndpoint());
-        synchronized (nodeLock(node)) {
-            synchronized (this) {
+        ReentrantLock nodeLock = nodeLock(node);
+        nodeLock.lock();
+        try {
+            stateLock.lock();
+            try {
                 requireOpen();
                 List<Object> key = leaseKey(lease);
                 Route previous = routes.get(key);
@@ -178,61 +192,106 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
                     throw conflict();
                 }
                 routes.putIfAbsent(key, new Route(node, lease.getEndpoint()));
+            } finally {
+                stateLock.unlock();
             }
+        } finally {
+            nodeLock.unlock();
         }
     }
 
     /** Used only after the routing provisioner has selected an explicitly direct provider. */
-    public synchronized void registerDirect(RuntimeLease lease) {
-        requireOpen();
-        if (routes.containsKey(leaseKey(lease))) {
-            throw conflict();
+    public void registerDirect(RuntimeLease lease) {
+        stateLock.lock();
+        try {
+            requireOpen();
+            if (routes.containsKey(leaseKey(lease))) {
+                throw conflict();
+            }
+            direct.add(leaseKey(lease));
+        } finally {
+            stateLock.unlock();
         }
-        direct.add(leaseKey(lease));
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     /** Returns only a transport address; the lease retains its original remote origin. */
+    @Override
     public URI resolveEndpoint(RuntimeLease lease) {
-        requireOpen();
-        Route route = routes.get(leaseKey(lease));
-        if (route == null) {
-            if (direct.contains(leaseKey(lease))) {
-                return lease.getEndpoint();
-            }
-            throw conflict();
-        }
-        Connection connection = connection(route.node());
-        synchronized (nodeLock(route.node())) {
-            requireOpen();
-            if (routes.get(leaseKey(lease)) != route || connections.get(route.node().nodeId()) != connection) {
-                throw unavailable(null);
-            }
-            Forward forwarded = connection.forwards().get(route.endpoint());
-            if (forwarded != null) {
-                if (forwarded.ready()) {
-                    return forwarded.endpoint();
+        try (var span = tracer.spanBuilder("managed_agent.runtime.ssh.resolve_endpoint")
+                .kind(ManagedTracer.SpanKind.INTERNAL)
+                .start()) {
+            try {
+                requireOpen();
+                Route route = routes.get(leaseKey(lease));
+                if (route == null) {
+                    if (direct.contains(leaseKey(lease))) {
+                        span.setAttribute(ATTR_SSH_ROUTE_KIND, "direct");
+                        return lease.getEndpoint();
+                    }
+                    throw conflict();
                 }
-                cancelForward(connection, route.endpoint(), forwarded);
-                recordForward(connection, route.endpoint(), null);
-            }
-            for (int attempt = 0; attempt < 3; attempt++) {
-                int port = availablePort();
-                Forward pending = new Forward(URI.create("http://127.0.0.1:" + port), false);
-                // A lost control reply must still leave enough evidence to cancel the listener.
-                recordForward(connection, route.endpoint(), pending);
-                List<String> command = control(route.node(), connection.socket(), "forward");
-                command.add("-L");
-                command.add("127.0.0.1:" + port + ":127.0.0.1:" + route.endpoint().getPort());
-                command.add(route.node().sshHost());
-                Result result = runner.run(List.copyOf(command), new byte[0], COMMAND_TIMEOUT);
-                if (result.exitCode() == 0) {
-                    recordForward(connection, route.endpoint(), new Forward(pending.endpoint(), true));
-                    return pending.endpoint();
+                span.setAttribute(ATTR_SSH_ROUTE_KIND, "forwarded");
+                long connectionStartedAt = System.nanoTime();
+                Connection connection;
+                try {
+                    connection = connection(route.node());
+                } finally {
+                    span.setAttribute(ATTR_SSH_CONNECTION_MS,
+                            TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - connectionStartedAt)));
                 }
-                cancelForward(connection, route.endpoint(), pending);
-                recordForward(connection, route.endpoint(), null);
+                ReentrantLock nodeLock = nodeLock(route.node());
+                nodeLock.lock();
+                try {
+                    requireOpen();
+                    if (routes.get(leaseKey(lease)) != route || connections.get(route.node().nodeId()) != connection) {
+                        throw unavailable(null);
+                    }
+                    Forward forwarded = connection.forwards().get(route.endpoint());
+                    if (forwarded != null && forwarded.ready()) {
+                        span.setAttribute(ATTR_SSH_FORWARD_REUSED, true);
+                        return forwarded.endpoint();
+                    }
+                    span.setAttribute(ATTR_SSH_FORWARD_REUSED, false);
+                    long forwardStartedAt = System.nanoTime();
+                    try {
+                        if (forwarded != null) {
+                            cancelForward(connection, route.endpoint(), forwarded);
+                            recordForward(connection, route.endpoint(), null);
+                        }
+                        for (int attempt = 0; attempt < 3; attempt++) {
+                            int port = availablePort();
+                            Forward pending = new Forward(URI.create("http://127.0.0.1:" + port), false);
+                            // A lost control reply must still leave enough evidence to cancel the listener.
+                            recordForward(connection, route.endpoint(), pending);
+                            List<String> command = control(route.node(), connection.socket(), "forward");
+                            command.add("-L");
+                            command.add("127.0.0.1:" + port + ":127.0.0.1:" + route.endpoint().getPort());
+                            command.add(route.node().sshHost());
+                            Result result = runner.run(List.copyOf(command), new byte[0], COMMAND_TIMEOUT);
+                            if (result.exitCode() == 0) {
+                                recordForward(connection, route.endpoint(), new Forward(pending.endpoint(), true));
+                                return pending.endpoint();
+                            }
+                            cancelForward(connection, route.endpoint(), pending);
+                            recordForward(connection, route.endpoint(), null);
+                        }
+                        throw unavailable(null);
+                    } finally {
+                        span.setAttribute(ATTR_SSH_FORWARD_MS,
+                                TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - forwardStartedAt)));
+                    }
+                } finally {
+                    nodeLock.unlock();
+                }
+            } catch (RuntimeException | Error failure) {
+                span.setError(failure.getClass().getSimpleName(), null);
+                throw failure;
             }
-            throw unavailable(null);
         }
     }
 
@@ -244,14 +303,19 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
     public void forget(RuntimeLease lease) {
         List<Object> key = leaseKey(lease);
         Route route;
-        synchronized (this) {
+        stateLock.lock();
+        try {
             direct.remove(key);
             route = routes.get(key);
+        } finally {
+            stateLock.unlock();
         }
         if (route == null) {
             return;
         }
-        synchronized (nodeLock(route.node())) {
+        ReentrantLock nodeLock = nodeLock(route.node());
+        nodeLock.lock();
+        try {
             if (routes.get(key) != route) {
                 return;
             }
@@ -264,6 +328,8 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
                 }
             }
             routes.remove(key, route);
+        } finally {
+            nodeLock.unlock();
         }
     }
 
@@ -280,8 +346,12 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
                 return previous;
             }
         }
-        synchronized (nodeLock(node)) {
+        ReentrantLock nodeLock = nodeLock(node);
+        nodeLock.lock();
+        try {
             return connect(node, previous);
+        } finally {
+            nodeLock.unlock();
         }
     }
 
@@ -353,7 +423,7 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
                 throw conflict();
             }
             Map<URI, Forward> forwards = new ConcurrentHashMap<>();
-            Set<URI> local = new java.util.HashSet<>();
+            Set<URI> local = new HashSet<>();
             for (Object entry : entries) {
                 if (!(entry instanceof Map<?, ?> fields) || fields.size() != 3
                         || !(fields.get("remote") instanceof String remote) || !(fields.get("local") instanceof String address)
@@ -424,11 +494,14 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
     }
 
     private Connection rememberConnection(Connection created) {
-        synchronized (this) {
+        stateLock.lock();
+        try {
             if (!closed) {
                 connections.put(created.node().nodeId(), created);
                 return created;
             }
+        } finally {
+            stateLock.unlock();
         }
         closeConnection(created);
         throw unavailable(null);
@@ -524,8 +597,8 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
         }
     }
 
-    private Object nodeLock(SshRuntimeNode node) {
-        return nodeLocks.computeIfAbsent(node.nodeId(), ignored -> new Object());
+    private ReentrantLock nodeLock(SshRuntimeNode node) {
+        return nodeLocks.computeIfAbsent(node.nodeId(), ignored -> new ReentrantLock());
     }
 
     private int publicationPort() {
@@ -598,26 +671,32 @@ public final class SshConnectionManager implements com.alibaba.qwen.code.runtime
     @Override
     public void close() {
         List<Connection> snapshot;
-        List<Object> pending;
-        synchronized (this) {
+        List<ReentrantLock> pending;
+        stateLock.lock();
+        try {
             if (closed) {
                 return;
             }
             closed = true;
             pending = List.copyOf(nodeLocks.values());
+        } finally {
+            stateLock.unlock();
         }
         bootstraps.writeLock().lock();
         bootstraps.writeLock().unlock();
-        for (Object lock : pending) {
-            synchronized (lock) {
-                // A late launch must finish cleanup before the controller lock changes owner.
-            }
+        for (ReentrantLock lock : pending) {
+            lock.lock();
+            // A late launch must finish cleanup before the controller lock changes owner.
+            lock.unlock();
         }
-        synchronized (this) {
+        stateLock.lock();
+        try {
             snapshot = List.copyOf(connections.values());
             routes.clear();
             direct.clear();
             connections.clear();
+        } finally {
+            stateLock.unlock();
         }
         for (Connection connection : snapshot) {
             closeConnection(connection);

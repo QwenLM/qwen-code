@@ -5,11 +5,19 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { recordManagedToolMeasurements } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-measurements.js';
 import { parseManagedConfigInstallRecord } from '@qwen-code/qwen-code-core/managed-runtime/managed-config-install.js';
 import { expandHostedExtensionCommand } from './hosted-extension-command.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { Part } from '@google/genai';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import {
+  getManagedExecutionDiagnostics,
+  observeManagedToolResponse,
+  type ManagedInvocationObservation,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-execution-diagnostics.js';
+import { hostedSkillDiagnostic } from './hosted-skill-diagnostics.js';
 import { ManagedSessionConflictError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedShellResultSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-result-session.js';
@@ -35,9 +43,14 @@ import {
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import { hostedToolOutputBudget } from './hosted-harness-model.js';
+import { RESIDENT_WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
+import {
+  HOSTED_MEMORY_READS,
+  isHostedMemoryTool,
+} from './hosted-memory-session.js';
 import {
   convertToFunctionErrorResponse,
-  convertToFunctionResponse,
+  convertToFunctionResponse as baseFunctionResponse,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import { HTTP_MANAGED_SESSION_STORE_CONTRACT } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedToolResultPayload } from './managed-runtime-tool-executor.js';
@@ -53,9 +66,16 @@ import {
   type HostedSkillCatalog,
 } from './hosted-skill-catalog.js';
 import {
+  findRecordedSkillActivation,
+  formatSkillRecoveryUnactivatedNotice,
+  formatSkillRefusedGrantsNotice,
+  readHostedSkillActivations,
+} from './hosted-skill-grants.js';
+import {
   HOSTED_TOOL_INPUT_ORDER,
   hostedHookOccurrenceId,
   HostedHookRecoveryRequiredError,
+  readHostedHookInput,
   recordedToolHookFields,
   type HostedHookSession,
 } from './hosted-hook-session.js';
@@ -77,7 +97,7 @@ import {
 } from './hosted-team-session.js';
 import {
   CHILD_LEDGER_TOOL_NAMES,
-  fitChildResultInline,
+  fitChildResultInline as baseFitChildResultInline,
   HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
   HOSTED_AGENT_WAIT_ABANDONED_TEXT,
   HOSTED_CHILD_LEDGER_UNKNOWN_TEXT,
@@ -90,6 +110,7 @@ import {
   hostedRouteAnswer,
   hostedTeamJoinedText,
   hostedRuntimeSessionId,
+  hostedReadRangeGuidance,
   journaledToolResultIds,
   truncateHostedGlobResponse,
   type HostedShellTurnOptions,
@@ -194,7 +215,12 @@ export type HostedRecoveryDeclineReason =
   /** The checkpoint's durable bytes fail the parse/identity verdict. */
   | 'checkpoint_blocked'
   /** The recovered state still does not authorize this Turn. */
-  | 'unresolved_after_settle';
+  | 'unresolved_after_settle'
+  /** #17260: the Turn's saved public-child recovery profile belongs to a
+   * topology this Harness cannot open at all (a shell-era child profile
+   * after the move off the shell topology). No retry re-opens it, so the
+   * coordinator abandons the recovery on the first drive. */
+  | 'public_child_recovery_unsupported';
 
 export type HostedRuntimeRecoveryOutcome =
   | { readonly kind: 'recovered'; readonly turn: HostedRecoveryTurn }
@@ -268,6 +294,19 @@ function isUnprovableExecutionAnswer(cause: unknown): boolean {
     cause.status === 503 &&
     (cause.code === 'runtime_reconciliation_required' ||
       cause.code === 'runtime_execution_reconcile_failed')
+  );
+}
+
+/** The Broker's refusal to adopt a terminally lost generation whose writers
+ * are not proven stopped (#17542): it provisions no replacement under the
+ * original identity, yet the generation's executions remain readable from the
+ * durable ledger. A passive load may still settle a park whose every execution
+ * is terminally abandoned; anything else keeps this refusal. */
+function isRuntimeLostRefusal(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.status === 503 &&
+    cause.code === 'runtime_broker_runtime_lost'
   );
 }
 
@@ -377,6 +416,84 @@ function outcomeBytes(item: HarnessToolItem, parts: Part[]): Buffer {
   );
 }
 
+async function settledToolRecord(
+  input: { sessionId: string; cwd: string; promptId: string },
+  item: HarnessToolItem,
+  result: ManagedToolResultPayload,
+  broker: HostedWorkspaceBroker,
+) {
+  const record = {
+    uuid: randomUUID(),
+    parentUuid: item.modelMessageId,
+    sessionId: input.sessionId,
+    timestamp: new Date().toISOString(),
+    type: 'tool_result' as const,
+    cwd: input.cwd,
+    version: 'hosted-harness/1',
+    daemonPromptId: input.promptId,
+    message: { role: 'user', parts: toolResultParts(item, result) },
+  } satisfies ChatRecord;
+  const limit = HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes;
+  const fits = (parts: Part[], bytes = outcomeBytes(item, parts)) =>
+    bytes.byteLength <= limit &&
+    Buffer.byteLength(
+      JSON.stringify({ ...record, message: { role: 'user', parts } }),
+    ) <= limit;
+  let outcome = outcomeBytes(item, record.message.parts);
+  if (!fits(record.message.parts, outcome)) {
+    const truncated =
+      item.toolName === 'glob' &&
+      truncateHostedGlobResponse(record.message.parts, fits);
+    if (truncated) {
+      record.message.parts = truncated;
+    } else {
+      // The cancel path's Broker is rebuilt from the journal and has only
+      // answered status/cancel, so its capability is still unresolved (the
+      // getter throws, by contract). Resolve it here — and only here, where
+      // the range guidance needs it: a settled payload can only have come
+      // from a live Runtime, whereas resolving it up front would break the
+      // parked-executions-over-a-lost-Runtime settle (R1-1).
+      //
+      // That lookup is a live `/runtimes:capabilities` request through the
+      // Workspace resolver, while a settled record outlives the Runtime that
+      // produced it (its status read answers from the durable ledger). The
+      // guidance is cosmetic, so a failed lookup must not abort the settle:
+      // fall back to the non-resident wording, and never read the
+      // still-unresolved getter on that path (R4-1).
+      const resident =
+        item.toolName === 'read_file'
+          ? await broker
+              .resolveCapabilities()
+              .then(
+                () =>
+                  broker.capabilityDigest ===
+                  RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+              )
+              .catch(() => false)
+          : false;
+      record.message.parts = convertToFunctionErrorResponse(
+        item.toolName,
+        item.functionCallId,
+        [],
+        `Tool execution settled as ${result.executionStatus}, but its output exceeds the ${limit}-byte durable Session limit and was omitted.` +
+          (item.toolName === 'read_file'
+            ? hostedReadRangeGuidance(resident)
+            : ''),
+      );
+      const response = record.message.parts[0]?.functionResponse;
+      if (!response || record.message.parts.length !== 1)
+        throw new Error('Runtime result cannot be represented durably.');
+      response.response = {
+        ...response.response,
+        executionStatus: result.executionStatus,
+        outputOmitted: true,
+      };
+    }
+    outcome = outcomeBytes(item, record.message.parts);
+  }
+  return { record, outcome };
+}
+
 async function recoveredShellCancellationReceipt(input: {
   session: ManagedSession;
   promptId: string;
@@ -479,9 +596,8 @@ async function recoveredShellCancellationReceipt(input: {
 }
 
 /**
- * Settles every parked Runtime execution of a cancelled turn with a cancelled
- * outcome, so the checkpoint can leave `await_runtime` and the following
- * terminal record can advance the session to a model-start phase.
+ * Records the terminal result observed by the stop, or the cancellation of
+ * work the Runtime never started, before the turn leaves `await_runtime`.
  *
  * The report distinguishes the three exits a caller must not conflate:
  * `settled` journaled the parked executions; `noop` was a legitimate
@@ -500,6 +616,7 @@ export async function settleParkedTurnCancelled(input: {
    * — no stop was ever observed for them, so they journal an honest
    * unobservable outcome instead of a cancellation nobody witnessed. */
   unobserved?: ReadonlySet<string>;
+  settledResults?: ReadonlyMap<string, ManagedToolResultPayload>;
   broker?: HostedWorkspaceBroker;
   shell?: HostedShellTurnOptions;
 }): Promise<'settled' | 'noop' | 'not-runnable'> {
@@ -530,15 +647,25 @@ export async function settleParkedTurnCancelled(input: {
   }
   for (const item of pending) {
     let parts = journaled.get(item.functionCallId);
+    const result = input.settledResults?.get(item.executionCallId);
+    // Shell output goes through its own capture/receipt admission below. Its
+    // preview is never an inline substitute for that admission.
+    const settled =
+      !parts && result && input.broker && item.toolName !== 'run_shell_command'
+        ? await settledToolRecord(input, item, result, input.broker)
+        : undefined;
+    parts ??= settled?.record.message.parts;
     if (parts === undefined) {
       const observed = !input.unobserved?.has(item.executionCallId);
       parts = convertToFunctionErrorResponse(
         item.toolName,
         item.functionCallId,
         [],
-        observed
-          ? 'The Runtime execution was cancelled with its owner.'
-          : "The Runtime execution's outcome could not be observed: the Broker fenced the record after losing its owner.",
+        !observed
+          ? "The Runtime execution's outcome could not be observed: the Broker fenced the record after losing its owner."
+          : result && result.executionStatus !== 'cancelled'
+            ? `The Runtime execution settled as ${result.executionStatus} before cancellation; its Shell output was not recovered.`
+            : 'The Runtime execution was cancelled with its owner.',
       );
       const response = parts[0]?.functionResponse;
       if (!response || parts.length !== 1) {
@@ -546,7 +673,9 @@ export async function settleParkedTurnCancelled(input: {
       }
       response.response = {
         ...response.response,
-        executionStatus: observed ? 'cancelled' : 'unknown',
+        executionStatus: observed
+          ? (result?.executionStatus ?? 'cancelled')
+          : 'unknown',
       };
     }
     const recovered =
@@ -566,26 +695,43 @@ export async function settleParkedTurnCancelled(input: {
       recovered ??
       (await input.session.resources.publish(
         'managed-tool-outcome',
-        outcomeBytes(item, parts),
+        settled?.outcome ?? outcomeBytes(item, parts),
       ));
+    await recordManagedToolMeasurements(
+      input.session,
+      item.executionCallId,
+      outcomeRef,
+      input.broker?.toolMeasurements(item.executionCallId),
+    );
+    input.broker?.releaseToolMeasurements(item.executionCallId);
     // The assistant's functionCall must meet its functionResponse in the next
     // turn's history, or providers reject the request as malformed.
     if (!journaled.has(item.functionCallId)) {
-      await input.session.sink.write({
-        uuid: randomUUID(),
-        parentUuid: item.modelMessageId,
-        sessionId: input.sessionId,
-        timestamp: new Date().toISOString(),
-        type: 'tool_result',
-        cwd: input.cwd,
-        version: 'hosted-harness/1',
-        daemonPromptId: input.promptId,
-        message: { role: 'user', parts },
-      });
+      await writeRecoveryRecord(
+        input.session,
+        settled?.record ?? {
+          uuid: randomUUID(),
+          parentUuid: item.modelMessageId,
+          sessionId: input.sessionId,
+          timestamp: new Date().toISOString(),
+          type: 'tool_result',
+          cwd: input.cwd,
+          version: 'hosted-harness/1',
+          daemonPromptId: input.promptId,
+          message: { role: 'user', parts },
+        },
+      );
     }
     await harness.resolveAwaitRuntime(item.executionCallId, outcomeRef);
   }
   return 'settled';
+}
+
+export interface HostedRuntimeStop {
+  broker: HostedWorkspaceBroker;
+  /** Executions whose stop could not be witnessed by their owner. */
+  unobserved: Set<string>;
+  settledResults: Map<string, ManagedToolResultPayload>;
 }
 
 /**
@@ -609,13 +755,7 @@ export async function stopParkedRuntimeExecutions(input: {
    * reads a reclaimed record as already-stopped, and without the carry the
    * retry would certify the stop nobody observed. */
   carryUnobservedInto?: Set<string>;
-}): Promise<{
-  broker: HostedWorkspaceBroker;
-  /** Executions accepted as complete only because the Broker fenced the
-   * record terminally: no stop was observed for these, so the caller must
-   * not journal them as cancelled. */
-  unobserved: Set<string>;
-}> {
+}): Promise<HostedRuntimeStop> {
   const authorization = await input.session.authority.harnessRunAuthorization();
   if (
     authorization.status !== 'runnable' ||
@@ -628,73 +768,77 @@ export async function stopParkedRuntimeExecutions(input: {
     authorization.checkpoint.tools?.items ?? [],
     input.brokerOptions,
   );
-  // Terminal for the pre-cancel skip — an execution the Broker never knew
-  // (a definitive not-found) is already stopped, and a settled result is
-  // durable. A permanently fenced record ends the wait too, but the stop
-  // was never observed for it, so it is reported separately rather than
-  // certified. The post-cancel poll shares only the `settled` half: a
-  // record that vanishes after the cancel was issued is one the Broker
-  // provably knew one read earlier, so it joins the fenced executions in
-  // the unobserved set instead of being certified as a witnessed stop.
-  const stopComplete = (state: { state: string } | undefined): boolean =>
-    state === undefined || state.state === 'settled';
   const unobserved = input.carryUnobservedInto ?? new Set<string>();
+  const settledResults = new Map<string, ManagedToolResultPayload>();
+  const pending = new Set<string>();
+  const errors: unknown[] = [];
+  async function observe(id: string) {
+    try {
+      const status = await broker.status(id, { includeResult: true });
+      if (status?.state === 'settled') {
+        unobserved.delete(id);
+        if (status.settled) settledResults.set(id, status.settled);
+      } else if (status?.state === 'unknown' || status?.state === 'abandoned') {
+        unobserved.add(id);
+      }
+      return status?.state;
+    } catch (cause) {
+      unobserved.add(id);
+      throw cause;
+    }
+  }
+  // Send every stop before waiting on any one execution. A failed read for
+  // one sibling must not strand the rest of the batch on every retry.
   for (const item of authorization.checkpoint.tools?.items ?? []) {
     if (item.state !== 'in_progress' || item.outcomeSource !== 'runtime')
       continue;
-    // A faulting read observed nothing, so the id rides the carry across
-    // the throw — the retry would otherwise read the reclaimed record as
-    // already-stopped and certify the stop nobody observed.
-    let before: { state: string } | undefined;
+    const id = item.executionCallId;
     try {
-      before = await broker.status(item.executionCallId);
+      const before = await observe(id);
+      if (
+        before === undefined ||
+        before === 'settled' ||
+        before === 'abandoned'
+      )
+        continue;
+      await broker.cancel(id).catch(() => undefined);
+      pending.add(id);
     } catch (cause) {
-      unobserved.add(item.executionCallId);
-      throw cause;
-    }
-    if (before?.state === 'unknown') unobserved.add(item.executionCallId);
-    if (before?.state === 'abandoned') {
-      unobserved.add(item.executionCallId);
-      continue;
-    }
-    if (stopComplete(before)) {
-      // A positive witness drops an id a transient fault counted on an
-      // earlier attempt; a not-found read is no witness (see above).
-      if (before?.state === 'settled') unobserved.delete(item.executionCallId);
-      continue;
-    }
-    await broker.cancel(item.executionCallId).catch(() => undefined);
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      let status: { state: string } | undefined;
-      try {
-        status = await broker.status(item.executionCallId);
-      } catch (cause) {
-        unobserved.add(item.executionCallId);
-        throw cause;
-      }
-      if (status?.state === 'unknown') {
-        unobserved.add(item.executionCallId);
-        throw new Error('Runtime execution outcome is unknown.');
-      }
-      if (status === undefined || status.state === 'abandoned') {
-        unobserved.add(item.executionCallId);
-        break;
-      }
-      if (status.state === 'settled') {
-        unobserved.delete(item.executionCallId);
-        break;
-      }
-      if (Date.now() >= deadline) {
-        unobserved.add(item.executionCallId);
-        throw new Error(
-          'Runtime execution did not reach a terminal state after cancellation.',
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      errors.push(cause);
     }
   }
-  return { broker, unobserved };
+  const deadline = Date.now() + 30_000;
+  await Promise.all(
+    [...pending].map(async (id) => {
+      try {
+        for (;;) {
+          const state = await observe(id);
+          // A post-cancel disappearance is not a witness: the Broker knew the
+          // execution when this attempt asked it to stop.
+          if (state === undefined) unobserved.add(id);
+          if (state === 'unknown')
+            throw new Error('Runtime execution outcome is unknown.');
+          if (
+            state === undefined ||
+            state === 'abandoned' ||
+            state === 'settled'
+          )
+            return;
+          if (Date.now() >= deadline) {
+            unobserved.add(id);
+            throw new Error(
+              'Runtime execution did not reach a terminal state after cancellation.',
+            );
+          }
+          await delay(250);
+        }
+      } catch (cause) {
+        errors.push(cause);
+      }
+    }),
+  );
+  if (errors.length > 0) throw errors[0];
+  return { broker, unobserved, settledResults };
 }
 
 /** The Runtime-facing verdict for an interrupted Turn. */
@@ -816,7 +960,14 @@ async function answerAbandonedTurnCalls(input: {
             callId: functionCallId,
           });
     let parts: Part[];
-    if (uncommitted === 'hosted' && call.name === 'skill' && input.skills) {
+    if (isHostedMemoryTool(call.name)) {
+      if (uncommitted === 'none') continue;
+      parts = unconfirmedMemoryResponse(call.name, functionCallId);
+    } else if (
+      uncommitted === 'hosted' &&
+      call.name === 'skill' &&
+      input.skills
+    ) {
       parts = skillResponses.get(functionCallId)!;
     } else if (planDecision !== undefined) {
       parts = convertToFunctionResponse(call.name, functionCallId, [
@@ -901,17 +1052,26 @@ async function answerAbandonedTurnCalls(input: {
         executionStatus: ledgerUnknown || !observed ? 'unknown' : 'cancelled',
       };
     }
-    await input.session.sink.write({
-      uuid: randomUUID(),
-      parentUuid: call.messageId,
-      sessionId: input.sessionId,
-      timestamp: new Date().toISOString(),
-      type: 'tool_result',
-      cwd: input.cwd,
-      version: 'hosted-harness/1',
-      daemonPromptId: input.promptId,
-      message: { role: 'user', parts },
-    });
+    await writeRecoveryRecord(
+      input.session,
+      {
+        uuid: randomUUID(),
+        parentUuid: call.messageId,
+        sessionId: input.sessionId,
+        timestamp: new Date().toISOString(),
+        type: 'tool_result',
+        cwd: input.cwd,
+        version: 'hosted-harness/1',
+        daemonPromptId: input.promptId,
+        message: { role: 'user', parts },
+      },
+      launched
+        ? managedChildTaskId(
+            input.sessionId,
+            launched.run.executionCallId ?? callKey,
+          )
+        : undefined,
+    );
     answeredNow += 1;
   }
   return answeredNow;
@@ -1046,6 +1206,106 @@ function sentMessageText(
 /** The interruption every settle or resume route below names. */
 const INTERRUPTED_HARNESS = 'the Harness that asked was interrupted';
 
+function unconfirmedMemoryResponse(name: string, callId: string): Part[] {
+  const parts = convertToFunctionErrorResponse(
+    name,
+    callId,
+    [],
+    'The personal memory result was not durably recorded before interruption. Its outcome is unknown; do not automatically retry this operation.',
+  );
+  const response = parts[0]!.functionResponse!;
+  response.response = {
+    ...response.response,
+    status: HOSTED_MEMORY_READS.has(name) ? 'unavailable' : 'unknown',
+    executionStatus: 'unknown',
+  };
+  return parts;
+}
+
+const recoveredSuccessfulParts = new WeakSet<object>();
+const recoveredFacts = new WeakMap<object, ManagedInvocationObservation>();
+
+function convertToFunctionResponse(
+  ...args: Parameters<typeof baseFunctionResponse>
+): Part[] {
+  const parts = baseFunctionResponse(...args);
+  for (const part of parts) recoveredSuccessfulParts.add(part);
+  return parts;
+}
+
+function fitChildResultInline(
+  ...args: Parameters<typeof baseFitChildResultInline>
+): Part[] {
+  const parts = baseFitChildResultInline(...args);
+  for (const part of parts) recoveredSuccessfulParts.add(part);
+  return parts;
+}
+
+async function writeRecoveryRecord(
+  managed: ManagedSession,
+  record: ChatRecord,
+  taskId?: string,
+): Promise<void> {
+  const collector = getManagedExecutionDiagnostics(managed.authority);
+  const facts =
+    record.type === 'tool_result' && collector
+      ? (record.message?.parts ?? []).flatMap((part) => {
+          const response = part.functionResponse;
+          const fact =
+            recoveredFacts.get(part) ??
+            (response?.id ? collector.observation(response.id) : undefined);
+          if (!fact) return [];
+          const observation = structuredClone(fact);
+          if (taskId) observation.taskId = taskId;
+          if (recoveredSuccessfulParts.has(part))
+            observation.execution = 'success';
+          observeManagedToolResponse(observation, response?.response);
+          return [observation];
+        })
+      : undefined;
+  await managed.sink.write(record, facts);
+}
+
+function rememberSkillResult(
+  session: ManagedSession,
+  catalog: HostedSkillCatalog,
+  callId: string,
+  args: Record<string, unknown>,
+  origin: 'user' | 'model',
+  revision: number | undefined,
+  parts: Part[],
+): Part[] {
+  const fact = getManagedExecutionDiagnostics(session.authority)?.observation(
+    callId,
+  );
+  if (fact) {
+    fact.toolKind = 'hosted';
+    fact.admission = 'allowed';
+    fact.execution = 'success';
+    fact.skill = hostedSkillDiagnostic(catalog, args, origin, revision);
+    for (const part of parts) recoveredFacts.set(part, fact);
+  }
+  return parts;
+}
+
+function rememberSkillRefusal(
+  session: ManagedSession,
+  callId: string,
+  parts: Part[],
+  admission: 'denied' | 'invalid',
+): Part[] {
+  const fact = getManagedExecutionDiagnostics(session.authority)?.observation(
+    callId,
+  );
+  if (fact) {
+    fact.toolKind = 'hosted';
+    fact.admission = admission;
+    fact.execution = 'not_started';
+    for (const part of parts) recoveredFacts.set(part, fact);
+  }
+  return parts;
+}
+
 async function hostedSkillBatchResponses(
   session: ManagedSession,
   catalog: HostedSkillCatalog,
@@ -1065,7 +1325,11 @@ async function hostedSkillBatchResponses(
       ? HOSTED_SKILL_BATCH_REFUSAL
       : catalog.validationError(call.args, origin),
   );
-  const entries = [];
+  const entries: Array<{
+    callId: string;
+    toolName: string;
+    responseParts: Part[];
+  }> = [];
   for (const [index, call] of calls.entries()) {
     if (call.name !== 'skill') continue;
     const saved = records
@@ -1078,12 +1342,17 @@ async function hostedSkillBatchResponses(
     const responseParts = saved.length
       ? saved
       : problems.some((problem) => problem !== undefined)
-        ? convertToFunctionErrorResponse(
-            'skill',
+        ? rememberSkillRefusal(
+            session,
             call.id!,
-            [],
-            problems[index] ??
-              'This tool was not executed because another call in the batch has invalid arguments. Retry the batch with corrected arguments.',
+            convertToFunctionErrorResponse(
+              'skill',
+              call.id!,
+              [],
+              problems[index] ??
+                'This tool was not executed because another call in the batch has invalid arguments. Retry the batch with corrected arguments.',
+            ),
+            problems[index] !== undefined ? 'invalid' : 'denied',
           )
         : await hostedSkillResponse(
             session,
@@ -1098,7 +1367,26 @@ async function hostedSkillBatchResponses(
   }
   return new Map(
     enforceFunctionResponseBudget(entries, hostedToolOutputBudget(cwd)).map(
-      (entry) => [entry.callId, entry.responseParts],
+      (entry, index) => {
+        const original = entries[index].responseParts;
+        const fact = original
+          .map((part) => recoveredFacts.get(part))
+          .find((value) => value !== undefined);
+        if (fact) {
+          const observation = structuredClone(fact);
+          observation.delivery = isDeepStrictEqual(
+            original,
+            entry.responseParts,
+          )
+            ? 'complete'
+            : 'partial';
+          if (observation.skill)
+            observation.skill.delivery = observation.delivery;
+          for (const part of entry.responseParts)
+            recoveredFacts.set(part, observation);
+        }
+        return [entry.callId, entry.responseParts];
+      },
     ),
   );
 }
@@ -1112,10 +1400,18 @@ async function hostedSkillResponse(
   origin: 'user' | 'model',
   hooks?: HostedHookSession,
 ): Promise<Part[]> {
-  const refused = (reason: string) =>
-    convertToFunctionErrorResponse('skill', callId, [], reason);
+  const refused = (
+    reason: string,
+    admission: 'denied' | 'invalid' = 'denied',
+  ) =>
+    rememberSkillRefusal(
+      session,
+      callId,
+      convertToFunctionErrorResponse('skill', callId, [], reason),
+      admission,
+    );
   const initialProblem = catalog.validationError(args, origin);
-  if (initialProblem) return refused(initialProblem);
+  if (initialProblem) return refused(initialProblem, 'invalid');
   if (hooks) {
     const marker = session.authority.extensionRecord(
       'hook_execution',
@@ -1139,7 +1435,8 @@ async function hostedSkillResponse(
         await session.resources.read(record.planRef),
       ),
     ) as {
-      input: Record<string, unknown>;
+      input?: Record<string, unknown>;
+      inputRef?: unknown;
       refusedInputDigest?: unknown;
       toolInputOrder?: unknown;
     };
@@ -1162,6 +1459,7 @@ async function hostedSkillResponse(
       if (
         !approval ||
         typeof plan.refusedInputDigest !== 'string' ||
+        !plan.input ||
         !recordedToolHookFields(
           { input: plan.input, refusedInputDigest: plan.refusedInputDigest },
           {
@@ -1175,16 +1473,18 @@ async function hostedSkillResponse(
       )
         throw new HostedHookRecoveryRequiredError();
     } else {
-      const original = JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(
-          await session.resources.read(record.inputRef),
-        ),
-      ) as {
+      if (
+        plan.inputRef !== undefined &&
+        (plan.input !== undefined ||
+          !isDeepStrictEqual(plan.inputRef, record.inputRef))
+      )
+        throw new HostedHookRecoveryRequiredError();
+      const original = await readHostedHookInput<{
         tool_name?: string;
         tool_use_id?: string;
         prompt_id?: string;
         tool_input?: unknown;
-      };
+      }>(session.resources, record.inputRef);
       if (
         original.tool_name !== 'skill' ||
         original.tool_use_id !== callId ||
@@ -1255,16 +1555,55 @@ async function hostedSkillResponse(
             throw new HostedHookRecoveryRequiredError();
         },
       });
-      return convertToFunctionResponse('skill', callId, [{ text }]);
+      return rememberSkillResult(
+        session,
+        catalog,
+        callId,
+        args as Record<string, unknown>,
+        origin,
+        record.configRevision,
+        convertToFunctionResponse('skill', callId, [{ text }]),
+      );
     } catch {
       throw new HostedHookRecoveryRequiredError();
     }
   }
-  return problem
-    ? convertToFunctionErrorResponse('skill', callId, [], problem)
-    : convertToFunctionResponse('skill', callId, [
-        { text: catalog.response(args) },
-      ]);
+  if (problem) return refused(problem, 'invalid');
+  const config = getManagedExecutionDiagnostics(session.authority)?.observation(
+    callId,
+  )
+    ? session.authority.domainRecord('config_install')
+    : undefined;
+  const revision = config
+    ? parseManagedConfigInstallRecord(
+        JSON.parse(
+          (await session.resources.read(config.recordRef)).toString('utf8'),
+        ),
+      ).configRevision
+    : undefined;
+  const skillEntry = catalog.skill(args);
+  let text = catalog.response(args);
+  if (skillEntry?.asset_directory && skillEntry.allowed_tools?.length) {
+    const activations = await readHostedSkillActivations(session);
+    const recorded = findRecordedSkillActivation(
+      activations.activations,
+      skillEntry,
+      promptId,
+      callId,
+    );
+    text += recorded
+      ? formatSkillRefusedGrantsNotice(skillEntry.name, recorded.refusedGrants)
+      : formatSkillRecoveryUnactivatedNotice(skillEntry.name);
+  }
+  return rememberSkillResult(
+    session,
+    catalog,
+    callId,
+    args as Record<string, unknown>,
+    origin,
+    revision,
+    convertToFunctionResponse('skill', callId, [{ text }]),
+  );
 }
 
 /**
@@ -1346,7 +1685,7 @@ export async function settleCancelledAgentWaitRuns(input: {
       HOSTED_AGENT_WAIT_ABANDONED_TEXT,
     );
     if (!journaled.has(run.functionCallId))
-      await input.managed.sink.write({
+      await writeRecoveryRecord(input.managed, {
         uuid: randomUUID(),
         parentUuid: run.modelMessageId,
         sessionId: input.sessionId,
@@ -1433,19 +1772,30 @@ export async function fillParkedRoundAgentGaps(input: {
     input.promptId,
     projected,
   );
+  const recoveredTasks = new Map<string, string>();
   const writeFold = async (parts: Part[]): Promise<void> => {
-    await input.managed.sink.write({
-      uuid: randomUUID(),
-      parentUuid: assistant.uuid,
-      sessionId: input.sessionId,
-      timestamp: new Date().toISOString(),
-      type: 'tool_result',
-      cwd: input.cwd,
-      version: 'hosted-harness/1',
-      model: 'recovered',
-      daemonPromptId: input.promptId,
-      message: { role: 'user', parts },
-    });
+    await writeRecoveryRecord(
+      input.managed,
+      {
+        uuid: randomUUID(),
+        parentUuid: assistant.uuid,
+        sessionId: input.sessionId,
+        timestamp: new Date().toISOString(),
+        type: 'tool_result',
+        cwd: input.cwd,
+        version: 'hosted-harness/1',
+        model: 'recovered',
+        daemonPromptId: input.promptId,
+        message: { role: 'user', parts },
+      },
+      parts
+        .map((part) =>
+          part.functionResponse?.id
+            ? recoveredTasks.get(part.functionResponse.id)
+            : undefined,
+        )
+        .find((id) => id !== undefined),
+    );
   };
   // The fit predicate measures exactly this record shape (a uuid is always
   // 36 chars; the assistant parent is always 36; the timestamp is one ISO
@@ -1490,6 +1840,13 @@ export async function fillParkedRoundAgentGaps(input: {
     // The journaled set gates only the fold, never the replay-safe marks —
     // both sibling arms in this diff document and follow the same rule.
     const foldOwed = !journaled.has(callId);
+    if (isHostedMemoryTool(name)) {
+      if (foldOwed) {
+        await writeFold(unconfirmedMemoryResponse(name, callId));
+        filled += 1;
+      }
+      continue;
+    }
     if (name === 'skill' && input.skills) {
       if (foldOwed) {
         await writeFold(skillResponses.get(callId)!);
@@ -1555,6 +1912,15 @@ export async function fillParkedRoundAgentGaps(input: {
       children === undefined
         ? undefined
         : children.record(hostedChildRunIdFor(input.promptId, callId));
+    if (admitted)
+      recoveredTasks.set(
+        callId,
+        managedChildTaskId(
+          input.sessionId,
+          admitted.run.executionCallId ??
+            hostedChildRunIdFor(input.promptId, callId),
+        ),
+      );
     if (children === undefined || admitted === undefined) {
       if (foldOwed) {
         await writeFold(
@@ -1744,7 +2110,7 @@ export async function settleCancelledCommandWaitRuns(input: {
   for (const run of input.runs) {
     const parts = await sessionCommandJournalAnswer(input.commands, run);
     if (!journaled.has(run.functionCallId))
-      await input.managed.sink.write({
+      await writeRecoveryRecord(input.managed, {
         uuid: randomUUID(),
         parentUuid: run.modelMessageId,
         sessionId: input.sessionId,
@@ -1830,7 +2196,7 @@ export async function fillParkedRoundCommandGaps(input: {
         throw new HostedChildLedgerRecoveryRequiredError(
           'Child run ledger is unavailable; the gap cannot be proven never-started.',
         );
-      await input.managed.sink.write({
+      await writeRecoveryRecord(input.managed, {
         uuid: randomUUID(),
         parentUuid: assistant.uuid,
         sessionId: input.sessionId,
@@ -1867,7 +2233,9 @@ export async function fillParkedRoundCommandGaps(input: {
           )
         : undefined;
     let parts: Part[] | undefined;
-    if (sent !== undefined) {
+    if (isHostedMemoryTool(name)) {
+      parts = unconfirmedMemoryResponse(name, callId);
+    } else if (sent !== undefined) {
       parts = convertToFunctionResponse(name, callId, [{ text: sent }]);
     } else {
       parts = convertToFunctionErrorResponse(
@@ -1882,7 +2250,7 @@ export async function fillParkedRoundCommandGaps(input: {
       );
     }
     if (foldOwed) {
-      await input.managed.sink.write({
+      await writeRecoveryRecord(input.managed, {
         uuid: randomUUID(),
         parentUuid: assistant.uuid,
         sessionId: input.sessionId,
@@ -2045,7 +2413,7 @@ async function settleJournalOnlyInterruptedTurn(input: {
   // channel wake settle stamps (F5), so the input settles and — with
   // the park at a model-start phase — the checkpoint hands the Session
   // over to its next Turn in the same commit.
-  await input.session.sink.write({
+  await writeRecoveryRecord(input.session, {
     uuid: randomUUID(),
     parentUuid: null,
     sessionId: input.sessionId,
@@ -2195,6 +2563,7 @@ export async function settleInterruptedTurnRuntime(input: {
         cwd: input.cwd,
         promptId: input.promptId,
         unobserved: stopped.unobserved,
+        settledResults: stopped.settledResults,
         broker,
         shell: input.shell,
       });
@@ -2654,6 +3023,7 @@ export async function recoverHostedRuntimeTurn(input: {
     { state: HostedRuntimeRecoveryExecutionState } | undefined
   >();
   let acquiredRuntime = false;
+  let runtimeLostRefusal: unknown;
   if (passive && items.length > 0) {
     // A replacement Broker answers status, cancel and release only for a
     // Runtime Session it has adopted, so the cancellation path re-attaches
@@ -2669,13 +3039,43 @@ export async function recoverHostedRuntimeTurn(input: {
     // The continuation takeover keeps its #13083 handback discipline for
     // now — whether the same wedge reasoning applies there is a recorded
     // follow-up, not settled by this change.
-    await broker.acquire();
-    acquiredRuntime = true;
-    input.onPassiveRuntimeAcquired?.(broker.runtimeSessionId);
+    try {
+      await broker.acquire();
+      acquiredRuntime = true;
+      input.onPassiveRuntimeAcquired?.(broker.runtimeSessionId);
+    } catch (cause) {
+      if (!isRuntimeLostRefusal(cause)) throw cause;
+      // #17542: an out-of-band termination left the generation LOST with loss
+      // evidence but no writer-stop proof, so the Broker provisions no
+      // replacement and refuses the adopt. Its executions may still be
+      // terminally abandoned, and the status route answers those from the
+      // durable ledger without a live Session. Defer to the per-execution read
+      // below: only an all-abandoned park may settle over this refusal.
+      runtimeLostRefusal = cause;
+    }
+  }
+  // The lost tolerance exists only to read an all-abandoned pending park. With
+  // no in-progress execution there is no abandoned fence to prove, so the
+  // refusal stands and the load parks exactly as it did before the tolerance.
+  if (runtimeLostRefusal !== undefined && pending.length === 0) {
+    throw runtimeLostRefusal;
   }
   if (pending.length > 0) {
     if (passive) {
       for (const item of pending) {
+        if (runtimeLostRefusal !== undefined) {
+          // No live Session may be adopted: read the durable record alone,
+          // without asking the dead Runtime. Only a terminal abandoned fence
+          // proves the execution stopped without a witness; any other state
+          // (or a read that cannot answer) keeps the lost refusal so the load
+          // parks rather than settling over a writer that may still be live.
+          const status = await broker
+            .status(item.executionCallId)
+            .catch(() => undefined);
+          if (status?.state !== 'abandoned') throw runtimeLostRefusal;
+          states.set(item.executionCallId, { state: 'abandoned' });
+          continue;
+        }
         // The record may be UNKNOWN only because the dead owner never
         // reported: ask the original Runtime once instead of reading a state
         // nobody refreshes. A settled answer becomes observable, a terminal
@@ -2758,70 +3158,25 @@ export async function recoverHostedRuntimeTurn(input: {
               throw cause;
             });
           if (result === undefined) continue;
-          let parts = toolResultParts(item, result);
-          let outcome = outcomeBytes(item, parts);
-          let record: ChatRecord = {
-            uuid: randomUUID(),
-            parentUuid: item.modelMessageId,
-            sessionId: input.sessionId,
-            timestamp: new Date().toISOString(),
-            type: 'tool_result',
-            cwd: input.cwd,
-            version: 'hosted-harness/1',
-            daemonPromptId: promptId,
-            message: { role: 'user', parts },
-          };
-          const fits = (candidate: Part[]) =>
-            outcomeBytes(item, candidate).byteLength <=
-              HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes &&
-            Buffer.byteLength(
-              JSON.stringify({
-                ...record,
-                message: { role: 'user', parts: candidate },
-              }),
-            ) <= HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes;
-          if (item.toolName === 'glob' && !fits(parts)) {
-            const truncated = truncateHostedGlobResponse(parts, fits);
-            if (truncated) {
-              parts = truncated;
-              outcome = outcomeBytes(item, parts);
-              record = { ...record, message: { role: 'user', parts } };
-            }
-          }
-          if (!fits(parts)) {
-            // Mirror the live turn's durable ceiling: keep the settled outcome
-            // but omit an oversized body rather than replaying the execution.
-            const omitted = convertToFunctionErrorResponse(
-              item.toolName,
-              item.functionCallId,
-              [],
-              `Tool execution settled as ${result.executionStatus}, but its output exceeds the ${HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes}-byte durable Session limit and was omitted.` +
-                (item.toolName === 'read_file'
-                  ? ' Request a smaller offset/limit range.'
-                  : ''),
-            );
-            const omittedResponse = omitted[0]?.functionResponse;
-            if (!omittedResponse || omitted.length !== 1)
-              throw new Error('Runtime result cannot be represented durably.');
-            omittedResponse.response = {
-              ...omittedResponse.response,
-              executionStatus: result.executionStatus,
-              outputOmitted: true,
-            };
-            parts.length = 0;
-            parts.push(...omitted);
-            outcome = outcomeBytes(item, parts);
-            record = {
-              ...record,
-              message: { role: 'user', parts },
-            };
-          }
+          const { record, outcome } = await settledToolRecord(
+            input,
+            item,
+            result,
+            broker,
+          );
           const outcomeRef = await session.resources.publish(
             'managed-tool-outcome',
             outcome,
           );
+          await recordManagedToolMeasurements(
+            session,
+            item.executionCallId,
+            outcomeRef,
+            broker.toolMeasurements(item.executionCallId),
+          );
+          broker.releaseToolMeasurements(item.executionCallId);
           if (!journaled.has(item.functionCallId)) {
-            await session.sink.write(record);
+            await writeRecoveryRecord(session, record);
           }
           await harness.resolveAwaitRuntime(item.executionCallId, outcomeRef);
           states.set(item.executionCallId, { state: 'settled' });

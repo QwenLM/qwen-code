@@ -8,6 +8,71 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  user: 'user',
+  assistant: 'assistant',
+  thinking: 'thinking',
+  task: 'task',
+  compaction: 'compaction',
+  info: 'info',
+  warning: 'warning',
+  retry: 'retry',
+  'stop-hook': 'stop-hook',
+  'away-recap': 'away-recap',
+  'user-shell': 'user-shell',
+  advisor: 'advisor',
+  'arena-agent': 'arena-agent',
+  'arena-session': 'arena-session',
+  goal: 'goal',
+  'Protected input': 'Protected input',
+  'Focused input. Cursor: {{position}}': 'Focused input. Cursor: {{position}}',
+  'Unfocused input.': 'Unfocused input.',
+  'Focused Prompt: {{value}}': 'Focused Prompt: {{value}}',
+  'Prompt: {{value}}': 'Prompt: {{value}}',
+  'Focused Input: {{value}}': 'Focused Input: {{value}}',
+  'Input: {{value}}': 'Input: {{value}}',
+  'Placeholder: {{value}}': 'Placeholder: {{value}}',
+  'Cursor: {{position}}': 'Cursor: {{position}}',
+  'Selected {{value}}': 'Selected {{value}}',
+  'Disabled {{value}}': 'Disabled {{value}}',
+  'Focused Toggle on: {{value}}': 'Focused Toggle on: {{value}}',
+  'Focused Toggle off: {{value}}': 'Focused Toggle off: {{value}}',
+  'Toggle on: {{value}}': 'Toggle on: {{value}}',
+  'Toggle off: {{value}}': 'Toggle off: {{value}}',
+  'Conversation cleared.': 'Conversation cleared.',
+  '{{role}}: {{value}}': '{{role}}: {{value}}',
+  'Revision {{value}}': 'Revision {{value}}',
+  Dialog: 'Dialog',
+  'Dialog closed. Focus: prompt.': 'Dialog closed. Focus: prompt.',
+  'Dialog closed.': 'Dialog closed.',
+  'Waiting for confirmation': 'Waiting for confirmation',
+  'Working. Escape to cancel.': 'Working. Escape to cancel.',
+  'History items {{start}}-{{end}} of {{total}}':
+    'History items {{start}}-{{end}} of {{total}}',
+  'Worktree: {{value}}': 'Worktree: {{value}}',
+  'Workflow mode: on': 'Workflow mode: on',
+  'Workflow mode: on (unavailable)': 'Workflow mode: on (unavailable)',
+  'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.':
+    'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.',
+  "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
+    "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.",
+  "You've used up your weekly credits.{{reset}} Please try again after the reset.":
+    "You've used up your weekly credits.{{reset}} Please try again after the reset.",
+  "You've used up your credits.{{reset}} Please try again after the reset.":
+    "You've used up your credits.{{reset}} Please try again after the reset.",
+  ' Your credits are expected to reset in {{time}}.':
+    ' Your credits are expected to reset in {{time}}.',
+  '{{days}} and {{hours}}': '{{days}} and {{hours}}',
+  '1 day': '1 day',
+  '{{count}} days': '{{count}} days',
+  '1 hour': '1 hour',
+  '{{count}} hours': '{{count}} hours',
+  Retry: 'Retry',
+  'Connecting…': 'Connecting…',
+  'Loading models from provider…': 'Loading models from provider…',
+  'Could not list models. Enter model IDs manually.':
+    'Could not list models. Enter model IDs manually.',
+  'Recommended models · provider list unavailable, showing built-ins':
+    'Recommended models · provider list unavailable, showing built-ins',
   'Generated UI': 'Generated UI',
   'Enable bundled Generated UI in supported local sessions. Restart the owning session to apply changes.':
     'Enable bundled Generated UI in supported local sessions. Restart the owning session to apply changes.',
@@ -207,6 +272,7 @@ export default {
   'toolDisplayName.RecordSource': 'toolDisplayName.RecordSource',
   'toolDisplayName.ReportFindings': 'toolDisplayName.ReportFindings',
   'toolDisplayName.DisplayImage': 'toolDisplayName.DisplayImage',
+  'toolDisplayName.PruneToolResult': 'toolDisplayName.PruneToolResult',
   'toolDisplayName.Skill': 'toolDisplayName.Skill',
   'toolDisplayName.EnterPlanMode': 'toolDisplayName.EnterPlanMode',
   'toolDisplayName.ExitPlanMode': 'toolDisplayName.ExitPlanMode',
@@ -215,12 +281,17 @@ export default {
   'toolDisplayName.ListFiles': 'toolDisplayName.ListFiles',
   'toolDisplayName.Lsp': 'toolDisplayName.Lsp',
   'toolDisplayName.AskUserQuestion': 'toolDisplayName.AskUserQuestion',
+  'toolDisplayName.AskUserQuestionAsync':
+    'toolDisplayName.AskUserQuestionAsync',
+  'toolDisplayName.WaitForUserInput': 'toolDisplayName.WaitForUserInput',
   'toolDisplayName.CronCreate': 'toolDisplayName.CronCreate',
   'toolDisplayName.CronList': 'toolDisplayName.CronList',
   'toolDisplayName.CronDelete': 'toolDisplayName.CronDelete',
   'toolDisplayName.AutofixPr': 'toolDisplayName.AutofixPr',
   'toolDisplayName.LoopWakeup': 'toolDisplayName.LoopWakeup',
   'toolDisplayName.CreateSubSession': 'toolDisplayName.CreateSubSession',
+  'toolDisplayName.ListSubSessions': 'toolDisplayName.ListSubSessions',
+  'toolDisplayName.WaitSubSessions': 'toolDisplayName.WaitSubSessions',
   'toolDisplayName.ListAgents': 'toolDisplayName.ListAgents',
   'toolDisplayName.TaskCreate': 'toolDisplayName.TaskCreate',
   'toolDisplayName.TaskUpdate': 'toolDisplayName.TaskUpdate',
@@ -353,6 +424,7 @@ export default {
   Auth: 'Auth',
   Model: 'Model',
   'Fast Model': 'Fast Model',
+  'Agent Loop': 'Agent Loop',
   Sandbox: 'Sandbox',
   'Session ID': 'Session ID',
   'Base URL': 'Base URL',
@@ -371,6 +443,8 @@ export default {
     'Open the skills panel (browse, search, toggle, pick).',
   'Move this session to a new working directory':
     'Move this session to a new working directory',
+  'Wait for background agents to finish or stop them in /tasks before changing directories.':
+    'Wait for background agents to finish or stop them in /tasks before changing directories.',
   // SkillsManagerDialog (the panel `/skills` opens)
   'Manage Skills': 'Manage Skills',
   'Skills configuration saved.': 'Skills configuration saved.',
@@ -712,6 +786,9 @@ export default {
   'Stopped because': 'Stopped because',
   'Version:': 'Version:',
   'Status:': 'Status:',
+  'Key:': 'Key:',
+  'Mute:': 'Mute:',
+  'Health:': 'Health:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Are you sure you want to uninstall extension "{{name}}"?',
   'This action cannot be undone.': 'This action cannot be undone.',
@@ -730,8 +807,12 @@ export default {
   'disabled (not approved)': 'disabled (not approved)',
   'disabled (rejected)': 'disabled (rejected)',
   'disabled (folder not trusted)': 'disabled (folder not trusted)',
+  'disabled (persistently disabled in settings)':
+    'disabled (persistently disabled in settings)',
   'disabled (turned off for this session)':
     'disabled (turned off for this session)',
+  'disabled (auto-muted after repeated failures)':
+    'disabled (auto-muted after repeated failures)',
   'View Details': 'View Details',
   'Update failed:': 'Update failed:',
   'Updating {{name}}...': 'Updating {{name}}...',
@@ -761,10 +842,15 @@ export default {
   // ============================================================================
   // Settings Labels
   // ============================================================================
-  'Code Mode Only (Experimental)': 'Code Mode Only (Experimental)',
+  'Tool Mode': 'Tool Mode',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.',
+  Direct: 'Direct',
+  'Code Mode': 'Code Mode',
+  'Persistent REPL': 'Persistent REPL',
   'Mods (Experimental)': 'Mods (Experimental)',
-  'Enable experimental Mods from enabled extensions in trusted local terminal and headless sessions. Restart required.':
-    'Enable experimental Mods from enabled extensions in trusted local terminal and headless sessions. Restart required.',
+  'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
+    'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.',
   'Vim Mode': 'Vim Mode',
   'Attribution: commit': 'Attribution: commit',
   'Terminal Bell Notification': 'Terminal Bell Notification',
@@ -775,6 +861,7 @@ export default {
   'Debug Keystroke Logging': 'Debug Keystroke Logging',
   'Language: UI': 'Language: UI',
   'Language: Model': 'Language: Model',
+  'Language: Display Translation': 'Language: Display Translation',
   'Output Format': 'Output Format',
   'Hide Window Title': 'Hide Window Title',
   'Show Status in Title': 'Show Status in Title',
@@ -794,7 +881,6 @@ export default {
   'Screen Reader Mode': 'Screen Reader Mode',
   'Max Session Turns': 'Max Session Turns',
   'Skip Next Speaker Check': 'Skip Next Speaker Check',
-  'Skip Loop Detection': 'Skip Loop Detection',
   'Skip Startup Context': 'Skip Startup Context',
   'Enable OpenAI Logging': 'Enable OpenAI Logging',
   'OpenAI Logging Directory': 'OpenAI Logging Directory',
@@ -1053,6 +1139,7 @@ export default {
     'Extension "{{name}}" has no settings to configure.',
   'Settings for "{{name}}":': 'Settings for "{{name}}":',
   '(workspace)': '(workspace)',
+  '(workspace default)': '(workspace default)',
   '(user)': '(user)',
   '[not set]': '[not set]',
   '[value stored in keychain]': '[value stored in keychain]',
@@ -1117,8 +1204,11 @@ export default {
   // ============================================================================
   'Manage Qwen Code hooks': 'Manage Qwen Code hooks',
   'List all configured hooks': 'List all configured hooks',
+  'No hooks were loaded.': 'No hooks were loaded.',
+  'skipped (invalid args)': 'skipped (invalid args)',
   // Hooks - Dialog
   Hooks: 'Hooks',
+  'A hook stopped the turn: {{reason}}': 'A hook stopped the turn: {{reason}}',
   'Loading hooks...': 'Loading hooks...',
   'Error loading hooks:': 'Error loading hooks:',
   'Press Escape to close': 'Press Escape to close',
@@ -1131,8 +1221,6 @@ export default {
   'No hook events found.': 'No hook events found.',
   '{{count}} hook configured': '{{count}} hook configured',
   '{{count}} hooks configured': '{{count}} hooks configured',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Reopen this menu to reload hook definitions.',
   'Hook controls and HTTP security settings require a restart.':
@@ -1412,6 +1500,26 @@ export default {
     'Usage: /forget <memory text to remove>',
   'No managed auto-memory entries matched: {{query}}':
     'No managed auto-memory entries matched: {{query}}',
+  'Bind a GitHub pull request to this session':
+    'Bind a GitHub pull request to this session',
+  'Usage: /pr <number | url>': 'Usage: /pr <number | url>',
+  'No PRs bound to this session.': 'No PRs bound to this session.',
+  'Bound PRs: {{list}}': 'Bound PRs: {{list}}',
+  'Invalid PR reference. Usage: /pr <number | url>':
+    'Invalid PR reference. Usage: /pr <number | url>',
+  'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
+    'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
+  'Bound PR #{{number}} to this session: {{url}}':
+    'Bound PR #{{number}} to this session: {{url}}',
+  'PR #{{number}} is already bound to this session: {{url}}':
+    'PR #{{number}} is already bound to this session: {{url}}',
+  'Failed to bind PR #{{number}}.': 'Failed to bind PR #{{number}}.',
+  'Failed to bind PR #{{number}}: {{message}}':
+    'Failed to bind PR #{{number}}: {{message}}',
+  'Could not read the PR bindings for this session.':
+    'Could not read the PR bindings for this session.',
+  'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
+    'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
   'Consolidate managed auto-memory topic files.':
     'Consolidate managed auto-memory topic files.',
   'Import MCP servers from Claude configs':
@@ -1614,6 +1722,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.',
   'Voice Model': 'Voice Model',
+  'No voice detected. Please start speaking':
+    'No voice detected. Please start speaking',
   'Selected compaction model is unavailable.':
     'Selected compaction model is unavailable.',
   'Selected voice model is unavailable.':
@@ -1699,6 +1809,8 @@ export default {
     'Could not compress chat history because the compression summary was truncated.',
   'Could not compress chat history due to an API error.':
     'Could not compress chat history due to an API error.',
+  'Could not compress chat history because it is too large for the context window.':
+    'Could not compress chat history because it is too large for the context window.',
   // ============================================================================
   // Commands - Directory
   // ============================================================================
@@ -1817,6 +1929,51 @@ export default {
     'Browser-based authentication with third-party providers (e.g. OpenRouter, ModelScope)',
   'Authentication is enforced to be {{enforcedType}}, but you are currently using {{currentType}}.':
     'Authentication is enforced to be {{enforcedType}}, but you are currently using {{currentType}}.',
+  'Qwen Subscription': 'Qwen Subscription',
+  'Qwen Account with Subscription': 'Qwen Account with Subscription',
+  'Unlock Qwen Code + Agent with Plus/Pro Plan at chat.qwen.ai':
+    'Unlock Qwen Code + Agent with Plus/Pro Plan at chat.qwen.ai',
+  'Opening chat.qwen.ai in your browser… Sign in there to connect Qwen Code.':
+    'Opening chat.qwen.ai in your browser… Sign in there to connect Qwen Code.',
+  "If the browser didn't open, visit:": "If the browser didn't open, visit:",
+  'Waiting for sign-in…': 'Waiting for sign-in…',
+  'c to copy link · Esc to cancel': 'c to copy link · Esc to cancel',
+  'Authentication timed out. Please try again or select a different authentication method.':
+    'Authentication timed out. Please try again or select a different authentication method.',
+  'Signed in as {{email}}': 'Signed in as {{email}}',
+  'Signed in successfully · {{email}}': 'Signed in successfully · {{email}}',
+  'Current plan: Qwen {{plan}}. Qwen Code is ready.':
+    'Current plan: Qwen {{plan}}. Qwen Code is ready.',
+  'Model: {{model}}. Run /upgrade to upgrade your plan, /usage to view usage, /model to switch models, or /effort to change reasoning effort.':
+    'Model: {{model}}. Run /upgrade to upgrade your plan, /usage to view usage, /model to switch models, or /effort to change reasoning effort.',
+  'Common commands: /usage   /upgrade   /model   /effort   /status   /logout':
+    'Common commands: /usage   /upgrade   /model   /effort   /status   /logout',
+  'Signed in as {{email}} (Qwen {{plan}})':
+    'Signed in as {{email}} (Qwen {{plan}})',
+  'Qwen {{plan}} is active · usage is included with your plan':
+    'Qwen {{plan}} is active · usage is included with your plan',
+  'Model: {{model}}': 'Model: {{model}}',
+  'Qwen Code is included with Qwen Plus and Pro':
+    'Qwen Code is included with Qwen Plus and Pro',
+  "You're signed in with a {{plan}} account, which doesn't include Qwen Code. Choose Plus or Pro in your browser; this terminal continues automatically after you subscribe.":
+    "You're signed in with a {{plan}} account, which doesn't include Qwen Code. Choose Plus or Pro in your browser; this terminal continues automatically after you subscribe.",
+  'Waiting for your subscription to become active…':
+    'Waiting for your subscription to become active…',
+  'Your Qwen session has expired. Run /auth to sign in again.':
+    'Your Qwen session has expired. Run /auth to sign in again.',
+  'Your login credentials are no longer valid. Run /auth to sign in again.':
+    'Your login credentials are no longer valid. Run /auth to sign in again.',
+  'Checking your subscription…': 'Checking your subscription…',
+  'Retry Connection': 'Retry Connection',
+  'View Plans': 'View Plans',
+  'Opens the Qwen Code plans page in your browser':
+    'Opens the Qwen Code plans page in your browser',
+  'Switch Provider': 'Switch Provider',
+  'Use another account': 'Use another account',
+  'Choose another model provider': 'Choose another model provider',
+  'Sign out': 'Sign out',
+  'Enter to select, ↑↓ to navigate · Esc to close':
+    'Enter to select, ↑↓ to navigate · Esc to close',
   'Qwen OAuth Authentication': 'Qwen OAuth Authentication',
   'Please visit this URL to authorize:': 'Please visit this URL to authorize:',
   'Waiting for authorization': 'Waiting for authorization',
@@ -1828,10 +1985,6 @@ export default {
     'Press any key to return to authentication type selection.',
   'Waiting for Qwen OAuth authentication...':
     'Waiting for Qwen OAuth authentication...',
-  'Authentication timed out. Please try again.':
-    'Authentication timed out. Please try again.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'Waiting for auth... (Press ESC or CTRL+C to cancel)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1873,6 +2026,18 @@ export default {
     'Current voice model: {{voiceModel}}\nUse "/model --voice <model-id>" to set voice model.',
   'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.':
     'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.',
+  'Set the vision bridge timeout in seconds (use with --vision)':
+    'Set the vision bridge timeout in seconds (use with --vision)',
+  '--timeout can only be used with --vision.':
+    '--timeout can only be used with --vision.',
+  'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.':
+    'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.',
+  'Vision bridge timeout: {{timeout}}': 'Vision bridge timeout: {{timeout}}',
+  'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.':
+    'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.',
+  'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.':
+    'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.',
+  '{{timeout}} (default)': '{{timeout}} (default)',
   'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.':
     'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.',
   "Voice model '{{modelName}}' is ambiguous. Configure a unique model id before using /model --voice.":
@@ -2079,6 +2244,7 @@ export default {
   Reqs: 'Reqs',
   'Input Tokens': 'Input Tokens',
   'Output Tokens': 'Output Tokens',
+  'Output (incl. Reasoning)': 'Output (incl. Reasoning)',
   'Savings Highlight:': 'Savings Highlight:',
   'of input tokens were served from the cache, reducing costs.':
     'of input tokens were served from the cache, reducing costs.',
@@ -2196,135 +2362,6 @@ export default {
   // ============================================================================
   // Loading Phrases
   // ============================================================================
-  WITTY_LOADING_PHRASES: [
-    "I'm Feeling Lucky",
-    'Shipping awesomeness... ',
-    'Painting the serifs back on...',
-    'Navigating the slime mold...',
-    'Consulting the digital spirits...',
-    'Reticulating splines...',
-    'Warming up the AI hamsters...',
-    'Asking the magic conch shell...',
-    'Generating witty retort...',
-    'Polishing the algorithms...',
-    "Don't rush perfection (or my code)...",
-    'Brewing fresh bytes...',
-    'Counting electrons...',
-    'Engaging cognitive processors...',
-    'Checking for syntax errors in the universe...',
-    'One moment, optimizing humor...',
-    'Shuffling punchlines...',
-    'Untangling neural nets...',
-    'Compiling brilliance...',
-    'Loading wit.exe...',
-    'Summoning the cloud of wisdom...',
-    'Preparing a witty response...',
-    "Just a sec, I'm debugging reality...",
-    'Confuzzling the options...',
-    'Tuning the cosmic frequencies...',
-    'Crafting a response worthy of your patience...',
-    'Compiling the 1s and 0s...',
-    'Resolving dependencies... and existential crises...',
-    'Defragmenting memories... both RAM and personal...',
-    'Rebooting the humor module...',
-    'Caching the essentials (mostly cat memes)...',
-    'Optimizing for ludicrous speed',
-    "Swapping bits... don't tell the bytes...",
-    'Garbage collecting... be right back...',
-    'Assembling the interwebs...',
-    'Converting coffee into code...',
-    'Updating the syntax for reality...',
-    'Rewiring the synapses...',
-    'Looking for a misplaced semicolon...',
-    "Greasin' the cogs of the machine...",
-    'Pre-heating the servers...',
-    'Calibrating the flux capacitor...',
-    'Engaging the improbability drive...',
-    'Channeling the Force...',
-    'Aligning the stars for optimal response...',
-    'So say we all...',
-    'Loading the next great idea...',
-    "Just a moment, I'm in the zone...",
-    'Preparing to dazzle you with brilliance...',
-    "Just a tick, I'm polishing my wit...",
-    "Hold tight, I'm crafting a masterpiece...",
-    "Just a jiffy, I'm debugging the universe...",
-    "Just a moment, I'm aligning the pixels...",
-    "Just a sec, I'm optimizing the humor...",
-    "Just a moment, I'm tuning the algorithms...",
-    'Warp speed engaged...',
-    'Mining for more Dilithium crystals...',
-    "Don't panic...",
-    'Following the white rabbit...',
-    'The truth is in here... somewhere...',
-    'Blowing on the cartridge...',
-    'Loading... Do a barrel roll!',
-    'Waiting for the respawn...',
-    'Finishing the Kessel Run in less than 12 parsecs...',
-    "The cake is not a lie, it's just still loading...",
-    'Fiddling with the character creation screen...',
-    "Just a moment, I'm finding the right meme...",
-    "Pressing 'A' to continue...",
-    'Herding digital cats...',
-    'Polishing the pixels...',
-    'Finding a suitable loading screen pun...',
-    'Distracting you with this witty phrase...',
-    'Almost there... probably...',
-    'Our hamsters are working as fast as they can...',
-    'Giving Cloudy a pat on the head...',
-    'Petting the cat...',
-    'Rickrolling my boss...',
-    'Never gonna give you up, never gonna let you down...',
-    'Slapping the bass...',
-    'Tasting the snozberries...',
-    "I'm going the distance, I'm going for speed...",
-    'Is this the real life? Is this just fantasy?...',
-    "I've got a good feeling about this...",
-    'Poking the bear...',
-    'Doing research on the latest memes...',
-    'Figuring out how to make this more witty...',
-    'Hmmm... let me think...',
-    'What do you call a fish with no eyes? A fsh...',
-    'Why did the computer go to therapy? It had too many bytes...',
-    "Why don't programmers like nature? It has too many bugs...",
-    'Why do programmers prefer dark mode? Because light attracts bugs...',
-    'Why did the developer go broke? Because they used up all their cache...',
-    "What can you do with a broken pencil? Nothing, it's pointless...",
-    'Applying percussive maintenance...',
-    'Searching for the correct USB orientation...',
-    'Ensuring the magic smoke stays inside the wires...',
-    'Trying to exit Vim...',
-    'Spinning up the hamster wheel...',
-    "That's not a bug, it's an undocumented feature...",
-    'Engage.',
-    "I'll be back... with an answer.",
-    'My other process is a TARDIS...',
-    'Communing with the machine spirit...',
-    'Letting the thoughts marinate...',
-    'Just remembered where I put my keys...',
-    'Pondering the orb...',
-    "I've seen things you people wouldn't believe... like a user who reads loading messages.",
-    'Initiating thoughtful gaze...',
-    "What's a computer's favorite snack? Microchips.",
-    "Why do Java developers wear glasses? Because they don't C#.",
-    'Charging the laser... pew pew!',
-    'Dividing by zero... just kidding!',
-    'Looking for an adult superviso... I mean, processing.',
-    'Making it go beep boop.',
-    'Buffering... because even AIs need a moment.',
-    'Entangling quantum particles for a faster response...',
-    'Polishing the chrome... on the algorithms.',
-    'Are you not entertained? (Working on it!)',
-    'Summoning the code gremlins... to help, of course.',
-    'Just waiting for the dial-up tone to finish...',
-    'Recalibrating the humor-o-meter.',
-    'My other loading screen is even funnier.',
-    "Pretty sure there's a cat walking on the keyboard somewhere...",
-    'Enhancing... Enhancing... Still loading.',
-    "It's not a bug, it's a feature... of this loading screen.",
-    'Have you tried turning it off and on again? (The loading screen, not me.)',
-    'Constructing additional pylons...',
-  ],
 
   // ============================================================================
   // Extension Settings Input
@@ -2481,6 +2518,8 @@ export default {
     'Run /context detail for per-item breakdown.',
   'Show context window usage breakdown. Use "/context detail" for per-item breakdown.':
     'Show context window usage breakdown. Use "/context detail" for per-item breakdown.',
+  'Save the context window for the current model.':
+    'Save the context window for the current model.',
   'body loaded': 'body loaded',
   memory: 'memory',
   '{{region}} configuration updated successfully.':
@@ -2495,9 +2534,16 @@ export default {
   Cancel: 'Cancel',
   'Your answers:': 'Your answers:',
   '(not answered)': '(not answered)',
+  '(Recommended)': '(Recommended)',
   'Ready to submit your answers?': 'Ready to submit your answers?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navigate | Enter: Select | Esc: Cancel',
   'Authenticate using Qwen OAuth': 'Authenticate using Qwen OAuth',
@@ -2652,6 +2698,8 @@ export default {
   'Advisor review failed: {{error}}': 'Advisor review failed: {{error}}',
   'No conversation context available for /advisor':
     'No conversation context available for /advisor',
+  'No conversation context available for /btw':
+    'No conversation context available for /btw',
   'Focus too long (max {{max}} chars)': 'Focus too long (max {{max}} chars)',
   'Another operation is in progress, wait for it to complete before running /advisor':
     'Another operation is in progress, wait for it to complete before running /advisor',
@@ -2814,6 +2862,8 @@ export default {
     'Unable to check for updates: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Update successful! The new version will be used on your next run.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'An update is already in progress. Restart Qwen Code when it finishes.',
   'Update downloaded. It will be applied after you exit this session.':
     'Update downloaded. It will be applied after you exit this session.',
   'Update failed: {{error}}': 'Update failed: {{error}}',
@@ -2969,4 +3019,167 @@ export default {
     'Review messages held from other Qwen Code sessions (accept | deny), and manage trusted controllers (controllers | revoke)',
   'Create a git commit with an AI-drafted message':
     'Create a git commit with an AI-drafted message',
+  'Could not request an authorization link. Please try signing in again.':
+    'Could not request an authorization link. Please try signing in again.',
+  'Could not complete authorization. Please try signing in again.':
+    'Could not complete authorization. Please try signing in again.',
+  'Could not read or save Qwen credentials. Check local file permissions and disk space.':
+    'Could not read or save Qwen credentials. Check local file permissions and disk space.',
+  'Could not refresh your Qwen session. Please try again.':
+    'Could not refresh your Qwen session. Please try again.',
+  'You are signed out locally, but the remote session could not be revoked.':
+    'You are signed out locally, but the remote session could not be revoked.',
+  'Could not remove local Qwen credentials. Check local file permissions.':
+    'Could not remove local Qwen credentials. Check local file permissions.',
+  'Authorization or access was denied.': 'Authorization or access was denied.',
+  'Too many requests. Please try again later.':
+    'Too many requests. Please try again later.',
+  'The network request failed or timed out.':
+    'The network request failed or timed out.',
+  'The service returned an invalid response.':
+    'The service returned an invalid response.',
+  'Model: {{model}} · Run /usage to see your plan usage':
+    'Model: {{model}} · Run /usage to see your plan usage',
+  'Type your request, or /usage': 'Type your request, or /usage',
+  'Try:': 'Try:',
+  'Open Qwen subscription plans': 'Open Qwen subscription plans',
+  'Could not open your browser. Visit {{url}}':
+    'Could not open your browser. Visit {{url}}',
+  'Qwen subscription plans: {{url}}': 'Qwen subscription plans: {{url}}',
+  'Sign out of your Qwen account': 'Sign out of your Qwen account',
+  'This connection does not require /logout. Use /auth to switch model providers.':
+    'This connection does not require /logout. Use /auth to switch model providers.',
+  'This command is only available with Qwen Subscription login. Use /auth to sign in to Qwen Subscription.':
+    'This command is only available with Qwen Subscription login. Use /auth to sign in to Qwen Subscription.',
+  'Wait for the current response to finish before signing out.':
+    'Wait for the current response to finish before signing out.',
+  'You are signed out, but the saved authentication selection could not be cleared.':
+    'You are signed out, but the saved authentication selection could not be cleared.',
+  'Signed out of Qwen. Use /auth to sign in with another account.':
+    'Signed out of Qwen. Use /auth to sign in with another account.',
+  'Tip: Run /usage to see your plan usage.':
+    'Tip: Run /usage to see your plan usage.',
+  'Copied to clipboard': 'Copied to clipboard',
+  'Copy failed': 'Copy failed',
+  '(API error: {{error}})': '(API error: {{error}})',
+  'API error': 'API error',
+  '{{reason}} · retrying in {{seconds}}s · attempt {{attempt}}/{{max}}':
+    '{{reason}} · retrying in {{seconds}}s · attempt {{attempt}}/{{max}}',
+  '←/→ browse earlier answers': '←/→ browse earlier answers',
+  'c copy': 'c copy',
+  'x clear history': 'x clear history',
+  'Tip: Use /btw to ask a quick side question without interrupting the current work':
+    'Tip: Use /btw to ask a quick side question without interrupting the current work',
+  '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
+    '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.',
+  'Settings could not be read; the previous hooks are still active.':
+    'Settings could not be read; the previous hooks are still active.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'Settings written to {{scope}} could not be reloaded.',
+  'Workspace settings are not active here; use --scope user.':
+    'Workspace settings are not active here; use --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'No {{event}} hooks are configured in {{scope}} settings.',
+  'The {{event}} definition no longer exists.':
+    'The {{event}} definition no longer exists.',
+  'Already disabled in user settings: {{key}}.':
+    'Already disabled in user settings: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'All {{count}} broken hook(s) are already disabled in user settings.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'No matching entry for {{key}} was found in hooks.disabled.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'The same hook is still defined in system settings and keeps running; that file is administrator-owned.',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" matches more than one hook: {{candidates}}',
+  'No hook matches "{{target}}".': 'No hook matches "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).',
+  'No hook problems found.': 'No hook problems found.',
+  'Disable: /hooks disable {{key}}': 'Disable: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Disable every broken hook: /hooks disable --broken',
+  'No broken hooks found.': 'No broken hooks found.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'Disabled {{count}} broken hook(s) in user settings.',
+  'A target is required, or use --broken or --all.':
+    'A target is required, or use --broken or --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    'Added {{key}} to hooks.disabled in user settings.',
+  'disableAllHooks set to false in user settings.':
+    'disableAllHooks set to false in user settings.',
+  'Another scope overrides disableAllHooks with false.':
+    'Another scope overrides disableAllHooks with false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks set to true in user settings.',
+  'Another scope still sets disableAllHooks: true.':
+    'Another scope still sets disableAllHooks: true.',
+  'A target is required, or use --all.': 'A target is required, or use --all.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Still disabled by hooks.disabled in: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'Failed to update hooks: {{error}}',
+  'Hook definitions reloaded.': 'Hook definitions reloaded.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Hooks were saved, but reloading failed: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Session hooks cannot be toggled: they are registered for this session only.',
+  'Hook enabled in {{scopes}} settings.':
+    'Hook enabled in {{scopes}} settings.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook disabled in {{scopes}} settings.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'Changed hooks.disabled in {{scopes}} settings.',
+  'All hooks are disabled by disableAllHooks.':
+    'All hooks are disabled by disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Workspace is untrusted: its hooks are listed but do not run.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'All hooks are still disabled by disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}': 'Failed to toggle hook: {{error}}',
+  'disabled (hooks.disabled)': 'disabled (hooks.disabled)',
+  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'Project hook settings are not available in this session.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Space or d to toggle · Enter to select · Esc to go back',
+  'Press Space or d to toggle this hook.':
+    'Press Space or d to toggle this hook.',
+  'Space or d to toggle · Esc to go back':
+    'Space or d to toggle · Esc to go back',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'To add or modify hooks, edit settings.json directly or ask Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
+  'advisory context only; use /permissions for enforced rules':
+    'advisory context only; use /permissions for enforced rules',
 };

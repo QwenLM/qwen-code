@@ -29,42 +29,55 @@ import {
   MESSAGING_SOCKET_ENV,
   MESSAGING_TOKEN_ENV,
 } from './env.js';
+import type {
+  ApprovalMode,
+  DropNotice,
+  HeldMessage,
+  InboundPolicy,
+  PeerAdmission,
+  PolicyScope,
+  PeerControlFrame,
+  PeerDeliveryStatus,
+  PeerDropReason,
+  PeerFrame,
+  PeerInbox,
+  PeerOrigin,
+  PeerUserFrame,
+  SettledPeerReceipt,
+} from '@qwen-code/qwen-code-core';
 import {
-  type ApprovalMode,
-  canonicalizeMsgId,
-  createDebugLogger,
-  drainSendPacer,
-  type DropNotice,
-  DropNoticeThrottle,
-  DropReceiptCoalescer,
-  forgetSendPacerMessages,
-  formatPeerDisplay,
-  formatPeerEnvelope,
-  getPeerControllerRegistryPath,
   InboundGate,
   MAX_HELD_MESSAGES,
-  PEER_ADMISSION_LIMITS,
-  type HeldMessage,
-  type InboundPolicy,
-  type PeerAdmission,
-  type PolicyScope,
-  type PeerControlFrame,
-  type PeerDeliveryStatus,
-  type PeerDropReason,
-  type PeerFrame,
-  type PeerInbox,
-  type PeerOrigin,
   peerSenderKey,
-  type PeerUserFrame,
+} from '@qwen-code/qwen-code-core/ipc/inbound-gate.js';
+import { PEER_ADMISSION_LIMITS } from '@qwen-code/qwen-code-core/ipc/peer-admission.js';
+import {
+  getPeerControllerRegistryPath,
   readPeerControllerRegistrySync,
+  resolveControllerToken,
+} from '@qwen-code/qwen-code-core/ipc/peer-controllers.js';
+import {
+  DropNoticeThrottle,
+  DropReceiptCoalescer,
+} from '@qwen-code/qwen-code-core/ipc/peer-drop-reports.js';
+import {
+  formatPeerDisplay,
+  formatPeerEnvelope,
+} from '@qwen-code/qwen-code-core/ipc/peer-envelope.js';
+import { canonicalizeMsgId } from '@qwen-code/qwen-code-core/ipc/peer-frames.js';
+import {
+  drainSendPacer,
+  forgetSendPacerMessages,
   refundSendPacerMessage,
   refundSendPacerToken,
-  resolveControllerToken,
-  sendDeliveryStatus,
-  type SettledPeerReceipt,
   settleSentPeerMessage,
-  startPeerInbox,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/ipc/peer-send.js';
+import {
+  MAX_CONCURRENT_SENDS,
+  sendDeliveryStatus,
+} from '@qwen-code/qwen-code-core/ipc/uds-client.js';
+import { startPeerInbox } from '@qwen-code/qwen-code-core/ipc/uds-inbox.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('PEER_MESSAGING');
 
@@ -204,6 +217,14 @@ export interface PeerMessagingOptions {
    * single-session process holds, and here it could mean any of several.
    */
   ownsSessionId?: (id: string) => boolean;
+  /** See `InboundGateOptions.presentsHolds`. */
+  presentsHolds?: boolean;
+  /**
+   * Where accepted messages go, installed before the socket binds. A host
+   * that knows this up front never buffers: a buffered message whose
+   * session had gone would block every message behind it.
+   */
+  submit?: PeerSubmitFn;
   socketPath?: string;
   /**
    * Overrides the generated inbox token. A test seam like `socketPath`:
@@ -363,6 +384,9 @@ export class PeerMessaging {
       ...(options.ownsSessionId
         ? { ownsSessionId: options.ownsSessionId }
         : {}),
+      ...(options.presentsHolds !== undefined
+        ? { presentsHolds: options.presentsHolds }
+        : {}),
       deliver: (frame, origin) => messaging.deliver(frame, origin),
       reportDropped: (frame, reason, origin) =>
         dropReceipts.note(frame, origin ?? { selfSent: false }, reason),
@@ -393,6 +417,7 @@ export class PeerMessaging {
     // nulls a later assignment would leave in place.
     messaging.getSessionId = options.getSessionId ?? null;
     messaging.ownsSessionId = options.ownsSessionId ?? null;
+    messaging.submitFn = options.submit ?? null;
     messaging.settleSentMessage =
       options.settleSentMessage ?? settleSentPeerMessage;
     messaging.reassertSessionRecord = options.reassertSessionRecord ?? null;
@@ -411,16 +436,18 @@ export class PeerMessaging {
     clearInheritedPeerMessagingEnv();
 
     // Two tokens for two audiences. The first is published in the registry
-    // record for peers; the second exists only in this process's
-    // environment, so presenting it proves descent from this session.
+    // record for peers; the second proves descent from a single session.
+    // A shared host cannot prove which session started a child.
     const ipcToken = options.ipcToken ?? randomBytes(32).toString('hex');
-    const childToken = options.childToken ?? randomBytes(32).toString('hex');
+    const childToken = options.ownsSessionId
+      ? undefined
+      : (options.childToken ?? randomBytes(32).toString('hex'));
     const inbox = await startPeerInbox({
       ...(options.socketPath !== undefined
         ? { socketPath: options.socketPath }
         : {}),
       requiredToken: ipcToken,
-      childToken,
+      ...(childToken !== undefined ? { childToken } : {}),
       // Read from disk per auth line rather than captured here: a grant
       // the user mints or revokes mid-session must take effect on the
       // next connection, with nothing to restart.
@@ -450,8 +477,10 @@ export class PeerMessaging {
     // way. Children get the child token, never the published one: what
     // makes a child's message recognizable as the session's own is that
     // nothing else ever holds this value.
-    process.env[MESSAGING_SOCKET_ENV] = inbox.socketPath;
-    process.env[MESSAGING_TOKEN_ENV] = childToken;
+    if (childToken !== undefined) {
+      process.env[MESSAGING_SOCKET_ENV] = inbox.socketPath;
+      process.env[MESSAGING_TOKEN_ENV] = childToken;
+    }
 
     return messaging;
   }
@@ -689,7 +718,7 @@ export class PeerMessaging {
     }
   }
 
-  async close(): Promise<void> {
+  async close(deliveries: readonly PeerQueuedDelivery[] = []): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     // The exit path gives this whole method one bounded slot, and three
@@ -703,7 +732,7 @@ export class PeerMessaging {
     //    the same slots.
     //  - the inbox closes next, so no new drop can be noted into a
     //    coalescer that is about to be flushed.
-    //  - `settleUnconsumed()` corrects receipts this session already sent
+    //  - The input queue corrections update receipts this host already sent
     //    as `delivered` for messages it never read. Those are the only
     //    ones that are actively *wrong* rather than merely missing, so
     //    they go before the drop receipts.
@@ -718,6 +747,7 @@ export class PeerMessaging {
     await this.inbox?.close();
     await shuttingDown;
     await this.settleUnconsumed();
+    await this.expireQueued(deliveries);
     // Same pair, same removal as the startup scrub — one writer for it.
     clearInheritedPeerMessagingEnv();
     await this.updateSessionRegistryIpcPath(undefined);
@@ -1027,6 +1057,45 @@ export class PeerMessaging {
         },
       ) ?? false
     );
+  }
+
+  /**
+   * Tell the senders of accepted messages that were still queued when
+   * their session went that nobody read them. For a host of several
+   * sessions, which names the messages rather than counting them: its
+   * queues drain independently, so `setQueuedPeerCount` cannot say which
+   * ones are left. Wait for send slots shared with other outbound frames.
+   */
+  async expireQueued(deliveries: readonly PeerQueuedDelivery[]): Promise<void> {
+    for (
+      let start = 0;
+      start < deliveries.length;
+      start += MAX_CONCURRENT_SENDS
+    ) {
+      await Promise.allSettled(
+        deliveries
+          .slice(start, start + MAX_CONCURRENT_SENDS)
+          .map((delivery) => {
+            if (delivery.admissionKey !== undefined) {
+              this.gate?.forgetAdmittedMessage(
+                delivery.admissionKey,
+                delivery.msgId,
+              );
+            }
+            if (!delivery.from) return undefined;
+            return sendDeliveryStatus(
+              delivery.from,
+              {
+                status: 'expired',
+                origMsgId: delivery.msgId,
+                from: this.inbox?.socketPath,
+              },
+              delivery.replyToken,
+              { waitForCapacity: true },
+            );
+          }),
+      );
+    }
   }
 
   /** Drop a queued frame if an in-process session swap invalidated its pin. */

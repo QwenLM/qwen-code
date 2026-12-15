@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { getSendWorkspace, parseSendCommand } from './sendCommand';
+
+describe('parseSendCommand', () => {
+  it('takes everything after the options as the message', () => {
+    expect(
+      parseSendCommand(
+        ' --workspace backend --session-id abc-1 check the build\nthen report',
+      ),
+    ).toEqual({
+      ok: true,
+      workspace: 'backend',
+      sessionId: 'abc-1',
+      message: 'check the build\nthen report',
+    });
+  });
+
+  it('starts a new session in the current workspace without options', () => {
+    expect(parseSendCommand(' hello there')).toEqual({
+      ok: true,
+      message: 'hello there',
+    });
+  });
+
+  it('keeps an option-like local workspace name as a value', () => {
+    expect(parseSendCommand('--workspace --workspace hello')).toEqual({
+      ok: true,
+      workspace: '--workspace',
+      message: 'hello',
+    });
+  });
+
+  it('reads quoted and = values', () => {
+    expect(
+      parseSendCommand(`--workspace "/work/my repo" --session-id=x1 go`),
+    ).toEqual({
+      ok: true,
+      workspace: '/work/my repo',
+      sessionId: 'x1',
+      message: 'go',
+    });
+  });
+
+  it('treats options after the message as message text', () => {
+    expect(parseSendCommand('fix --workspace and --daemon parsing')).toEqual({
+      ok: true,
+      message: 'fix --workspace and --daemon parsing',
+    });
+  });
+
+  it('reads a linked target without treating it as a local workspace', () => {
+    const args = '--workspace "/work/my repo" --daemon=peer --session-id=x1 go';
+    expect(parseSendCommand(args)).toEqual({
+      ok: true,
+      daemon: 'peer',
+      workspace: '/work/my repo',
+      sessionId: 'x1',
+      message: 'go',
+    });
+    expect(getSendWorkspace(args)).toBeNull();
+    expect(getSendWorkspace('--workspace a --daemon ')).toBeNull();
+  });
+
+  it.each([
+    ['--daemon peer go', '--workspace'],
+    ['--daemon peer --workspace --session-id id go', '--workspace'],
+    ['--daemon --workspace a go', '--daemon'],
+    ['--workspace --daemon peer go', '--workspace'],
+    ['--daemon="" --workspace a go', '--daemon'],
+    ['--session-id --daemon peer --workspace a go', '--session-id'],
+  ])('rejects a missing value in %s', (args, option) => {
+    expect(parseSendCommand(args)).toEqual({
+      ok: false,
+      error: 'missing-value',
+      option,
+    });
+  });
+
+  it('rejects two daemon options', () => {
+    expect(parseSendCommand('--daemon a --daemon b --workspace x go')).toEqual({
+      ok: false,
+      error: 'duplicate-option',
+      option: '--daemon',
+    });
+  });
+
+  it('refuses a missing message, value, or a repeated option', () => {
+    expect(parseSendCommand('--workspace backend')).toEqual({
+      ok: false,
+      error: 'missing-message',
+    });
+    expect(parseSendCommand('--session-id')).toEqual({
+      ok: false,
+      error: 'missing-value',
+      option: '--session-id',
+    });
+    expect(parseSendCommand('--workspace "/unterminated go')).toEqual({
+      ok: false,
+      error: 'missing-value',
+      option: '--workspace',
+    });
+    expect(parseSendCommand('--workspace a --workspace b go')).toEqual({
+      ok: false,
+      error: 'duplicate-option',
+      option: '--workspace',
+    });
+  });
+});
