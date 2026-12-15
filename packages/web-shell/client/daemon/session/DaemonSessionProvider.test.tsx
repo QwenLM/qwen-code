@@ -6490,68 +6490,77 @@ describe('DaemonSessionProvider', () => {
     ).toBe(false);
   });
 
-  it('preserves the Plan execution mode when prompt restart reuses metadata', async () => {
-    const turnComplete = createDeferred<void>();
-    const secondSubscriptionStarted = createDeferred<void>();
-    const turnEvents = createTurnCompleteEvents(turnComplete);
-    const events = vi.fn(async function* planEvents(
-      opts: { signal?: AbortSignal } = {},
-    ) {
-      if (events.mock.calls.length === 2) secondSubscriptionStarted.resolve();
-      yield* turnEvents(opts);
-    });
-    const session = createMockSession({
-      context: vi.fn(async () => ({
-        v: 1 as const,
-        sessionId: 'session-1',
-        workspaceCwd: '/mock-workspace',
-        state: {
-          modes: {
-            currentModeId: 'plan',
-            _meta: { planExecutionMode: 'yolo' },
+  it.each([false, true])(
+    'preserves Plan mode on prompt restart with initial metadata pending=%s',
+    async (pending) => {
+      const first = createDeferred<DaemonSessionContextStatus>();
+      const turnComplete = createDeferred<void>();
+      const restarted = createDeferred<void>();
+      const turnEvents = createTurnCompleteEvents(turnComplete);
+      const events = vi.fn(async function* planEvents(
+        opts: { signal?: AbortSignal } = {},
+      ) {
+        if (events.mock.calls.length === 2) restarted.resolve();
+        yield* turnEvents(opts);
+      });
+      const session = createMockSession({
+        context: vi.fn(async () => ({
+          v: 1 as const,
+          sessionId: 'session-1',
+          workspaceCwd: '/mock-workspace',
+          state: {
+            modes: {
+              currentModeId: 'plan',
+              _meta: { planExecutionMode: 'yolo' },
+            },
           },
-        },
-      })),
-      events,
-    });
-    sdkMocks.sessions.push(session);
-    let actions: DaemonUiSessionActions | undefined;
-    let connection: DaemonConnectionState | undefined;
+        })),
+        events,
+      });
+      if (pending)
+        vi.mocked(session.context).mockReturnValueOnce(first.promise);
+      sdkMocks.sessions.push(session);
+      let actions: DaemonUiSessionActions | undefined;
+      let connection: DaemonConnectionState | undefined;
 
-    function Harness() {
-      actions = useDaemonActions();
-      connection = useDaemonConnection();
-      return null;
-    }
+      function Harness() {
+        actions = useDaemonActions();
+        connection = useDaemonConnection();
+        return null;
+      }
 
-    await renderWithProvider(<Harness />, {
-      autoConnect: true,
-      restartEventStreamOnPrompt: true,
-    });
-    expect(connection).toMatchObject({
-      currentMode: 'plan',
-      planExecutionMode: 'yolo',
-    });
-    const contextCalls = vi.mocked(session.context).mock.calls.length;
-    let promptResult: Promise<unknown> | undefined;
-    await act(async () => {
-      promptResult = requireActions(actions).sendPrompt('execute the plan');
-      await secondSubscriptionStarted.promise;
-    });
-    const connectionAfterRestart = connection;
-    expect(events.mock.calls[1]?.[0]).toMatchObject({
-      sseConnectReason: 'prompt_restart',
-    });
-    expect(session.context).toHaveBeenCalledTimes(contextCalls);
-    turnComplete.resolve();
-    await act(async () => {
-      await expect(promptResult).resolves.toEqual({ stopReason: 'end_turn' });
-    });
-    expect(connectionAfterRestart).toMatchObject({
-      currentMode: 'plan',
-      planExecutionMode: 'yolo',
-    });
-  });
+      await renderWithProvider(<Harness />, {
+        autoConnect: true,
+        restartEventStreamOnPrompt: true,
+      });
+      expect(events).toHaveBeenCalledOnce();
+      const plan = { currentMode: 'plan', planExecutionMode: 'yolo' };
+      if (!pending) expect(connection).toMatchObject(plan);
+      let promptResult: Promise<unknown> | undefined;
+      await act(async () => {
+        promptResult = requireActions(actions).sendPrompt('execute the plan');
+        await restarted.promise;
+      });
+      expect(events.mock.calls[1]?.[0]).toMatchObject({
+        sseConnectReason: 'prompt_restart',
+      });
+      expect(session.context).toHaveBeenCalledTimes(pending ? 2 : 1);
+      expect(connection).toMatchObject(plan);
+      if (pending) {
+        await act(async () => {
+          first.resolve(sessionContextWithModels('session-1'));
+          await flushPromises();
+        });
+        expect(connection?.context?.state).toMatchObject({
+          modes: { currentModeId: 'plan' },
+        });
+      }
+      turnComplete.resolve();
+      await act(async () => {
+        await expect(promptResult).resolves.toEqual({ stopReason: 'end_turn' });
+      });
+    },
+  );
 
   it.each([
     ['rejected', 'default'],
@@ -16657,10 +16666,9 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
-  it('preserves hydrated Goal state when the event stream starts', async () => {
+  it('starts the event stream before Goal state finishes loading', async () => {
     sdkMocks.sessions.push(createMockSession({ sessionId: 'session-a' }));
     const goal = createDeferred<GoalStateResponse>();
-    const eventApplied = createDeferred<void>();
     sdkMocks.sessions.push(
       createMockSession({
         sessionId: 'session-b',
@@ -16671,16 +16679,7 @@ describe('DaemonSessionProvider', () => {
             type: 'git_branch_changed',
             data: { branch: 'feature' },
           };
-          eventApplied.resolve();
-          await new Promise<void>((resolve) => {
-            if (opts.signal?.aborted) {
-              resolve();
-              return;
-            }
-            opts.signal?.addEventListener('abort', () => resolve(), {
-              once: true,
-            });
-          });
+          yield* createIdleEvents()(opts);
         },
       }),
     );
@@ -16705,12 +16704,12 @@ describe('DaemonSessionProvider', () => {
       await flushPromises();
     });
     expect(connection?.goalState).toBeUndefined();
+    expect(connection?.gitBranch).toBe('feature');
 
     await act(async () => {
       goal.resolve({
         snapshot: { v: 2, goal: null, activity: 'idle' },
       });
-      await eventApplied.promise;
       await flushPromises();
     });
 
@@ -18249,16 +18248,15 @@ describe('DaemonSessionProvider', () => {
       }
       await renderWithProvider(<Harness />, { autoConnect: true });
       expect(connection?.models?.map((m) => m.id)).toEqual(['catalog-a0']);
-      const goal = createDeferred<GoalStateResponse>();
+      const olderContext = createDeferred<DaemonSessionContextStatus>();
       const subscribed = createDeferred<void>();
       const context = vi
         .fn()
-        .mockResolvedValueOnce(catalog('catalog-a'))
+        .mockReturnValueOnce(olderContext.promise)
         .mockResolvedValue(catalog('catalog-b'));
       const replacement = createMockSession({
         sessionId: 'session-a',
         context,
-        goal: vi.fn(() => goal.promise),
         events: createPendingEvents(subscribed),
       });
       replacement.client = initial.client;
@@ -18301,7 +18299,7 @@ describe('DaemonSessionProvider', () => {
       expect(connection?.models?.map((m) => m.id)).toEqual(['catalog-b']);
       expect(connection?.providers).toBe(refreshedProviders);
       await act(async () => {
-        goal.resolve({ snapshot: { v: 2, goal: null, activity: 'idle' } });
+        olderContext.resolve(catalog('catalog-a'));
         await reload;
         await subscribed.promise;
         await flushPromises();
@@ -18749,19 +18747,51 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
-  it('clears transcript loading after replay before metadata finishes', async () => {
-    const providers = createDeferred<unknown>();
-    const commands =
-      createDeferred<Awaited<ReturnType<MockSession['supportedCommands']>>>();
-    const context =
-      createDeferred<Awaited<ReturnType<MockSession['context']>>>();
-    sdkMocks.workspaceProviders.mockReturnValueOnce(providers.promise);
+  it('streams live text after replay while session metadata is pending', async () => {
+    const context = createDeferred<DaemonSessionContextStatus>();
     sdkMocks.sessions.push(
       createMockSession({
         sessionId: 'session-a',
         replaySnapshot: createTextReplaySnapshot('restored transcript'),
-        supportedCommands: vi.fn(() => commands.promise),
         context: vi.fn(() => context.promise),
+        lastEventId: 2,
+        async *events(opts) {
+          yield {
+            v: 1,
+            type: 'replay_complete',
+            data: { sessionId: 'session-a' },
+          };
+          yield {
+            v: 1,
+            id: 3,
+            type: 'session_update',
+            data: {
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'live answer' },
+              },
+            },
+          };
+          yield {
+            v: 1,
+            id: 4,
+            type: 'session_update',
+            data: {
+              update: {
+                sessionUpdate: 'available_commands_update',
+                availableCommands: [],
+                availableSkills: ['live-skill'],
+              },
+            },
+          };
+          yield {
+            v: 1,
+            id: 5,
+            type: 'git_branch_changed',
+            data: { workspaceCwd: '/mock-workspace', branch: null },
+          };
+          yield* createIdleEvents()(opts);
+        },
       }),
     );
     let blocks: readonly DaemonTranscriptBlock[] = [];
@@ -18778,11 +18808,12 @@ describe('DaemonSessionProvider', () => {
       sessionId: 'session-a',
     });
     await act(async () => {
-      await flushPromises();
+      await flushTranscriptDispatch();
     });
 
     expect(blocks).toMatchObject([
       { kind: 'assistant', text: 'restored transcript' },
+      { kind: 'assistant', text: 'live answer' },
     ]);
     expect(connection).toMatchObject({
       status: 'connected',
@@ -18790,27 +18821,23 @@ describe('DaemonSessionProvider', () => {
       loadingTranscript: undefined,
     });
 
-    providers.resolve({
-      v: 1,
-      workspaceCwd: '/mock-workspace',
-      initialized: true,
-      providers: [],
-    });
-    commands.resolve({
-      v: 1,
-      sessionId: 'session-a',
-      availableCommands: [],
-      availableSkills: [],
-    });
+    expect(connection?.skills).toEqual(['live-skill']);
     context.resolve({
       v: 1,
       sessionId: 'session-a',
       workspaceCwd: '/mock-workspace',
       state: {},
+      recovery: { kind: 'interrupted_prompt', canContinue: true },
     });
     await act(async () => {
       await flushPromises();
     });
+    expect(connection?.catchingUp).toBeUndefined();
+    expect(connection?.skills).toEqual(['live-skill']);
+    expect(connection?.providers).toBeDefined();
+    expect(sdkMocks.workspaceGit).toHaveBeenCalled();
+    expect(connection?.gitBranch).toBeUndefined();
+    expect(connection?.context?.recovery?.canContinue).toBe(false);
   });
 
   it('ignores stale metadata from a replaced same-id attachment', async () => {
@@ -28808,8 +28835,9 @@ describe('DaemonSessionProvider', () => {
         }
         await renderWithProvider(<Harness />, { autoConnect: true });
         if (approvalPending) {
-          expect(context).toHaveBeenCalledOnce();
-          expect(firstEventSeen).toBe(false);
+          expect(firstEventSeen).toBe(true);
+          expect(context).toHaveBeenCalledTimes(2);
+          expect(connection?.context?.recovery).toEqual(latest.recovery);
           vi.mocked(session.client!.setSessionApprovalMode).mockReturnValueOnce(
             approval.promise,
           );

@@ -155,13 +155,14 @@ describe('EnhancedMarkdownTable CSS contracts', () => {
 
     // The rotated stage's portal root is a sibling of the shell, so it must
     // declare the toolbar token itself or every var() read falls back.
+    const expectedToolbarHeight = 'calc(38px * var(--web-shell-font-scale, 1))';
     const tokenScopes = shellRules.filter(
-      (decls) => decls.get('--toolbar-height') === '38px',
+      (decls) => decls.get('--toolbar-height') === expectedToolbarHeight,
     );
     expect(tokenScopes).toHaveLength(1);
     expect(
       findRules(css, '.landscapePortalRoot').some(
-        (decls) => decls.get('--toolbar-height') === '38px',
+        (decls) => decls.get('--toolbar-height') === expectedToolbarHeight,
       ),
     ).toBe(true);
 
@@ -171,9 +172,15 @@ describe('EnhancedMarkdownTable CSS contracts', () => {
     expect(scroller.get('border-radius')).toBe('0 0 11px 11px');
   });
 
-  it('uses 14px table typography with medium header weight and muted regular toolbar summary', () => {
+  it('uses 14px-based scalable table typography with medium header weight and muted regular toolbar summary', () => {
     const table = findRules(css, '.table')[0]!;
-    expect(table.get('font-size')).toBe('14px');
+    const compactFontSize = table
+      .get('font-size')
+      ?.replace(/\(\s+/g, '(')
+      .replace(/\s+\)/g, ')');
+    expect(compactFontSize).toBe(
+      'var(--web-shell-text-base, calc(14px * var(--web-shell-font-scale, 1)))',
+    );
 
     const headerCells = findRules(css, '.headerCell');
     expect(

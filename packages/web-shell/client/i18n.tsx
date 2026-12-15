@@ -23,6 +23,7 @@ import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/w
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
@@ -37,6 +38,7 @@ import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
+import { TRIAGE_MESSAGES_EN } from './components/triage/triage-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -3565,6 +3567,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.approvalMode': 'Change approval mode',
   'local.auth': 'Connect an LLM provider',
   'auth.title': 'Connect a Provider',
+  'auth.connectModel': 'Connect model',
+  'auth.required': 'Connect a model before sending your message.',
+  'auth.saved': 'Model configuration saved.',
   'auth.step.group': 'Type',
   'auth.step.authorization': 'Authorization',
   'auth.step.provider': 'Provider',
@@ -5900,6 +5905,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
+  ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
@@ -5914,6 +5920,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKTREE_LOCK_MESSAGES_EN,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
+  ...TRIAGE_MESSAGES_EN,
 };
 
 /**

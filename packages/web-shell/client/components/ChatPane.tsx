@@ -197,11 +197,7 @@ import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { useTouchSidebarActions } from './sidebar/use-touch-sidebar-actions';
 import { openableSessionPrs } from './SessionPrBadge';
 import { SessionPrStateIcon } from './SessionPrStateIcon';
-import {
-  SESSION_PR_REFRESH_FEATURE,
-  createSessionPrRefreshAction,
-  resolveSessionPrWorkspaceScope,
-} from './sidebar/session-pr-refresh';
+import { createSessionPrWorkspaceBindings } from './sidebar/session-pr-actions';
 import styles from './ChatPane.module.css';
 import accentStyles from './WorkspaceAccent.module.css';
 
@@ -2450,31 +2446,26 @@ export function ChatPane({
     workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
   const headerPrFeatures =
     connection.capabilities?.features ?? workspace.capabilities?.features;
-  const headerPrRefreshAction = useMemo(() => {
+  const headerPrBindings = useMemo(() => {
     if (!showSessionDetails || !sessionSummary || hidden || readOnly) {
-      return undefined;
+      return { onRefreshPr: undefined, prActions: undefined };
     }
-    return createSessionPrRefreshAction(
-      {
-        scope: resolveSessionPrWorkspaceScope({
-          sessionWorkspaceCwd:
-            nonEmptyCwd(sessionSummary.workspaceCwd) ??
-            nonEmptyCwd(paneWorkspaceCwd),
-          workspaces: headerPrWorkspaces,
-          primaryWorkspaceCwd:
-            headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
-            workspace.capabilities?.workspaceCwd ??
-            connection.capabilities?.workspaceCwd ??
-            workspace.workspaceCwd,
-        }),
-        client: workspace.client,
-        sessionPrRefreshEnabled:
-          headerPrFeatures?.includes(SESSION_PR_REFRESH_FEATURE) === true,
-        standalone: connection.sessionContext?.kind === 'standalone',
-        refreshWorkspace: sessionCatalogController.refreshWorkspace,
-      },
-      sessionSummary.sessionId,
-    );
+    return createSessionPrWorkspaceBindings({
+      sessionId: sessionSummary.sessionId,
+      sessionWorkspaceCwd:
+        nonEmptyCwd(sessionSummary.workspaceCwd) ??
+        nonEmptyCwd(paneWorkspaceCwd),
+      workspaces: headerPrWorkspaces,
+      primaryWorkspaceCwd:
+        headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
+        workspace.capabilities?.workspaceCwd ??
+        connection.capabilities?.workspaceCwd ??
+        workspace.workspaceCwd,
+      features: headerPrFeatures,
+      standalone: connection.sessionContext?.kind === 'standalone',
+      client: workspace.client,
+      refreshWorkspace: sessionCatalogController.refreshWorkspace,
+    });
   }, [
     connection.capabilities?.workspaceCwd,
     connection.sessionContext?.kind,
@@ -2569,7 +2560,8 @@ export function ChatPane({
               completedUnread={false}
               workspaceLabel={workspaceLabel}
               readOnly={connection.sessionContext?.kind === 'standalone'}
-              onRefreshPr={headerPrRefreshAction}
+              onRefreshPr={headerPrBindings.onRefreshPr}
+              prActions={headerPrBindings.prActions}
               openOnClick={isTouchActions}
               side="bottom"
             >
