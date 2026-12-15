@@ -429,6 +429,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/spreadsheet-messages.ts',
+      './client/components/artifacts/spreadsheet-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/markdown-table-controls-messages.ts',
       './client/components/messages/markdown-table-controls-messages.transcript-stub.ts',
     ],
@@ -439,6 +443,10 @@ const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/daemon-ops-messages.ts',
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/managed/managed-local-ops-messages.ts',
+      './client/components/managed/managed-local-ops-messages.transcript-stub.ts',
     ],
     [
       './client/components/monitor/monitor-messages.ts',
