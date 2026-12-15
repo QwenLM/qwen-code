@@ -4187,6 +4187,24 @@ function emitPartialSkillMutation(
   emitSkillMutation(id, skills, 'partial');
 }
 
+function recapAwayThresholdSetting(
+  effective: unknown,
+): DaemonSettingDescriptor {
+  return {
+    key: 'general.sessionRecapAwayThresholdMinutes',
+    type: 'number',
+    label: 'Session Recap Away Threshold (minutes)',
+    category: 'General',
+    requiresRestart: false,
+    default: 5,
+    values: {
+      effective: effective as number,
+      user: effective as number,
+      workspace: effective as number,
+    },
+  };
+}
+
 function visibleRecapTexts(): string[] {
   return (testState.latestMessageListProps?.messages ?? []).flatMap(
     (message) =>
@@ -4204,19 +4222,19 @@ function recapSetting(effective: boolean): DaemonSettingDescriptor {
     category: 'General',
     requiresRestart: false,
     default: false,
-    values: { effective },
+    values: { effective, user: effective, workspace: effective },
   };
 }
 
-function mockRecapAwayCycle() {
+function mockRecapAwayCycle(awayMinutes = 6) {
   let hidden = false;
   let now = 1;
   vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
   vi.spyOn(Date, 'now').mockImplementation(() => now);
-  return () => {
+  return (minutes = awayMinutes) => {
     hidden = true;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
-    now += 3 * 60 * 1000;
+    now += minutes * 60 * 1000;
     hidden = false;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
   };
@@ -5128,6 +5146,7 @@ export {
   recapSetting,
   mockRecapAwayCycle,
   triggerAutoRecap,
+  recapAwayThresholdSetting,
   makePendingPermissionBlock,
   makePlanPermissionBlock,
   mockRuntimeStopChoice,

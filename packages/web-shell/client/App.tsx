@@ -551,6 +551,7 @@ import {
 import {
   isItemVisible,
   isSettingVisible,
+  SESSION_RECAP_AWAY_THRESHOLD_SETTING_KEY,
   SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from './settings';
@@ -16675,29 +16676,57 @@ export function App({
   ]);
   const recapNeedsQualifiedSettings =
     workspaceContextActive && mainVoiceTarget?.route !== 'legacy-primary';
-  const qualifiedRecapSetting = qualifiedWorkspaceSettings?.settings.find(
-    (setting) => setting.key === SESSION_RECAP_SETTING_KEY,
-  );
-  const recapSetting =
-    qualifiedRecapSetting ??
-    workspaceSettings.find(
-      (setting) => setting.key === SESSION_RECAP_SETTING_KEY,
+  const resolveRecapSetting = (key: string) => {
+    const qualifiedSetting = qualifiedWorkspaceSettings?.settings.find(
+      (setting) => setting.key === key,
     );
-  const recapUsesUserSetting =
-    sessionIsStandalone ||
-    (recapNeedsQualifiedSettings && !qualifiedRecapSetting);
-  const recapPreference = recapUsesUserSetting
-    ? (recapSetting?.values.user ?? recapSetting?.default)
-    : recapSetting?.values.effective;
+    const setting =
+      qualifiedSetting ??
+      workspaceSettings.find((candidate) => candidate.key === key);
+    const usesUserSetting =
+      sessionIsStandalone || (recapNeedsQualifiedSettings && !qualifiedSetting);
+    const preference = usesUserSetting
+      ? (setting?.values.user ?? setting?.default)
+      : setting?.values.effective;
+    return {
+      qualifiedSetting,
+      setting,
+      usesUserSetting,
+      preference,
+    };
+  };
+  const {
+    qualifiedSetting: qualifiedRecapSetting,
+    setting: recapSetting,
+    usesUserSetting: recapUsesUserSetting,
+    preference: recapPreference,
+  } = resolveRecapSetting(SESSION_RECAP_SETTING_KEY);
+  const {
+    qualifiedSetting: qualifiedRecapThresholdSetting,
+    setting: recapThresholdSetting,
+    usesUserSetting: recapThresholdUsesUserSetting,
+    preference: recapThresholdPreference,
+  } = resolveRecapSetting(SESSION_RECAP_AWAY_THRESHOLD_SETTING_KEY);
+  const recapAwayThresholdMinutes = (() => {
+    const value =
+      typeof recapThresholdPreference === 'number'
+        ? recapThresholdPreference
+        : Number(recapThresholdPreference);
+    return Number.isFinite(value) && value > 0 ? value : 5;
+  })();
   const targetedWorkspaceSettings = useMemo(() => {
     if (mainView !== 'split' && mainVoiceTarget?.route === 'legacy-primary') {
       return workspaceSettings;
     }
     const replaceRecapSetting = recapUsesUserSetting || !!qualifiedRecapSetting;
+    const replaceRecapThresholdSetting =
+      recapThresholdUsesUserSetting || !!qualifiedRecapThresholdSetting;
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
         (setting.key !== SESSION_RECAP_SETTING_KEY || !replaceRecapSetting) &&
+        (setting.key !== SESSION_RECAP_AWAY_THRESHOLD_SETTING_KEY ||
+          !replaceRecapThresholdSetting) &&
         (setting.key !== 'imageModel' || sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
           (sessionIsStandalone && setting.key === 'visionModel')),
@@ -16708,6 +16737,17 @@ export function App({
         recapUsesUserSetting
           ? { ...recapSetting, values: { user, effective: recapPreference } }
           : recapSetting,
+      );
+    }
+    if (recapThresholdSetting && replaceRecapThresholdSetting) {
+      const { user } = recapThresholdSetting.values;
+      settings.push(
+        recapThresholdUsesUserSetting
+          ? {
+              ...recapThresholdSetting,
+              values: { user, effective: recapThresholdPreference },
+            }
+          : recapThresholdSetting,
       );
     }
     if (mainView === 'split') return settings;
@@ -16735,10 +16775,14 @@ export function App({
     mainView,
     mainVoiceTarget?.route,
     qualifiedRecapSetting,
+    qualifiedRecapThresholdSetting,
     qualifiedVoiceSetting,
     qualifiedWorkspaceSettings,
     recapPreference,
     recapSetting,
+    recapThresholdPreference,
+    recapThresholdSetting,
+    recapThresholdUsesUserSetting,
     recapUsesUserSetting,
     sessionIsStandalone,
     voiceModelSettingsSupported,
@@ -16767,13 +16811,18 @@ export function App({
   ) => {
     if (
       scope !== 'workspace' ||
-      key !== SESSION_RECAP_SETTING_KEY ||
+      (key !== SESSION_RECAP_SETTING_KEY &&
+        key !== SESSION_RECAP_AWAY_THRESHOLD_SETTING_KEY) ||
       !(recapNeedsQualifiedSettings || sessionIsStandalone)
     ) {
       return undefined;
     }
+    const usesUserSetting =
+      key === SESSION_RECAP_SETTING_KEY
+        ? recapUsesUserSetting
+        : recapThresholdUsesUserSetting;
     const client =
-      !recapUsesUserSetting &&
+      !usesUserSetting &&
       mainVoiceTarget &&
       qualifiedWorkspaceClient(workspace.client, mainVoiceTarget);
     if (!client) throw new Error(t('session.workspaceActionUnavailable'));
@@ -16783,6 +16832,7 @@ export function App({
     ...workspaceSettingsState,
     settings: targetedWorkspaceSettings,
     workspaceRecapWritable: !recapUsesUserSetting,
+    workspaceRecapAwayThresholdWritable: !recapThresholdUsesUserSetting,
     reload: reloadTargetedWorkspaceSettings,
     setValue: async (
       scope: 'workspace' | 'user',
@@ -17923,7 +17973,13 @@ export function App({
   const liveGoalSnapshot =
     goalSnapshot?.goal?.status === 'complete' ? null : goalSnapshot;
 
-  // Auto-recap: fire when the user returns after being away ≥ 3 minutes
+  // Auto-recap: fire when the user returns having been away for at least
+  // `general.sessionRecapAwayThresholdMinutes`, but only when
+  // `general.showSessionRecap` opted in. The away window is the span the
+  // document spent `hidden`, so unlike the terminal CLI this handler does not
+  // defer a return that lands mid-turn: it clears `hiddenAtRef` before the
+  // streaming check, so a return while a turn is running is dropped rather
+  // than re-fired once the turn settles.
   const hiddenAtRef = useRef<number | null>(null);
   const lastRecapBlockCountRef = useRef(0);
   const autoRecapEnabled =
@@ -17940,7 +17996,7 @@ export function App({
       dismissAutoRecap();
       return;
     }
-    const AWAY_THRESHOLD_MS = 3 * 60 * 1000;
+    const AWAY_THRESHOLD_MS = recapAwayThresholdMinutes * 60 * 1000;
     const MIN_NEW_BLOCKS = 4;
     function onVisibilityChange() {
       if (document.hidden) {
@@ -18006,6 +18062,7 @@ export function App({
     autoRecapEnabled,
     connection.sessionId,
     dismissAutoRecap,
+    recapAwayThresholdMinutes,
     sessionActions,
     sessionOwnerGuard,
     sessionWriteBlocked,

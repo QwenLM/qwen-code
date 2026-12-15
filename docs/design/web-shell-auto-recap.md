@@ -29,8 +29,9 @@ conversation, where it stays after the user sends a new message.
   presentation. A later automatic recap leaves the manual result in place.
 
 The change is scoped to the daemon Web Shell app. It reuses the existing
-settings and recap endpoints and keeps the three-minute browser absence
-threshold.
+settings and recap endpoints. The browser absence threshold is
+`general.sessionRecapAwayThresholdMinutes` (default 5 minutes); non-positive or
+non-numeric values fall back to 5 minutes.
 
 ## Validation
 

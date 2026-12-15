@@ -84,6 +84,8 @@ const SETTING_KEYS = {
 } as const;
 
 export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
+export const SESSION_RECAP_AWAY_THRESHOLD_SETTING_KEY =
+  SETTING_KEYS['setting:session-recap-away-threshold'];
 
 const BUILTIN_IDS = [
   'builtin:chat-width',

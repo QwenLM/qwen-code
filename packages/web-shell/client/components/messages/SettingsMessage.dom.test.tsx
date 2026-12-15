@@ -696,6 +696,33 @@ describe('SettingsMessage user-scope editing', () => {
     expect(setValue).toHaveBeenCalledWith('user', setting.key, true);
   });
 
+  it('allows only user-scope recap threshold edits when workspace settings are unavailable', async () => {
+    const setValue = vi.fn().mockResolvedValue({ requiresRestart: false });
+    const threshold = {
+      key: 'general.sessionRecapAwayThresholdMinutes',
+      type: 'number',
+      label: 'Session Recap Away Threshold (minutes)',
+      category: 'General',
+      requiresRestart: false,
+      default: 5,
+      values: { effective: 5 },
+    } satisfies DaemonSettingDescriptor;
+    const container = renderPanel({
+      ...makeState([threshold], setValue),
+      workspaceRecapAwayThresholdWritable: false,
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="general.sessionRecapAwayThresholdMinutes"]',
+    );
+    expect(input?.disabled).toBe(true);
+    clickUserTab(container);
+    expect(
+      container.querySelector<HTMLInputElement>(
+        'input[name="general.sessionRecapAwayThresholdMinutes"]',
+      )?.disabled,
+    ).toBe(false);
+  });
+
   it('describes an unset boolean switch with its visible badge', () => {
     const container = renderPanel(makeState([unsetBoolSetting()], vi.fn()));
     const control = switchButton(container);

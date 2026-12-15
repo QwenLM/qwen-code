@@ -18,9 +18,11 @@ import {
   deferred,
   visibleRecapTexts,
   recapSetting,
+  recapAwayThresholdSetting,
   mockRecapAwayCycle,
   triggerAutoRecap,
 } from './test/app-fixture';
+import type { DaemonSettingDescriptor } from '@qwen-code/sdk/daemon';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 
@@ -29,6 +31,262 @@ function getAutoRecap(container: HTMLElement) {
 }
 
 describe('App automatic recap', () => {
+  it('does not fire an automatic recap while general.showSessionRecap is unset', async () => {
+    // The capability must be advertised, or the effect returns at the
+    // capability guard and this case never reaches the setting gate it is
+    // named for — the default-off contract every upgrade lands in.
+    mockConnection.capabilities.features = ['session_recap'];
+    const recap = deferred<{ sessionId: string; recap: string | null }>();
+    mockSessionActions.recapSession.mockReturnValueOnce(recap.promise);
+    testState.blocks = [{}, {}, {}, {}];
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    let now = 1;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    renderApp();
+    await flush();
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 10 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+
+    expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
+  });
+
+  it('does not fire an automatic recap when general.showSessionRecap is false', async () => {
+    mockConnection.capabilities.features = ['session_recap'];
+    testState.settings = [recapSetting(false)];
+    const recap = deferred<{ sessionId: string; recap: string | null }>();
+    mockSessionActions.recapSession.mockReturnValueOnce(recap.promise);
+    testState.blocks = [{}, {}, {}, {}];
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    let now = 1;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    renderApp();
+    await flush();
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 10 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+
+    expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
+  });
+
+  it('falls back to 5 minutes when the threshold is missing or not positive', async () => {
+    mockConnection.capabilities.features = ['session_recap'];
+    // The fallback is the documented default: it keeps an unset, non-numeric,
+    // zero, or negative value from firing an automatic recap (and an ambient
+    // model call) on any alt-tab. Loads are not range-validated, so a
+    // hand-edited value reaches this line unchanged.
+    const cases: [string, DaemonSettingDescriptor[]][] = [
+      ['missing', [recapSetting(true)]],
+      ['not positive', [recapSetting(true), recapAwayThresholdSetting(0)]],
+      ['negative', [recapSetting(true), recapAwayThresholdSetting(-3)]],
+      [
+        'non-numeric string',
+        [recapSetting(true), recapAwayThresholdSetting('abc')],
+      ],
+    ];
+    for (const [label, settings] of cases) {
+      mockSessionActions.recapSession.mockReset();
+      testState.settings = settings;
+      const recap = deferred<{ sessionId: string; recap: string | null }>();
+      mockSessionActions.recapSession.mockReturnValue(recap.promise);
+      testState.blocks = [{}, {}, {}, {}];
+      let hidden = true;
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => hidden,
+      });
+      let now = 1;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+      const { unmount } = renderApp();
+      await flush();
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      now += 4 * 60 * 1000;
+      hidden = false;
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      expect(
+        mockSessionActions.recapSession,
+        `${label}: a sub-5-minute return must not recap`,
+      ).not.toHaveBeenCalled();
+
+      const recapAgain = deferred<{
+        sessionId: string;
+        recap: string | null;
+      }>();
+      mockSessionActions.recapSession.mockReturnValue(recapAgain.promise);
+      hidden = true;
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      now += 5 * 60 * 1000;
+      hidden = false;
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      expect(
+        mockSessionActions.recapSession,
+        `${label}: a 5-minute return must recap`,
+      ).toHaveBeenCalledOnce();
+      unmount();
+    }
+  });
+
+  it('picks up a general.sessionRecapAwayThresholdMinutes change made while the tab is open', async () => {
+    mockConnection.capabilities.features = ['session_recap'];
+    // AWAY_THRESHOLD_MS is frozen at effect setup, so the dependency array is
+    // the only channel by which a mid-session threshold change reaches an
+    // already-mounted tab.
+    testState.settings = [recapSetting(true), recapAwayThresholdSetting(5)];
+    const recap = deferred<{ sessionId: string; recap: string | null }>();
+    mockSessionActions.recapSession.mockReturnValue(recap.promise);
+    testState.blocks = [{}, {}, {}, {}];
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    let now = 1;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const { rerender } = renderApp();
+    await flush();
+
+    // The user raises the threshold to 30 in the open Settings panel; the
+    // daemon write re-renders App with the new descriptor.
+    testState.settings = [recapSetting(true), recapAwayThresholdSetting(30)];
+    hidden = true;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    rerender();
+    await flush();
+
+    now += 10 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
+
+    hidden = true;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 30 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+  });
+
+  it('honors general.sessionRecapAwayThresholdMinutes when recap is enabled', async () => {
+    mockConnection.capabilities.features = ['session_recap'];
+    testState.settings = [recapSetting(true), recapAwayThresholdSetting(10)];
+    const recap = deferred<{ sessionId: string; recap: string | null }>();
+    mockSessionActions.recapSession.mockReturnValue(recap.promise);
+    testState.blocks = [{}, {}, {}, {}];
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    let now = 1;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    renderApp();
+    await flush();
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 6 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
+
+    hidden = true;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 10 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+  });
+
+  it('honors a numeric string threshold the way the terminal does', async () => {
+    mockConnection.capabilities.features = ['session_recap'];
+    // Settings are served unvalidated, so a hand-edited "10" reaches the Web
+    // Shell as a string. The terminal's `awayThresholdMinutes > 0` coerces it;
+    // this pins the same reading here instead of the 5-minute fallback.
+    testState.settings = [recapSetting(true), recapAwayThresholdSetting('10')];
+    const recap = deferred<{ sessionId: string; recap: string | null }>();
+    mockSessionActions.recapSession.mockReturnValue(recap.promise);
+    testState.blocks = [{}, {}, {}, {}];
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    let now = 1;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    renderApp();
+    await flush();
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 5 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
+
+    hidden = true;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 10 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+  });
+
+  it('picks up a general.showSessionRecap change made while the tab is open', async () => {
+    mockConnection.capabilities.features = ['session_recap'];
+    // The listener reads showSessionRecap from its effect closure, so the
+    // dependency array is the only way a settings change reaches an already
+    // mounted tab. Without it the tab keeps the mount-time value for its whole
+    // lifetime: no reload, no error, just no recap.
+    testState.settings = [recapSetting(false)];
+    const recap = deferred<{ sessionId: string; recap: string | null }>();
+    mockSessionActions.recapSession.mockReturnValue(recap.promise);
+    testState.blocks = [{}, {}, {}, {}];
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    let now = 1;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const { rerender } = renderApp();
+    await flush();
+
+    // Away and back while the setting is off: no recap, as in the mount-time
+    // case above.
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 10 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
+
+    // The user turns the setting on in the running tab; the daemon write
+    // re-renders App with the new descriptor.
+    testState.settings = [recapSetting(true)];
+    rerender();
+    await flush();
+
+    // The already-mounted tab picks up the new gate on its next away cycle.
+    hidden = true;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 10 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+  });
+
   it('does not request an automatic recap without the advertised capability', async () => {
     const { container } = await triggerAutoRecap({ supported: false });
     expect(getAutoRecap(container)).toBeNull();
@@ -154,6 +412,64 @@ describe('App automatic recap', () => {
       'general.showSessionRecap',
     );
     expect(settingsUnsetValue).not.toHaveBeenCalled();
+  });
+
+  it('reads and writes the active workspace away threshold with the recap preference', async () => {
+    mockConnection.workspaceCwd = '/work/secondary';
+    mockConnection.capabilities.features = ['session_recap'];
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      features: ['workspace_qualified_rest_core', 'workspace_settings'],
+      workspaces: [
+        { id: 'primary', cwd: '/work/primary', primary: true, trusted: true },
+        {
+          id: 'secondary',
+          cwd: '/work/secondary',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    testState.settings = [recapSetting(true), recapAwayThresholdSetting(5)];
+    testState.blocks = [{}, {}, {}, {}];
+    qualifiedWorkspaceSettings.mockResolvedValue({
+      v: 1,
+      settings: [recapSetting(true), recapAwayThresholdSetting(30)],
+    });
+    const returnFromAway = mockRecapAwayCycle(10);
+    const { container } = renderApp();
+    await flush();
+    expect(qualifiedWorkspaceSettings).toHaveBeenCalled();
+
+    returnFromAway();
+    expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
+
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    expect(testState.latestSettingsState?.settings).toContainEqual(
+      recapAwayThresholdSetting(30),
+    );
+    await act(async () => {
+      await testState.latestSettingsState?.setValue(
+        'workspace',
+        'general.sessionRecapAwayThresholdMinutes',
+        15,
+      );
+      qualifiedWorkspaceSettings.mockResolvedValue({
+        v: 1,
+        settings: [recapSetting(true), recapAwayThresholdSetting(15)],
+      });
+      await testState.latestSettingsState?.reload();
+    });
+    expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'general.sessionRecapAwayThresholdMinutes',
+      15,
+    );
+    expect(settingsSetValue).not.toHaveBeenCalled();
+
+    returnFromAway(15);
+    expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
   });
 
   it.each([

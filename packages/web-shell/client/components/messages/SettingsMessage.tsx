@@ -102,6 +102,7 @@ import {
   isItemVisible,
   isSettingVisible,
   OUTPUT_LANGUAGE_SETTING_KEY,
+  SESSION_RECAP_AWAY_THRESHOLD_SETTING_KEY,
   SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from '../../settings';
@@ -186,6 +187,7 @@ export interface SettingsMessageSettingsState {
   ) => Promise<DaemonSettingUpdateResult>;
   liveSetup?: UseLiveVoiceSetupResult;
   workspaceRecapWritable?: boolean;
+  workspaceRecapAwayThresholdWritable?: boolean;
 }
 
 const SUB_DIALOG_KEYS = new Set([
@@ -1445,8 +1447,10 @@ export function SettingsMessage({
     const disabled =
       isBusy ||
       (scope === 'workspace' &&
-        setting.key === SESSION_RECAP_SETTING_KEY &&
-        settingsState.workspaceRecapWritable === false);
+        ((setting.key === SESSION_RECAP_SETTING_KEY &&
+          settingsState.workspaceRecapWritable === false) ||
+          (setting.key === SESSION_RECAP_AWAY_THRESHOLD_SETTING_KEY &&
+            settingsState.workspaceRecapAwayThresholdWritable === false)));
 
     // Theme is a daemon-backed setting, so update both the live shell and the
     // settings API. Language is applied through the language callback (which

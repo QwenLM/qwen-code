@@ -20,8 +20,9 @@ Daemon Web Shell 在设置中提供 `general.showSessionRecap` 开关。当前�
 - 手动 `/recap` 始终可用。执行命令时收起自动提示，并沿用原来的对话内展示。
   后续自动回顾会保留手动回顾的结果。
 
-改动范围为 Daemon Web Shell 应用。复用现有设置与回顾接口，继续使用浏览器
-标签页离开三分钟的触发阈值。
+改动范围为 Daemon Web Shell 应用。复用现有设置与回顾接口。浏览器标签页离开
+阈值使用 `general.sessionRecapAwayThresholdMinutes`（默认 5 分钟）；非正数或
+非数字值回退为 5 分钟。
 
 ## 验证
 
