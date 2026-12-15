@@ -999,6 +999,11 @@ describe('SettingsSchema', () => {
       expect(serve.maxConcurrentSubSessionsTotal.maximum).toBe(
         MAX_TRACKED_SPAWNED_SESSIONS,
       );
+      expect(serve.autofixPr.properties.maxConcurrentRounds.type).toBe(
+        'integer',
+      );
+      expect(serve.autofixPr.properties.maxConcurrentRounds.minimum).toBe(1);
+      expect(serve.autofixPr.properties.maxConcurrentRounds.maximum).toBe(16);
     });
 
     it('should infer Settings type correctly', () => {

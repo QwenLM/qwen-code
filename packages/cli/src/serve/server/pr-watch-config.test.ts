@@ -5,7 +5,6 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { SERVE_AUTOFIX_PR_SETTING } from '../../config/serve-autofix-pr-schema.js';
 import {
   prWatchChannelsSignature,
   resolveAutofixPrConfig,
@@ -576,17 +575,5 @@ describe('resolveAutofixPrConfig', () => {
       configured: false,
     });
     expect(nonObjWarnings).toHaveLength(1);
-  });
-
-  it('publishes integer bounds 1..16 in the setting schema', () => {
-    expect(SERVE_AUTOFIX_PR_SETTING.properties.maxConcurrentRounds.type).toBe(
-      'integer',
-    );
-    expect(
-      SERVE_AUTOFIX_PR_SETTING.properties.maxConcurrentRounds.minimum,
-    ).toBe(1);
-    expect(
-      SERVE_AUTOFIX_PR_SETTING.properties.maxConcurrentRounds.maximum,
-    ).toBe(16);
   });
 });
