@@ -497,6 +497,33 @@ it('validates optional metadata per field on every model response', async () => 
   await session.signOut();
 });
 
+it.each([0, 1.5, undefined, null, -1, '2', NaN, Infinity])(
+  'preserves only valid consume rates through conversion and cache: %s',
+  async (consumeRate) => {
+    const session = new QwenSubscriptionSession();
+    await session.signIn(() => {});
+    modelFetch.mockResolvedValue({
+      kind: 'response',
+      status: 200,
+      body: Buffer.from(
+        JSON.stringify({ data: [{ id: 'chat', consume_rate: consumeRate }] }),
+      ),
+    });
+    const valid =
+      typeof consumeRate === 'number' &&
+      Number.isFinite(consumeRate) &&
+      consumeRate >= 0;
+    const catalog = {
+      models: ['chat'],
+      ...(valid ? { modelMetadata: [{ id: 'chat', consumeRate }] } : {}),
+    };
+    expect(await session.getModels()).toEqual({ ...catalog, cached: false });
+    modelFetch.mockResolvedValue(modelResponse([], 503));
+    expect(await session.getModels()).toEqual({ ...catalog, cached: true });
+    await session.signOut();
+  },
+);
+
 it('validates thinking strengths without rejecting unknown levels', async () => {
   const session = new QwenSubscriptionSession();
   await session.signIn(() => {});

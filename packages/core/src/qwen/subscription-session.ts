@@ -440,6 +440,8 @@ export class QwenSubscriptionSession {
             entry.description = model.description;
           if (model.thinking_strength !== undefined)
             entry.thinkingStrength = model.thinking_strength;
+          if (model.consume_rate !== undefined)
+            entry.consumeRate = model.consume_rate;
           if (Object.keys(entry).length > 1) modelMetadata.push(entry);
         }
         return {

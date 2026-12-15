@@ -81,6 +81,7 @@ export type ModelWireApi = 'chat-completions' | 'responses';
  */
 export interface ModelConfig {
   thinkingStrength?: SubscriptionThinkingStrength;
+  consumeRate?: number;
   subscriptionScenes?: SubscriptionScene[];
   subscriptionChatModel?: boolean;
   /** Unique model ID within authType (e.g., "qwen-coder", "gpt-4-turbo") */
@@ -167,6 +168,7 @@ export interface ResolvedModelConfig extends ModelConfig {
  */
 export interface AvailableModel {
   thinkingStrength?: SubscriptionThinkingStrength;
+  consumeRate?: number;
   subscriptionScenes?: SubscriptionScene[];
   subscriptionChatModel?: boolean;
   id: string;

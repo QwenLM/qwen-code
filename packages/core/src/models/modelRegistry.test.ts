@@ -1145,6 +1145,21 @@ describe('providerProtocol mapping (custom provider ids)', () => {
 describe('Qwen Subscription model registry', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it.each([0, 1.5, undefined])(
+    'retains consume rate metadata: %s',
+    (consumeRate) => {
+      const registry = new ModelRegistry();
+      registry.setSubscriptionModels(['chat'], [{ id: 'chat', consumeRate }]);
+      expect(
+        registry.getModel(AuthType.QWEN_SUBSCRIPTION, 'chat')?.consumeRate,
+      ).toBe(consumeRate);
+      expect(
+        registry.getModelsForAuthType(AuthType.QWEN_SUBSCRIPTION)[0]
+          .consumeRate,
+      ).toBe(consumeRate);
+    },
+  );
+
   it('derives reasoning tiers from catalog metadata and keeps budgets only for display', () => {
     const registry = new ModelRegistry();
     const thinkingStrength = [

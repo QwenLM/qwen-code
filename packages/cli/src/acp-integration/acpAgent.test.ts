@@ -13317,12 +13317,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   });
 
   it('shows only freshly discovered subscription candidates while retaining the active saved route', async () => {
+    const consumeRate = 0;
     vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
       true,
     );
     const discovered = vi.fn().mockReturnValue(['remote-chat']);
     mockConfig = {
       ...mockConfig,
+      getApprovalMode: vi.fn().mockReturnValue('default'),
+      isWorkflowModeSupported: vi.fn().mockReturnValue(false),
       getTargetDir: vi.fn().mockReturnValue('/work/status'),
       getWorkingDir: vi.fn().mockReturnValue('/work/status'),
       getAuthType: vi.fn().mockReturnValue(AuthType.QWEN_SUBSCRIPTION),
@@ -13338,6 +13341,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         {
           id: 'remote-chat',
           label: 'Remote Chat',
+          consumeRate,
           authType: AuthType.QWEN_SUBSCRIPTION,
           baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
           subscriptionChatModel: true,
@@ -13384,10 +13388,36 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     expect(builders.buildAvailableModels(mockConfig)).toMatchObject({
       currentModelId: 'saved-chat(qwen-subscription)',
       availableModels: [
-        expect.objectContaining({ modelId: 'remote-chat(qwen-subscription)' }),
+        expect.objectContaining({
+          modelId: 'remote-chat(qwen-subscription)',
+        }),
         expect.objectContaining({ modelId: 'api-chat(openai)' }),
       ],
     });
+    const serialized = JSON.parse(
+      JSON.stringify(builders.buildAvailableModels(mockConfig)),
+    );
+    expect(serialized.availableModels[0]._meta['qwenCode/consumeRate']).toBe(
+      consumeRate,
+    );
+    expect(serialized.availableModels[1]._meta).not.toHaveProperty(
+      'qwenCode/consumeRate',
+    );
+    const configOptions = (
+      agent as unknown as {
+        buildConfigOptions(
+          config: Config,
+          reasoning: undefined,
+        ): Array<{ id: string; options: unknown }>;
+      }
+    ).buildConfigOptions(mockConfig, undefined);
+    const options = JSON.parse(
+      JSON.stringify(
+        configOptions.find((option) => option.id === 'model')?.options,
+      ),
+    );
+    expect(options[0]._meta?.['qwenCode/consumeRate']).toBe(consumeRate);
+    expect(options[1]).not.toHaveProperty('_meta');
     discovered.mockReturnValue([]);
     const failed = await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.workspaceProviders,

@@ -57,6 +57,7 @@ const subscriptionModelSchema = z.object({
   display_name: z.string().optional().catch(undefined),
   description: z.string().optional().catch(undefined),
   thinking_strength: thinkingStrengthSchema,
+  consume_rate: z.number().finite().nonnegative().optional().catch(undefined),
 });
 
 export const subscriptionScenesSchema = z.object({
@@ -88,6 +89,7 @@ export interface SubscriptionModelMetadata {
   name?: string;
   description?: string;
   thinkingStrength?: SubscriptionThinkingStrength;
+  consumeRate?: number;
 }
 export interface SubscriptionModelCatalog {
   models: string[];
@@ -113,6 +115,12 @@ export const subscriptionCatalogFields = {
           .optional(),
         contextWindowSize: contextWindowSchema.optional(),
         thinkingStrength: thinkingStrengthSchema,
+        consumeRate: z
+          .number()
+          .finite()
+          .nonnegative()
+          .optional()
+          .catch(undefined),
       }),
     )
     .optional()
