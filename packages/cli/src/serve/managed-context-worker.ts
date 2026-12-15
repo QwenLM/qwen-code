@@ -620,21 +620,29 @@ export function registerManagedContextRoutes(
   // One monitor registry shared by executor and maintenance routes: a
   // private second instance could only ever answer unknown.
   const monitorRegistry = new ManagedMonitorRegistry();
+  const resolveSessionDirectory = async (sessionId: string) => {
+    const isActive = () =>
+      extensionRuntime?.isChanging(sessionId) !== true &&
+      admissionOpen() &&
+      mount.isAvailable &&
+      (!requiresActivation || activations.isActive(sessionId));
+    if (!isActive()) {
+      return undefined;
+    }
+    const binding = installations.installed(sessionId);
+    const directory = binding && (await mount.resolve(binding.cwdRelative));
+    if (directory === undefined) {
+      return undefined;
+    }
+    return { directory, isActive };
+  };
   executor = new ManagedToolExecutor(
     async (reference, invocation) => {
-      const isActive = () =>
-        extensionRuntime?.isChanging(reference.sessionId) !== true &&
-        admissionOpen() &&
-        mount.isAvailable &&
-        (!requiresActivation || activations.isActive(reference.sessionId));
-      if (!isActive()) {
+      const resolved = await resolveSessionDirectory(reference.sessionId);
+      if (!resolved) {
         return undefined;
       }
-      const binding = installations.installed(reference.sessionId);
-      const directory = binding && (await mount.resolve(binding.cwdRelative));
-      if (directory === undefined) {
-        return undefined;
-      }
+      const { directory, isActive } = resolved;
       // Built for each call, so the tools see the directory just verified. Built
       // in the Session's context, so core does not hold the configuration as
       // the process's debug log session.
@@ -729,7 +737,11 @@ export function registerManagedContextRoutes(
     backgroundSupervisor,
     backgroundRegistry,
     monitorRegistry,
-    { ledger, sshForegroundOnly: shellForegroundOnly },
+    {
+      ledger,
+      sshForegroundOnly: shellForegroundOnly,
+      directoryForSession: resolveSessionDirectory,
+    },
   );
   if (!shellForegroundOnly) {
     registerManagedShellRoutes(

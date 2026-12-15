@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ClientFilesRelay;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -134,10 +135,15 @@ public class ClientFilesRelayService {
     }
 
     public Registration register(String tenant, String actor, String session, String connectionId) {
+        return register(tenant, actor, null, session, connectionId);
+    }
+
+    public Registration register(String tenant, String actor, SessionPrincipal principal,
+            String session, String connectionId) {
         requireEnabled();
         requireSessionId(session);
         requireConnectionId(connectionId);
-        requireExecutionAuthority(tenant, actor, session);
+        requireExecutionAuthority(tenant, actor, principal, session);
         String relayUrl = requireRelayUrl();
         long now = System.currentTimeMillis();
         // A refused registration rewinds the generation, so the token is bound to a fresh nonce instead.
@@ -202,9 +208,14 @@ public class ClientFilesRelayService {
     }
 
     public Status unregister(String tenant, String actor, String session, String connectionId) {
+        return unregister(tenant, actor, null, session, connectionId);
+    }
+
+    public Status unregister(String tenant, String actor, SessionPrincipal principal,
+            String session, String connectionId) {
         requireEnabled();
         requireSessionId(session);
-        SessionRecord visible = agentService.requireReadableSession(tenant, actor, session);
+        SessionRecord visible = requireReadable(tenant, actor, principal, session);
         Binding binding = relay.find(tenant, session);
         boolean owner = binding != null && binding.actorId().equals(actor);
         if (!owner && !mayExecute(visible, actor)) {
@@ -245,9 +256,14 @@ public class ClientFilesRelayService {
     }
 
     public Status status(String tenant, String actor, String session, String connectionId) {
+        return status(tenant, actor, null, session, connectionId);
+    }
+
+    public Status status(String tenant, String actor, SessionPrincipal principal,
+            String session, String connectionId) {
         requireEnabled();
         requireSessionId(session);
-        agentService.requireReadableSession(tenant, actor, session);
+        requireReadable(tenant, actor, principal, session);
         Binding binding = relay.find(tenant, session);
         if (binding == null) {
             return null;
@@ -314,27 +330,28 @@ public class ClientFilesRelayService {
     }
 
     public List<QueuedRequest> requests(String tenant, String actor, String session, long generation) {
+        return requests(tenant, actor, null, session, generation);
+    }
+
+    public List<QueuedRequest> requests(String tenant, String actor, SessionPrincipal principal,
+            String session, long generation) {
         requireEnabled();
         requireSessionId(session);
-        Binding binding = requireDeliveryAuthority(tenant, actor, session, generation);
+        Binding binding = requireDeliveryAuthority(tenant, actor, principal, session, generation);
         return relay.queued(tenant, session, binding.generation(),
                 settings.getClientFiles().getQueueDepth(), System.currentTimeMillis());
     }
 
-    /**
-     * Correlates a downlink with the registration that opened it: even when the
-     * actor and generation match, a stream carrying a different connection
-     * identity belongs to another tab's registration and must not drain this
-     * binding's requests.
-     */
     public void requireStreamConnection(String tenant, String actor, String session,
             long generation, String connectionId) {
+        requireStreamConnection(tenant, actor, null, session, generation, connectionId);
+    }
+
+    public void requireStreamConnection(String tenant, String actor, SessionPrincipal principal,
+            String session, long generation, String connectionId) {
         requireEnabled();
         requireSessionId(session);
-        Binding binding = requireDeliveryAuthority(tenant, actor, session, generation);
-        // The identity is mandatory: an omitted connectionId must be refused,
-        // not short-circuited, or a second client of the same actor could attach
-        // to the queue and settle another registration's requests.
+        Binding binding = requireDeliveryAuthority(tenant, actor, principal, session, generation);
         if (connectionId == null || !connectionId.equals(binding.connectionId())) {
             throw error(409, "client_files_generation_conflict");
         }
@@ -342,10 +359,14 @@ public class ClientFilesRelayService {
 
     public void respond(String tenant, String actor, String session, long generation,
             String connectionId, String requestId, String responseJson, String errorCode) {
+        respond(tenant, actor, null, session, generation, connectionId, requestId, responseJson, errorCode);
+    }
+
+    public void respond(String tenant, String actor, SessionPrincipal principal, String session,
+            long generation, String connectionId, String requestId, String responseJson, String errorCode) {
         requireEnabled();
         requireSessionId(session);
-        Binding binding = requireDeliveryAuthority(tenant, actor, session, generation);
-        // The settle path carries the same identity fence as the downlink: a
+        Binding binding = requireDeliveryAuthority(tenant, actor, principal, session, generation);
         // second client of the same actor must not answer this registration's
         // queued requests. Required beside (not instead of) the generation
         // fence, which reconnect and rotation still depend on.
@@ -588,24 +609,24 @@ public class ClientFilesRelayService {
         }
     }
 
-    private SessionRecord requireExecutionAuthority(String tenant, String actor, String session) {
-        SessionRecord visible = agentService.requireReadableSession(tenant, actor, session);
+    private SessionRecord requireReadable(String tenant, String actor, SessionPrincipal principal, String session) {
+        return principal == null
+                ? agentService.requireReadableSession(tenant, actor, session)
+                : agentService.requireReadableSession(principal, session);
+    }
+
+    private SessionRecord requireExecutionAuthority(String tenant, String actor,
+            SessionPrincipal principal, String session) {
+        SessionRecord visible = requireReadable(tenant, actor, principal, session);
         if (!mayExecute(visible, actor)) {
             throw error(403, "client_files_execution_forbidden");
         }
         return visible;
     }
 
-    /**
-     * Delivery and settlement re-apply the execution authority registration
-     * demanded: an actor demoted after registering must not keep reading and
-     * writing the user's directory for the rest of the binding TTL. On refusal
-     * the binding is closed and its queued rows failed so the stream ends and
-     * the Runtime receives the structured offline error.
-     */
-    private Binding requireDeliveryAuthority(String tenant, String actor, String session,
-            long generation) {
-        SessionRecord visible = agentService.requireReadableSession(tenant, actor, session);
+    private Binding requireDeliveryAuthority(String tenant, String actor, SessionPrincipal principal,
+            String session, long generation) {
+        SessionRecord visible = requireReadable(tenant, actor, principal, session);
         Binding binding = requireOwnedBinding(tenant, actor, session, generation);
         if (!mayExecute(visible, actor)) {
             long now = System.currentTimeMillis();

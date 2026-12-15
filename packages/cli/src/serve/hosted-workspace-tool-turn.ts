@@ -1951,6 +1951,7 @@ export class HostedWorkspaceToolTurn {
   private readonly deliverables?: ManagedDeliverableStoreClient;
   private readonly recordArtifactEnabled: boolean;
   private readonly deliverableMaxContentBytes?: number;
+  private readonly trackedDeliverablePaths = new Set<string>();
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
   /** b3b: whether this Session's run carries a member preamble (once read). */
   private memberPreamble?: boolean;
@@ -2300,9 +2301,15 @@ export class HostedWorkspaceToolTurn {
     const publisher = new HostedDeliverablePublisher(
       this.deliverables,
       canReadWorkspace
-        ? (chunk) => this.broker.readDeliverableFileChunk(chunk)
+        ? (chunk, chunkSignal) =>
+            this.broker.readDeliverableFileChunk(chunk, chunkSignal)
         : undefined,
       this.deliverableMaxContentBytes,
+      {
+        skipUpdateOnlyWhenUntracked:
+          !this.recordArtifactEnabled && this.hooks === undefined,
+        trackedWorkspacePaths: this.trackedDeliverablePaths,
+      },
     );
     await publisher.publish(context, artifacts, signal);
   }

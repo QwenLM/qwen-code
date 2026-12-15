@@ -334,6 +334,64 @@ it.each([409, 502])(
   },
 );
 
+it('aborts an in-flight executeHostAction request immediately when signal aborts', async () => {
+  const controller = new AbortController();
+  let sawRequest = false;
+  const server = createServer((_req, _res) => {
+    sawRequest = true;
+    controller.abort(new Error('turn cancelled'));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('No fixture listener');
+  }
+  const broker = new HostedWorkspaceBroker(
+    { baseUrl: `http://127.0.0.1:${address.port}`, token: 'test' },
+    { tenantId: 'tenant', workspaceId: 'workspace', sessionId: 'session' },
+    'turn',
+  );
+  await expect(
+    broker.executeHostAction(
+      {
+        promptId: 'prompt',
+        callId: 'call',
+        actionName: 'post_comment',
+        arguments: {},
+        argsDigest: 'digest',
+      },
+      controller.signal,
+    ),
+  ).rejects.toThrow('turn cancelled');
+  expect(sawRequest).toBe(true);
+});
+
+it('does not retry executeHostAction on TimeoutError', async () => {
+  const fetchSpy = vi
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new DOMException('timed out', 'TimeoutError'));
+  try {
+    const broker = new HostedWorkspaceBroker(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      { tenantId: 'tenant', workspaceId: 'workspace', sessionId: 'session' },
+      'turn',
+    );
+    await expect(
+      broker.executeHostAction({
+        promptId: 'prompt',
+        callId: 'call',
+        actionName: 'post_comment',
+        arguments: {},
+        argsDigest: 'digest',
+      }),
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
 function runtimeResponse(provisionerKind?: unknown) {
   return {
     ...identity,

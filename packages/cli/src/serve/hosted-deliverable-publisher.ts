@@ -412,7 +412,19 @@ export interface HostedDeliverablePublishContext {
 
 export type HostedDeliverableChunkReader = (
   input: Omit<DeliverableFileChunkOperation, 'kind'>,
+  signal?: AbortSignal,
 ) => Promise<DeliverableFileChunkResult>;
+
+export interface HostedDeliverablePublisherOptions {
+  /**
+   * When true, `updateOnly: true` workspace probes are skipped unless the
+   * session already has a tracked deliverable (or matching workspace path in
+   * `trackedWorkspacePaths`).
+   */
+  readonly skipUpdateOnlyWhenUntracked?: boolean;
+  /** Shared set of normalized workspace paths already recorded as deliverables. */
+  readonly trackedWorkspacePaths?: Set<string>;
+}
 
 function inferArtifactStorage(artifact: ToolArtifact): string | undefined {
   if (artifact.storage) return artifact.storage;
@@ -424,11 +436,13 @@ function inferArtifactStorage(artifact: ToolArtifact): string | undefined {
 
 export class HostedDeliverablePublisher {
   private readonly maxContentBytes: number;
+  private hasTrackedDeliverable = false;
 
   constructor(
     private readonly store: ManagedDeliverableStoreClient,
     private readonly readChunk?: HostedDeliverableChunkReader,
     maxContentBytes?: number,
+    private readonly options: HostedDeliverablePublisherOptions = {},
   ) {
     this.maxContentBytes = hostedDeliverableMaxContentBytes(maxContentBytes);
   }
@@ -458,6 +472,7 @@ export class HostedDeliverablePublisher {
       try {
         await this.publishOne(context, artifact, signal);
       } catch (cause) {
+        if (signal?.aborted) break;
         debugLogger.warn('Failed to publish hosted deliverable artifact', {
           toolName: context.toolName,
           toolCallId: context.toolCallId,
@@ -514,10 +529,19 @@ export class HostedDeliverablePublisher {
     };
 
     if (storage !== 'workspace' || !baseItem.workspacePath || !this.readChunk) {
-      await this.store.recordDeliverables({
+      if (
+        baseItem.updateOnly === true &&
+        baseItem.workspacePath &&
+        this.shouldSkipUpdateOnly(baseItem.workspacePath)
+      ) {
+        return;
+      }
+      const recorded = await this.store.recordDeliverables({
         promptId: context.promptId,
         deliverables: [baseItem],
+        signal,
       });
+      this.markTracked(recorded.deliverables, baseItem.workspacePath);
       return;
     }
 
@@ -527,6 +551,9 @@ export class HostedDeliverablePublisher {
     // description, metadata, or revision mutated before new bytes are uploaded.
     let probed: ManagedDeliverableRecord | undefined;
     if (baseItem.updateOnly === true) {
+      if (this.shouldSkipUpdateOnly(baseItem.workspacePath)) {
+        return;
+      }
       const probeItem: ManagedDeliverableRecordItem = {
         title: baseItem.title,
         storage: 'workspace',
@@ -542,22 +569,32 @@ export class HostedDeliverablePublisher {
       const recorded = await this.store.recordDeliverables({
         promptId: context.promptId,
         deliverables: [probeItem],
+        signal,
       });
       probed = recorded.deliverables[0];
       if (!probed) {
         return;
       }
+      this.markTracked(recorded.deliverables, baseItem.workspacePath);
     }
 
-    const first = await this.readChunk({
-      path: baseItem.workspacePath,
-      offset: 0,
-      maxBytes: Math.min(HOSTED_DELIVERABLE_CHUNK_BYTES, this.maxContentBytes),
-      maxTotalBytes: this.maxContentBytes,
-    });
+    if (signal?.aborted) return;
+    const first = await this.readChunk(
+      {
+        path: baseItem.workspacePath,
+        offset: 0,
+        maxBytes: Math.min(
+          HOSTED_DELIVERABLE_CHUNK_BYTES,
+          this.maxContentBytes,
+        ),
+        maxTotalBytes: this.maxContentBytes,
+      },
+      signal,
+    );
+    if (signal?.aborted) return;
 
     if (first.status === 'oversized') {
-      await this.store.recordDeliverables({
+      const recorded = await this.store.recordDeliverables({
         promptId: context.promptId,
         deliverables: [
           {
@@ -567,7 +604,9 @@ export class HostedDeliverablePublisher {
             contentStatus: 'oversized',
           },
         ],
+        signal,
       });
+      this.markTracked(recorded.deliverables, first.workspacePath);
       return;
     }
 
@@ -577,7 +616,7 @@ export class HostedDeliverablePublisher {
 
     if (first.status !== 'ok') {
       const { sizeBytes: _staleSize, ...withoutSize } = baseItem;
-      await this.store.recordDeliverables({
+      const recorded = await this.store.recordDeliverables({
         promptId: context.promptId,
         deliverables: [
           {
@@ -585,7 +624,9 @@ export class HostedDeliverablePublisher {
             contentStatus: 'unavailable',
           },
         ],
+        signal,
       });
+      this.markTracked(recorded.deliverables, baseItem.workspacePath);
       return;
     }
 
@@ -605,11 +646,13 @@ export class HostedDeliverablePublisher {
             ...(effectiveMimeType ? { mimeType: effectiveMimeType } : {}),
           },
         ],
+        signal,
       });
       saved = recorded.deliverables[0];
       if (!saved) {
         return;
       }
+      this.markTracked(recorded.deliverables, first.workspacePath);
     }
 
     try {
@@ -639,6 +682,7 @@ export class HostedDeliverablePublisher {
         signal,
       });
     } catch (cause) {
+      if (signal?.aborted) return;
       if (cause instanceof ManagedSessionStoreHttpError) {
         if (cause.status === 413) {
           await this.store.recordDeliverables({
@@ -652,6 +696,7 @@ export class HostedDeliverablePublisher {
                 contentStatus: 'oversized',
               },
             ],
+            signal,
           });
           return;
         }
@@ -668,6 +713,7 @@ export class HostedDeliverablePublisher {
                 ...(effectiveMimeType ? { mimeType: effectiveMimeType } : {}),
               },
             ],
+            signal,
           });
           return;
         }
@@ -703,13 +749,16 @@ export class HostedDeliverablePublisher {
           }
           return;
         }
-        const next = await readChunk({
-          path: first.workspacePath,
-          offset,
-          maxBytes: HOSTED_DELIVERABLE_CHUNK_BYTES,
-          maxTotalBytes: maxContentBytes,
-          expectedFingerprint: first.fingerprint,
-        });
+        const next = await readChunk(
+          {
+            path: first.workspacePath,
+            offset,
+            maxBytes: HOSTED_DELIVERABLE_CHUNK_BYTES,
+            maxTotalBytes: maxContentBytes,
+            expectedFingerprint: first.fingerprint,
+          },
+          signal,
+        );
         if (next.status !== 'ok') {
           controller.error(
             new Error(
@@ -734,5 +783,33 @@ export class HostedDeliverablePublisher {
         }
       },
     });
+  }
+
+  private shouldSkipUpdateOnly(workspacePath: string): boolean {
+    if (!this.options.skipUpdateOnlyWhenUntracked) {
+      return false;
+    }
+    if (this.options.trackedWorkspacePaths) {
+      return !this.options.trackedWorkspacePaths.has(workspacePath);
+    }
+    return !this.hasTrackedDeliverable;
+  }
+
+  private markTracked(
+    deliverables: readonly ManagedDeliverableRecord[],
+    fallbackWorkspacePath?: string,
+  ): void {
+    if (deliverables.length === 0) return;
+    this.hasTrackedDeliverable = true;
+    const tracked = this.options.trackedWorkspacePaths;
+    if (!tracked) return;
+    if (fallbackWorkspacePath) {
+      tracked.add(fallbackWorkspacePath);
+    }
+    for (const item of deliverables) {
+      if (item.workspace_path) {
+        tracked.add(item.workspace_path);
+      }
+    }
   }
 }

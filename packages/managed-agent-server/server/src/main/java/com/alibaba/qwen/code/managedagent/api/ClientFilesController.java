@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModel
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.StatusRequest;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.StreamRequest;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.UnregisterRequest;
+import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ClientFilesRelayService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSseEmitter;
@@ -52,7 +53,7 @@ public class ClientFilesController {
     public ResponseEntity<RegistrationAck> register(TenantContext tenant,
             @RequestBody RegisterRequest request) {
         Registration registration = service.register(tenant.tenantId(), tenant.requireActorId(),
-                request.sessionId(), request.connectionId());
+                tenant.subjectPrincipal(), request.sessionId(), request.connectionId());
         // The relay token stays on the server-to-harness path; the browser ack
         // carries only the fields the bridge correlates on.
         return noStore(new RegistrationAck(registration.serverId(), registration.generation(),
@@ -63,23 +64,24 @@ public class ClientFilesController {
     public ResponseEntity<Status> unregister(TenantContext tenant,
             @RequestBody UnregisterRequest request) {
         return noStore(service.unregister(tenant.tenantId(), tenant.requireActorId(),
-                request.sessionId(), request.connectionId()));
+                tenant.subjectPrincipal(), request.sessionId(), request.connectionId()));
     }
 
     @PostMapping("/status")
     public ResponseEntity<Status> status(TenantContext tenant,
             @RequestBody StatusRequest request) {
         return noStore(service.status(tenant.tenantId(), tenant.requireActorId(),
-                request.sessionId(), request.connectionId()));
+                tenant.subjectPrincipal(), request.sessionId(), request.connectionId()));
     }
 
     @PostMapping(value = "/requests/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<SseEmitter> stream(TenantContext tenant,
             @RequestBody StreamRequest request) {
         String actor = tenant.requireActorId();
+        SessionPrincipal principal = tenant.subjectPrincipal();
         String session = request.sessionId();
         long generation = request.generation();
-        service.requireStreamConnection(tenant.tenantId(), actor, session, generation,
+        service.requireStreamConnection(tenant.tenantId(), actor, principal, session, generation,
                 request.connectionId());
         var emitter = new ManagedSseEmitter(300_000L);
         var open = new AtomicBoolean(true);
@@ -108,7 +110,7 @@ public class ClientFilesController {
             Set<String> sent = new HashSet<>();
             try {
                 while (open.get()) {
-                    List<QueuedRequest> rows = service.requests(tenant.tenantId(), actor, session, generation);
+                    List<QueuedRequest> rows = service.requests(tenant.tenantId(), actor, principal, session, generation);
                     Set<String> live = new HashSet<>();
                     for (QueuedRequest row : rows) {
                         live.add(row.requestId());
@@ -137,8 +139,8 @@ public class ClientFilesController {
     @PostMapping("/responses")
     public ResponseEntity<Map<String, Boolean>> respond(TenantContext tenant,
             @RequestBody RespondRequest request) {
-        service.respond(tenant.tenantId(), tenant.requireActorId(), request.sessionId(),
-                request.generation(), request.connectionId(), request.rpcRequestId(),
+        service.respond(tenant.tenantId(), tenant.requireActorId(), tenant.subjectPrincipal(),
+                request.sessionId(), request.generation(), request.connectionId(), request.rpcRequestId(),
                 request.responseJson(), request.errorCode());
         return noStore(Map.of("settled", true));
     }

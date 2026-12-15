@@ -51,6 +51,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     private final WorkspacePhysicalTransport extensionTransport;
     private final Set<String> retired = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Set<String>> confirmedWorkerDigests = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Boolean> cachedFetchCapabilities = new ConcurrentHashMap<>();
     private volatile ExtensionPackages configuredPackages;
     private static final int MAX_CONFIRMED_BINDINGS = 1024;
     private static final int EXTENSION_UPLOAD_CONCURRENCY = 4;
@@ -241,11 +242,24 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                 CompletionStage<Boolean> capability = CompletableFuture.completedFuture(false);
                 if (anyMissing && WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(binding.getRequest())
                         && packages.supportsSignedDownload()) {
-                    try {
-                        var rawCap = extensionTransport.supportsExtensionFetch(requireExtensionBinding(tenant, sessionId, binding));
-                        capability = rawCap == null ? CompletableFuture.completedFuture(false) : rawCap;
-                    } catch (RuntimeException error) {
-                        return CompletableFuture.failedFuture(error);
+                    Boolean cachedCapability = bindingKey == null ? null : cachedFetchCapabilities.get(bindingKey);
+                    if (cachedCapability != null) {
+                        capability = CompletableFuture.completedFuture(cachedCapability);
+                    } else {
+                        try {
+                            var rawCap = extensionTransport.supportsExtensionFetch(requireExtensionBinding(tenant, sessionId, binding));
+                            capability = (rawCap == null ? CompletableFuture.completedFuture(false) : rawCap)
+                                    .whenComplete((supported, error) -> {
+                                        if (error == null && supported != null && bindingKey != null) {
+                                            if (cachedFetchCapabilities.size() >= MAX_CONFIRMED_BINDINGS) {
+                                                cachedFetchCapabilities.clear();
+                                            }
+                                            cachedFetchCapabilities.put(bindingKey, supported);
+                                        }
+                                    });
+                        } catch (RuntimeException error) {
+                            return CompletableFuture.failedFuture(error);
+                        }
                     }
                 }
                 return capability.thenCompose(fetch -> {

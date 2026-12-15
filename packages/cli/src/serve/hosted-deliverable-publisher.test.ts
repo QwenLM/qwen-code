@@ -841,4 +841,66 @@ describe('hosted-deliverable-publisher', () => {
       { revision: 2, sizeBytes: 25, sha256: newSha },
     ]);
   });
+
+  it('threads AbortSignal to recordDeliverables and readChunk', async () => {
+    const recordSignals: Array<AbortSignal | undefined> = [];
+    const chunkSignals: Array<AbortSignal | undefined> = [];
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables(req) {
+        recordSignals.push(req.signal);
+        return {
+          turnId: 'turn-1',
+          deliverables: [
+            {
+              id: 'deliv_sig',
+              revision: 1,
+              storage: 'workspace',
+              content_status: 'none',
+              workspace_path: 'reports/sig.md',
+            },
+          ],
+        };
+      },
+      async uploadDeliverableContent() {
+        return {
+          id: 'deliv_sig',
+          revision: 1,
+          storage: 'workspace',
+          content_status: 'available',
+        };
+      },
+    };
+    const readChunk: HostedDeliverableChunkReader = async (input, sig) => {
+      chunkSignals.push(sig);
+      return {
+        status: 'ok',
+        workspacePath: input.path,
+        sizeBytes: 3,
+        offset: 0,
+        bytesBase64: Buffer.from('abc').toString('base64'),
+        eof: true,
+        fingerprint: 'fp-sig',
+      };
+    };
+    const controller = new AbortController();
+    const publisher = new HostedDeliverablePublisher(store, readChunk, 1024);
+    await publisher.publish(
+      {
+        promptId: 'prompt-sig',
+        toolCallId: 'call-sig',
+        toolName: 'write_file',
+        source: 'tool',
+      },
+      [
+        {
+          title: 'sig.md',
+          storage: 'workspace',
+          workspacePath: 'reports/sig.md',
+        },
+      ],
+      controller.signal,
+    );
+    expect(recordSignals).toEqual([controller.signal]);
+    expect(chunkSignals).toEqual([controller.signal]);
+  });
 });

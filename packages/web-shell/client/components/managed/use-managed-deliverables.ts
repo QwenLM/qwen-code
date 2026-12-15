@@ -33,7 +33,6 @@ export interface UseManagedDeliverablesOptions {
 
 export interface ManagedDeliverablesState {
   artifacts: readonly WebShellSessionArtifact[];
-  artifactById: ReadonlyMap<string, WebShellSessionArtifact>;
   loading: boolean;
   error: string | null;
   truncated: boolean;
@@ -305,14 +304,8 @@ export function useManagedDeliverables({
     [activeProvider, sessionId],
   );
 
-  const artifactById = useMemo(
-    () => new Map(artifacts.map((artifact) => [artifact.id, artifact])),
-    [artifacts],
-  );
-
   return {
     artifacts,
-    artifactById,
     loading,
     error,
     truncated,

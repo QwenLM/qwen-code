@@ -194,7 +194,10 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             "Host action execution is unavailable", false);
                 }
                 exchange.setResponseHeader("Cache-Control", "no-store");
-                sendJson(exchange, 200, hostActions.executeFromBroker(harnessSessionId, body));
+                complete(exchange, CompletableFuture.supplyAsync(
+                        () -> hostActions.executeFromBroker(harnessSessionId, body),
+                        runnable -> Thread.ofVirtual().name("broker-host-action-", 0).start(runnable)),
+                        result -> result);
                 return;
             }
             if ("POST".equals(exchange.getRequestMethod()) && relative.startsWith("/harness-sessions/")
@@ -1195,7 +1198,8 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 || "/tool-sessions:active-holds".equals(relative)
                 || "/runtimes:warm".equals(relative)
                 || "/runtimes:capabilities".equals(relative)
-                || "/runtimes:authorize-lifecycle".equals(relative)) {
+                || "/runtimes:authorize-lifecycle".equals(relative)
+                || "/runtimes:confirm-child-dispatch".equals(relative)) {
             return ROUTE_PREFIX + relative;
         }
         if (relative.startsWith("/executions/")) {
@@ -1236,6 +1240,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         if (relative.startsWith("/harness-sessions/")) {
             if (relative.endsWith("/extensions/control")) {
                 return ROUTE_PREFIX + "/harness-sessions/{id}/extensions/control";
+            }
+            if (relative.endsWith("/host-actions/execute")) {
+                return ROUTE_PREFIX + "/harness-sessions/{id}/host-actions/execute";
             }
             if (relative.endsWith("/staged-deliveries/list")) {
                 return ROUTE_PREFIX + "/harness-sessions/{id}/staged-deliveries/list";

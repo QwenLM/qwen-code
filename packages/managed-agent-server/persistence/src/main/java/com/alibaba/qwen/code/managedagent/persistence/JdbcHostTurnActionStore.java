@@ -23,6 +23,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -37,7 +38,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
@@ -61,7 +61,7 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
     private final Clock clock;
     private final ObjectProvider<HostTurnActionExecutor> executors;
     private final ManagedAgentSettings settings;
-    private final ConcurrentHashMap<String, ReentrantLock> callLocks = new ConcurrentHashMap<>();
+    private final ReentrantLock[] lockStripes = createLockStripes(256);
 
     public JdbcHostTurnActionStore(
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
@@ -242,26 +242,17 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
         String requestDigest = "sha256:" + DigestUtils.sha256Hex(canonicalBytes(requestIdentity));
 
         String lockKey = tenantId + "\0" + harnessSessionId + "\0" + idempotencyKey;
-        ReentrantLock lock = callLocks.computeIfAbsent(lockKey, ignored -> new ReentrantLock());
+        ReentrantLock lock = lockStripes[Math.floorMod(lockKey.hashCode(), lockStripes.length)];
         lock.lock();
         try {
             ManagedReceipts.Receipt existing = ManagedReceipts.find(
                     jdbc, ReceiptNamespace.HOST_TURN_ACTION, tenantId,
                     ReceiptScope.SESSION, harnessSessionId, idempotencyKey, false);
             if (existing != null) {
-                if (!requestDigest.equals(existing.requestDigest())
-                        || !actionName.equals(existing.operation())) {
-                    throw new RuntimeBrokerException(409, "runtime_idempotency_conflict",
-                            "Host action retry conflicts with the recorded call identity.", false);
-                }
-                if (("COMPLETED".equals(existing.state()) || "FAILED".equals(existing.state()))
-                        && existing.resultJson() != null) {
-                    return wireResponse(harnessSessionId, readStoredEnvelope(existing.resultJson()), true);
-                }
-                throw new RuntimeBrokerException(409, "host_action_outcome_unknown",
-                        "Host action has no settled receipt. Reconcile its outcome with the host before retrying.", false);
-            } else {
-                long now = clock.millis();
+                return replayOrConflict(harnessSessionId, requestDigest, actionName, existing);
+            }
+            long now = clock.millis();
+            try {
                 independentTx.executeWithoutResult(status -> ManagedReceipts.insert(
                         jdbc,
                         ReceiptNamespace.HOST_TURN_ACTION,
@@ -278,6 +269,15 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
                         null,
                         true,
                         now));
+            } catch (DuplicateKeyException race) {
+                ManagedReceipts.Receipt raced = ManagedReceipts.find(
+                        jdbc, ReceiptNamespace.HOST_TURN_ACTION, tenantId,
+                        ReceiptScope.SESSION, harnessSessionId, idempotencyKey, false);
+                if (raced != null) {
+                    return replayOrConflict(harnessSessionId, requestDigest, actionName, raced);
+                }
+                throw new RuntimeBrokerException(409, "host_action_outcome_unknown",
+                        "Host action has no settled receipt. Reconcile its outcome with the host before retrying.", false);
             }
 
             HostTurnActionInvocation invocation = new HostTurnActionInvocation(
@@ -342,10 +342,30 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
             return wireResponse(harnessSessionId, stored, false);
         } finally {
             lock.unlock();
-            if (!lock.hasQueuedThreads()) {
-                callLocks.remove(lockKey, lock);
-            }
         }
+    }
+
+    private Map<String, Object> replayOrConflict(String harnessSessionId, String requestDigest,
+            String actionName, ManagedReceipts.Receipt existing) {
+        if (!requestDigest.equals(existing.requestDigest())
+                || !actionName.equals(existing.operation())) {
+            throw new RuntimeBrokerException(409, "runtime_idempotency_conflict",
+                    "Host action retry conflicts with the recorded call identity.", false);
+        }
+        if (("COMPLETED".equals(existing.state()) || "FAILED".equals(existing.state()))
+                && existing.resultJson() != null) {
+            return wireResponse(harnessSessionId, readStoredEnvelope(existing.resultJson()), true);
+        }
+        throw new RuntimeBrokerException(409, "host_action_outcome_unknown",
+                "Host action has no settled receipt. Reconcile its outcome with the host before retrying.", false);
+    }
+
+    private static ReentrantLock[] createLockStripes(int count) {
+        ReentrantLock[] stripes = new ReentrantLock[count];
+        for (int index = 0; index < count; index++) {
+            stripes[index] = new ReentrantLock();
+        }
+        return stripes;
     }
 
     @Override

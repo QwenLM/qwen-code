@@ -3685,5 +3685,45 @@ describe.skipIf(process.platform === 'win32')(
         await exec.close();
       }
     });
+
+    it('resolves deliverable chunks via directoryForSession without invoking toolsFor', async () => {
+      await writeFile(path.join(workspace, 'fast.txt'), 'fast-chunk');
+      const toolsFor = vi.fn(async () => {
+        throw new Error('toolsFor must not be called for deliverable chunks');
+      });
+      const directoryForSession = vi.fn(async () => ({
+        directory: workspace,
+        isActive: () => true,
+      }));
+      const exec = new ManagedToolExecutor(
+        toolsFor,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { directoryForSession },
+      );
+      try {
+        const chunk = await exec.readDeliverableFileChunk('session-fast', {
+          kind: 'deliverable-file-chunk',
+          path: 'fast.txt',
+          offset: 0,
+          maxBytes: 64,
+          maxTotalBytes: 1024,
+        });
+        expect(chunk).toMatchObject({
+          status: 'ok',
+          workspacePath: 'fast.txt',
+          eof: true,
+        });
+        expect(directoryForSession).toHaveBeenCalledTimes(1);
+        expect(toolsFor).not.toHaveBeenCalled();
+      } finally {
+        await exec.close();
+      }
+    });
   },
 );
